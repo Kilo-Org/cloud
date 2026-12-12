@@ -821,6 +821,12 @@ type CloudAgentNextTRPCClient = {
   getWorkspaceSnapshotRecovery: {
     query: (input: { sessionId: string }) => Promise<{ capturedAt: number | null } | null>;
   };
+  renameHostedWorkspaceSession: {
+    mutate: (
+      input: { kiloSessionId: string; title: string },
+      options?: { context?: { organizationId?: string } }
+    ) => Promise<{ title: string }>;
+  };
   deleteHostedWorkspaceSession: {
     mutate: (input: {
       workspaceId: string;
@@ -1213,6 +1219,19 @@ export class CloudAgentNextClient {
     cleanup: 'complete' | 'pending';
   }> {
     return this.client.deleteHostedWorkspaceSession.mutate(input);
+  }
+
+  async renameHostedWorkspaceSession(input: {
+    kiloSessionId: string;
+    title: string;
+    organizationId?: string;
+  }): Promise<{ title: string }> {
+    return this.client.renameHostedWorkspaceSession.mutate(
+      { kiloSessionId: input.kiloSessionId, title: input.title },
+      input.organizationId === undefined
+        ? undefined
+        : { context: { organizationId: input.organizationId } }
+    );
   }
 
   async deleteWorktree(input: DeleteWorktreeInput): Promise<DeleteWorktreeOutput> {

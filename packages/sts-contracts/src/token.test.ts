@@ -46,6 +46,7 @@ import {
   STS_SECURITY_SYNC_DISMISS_FINDING,
   STS_SECURITY_SYNC_MANUAL_SYNC,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
+  STS_SESSION_INGEST_CLOUD_AGENT_LIVE_STATE,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
@@ -386,6 +387,7 @@ describe('STS scope registry', () => {
           'session-ingest:account-erasure.delete-leaf',
           'session-ingest:active-sessions.read',
           'session-ingest:session-rename.notify',
+          'session-ingest:cloud-agent-live-state.publish',
           'session-ingest:workspace-updates.notify',
           'session-ingest:security-analysis.result.read',
         ],
@@ -593,6 +595,11 @@ describe('STS scope registry', () => {
       'session-ingest:session-rename.notify',
       'session-ingest',
       STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+    ],
+    [
+      'session-ingest:cloud-agent-live-state.publish',
+      'session-ingest',
+      STS_SESSION_INGEST_CLOUD_AGENT_LIVE_STATE,
     ],
     [
       'session-ingest:workspace-updates.notify',

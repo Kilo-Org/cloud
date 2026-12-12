@@ -8,6 +8,10 @@ const mocks = vi.hoisted(() => ({
   getSession: vi.fn(),
   getDb: vi.fn(),
   hasOrganizationAccess: vi.fn(),
+  getHostedWorkspace: vi.fn(),
+}));
+vi.mock('../../persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: (...args: unknown[]) => mocks.getHostedWorkspace(...args),
 }));
 
 vi.mock('../../sandbox-session/session-stub', () => ({
@@ -146,7 +150,8 @@ function fixture(
     organizationAccess?: boolean;
   } = {}
 ) {
-  const getCloudAgentWorkspace = vi.fn(async () =>
+  const getCloudAgentWorkspace = mocks.getHostedWorkspace;
+  getCloudAgentWorkspace.mockImplementation(async () =>
     options.workspace === undefined ? workspace() : options.workspace
   );
   const stubs = options.stubs ?? { [firstSession]: stub(), [secondSession]: stub() };
@@ -158,7 +163,7 @@ function fixture(
   mocks.getDb.mockReturnValue({});
   mocks.hasOrganizationAccess.mockResolvedValue(options.organizationAccess ?? true);
   const context = {
-    env: { SESSION_INGEST: { getCloudAgentWorkspace } } as never,
+    env: {} as never,
     userId,
     authToken: 'test-token',
     request: new Request('https://worker.test/trpc'),

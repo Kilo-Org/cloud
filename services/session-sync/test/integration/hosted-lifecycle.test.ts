@@ -1,5 +1,6 @@
 import {
   createExecutionContext,
+  evictDurableObject,
   runDurableObjectAlarm,
   runInDurableObject,
   waitOnExecutionContext,
@@ -1016,21 +1017,113 @@ describe('compare-and-set producer lease', () => {
 });
 
 describe('hosted retention and deletion', () => {
-  it('never auto-tombstones a hosted session at the idle deadline', async () => {
+  it('auto-tombstones a hosted session at the uniform retention deadline', async () => {
     const principal = personal(`hosted-retention-${crypto.randomUUID()}`);
     const { stub } = await precreated(principal);
     await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage);
       const row = db.select().from(session).get();
       if (!row) throw new Error('Missing session');
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(row.last_write_at + RETENTION_MS * 2);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(row.last_write_at + RETENTION_MS);
       try {
         await instance.alarm();
       } finally {
         clock.mockRestore();
       }
-      expect(db.select().from(session).get()?.deleted_at).toBeNull();
+      expect(db.select().from(session).get()?.deleted_at).not.toBeNull();
     });
+  });
+
+  it('keeps a hosted session whose only recent mark is trusted activity', async () => {
+    const principal = personal(`hosted-activity-retention-${crypto.randomUUID()}`);
+    const { sessionID, stub } = await precreated(principal);
+    const base = (await meta(stub))?.last_write_at;
+    if (base === undefined) throw new Error('Missing session');
+    const activityAt = base + RETENTION_MS - 1_000;
+    await runInDurableObject(stub, async instance => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(activityAt);
+      try {
+        await instance.updateHostedMetadata({
+          sessionID,
+          request: { version: 1, principal, activityAt },
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(base + RETENTION_MS);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(drizzle(state.storage).select().from(session).get()?.deleted_at).toBeNull();
+    });
+
+    await runInDurableObject(stub, async (instance, state) => {
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(activityAt + RETENTION_MS);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(drizzle(state.storage).select().from(session).get()?.deleted_at).not.toBeNull();
+    });
+  });
+
+  it('clamps a future activity mark so the retention alarm stays reachable', async () => {
+    const principal = personal(`hosted-future-activity-${crypto.randomUUID()}`);
+    const { stub } = await precreated(principal);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.deleteAlarm();
+      drizzle(state.storage)
+        .update(session)
+        .set({ last_activity_at: Date.now() + 10 * RETENTION_MS })
+        .run();
+    });
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const row = drizzle(state.storage).select().from(session).get();
+      if (!row) throw new Error('Missing session');
+      const alarm = await state.storage.getAlarm();
+      expect(alarm).not.toBeNull();
+      expect(alarm!).toBeLessThanOrEqual(Date.now() + RETENTION_MS + 5_000);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(row.last_write_at + RETENTION_MS);
+      try {
+        await instance.alarm();
+      } finally {
+        clock.mockRestore();
+      }
+      expect(drizzle(state.storage).select().from(session).get()?.deleted_at).not.toBeNull();
+    });
+  });
+
+  it('arms the uniform retention alarm on wake for a hosted row created under the retired policy', async () => {
+    const principal = personal(`hosted-wake-${crypto.randomUUID()}`);
+    const { sessionID, stub, sourceID } = await precreated(principal);
+    // A hosted row created before the uniform policy was armed with no retention alarm. Wake it
+    // the way an evicted Durable Object wakes: initialize() runs scheduleSweep() again.
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.deleteAlarm();
+    });
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const row = drizzle(state.storage).select().from(session).get();
+      if (!row) throw new Error('Missing session');
+      expect(await state.storage.getAlarm()).toBe(row.last_write_at + RETENTION_MS);
+    });
+    // Fencing is separate from retention and still refuses an unauthenticated producer.
+    expect(
+      await stub.applyBatch({
+        principal,
+        sessionID,
+        body: JSON.stringify(
+          batch(sourceID, 0, 1, [{ op: 'put', kind: 'message', id: 'wake-message', value: 'text' }])
+        ),
+      })
+    ).toMatchObject({ ok: false, error: { code: 'producer_fenced' } });
   });
 
   it('deletes an authorized journal entry after organization membership ends', async () => {

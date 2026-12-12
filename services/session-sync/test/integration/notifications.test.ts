@@ -267,9 +267,10 @@ describe('session notifications', () => {
       await runInDurableObject(stub, (instance, state) => {
         Reflect.set(instance, 'pendingNotifications', 64);
         if (mode === 'retention') {
+          const stale = Date.now() - RETENTION_MS - 1;
           drizzle(state.storage)
             .update(session)
-            .set({ last_write_at: Date.now() - RETENTION_MS - 1 })
+            .set({ last_write_at: stale, last_activity_at: stale, updated_at: stale })
             .run();
         }
       });
@@ -404,9 +405,10 @@ describe('session notifications', () => {
     const f = await fixture();
     const stub = getSessionSyncDOStub(testEnv, { tenant: f.principal.tenant, sessionID: f.id });
     await runInDurableObject(stub, (_instance, state) => {
+      const stale = Date.now() - RETENTION_MS - 1;
       drizzle(state.storage)
         .update(session)
-        .set({ last_write_at: Date.now() - RETENTION_MS - 1 })
+        .set({ last_write_at: stale, last_activity_at: stale, updated_at: stale })
         .run();
     });
     await runDurableObjectAlarm(stub);

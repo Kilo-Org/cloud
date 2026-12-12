@@ -84,7 +84,11 @@ const storedStatusSchema = z.object({
 
 export function createSessionListStatusOutbox(input: {
   storage: Pick<DurableObjectStorage, 'kv'>;
-  publish: (update: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  /**
+   * The retired Cloud Agent session-row publication. Cloud Agent Next no longer writes that row;
+   * a deployment keeps the sink optional so the summary mirror is the only committed destination.
+   */
+  publish?: (update: PublishCloudAgentSessionStatusParams) => Promise<void>;
   /**
    * The Session Sync summary mirror of the same snapshot: status and activity only, never the
    * native rename (that is the CLI's title, not the user's override). A failure is recorded by the
@@ -202,19 +206,38 @@ export function createSessionListStatusOutbox(input: {
     // Reserve a retry before external I/O, so eviction or an ambiguous RPC
     // outcome cannot lose the latest snapshot. Newer statuses replace it.
     input.storage.kv.put(LIST_STATUS_KEY, { ...pending, dueAt: now + LIST_STATUS_RETRY_MS });
+    let delivered = true;
     try {
-      await withTimeout(
-        input.publish(pending.update),
-        PUBLISH_TIMEOUT_MS,
-        'Session status publish timed out'
-      );
-      // The mirror is a second sink of the same committed snapshot. It runs after the ingest
-      // publication so a slow mirror never delays the status the session card already shows.
-      if (input.publishMetadata !== undefined) {
-        await input.publishMetadata(pending.update).catch(() => undefined);
+      if (input.publish === undefined) {
+        if (input.publishMetadata !== undefined) {
+          const applied = await withTimeout(
+            input.publishMetadata(pending.update),
+            PUBLISH_TIMEOUT_MS,
+            'Session status publish timed out'
+          );
+          if (applied === false) delivered = false;
+        }
+      } else {
+        await withTimeout(
+          input.publish(pending.update),
+          PUBLISH_TIMEOUT_MS,
+          'Session status publish timed out'
+        );
+        // The mirror is a second sink of the same committed snapshot. It runs after the ingest
+        // publication so a slow mirror never delays the status the session card already shows.
+        if (input.publishMetadata !== undefined) {
+          const applied = await input.publishMetadata(pending.update).catch(() => undefined);
+          if (applied === false) delivered = false;
+        }
       }
-      if (current()?.update.transitionId === pending.update.transitionId) {
-        input.storage.kv.put(LIST_STATUS_KEY, { ...pending, dueAt: null });
+      if (delivered) {
+        if (current()?.update.transitionId === pending.update.transitionId) {
+          input.storage.kv.put(LIST_STATUS_KEY, { ...pending, dueAt: null });
+        }
+      } else {
+        logger
+          .withFields({ sessionId: pending.update.cloudAgentSessionId })
+          .warn('Session list status publish unconfirmed; retry scheduled');
       }
     } catch {
       logger

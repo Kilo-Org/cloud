@@ -6,6 +6,7 @@ import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { getPgDb } from '../db/pg.js';
 import { deleteSandboxV1Chat } from '../router/handlers/hosted-workspace-mutations.js';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+import { readWorktreeSessionManifest } from '@kilocode/worker-utils/cloud-agent-hosted-common';
 import { diagnosticCause, logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { HonoContext } from '../hono-context.js';
 import type { Env } from '../types.js';
@@ -1117,38 +1118,61 @@ async function listChats(
   limit: number
 ): Promise<Array<{ id: string; kiloSessionId: string; status: string }>> {
   const db = getPgDb(env);
+  const organizationId = auth.principal.orgId;
+  const ownership = and(
+    eq(cloud_agent_worktrees.version, 2),
+    eq(cloud_agent_worktrees.kilo_user_id, auth.principal.userId),
+    organizationId === null
+      ? isNull(cloud_agent_worktrees.organization_id)
+      : eq(cloud_agent_worktrees.organization_id, organizationId),
+    isNull(cloud_agent_worktrees.deletion_started_at),
+    isNull(cloud_agent_worktrees.deletion_completed_at)
+  );
+  const workspaces = await db
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(ownership);
+  const manifestChats = workspaces.flatMap(workspace =>
+    readWorktreeSessionManifest(workspace.sessionManifest).entries.map(entry => ({
+      id: entry.cloudAgentSessionId,
+      kiloSessionId: entry.sessionId,
+      created: Date.parse(entry.createdAt),
+    }))
+  );
+  const listed = new Set(manifestChats.map(chat => chat.kiloSessionId));
   const rows = await db
     .select({
       sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      created: cli_sessions_v2.created_at,
     })
     .from(cli_sessions_v2)
     .innerJoin(
       cloud_agent_worktrees,
-      and(
-        eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id),
-        eq(cloud_agent_worktrees.version, 2),
-        isNull(cloud_agent_worktrees.deletion_started_at)
-      )
+      and(eq(cloud_agent_worktrees.worktree_id, cli_sessions_v2.cloud_agent_worktree_id), ownership)
     )
     .where(
       and(
         eq(cli_sessions_v2.kilo_user_id, auth.principal.userId),
-        isNull(cli_sessions_v2.parent_session_id),
-        auth.principal.orgId === null
+        organizationId === null
           ? isNull(cli_sessions_v2.organization_id)
-          : eq(cli_sessions_v2.organization_id, auth.principal.orgId)
+          : eq(cli_sessions_v2.organization_id, organizationId),
+        isNull(cli_sessions_v2.parent_session_id)
       )
     )
     .orderBy(desc(cli_sessions_v2.created_at))
-    .limit(limit);
-  return rows
-    .filter(row => row.cloudAgentSessionId !== null)
+    .limit(limit + manifestChats.length);
+  const historical = rows
+    .filter(row => row.cloudAgentSessionId !== null && !listed.has(row.sessionId))
     .map(row => ({
       id: row.cloudAgentSessionId ?? '',
       kiloSessionId: row.sessionId,
-      status: 'idle',
+      created: Date.parse(row.created),
     }));
+  return [...manifestChats, ...historical]
+    .sort((left, right) => right.created - left.created)
+    .slice(0, limit)
+    .map(({ id, kiloSessionId }) => ({ id, kiloSessionId, status: 'idle' }));
 }
 
 export { V1_PUBLIC_ROUTE_IDS };

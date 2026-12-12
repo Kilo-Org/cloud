@@ -81,6 +81,7 @@ import {
   fetchSharedSession,
   shareSession as shareSessionIngest,
   SessionIngestAuthDeniedError,
+  SessionIngestNotFoundError,
   SessionIngestUnavailableError,
   SessionShareTooLargeError,
   sessionIngestTrpcError,
@@ -213,6 +214,36 @@ async function readRuntimeSessionFromWorker(
   return organizationId === null
     ? client.getSessionIfPresent(cloudAgentSessionId)
     : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
+}
+
+/**
+ * A hosted chat may have no retired PostgreSQL row. Its title is Session Sync's hosted-metadata
+ * override, so the web delegates that write to the Cloud Agent control plane, which owns the
+ * hosted lifecycle authority. `false` means the session is not a hosted Session Sync session.
+ */
+async function renameHostedSessionTitle(
+  ctx: TRPCContext,
+  organizationId: string | null,
+  kiloSessionId: string,
+  title: string
+): Promise<boolean> {
+  const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+    headers: ctx.headersList,
+    organizationId: organizationId ?? undefined,
+    tokenSource: 'cloud-agent',
+  });
+  const client = createCloudAgentNextClient(token);
+  try {
+    const result = await client.renameHostedWorkspaceSession({
+      kiloSessionId,
+      title,
+      ...(organizationId === null ? {} : { organizationId }),
+    });
+    return result.title === title;
+  } catch (error) {
+    if (isSessionNotFoundError(error)) return false;
+    throw error;
+  }
 }
 
 const privateTranscriptPathFields = new Set([
@@ -2481,7 +2512,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // 1. Fetch from DB with ownership check, LEFT JOINing the PR cache by PR
       //    identity through the shared predicate. A session with no verified
       //    stored link joins nothing and shows no PR.
-      const [row] = await db
+      const [legacyRow] = await db
         .select({
           session: cli_sessions_v2,
           ...latestRunFields,
@@ -2506,14 +2537,22 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
         .limit(1);
 
-      if (!row) {
+      // A chat created after the row retirement has no cli_sessions_v2 row: resolve the
+      // authorized hosted projection from the workspace manifest and the Session Sync summary.
+      const hostedRow =
+        legacyRow === undefined
+          ? await readHostedSessionRow(db, ctx.user.id, { sessionId: session_id })
+          : null;
+      if (legacyRow === undefined && hostedRow === null) {
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'Session not found',
         });
       }
-
-      const { session } = row;
+      const session = legacyRow?.session ?? hostedRow?.row;
+      if (session === undefined) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+      }
 
       // Re-verify current authorization before returning cached PR metadata.
       // A `cli_sessions_v2` row with our `kilo_user_id` is not proof of current
@@ -2578,50 +2617,97 @@ export const cliSessionsV2Router = createTRPCRouter({
         console.debug('Stored runtime identifier is unsupported; returning historical metadata');
       }
 
+      const runtimeAssociatedPr =
+        hostedRow !== null && runtimeState?.associatedPr
+          ? formatAssociatedPr(
+              {
+                platform: runtimeState.associatedPr.platform ?? 'github',
+                pr_url: runtimeState.associatedPr.url,
+                pr_number: runtimeState.associatedPr.number,
+                updated_at: session.updated_at,
+                git_url: session.git_url,
+                pr_link_verified_at: null,
+              },
+              {
+                pr_url: runtimeState.associatedPr.url,
+                pr_number: runtimeState.associatedPr.number,
+                pr_state: runtimeState.associatedPr.state,
+                pr_title: runtimeState.associatedPr.title,
+                pr_head_sha: runtimeState.associatedPr.headSha,
+                pr_observations: null,
+                pr_last_synced_at: runtimeState.associatedPr.lastSyncedAt,
+                pr_review_decision: runtimeState.associatedPr.reviewDecision,
+                review_decision_pending: runtimeState.associatedPr.reviewDecisionPending,
+                pr_base_ref: null,
+                stack_number: null,
+                stack_position: null,
+                stack_size: null,
+                pr_from_workspace: true,
+              }
+            )
+          : null;
+
       return {
         session_id: session.session_id,
+        // The stored/summary title carries a manual rename; the runtime title is the DO's older
+        // native title. Prefer the rename on reload.
         title: session.title,
         cloud_agent_session_id: session.cloud_agent_session_id,
         cloud_agent_worktree_id: session.cloud_agent_worktree_id
           ? cloudAgentWorktreeIdSchema.parse(session.cloud_agent_worktree_id)
           : null,
         organization_id: session.organization_id ?? null,
-        profile_id: session.profile_id ?? null,
-        git_url: session.git_url ?? null,
+        profile_id: session.profile_id ?? runtimeState?.profileId ?? null,
+        git_url: session.git_url ?? runtimeState?.gitUrl ?? null,
         git_branch: session.git_branch ?? runtimeState?.branchName ?? null,
         created_on_platform: session.created_on_platform,
         created_at: session.created_at,
         updated_at: session.updated_at,
         version: session.version,
-        total_cost_microdollars: session.total_cost_microdollars,
-        latest_run_status: row.latest_run_status,
-        latest_run_failure_kind: row.latest_run_failure_kind,
-        latest_run_terminal_at: row.latest_run_terminal_at,
+        // Both totals are nonnegative monotonic sums. The runtime total can be partial while its
+        // bounded backfill runs, so the stored pre-cutover total is a floor, not a fallback.
+        total_cost_microdollars:
+          runtimeState === null
+            ? (session.total_cost_microdollars ?? null)
+            : Math.max(
+                runtimeState.totalCostMicrodollars ?? 0,
+                session.total_cost_microdollars ?? 0
+              ),
+        latest_run_status: legacyRow?.latest_run_status ?? hostedRow?.row.latest_run_status ?? null,
+        latest_run_failure_kind:
+          legacyRow?.latest_run_failure_kind ?? hostedRow?.row.latest_run_failure_kind ?? null,
+        latest_run_terminal_at:
+          legacyRow?.latest_run_terminal_at ?? hostedRow?.row.latest_run_terminal_at ?? null,
         runtimeState,
         prLinkVerificationKey:
-          row.pr_from_workspace === true ? undefined : getPrLinkVerificationKey(session),
-        associatedPr: formatAssociatedPr(
-          {
-            platform: session.platform,
-            pr_url: session.pr_url,
-            pr_number: session.pr_number,
-            updated_at: session.updated_at,
-            git_url: session.git_url,
-            pr_link_verified_at: session.pr_link_verified_at,
-          },
-          {
-            pr_url: row.pr_url,
-            pr_number: row.pr_number,
-            pr_state: row.pr_state,
-            pr_title: row.pr_title,
-            pr_head_sha: row.pr_head_sha,
-            pr_observations: row.pr_observations,
-            pr_last_synced_at: row.pr_last_synced_at,
-            pr_review_decision: row.pr_review_decision,
-            review_decision_pending: row.review_decision_pending,
-            pr_from_workspace: row.pr_from_workspace,
-          }
-        ),
+          hostedRow !== null || legacyRow?.pr_from_workspace === true
+            ? undefined
+            : getPrLinkVerificationKey(session),
+        associatedPr:
+          hostedRow !== null
+            ? runtimeAssociatedPr
+            : formatAssociatedPr(
+                {
+                  platform: session.platform,
+                  pr_url: session.pr_url,
+                  pr_number: session.pr_number,
+                  updated_at: session.updated_at,
+                  git_url: session.git_url,
+                  pr_link_verified_at: session.pr_link_verified_at,
+                },
+                {
+                  pr_url: legacyRow?.pr_url ?? null,
+                  pr_number: legacyRow?.pr_number ?? null,
+                  pr_state: legacyRow?.pr_state ?? null,
+                  pr_title: legacyRow?.pr_title ?? null,
+                  pr_head_sha: legacyRow?.pr_head_sha ?? null,
+                  pr_observations: legacyRow?.pr_observations ?? null,
+                  pr_last_synced_at: legacyRow?.pr_last_synced_at ?? null,
+                  pr_review_decision: legacyRow?.pr_review_decision ?? null,
+                  review_decision_pending: legacyRow?.review_decision_pending ?? null,
+                  pr_from_workspace: legacyRow?.pr_from_workspace ?? null,
+                }
+              ),
       };
     }),
 
@@ -2654,7 +2740,7 @@ export const cliSessionsV2Router = createTRPCRouter({
       // 1. Load session with ownership check, LEFT JOINing the PR cache by PR
       //    identity so the throttle can be evaluated without a second query.
       //    The join only matches when the session already has a verified link.
-      const [row] = await db
+      const [legacyRow] = await db
         .select({
           session: cli_sessions_v2,
           pr_url: sessionAssociatedPr.pr_url,
@@ -2685,7 +2771,60 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
         .limit(1);
 
-      if (!row) {
+      // A rowless hosted chat refreshes the PR its own runtime state committed, through the same
+      // workspace-branch evidence path. Its `cli_sessions_v2` writes below match no row.
+      const hostedRow =
+        legacyRow === undefined ? await readHostedSessionRow(db, ctx.user.id, { sessionId }) : null;
+      let runtimePr: NonNullable<
+        Awaited<ReturnType<typeof readRuntimeSessionFromWorker>>
+      >['associatedPr'] = null;
+      if (hostedRow !== null) {
+        try {
+          runtimePr =
+            (
+              await readRuntimeSessionFromWorker(
+                ctx,
+                hostedRow.row.organization_id,
+                hostedRow.row.cloud_agent_session_id ?? ''
+              )
+            )?.associatedPr ?? null;
+        } catch (error) {
+          // Only a missing runtime is a no-PR answer; an outage or timeout is retryable.
+          if (!isSessionNotFoundError(error)) {
+            throw new TRPCError({
+              code: 'SERVICE_UNAVAILABLE',
+              message: 'Cloud Agent runtime state is temporarily unavailable',
+            });
+          }
+          runtimePr = null;
+        }
+      }
+      const row =
+        legacyRow ??
+        (hostedRow === null
+          ? undefined
+          : {
+              session: hostedRow.row,
+              pr_url: runtimePr?.url ?? null,
+              pr_number: runtimePr?.number ?? null,
+              pr_state: runtimePr?.state ?? null,
+              pr_title: runtimePr?.title ?? null,
+              pr_head_sha: runtimePr?.headSha ?? null,
+              pr_observations: null,
+              pr_last_synced_at: runtimePr?.lastSyncedAt ?? null,
+              pr_review_decision: runtimePr?.reviewDecision ?? null,
+              review_decision_pending: runtimePr?.reviewDecisionPending ?? false,
+              pr_from_workspace: runtimePr !== null,
+              cache_updated_at: null,
+              cache_git_url: hostedRow.row.git_url,
+              cache_git_branch: hostedRow.row.git_branch,
+              pr_base_ref: null,
+              stack_number: null,
+              stack_position: null,
+              stack_size: null,
+            });
+
+      if (row === undefined) {
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'Session not found',
@@ -3474,45 +3613,61 @@ export const cliSessionsV2Router = createTRPCRouter({
         )
         .returning({ title: cli_sessions_v2.title });
 
+      const renamedTitle = updated?.title ?? title;
       if (!updated) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Session not found',
-        });
+        // A hosted chat that Session Sync owns has no retired row. The control plane writes the
+        // title override without creating a legacy row; a local CLI session never reaches here.
+        const renamed = await renameHostedSessionTitle(
+          ctx,
+          session.organization_id ?? null,
+          session_id,
+          title
+        );
+        if (!renamed) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Session not found',
+          });
+        }
       }
 
       if (session.cloud_agent_worktree_id)
         queueWorkspaceUpdates({ userId: ctx.user.id, organizationId: session.organization_id }, [
           session.cloud_agent_worktree_id,
         ]);
-      // Input title is validated non-empty; DB column is nullable so prefer input for notify.
-      // The rename is already committed: a refused or failed notify is reported, never undone.
-      after(async () => {
-        try {
-          await notifyCliSessionRenamed({
-            sessionId: session_id,
-            title,
-            organizationId: session.organization_id,
-            credential: await sessionIngestUserCredential(
-              ctx,
-              session.organization_id,
-              'renameNotify'
-            ),
-          });
-        } catch (error) {
-          const failure = renameNotifyFailure(error);
-          captureException(failure.report, {
-            tags: {
-              source: 'cli-sessions-v2-router',
-              endpoint: 'rename-notify',
-              ...failure.tags,
-            },
-            extra: { sessionId: session_id },
-          });
-        }
-      });
+      // A row-backed rename must reach the owning CLI through Session Ingest. A rowless hosted
+      // chat already committed the override in Session Sync, which is what its CLI reads; a
+      // legacy notify there could only answer 404.
+      if (updated) {
+        // Input title is validated non-empty; DB column is nullable so prefer input for notify.
+        // The rename is already committed: a refused or failed notify is reported, never undone.
+        after(async () => {
+          try {
+            await notifyCliSessionRenamed({
+              sessionId: session_id,
+              title,
+              organizationId: session.organization_id,
+              credential: await sessionIngestUserCredential(
+                ctx,
+                session.organization_id,
+                'renameNotify'
+              ),
+            });
+          } catch (error) {
+            const failure = renameNotifyFailure(error);
+            captureException(failure.report, {
+              tags: {
+                source: 'cli-sessions-v2-router',
+                endpoint: 'rename-notify',
+                ...failure.tags,
+              },
+              extra: { sessionId: session_id },
+            });
+          }
+        });
+      }
 
-      return { title: updated.title };
+      return { title: renamedTitle };
     }),
 
   /**
@@ -3539,6 +3694,9 @@ export const cliSessionsV2Router = createTRPCRouter({
       } catch (error) {
         if (error instanceof SessionShareTooLargeError) {
           throw new TRPCError({ code: 'PAYLOAD_TOO_LARGE', message: error.message, cause: error });
+        }
+        if (error instanceof SessionIngestNotFoundError) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
         }
         // The selected UTS arm keeps the worker's meaning: an auth denial is
         // UNAUTHORIZED and a 503 is retryable with its Retry-After.
@@ -3583,6 +3741,9 @@ export const cliSessionsV2Router = createTRPCRouter({
         }
         // The selected UTS arm keeps the worker's meaning: an auth denial is
         // UNAUTHORIZED and a 503 is retryable with its Retry-After.
+        if (error instanceof SessionIngestNotFoundError) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+        }
         if (
           error instanceof SessionIngestAuthDeniedError ||
           error instanceof SessionIngestUnavailableError

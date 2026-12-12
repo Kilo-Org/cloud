@@ -43,6 +43,12 @@ export const cloudAgentLiveStateUpdateSchema = z.discriminatedUnion('kind', [
       sandbox: z.unknown(),
     })
     .strict(),
+  z
+    .object({
+      kind: z.literal('roster'),
+      cloudAgentSessionId: cloudAgentSessionIdSchema,
+    })
+    .strict(),
 ]);
 export type CloudAgentLiveStateUpdate = z.infer<typeof cloudAgentLiveStateUpdateSchema>;
 
@@ -60,6 +66,36 @@ export const publishCloudAgentSessionLiveStateSchema = z
   .strict();
 export type PublishCloudAgentSessionLiveStateParams = z.infer<
   typeof publishCloudAgentSessionLiveStateSchema
+>;
+
+/**
+ * The identity the Cloud Agent producer publication carries over its HTTP transport. It is the
+ * Session DO's own registration, so the receiver can prove the exact owner, both session ids, the
+ * tenant and the workspace instead of trusting the frame's routing fields alone. The retired
+ * binding passed only the owner; a loopback caller of that binding did not have to be Cloud Agent
+ * Next, which is why the HTTP route demands its own STS workload scope.
+ */
+export const cloudAgentLiveStateIdentitySchema = z
+  .object({
+    kiloUserId: z.string().min(1).max(256),
+    kiloSessionId: z.string().min(1).max(256),
+    cloudAgentSessionId: cloudAgentSessionIdSchema,
+    organizationId: z.string().min(1).max(256).nullable(),
+    /** The workspace whose sandbox and roster this session belongs to; null when standalone. */
+    worktreeId: z.string().min(1).max(256).nullable(),
+  })
+  .strict();
+export type CloudAgentLiveStateIdentity = z.infer<typeof cloudAgentLiveStateIdentitySchema>;
+
+export const publishCloudAgentLiveStateRequestSchema = z
+  .object({
+    version: z.literal(1),
+    identity: cloudAgentLiveStateIdentitySchema,
+    update: cloudAgentLiveStateUpdateSchema,
+  })
+  .strict();
+export type PublishCloudAgentLiveStateRequest = z.infer<
+  typeof publishCloudAgentLiveStateRequestSchema
 >;
 
 /**
@@ -106,3 +142,20 @@ export const cloudSandboxStatusEventSchema = z.object({
   sandbox: z.unknown().optional(),
 });
 export type CloudSandboxStatusEvent = z.infer<typeof cloudSandboxStatusEventSchema>;
+
+/**
+ * A tenant-scoped roster read trigger. A hosted chat has no legacy row, so a
+ * session event about the chat cannot add it to or remove it from the sidebar;
+ * this frame tells one tenant's roster to read its own exact list when a hosted
+ * summary becomes readable. It carries the authorized workspace, not a session
+ * id: the workspace sidebar refreshes its own hosted summary and tab read for
+ * that workspace, while the remote CLI roster reads by tenant. The read is the
+ * authority in both cases.
+ */
+export const cloudRosterChangedEventSchema = z.object({
+  v: z.literal(1),
+  organizationId: z.string().nullable(),
+  /** The session's workspace; null or absent for a standalone chat. */
+  worktreeId: z.string().nullable().optional(),
+});
+export type CloudRosterChangedEvent = z.infer<typeof cloudRosterChangedEventSchema>;

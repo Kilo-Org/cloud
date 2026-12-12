@@ -7,6 +7,7 @@ import {
   SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { createSessionSyncInternalClient } from '@kilocode/worker-utils/session-sync-internal-client';
+import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { readStsToken, type StsBinding } from '@kilocode/worker-utils/sts-sender';
 import {
   fetchNativeSnapshot,
@@ -283,6 +284,44 @@ export async function readHostedShareTranscript(
     };
   } catch {
     return { kind: 'unavailable', reason: 'read_failed' };
+  }
+}
+
+/**
+ * One hosted session's summary, including its tenant and Cloud Agent binding. A rowless hosted
+ * chat (no legacy row) is resolved through this index: the summary is the authority for its
+ * tenant and existence. `null` means the session is not a hosted Session Sync session or the
+ * index could not answer.
+ */
+export async function readHostedSessionSummary(
+  env: HostedShareEnv,
+  identity: { userId: string; sessionId: string },
+  ctx?: SecretsExecutionContext
+): Promise<SessionSummary | null> {
+  const binding = env.SESSION_SYNC;
+  if (binding === undefined || !mintsTokens(env.STS)) return null;
+  try {
+    const read = await readStsToken(
+      env.STS,
+      {
+        audience: STS_SESSION_SYNC_SUMMARIES_READ.audience,
+        scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
+      },
+      ctx
+    );
+    if (read.kind !== 'token') return null;
+    const client = createSessionSyncInternalClient({
+      origin: SESSION_SYNC_ORIGIN,
+      token: read.token,
+      fetch: (input, init) => binding.fetch(input, init),
+    });
+    const summary = await client.lookupSession(identity.userId, {
+      version: 1,
+      sessionID: identity.sessionId,
+    });
+    return summary.ok ? summary.value : null;
+  } catch {
+    return null;
   }
 }
 

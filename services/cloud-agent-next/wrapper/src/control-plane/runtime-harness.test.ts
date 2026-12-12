@@ -21,6 +21,16 @@ describe('runtime harness selection', () => {
     expect(JSON.parse(result.KILO_CONFIG_CONTENT).websearch).toEqual({ provider });
     expect(result[CLOUD_WEB_SEARCH_PROVIDER_ENV]).toBeUndefined();
   });
+  it('keeps the restore target out of the v2 CLI environment', () => {
+    const env = {
+      KILO_SESSION_INGEST_URL: 'https://ingest.example.test',
+      KILO_CONFIG_CONTENT: '{}',
+    };
+    const result = kilo2RuntimeEnvironment(env);
+
+    expect(result.KILO_SESSION_INGEST_URL).toBeUndefined();
+    expect(env.KILO_SESSION_INGEST_URL).toBe('https://ingest.example.test');
+  });
   it('applies the personal opt-out as inline v2 config', () => {
     const env = { [CLOUD_WEB_SEARCH_DISABLED_ENV]: '1', KILO_CONFIG_CONTENT: '{}' };
     const result = kilo2RuntimeEnvironment(env);

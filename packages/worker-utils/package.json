@@ -117,7 +117,10 @@
     "./aws-onboarding": "./src/aws-onboarding.ts",
     "./aws-onboarding-api": "./src/aws-onboarding-api.ts",
     "./aws-ec2": "./src/aws-ec2.ts",
-    "./aws-ec2-client": "./src/aws-ec2-client.ts"
+    "./aws-ec2-client": "./src/aws-ec2-client.ts",
+    "./cloud-agent-hosted-common": "./src/cloud-agent-hosted-common.ts",
+    "./cloud-agent-worktree-db": "./src/cloud-agent-worktree-db.ts",
+    "./cloud-agent-hosted-session-db": "./src/cloud-agent-hosted-session-db.ts"
   },
   "scripts": {
     "test": "vitest run",

@@ -140,6 +140,9 @@ export function kilo2RuntimeEnvironment(env: Record<string, string>): Record<str
   // V1 disables background subagents; V2 uses its native default.
   delete runtimeEnv.KILO_EXPERIMENTAL_BACKGROUND_SUBAGENTS;
   delete runtimeEnv.KILO_CLOUD_WAKEUP_PLUGIN;
+  // The wrapper's v1 harness restore reads this target, but the v2 CLI syncs natively and must
+  // never reach the retired ingest plane. The wrapper process keeps its copy for the restore.
+  delete runtimeEnv.KILO_SESSION_INGEST_URL;
   delete runtimeEnv[CLOUD_WEB_SEARCH_DISABLED_ENV];
   delete runtimeEnv[CLOUD_WEB_SEARCH_PROVIDER_ENV];
   return runtimeEnv;

@@ -55,6 +55,22 @@ vi.mock('../../balance-validation.js', async importOriginal => ({
 vi.mock('@kilocode/worker-utils/kilo-token-auth', () => ({
   findKiloUserPepper: vi.fn(async () => ({ pepper: null, blocked: false })),
 }));
+vi.mock('../../session-sync-root-sessions.js', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveHostedRootSessionForKiloSession: async (
+    _env: unknown,
+    _ctx: unknown,
+    params: { userId: string; kiloSessionId: string; organizationId?: string | null }
+  ) => {
+    const resolved = await resolveRoot(params.organizationId ?? null, {
+      kiloUserId: params.userId,
+      kiloSessionId: params.kiloSessionId,
+    });
+    return resolved === null || resolved === undefined
+      ? { kind: 'missing' }
+      : { kind: 'found', cloudAgentSessionId: resolved.cloudAgentSessionId };
+  },
+}));
 
 const { authMiddleware } = await import('../../middleware/auth.js');
 const { balanceMiddleware } = await import('../../middleware/balance.js');
@@ -130,7 +146,6 @@ async function env(overrides: Partial<Env> = {}) {
     ENVIRONMENT: 'development',
     UTS_FEED: (await fixture).feed,
     KILOCODE_BACKEND_BASE_URL: 'https://web.test',
-    SESSION_INGEST: { resolveTenantCloudAgentRootSession: resolveRoot },
     SANDBOX_SESSION: {
       idFromName: vi.fn((name: string) => name),
       get: vi.fn(() => ({ getTurnResult })),

@@ -226,7 +226,6 @@ async function installSandbox(
       WORKER_URL: 'https://control.test',
       KILOCODE_BACKEND_BASE_URL: 'https://control.test',
       KILO_OPENROUTER_BASE: 'https://control.test',
-      KILO_SESSION_INGEST_URL: 'https://control.test',
     });
     installFakeRuntimeProxyPeer(instance);
     Object.assign(instance, { createProviderAdapter: () => provider, provider });
@@ -294,9 +293,18 @@ type GeneratedTitlePersist = {
 
 async function installGeneratedTitleFakes(
   stub: DurableObjectStub<SandboxSessionV2>,
-  options: { aiRejects?: boolean; ingestRejects?: boolean } = {}
+  options: {
+    aiRejects?: boolean;
+    ingestRejects?: boolean;
+    identity?: { kiloId: string; sessionId: string };
+  } = {}
 ): Promise<void> {
   await runInDurableObject(stub, async (instance, state) => {
+    const metadata = await instance.getMetadata();
+    const identity = options.identity ?? {
+      kiloId: metadata?.auth.kiloSessionId ?? '',
+      sessionId: metadata?.identity.sessionId ?? '',
+    };
     await state.storage.put(GENERATED_TITLE_AI_CALLS_KEY, []);
     await state.storage.put(GENERATED_TITLE_PERSISTS_KEY, []);
     await state.storage.put(LIST_STATUS_PUBLISHES_KEY, []);
@@ -310,27 +318,112 @@ async function installGeneratedTitleFakes(
         return { response: 'Generated title' };
       },
     };
-    const SESSION_INGEST = {
-      async publishCloudAgentSessionStatus(update: PublishCloudAgentSessionStatusParams) {
-        const updates =
-          (await state.storage.get<PublishCloudAgentSessionStatusParams[]>(
-            LIST_STATUS_PUBLISHES_KEY
-          )) ?? [];
-        await state.storage.put(LIST_STATUS_PUBLISHES_KEY, [...updates, update]);
+    const summary = (title: string | null) => ({
+      sessionID: identity.kiloId,
+      tenant: { type: 'user' as const, id: USER_ID },
+      title,
+      status: 'idle',
+      statusUpdatedAt: null,
+      createdAt: 1,
+      updatedAt: 1,
+      lastActivityAt: 1,
+      cloudAgentSessionId: identity.sessionId,
+      createdOnPlatform: 'cloud-agent-web',
+    });
+    const binding = (title: string | null, deleted = false) => ({
+      session: {
+        sessionID: identity.kiloId,
+        tenant: { type: 'user' as const, id: USER_ID },
+        creatorID: USER_ID,
+        producerEpoch: 1,
+        hostedAllocationID: null,
+        sourceID: null,
+        retentionPolicy: 'hosted_explicit' as const,
+        cloudAgentSessionId: identity.sessionId,
+        createdOnPlatform: 'cloud-agent-web',
+        title,
+        deleted,
+        deletedAt: deleted ? Date.now() : null,
       },
-      async canGenerateTitleForCloudAgent() {
-        return true;
+    });
+    const SESSION_SYNC = {
+      async fetch(input: RequestInfo | URL, init?: RequestInit) {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        if (request.method === 'POST' && url.pathname.endsWith('/sessions/lookup')) {
+          return Response.json(summary(null));
+        }
+        if (request.method === 'PATCH' && url.pathname.endsWith('/metadata')) {
+          const body = (await request.json()) as {
+            status?: string | null;
+            activityAt?: number;
+            title?: string | null;
+            generatedTitle?: string;
+          };
+          const title = body.generatedTitle ?? body.title ?? null;
+          // A title-only update is not a status publication; recording it would make a late
+          // generated title look like the current status.
+          if (body.status !== undefined || body.activityAt !== undefined) {
+            const update = {
+              sessionId: identity.kiloId,
+              kiloUserId: USER_ID,
+              cloudAgentSessionId: identity.sessionId,
+              ...(body.status === undefined ? {} : { status: body.status ?? 'idle' }),
+              transitionId: '01J00000000000000000000000',
+              occurredAt: new Date().toISOString(),
+              ...(body.activityAt === undefined
+                ? {}
+                : { lastActivityAt: new Date(body.activityAt).toISOString() }),
+              ...(title === null
+                ? {}
+                : { rename: { title, transitionId: '01J00000000000000000000000' } }),
+            };
+            const updates =
+              (await state.storage.get<Record<string, unknown>[]>(LIST_STATUS_PUBLISHES_KEY)) ?? [];
+            await state.storage.put(LIST_STATUS_PUBLISHES_KEY, [...updates, update]);
+          }
+          if (title !== null && title !== 'Renamed') {
+            const persists =
+              (await state.storage.get<GeneratedTitlePersist[]>(GENERATED_TITLE_PERSISTS_KEY)) ??
+              [];
+            persists.push({
+              sessionId: identity.kiloId,
+              kiloUserId: USER_ID,
+              cloudAgentSessionId: identity.sessionId,
+              title,
+            });
+            await state.storage.put(GENERATED_TITLE_PERSISTS_KEY, persists);
+          }
+          if (options.ingestRejects === true) {
+            return Response.json({ error: { code: 'unavailable' } }, { status: 503 });
+          }
+          return Response.json(binding(title));
+        }
+        return new Response('SESSION_SYNC route is not modeled', { status: 501 });
       },
-      async setGeneratedTitleForCloudAgent(params: GeneratedTitlePersist) {
-        const persists =
-          (await state.storage.get<GeneratedTitlePersist[]>(GENERATED_TITLE_PERSISTS_KEY)) ?? [];
-        persists.push(params);
-        await state.storage.put(GENERATED_TITLE_PERSISTS_KEY, persists);
-        if (options.ingestRejects === true) throw new Error('persistence rejected');
-        return { applied: true };
+      connect() {
+        throw new Error('connect is not implemented on the test SESSION_SYNC double');
       },
     };
-    Object.assign(instance.env, { AI, SESSION_INGEST });
+    const STS = {
+      async mintTokens(request: { tokens: Array<{ audience: string; scope: string }> }) {
+        return {
+          status: 'ok' as const,
+          tokens: request.tokens.map(token => ({
+            status: 'issued' as const,
+            audience: token.audience,
+            scope: token.scope,
+            token: 'test-session-sync-token',
+            jti: 'test-session-sync-jti',
+            expiresAt: Math.floor(Date.now() / 1000) + 600,
+          })),
+        };
+      },
+      async getBundle() {
+        throw new Error('getBundle is not modeled by the test STS double');
+      },
+    };
+    Object.assign(instance.env, { AI, SESSION_SYNC, STS });
   });
 }
 
@@ -374,7 +467,7 @@ async function setupGeneratedTitleSession(
   await runInDurableObject(stub, instance => {
     instance.sandboxPeerFor = () => peer;
   });
-  await installGeneratedTitleFakes(stub, options);
+  await installGeneratedTitleFakes(stub, { ...options, identity: { kiloId, sessionId } });
   return {
     peer,
     stub,
@@ -387,6 +480,10 @@ async function setupGeneratedTitleSession(
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  // Durable Object bindings are shared in the Workers test runtime. A test that installs a
+  // Session Sync or STS double must not leak it into the next one.
+  delete (env as unknown as { SESSION_SYNC?: unknown }).SESSION_SYNC;
+  delete (env as unknown as { STS?: unknown }).STS;
   await reset();
 });
 
@@ -722,469 +819,6 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     }
   );
 
-  it('publishes background status for preparation, input waits, answers, completion, and failure without a chat socket', async () => {
-    const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
-      await setupGeneratedTitleSession();
-    const readPublished = () =>
-      runInDurableObject(
-        stub,
-        async (_instance, state) =>
-          (await state.storage.get<PublishCloudAgentSessionStatusParams[]>(
-            LIST_STATUS_PUBLISHES_KEY
-          )) ?? []
-      );
-    const expectStatus = (status: string) =>
-      waitFor(async () => {
-        expect((await readPublished()).at(-1)).toMatchObject({
-          sessionId: kiloId,
-          cloudAgentSessionId: sessionId,
-          kiloUserId: USER_ID,
-          status,
-        });
-      });
-    const firstMessage = messageId();
-    await stub.createSessionWithInitialAdmission({
-      metadata: sessionMetadata,
-      sandboxSelection,
-      message: promptPayload(firstMessage),
-    });
-    await expectStatus('busy');
-    peer.prepareView = peer.view('ready');
-    await stub.onRoute(peer.view('ready'));
-    await stub.onEvents({
-      events: [
-        { type: 'session.status', properties: { sessionID: kiloId, status: { type: 'busy' } } },
-      ],
-    });
-    await stub.onEvents({
-      events: [
-        {
-          type: 'question.asked',
-          properties: { id: 'question-1', sessionID: kiloId, questions: [] },
-        },
-      ],
-    });
-    await expectStatus('question');
-    await stub.answer({
-      sessionId,
-      reply: { action: 'answer', questionId: 'question-1', answers: [['continue']] },
-    });
-    await expectStatus('busy');
-    await stub.onEvents({
-      events: [{ type: 'permission.asked', properties: { id: 'permission-1', sessionID: kiloId } }],
-    });
-    await expectStatus('permission');
-    await stub.onEvents({
-      events: [
-        {
-          type: 'permission.replied',
-          properties: { requestID: 'permission-1', sessionID: kiloId },
-        },
-      ],
-    });
-    await expectStatus('busy');
-    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessage });
-    await expectStatus('idle');
-    const secondMessage = messageId();
-    await stub.send(promptPayload(secondMessage));
-    await expectStatus('busy');
-    await stub.onOutcome({
-      sessionId,
-      status: 'failed',
-      reason: 'no_progress',
-      lastMessageId: secondMessage,
-    });
-    await expectStatus('failed');
-    await stub.send(promptPayload(messageId()));
-    await expectStatus('busy');
-    await stub.stop();
-    await expectStatus('idle');
-    const updates = await readPublished();
-    expect(updates[0]?.status).toBe('busy');
-    expect(
-      updates.every(
-        (update, index) => index === 0 || update.transitionId > updates[index - 1].transitionId
-      )
-    ).toBe(true);
-  });
-
-  it('publishes Kilo v2 transcript activity and native renames with the list status', async () => {
-    const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
-      await setupGeneratedTitleSession();
-    const readTransitionId = () =>
-      runInDurableObject(
-        stub,
-        (_instance, state) =>
-          state.storage.kv.get<{ update: { transitionId: string } }>('session_list_status')?.update
-            .transitionId
-      );
-    const source = (title?: string, id = kiloId) => ({
-      version: 'v2',
-      session: {
-        id,
-        location: { directory: '/workspace/app' },
-        ...(title === undefined ? {} : { title }),
-        time: { created: 1, updated: 2 },
-      },
-    });
-    const firstMessage = messageId();
-    await stub.createSessionWithInitialAdmission({
-      metadata: sessionMetadata,
-      sandboxSelection,
-      message: promptPayload(firstMessage),
-    });
-    peer.prepareView = peer.view('ready');
-    await stub.onRoute(peer.view('ready'));
-    const answeredFrom = Date.now();
-    await stub.onEvents({
-      events: [
-        {
-          type: 'conversation.source',
-          properties: {
-            sessionID: kiloId,
-            source: source('New session - 2026-01-01T00:00:00.000Z'),
-          },
-        },
-        {
-          type: 'conversation.message.updated',
-          properties: {
-            sessionID: kiloId,
-            source: source(),
-            message: {
-              id: 'msg_v2_answer',
-              type: 'assistant',
-              time: { created: 1 },
-              content: [{ type: 'text', text: 'Writing response' }],
-            },
-          },
-        },
-        {
-          type: 'conversation.source',
-          properties: { sessionID: kiloId, source: source('Renamed by the agent') },
-        },
-      ],
-    });
-    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessage });
-    await waitFor(async () => {
-      const published = await runInDurableObject(
-        stub,
-        async (_instance, state) =>
-          (await state.storage.get<PublishCloudAgentSessionStatusParams[]>(
-            LIST_STATUS_PUBLISHES_KEY
-          )) ?? []
-      );
-      // The rename forces its own snapshot and leaves the snapshots after its delivery.
-      expect(published).toContainEqual(
-        expect.objectContaining({
-          sessionId: kiloId,
-          rename: expect.objectContaining({ title: 'Renamed by the agent' }),
-        })
-      );
-      const latest = published.at(-1);
-      expect(latest).toMatchObject({ sessionId: kiloId, status: 'idle' });
-      expect(Date.parse(latest?.lastActivityAt ?? '')).toBeGreaterThanOrEqual(answeredFrom);
-    });
-
-    // Neither a repeated v2 source nor a v1 session update, whose CLI reports
-    // its own titles, is a rename to publish.
-    const settled = await readTransitionId();
-    await stub.onEvents({
-      events: [
-        {
-          type: 'conversation.source',
-          properties: { sessionID: kiloId, source: source('Renamed by the agent') },
-        },
-        {
-          type: 'session.updated',
-          properties: { info: { id: kiloId, title: 'A title the CLI reports itself' } },
-        },
-      ],
-    });
-    expect(await readTransitionId()).toBe(settled);
-
-    // A root event whose source names another session is never stored, so it is no rename.
-    await stub.onEvents({
-      events: [
-        {
-          type: 'conversation.source',
-          properties: {
-            sessionID: kiloId,
-            source: source('A title from another session', 'ses_another_session'),
-          },
-        },
-      ],
-    });
-    expect(await readTransitionId()).toBe(settled);
-  });
-
-  it('publishes the Kilo v2 session card summary and cost total with the list status', async () => {
-    const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
-      await setupGeneratedTitleSession();
-    const readPublished = () =>
-      runInDurableObject(
-        stub,
-        async (_instance, state) =>
-          (await state.storage.get<PublishCloudAgentSessionStatusParams[]>(
-            LIST_STATUS_PUBLISHES_KEY
-          )) ?? []
-      );
-    const source = {
-      version: 'v2',
-      session: {
-        id: kiloId,
-        location: { directory: '/workspace/app' },
-        time: { created: 1, updated: 2 },
-      },
-    };
-    const native = (message: Record<string, unknown>) => ({
-      type: 'conversation.message.updated',
-      properties: { sessionID: kiloId, source, message },
-    });
-    const firstMessage = messageId();
-    await stub.createSessionWithInitialAdmission({
-      metadata: sessionMetadata,
-      sandboxSelection,
-      message: promptPayload(firstMessage),
-    });
-    peer.prepareView = peer.view('ready');
-    await stub.onRoute(peer.view('ready'));
-    await stub.onEvents({
-      events: [
-        native({ id: 'msg_v2_first_prompt', type: 'user', time: { created: 1 }, text: 'hello' }),
-        native({
-          id: 'msg_v2_first_answer',
-          type: 'assistant',
-          time: { created: 2 },
-          cost: 0.25,
-          content: [
-            {
-              type: 'tool',
-              id: 'call_plan',
-              name: 'todowrite',
-              state: {
-                status: 'completed',
-                input: {
-                  todos: [
-                    { content: 'Read the code', status: 'completed' },
-                    { content: 'Write the tests', status: 'in_progress' },
-                  ],
-                },
-              },
-            },
-            {
-              type: 'tool',
-              id: 'call_edit',
-              name: 'edit',
-              state: { status: 'running', input: { filePath: '/workspace/app/src/index.ts' } },
-            },
-          ],
-        }),
-      ],
-    });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        sessionId: kiloId,
-        status: 'busy',
-        liveSummary: {
-          step: { verb: 'editing', target: 'index.ts' },
-          plan: { done: 1, total: 2, current: 'Write the tests' },
-          changes: null,
-          failure: null,
-        },
-        totalCostMicrodollars: 250_000,
-      });
-    });
-    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessage });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        status: 'idle',
-        liveSummary: { step: null, plan: null, changes: null, failure: null },
-        totalCostMicrodollars: 250_000,
-      });
-    });
-
-    // The next turn fails at the provider: the finished turn keeps its failure and the cost grows.
-    const secondMessage = messageId();
-    await stub.send(promptPayload(secondMessage));
-    await stub.onEvents({
-      events: [
-        native({ id: 'msg_v2_second_prompt', type: 'user', time: { created: 3 }, text: 'again' }),
-        native({
-          id: 'msg_v2_second_answer',
-          type: 'assistant',
-          time: { created: 4, completed: 5 },
-          cost: 0.5,
-          error: { type: 'provider.internal', message: 'overloaded' },
-        }),
-      ],
-    });
-    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: secondMessage });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        status: 'idle',
-        liveSummary: { step: null, plan: null, changes: null, failure: { kind: 'provider' } },
-        totalCostMicrodollars: 750_000,
-      });
-    });
-
-    // A background command's completion opens the next turn with a busy status and no root user
-    // message: the working snapshot must not carry the failure of the turn before it.
-    await stub.onEvents({
-      events: [
-        { type: 'session.status', properties: { sessionID: kiloId, status: { type: 'busy' } } },
-      ],
-    });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        status: 'busy',
-        liveSummary: { step: null, plan: null, changes: null, failure: null },
-        totalCostMicrodollars: 750_000,
-      });
-    });
-  });
-
-  it('opens a Kilo v2 turn without a user message without the step and plan of the last one', async () => {
-    const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
-      await setupGeneratedTitleSession();
-    const readPublished = () =>
-      runInDurableObject(
-        stub,
-        async (_instance, state) =>
-          (await state.storage.get<PublishCloudAgentSessionStatusParams[]>(
-            LIST_STATUS_PUBLISHES_KEY
-          )) ?? []
-      );
-    const source = {
-      version: 'v2',
-      session: {
-        id: kiloId,
-        location: { directory: '/workspace/app' },
-        time: { created: 1, updated: 2 },
-      },
-    };
-    const native = (message: Record<string, unknown>) => ({
-      type: 'conversation.message.updated',
-      properties: { sessionID: kiloId, source, message },
-    });
-    const status = (type: string, details: Record<string, unknown> = {}) => ({
-      type: 'session.status',
-      properties: { sessionID: kiloId, status: { type, ...details } },
-    });
-    const working = (id: string, created: number, tool: Record<string, unknown>) =>
-      native({
-        id,
-        type: 'assistant',
-        time: { created },
-        content: [
-          {
-            type: 'tool',
-            id: `call_plan_${created}`,
-            name: 'todowrite',
-            state: {
-              status: 'completed',
-              input: {
-                todos: [
-                  { content: 'Read the code', status: 'completed' },
-                  { content: 'Write the tests', status: 'in_progress' },
-                ],
-              },
-            },
-          },
-          tool,
-        ],
-      });
-    const firstMessage = messageId();
-    await stub.createSessionWithInitialAdmission({
-      metadata: sessionMetadata,
-      sandboxSelection,
-      message: promptPayload(firstMessage),
-    });
-    peer.prepareView = peer.view('ready');
-    await stub.onRoute(peer.view('ready'));
-    await stub.onEvents({
-      events: [
-        status('busy'),
-        native({ id: 'msg_v2_prompt', type: 'user', time: { created: 1 }, text: 'hello' }),
-        working('msg_v2_answer', 2, {
-          type: 'tool',
-          id: 'call_edit',
-          name: 'edit',
-          state: { status: 'running', input: { filePath: '/workspace/app/src/index.ts' } },
-        }),
-      ],
-    });
-    await stub.onEvents({ events: [status('idle')] });
-    await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessage });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        status: 'idle',
-        liveSummary: { step: null, plan: null },
-      });
-    });
-
-    // A background command's completion opens the next turn with a synthetic notice.
-    const notice = (id: string, created: number) =>
-      native({ id, type: 'synthetic', time: { created }, text: 'Command completed' });
-    await stub.onEvents({
-      events: [
-        notice('msg_v2_first_notice', 3),
-        status('busy'),
-        working('msg_v2_first_notice_answer', 4, {
-          type: 'tool',
-          id: 'call_grep',
-          name: 'grep',
-          state: { status: 'running', input: { pattern: 'TODO' } },
-        }),
-      ],
-    });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        status: 'busy',
-        liveSummary: {
-          step: { verb: 'searching', target: 'TODO' },
-          plan: { done: 1, total: 2, current: 'Write the tests' },
-        },
-      });
-    });
-
-    // The previous turn ends, and a list tool named with the CLI's filePath spelling opens
-    // the next one: the card resolves the basename the same way an edit does.
-    await stub.onEvents({ events: [status('idle')] });
-    await stub.onEvents({
-      events: [
-        notice('msg_v2_list_notice', 6),
-        status('busy'),
-        working('msg_v2_list_answer', 7, {
-          type: 'tool',
-          id: 'call_list',
-          name: 'list',
-          state: { status: 'running', input: { filePath: '/workspace/app/src/index.ts' } },
-        }),
-      ],
-    });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        status: 'busy',
-        liveSummary: { step: { verb: 'searching', target: 'index.ts' } },
-      });
-    });
-
-    // That turn ends and another completion opens the next one in the same delivery, so no
-    // snapshot sees the root idle; the next snapshot must not carry the finished turn's work.
-    await stub.onEvents({
-      events: [status('idle'), notice('msg_v2_second_notice', 5), status('busy')],
-    });
-    await stub.onEvents({
-      events: [status('retry', { attempt: 1, message: 'overloaded', next: 6 })],
-    });
-    await waitFor(async () => {
-      expect((await readPublished()).at(-1)).toMatchObject({
-        status: 'retry',
-        liveSummary: { step: null, plan: null, changes: null, failure: null },
-      });
-    });
-  });
-
   it('leaves the Kilo v1 session card summary and cost to its ingest client', async () => {
     const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
       await setupGeneratedTitleSession();
@@ -1228,122 +862,6 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       }
     });
   });
-
-  it('accepts delivery when the runtime record has an invalid ingest session identity', async () => {
-    const { stub, peer, sessionMetadata, sandboxSelection } = await setupGeneratedTitleSession();
-    peer.prepareView = {
-      ...peer.view('ready'),
-      container: {
-        provider: 'cloudflare-containers',
-        sandboxId: 'sandbox-invalid-harness-id',
-        runtimeHarness: 'kilo2',
-      },
-    };
-    sessionMetadata.auth.kiloSessionId = 'legacy-session-id';
-    await expect(
-      stub.createSessionWithInitialAdmission({
-        metadata: sessionMetadata,
-        sandboxSelection,
-        message: promptPayload(messageId()),
-      })
-    ).resolves.toMatchObject({ success: true });
-    expect(peer.deliverCalls).toHaveLength(1);
-    expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'accepted' }] });
-    expect(
-      await runInDurableObject(stub, (_instance, state) =>
-        state.storage.get('session_runtime_harness')
-      )
-    ).toBeUndefined();
-  });
-
-  it.each(['unavailable', 'unmatched'] as const)(
-    'retries an %s harness record from the alarm after completion and eviction',
-    async failure => {
-      const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
-        await setupGeneratedTitleSession();
-      await runInDurableObject(stub, async (instance, state) => {
-        await state.storage.put(HARNESS_RECORDS_KEY, []);
-        Object.assign(instance.env.SESSION_INGEST, {
-          async recordCloudAgentSessionHarness(params: RecordCloudAgentSessionHarnessParams) {
-            const records =
-              (await state.storage.get<RecordCloudAgentSessionHarnessParams[]>(
-                HARNESS_RECORDS_KEY
-              )) ?? [];
-            await state.storage.put(HARNESS_RECORDS_KEY, [...records, params]);
-            if (records.length === 0) {
-              if (failure === 'unavailable') throw new Error('ingest unavailable');
-              return false;
-            }
-            return true;
-          },
-        });
-      });
-      const readRecords = () =>
-        runInDurableObject(
-          stub,
-          async (_instance, state) =>
-            (await state.storage.get<RecordCloudAgentSessionHarnessParams[]>(
-              HARNESS_RECORDS_KEY
-            )) ?? []
-        );
-      peer.prepareView = {
-        state: 'ready',
-        attemptId: peer.attemptId,
-        container: {
-          provider: 'cloudflare-containers',
-          sandboxId: 'sandbox-harness',
-          runtimeHarness: 'kilo2',
-        },
-      };
-      const expected = {
-        sessionId: kiloId,
-        kiloUserId: USER_ID,
-        cloudAgentSessionId: sessionId,
-        runtimeHarness: 'kilo2',
-      };
-
-      const firstMessage = messageId();
-      await stub.createSessionWithInitialAdmission({
-        metadata: sessionMetadata,
-        sandboxSelection,
-        message: promptPayload(firstMessage),
-      });
-      await waitFor(async () => expect(await readRecords()).toEqual([expected]));
-
-      await stub.onOutcome({ sessionId, status: 'completed', lastMessageId: firstMessage });
-      await waitFor(async () => {
-        const pending = await runInDurableObject(stub, (_instance, state) =>
-          state.storage.get<{ dueAt: number }>('session_runtime_harness')
-        );
-        expect(pending?.dueAt).toBeGreaterThan(Date.now());
-      });
-      await evictAllDurableObjects();
-      await installGeneratedTitleFakes(stub);
-      await runInDurableObject(stub, async (instance, state) => {
-        instance.sandboxPeerFor = () => peer;
-        Object.assign(instance.env.SESSION_INGEST, {
-          async recordCloudAgentSessionHarness(params: RecordCloudAgentSessionHarnessParams) {
-            const records =
-              (await state.storage.get<RecordCloudAgentSessionHarnessParams[]>(
-                HARNESS_RECORDS_KEY
-              )) ?? [];
-            await state.storage.put(HARNESS_RECORDS_KEY, [...records, params]);
-            return true;
-          },
-        });
-        const pending = await state.storage.get<{ dueAt: number }>('session_runtime_harness');
-        if (pending === undefined) throw new Error('Expected a durable harness obligation');
-        await state.storage.put('session_runtime_harness', { ...pending, dueAt: Date.now() - 1 });
-        await instance.alarm();
-      });
-      await waitFor(async () => expect(await readRecords()).toEqual([expected, expected]));
-
-      await runInDurableObject(stub, instance => instance.alarm());
-      expect(await stub.getSession()).toMatchObject({ messages: [{ state: 'completed' }] });
-      expect(peer.deliverCalls).toHaveLength(1);
-      expect(await readRecords()).toEqual([expected, expected]);
-    }
-  );
 
   it('does not publish idle for registration alone, but still publishes autonomous native work', async () => {
     const { stub, kiloId, sessionMetadata, sandboxSelection } = await setupGeneratedTitleSession();
@@ -1427,121 +945,6 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     });
   });
 
-  it('serializes publication alarm re-arming behind an in-flight answer', async () => {
-    const { stub, peer, sessionId, kiloId, sessionMetadata, sandboxSelection } =
-      await setupGeneratedTitleSession();
-    peer.prepareView = peer.view('ready');
-    await stub.createSessionWithInitialAdmission({
-      metadata: sessionMetadata,
-      sandboxSelection,
-      message: promptPayload(messageId()),
-    });
-    await waitFor(async () => {
-      const pending = await runInDurableObject(stub, (_instance, state) =>
-        state.storage.get<{ dueAt: number | null }>('session_list_status')
-      );
-      expect(pending?.dueAt).toBeNull();
-    });
-    await runInDurableObject(stub, async (instance, state) => {
-      const publication = Promise.withResolvers<void>();
-      const publicationStarted = Promise.withResolvers<void>();
-      const answering = Promise.withResolvers<void>();
-      const answerStarted = Promise.withResolvers<void>();
-      let alarmWrites = 0;
-      Object.assign(instance.env.SESSION_INGEST, {
-        publishCloudAgentSessionStatus: async () => {
-          publicationStarted.resolve();
-          await publication.promise;
-        },
-      });
-      const setAlarm = state.storage.setAlarm.bind(state.storage);
-      vi.spyOn(state.storage, 'setAlarm').mockImplementation(async at => {
-        alarmWrites += 1;
-        await setAlarm(at);
-      });
-      peer.answer = async () => {
-        answerStarted.resolve();
-        await answering.promise;
-        return 'sent';
-      };
-      await instance.onEvents({
-        events: [
-          {
-            type: 'question.asked',
-            properties: { id: 'question-lock', sessionID: kiloId, questions: [] },
-          },
-        ],
-      });
-      await publicationStarted.promise;
-      const answer = instance.answer({
-        sessionId,
-        reply: { action: 'answer', questionId: 'question-lock', answers: [['continue']] },
-      });
-      try {
-        await answerStarted.promise;
-        const before = alarmWrites;
-        publication.resolve();
-        await waitFor(() => {
-          expect(
-            state.storage.kv.get<{ dueAt: number | null }>('session_list_status')?.dueAt
-          ).toBeNull();
-        });
-        expect(alarmWrites).toBe(before);
-      } finally {
-        publication.resolve();
-        answering.resolve();
-        await answer;
-      }
-      await instance.onEvents({
-        events: [
-          { type: 'session.status', properties: { sessionID: kiloId, status: { type: 'busy' } } },
-        ],
-      });
-      expect(alarmWrites).toBeGreaterThan(0);
-    });
-  });
-
-  it('retains a failed status publication for alarm delivery without failing admission', async () => {
-    const { stub, sessionMetadata, sandboxSelection } = await setupGeneratedTitleSession();
-    await runInDurableObject(stub, instance => {
-      Object.assign(instance.env.SESSION_INGEST, {
-        publishCloudAgentSessionStatus: async () => {
-          throw new Error('metadata unavailable');
-        },
-      });
-    });
-    await expect(
-      stub.createSessionWithInitialAdmission({
-        metadata: sessionMetadata,
-        sandboxSelection,
-        message: promptPayload(messageId()),
-      })
-    ).resolves.toMatchObject({ success: true });
-    await waitFor(async () => {
-      const pending = await runInDurableObject(stub, (_instance, state) =>
-        state.storage.get<{ dueAt: number }>('session_list_status')
-      );
-      expect(pending?.dueAt).toBeGreaterThan(Date.now());
-    });
-    await evictAllDurableObjects();
-    await installGeneratedTitleFakes(stub);
-    await runInDurableObject(stub, async (instance, state) => {
-      const pending = await state.storage.get<{
-        update: PublishCloudAgentSessionStatusParams;
-        dueAt: number;
-      }>('session_list_status');
-      if (pending === undefined) throw new Error('Expected a durable status obligation');
-      await state.storage.put('session_list_status', { ...pending, dueAt: Date.now() - 1 });
-      await instance.alarm();
-    });
-    await waitFor(async () => {
-      const updates = await runInDurableObject(stub, (_instance, state) =>
-        state.storage.get<PublishCloudAgentSessionStatusParams[]>(LIST_STATUS_PUBLISHES_KEY)
-      );
-      expect(updates?.at(-1)?.status).toBe('busy');
-    });
-  });
-
   it.each(
     ([undefined, 'unrestricted', 'allowlist'] as const).flatMap(egressMode =>
       [undefined, false, true].map(egressAudit => ({ egressMode, egressAudit }))
@@ -1602,150 +1005,6 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       expect((await readRegistration(stub))?.sandboxSelection?.egressAudit).toBe(egressAudit);
     }
   );
-
-  it('does not republish a prepared bot session when a delayed registration follows deletion', async () => {
-    const sessionId = newSessionId();
-    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
-    const registered = metadata({
-      sessionId,
-      kiloSessionId: kiloSessionId(),
-      sandboxId: await generateSandboxId(sessionId),
-      kiloToken: 'fixture-runtime-token',
-    });
-    const initialMessageId = messageId();
-    const input = {
-      metadata: {
-        ...registered,
-        auth: { ...registered.auth, botRuntime: true as const },
-        initialMessage: {
-          id: initialMessageId,
-          turn: { type: 'prompt' as const, prompt: 'Original' },
-        },
-      },
-      sandboxSelection: { provider: 'cloudflare-containers' as const },
-    };
-    const ownership = {
-      sessionId: registered.auth.kiloSessionId,
-      cloudAgentSessionId: sessionId,
-      kiloUserId: USER_ID,
-      organizationId: ORG_ID,
-      createdOnPlatform: 'slack',
-    };
-    await runInDurableObject(stub, async (instance, state) => {
-      const { SESSION_INGEST } = instance.env;
-      const rows = new Set<string>();
-      const publish = vi.fn(async () => {
-        rows.add(ownership.sessionId);
-        return {
-          status: 'ready' as const,
-          clone: { sessionId: ownership.sessionId, copiedItemCount: 0 },
-        };
-      });
-      Object.assign(instance.env, {
-        SESSION_INGEST: { createSessionForCloudAgent: publish },
-      });
-      instance.sandboxPeerFor = () => null;
-      try {
-        const now = Math.floor(Date.now() / 1000);
-        const reservation = {
-          binding: {
-            grantId: crypto.randomUUID(),
-            subject: USER_ID,
-            target: `installation:${crypto.randomUUID()}` as const,
-            organizationId: ORG_ID,
-            purpose: 'slack-bot' as const,
-          },
-          sessionId: BOT_SESSION_ID.parse(sessionId),
-          deadline: now + 86_400,
-          kiloSessionId: registered.auth.kiloSessionId,
-          initialMessageId,
-          intentFingerprint: 'a'.repeat(64),
-        };
-        await state.storage.put('bot_runtime_reservation', reservation);
-        await state.storage.put('bot_runtime_lease', {
-          delegationId: crypto.randomUUID(),
-          token: registered.auth.kilocodeToken,
-          expiresAt: now + 300,
-          state: 'active',
-        });
-
-        const unavailableMcp = {
-          ...input,
-          metadata: {
-            ...input.metadata,
-            profile: {
-              mcpServers: {
-                local: {
-                  type: 'local' as const,
-                  command: ['true'],
-                  environment: {
-                    KEY: {
-                      algorithm: 'rsa-aes-256-gcm' as const,
-                      version: 1 as const,
-                      encryptedData: 'fixture-data',
-                      encryptedDEK: 'fixture-dek',
-                    },
-                  },
-                },
-              },
-            },
-          },
-        };
-        await expect(
-          instance.registerSessionFromMetadata(unavailableMcp, ownership)
-        ).resolves.toMatchObject({
-          success: false,
-          error: expect.stringMatching(/decrypt/i),
-        });
-        expect(rows.size).toBe(0);
-
-        const pause = Promise.withResolvers<void>();
-        const late = pause.promise.then(() =>
-          instance.registerSessionFromMetadata(input, ownership)
-        );
-        const first = instance.registerSessionFromMetadata(input, ownership);
-        const concurrent = instance.registerSessionFromMetadata(input, ownership);
-        await expect(first).resolves.toEqual({ success: true });
-        await expect(concurrent).resolves.toEqual({ success: true });
-        expect(rows.has(ownership.sessionId)).toBe(true);
-        expect(publish).toHaveBeenCalledTimes(1);
-        const changed = {
-          ...input,
-          metadata: {
-            ...input.metadata,
-            initialMessage: { ...input.metadata.initialMessage, id: messageId() },
-          },
-        };
-        await expect(
-          instance.registerSessionFromMetadata(changed, ownership)
-        ).resolves.toMatchObject({
-          success: false,
-          rejectionReason: 'intent_mismatch',
-        });
-        expect((await instance.getMetadata())?.initialMessage).toEqual(
-          input.metadata.initialMessage
-        );
-
-        await state.storage.put('bot_runtime_stop', 'revoked');
-        await instance.deleteSession();
-        rows.delete(ownership.sessionId);
-        pause.resolve();
-        await expect(late).resolves.toMatchObject({ success: false });
-        await expect(instance.reserveBotRuntime(reservation, 'fixture-launch')).resolves.toEqual({
-          kind: 'denied',
-        });
-        expect(await instance.getMetadata()).toBeNull();
-        expect(rows.size).toBe(0);
-        expect(publish).toHaveBeenCalledTimes(1);
-        expect(await state.storage.get('bot_launch_consumed')).toBe(true);
-        expect(await state.storage.get('bot_runtime_reservation')).toBeUndefined();
-        expect(await state.storage.get('bot_runtime_lease')).toBeUndefined();
-        expect(await state.storage.get('bot_runtime_stop')).toBeUndefined();
-      } finally {
-        Object.assign(instance.env, { SESSION_INGEST });
-      }
-    });
-  });
 
   it('revokes a stored bot reservation before acknowledging an absent personal delete', async () => {
     const sessionId = newSessionId();
@@ -1872,46 +1131,41 @@ describe('SandboxSessionV2 worker RPC surface', () => {
       organizationId: ORG_ID,
       createdOnPlatform: 'slack',
     };
+    let remainingRevokeFailures = phase === 'preparing' ? 0 : 1;
+    let revokeCalls = 0;
     const stopRequest = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      expect(url instanceof URL ? url.href : url).toBe(
-        `${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`
-      );
+      const href = url instanceof URL ? url.href : typeof url === 'string' ? url : url.url;
+      // The Session DO also publishes live state over HTTP; that call is not a delegation revoke.
+      // Its origin follows the deployment environment, so match the route path only.
+      if (new URL(href).pathname === '/internal/cloud-agent/live-state') {
+        return new Response(null, { status: 204 });
+      }
+      revokeCalls += 1;
+      expect(href).toBe(`${UTS_ENDPOINTS.development.issuer}/internal/delegations/revoke`);
       expect(init?.method).toBe('POST');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-sts');
       expect(init?.body).toBe(JSON.stringify({ delegation_id: delegationId }));
+      if (remainingRevokeFailures > 0) {
+        remainingRevokeFailures -= 1;
+        return new Response(null, { status: 503 });
+      }
       return new Response(null, { status: 204 });
     });
-    if (phase !== 'preparing')
-      stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
     await runInDurableObject(stub, async (instance, state) => {
-      const { STS, ENVIRONMENT, SESSION_INGEST } = instance.env;
-      const rows = new Set(issued ? [] : [ownership.sessionId]);
-      Object.assign(instance.env, {
-        SESSION_INGEST: {
-          async createSessionForCloudAgent() {
-            rows.add(ownership.sessionId);
-            return {
-              status: 'ready',
-              clone: { sessionId: ownership.sessionId, copiedItemCount: 0 },
-            };
-          },
-        },
-      });
+      const { STS, ENVIRONMENT } = instance.env;
       instance.env.ENVIRONMENT = 'development';
       instance.env.STS = {
-        async mintTokens() {
+        async mintTokens(request) {
           return {
             status: 'ok',
-            tokens: [
-              {
-                status: 'issued',
-                audience: 'uts',
-                scope: 'uts:delegation-renew',
-                token: 'fixture-sts',
-                jti: 'fixture-sts-id',
-                expiresAt: Math.floor(Date.now() / 1000) + 600,
-              },
-            ],
+            tokens: request.tokens.map(entry => ({
+              status: 'issued',
+              audience: entry.audience,
+              scope: entry.scope,
+              token: entry.audience === 'uts' ? 'fixture-sts' : 'fixture-live-state',
+              jti: entry.audience === 'uts' ? 'fixture-sts-id' : 'fixture-live-state-id',
+              expiresAt: Math.floor(Date.now() / 1000) + 600,
+            })),
           };
         },
       };
@@ -1953,13 +1207,10 @@ describe('SandboxSessionV2 worker RPC surface', () => {
           await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
           expect(await instance.hasBotReservation()).toBe(true);
           expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
-          expect(rows.has(ownership.sessionId)).toBe(true);
           await expect(instance.deleteSession()).resolves.toBe('deleted');
-          rows.delete(ownership.sessionId);
           resumeRegistration.resolve();
           await expect(lateRegistration).resolves.toMatchObject({ success: false });
           expect(await instance.getMetadata()).toBeNull();
-          expect(rows.has(ownership.sessionId)).toBe(false);
           expect(await instance.hasBotReservation()).toBe(false);
           expect(await state.storage.get('bot_launch_consumed')).toBe(true);
           await expect(instance.deleteSession()).resolves.toBe('deleted');
@@ -2043,14 +1294,20 @@ describe('SandboxSessionV2 worker RPC surface', () => {
         await expect(instance.getRuntimeAuthorizationStatus()).resolves.toEqual({
           state: 'revoked',
         });
-        stopRequest.mockResolvedValueOnce(new Response(null, { status: 503 }));
+        // The receipt sequence below is what this test proves. Count it from here, so the
+        // preliminary workspace-stop revoke cannot change the result.
+        const revokesBeforeReceipt = revokeCalls;
+        remainingRevokeFailures = 1;
         await expect(instance.deleteSession()).resolves.toBe('revocation-pending');
+        expect(revokeCalls - revokesBeforeReceipt).toBe(1);
         await expect(instance.send(lateMessage)).resolves.toEqual({ type: 'bot-runtime-stopped' });
         expect((await instance.getMetadata())?.identity.sessionId).toBe(sessionId);
         expect(await state.storage.get('bot_runtime_stop')).toBe('pending');
         expect(await state.storage.get('bot_launch_consumed')).toBeUndefined();
         await expect(instance.stop()).resolves.toEqual({ interrupted: true });
+        expect(revokeCalls - revokesBeforeReceipt).toBe(2);
         await expect(instance.stop()).resolves.toEqual({ interrupted: false });
+        expect(revokeCalls - revokesBeforeReceipt).toBe(2);
         releaseSend.resolve();
         await expect(delayedSend).resolves.toEqual({ type: 'bot-runtime-stopped' });
         await expect(instance.getMessageResult(lateMessage.messageId)).resolves.toEqual({
@@ -2062,10 +1319,9 @@ describe('SandboxSessionV2 worker RPC surface', () => {
             rejectionReason: 'invalid_input',
           }
         );
-        expect(stopRequest).toHaveBeenCalledTimes(3);
       } finally {
         stopTestAccess.delete(sessionId);
-        Object.assign(instance.env, { STS, ENVIRONMENT, SESSION_INGEST });
+        Object.assign(instance.env, { STS, ENVIRONMENT });
       }
     });
   });
@@ -3250,6 +2506,25 @@ describe('SandboxSessionV2 generated titles', () => {
         title: 'Generated title',
       },
     ]);
+  });
+
+  it('mirrors the admitted turn status and activity into Session Sync metadata', async () => {
+    const { stub, peer, kiloId, sessionMetadata, sandboxSelection } =
+      await setupGeneratedTitleSession();
+    peer.prepareView = peer.view('ready');
+    await stub.createSessionWithInitialAdmission({
+      metadata: sessionMetadata,
+      sandboxSelection,
+      message: promptPayload(messageId()),
+    });
+    await waitFor(async () => {
+      const updates = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.get<Record<string, unknown>[]>(LIST_STATUS_PUBLISHES_KEY)
+      );
+      expect(updates?.some(update => update.sessionId === kiloId && update.status === 'busy')).toBe(
+        true
+      );
+    });
   });
 
   it('does not regenerate for a create replay or a subsequent message', async () => {

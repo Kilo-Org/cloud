@@ -90,15 +90,11 @@ export class UserKiloFacade extends RealUserKiloFacade {
 export { SandboxControlV2 };
 
 /**
- * The Session DO publishes to `SESSION_INGEST`; the workers suite binds no such
- * service, so give it the same storage-backed double the facade uses. Without
- * this, live-state publication paths are unreachable in integration tests.
+ * The Session DO now publishes live state by HTTP to Session Ingest, which the Workers-runtime
+ * suite cannot reach. Its live-state tests install the real publisher with a recording sink
+ * instead, so this subclass only keeps the production class under the test binding name.
  */
-export class SandboxSessionV2TestDouble extends SandboxSessionV2 {
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
-  }
-}
+export class SandboxSessionV2TestDouble extends SandboxSessionV2 {}
 export { SandboxSessionV2TestDouble as SandboxSessionV2 };
 export { CloudAgentWorkspaceDO } from '../src/control-plane/workspace/workspace-do.js';
 export { EnvironmentBuild } from '../src/environment-build/environment-build-do.js';

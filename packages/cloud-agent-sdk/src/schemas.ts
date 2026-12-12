@@ -3,6 +3,7 @@ import {
   sessionIdSchema,
   customerBillingFailureSchema,
   cloudBackgroundActivityChangedEventSchema,
+  cloudRosterChangedEventSchema,
   cloudSandboxStatusEventSchema,
   cloudWakeupUpdatedEventSchema,
   type CustomerBillingFailure,
@@ -728,6 +729,10 @@ export const sessionEventPayloadSchema = z.discriminatedUnion('type', [
     data: cloudBackgroundActivityChangedEventSchema,
   }),
   z.object({ type: z.literal('cloud.sandbox.status'), data: cloudSandboxStatusEventSchema }),
+  z.object({
+    type: z.literal('cloud.roster.changed'),
+    data: cloudRosterChangedEventSchema,
+  }),
 ]);
 export type SessionEventPayload = z.infer<typeof sessionEventPayloadSchema>;
 

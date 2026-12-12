@@ -18,6 +18,7 @@ import type { WorkspaceRuntimeStatus } from '../../shared/workspace-runtime-stat
 import type { TRPCContext } from '../../types.js';
 import { protectedProcedure } from '../auth.js';
 import { getAuthorizedHostedWorkspace } from './hosted-workspace-access.js';
+import { getHostedWorkspaceStatus as readHostedWorkspaceStatus } from '../../persistence/hosted-workspace-read.js';
 
 const ROOT_STATUS_ATTEMPTS = 3;
 
@@ -120,9 +121,10 @@ export const getHostedWorkspaceStatus = protectedProcedure
     const workspace = await getAuthorizedHostedWorkspace(ctx, input, {
       sessionLimit: ROOT_STATUS_ATTEMPTS,
     });
-    const status = await ctx.env.SESSION_INGEST.getCloudAgentWorkspaceStatus({
+    const status = await readHostedWorkspaceStatus(ctx.env, undefined, {
       kiloUserId: ctx.userId,
       workspaceId: input.workspaceId,
+      organizationId: workspace.organizationId,
       authorizedWorkspace: {
         userId: workspace.userId,
         organizationId: workspace.organizationId,

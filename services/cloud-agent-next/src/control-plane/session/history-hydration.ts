@@ -1,33 +1,27 @@
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
-import { withTimeout } from '@kilocode/worker-utils';
-import {
-  kiloSdkSessionSnapshotOutcomeSchema,
-  persistedKiloSdkMessageHistorySchema,
-} from '@kilocode/session-ingest-contracts';
-import type { SessionIngestBinding } from '../../session-ingest-binding.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { MAX_INGEST_EVENT_BYTES, slimPersistedKilocodeEvent } from '../../shared/ingest-frame.js';
 import type { StoredEvent } from '../../websocket/types.js';
+import type { Env } from '../../types.js';
+import { readSessionIngestExport } from '../../session-ingest-read.js';
 import type { SessionEventQueries } from './event-queries.js';
 import { persistSessionEvent, readNativeEventPayload } from './native-events.js';
 import type { PartTextBuffer } from './part-text-buffer.js';
 import { events, historyImport } from './sqlite-schema.js';
 
-const HYDRATION_KEY = 'client_history_hydration';
 /** How long a reader waits for hydration; a slower one keeps running for the next read. */
 export const HISTORY_HYDRATION_WAIT_MS = 20_000;
-// A child export streams in one request and cannot resume, so it gets a longer budget
-// than the reader's wait instead of restarting on every retry.
-const CHILD_EXPORT_MS = 120_000;
+const HYDRATION_KEY = 'client_history_hydration';
 const encoder = new TextEncoder();
-const hydrationStateSchema = z.object({
-  phase: z.enum(['reading', 'applying', 'metadata', 'complete']),
-  before: z.string().optional(),
-  pageSize: z.number().int().min(1).max(100).default(100),
-  omittedItemCount: z.number().int().nonnegative(),
-});
-type HydrationState = z.infer<typeof hydrationStateSchema>;
+
+const hydrationStateSchema = z.discriminatedUnion('phase', [
+  // Staged rows are being applied. A failure leaves this marker, so the next read resumes the
+  // import instead of trusting a truncated transcript.
+  z.object({ phase: z.literal('applying') }),
+  z.object({ phase: z.literal('complete'), omittedItemCount: z.number().int().nonnegative() }),
+]);
 
 function hydrationKey(kiloSessionId?: string) {
   return kiloSessionId === undefined ? HYDRATION_KEY : `${HYDRATION_KEY}/${kiloSessionId}`;
@@ -42,213 +36,60 @@ export function readHistoryHydration(storage: DurableObjectStorage, kiloSessionI
   return parsed.success ? parsed.data : undefined;
 }
 
-async function readHistoryExport(
-  body: ReadableStream<unknown>,
-  item: (kind: 'info' | 'message', value: unknown, oversized: boolean) => void,
-  checkCurrent: () => void
-): Promise<void> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
-  let depth = 0;
-  let quoted = false;
-  let escaped = false;
-  let phase: 'key' | 'colon' | 'value' | 'after' = 'key';
-  let key = '';
-  let keyText: string | undefined;
-  let capture:
-    | { kind: 'info' | 'message'; depth: number; value: string; oversized: boolean }
-    | undefined;
-  let messages = false;
-  let started = false;
-  let complete = false;
-  let messagePhase: 'first' | 'value' | 'after' = 'first';
-  let rootComma = false;
-  let primitive = '';
-  const consume = (chunk: string) => {
-    for (const character of chunk) {
-      if (complete) {
-        if (!/\s/.test(character)) throw new Error('Invalid session history archive');
-        continue;
-      }
-      if (!started) {
-        if (/\s/.test(character)) continue;
-        if (character !== '{') throw new Error('Invalid session history archive');
-        started = true;
-        depth = 1;
-        continue;
-      }
-      if (keyText !== undefined) {
-        keyText += character;
-        if (keyText.length > 1024) throw new Error('Invalid session history archive key');
-        if (escaped) escaped = false;
-        else if (character === '\\') escaped = true;
-        else if (character === '"') {
-          key = z.string().parse(JSON.parse(keyText));
-          keyText = undefined;
-          phase = 'colon';
-        }
-        continue;
-      }
-      if (!quoted && depth === 1 && capture === undefined) {
-        if (/\s/.test(character)) continue;
-        if (phase === 'key') {
-          if (character === '}') {
-            if (rootComma) throw new Error('Invalid session history archive');
-            complete = true;
-            depth = 0;
-            continue;
-          }
-          if (character !== '"') throw new Error('Invalid session history archive key');
-          keyText = '"';
-          rootComma = false;
-          continue;
-        }
-        if (phase === 'colon') {
-          if (character !== ':') throw new Error('Invalid session history archive');
-          phase = 'value';
-          continue;
-        }
-        if (phase === 'after') {
-          if (primitive !== '') {
-            JSON.parse(primitive);
-            primitive = '';
-          }
-          if (character === ',') {
-            phase = 'key';
-            rootComma = true;
-            continue;
-          }
-          if (character === '}') {
-            complete = true;
-            depth = 0;
-            continue;
-          }
-          throw new Error('Invalid session history archive');
-        }
-        if (key === 'messages') {
-          if (character !== '[') throw new Error('Invalid session history messages');
-          messages = true;
-          messagePhase = 'first';
-        } else if (key === 'info') {
-          if (character !== '{') throw new Error('Invalid session history info');
-          capture = { kind: 'info', depth: 1, value: '', oversized: false };
-        } else if (character !== '{' && character !== '[' && character !== '"') {
-          if (character === ',' || character === '}') {
-            JSON.parse(primitive);
-            primitive = '';
-            if (character === ',') {
-              phase = 'key';
-              rootComma = true;
-            } else {
-              complete = true;
-              depth = 0;
-            }
-          } else primitive += character;
-          continue;
-        }
-      }
-      if (!quoted && messages && depth === 2 && capture === undefined) {
-        if (/\s/.test(character)) continue;
-        if (messagePhase === 'after') {
-          if (character === ',') {
-            messagePhase = 'value';
-            continue;
-          }
-          if (character !== ']') throw new Error('Invalid session history messages');
-        } else if (character === ']' && messagePhase === 'value') {
-          throw new Error('Invalid session history messages');
-        }
-        if (character !== ']') {
-          if (character !== '{') throw new Error('Invalid session history message');
-          capture = { kind: 'message', depth: 2, value: '', oversized: false };
-        }
-      }
-      if (capture !== undefined && !capture.oversized) {
-        capture.value += character;
-        if (capture.value.length > MAX_INGEST_EVENT_BYTES) {
-          capture.value = '';
-          capture.oversized = true;
-        }
-      }
-      if (quoted) {
-        if (escaped) escaped = false;
-        else if (character === '\\') escaped = true;
-        else if (character === '"') quoted = false;
-      } else if (character === '"') quoted = true;
-      else if (character === '{' || character === '[') depth += 1;
-      else if (character === '}' || character === ']') depth -= 1;
-      if (depth < 1) throw new Error('Invalid session history archive');
-      if (capture !== undefined && !quoted && depth === capture.depth) {
-        const oversized =
-          capture.oversized || encoder.encode(capture.value).byteLength > MAX_INGEST_EVENT_BYTES;
-        item(capture.kind, oversized ? undefined : JSON.parse(capture.value), oversized);
-        if (capture.kind === 'message') messagePhase = 'after';
-        capture = undefined;
-      }
-      if (!quoted && depth === 1) {
-        messages = false;
-        phase = 'after';
-      }
-    }
-  };
-  try {
-    for (;;) {
-      checkCurrent();
-      const next = await reader.read();
-      if (next.done) break;
-      if (!(next.value instanceof Uint8Array))
-        throw new Error('Invalid session history archive chunk');
-      consume(decoder.decode(next.value, { stream: true }));
-    }
-    consume(decoder.decode());
-    if (!complete || quoted || capture !== undefined || keyText !== undefined)
-      throw new Error('Incomplete session history archive');
-  } finally {
-    await reader.cancel();
-    reader.releaseLock();
-  }
-}
+/** A native message the destination accepts: the SDK shape persisted by the session events. */
+const historyMessageSchema = z
+  .object({
+    info: z
+      .object({
+        id: z.string().min(1).max(256),
+        sessionID: z.string().min(1),
+        time: z.object({ created: z.number().finite() }).passthrough(),
+      })
+      .passthrough(),
+    parts: z.array(
+      z
+        .object({
+          id: z.string().min(1).max(256),
+          messageID: z.string(),
+          sessionID: z.string().min(1),
+          type: z.string(),
+        })
+        .passthrough()
+    ),
+  })
+  .passthrough();
 
-export async function hydrateSessionHistory(input: {
+const exportSnapshotSchema = z.object({
+  info: z
+    .object({
+      // The authorized empty export carries `{}`: the session is accessible but holds no stored
+      // legacy transcript.
+      id: z.string().min(1).optional(),
+      time: z.object({ updated: z.number().finite() }).passthrough().optional(),
+    })
+    .passthrough(),
+  messages: z.array(historyMessageSchema),
+  sessionDiff: z.array(z.unknown()).optional(),
+});
+
+type StagingInput = {
   db: DrizzleSqliteDODatabase;
   storage: DurableObjectStorage;
-  ingest: SessionIngestBinding;
   queries: SessionEventQueries;
   partText: PartTextBuffer;
   sessionId: string;
   kiloSessionId: string;
-  rootKiloSessionId?: string;
-  userId: string;
-  /** Credential headers of the export call; empty for the service binding. */
-  ingestCredential?: Readonly<Record<string, string>>;
   isCurrent: () => boolean;
   broadcast: (event: StoredEvent) => void;
-}): Promise<void> {
-  const isRoot =
-    input.rootKiloSessionId === undefined || input.kiloSessionId === input.rootKiloSessionId;
-  const key = hydrationKey(isRoot ? undefined : input.kiloSessionId);
-  const scope = isRoot ? '' : input.kiloSessionId;
-  const storedState = readHistoryHydration(input.storage, isRoot ? undefined : input.kiloSessionId);
-  if (storedState?.phase === 'complete') return;
-  let state: HydrationState = storedState ?? {
-    phase: 'reading',
-    pageSize: 100,
-    omittedItemCount: 0,
-  };
-  const deadline = Date.now() + (isRoot ? HISTORY_HYDRATION_WAIT_MS : CHILD_EXPORT_MS);
-  const checkCurrent = () => {
-    if (!input.isCurrent()) throw new Error('Session history hydration was retired');
-    if (Date.now() >= deadline) throw new Error('Session history hydration is still in progress');
-  };
-  const hasInfo = () => {
-    const row = input.queries.findByEntityId(`session/${input.kiloSessionId}`);
-    return (
-      row !== null &&
-      z
-        .object({ id: z.literal(input.kiloSessionId) })
-        .safeParse(readNativeEventPayload(row.payload)?.properties.info).success
-    );
-  };
+};
+
+function stageRows(
+  input: StagingInput,
+  onOversized: () => void
+): {
+  stage: (entityId: string, event: string, properties: Record<string, unknown>, ts: number) => void;
+  stageMessage: (value: unknown) => void;
+} {
   const stage = (
     entityId: string,
     event: string,
@@ -257,37 +98,17 @@ export async function hydrateSessionHistory(input: {
   ) => {
     const payload = JSON.stringify(slimPersistedKilocodeEvent({ type: event, event, properties }));
     if (encoder.encode(payload).byteLength > MAX_INGEST_EVENT_BYTES) {
-      state.omittedItemCount += 1;
+      onOversized();
       return;
     }
     input.db
       .insert(historyImport)
-      .values({ entity_id: entityId, kilo_session_id: scope, payload, timestamp })
+      .values({ entity_id: entityId, kilo_session_id: input.kiloSessionId, payload, timestamp })
       .onConflictDoNothing()
       .run();
   };
   const stageMessage = (value: unknown) => {
-    const parsed = z
-      .object({
-        info: z
-          .object({
-            id: z.string().min(1).max(256),
-            sessionID: z.literal(input.kiloSessionId),
-            time: z.object({ created: z.number().finite() }).passthrough(),
-          })
-          .passthrough(),
-        parts: z.array(
-          z
-            .object({
-              id: z.string().min(1).max(256),
-              messageID: z.string(),
-              sessionID: z.literal(input.kiloSessionId),
-              type: z.string(),
-            })
-            .passthrough()
-        ),
-      })
-      .parse(value);
+    const parsed = historyMessageSchema.parse(value);
     for (const part of parsed.parts)
       if (part.messageID !== parsed.info.id) throw new Error('Hydrated part identity mismatch');
     stage(
@@ -304,158 +125,11 @@ export async function hydrateSessionHistory(input: {
         parsed.info.time.created
       );
   };
+  return { stage, stageMessage };
+}
 
-  if (!isRoot && state.phase !== 'applying') {
-    input.db.delete(historyImport).where(eq(historyImport.kilo_session_id, scope)).run();
-    state = { phase: 'reading', pageSize: 100, omittedItemCount: 0 };
-    const response = await input.ingest.fetch(
-      new Request(
-        `https://session-ingest/internal/session/${encodeURIComponent(input.kiloSessionId)}/export`,
-        {
-          headers: {
-            ...input.ingestCredential,
-            'X-Kilo-User-Id': input.userId,
-          },
-          signal: AbortSignal.timeout(CHILD_EXPORT_MS),
-        }
-      )
-    );
-    checkCurrent();
-    // Without an export there is nothing to import; later rows arrive as live events.
-    if (response.status === 404) {
-      markHistoryHydrated(input.storage, input.kiloSessionId);
-      return;
-    }
-    if (!response.ok || response.body === null)
-      throw new Error('Session history export is unavailable');
-    let foundInfo = false;
-    await readHistoryExport(
-      response.body,
-      (kind, value, oversized) => {
-        checkCurrent();
-        if (oversized) {
-          state.omittedItemCount += 1;
-          return;
-        }
-        if (kind === 'message') {
-          stageMessage(value);
-          return;
-        }
-        const info = z
-          .object({
-            id: z.literal(input.kiloSessionId),
-            time: z.object({ updated: z.number().finite() }).passthrough().optional(),
-          })
-          .passthrough()
-          .parse(value);
-        foundInfo = true;
-        stage(
-          `session/${input.kiloSessionId}`,
-          'session.updated',
-          { info },
-          info.time?.updated ?? 0
-        );
-      },
-      checkCurrent
-    );
-    if (!foundInfo) throw new Error('Session history export identity mismatch');
-    state = { ...state, phase: 'applying' };
-    input.storage.kv.put(key, state);
-  }
-  // Ingest has no snapshot for this session, so a later attempt cannot supply its info.
-  let snapshotMissing = false;
-  if (isRoot) {
-    if (state.phase === 'metadata' && hasInfo()) {
-      input.storage.kv.put(key, { ...state, phase: 'complete' });
-      return;
-    }
-    if (storedState === undefined || state.phase === 'metadata') {
-      const snapshot = await withTimeout(
-        input.ingest.getCloudAgentRootSessionSnapshot({
-          kiloUserId: input.userId,
-          kiloSessionId: input.kiloSessionId,
-        }),
-        10_000,
-        'Session history snapshot hydration timed out'
-      );
-      checkCurrent();
-      if (
-        snapshot !== null &&
-        (snapshot.kiloSessionId !== input.kiloSessionId ||
-          snapshot.cloudAgentSessionId !== input.sessionId)
-      )
-        throw new Error('Session history snapshot identity mismatch');
-      const parsed =
-        snapshot === null
-          ? undefined
-          : kiloSdkSessionSnapshotOutcomeSchema.parse(snapshot.snapshot);
-      snapshotMissing = parsed === undefined;
-      if (state.phase === 'metadata' && parsed === undefined) {
-        input.storage.kv.put(key, { ...state, phase: 'complete' });
-        return;
-      }
-      if (state.phase === 'metadata' && parsed?.kind === 'pending') return;
-      if (parsed?.kind === 'value')
-        stage(
-          `session/${input.kiloSessionId}`,
-          'session.updated',
-          { info: parsed.info },
-          parsed.info.time.updated
-        );
-      else if (parsed !== undefined && parsed.kind !== 'pending')
-        throw new Error('Session history snapshot is unavailable');
-      state = { ...state, phase: state.phase === 'metadata' ? 'applying' : 'reading' };
-      input.storage.kv.put(key, state);
-    }
-    while (state.phase === 'reading') {
-      checkCurrent();
-      const result = await withTimeout(
-        input.ingest.getCloudAgentRootSessionMessages({
-          kiloUserId: input.userId,
-          kiloSessionId: input.kiloSessionId,
-          limit: state.pageSize,
-          ...(state.before === undefined ? {} : { before: state.before }),
-        }),
-        Math.min(10_000, Math.max(1, deadline - Date.now())),
-        'Session message hydration timed out'
-      );
-      checkCurrent();
-      // Any reply must name this session before it may decide anything, including "no transcript".
-      if (
-        result !== null &&
-        (result.kiloSessionId !== input.kiloSessionId ||
-          result.cloudAgentSessionId !== input.sessionId)
-      )
-        throw new Error('Session history identity mismatch');
-      if (result === null || result.history === null) {
-        // Ingest holds no transcript; apply what is staged and finish.
-        state = { ...state, phase: 'applying' };
-        input.storage.kv.put(key, state);
-        continue;
-      }
-      const page = persistedKiloSdkMessageHistorySchema.parse(result.history);
-      if ('kind' in page) {
-        if (page.kind !== 'too_large' || state.pageSize === 1)
-          throw new Error('Session message hydration is unavailable');
-        state = { ...state, pageSize: Math.max(1, Math.floor(state.pageSize / 2)) };
-        input.storage.kv.put(key, state);
-        continue;
-      }
-      if (page.nextCursor !== null && page.nextCursor === state.before)
-        throw new Error('Session message hydration did not advance');
-      input.storage.transactionSync(() => {
-        for (const message of page.messages) stageMessage(message);
-        state = {
-          phase: page.nextCursor === null ? 'applying' : 'reading',
-          ...(page.nextCursor === null ? {} : { before: page.nextCursor }),
-          pageSize: state.pageSize,
-          omittedItemCount: state.omittedItemCount + page.omittedItemCount,
-        };
-        input.storage.kv.put(key, state);
-      });
-    }
-  }
-  // All asynchronous ingest reads precede this lookup; applying the staged rows below never yields.
+/** Applies every staged row as a native event, in the order the source reported it. */
+function applyStagedRows(input: StagingInput, hasInfo: () => boolean): void {
   const removals = input.db
     .select({
       event: sql<string>`json_extract(${events.payload}, '$.event')`,
@@ -490,11 +164,10 @@ export async function hydrateSessionHistory(input: {
     }
   }
   for (;;) {
-    checkCurrent();
     const rows = input.db
       .select()
       .from(historyImport)
-      .where(eq(historyImport.kilo_session_id, scope))
+      .where(eq(historyImport.kilo_session_id, input.kiloSessionId))
       .orderBy(asc(historyImport.timestamp), asc(historyImport.entity_id))
       .limit(20)
       .all();
@@ -529,8 +202,102 @@ export async function hydrateSessionHistory(input: {
       input.db.delete(historyImport).where(eq(historyImport.entity_id, row.entity_id)).run();
     }
   }
-  input.storage.kv.put(key, {
-    phase: !isRoot || snapshotMissing || hasInfo() ? 'complete' : 'metadata',
-    omittedItemCount: state.omittedItemCount,
+}
+
+/**
+ * Hydrates a historical (v1) transcript from Session Ingest's authorized export into this
+ * session's native events. A denial or an outage throws, so a reader never renders an empty
+ * history. A 404 is a session with no stored transcript.
+ */
+export async function hydrateSessionHistory(
+  input: StagingInput & {
+    env: Env;
+    ctx: SecretsExecutionContext | undefined;
+    userId: string;
+    organizationId: string | null;
+    rootKiloSessionId?: string;
+  }
+): Promise<void> {
+  const isRoot =
+    input.rootKiloSessionId === undefined || input.kiloSessionId === input.rootKiloSessionId;
+  if (
+    readHistoryHydration(input.storage, isRoot ? undefined : input.kiloSessionId)?.phase ===
+    'complete'
+  ) {
+    return;
+  }
+  const checkCurrent = () => {
+    if (!input.isCurrent()) throw new Error('Session history hydration was retired');
+  };
+  const hasInfo = () => {
+    const row = input.queries.findByEntityId(`session/${input.kiloSessionId}`);
+    return (
+      row !== null &&
+      z
+        .object({ id: z.literal(input.kiloSessionId) })
+        .safeParse(readNativeEventPayload(row.payload)?.properties.info).success
+    );
+  };
+  let omitted = 0;
+  const { stage, stageMessage } = stageRows(input, () => {
+    omitted += 1;
+  });
+  // A retried hydration restarts from the source; staged rows from a failed attempt are dropped.
+  input.db
+    .delete(historyImport)
+    .where(eq(historyImport.kilo_session_id, input.kiloSessionId))
+    .run();
+
+  const exportResult = await readSessionIngestExport(input.env, input.ctx, {
+    kiloUserId: input.userId,
+    organizationId: input.organizationId,
+    kiloSessionId: input.kiloSessionId,
+    signal: AbortSignal.timeout(HISTORY_HYDRATION_WAIT_MS),
+  });
+  if (exportResult.kind === 'missing') {
+    markHistoryHydrated(input.storage, isRoot ? undefined : input.kiloSessionId);
+    return;
+  }
+  if (exportResult.kind !== 'ok') {
+    throw new Error(
+      exportResult.kind === 'denied'
+        ? 'Session history export was denied'
+        : 'Session history export is unavailable'
+    );
+  }
+  checkCurrent();
+  const parsed = exportSnapshotSchema.safeParse(
+    await exportResult.response.json().catch(() => null)
+  );
+  if (!parsed.success) throw new Error('Session history export identity mismatch');
+  if (parsed.data.info.id === undefined) {
+    const empty =
+      parsed.data.messages.length === 0 &&
+      (parsed.data.sessionDiff === undefined || parsed.data.sessionDiff.length === 0);
+    if (!empty) throw new Error('Session history export identity mismatch');
+    // The authorized empty export is "no stored transcript", not an error.
+    markHistoryHydrated(input.storage, isRoot ? undefined : input.kiloSessionId);
+    return;
+  }
+  if (parsed.data.info.id !== input.kiloSessionId) {
+    throw new Error('Session history export identity mismatch');
+  }
+  stage(
+    `session/${input.kiloSessionId}`,
+    'session.updated',
+    { info: parsed.data.info },
+    parsed.data.info.time?.updated ?? 0
+  );
+  for (const message of parsed.data.messages) {
+    checkCurrent();
+    stageMessage(message);
+  }
+  input.storage.kv.put(hydrationKey(isRoot ? undefined : input.kiloSessionId), {
+    phase: 'applying',
+  });
+  applyStagedRows(input, hasInfo);
+  input.storage.kv.put(hydrationKey(isRoot ? undefined : input.kiloSessionId), {
+    phase: 'complete',
+    omittedItemCount: omitted,
   });
 }

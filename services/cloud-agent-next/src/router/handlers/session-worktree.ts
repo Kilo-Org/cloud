@@ -30,10 +30,16 @@ import {
 } from '@kilocode/worker-utils/runtime-authorization';
 import { verifyKiloTokenForPolicy } from '@kilocode/worker-utils/kilo-token-policy';
 import { sandboxAllocationSchema } from '@kilocode/worker-utils/sandbox-allocation';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { readWorktreeSessionManifest } from '@kilocode/worker-utils/cloud-agent-hosted-common';
 import { z } from 'zod';
 
 import { getPgDb } from '../../db/pg.js';
+import {
+  createHostedSessionOwnership,
+  rollbackHostedSessionOwnership,
+} from '../../persistence/hosted-session-ownership.js';
+import { deleteHostedWorkspaceSession } from '../../persistence/hosted-session-deletion.js';
 import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { sameHostedGitHubRepositories } from '../../persistence/hosted-github-repositories.js';
 import {
@@ -43,6 +49,7 @@ import {
   type SessionMetadata,
 } from '../../persistence/session-metadata.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import { sandboxKindMatchesKey } from '../../sandbox-placement.js';
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { readSessionMetadata } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
@@ -56,6 +63,7 @@ import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { classifyStoredInitialTurn } from '../../session/initial-turn-outcome.js';
 import {
   assertSessionOperationIdentity,
+  seedWorkspaceSiblingClone,
   SESSION_CREATE_INTENT_FINGERPRINT_KEY,
 } from '../../session/session-registration.js';
 import type { Env, TRPCContext } from '../../types.js';
@@ -172,22 +180,6 @@ const operationProgressSchema = CreateWorktreeChatOutput.omit({ replayed: true }
   })
   .strict();
 
-const ingestResultSchema = z.discriminatedUnion('status', [
-  z
-    .object({
-      status: z.literal('ready'),
-      clone: z
-        .object({
-          sessionId: kiloSessionIdSchema,
-          copiedItemCount: z.number().int().nonnegative(),
-        })
-        .strict(),
-    })
-    .strict(),
-  z.object({ status: z.literal('in_progress') }).strict(),
-  z.object({ status: z.literal('rejected'), code: z.string().min(1) }).strict(),
-]);
-
 const registrationResultSchema = z.discriminatedUnion('success', [
   z.object({ success: z.literal(true) }).strip(),
   z
@@ -230,7 +222,7 @@ type SiblingCreateOptions = {
   agent?: SiblingAgentSelection;
   /**
    * Clone-only sibling: the destination copies the source transcript before its
-   * ownership row is created. Set only by the continuation handler.
+   * registration. Set only by the continuation handler.
    */
   clone?: { cloneFromKiloSessionId: string };
   /** Server-only continuation marker projected onto the destination metadata. */
@@ -266,6 +258,7 @@ function creationFailed(): TRPCError {
 }
 
 async function findOwnershipRow(
+  env: Env,
   db: WorkerDb,
   userId: string,
   kiloSessionId: string,
@@ -294,8 +287,78 @@ async function findOwnershipRow(
     )
     .limit(1);
 
-  if (!row) return null;
-  const parsed = ownershipRowSchema.safeParse(row);
+  if (row) {
+    const parsed = ownershipRowSchema.safeParse(row);
+    if (!parsed.success) throw sourceRejected();
+    return parsed.data;
+  }
+
+  // A chat created after the row retirement lives only in the workspace manifest. The manifest
+  // owns its membership; the session metadata carries the origin and the workspace identity that
+  // the legacy row used to hold.
+  const [workspace] = await db
+    .select({
+      worktreeId: cloud_agent_worktrees.worktree_id,
+      organizationId: cloud_agent_worktrees.organization_id,
+      gitUrl: cloud_agent_worktrees.git_url,
+      gitBranch: cloud_agent_worktrees.git_branch,
+      sessionManifest: cloud_agent_worktrees.session_manifest,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.kilo_user_id, userId),
+        isNull(cloud_agent_worktrees.deletion_completed_at),
+        sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+          WHERE entry->>'sessionId' = ${kiloSessionId}
+            AND entry->>'cloudAgentSessionId' = ${cloudAgentSessionId}
+        )`
+      )
+    )
+    .limit(1);
+  if (workspace === undefined) return null;
+  const entry = readWorktreeSessionManifest(workspace.sessionManifest).entries.find(
+    item => item.sessionId === kiloSessionId && item.cloudAgentSessionId === cloudAgentSessionId
+  );
+  if (entry === undefined) return null;
+  let rawMetadata: unknown;
+  try {
+    rawMetadata = await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
+  } catch (error) {
+    // The manifest proves membership; a DO outage is retryable, not a denial.
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Session access is temporarily unavailable',
+      cause: error,
+    });
+  }
+  const metadata = CurrentSessionMetadataSchema.safeParse(rawMetadata);
+  if (!metadata.success) return null;
+  const parsedMetadata = metadata.data;
+  if (
+    parsedMetadata.parentCloudAgentSessionId !== undefined ||
+    parsedMetadata.identity.userId !== userId ||
+    parsedMetadata.identity.sessionId !== cloudAgentSessionId ||
+    parsedMetadata.auth.kiloSessionId !== kiloSessionId ||
+    parsedMetadata.identity.createdOnPlatform === undefined ||
+    parsedMetadata.workspace?.worktreeId !== workspace.worktreeId
+  ) {
+    return null;
+  }
+  const parsed = ownershipRowSchema.safeParse({
+    kiloSessionId,
+    cloudAgentSessionId,
+    userId,
+    organizationId: workspace.organizationId,
+    worktreeId: workspace.worktreeId,
+    createdOnPlatform: parsedMetadata.identity.createdOnPlatform,
+    parentSessionId: null,
+    cloudAgentSessionScopeId: cloudAgentSessionId,
+    gitUrl: workspace.gitUrl,
+    gitBranch: workspace.gitBranch,
+    profileId: null,
+  });
   if (!parsed.success) throw sourceRejected();
   return parsed.data;
 }
@@ -400,6 +463,7 @@ async function loadWorktreeSource(
   }
 
   const ownership = await findOwnershipRow(
+    ctx.env,
     db,
     ctx.userId,
     input.sourceKiloSessionId,
@@ -935,10 +999,9 @@ async function createOwnershipRow(
     cloudAgentSessionId: progress.cloudAgentSessionId,
     kiloSessionId: progress.kiloSessionId,
   };
-  const cloneFromKiloSessionId = options.clone?.cloneFromKiloSessionId;
-  let response: unknown;
+  let ownership: Awaited<ReturnType<typeof createHostedSessionOwnership>>;
   try {
-    response = await ctx.env.SESSION_INGEST.createSessionForCloudAgent({
+    ownership = await createHostedSessionOwnership(getPgDb(ctx.env), {
       sessionId: progress.kiloSessionId,
       kiloUserId: ctx.userId,
       cloudAgentSessionId: progress.cloudAgentSessionId,
@@ -952,11 +1015,10 @@ async function createOwnershipRow(
       profileId: source.ownership.profileId ?? undefined,
       title: options.title ?? `New session - ${new Date().toISOString()}`,
       gitUrl: source.ownership.gitUrl ?? canonicalRepositoryUrl(source.repository),
-      ...(cloneFromKiloSessionId ? { cloneFromKiloSessionId } : {}),
     });
   } catch (error) {
     if (error instanceof Error && error.message === WORKTREE_DELETING_INGEST_CODE) {
-      response = { status: 'rejected', code: WORKTREE_DELETING_INGEST_CODE };
+      ownership = { status: 'rejected', code: WORKTREE_DELETING_INGEST_CODE };
     } else {
       logControlDiagnostic(
         'worktree_chat_result',
@@ -973,24 +1035,12 @@ async function createOwnershipRow(
       throw error;
     }
   }
-
-  const parsed = ingestResultSchema.safeParse(response);
-  if (!parsed.success || parsed.data.status === 'in_progress') {
-    logControlDiagnostic(
-      'worktree_chat_result',
-      {
-        ...diagnostic,
-        result: 'reconciliation_pending',
-        stage: 'ownership',
-        reason: parsed.success ? 'ownership_in_progress' : 'ownership_response_invalid',
-        durationMs: Date.now() - startedAt,
-      },
-      'warn'
-    );
+  if (ownership === undefined) {
     await markPending(db, rowId);
     throw creationInProgress();
   }
-  if (parsed.data.status === 'rejected') {
+
+  if (ownership.status === 'rejected') {
     try {
       const settlement = await settleOperation(db, {
         rowId,
@@ -1024,33 +1074,13 @@ async function createOwnershipRow(
         result: 'rejected',
         stage: 'ownership',
         reason: 'ownership_row_rejected',
+        code: ownership.code,
         durationMs: Date.now() - startedAt,
       },
       'warn'
     );
-    if (parsed.data.code === WORKTREE_DELETING_INGEST_CODE) throw workspaceDeleting();
+    if (ownership.code === WORKTREE_DELETING_INGEST_CODE) throw workspaceDeleting();
     throw creationFailed();
-  }
-  if (
-    parsed.data.clone.sessionId !== progress.kiloSessionId ||
-    // A non-clone sibling destination is empty (`copiedItemCount === 0`). A
-    // clone-only sibling legitimately copies items, so any non-negative count is
-    // accepted.
-    (!cloneFromKiloSessionId && parsed.data.clone.copiedItemCount !== 0)
-  ) {
-    logControlDiagnostic(
-      'worktree_chat_result',
-      {
-        ...diagnostic,
-        result: 'reconciliation_pending',
-        stage: 'ownership',
-        reason: 'ownership_result_mismatch',
-        durationMs: Date.now() - startedAt,
-      },
-      'warn'
-    );
-    await markPending(db, rowId);
-    throw creationInProgress();
   }
 }
 
@@ -1109,6 +1139,155 @@ function isAmbiguousRegistrationFailure(error: unknown): boolean {
     error.retryable === true &&
     !('overloaded' in error && error.overloaded === true)
   );
+}
+
+/**
+ * Copies the continuation sibling's source transcript before any ownership or manifest entry is
+ * created, as at the merge base. A destination a concurrent attempt already registered holds its
+ * seeded transcript, so it is skipped. A seed failure therefore never removes membership, and a
+ * failed fresh seed cannot publish a workspace tab.
+ */
+async function seedContinuedSibling(
+  db: WorkerDb,
+  rowId: string,
+  source: WorktreeSource,
+  ctx: TRPCContext,
+  progress: OperationProgress,
+  options?: Pick<SiblingCreateOptions, 'clone'>
+): Promise<void> {
+  const sourceKiloSessionId = options?.clone?.cloneFromKiloSessionId;
+  if (sourceKiloSessionId === undefined) return;
+  const startedAt = Date.now();
+  const diagnostic = {
+    operationRowId: rowId,
+    worktreeId: source.worktreeId,
+    sourceCloudAgentSessionId: source.ownership.cloudAgentSessionId,
+    sourceKiloSessionId: source.ownership.kiloSessionId,
+    cloudAgentSessionId: progress.cloudAgentSessionId,
+    kiloSessionId: progress.kiloSessionId,
+  };
+  const destinationStub = getSandboxSessionStub(ctx.env, ctx.userId, progress.cloudAgentSessionId);
+  let registered: Awaited<ReturnType<typeof readSessionMetadata>>;
+  try {
+    registered = await readSessionMetadata(destinationStub);
+  } catch (error) {
+    logControlDiagnostic(
+      'worktree_chat_result',
+      {
+        ...diagnostic,
+        result: 'reconciliation_pending',
+        stage: 'clone_seed_probe',
+        durationMs: Date.now() - startedAt,
+      },
+      'warn'
+    );
+    await markPending(db, rowId);
+    throw error;
+  }
+  if (registered !== null) return;
+  // A placed sandbox needs its stored kind for the workspace layout; a legacy key keeps prefix
+  // routing.
+  const sandboxKind = sandboxKindMatchesKey(
+    source.workspace.sandboxId,
+    source.workspace.sandboxKind
+  )
+    ? source.workspace.sandboxKind
+    : undefined;
+  try {
+    await seedWorkspaceSiblingClone({
+      env: ctx.env,
+      executionCtx: ctx.executionCtx,
+      userId: ctx.userId,
+      organizationId: source.ownership.organizationId ?? null,
+      sourceKiloSessionId,
+      destination: {
+        cloudAgentSessionId: progress.cloudAgentSessionId,
+        kiloSessionId: progress.kiloSessionId,
+        sandboxId: source.workspace.sandboxId,
+        ...(sandboxKind === undefined ? {} : { sandboxKind }),
+        worktreeId: source.worktreeId,
+      },
+    });
+  } catch (error) {
+    const seedReason = error instanceof Error ? error.message : 'unknown';
+    // Undefined means the probe itself failed, so treat it as a possible concurrent registration.
+    const recovered = await readSessionMetadata(destinationStub).catch(() => undefined);
+    if (recovered !== null) {
+      logControlDiagnostic(
+        'worktree_chat_result',
+        {
+          ...diagnostic,
+          result: 'reconciliation_pending',
+          stage: 'clone_seed_registered',
+          reason: seedReason,
+          durationMs: Date.now() - startedAt,
+        },
+        'warn'
+      );
+      await markPending(db, rowId);
+      throw error;
+    }
+    if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+      logControlDiagnostic(
+        'worktree_chat_result',
+        {
+          ...diagnostic,
+          result: 'reconciliation_pending',
+          stage: 'clone_seed',
+          reason: seedReason,
+          durationMs: Date.now() - startedAt,
+        },
+        'warn'
+      );
+      await markPending(db, rowId);
+      throw error;
+    }
+    // A deterministic rejection created no ownership or manifest entry, so no workspace tab was
+    // published; settle it without an ownership rollback.
+    let settlement: Awaited<ReturnType<typeof settleOperation>>;
+    try {
+      settlement = await settleOperation(db, {
+        rowId,
+        status: 'failed',
+        outcomeCode: 'registration_rejected',
+      });
+    } catch (settleError) {
+      logControlDiagnostic(
+        'worktree_chat_settlement',
+        {
+          ...diagnostic,
+          requestedStatus: 'failed',
+          result: 'failed',
+          reason: seedReason,
+          durationMs: Date.now() - startedAt,
+        },
+        'warn'
+      );
+      await markPending(db, rowId);
+      throw settleError;
+    }
+    logControlDiagnostic('worktree_chat_settlement', {
+      ...diagnostic,
+      requestedStatus: 'failed',
+      outcomeCode: 'registration_rejected',
+      settled: settlement.settled,
+      reason: seedReason,
+      durationMs: Date.now() - startedAt,
+    });
+    if (!settlement.settled) throw creationInProgress();
+    logControlDiagnostic(
+      'worktree_chat_result',
+      {
+        ...diagnostic,
+        result: 'rejected',
+        stage: 'clone_seed',
+        reason: seedReason,
+        durationMs: Date.now() - startedAt,
+      },
+      'warn'
+    );
+    throw creationFailed();
+  }
 }
 
 async function registerWorktreeSession(
@@ -1222,15 +1401,10 @@ async function registerWorktreeSession(
   }
   if (!result.data.success) {
     try {
-      const cloneFromKiloSessionId = options?.clone?.cloneFromKiloSessionId;
-      await ctx.env.SESSION_INGEST.deleteSessionForCloudAgent({
-        sessionId: progress.kiloSessionId,
+      await rollbackHostedSessionOwnership(getPgDb(ctx.env), {
         kiloUserId: ctx.userId,
-        // A clone destination is not empty, so `onlyIfEmpty` would leave it
-        // orphaned. Match the root owner and delete by the clone source instead.
-        ...(cloneFromKiloSessionId
-          ? { cloneSourceSessionId: cloneFromKiloSessionId }
-          : { onlyIfEmpty: true }),
+        sessionId: progress.kiloSessionId,
+        worktreeId: progress.worktreeId,
       });
     } catch (error) {
       logControlDiagnostic(
@@ -1363,6 +1537,9 @@ async function executeWorktreeCreate(
     result: 'recorded',
     durationMs: Date.now() - startedAt,
   });
+  // The continuation seed precedes ownership creation, so a failed seed publishes no workspace
+  // tab and its error path must never remove membership.
+  await seedContinuedSibling(db, row.id, source, ctx, progress, options);
   await createOwnershipRow(db, row.id, source, ctx, progress, options);
   await registerWorktreeSession(
     db,
@@ -1452,6 +1629,7 @@ async function reconcileWorktreeCreate(
   }
 
   const ownership = await findOwnershipRow(
+    ctx.env,
     db,
     ctx.userId,
     progress.kiloSessionId,
@@ -1496,6 +1674,9 @@ async function reconcileWorktreeCreate(
       throw operationConflict();
     }
   } else {
+    // The seed precedes ownership here too: a retry whose seed fails must keep any membership a
+    // concurrent attempt registered, and a fresh failure publishes nothing.
+    await seedContinuedSibling(db, row.id, source, ctx, progress, options);
     await createOwnershipRow(db, row.id, source, ctx, progress, options);
   }
 
@@ -1800,7 +1981,7 @@ async function discardUnadmittedSibling(
 ): Promise<void> {
   const startedAt = Date.now();
   try {
-    await ctx.env.SESSION_INGEST.deleteHostedWorkspaceSession({
+    await deleteHostedWorkspaceSession(ctx.env, undefined, {
       kiloUserId: ctx.userId,
       workspaceId: progress.worktreeId,
       sessionId: progress.kiloSessionId,

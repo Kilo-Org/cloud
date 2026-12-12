@@ -13,18 +13,25 @@ const metadata = {
 };
 const turn = { type: 'prompt', prompt: 'Fix the login form validation' } as const;
 
+const lifecycle = vi.hoisted(() => ({ lookup: vi.fn(), update: vi.fn() }));
+vi.mock('../session-sync-hosted-lifecycle.js', () => ({
+  lookupHostedSession: (_env: unknown, _ctx: unknown, params: unknown) => lifecycle.lookup(params),
+  updateHostedSessionMetadata: (_env: unknown, _ctx: unknown, params: unknown) =>
+    lifecycle.update(params),
+}));
+
 function setup() {
   const run = vi.fn().mockResolvedValue({ response: 'Fix login form validation' });
-  const persist = vi.fn().mockResolvedValue({ applied: true });
-  const eligible = vi.fn().mockResolvedValue(true);
-  const env = {
-    AI: { run },
-    SESSION_INGEST: {
-      setGeneratedTitleForCloudAgent: persist,
-      canGenerateTitleForCloudAgent: eligible,
-    },
-  } as unknown as Pick<Env, 'AI' | 'SESSION_INGEST'>;
-  return { env, run, persist, eligible };
+  lifecycle.update.mockResolvedValue(true);
+  lifecycle.lookup.mockResolvedValue({
+    ok: true,
+    summary: { sessionID: metadata.auth.kiloSessionId, title: null },
+  });
+  const env = { AI: { run }, SESSION_SYNC: {}, STS: {} } as unknown as Pick<
+    Env,
+    'AI' | 'SESSION_SYNC' | 'STS'
+  >;
+  return { env, run, persist: lifecycle.update, eligible: lifecycle.lookup };
 }
 
 function attemptEvent(attempt: number, durationMs: number, outcome: string) {
@@ -50,12 +57,14 @@ afterEach(() => {
 describe('generateSessionTitle', () => {
   it('checks workspace eligibility before sending the first message to the model', async () => {
     const { env, run, persist, eligible } = setup();
-    eligible.mockResolvedValue(false);
+    eligible.mockResolvedValue({
+      ok: true,
+      summary: { sessionID: metadata.auth.kiloSessionId, title: 'Existing title' },
+    });
     await generateSessionTitle(env, metadata, turn);
     expect(eligible).toHaveBeenCalledExactlyOnceWith({
+      userId: metadata.identity.userId,
       sessionId: metadata.auth.kiloSessionId,
-      kiloUserId: metadata.identity.userId,
-      cloudAgentSessionId: metadata.identity.sessionId,
     });
     expect(run).not.toHaveBeenCalled();
     expect(persist).not.toHaveBeenCalled();
@@ -110,10 +119,12 @@ describe('generateSessionTitle', () => {
       { signal: expect.any(AbortSignal), tags: ['cloud-agent-session-title'] }
     );
     expect(persist).toHaveBeenCalledExactlyOnceWith({
-      sessionId: metadata.auth.kiloSessionId,
-      kiloUserId: metadata.identity.userId,
+      userId: metadata.identity.userId,
+      kiloSessionId: metadata.auth.kiloSessionId,
       cloudAgentSessionId: metadata.identity.sessionId,
-      title: 'Fix login form validation',
+      organizationId: null,
+      generatedTitle: 'Fix login form validation',
+      timeoutMs: 5000,
     });
     expect(console.info).toHaveBeenCalledExactlyOnceWith(attemptEvent(1, 40, 'success'));
   });
@@ -125,7 +136,7 @@ describe('generateSessionTitle', () => {
     await generateSessionTitle(env, metadata, turn);
 
     expect(persist).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ title: 'Fix login form validation' })
+      expect.objectContaining({ generatedTitle: 'Fix login form validation' })
     );
   });
 
@@ -136,7 +147,7 @@ describe('generateSessionTitle', () => {
     await generateSessionTitle(env, metadata, turn);
 
     expect(persist).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ title: 'Hello World Coding Environment' })
+      expect.objectContaining({ generatedTitle: 'Hello World Coding Environment' })
     );
   });
 
@@ -147,7 +158,7 @@ describe('generateSessionTitle', () => {
     await generateSessionTitle(env, metadata, turn);
 
     expect(persist).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ title: 'x'.repeat(200) })
+      expect.objectContaining({ generatedTitle: 'x'.repeat(200) })
     );
     expect(warn).not.toHaveBeenCalled();
   });
@@ -158,7 +169,7 @@ describe('generateSessionTitle', () => {
 
     await generateSessionTitle(env, metadata, turn);
 
-    const title = persist.mock.calls[0]?.[0].title;
+    const title = persist.mock.calls[0]?.[0].generatedTitle;
     expect(title).toBe('x'.repeat(199));
     expect(title).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
@@ -170,7 +181,7 @@ describe('generateSessionTitle', () => {
     await generateSessionTitle(env, metadata, turn);
 
     expect(persist).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ title: 'Fix login form validation' })
+      expect.objectContaining({ generatedTitle: 'Fix login form validation' })
     );
   });
 
@@ -285,121 +296,12 @@ describe('generateSessionTitle', () => {
     const { env, run, persist } = setup();
     persist.mockRejectedValueOnce(new Error('unavailable'));
     await expect(generateSessionTitle(env, metadata, turn)).resolves.toBeUndefined();
-    expect(warn).toHaveBeenCalledWith('Session title persistence failed');
+    expect(warn).toHaveBeenCalledWith('Session Sync title persistence failed');
     expect(run).toHaveBeenCalledTimes(1);
 
     persist.mockResolvedValue({ applied: false });
     await generateSessionTitle(env, metadata, turn);
     expect(run).toHaveBeenCalledTimes(2);
     expect(persist).toHaveBeenCalledTimes(2);
-  });
-
-  it('mirrors generatedTitle to Session Sync before publishing via SESSION_INGEST', async () => {
-    const { env, persist } = setup();
-    const order: string[] = [];
-    const syncBodies: Array<{ url: string; method: string; body: unknown }> = [];
-    persist.mockImplementation(async () => {
-      order.push('session-ingest');
-      return { applied: true };
-    });
-    const sessionSyncFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      order.push('session-sync');
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      syncBodies.push({
-        url,
-        method: init?.method ?? 'GET',
-        body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined,
-      });
-      return Response.json({
-        session: {
-          sessionID: metadata.auth.kiloSessionId,
-          tenant: { type: 'organization', id: '11111111-1111-4111-8111-111111111111' },
-          creatorID: metadata.identity.userId,
-          producerEpoch: 1,
-          hostedAllocationID: 'alloc-1',
-          sourceID: null,
-          retentionPolicy: 'hosted_explicit',
-          cloudAgentSessionId: metadata.identity.sessionId,
-          createdOnPlatform: 'cloud-agent-web',
-          title: 'Fix login form validation',
-          deleted: false,
-          deletedAt: null,
-        },
-      });
-    });
-    const sts = {
-      mintTokens: vi.fn().mockResolvedValue({
-        status: 'ok' as const,
-        tokens: [
-          {
-            status: 'issued' as const,
-            audience: 'session-sync',
-            scope: 'session-sync:hosted-lifecycle.write',
-            token: 'sts-token',
-            jti: 'jti',
-            expiresAt: Math.floor(Date.now() / 1000) + 300,
-          },
-        ],
-      }),
-    };
-
-    await generateSessionTitle(
-      { ...env, SESSION_SYNC: { fetch: sessionSyncFetch } as unknown as Fetcher, STS: sts },
-      {
-        ...metadata,
-        identity: { ...metadata.identity, orgId: '11111111-1111-4111-8111-111111111111' },
-      },
-      turn
-    );
-
-    expect(order).toEqual(['session-sync', 'session-ingest']);
-    expect(syncBodies).toEqual([
-      {
-        url: `https://session-sync/internal/sessions/${metadata.auth.kiloSessionId}/metadata`,
-        method: 'PATCH',
-        body: {
-          version: 1,
-          principal: {
-            userID: metadata.identity.userId,
-            tenant: { type: 'organization', id: '11111111-1111-4111-8111-111111111111' },
-          },
-          generatedTitle: 'Fix login form validation',
-        },
-      },
-    ]);
-  });
-
-  it('still persists to SESSION_INGEST when Session Sync title persistence fails', async () => {
-    const { env, persist } = setup();
-    const sessionSyncFetch = vi.fn().mockRejectedValue(new Error('network error'));
-    const sts = {
-      mintTokens: vi.fn().mockResolvedValue({
-        status: 'ok' as const,
-        tokens: [
-          {
-            status: 'issued' as const,
-            audience: 'session-sync',
-            scope: 'session-sync:hosted-lifecycle.write',
-            token: 'sts-token',
-            jti: 'jti',
-            expiresAt: Math.floor(Date.now() / 1000) + 300,
-          },
-        ],
-      }),
-    };
-
-    await expect(
-      generateSessionTitle(
-        { ...env, SESSION_SYNC: { fetch: sessionSyncFetch } as unknown as Fetcher, STS: sts },
-        metadata,
-        turn
-      )
-    ).resolves.toBeUndefined();
-    expect(persist).toHaveBeenCalledWith({
-      sessionId: metadata.auth.kiloSessionId,
-      kiloUserId: metadata.identity.userId,
-      cloudAgentSessionId: metadata.identity.sessionId,
-      title: 'Fix login form validation',
-    });
   });
 });

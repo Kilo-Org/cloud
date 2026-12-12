@@ -7,6 +7,7 @@ import type {
 } from '@kilocode/session-ingest-contracts';
 import { eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
+import { recordWorktreeCleanupOn } from '@kilocode/worker-utils/cloud-agent-worktree-db';
 import { getPgDb } from '../../src/db/pg.js';
 import { resumePendingWorktreeDeletions } from '../../src/router/handlers/worktree-deletion.js';
 import type { Env } from '../../src/types.js';
@@ -16,6 +17,20 @@ vi.mock('../../src/db/pg.js', () => ({ getPgDb: vi.fn() }));
 const diagnostics = vi.hoisted(() => ({ log: vi.fn() }));
 vi.mock('../../src/sandbox-control/diagnostics.js', () => ({
   logControlDiagnostic: diagnostics.log,
+}));
+
+const journal = vi.hoisted(() => ({ current: undefined as unknown }));
+vi.mock('../../src/persistence/hosted-worktree-deletion.js', () => ({
+  beginWorktreeDeletion: (_env: unknown, params: unknown) =>
+    (journal.current as { begin: (p: unknown) => unknown }).begin(params),
+  recordWorktreeCleanup: (_env: unknown, params: unknown) =>
+    (journal.current as { record: (p: unknown) => unknown }).record(params),
+  deleteWorktreeContent: (_env: unknown, _ctx: unknown, params: unknown) =>
+    (journal.current as { deleteContent: (p: unknown) => unknown }).deleteContent(params),
+  completeWorktreeDeletion: (_env: unknown, _ctx: unknown, params: unknown) =>
+    (journal.current as { complete: (p: unknown) => unknown }).complete(params),
+  inspectWorktreeDeletion: vi.fn(),
+  canDestroyWorktreeSandbox: vi.fn(),
 }));
 
 const ownerId = `fixture-${crypto.randomUUID()}`;
@@ -44,7 +59,11 @@ type Fixture = {
 
 async function insertDeletion(
   startedAgoMs: number,
-  options: { completed?: boolean; contentCommitted?: boolean } = {}
+  options: {
+    completed?: boolean;
+    contentCommitted?: boolean;
+    uncommittedManifestMember?: boolean;
+  } = {}
 ): Promise<Fixture> {
   const worktreeId = `worktree_${crypto.randomUUID()}`;
   const kiloSessionId = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
@@ -53,19 +72,21 @@ async function insertDeletion(
     completed: false,
     manifest: {
       version: 1,
-      sessions: [{ sessionId: kiloSessionId, cloudAgentSessionId }],
+      sessions: [
+        { sessionId: kiloSessionId, cloudAgentSessionId },
+        ...(options.uncommittedManifestMember
+          ? [
+              {
+                sessionId: `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`,
+                cloudAgentSessionId: `workspace_${crypto.randomUUID()}`,
+              },
+            ]
+          : []),
+      ],
     },
     runtimeLocations: [location],
   };
   opened.push(worktreeId);
-  if (!options.contentCommitted && !options.completed) {
-    await client.db.insert(cli_sessions_v2).values({
-      session_id: kiloSessionId,
-      kilo_user_id: ownerId,
-      cloud_agent_session_id: cloudAgentSessionId,
-      cloud_agent_worktree_id: worktreeId,
-    });
-  }
   await client.db.insert(cloud_agent_worktrees).values(
     options.completed
       ? {
@@ -81,6 +102,7 @@ async function insertDeletion(
           deletion_started_at: new Date(Date.now() - startedAgoMs).toISOString(),
           deletion_manifest: journal.manifest,
           runtime_locations: [location],
+          deleted_session_ids: options.contentCommitted ? [kiloSessionId] : [],
         }
   );
   return { worktreeId, kiloSessionId, cloudAgentSessionId, journal };
@@ -165,13 +187,8 @@ function envWith(
   cleanup: ReturnType<typeof vi.fn>,
   options: { failSessionFor?: string } = {}
 ): Env {
+  journal.current = ingest;
   return {
-    SESSION_INGEST: {
-      beginCloudAgentWorktreeDeletion: ingest.begin,
-      recordCloudAgentWorktreeCleanup: ingest.record,
-      deleteCloudAgentWorktreeContent: ingest.deleteContent,
-      completeCloudAgentWorktreeDeletion: ingest.complete,
-    },
     SANDBOX_CONTROL: { getByName: () => ({ deleteWorktreeResources: cleanup }) },
     SANDBOX_SESSION: {
       idFromName: (name: string) => name,
@@ -272,6 +289,11 @@ it('leaves a deletion the request still owns, a completed deletion, an expired o
   const completed = await insertDeletion(10 * 60_000, { completed: true });
   const expired = await insertDeletion(7 * 60 * 60_000, { contentCommitted: true });
   const uncommitted = await insertDeletion(10 * 60_000);
+  // Every manifest member must be committed, not only the first one.
+  const partial = await insertDeletion(10 * 60_000, {
+    contentCommitted: true,
+    uncommittedManifestMember: true,
+  });
   try {
     const ingest = fakeIngest();
     const cleanup = vi.fn();
@@ -286,7 +308,37 @@ it('leaves a deletion the request still owns, a completed deletion, an expired o
       expect.anything()
     );
   } finally {
-    await removeFixtures([fresh, completed, expired, uncommitted]);
+    await removeFixtures([fresh, completed, expired, uncommitted, partial]);
+  }
+});
+
+it('keeps a grown manifest member in the committed deletion list so the sweep still selects it', async () => {
+  const fixture = await insertDeletion(10 * 60_000, { contentCommitted: true });
+  try {
+    const extra = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    await client.db.transaction(tx =>
+      recordWorktreeCleanupOn(tx, {
+        worktreeId: fixture.worktreeId,
+        kiloUserId: ownerId,
+        sessionIds: [extra],
+      })
+    );
+    const [row] = await client.db
+      .select({
+        deletedSessionIds: cloud_agent_worktrees.deleted_session_ids,
+        manifest: cloud_agent_worktrees.deletion_manifest,
+      })
+      .from(cloud_agent_worktrees)
+      .where(eq(cloud_agent_worktrees.worktree_id, fixture.worktreeId));
+    expect(row?.deletedSessionIds).toContain(extra);
+    expect(JSON.stringify(row?.manifest)).toContain(extra);
+
+    const ingest = fakeIngest([fixture]);
+    const cleanup = vi.fn(async () => ({ deleted: true as const, sessionIds: [] }));
+    await resumePendingWorktreeDeletions(envWith(ingest, cleanup));
+    expect(cleanup).toHaveBeenCalledOnce();
+  } finally {
+    await removeFixtures([fixture]);
   }
 });
 

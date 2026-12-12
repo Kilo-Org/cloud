@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { queryAccessibleKiloSessionWithSessionScopeMock, sessionCache } = vi.hoisted(() => ({
+const {
+  queryAccessibleKiloSessionWithSessionScopeMock,
+  queryRetiringHostedSessionMock,
+  hostedSummaryMock,
+  sessionCache,
+} = vi.hoisted(() => ({
   queryAccessibleKiloSessionWithSessionScopeMock: vi.fn(),
+  queryRetiringHostedSessionMock: vi.fn(),
+  hostedSummaryMock: vi.fn(),
   sessionCache: {
     getAccess: vi.fn(),
     putValidated: vi.fn(),
@@ -14,7 +21,9 @@ vi.mock('@kilocode/db/client', () => ({
 
 vi.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
   queryAccessibleKiloSessionWithSessionScope: queryAccessibleKiloSessionWithSessionScopeMock,
+  queryRetiringHostedSession: queryRetiringHostedSessionMock,
 }));
+vi.mock('./hosted-share', () => ({ readHostedSessionSummary: hostedSummaryMock }));
 
 vi.mock('../dos/SessionAccessCacheDO', () => ({
   getSessionAccessCacheDO: vi.fn(() => sessionCache),
@@ -33,6 +42,8 @@ describe('resolveAccessibleKiloSession', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     readRetirement.mockResolvedValue(false);
+    queryRetiringHostedSessionMock.mockResolvedValue(false);
+    hostedSummaryMock.mockResolvedValue(null);
   });
 
   it('denies a session when the user no longer has current access', async () => {
@@ -208,6 +219,47 @@ describe('resolveAccessibleKiloSession', () => {
       kiloSessionId: 'ses_12345678901234567890123456',
       expectedOrganizationId: null,
     });
+  });
+
+  it('denies a rowless chat named by a workspace whose deletion started', async () => {
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue(null);
+    hostedSummaryMock.mockResolvedValue({
+      sessionID: 'ses_12345678901234567890123456',
+      cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      tenant: { type: 'user', id: 'usr_owner' },
+    });
+    queryRetiringHostedSessionMock.mockResolvedValue(true);
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_owner',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        expectedOrganizationId: null,
+      })
+    ).resolves.toBeNull();
+    expect(queryRetiringHostedSessionMock).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_owner',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+    });
+  });
+
+  it('refuses a summary fallback for another asserted Cloud Agent scope', async () => {
+    sessionCache.getAccess.mockResolvedValue(null);
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue(null);
+    hostedSummaryMock.mockResolvedValue({
+      sessionID: 'ses_12345678901234567890123456',
+      cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      tenant: { type: 'user', id: 'usr_owner' },
+    });
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_owner',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        expectedCloudAgentSessionScopeId: 'workspace_22222222-2222-4222-8222-222222222222',
+      })
+    ).resolves.toBeNull();
   });
 
   it('falls back to authoritative access for a stale session scope cache entry', async () => {

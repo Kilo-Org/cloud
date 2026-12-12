@@ -205,6 +205,14 @@ export class SessionIngestAuthDeniedError extends Error {
   }
 }
 
+/** The worker answered 404: the session is missing or inaccessible to the caller. */
+export class SessionIngestNotFoundError extends Error {
+  constructor() {
+    super('Session not found');
+    this.name = 'SessionIngestNotFoundError';
+  }
+}
+
 /**
  * A UTS Session Ingest worker that answered 503: retryable unavailability,
  * carrying the worker's `Retry-After` in whole seconds when it named one.
@@ -724,7 +732,7 @@ export async function shareSession(
   }
 
   if (response.status === 404) {
-    throw new Error('Session not found');
+    throw new SessionIngestNotFoundError();
   }
 
   if (!response.ok) {
@@ -765,7 +773,7 @@ export async function unshareSession(
   });
 
   if (response.status === 404) {
-    throw new Error('Session not found');
+    throw new SessionIngestNotFoundError();
   }
 
   if (!response.ok) {

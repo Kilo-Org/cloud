@@ -359,20 +359,14 @@ describe('Worker-to-Worker caller props', () => {
     service: 'security-auto-analysis',
     props: { caller: 'cloud-agent-next' },
   };
-  const session = {
-    binding: 'SESSION_INGEST',
-    service: 'session-ingest',
-    entrypoint: 'SessionIngestRPC',
-    props: { caller: 'cloud-agent-next' },
-  };
   const codeReview = {
     binding: 'CLOUD_AGENT_NEXT',
     service: 'cloud-agent-next',
     props: { caller: 'kilo-code-review-worker' },
   };
   const agent = (
-    services: unknown[] = [admission, security, session],
-    devServices: unknown[] = [session],
+    services: unknown[] = [admission, security],
+    devServices: unknown[] = [],
     previews?: unknown
   ) =>
     parseWorkerConfig('services/cloud-agent-next/wrangler.jsonc', {
@@ -392,14 +386,11 @@ describe('Worker-to-Worker caller props', () => {
     ).toEqual([]);
   });
 
-  it.each([admission, security, session, codeReview])(
-    'rejects a forged caller for $binding',
-    binding => {
-      expect(problemsOf(consumer({ services: [binding] }))).toContain(
-        `${PATH} (top level): ${binding.binding}: props.caller must match its top-level name consumer`
-      );
-    }
-  );
+  it.each([admission, security, codeReview])('rejects a forged caller for $binding', binding => {
+    expect(problemsOf(consumer({ services: [binding] }))).toContain(
+      `${PATH} (top level): ${binding.binding}: props.caller must match its top-level name consumer`
+    );
+  });
 
   it('lets UTS bind only the named webhook admission entrypoint', () => {
     expect(
@@ -416,7 +407,7 @@ describe('Worker-to-Worker caller props', () => {
     ).toContain(
       'services/uts/wrangler.jsonc (top level): WEBHOOK_ENTRY: caller uts is not allowed by cloudflare-webhook-agent-ingest'
     );
-    expect(problemsOf(agent([admission, security, session], [session, admission]))).toContain(
+    expect(problemsOf(agent([admission, security], [admission]))).toContain(
       'services/cloud-agent-next/wrangler.jsonc (env.dev): WEBHOOK_RUNTIME_ADMISSION is not required or permitted in this block'
     );
   });
@@ -424,29 +415,23 @@ describe('Worker-to-Worker caller props', () => {
   it('requires the exact props shape and logical name, including in dev', () => {
     expect(
       problemsOf(
-        agent(
-          [admission, { ...security, props: { caller: 'cloud-agent-next', extra: true } }, session],
-          [{ ...session, props: { caller: 'cloud-agent-next-dev' } }]
-        )
+        agent([admission, { ...security, props: { caller: 'cloud-agent-next', extra: true } }], [])
       )
     ).toEqual(
       expect.arrayContaining([
         'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS: props must contain exactly caller',
-        'services/cloud-agent-next/wrangler.jsonc (env.dev): SESSION_INGEST: props.caller must match its top-level name cloud-agent-next',
       ])
     );
   });
 
   it('rejects a missing edge, wrong entrypoint, or callback binding in dev', () => {
-    expect(problemsOf(agent([admission, session], [session]))).toEqual(
+    expect(problemsOf(agent([admission]))).toEqual(
       expect.arrayContaining([
         'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
       ])
     );
     expect(
-      problemsOf(
-        agent([admission, { ...security, entrypoint: 'Unexpected' }, session], [session, security])
-      )
+      problemsOf(agent([admission, { ...security, entrypoint: 'Unexpected' }], [security]))
     ).toEqual(
       expect.arrayContaining([
         'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next',
@@ -459,34 +444,10 @@ describe('Worker-to-Worker caller props', () => {
     const alias = { ...security, binding: 'SECURITY_ALIAS' };
     const expected =
       'services/cloud-agent-next/wrangler.jsonc (top level): SECURITY_AUTO_ANALYSIS must bind security-auto-analysis as cloud-agent-next';
-    expect(problemsOf(agent([admission, alias, session]))).toContain(expected);
-    expect(problemsOf(agent([admission, security, session, alias]))).toContain(expected);
-    expect(problemsOf(agent(undefined, [session, alias]))).toContain(
+    expect(problemsOf(agent([admission, alias]))).toContain(expected);
+    expect(problemsOf(agent([admission, security, alias]))).toContain(expected);
+    expect(problemsOf(agent(undefined, [alias]))).toContain(
       'services/cloud-agent-next/wrangler.jsonc (env.dev): SECURITY_AUTO_ANALYSIS is not required or permitted in this block'
-    );
-  });
-
-  it('resolves deployed receiver suffixes and refuses another environment alias', () => {
-    const ingest = parseWorkerConfig('services/session-ingest/wrangler.jsonc', {
-      name: 'session-ingest',
-      env: { qa: { name: 'session-ingest-qa' } },
-    });
-    const qa = {
-      ...session,
-      binding: 'SESSION_INGEST_QA',
-      service: 'session-ingest-qa',
-    };
-    expect(problemsOf(agent(), ingest)).toEqual([]);
-    expect(problemsOf(agent([admission, security, session, qa]), ingest)).toEqual(
-      expect.arrayContaining([
-        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST_QA: caller props may bind only session-ingest, not session-ingest-qa',
-        'services/cloud-agent-next/wrangler.jsonc (top level): SESSION_INGEST must bind session-ingest as cloud-agent-next',
-      ])
-    );
-    expect(
-      problemsOf(consumer({ services: [{ ...qa, props: { caller: 'consumer' } }] }), ingest)
-    ).toContain(
-      `${PATH} (top level): SESSION_INGEST_QA: caller props may bind only session-ingest, not session-ingest-qa`
     );
   });
 

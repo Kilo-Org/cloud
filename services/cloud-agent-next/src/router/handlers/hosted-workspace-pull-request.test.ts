@@ -4,6 +4,7 @@ import type { TRPCContext } from '../../types.js';
 import type * as GitHubEgressModule from '../../scm-broker/github-egress.js';
 
 const mocks = vi.hoisted(() => ({
+  getHostedWorkspace: vi.fn(),
   getDb: vi.fn(),
   select: vi.fn(),
   resolveAuth: vi.fn(),
@@ -12,6 +13,9 @@ const mocks = vi.hoisted(() => ({
 const egressMocks = vi.hoisted(() => ({ create: vi.fn() }));
 
 vi.mock('../../db/pg', () => ({ getPgDb: mocks.getDb }));
+vi.mock('../../persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: (...args: unknown[]) => mocks.getHostedWorkspace(...args),
+}));
 vi.mock('../../services/git-token-service-client.js', () => ({
   resolveCloudAgentGitHubAuthForRepo: mocks.resolveAuth,
 }));
@@ -117,7 +121,8 @@ function fixture(
     egressOrganizationIds?: string;
   } = {}
 ) {
-  const getCloudAgentWorkspace = vi.fn(async () =>
+  const getCloudAgentWorkspace = mocks.getHostedWorkspace;
+  getCloudAgentWorkspace.mockImplementation(async () =>
     options.workspace === undefined ? workspace() : options.workspace
   );
   const select = vi.fn(() => {
@@ -151,7 +156,6 @@ function fixture(
   );
   const context = {
     env: {
-      SESSION_INGEST: { getCloudAgentWorkspace },
       GIT_TOKEN_SERVICE: {},
       ...(options.egressOrganizationIds === undefined
         ? {}

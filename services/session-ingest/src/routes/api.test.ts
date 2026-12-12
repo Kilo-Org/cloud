@@ -343,6 +343,7 @@ function makeDbFakes() {
       return select;
     }),
     leftJoin: vi.fn(() => select),
+    innerJoin: vi.fn(() => select),
     where: vi.fn((_condition: unknown) => select),
     orderBy: vi.fn(() => select),
     limit: vi.fn(() => select),
@@ -1418,7 +1419,8 @@ describe('api routes', () => {
           organizationId: null,
         },
       ])
-      // The standalone chat has no workspace row to lock, but its legacy row is present.
+      // The standalone deletion recheck finds no deleting workspace, and the legacy row is present.
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([{ publicId: null }]);
     fns.executeResult.mockImplementation(async query => {
       if (!(query instanceof SQL)) return { rows: [] };
@@ -1442,8 +1444,9 @@ describe('api routes', () => {
       include_new_messages: false,
       sync_revision: 4,
     });
-    // Only the identity read touches the workspace table: there is no workspace row to lock.
-    expect(fns.selectTables.filter(table => table === cloud_agent_worktrees)).toHaveLength(1);
+    // The identity read and the transaction's standalone deletion recheck both read the table:
+    // the recheck locks any deleting workspace that names the chat, and finds none.
+    expect(fns.selectTables.filter(table => table === cloud_agent_worktrees)).toHaveLength(2);
     expect(fns.insert).toHaveBeenCalledWith(shared_cloud_agent_sessions);
     expect(getSessionIngestDO).not.toHaveBeenCalled();
   });
@@ -1456,13 +1459,11 @@ describe('api routes', () => {
       cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
       organizationId: null,
     };
-    // The identity comes from the legacy row, which still exists while authorization is recorded
-    // and is gone by the time the share transaction locks it. The fake would let a blind
-    // publication look successful, so only the locked re-check can refuse it.
-    fns.selectResult
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([legacyRow])
-      .mockResolvedValueOnce([]);
+    // The identity comes from the legacy row, which still exists while authorization is recorded.
+    // A committed deletion retired the session before the share transaction locks it, so the
+    // locked retirement re-check refuses the publication.
+    fns.selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([legacyRow]);
+    fns.retirementResult.mockResolvedValueOnce([{ id: sessionId }]);
     fns.executeResult.mockImplementation(async query => {
       if (!(query instanceof SQL)) return { rows: [] };
       const generated = new PgDialect().sqlToQuery(query);
@@ -1488,6 +1489,69 @@ describe('api routes', () => {
     );
     expect(executed.every(statement => statement.includes('pg_advisory_xact_lock'))).toBe(true);
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('publishes a rowless standalone hosted share when no delete retired the session', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+      kiloSessionId: sessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: cloudAgentSessionId,
+    });
+    // No workspace manifest entry and no legacy row: the Session Sync summary resolved the chat.
+    fns.selectResult.mockResolvedValue([]);
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ include_new_messages: true }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { share_token: string };
+    await expect(verifySessionShareToken(makeTestEnv(), body.share_token)).resolves.toMatchObject({
+      include_new_messages: true,
+    });
+    expect(fns.insert).toHaveBeenCalledTimes(1);
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('refuses a rowless organization share when the membership is gone under the lock', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const organizationId = '11111111-1111-4111-8111-111111111111';
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValue({
+      kiloSessionId: sessionId,
+      organizationId,
+      cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
+    });
+    // No workspace manifest entry, and the locked membership recheck finds no live membership:
+    // a removal committed between the pre-transaction authorization and the share lock.
+    fns.selectResult.mockResolvedValue([]);
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ include_new_messages: true }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false, error: 'session_not_found' });
+    expect(fns.insert).not.toHaveBeenCalled();
+    const executed = fns.executeResult.mock.calls.map(([query]) =>
+      query instanceof SQL ? new PgDialect().sqlToQuery(query).sql : ''
+    );
+    expect(executed.some(statement => statement.includes('pg_advisory_xact_lock'))).toBe(true);
   });
 
   it('answers 404 when the workspace stops naming the chat after share authorization', async () => {

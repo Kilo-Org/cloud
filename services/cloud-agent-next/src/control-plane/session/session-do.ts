@@ -87,16 +87,30 @@ import {
 } from './list-status.js';
 import { createNativeLiveSummary, type NativeLiveSummary } from './native-live-summary.js';
 import { createSessionLiveStatePublisher, isBackgroundActivityEvent } from './live-state.js';
+import { publishCloudAgentLiveState } from '../../session-ingest-live-state.js';
 import { hasBrowserTerminalSocket } from '../../sandbox-session/terminal-bridge.js';
-import { createRuntimeHarnessRecorder } from './runtime-harness-record.js';
 import { readConversationSource } from './conversation-history.js';
+import {
+  HISTORY_HYDRATION_WAIT_MS,
+  hydrateSessionHistory,
+  markHistoryHydrated,
+  readHistoryHydration,
+} from './history-hydration.js';
+import {
+  importClonedHistory,
+  isCloneHistorySeeded,
+  type CloneHistorySource,
+} from './clone-history.js';
 import {
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
   createSessionForCloudAgentSchema,
+  sessionIdSchema,
   type CreateSessionForCloudAgentParams,
   type CloudAgentChildSessionLineage,
   type CloudAgentWorktreeLocation,
+  kilo2SessionSchema,
+  type CloudAgentLiveStateIdentity,
   type PublishCloudAgentSessionStatusParams,
 } from '@kilocode/session-ingest-contracts';
 import { asc, eq } from 'drizzle-orm';
@@ -118,6 +132,7 @@ import { withStackedWorkspaceInstruction } from '../../session/stacked-workspace
 import { sameSandboxProviderBinding } from '../../sandbox-provider-binding.js';
 import { logger } from '../../logger.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
+import { readSessionIngestExport } from '../../session-ingest-read.js';
 import {
   advanceHostedLease,
   hostedLeaseTransitionId,
@@ -466,12 +481,6 @@ import {
   type ToolPartDetailInput,
 } from './tool-detail.js';
 import type { ToolDisplayMode } from '../../shared/tool-display-projection.js';
-import {
-  HISTORY_HYDRATION_WAIT_MS,
-  hydrateSessionHistory,
-  markHistoryHydrated,
-  readHistoryHydration,
-} from './history-hydration.js';
 import { persistSessionEvent, readNativeEventPayload } from './native-events.js';
 import { createPartTextBuffer, type PartTextBuffer } from './part-text-buffer.js';
 import {
@@ -1003,6 +1012,20 @@ function createFailure(
   return { success: false, code, error, failureBoundary: 'registration' };
 }
 
+const sourceHistoryPageSchema = z
+  .object({
+    info: z.unknown(),
+    messages: z.array(z.unknown()),
+    nextCursor: z.string().nullable(),
+    source: z.object({ session: z.unknown() }).passthrough().optional(),
+    omittedItemCount: z.number().int().nonnegative().optional(),
+  })
+  .passthrough();
+
+const sourceItemSchema = z
+  .object({ message: z.object({ id: z.string() }).passthrough(), parentID: z.string().optional() })
+  .passthrough();
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'Invalid session metadata';
 }
@@ -1090,6 +1113,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.prototype.hasSessionSyncDescendant,
       this.prototype.getWakeup,
       this.prototype.getSessionHistorySource,
+      this.prototype.getNativeSessionInfo,
       this.prototype.getPreparationAttempts,
       this.prototype.getLatestPreparationAttempt
     );
@@ -1112,6 +1136,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         .withFields({ event: 'cloud_agent_sandbox_v1_event_waiter_evicted', waiting })
         .warn('Chat event waiter evicted at the per-chat cap'),
   });
+  /** One in-flight legacy hydration per Kilo session; a reader joins it instead of restarting. */
+  private readonly historyHydrations = new Map<string, Promise<void>>();
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   /** One capped diagnostic line per session per interval (see `chain-timing.ts`). */
@@ -1139,7 +1165,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private transcriptActivityAt: number | undefined;
   /** A Kilo v2 rename of the root not yet handed to the list status outbox. */
   private pendingRootRename: string | undefined;
-  private readonly historyHydrations = new Map<string, Promise<void>>();
   /** The runtime Session Ingest token minted last (session-ingest-runtime-token.ts). */
   private readonly sessionIngestRuntimeHeld: { current: HeldRuntimeToken } = { current: null };
   /** Report obligations for terminal messages (plan B5); repair is best effort. */
@@ -1156,7 +1181,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private sandboxStatusReopenAttempted = false;
   /** The Kilo v2 root's session card summary, published with the list status. */
   private readonly nativeLiveSummary: NativeLiveSummary;
-  private readonly runtimeHarnessRecorder: ReturnType<typeof createRuntimeHarnessRecorder>;
   /** Terminal callback outbox (plan B5); one job per drained batch. */
   private readonly messageCallbacks: MessageCallbacks;
   /** Worktree-changes projection from the shared event log (plan B10). */
@@ -1246,26 +1270,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     });
     this.listStatusOutbox = createSessionListStatusOutbox({
       storage: ctx.storage,
-      publish: update => this.env.SESSION_INGEST.publishCloudAgentSessionStatus(update),
       publishMetadata: update => this.mirrorHostedMetadata(update),
     });
     this.liveState = createSessionLiveStatePublisher({
       storage: ctx.storage,
       cloudAgentSessionId: this.sessionId,
       publish: update => {
-        // The registration carries the owner even before metadata is hydrated.
-        const kiloUserId = this.metadata?.identity.userId ?? this.registration?.credentials.userId;
-        if (kiloUserId === undefined)
-          throw new Error('Live-state publication requires a registered session owner');
-        return this.env.SESSION_INGEST.publishCloudAgentSessionLiveState({ kiloUserId, update });
+        const identity = this.liveStateIdentity();
+        if (identity === null)
+          throw new Error('Live-state publication requires a registered session');
+        return publishCloudAgentLiveState(this.env, this.ctx, { identity, update });
       },
       schedule: task => this.ctx.waitUntil(task),
     });
     this.nativeLiveSummary = createNativeLiveSummary(ctx.storage);
-    this.runtimeHarnessRecorder = createRuntimeHarnessRecorder({
-      storage: ctx.storage,
-      record: params => this.env.SESSION_INGEST.recordCloudAgentSessionHarness(params),
-    });
     this.messageCallbacks = createMessageCallbacks({
       storage: ctx.storage,
       getMetadata: () => this.metadata,
@@ -1842,6 +1860,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           false
         );
         if (botRefusal !== null) return botRefusal;
+        // A fresh non-clone session has no legacy transcript to import; mark it so the first
+        // history read and stream connect never call Session Ingest.
         if (validated.data.clone === undefined) markHistoryHydrated(this.ctx.storage);
         this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
         const hostedRoot = validated.data.parentCloudAgentSessionId === undefined;
@@ -2168,30 +2188,24 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
     if (botRefusal !== null) return { ...botRefusal, rejectionReason: 'intent_mismatch' };
     if (metadata.auth.botRuntime) {
-      const ownership = createSessionForCloudAgentSchema.safeParse(botOwnership);
+      const parsedOwnership = createSessionForCloudAgentSchema.safeParse(botOwnership);
       if (
-        !ownership.success ||
-        ownership.data.sessionId !== metadata.auth.kiloSessionId ||
-        ownership.data.kiloUserId !== metadata.identity.userId ||
-        ownership.data.organizationId !== metadata.identity.orgId ||
-        ownership.data.cloudAgentSessionId !== this.sessionId ||
-        ownership.data.cloneFromKiloSessionId !== undefined ||
-        ownership.data.cloudAgentWorktreeId !== undefined
+        !parsedOwnership.success ||
+        botOwnership === undefined ||
+        parsedOwnership.data.sessionId !== metadata.auth.kiloSessionId ||
+        parsedOwnership.data.kiloUserId !== metadata.identity.userId ||
+        parsedOwnership.data.organizationId !== metadata.identity.orgId ||
+        parsedOwnership.data.cloudAgentSessionId !== this.sessionId ||
+        parsedOwnership.data.cloneFromKiloSessionId !== undefined ||
+        parsedOwnership.data.cloudAgentWorktreeId !== undefined
       ) {
         return {
           ...createFailure('BAD_REQUEST', 'Invalid bot session ownership'),
           rejectionReason: 'intent_mismatch',
         };
       }
-      // The queue turn is the only place this session's ownership is
-      // published, so concurrent registrations cannot publish it twice.
-      const outcome = await this.env.SESSION_INGEST.createSessionForCloudAgent(ownership.data);
-      if (outcome.status !== 'ready') {
-        return {
-          ...createFailure('BAD_REQUEST', 'Bot session ownership was not accepted'),
-          rejectionReason: 'intent_mismatch',
-        };
-      }
+      // A bot session is standalone: it owns no workspace row or manifest entry, and its grant
+      // mints a fresh identity, so registration itself is the durable ownership.
     }
     const sidebarParent = await acceptSidebarParent(
       this.env,
@@ -2202,7 +2216,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     );
     // Finish seeding before metadata can make a registration retry return success.
     if (initialCommands !== undefined) await this.cacheAvailableCommands(initialCommands);
-    if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
     if (utsPrepareBearer !== undefined) {
       const registered =
         runtimeAuthorizationSeal === undefined &&
@@ -2368,7 +2381,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         ...metadata,
         auth: { ...metadata.auth, runtimeCredentialKind: 'uts-inference' },
       };
-      if (metadata.clone === undefined) markHistoryHydrated(this.ctx.storage);
       this.ctx.storage.kv.delete(DELETE_GENERATION_KEY);
       const hostedRoot = metadata.parentCloudAgentSessionId === undefined;
       if (hostedRoot) await this.armHostedPrecreateRecovery();
@@ -2779,6 +2791,24 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   }
 
   /**
+   * The registration identity every live-state publication carries: the exact owner, both session
+   * ids, the tenant and the workspace. The credentials carry the owner and tenant even before
+   * metadata is hydrated, so an early alarm still names the right tenant.
+   */
+  private liveStateIdentity(): CloudAgentLiveStateIdentity | null {
+    const registration = this.registration;
+    if (registration === null) return null;
+    return {
+      kiloUserId: this.metadata?.identity.userId ?? registration.credentials.userId,
+      kiloSessionId: registration.spec.kiloSessionId,
+      cloudAgentSessionId: this.sessionId,
+      organizationId: this.metadata?.identity.orgId ?? registration.credentials.orgId ?? null,
+      worktreeId:
+        registration.credentials.workspaceId ?? this.metadata?.workspace?.worktreeId ?? null,
+    };
+  }
+
+  /**
    * The Session Sync identity of this session, or null before it is registered. A subagent child
    * is not a workspace chat: it stays a native `idle_90d` session, is never precreated as hosted,
    * and has no producer lease of its own.
@@ -2807,13 +2837,23 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    */
   private mirrorHostedMetadata(update: PublishCloudAgentSessionStatusParams): Promise<unknown> {
     const identity = this.hostedSessionIdentity();
-    if (identity === null) return Promise.resolve();
+    if (identity === null) return Promise.resolve(true);
+    // No configured destination is not an unconfirmed delivery: the outbox clears the snapshot.
+    if (this.env.SESSION_SYNC === undefined || this.env.STS === undefined) {
+      return Promise.resolve(true);
+    }
     const activityAt =
       update.lastActivityAt === undefined ? undefined : Date.parse(update.lastActivityAt);
     return updateHostedSessionMetadata(this.env, this.ctx, {
       ...identity,
       status: update.status,
       ...(activityAt === undefined || !Number.isFinite(activityAt) ? {} : { activityAt }),
+    }).then(applied => {
+      // The summary is readable now. A hosted chat may have entered or left the owning tenant's
+      // roster, and a rowless chat has no legacy session event to announce it; the authorized
+      // roster read stays the authority. A missed trigger is recovered by the next read.
+      if (applied) this.liveState.publishRoster();
+      return applied;
     });
   }
 
@@ -3751,7 +3791,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       if (clearedStatus !== null) this.broadcast(clearedStatus);
       for (const event of queuedEvents) this.broadcast(event);
       if (this.messages.length === 1 && this.metadata !== null) {
-        this.ctx.waitUntil(generateSessionTitle(this.env, this.metadata, parsed.turn, this.ctx));
+        this.ctx.waitUntil(
+          generateSessionTitle(this.env, this.metadata, parsed.turn, this.ctx).then(applied => {
+            if (applied !== undefined) this.broadcastGeneratedSessionTitle(applied);
+          })
+        );
       }
     }
     await this.armAlarm();
@@ -4691,16 +4735,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.transcriptActivityAt = Date.now();
         if (rootRename !== undefined) this.pendingRootRename = rootRename;
         if (stored !== null) this.broadcast(stored, buffered);
-        if (event.type === 'session.created' && this.registration !== null) {
-          const info = z
-            .object({ id: z.string(), parentID: z.string() })
-            .safeParse(event.properties.info);
-          if (
-            info.success &&
-            readStoredHistoryLineage(this.db, this.registration.spec.kiloSessionId, info.data.id)
-          )
-            markHistoryHydrated(this.ctx.storage, info.data.id);
-        }
         this.worktreeChanges.onEvent(event.type, event.properties);
       }
       // A coalesced activity change is delivered by the alarm at the window
@@ -5066,11 +5100,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async armAlarm(): Promise<void> {
     let statusDueAt: number | null = null;
     try {
-      if (
-        this.metadata !== null &&
-        this.registration !== null &&
-        this.env.SESSION_INGEST !== undefined
-      ) {
+      if (this.metadata !== null && this.registration !== null) {
         const nativeStatus = this.deriveSessionStatus()?.type;
         const status = deriveSessionListStatus({
           messages: this.messages,
@@ -5125,7 +5155,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const now = Date.now();
     pruneExpiredBackoff(this.alarmBackoffUntil, now);
-    const harnessDueAt = this.runtimeHarnessRecorder.nextDueAt();
     const storedPruneNextAt = this.ctx.storage.kv.get<number | null>(EVENT_PRUNE_NEXT_AT_KEY);
     const eventPruneNextAt = typeof storedPruneNextAt === 'number' ? storedPruneNextAt : null;
     const candidates: AlarmCandidate<SessionAlarmObligation>[] = [
@@ -5152,7 +5181,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         at: this.messageCallbacks.nextCallbackDueAt() ?? null,
       },
       { obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes], at: statusDueAt },
-      { obligations: [SESSION_ALARM_OBLIGATIONS.repairOutboxes], at: harnessDueAt },
       {
         obligations: [SESSION_ALARM_OBLIGATIONS.retireSandboxGrants],
         at: (await sandboxGrantRetryAt(this.ctx.storage)) ?? null,
@@ -5194,13 +5222,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         replacedAt: existing,
       });
     }
-    if (
-      (statusDueAt !== null && statusDueAt <= Date.now()) ||
-      (harnessDueAt !== null && harnessDueAt <= Date.now())
-    ) {
+    if (statusDueAt !== null && statusDueAt <= Date.now()) {
       // Metadata publication never holds up preparation, answers, or outcomes.
       this.ctx.waitUntil(
-        Promise.all([this.listStatusOutbox.repair(), this.runtimeHarnessRecorder.repair()])
+        this.listStatusOutbox
+          .repair()
           .then(() =>
             this.enqueue('metadataFinalize', async () => {
               // The serialized finalizer re-arms the alarm after publication.
@@ -5272,6 +5298,32 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     };
   }
 
+  /**
+   * The native Kilo session info this session uploaded, or why there is none. A session that has
+   * not opened its runtime yet reports `pending`; an unknown registration is `missing`.
+   */
+  async getNativeSessionInfo(
+    expectedKiloSessionId?: string
+  ): Promise<
+    | { kind: 'value'; info: unknown }
+    | { kind: 'pending' }
+    | { kind: 'missing' }
+    | { kind: 'invalid' }
+  > {
+    await this.initialized;
+    const registration = this.registration;
+    if (registration === null) return { kind: 'missing' };
+    if (
+      expectedKiloSessionId !== undefined &&
+      registration.spec.kiloSessionId !== expectedKiloSessionId
+    )
+      return { kind: 'missing' };
+    const row = this.eventQueries.findByEntityId(`session/${registration.spec.kiloSessionId}`);
+    if (row === null) return { kind: 'pending' };
+    const info = readNativeEventPayload(row.payload)?.properties.info;
+    return info === undefined ? { kind: 'invalid' } : { kind: 'value', info };
+  }
+
   async getSessionHistorySource(expectedRootKiloSessionId: string): Promise<'v1' | 'v2' | null> {
     await this.initialized;
     const rootKiloSessionId = this.registration?.spec.kiloSessionId;
@@ -5284,6 +5336,237 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         kiloSessionId: expectedRootKiloSessionId,
       })?.version ?? 'v1'
     );
+  }
+
+  /**
+   * Hydrates a legacy (v1) transcript from Session Ingest's authorized read adapter before the
+   * first history read or stream replay. Native (v2) history lives only in this DO and is skipped.
+   * A denial or an outage reaches the reader as an error, never as an empty transcript.
+   */
+  private async ensureClientHistory(
+    kiloSessionId = this.registration?.spec.kiloSessionId
+  ): Promise<void> {
+    const registration = this.registration;
+    const metadata = this.metadata;
+    if (registration === null || kiloSessionId === undefined || metadata === null) return;
+    const hydrationState = readHistoryHydration(
+      this.ctx.storage,
+      kiloSessionId === registration.spec.kiloSessionId ? undefined : kiloSessionId
+    );
+    if (hydrationState?.phase === 'complete') return;
+    if (
+      this.eventQueries.findByEntityId(`conversation-source/${registration.spec.kiloSessionId}`) !==
+      null
+    )
+      return;
+    // A transcript this DO already holds for the requested Kilo session is authoritative; never
+    // re-import over it. One DO holds the root and its children, so the check must name the
+    // transcript: a stored sibling must not suppress this import. An `applying` marker means a
+    // previous import stopped part-way, so it is not authoritative and the retry resumes it.
+    const storedTranscript = this.ctx.storage.sql
+      .exec<{ found: number }>(
+        `SELECT 1 AS found FROM events WHERE session_id = ? AND stream_event_type = 'kilocode'
+         AND json_extract(payload, '$.event') IN ('message.updated', 'message.part.updated')
+         AND COALESCE(
+           json_extract(payload, '$.properties.info.sessionID'),
+           json_extract(payload, '$.properties.part.sessionID')
+         ) = ?
+         LIMIT 1`,
+        this.sessionId,
+        kiloSessionId
+      )
+      .toArray();
+    if (storedTranscript.length > 0 && hydrationState === undefined) return;
+    let hydration = this.historyHydrations.get(kiloSessionId);
+    if (hydration === undefined) {
+      hydration = (async () => {
+        if (this.registration !== registration) return;
+        await hydrateSessionHistory({
+          db: this.db,
+          storage: this.ctx.storage,
+          env: this.env,
+          ctx: this.ctx,
+          queries: this.eventQueries,
+          partText: this.partText,
+          sessionId: this.sessionId,
+          kiloSessionId,
+          rootKiloSessionId: registration.spec.kiloSessionId,
+          userId: metadata.identity.userId,
+          organizationId: metadata.identity.orgId ?? null,
+          isCurrent: () => this.registration === registration,
+          broadcast: event => this.broadcast(event),
+        });
+      })().finally(() => {
+        if (this.historyHydrations.get(kiloSessionId) === hydration) {
+          this.historyHydrations.delete(kiloSessionId);
+        }
+      });
+      // Mark a failed hydration handled; every reader still awaits the same rejected promise.
+      void hydration.catch(() => undefined);
+      this.historyHydrations.set(kiloSessionId, hydration);
+    }
+    try {
+      await withTimeout(
+        hydration,
+        HISTORY_HYDRATION_WAIT_MS,
+        'Session history hydration is still in progress'
+      );
+    } catch (error) {
+      if (this.registration !== null) throw error;
+    }
+  }
+
+  /** True when this destination already holds a completed clone seed. */
+  async hasCompletedCloneSeed(destinationKiloSessionId: string): Promise<boolean> {
+    await this.initialized;
+    return isCloneHistorySeeded(this.ctx.storage, destinationKiloSessionId);
+  }
+
+  /**
+   * Seeds the destination with an authorized clone source before the create reports success.
+   * A v2 source is read through every one of its own Session DO pages, newest to oldest, so the
+   * inclusive cut keeps every older message; a page that omitted rows fails the copy instead of
+   * dropping transcript. Every other source is read from Session Ingest's authorized export with
+   * the inclusive cut. Identities are rewritten to this destination, a missing cut fails, and a
+   * repeated call is a no-op.
+   */
+  async seedClonedHistory(input: {
+    destinationKiloSessionId: string;
+    sourceKiloSessionId: string;
+    sourceCloudAgentSessionId?: string;
+    upToMessageId?: string;
+    directory: string;
+    userId: string;
+    organizationId: string | null;
+  }): Promise<{ success: true } | { success: false; error: string }> {
+    await this.initialized;
+    // A retry after a lost reply must not read the source again: the completed seed is proof
+    // that the destination already holds the transcript.
+    if (isCloneHistorySeeded(this.ctx.storage, input.destinationKiloSessionId)) {
+      return { success: true };
+    }
+    try {
+      let source: CloneHistorySource;
+      if (input.sourceCloudAgentSessionId !== undefined) {
+        const sourceStub = getSandboxSessionStub(
+          this.env,
+          input.userId,
+          input.sourceCloudAgentSessionId
+        );
+        const messages: unknown[] = [];
+        let sourceSession: unknown;
+        let cursor: string | undefined;
+        let reachedCut = false;
+        const seenCursors = new Set<string>();
+        for (;;) {
+          const rawPage: unknown = await sourceStub.getSessionMessagesPage({
+            kiloSessionId: sessionIdSchema.parse(input.sourceKiloSessionId),
+            limit: 100,
+            ...(cursor === undefined ? {} : { cursor }),
+          });
+          if (rawPage === null) {
+            return { success: false, error: 'session_clone_source_unavailable' };
+          }
+          const parsedPage = sourceHistoryPageSchema.safeParse(rawPage);
+          if (!parsedPage.success) {
+            return { success: false, error: 'session_clone_invalid_source' };
+          }
+          if ((parsedPage.data.omittedItemCount ?? 0) > 0) {
+            return { success: false, error: 'session_clone_incomplete_source' };
+          }
+          if (parsedPage.data.source === undefined) {
+            return { success: false, error: 'session_clone_invalid_source' };
+          }
+          sourceSession ??= parsedPage.data.source.session;
+          for (const raw of parsedPage.data.messages) {
+            const item = sourceItemSchema.safeParse(raw);
+            if (!item.success) {
+              return { success: false, error: 'session_clone_invalid_source' };
+            }
+            messages.push(raw);
+            if (input.upToMessageId !== undefined && item.data.message.id === input.upToMessageId) {
+              reachedCut = true;
+            }
+          }
+          const nextCursor = parsedPage.data.nextCursor ?? undefined;
+          if (nextCursor === undefined) break;
+          if (seenCursors.has(nextCursor)) {
+            return { success: false, error: 'session_clone_invalid_source' };
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+        }
+        if (input.upToMessageId !== undefined && !reachedCut) {
+          return { success: false, error: 'clone_cut_not_found' };
+        }
+        const parsedSession = kilo2SessionSchema.safeParse(sourceSession);
+        if (!parsedSession.success) {
+          return { success: false, error: 'session_clone_invalid_source' };
+        }
+        source = { kind: 'native', session: parsedSession.data, messages };
+      } else {
+        const exported = await readSessionIngestExport(this.env, this.ctx, {
+          kiloUserId: input.userId,
+          organizationId: input.organizationId,
+          kiloSessionId: input.sourceKiloSessionId,
+          ...(input.upToMessageId === undefined ? {} : { upToMessageId: input.upToMessageId }),
+          signal: AbortSignal.timeout(20_000),
+        });
+        if (exported.kind === 'cut_not_found') {
+          return { success: false, error: 'clone_cut_not_found' };
+        }
+        if (exported.kind === 'missing') {
+          return { success: false, error: 'session_clone_source_missing' };
+        }
+        if (exported.kind === 'denied') {
+          return { success: false, error: 'session_clone_denied' };
+        }
+        if (exported.kind !== 'ok') {
+          return { success: false, error: 'session_clone_unavailable' };
+        }
+        const snapshot = (await exported.response.json().catch(() => null)) as {
+          info?: unknown;
+          messages?: unknown;
+        } | null;
+        if (snapshot === null || !Array.isArray(snapshot.messages) || snapshot.info === undefined) {
+          return { success: false, error: 'session_clone_invalid_source' };
+        }
+        source = { kind: 'display', sessionInfo: snapshot.info, messages: snapshot.messages };
+      }
+      importClonedHistory({
+        db: this.db,
+        storage: this.ctx.storage,
+        queries: this.eventQueries,
+        partText: this.partText,
+        sessionId: this.sessionId,
+        broadcast: event => this.broadcast(event),
+        destinationKiloSessionId: input.destinationKiloSessionId,
+        directory: input.directory,
+        source,
+        ...(input.upToMessageId === undefined ? {} : { upToMessageId: input.upToMessageId }),
+      });
+      return { success: true };
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        logger
+          .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+          .warn('Session clone source is invalid');
+        return { success: false, error: 'session_clone_invalid_source' };
+      }
+      if (error instanceof Error && error.message === 'clone_cut_not_found') {
+        return { success: false, error: 'clone_cut_not_found' };
+      }
+      if (error instanceof Error && error.message === 'clone_source_empty') {
+        return { success: false, error: 'session_clone_source_empty' };
+      }
+      if (error instanceof Error && error.message === 'session_clone_invalid_source') {
+        return { success: false, error: 'session_clone_invalid_source' };
+      }
+      logger
+        .withFields({ sessionId: this.sessionId, error: errorMessage(error) })
+        .warn('Session clone seeding failed');
+      return { success: false, error: 'session_clone_failed' };
+    }
   }
 
   async getSessionMessagesPage(
@@ -5320,6 +5603,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     const isRoot = kiloSessionId === rootKiloSessionId;
     const lineage = await this.readHistoryLineage(registration, kiloSessionId);
     if ((!isRoot && lineage == null) || this.registration !== registration) return null;
+    if (this.registration !== registration) return null;
     await this.ensureClientHistory(kiloSessionId);
     if (this.registration !== registration) return null;
     this.partText.flush();
@@ -5328,6 +5612,10 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // and the run's queued or failed turns. Older pages stay bare: the rows are
     // current state, not history. Their size is reserved from the page budget so
     // the response stays inside the page bound.
+    const hydrationState = readHistoryHydration(
+      this.ctx.storage,
+      isRoot ? undefined : kiloSessionId
+    );
     const snapshotRows = parsed.cursor === undefined ? this.readSnapshotRows() : undefined;
     const page = readSessionMessagesPage({
       db: this.db,
@@ -5340,8 +5628,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       metadata: isRoot ? this.metadata : null,
       parentID: lineage?.parentID,
       omittedItemCount:
-        readHistoryHydration(this.ctx.storage, isRoot ? undefined : kiloSessionId)
-          ?.omittedItemCount ?? 0,
+        parsed.cursor === undefined && hydrationState?.phase === 'complete'
+          ? hydrationState.omittedItemCount
+          : 0,
       reservedBytes: snapshotRows?.bytes,
     });
     if (snapshotRows === undefined) return page;
@@ -5398,6 +5687,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.registration !== registration
     )
       return null;
+    if (this.registration !== registration) return null;
     await this.ensureClientHistory(kiloSessionId);
     if (this.registration !== registration) return null;
     this.partText.flush();
@@ -5409,62 +5699,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       partId: parsed.partId,
       ...(parsed.callId === undefined ? {} : { callId: parsed.callId }),
     });
-  }
-
-  private async ensureClientHistory(
-    kiloSessionId = this.registration?.spec.kiloSessionId
-  ): Promise<void> {
-    const registration = this.registration;
-    const metadata = this.metadata;
-    if (
-      registration === null ||
-      kiloSessionId === undefined ||
-      metadata === null ||
-      readHistoryHydration(
-        this.ctx.storage,
-        kiloSessionId === registration.spec.kiloSessionId ? undefined : kiloSessionId
-      )?.phase === 'complete'
-    )
-      return;
-    // Session-ingest holds only v1 history; native v2 history lives only in this DO.
-    if (
-      this.eventQueries.findByEntityId(`conversation-source/${registration.spec.kiloSessionId}`) !==
-      null
-    )
-      return;
-    let hydration = this.historyHydrations.get(kiloSessionId);
-    if (hydration === undefined) {
-      hydration = (async () => {
-        if (this.registration !== registration) return;
-        await hydrateSessionHistory({
-          db: this.db,
-          storage: this.ctx.storage,
-          ingest: this.env.SESSION_INGEST,
-          queries: this.eventQueries,
-          partText: this.partText,
-          sessionId: this.sessionId,
-          kiloSessionId,
-          rootKiloSessionId: registration.spec.kiloSessionId,
-          userId: metadata.identity.userId,
-          isCurrent: () => this.registration === registration,
-          broadcast: event => this.broadcast(event),
-        });
-      })().finally(() => {
-        if (this.historyHydrations.get(kiloSessionId) === hydration)
-          this.historyHydrations.delete(kiloSessionId);
-      });
-      this.historyHydrations.set(kiloSessionId, hydration);
-    }
-    try {
-      // A slow hydration keeps running; the next read joins it rather than restarting it.
-      await withTimeout(
-        hydration,
-        HISTORY_HYDRATION_WAIT_MS,
-        'Session history hydration is still in progress'
-      );
-    } catch (error) {
-      if (this.registration !== null) throw error;
-    }
   }
 
   /**
@@ -6283,6 +6517,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.registration = null;
     this.metadata = null;
     this.wipeLocator = null;
+    this.historyHydrations.clear();
     this.runtimeAuthorization = undefined;
     this.utsInference = undefined;
     this.utsRenewal = undefined;
@@ -6293,7 +6528,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     this.availableCommands = { commands: [] };
     this.rootStatus = undefined;
     this.workspaceStop = { epoch: 0, at: 0, attempts: [] };
-    this.historyHydrations.clear();
     this.worktreePreparationGeneration = undefined;
     this.preparationRecorders.clear();
   }
@@ -6401,6 +6635,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         return new Response('Sandbox unavailable', { status: 503 });
       }
     }
+    if (this.registration === null) return new Response('Session not found', { status: 404 });
     try {
       // Replay ends with bootstrap.complete, so history must land before the replay starts.
       await this.ensureClientHistory();
@@ -6617,7 +6852,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     this.liveState.publishSandboxStatus(
       parsed.data,
-      statusWorkspaceIdentity(this.registration)?.workspaceId ?? null
+      // One worktree identity with `liveStateIdentity`: the status stream opens without the
+      // snapshot identity, so a legacy registration whose scope differs from its workspace must
+      // still publish the workspace that the publication identity names. The receiver refuses any
+      // frame whose workspace is not the session's own.
+      this.liveStateIdentity()?.worktreeId ?? null
     );
   }
 
@@ -6942,7 +7181,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           runtimeHarness: message.container?.runtimeHarness,
         });
       }
-      this.recordDeliveredRuntimeHarness();
       await this.armAlarm();
       return;
     }
@@ -6970,24 +7208,6 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return;
     }
     await this.applyView(view, pass);
-  }
-
-  private recordDeliveredRuntimeHarness(): void {
-    const runtimeHarness =
-      this.route.state === 'ready' ? this.route.container?.runtimeHarness : undefined;
-    if (
-      runtimeHarness === undefined ||
-      this.registration === null ||
-      this.metadata === null ||
-      this.env.SESSION_INGEST === undefined
-    )
-      return;
-    this.runtimeHarnessRecorder.record({
-      sessionId: this.registration.spec.kiloSessionId,
-      kiloUserId: this.metadata.identity.userId,
-      cloudAgentSessionId: this.sessionId,
-      runtimeHarness,
-    });
   }
 
   private async persistQueuedContainer(
@@ -7847,6 +8067,66 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       payload,
       timestamp,
     };
+  }
+
+  /**
+   * Announce an applied generated title on the session stream. The payload reuses the latest
+   * native `session.updated` info so the open tab applies a complete session update; Session Sync
+   * already carries the same title for the next page load and the sidebar refresh.
+   */
+  private broadcastGeneratedSessionTitle(title: string): void {
+    const rows = this.eventQueries.findByFilters({
+      eventTypes: ['kilocode'],
+      fromId: Math.max(0, (this.eventQueries.getLatestEventId() ?? 0) - 100),
+    });
+    let info: Record<string, unknown> | null = null;
+    for (let index = rows.length - 1; index >= 0 && info === null; index -= 1) {
+      const row = rows[index];
+      if (row === undefined) continue;
+      try {
+        const payload = JSON.parse(row.payload) as {
+          type?: string;
+          properties?: { info?: Record<string, unknown> };
+        };
+        if (payload.type === 'session.updated' && payload.properties?.info) {
+          info = payload.properties.info;
+        }
+      } catch {
+        // A malformed stored payload is skipped; a later one may still carry the info.
+      }
+    }
+    if (info === null) return;
+    const timestamp = Date.now();
+    const payload = JSON.stringify({
+      type: 'session.updated',
+      properties: {
+        info: {
+          ...info,
+          title,
+          time: {
+            ...(typeof info.time === 'object' && info.time !== null ? info.time : {}),
+            updated: timestamp,
+          },
+        },
+      },
+    });
+    const id = this.eventQueries.insertUnique({
+      executionId: '',
+      sessionId: this.sessionId,
+      streamEventType: 'kilocode',
+      payload,
+      timestamp,
+      entityId: `generated-title/${title}`,
+    });
+    if (id === null) return;
+    this.broadcast({
+      id,
+      execution_id: '',
+      session_id: this.sessionId,
+      stream_event_type: 'kilocode',
+      payload,
+      timestamp,
+    });
   }
 
   private broadcast(event: StoredEvent, buffered = false): void {

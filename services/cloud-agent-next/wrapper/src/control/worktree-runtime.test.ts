@@ -68,6 +68,15 @@ describe('buildWorktreeKiloEnvironment platform names', () => {
   });
 });
 
+describe('buildWorktreeKiloEnvironment v1 harness restore', () => {
+  it('keeps the session-ingest target that restore-session downloads from', () => {
+    const env = buildWorktreeKiloEnvironment('/workspace/a', '/home/worktree-a', kilo(), {}, {});
+
+    expect(env.KILO_SESSION_INGEST_URL).toBe('https://ingest.example.test');
+    expect(env).not.toHaveProperty('KILO_DEBUG_SESSION_INGEST');
+  });
+});
+
 describe('buildWorktreeKiloEnvironment model context limits', () => {
   function configOf(env: Record<string, string>) {
     return JSON.parse(env.KILO_CONFIG_CONTENT);

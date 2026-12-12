@@ -1,7 +1,7 @@
 import { Hono, type Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { z } from 'zod';
-import { sql, eq, and, desc, inArray, isNull, DrizzleQueryError } from 'drizzle-orm';
+import { sql, eq, and, desc, inArray, isNull, isNotNull, or, DrizzleQueryError } from 'drizzle-orm';
 import { getWorkerDb } from '@kilocode/db/client';
 import {
   cli_session_retirements,
@@ -23,6 +23,7 @@ import {
   SESSION_INGEST_PRODUCTION_ORIGIN,
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
 } from '@kilocode/sts-contracts';
+import { hasOrganizationAccess } from '@kilocode/worker-utils';
 import { createInternalServiceReceiver } from '@kilocode/worker-utils/internal-service-receiver';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 import {
@@ -1904,6 +1905,15 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
     logShareUnavailable('identity_failed');
     return shareUnavailableResponse(c);
   }
+  // A rowless standalone hosted chat resolves through the Session Sync summary; it has no
+  // workspace manifest to name its Cloud Agent binding.
+  if (hosted === null && accessibleSession.cloudAgentSessionScopeId !== null) {
+    hosted = {
+      cloudAgentSessionId: accessibleSession.cloudAgentSessionScopeId,
+      organizationId: accessibleSession.organizationId,
+      worktreeId: null,
+    };
+  }
 
   const publicId = crypto.randomUUID();
   // A hosted share keeps its transcript in Session Sync, so it never wakes or creates the ingest
@@ -1990,8 +2000,25 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
   let sharedSession: { publicId: string | null } | null;
   try {
     sharedSession = await db.transaction(async tx => {
-      // Locks arrive in the deletion order: the retirement advisory lock first, then the
-      // workspace row, then session rows. A share and a delete can never deadlock.
+      // Locks arrive in the membership/deletion order: the organization membership mutation lock
+      // for an organization session, then the retirement lock, then the workspace row, then
+      // session rows. A share, a member removal and a delete can never deadlock.
+      if (hosted?.organizationId) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${hosted.organizationId} || ':' || ${kiloUserId}, 0))`
+        );
+        // A member removal takes the same key, so this recheck is what makes the share and the
+        // removal ordered. Without it a removal committed after the pre-transaction authorization
+        // could still publish a capability for a non-member.
+        if (
+          !(await hasOrganizationAccess(tx, {
+            kiloUserId,
+            organizationId: hosted.organizationId,
+          }))
+        ) {
+          return null;
+        }
+      }
       await lockSessionRetirement(tx, kiloUserId, [parsed.data]);
       const [retirement] = await tx
         .select({ id: cli_session_retirements.session_id })
@@ -2025,6 +2052,40 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
           .limit(1)
           .for('update');
         if (worktree === undefined) return null;
+      } else if (hosted !== null) {
+        // A chat that looked standalone before the transaction may already belong to a workspace
+        // whose deletion started (or completed). Lock that row in the same membership, retirement,
+        // workspace order so a share never publishes a capability for a chat being removed.
+        const [deletingWorkspace] = await tx
+          .select({ worktreeId: cloud_agent_worktrees.worktree_id })
+          .from(cloud_agent_worktrees)
+          .where(
+            and(
+              hosted.organizationId === null
+                ? and(
+                    eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+                    isNull(cloud_agent_worktrees.organization_id)
+                  )
+                : and(
+                    eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+                    eq(cloud_agent_worktrees.organization_id, hosted.organizationId)
+                  ),
+              or(
+                isNotNull(cloud_agent_worktrees.deletion_started_at),
+                isNotNull(cloud_agent_worktrees.deletion_completed_at)
+              ),
+              or(
+                sql`EXISTS (
+                  SELECT 1 FROM jsonb_array_elements(${cloud_agent_worktrees.session_manifest}) AS entry
+                  WHERE entry->>'sessionId' = ${parsed.data}
+                )`,
+                sql`${parsed.data} = ANY(${cloud_agent_worktrees.deleted_session_ids})`
+              )
+            )
+          )
+          .limit(1)
+          .for('update');
+        if (deletingWorkspace !== undefined) return null;
       }
       const [previous] = await tx
         .select({ publicId: cli_sessions_v2.public_id })
@@ -2038,11 +2099,13 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         )
         .limit(1)
         .for('update');
-      // PR 2 dual-writes the legacy row and the manifest entry in one transaction, so every
-      // supported hosted chat still has its row here. A row that is missing under these locks was
-      // deleted or retired after authorization; a rowless publication waits for PR 4.
-      if (!previous) return null;
-      const result = await tx.execute<{ public_id: string }>(sql`
+      // A hosted chat with no legacy row publishes its capability in `shared_cloud_agent_sessions`
+      // only. A local CLI session or a retired hosted chat has no legacy row and no hosted
+      // identity, so it keeps the not-found answer.
+      const rowlessHosted = previous === undefined && hosted !== null;
+      if (!previous && !rowlessHosted) return null;
+      if (previous) {
+        const result = await tx.execute<{ public_id: string }>(sql`
       UPDATE ${cli_sessions_v2}
       SET public_id = ${publicId}
       WHERE ${cli_sessions_v2.session_id} = ${parsed.data}
@@ -2077,7 +2140,8 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
         )
       RETURNING ${cli_sessions_v2.public_id}
     `);
-      if (!result.rows[0]) return null;
+        if (!result.rows[0]) return null;
+      }
       if (hosted) {
         // The same transaction revokes the predecessor, so a rotated token stops resolving even
         // while its signature is still valid.
@@ -2103,7 +2167,7 @@ api.post('/session/:sessionId/share', bodyLimit({ maxSize: 1024 }), async c => {
           include_new_messages: shareOptions.data.include_new_messages,
         });
       }
-      return previous;
+      return previous ?? { publicId: null };
     });
   } catch (error) {
     // The transaction rolled back, so this share published nothing; the snapshot it captured must

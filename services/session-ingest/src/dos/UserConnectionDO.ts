@@ -3212,7 +3212,8 @@ export class UserConnectionDO extends DurableObject<Env> {
     const liveStateOrganizationId =
       parsed.type === 'cloud.wakeup.updated' ||
       parsed.type === 'cloud.background.activity.changed' ||
-      parsed.type === 'cloud.sandbox.status'
+      parsed.type === 'cloud.sandbox.status' ||
+      parsed.type === 'cloud.roster.changed'
         ? parsed.data.organizationId
         : null;
     return this.broadcastWebMessages(

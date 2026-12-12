@@ -1895,6 +1895,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'user-data-export:internal.dispatch': ['web'],
     'user-data-export:internal.download': ['web'],
     'session-ingest:session-access.invalidate': ['web'],
+    'session-ingest:cloud-agent-live-state.publish': ['cloud-agent-next'],
     'session-ingest:device-sessions.close': ['web'],
     'event-service:device-sessions.close': ['web'],
     'session-ingest:account-erasure.delete-leaf': ['web'],

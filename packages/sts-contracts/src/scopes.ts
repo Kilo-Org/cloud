@@ -354,6 +354,17 @@ export const STS_SESSION_INGEST_SESSION_RENAME_NOTIFY = stsScope(
   'session-rename.notify'
 );
 
+/**
+ * Cloud Agent Next publishes the owning browser's live state (wakeup, activity, sandbox snapshot
+ * and roster read triggers) on its `POST /internal/cloud-agent/live-state`. Granted to that one
+ * workload: the retired service binding admitted any loopback caller, so the HTTP route needs a
+ * credential that proves the sender is Cloud Agent Next.
+ */
+export const STS_SESSION_INGEST_CLOUD_AGENT_LIVE_STATE = stsScope(
+  'session-ingest',
+  'cloud-agent-live-state.publish'
+);
+
 export const STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY = stsScope(
   'session-ingest',
   'workspace-updates.notify'
@@ -955,6 +966,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_SESSION_INGEST_ACCOUNT_ERASURE,
   STS_SESSION_INGEST_ACTIVE_SESSIONS_READ,
   STS_SESSION_INGEST_SESSION_RENAME_NOTIFY,
+  STS_SESSION_INGEST_CLOUD_AGENT_LIVE_STATE,
   STS_SESSION_INGEST_WORKSPACE_UPDATES_NOTIFY,
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
   STS_MODEL_EVAL_INGEST_INTERNAL_CALL,

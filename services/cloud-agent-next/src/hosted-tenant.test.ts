@@ -11,6 +11,46 @@ import type { HonoContext } from './hono-context.js';
 import type { Env } from './types.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
+
+const tenantReads = vi.hoisted(() => ({
+  ingest: undefined as
+    | undefined
+    | {
+        getTenantCloudAgentWorkspace: (org: string | null, params: unknown) => Promise<unknown>;
+        listTenantCloudAgentWorkspaces: (org: string | null, params: unknown) => Promise<unknown>;
+        resolveTenantCloudAgentRootSession: (
+          org: string | null,
+          params: unknown
+        ) => Promise<{ cloudAgentSessionId: string } | null>;
+      },
+}));
+vi.mock('./persistence/hosted-workspace-read.js', () => ({
+  getHostedWorkspace: async (_env: unknown, _ctx: unknown, params: unknown, org: string | null) =>
+    tenantReads.ingest === undefined
+      ? null
+      : tenantReads.ingest.getTenantCloudAgentWorkspace(org ?? null, params),
+  listHostedWorkspaces: async (_env: unknown, _ctx: unknown, params: unknown, org: string | null) =>
+    tenantReads.ingest === undefined
+      ? { items: [], nextCursor: null }
+      : tenantReads.ingest.listTenantCloudAgentWorkspaces(org ?? null, params),
+}));
+vi.mock('./session-sync-root-sessions.js', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveHostedRootSessionForKiloSession: async (
+    _env: unknown,
+    _ctx: unknown,
+    params: { userId: string; kiloSessionId: string; organizationId?: string | null }
+  ) => {
+    const resolved =
+      tenantReads.ingest === undefined
+        ? null
+        : await tenantReads.ingest.resolveTenantCloudAgentRootSession(
+            params.organizationId ?? null,
+            { kiloUserId: params.userId, kiloSessionId: params.kiloSessionId }
+          );
+    return resolved === null ? { kind: 'missing' } : { kind: 'found', ...resolved };
+  },
+}));
 // The PG reads in this suite are only tenant predicates; the real queries have their own tests.
 vi.mock('./db/pg.js', () => ({
   getPgDb: () => ({
@@ -116,6 +156,7 @@ function sessionIngest() {
 
 async function harness() {
   const ingest = sessionIngest();
+  tenantReads.ingest = ingest as never;
   const sessionSyncTenants: unknown[] = [];
   const env = {
     NEXTAUTH_SECRET: { get: async () => 'synthetic-legacy-secret' },

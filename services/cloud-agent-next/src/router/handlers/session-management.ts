@@ -47,6 +47,11 @@ import {
 import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
 import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
+import {
+  assertHostedWorkspaceSessionDeletable,
+  confirmManagedPersonalSessionTeardown,
+  prepareManagedPersonalSessionDelete,
+} from '../../persistence/hosted-session-deletion.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
 import {
   activeOrganizationJoinCondition,
@@ -184,7 +189,7 @@ async function assertHostedRootSessionDeletable(
 ): Promise<void> {
   if (!kiloSessionId) return;
   try {
-    await env.SESSION_INGEST.assertHostedWorkspaceSessionDeletable({
+    await assertHostedWorkspaceSessionDeletable(env, {
       kiloUserId: userId,
       sessionId: kiloSessionId,
       cloudAgentSessionId,
@@ -233,8 +238,7 @@ async function deletePersonalSession(
   }
   let generation: string | null;
   try {
-    ({ generation } =
-      await env.SESSION_INGEST.prepareManagedPersonalSessionDelete(expectedRuntime));
+    ({ generation } = await prepareManagedPersonalSessionDelete(env, expectedRuntime));
   } catch (error) {
     const code = deletionErrorCode(error);
     if (code.includes(WORKSPACE_IDENTITY_CONFLICT)) {
@@ -252,7 +256,7 @@ async function deletePersonalSession(
   if (!deleted) {
     throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_conflict' });
   }
-  await env.SESSION_INGEST.confirmManagedPersonalSessionTeardown({
+  await confirmManagedPersonalSessionTeardown(env, {
     ...expectedRuntime,
     generation,
   });

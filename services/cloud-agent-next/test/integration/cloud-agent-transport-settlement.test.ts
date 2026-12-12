@@ -13,6 +13,13 @@
 import { env, reset, runInDurableObject, SELF } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
+
+// The integration fixture has no Session Ingest deployment; historical reads answer as a
+// session with no stored transcript, which is the pre-cutover behavior these tests assert.
+vi.mock('../../src/session-ingest-read.js', () => ({
+  readSessionIngestExport: async () => ({ kind: 'missing' }),
+  readSessionIngestMessagesPage: async () => ({ kind: 'missing' }),
+}));
 import { createCloudAgentTransport } from '../../../../packages/cloud-agent-sdk/src/cloud-agent-transport.js';
 import type {
   ChatEvent,

@@ -308,7 +308,6 @@ async function mintSessionCredentials(
   return { token, refreshToken, expiresIn: TOKEN_EXPIRY.oneHour };
 }
 
-
 /**
  * Rotate a refresh token. On success, returns a new token pair.
  *

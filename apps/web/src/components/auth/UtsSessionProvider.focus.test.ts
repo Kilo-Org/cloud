@@ -499,7 +499,10 @@ describe('UtsSessionProvider revalidation', () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();
     environmentManager.setIsServer(() => false);
-    answerInOrder(signedInAnswer, () => new Response(JSON.stringify({ status: 'ended' }), { status: 401 }));
+    answerInOrder(
+      signedInAnswer,
+      () => new Response(JSON.stringify({ status: 'ended' }), { status: 401 })
+    );
     readViewer = () => new Response('{}', { status: 401 });
     await render();
     await settle(

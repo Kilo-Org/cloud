@@ -27,6 +27,8 @@ import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-
 import {
   browserSessionCookieNames,
   browserSessionPepperBinding,
+  browserSessionReadEpoch,
+  bumpBrowserSessionReadEpoch,
   cookieValues,
   isBrowserSessionBindingCurrent,
   MAX_RETIRED_HANDLES,
@@ -1041,10 +1043,10 @@ export async function readBrowserSession(
     olderPending.invalidated = true;
     sessionReadLoads.delete(key);
   }
-  const epochBefore = sessionReadInvalidationEpoch;
+  const epochBefore = browserSessionReadEpoch();
   const read = await readIssuerSession(setup, stored.cookie.handle);
   if (read.status === 'active') {
-    if (sessionReadInvalidationEpoch === epochBefore) {
+    if (browserSessionReadEpoch() === epochBefore) {
       rememberSessionRead(key, read.session, read.readAt);
     }
     return {
@@ -1109,13 +1111,9 @@ const sessionReadCache = new Map<string, SessionReadCacheEntry>();
 const sessionReadLoads = new Map<string, PendingSessionRead>();
 const sessionTouchLoads = new Map<string, PendingSessionTouch>();
 
-let countedIssuerRefusalWarnings = 0;
-let sessionReadInvalidationEpoch = 0;
+export { browserSessionReadEpoch };
 
-/** Monotonic counter bumped whenever any session read is invalidated (sign-out, hold, fresh read). */
-export function browserSessionReadEpoch(): number {
-  return sessionReadInvalidationEpoch;
-}
+let countedIssuerRefusalWarnings = 0;
 
 /** Test seam: counted refusal warnings written since the last reset. */
 export function countedIssuerRefusalWarningsForTest(): number {
@@ -1129,7 +1127,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
   sessionTouchLoads.clear();
   defaultBrowserSessionSetups.clear();
   countedIssuerRefusalWarnings = 0;
-  sessionReadInvalidationEpoch += 1;
+  bumpBrowserSessionReadEpoch();
 }
 
 /**
@@ -1138,7 +1136,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
  * ended or touched here is not accepted again from a read that started before the change.
  */
 function invalidateSessionRead(key: string): void {
-  sessionReadInvalidationEpoch += 1;
+  bumpBrowserSessionReadEpoch();
   sessionReadCache.delete(key);
   const pending = sessionReadLoads.get(key);
   if (pending !== undefined) {
@@ -1378,7 +1376,7 @@ export async function touchBrowserSession(
   const existing = sessionTouchLoads.get(key);
   if (existing !== undefined) return existing.promise;
 
-  const epochBefore = sessionReadInvalidationEpoch;
+  const epochBefore = browserSessionReadEpoch();
   const entry: PendingSessionTouch = {
     promise: Promise.resolve({ kind: 'failed' }),
     invalidated: false,
@@ -1387,7 +1385,7 @@ export async function touchBrowserSession(
     const touched = await setup.client.touchSession(handle);
     if (touched.kind === 'ok') {
       const deadline = touched.value.sessionDeadline;
-      if (deadline !== null && !entry.invalidated && sessionReadInvalidationEpoch === epochBefore) {
+      if (deadline !== null && !entry.invalidated && browserSessionReadEpoch() === epochBefore) {
         // Advance `idle_expires_at` in place without extending `readAt` (preserving the 60s
         // revocation bound) so the next request skips an extra `/bff/session/read` round-trip.
         const cached = sessionReadCache.get(key);

@@ -17,6 +17,18 @@ import { SESSION_CHECK_UNAVAILABLE_DIGEST } from '@kilocode/web-shared/lib/uts-b
  * keeps the NextAuth sign-in and session exactly as before. The UTS issuer reads the same switch
  * name for its `kilo-web` authorization. Scoped read and end still use their registered deployment.
  */
+let browserSessionReadInvalidationEpoch = 0;
+
+/** Monotonic counter bumped whenever any UTS browser-session read is invalidated (sign-out, hold, fresh read). */
+export function browserSessionReadEpoch(): number {
+  return browserSessionReadInvalidationEpoch;
+}
+
+export function bumpBrowserSessionReadEpoch(): number {
+  browserSessionReadInvalidationEpoch += 1;
+  return browserSessionReadInvalidationEpoch;
+}
+
 export function utsBrowserSessionEnvironment(
   runtime: Readonly<Record<string, string | undefined>> = process.env
 ): UtsEnvironment | null {

@@ -87,6 +87,7 @@ import { v5 as uuidv5 } from 'uuid';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   browserSessionCookieNames,
+  browserSessionReadEpoch,
   cookieValues,
   hasNextAuthSessionCookie,
   isBrowserSessionBindingCurrent,
@@ -97,7 +98,6 @@ import {
   type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createBrowserSessionSigner } from '@kilocode/web-shared/lib/uts-bff/browser-session-signer';
-import { browserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   browserReservationIsLive,
@@ -364,7 +364,6 @@ type UtsBrowserSessionResolution = {
  */
 async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
-  fromDb: typeof db,
   requestCookieHeader: string | null,
   scopedCredential?: string,
   freshIssuerRead = false,
@@ -637,7 +636,6 @@ const ScopedLegacyClaims = z.strictObject({
 
 async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
-  fromDb: typeof db,
   cookieHeader: string | null,
   utsOnly = false,
   freshIssuerRead = false
@@ -681,7 +679,6 @@ async function resolveScopedBrowserSession(
   if (current.family === 'uts') {
     const result = await resolveUtsBrowserSession(
       opts,
-      fromDb,
       null,
       credential,
       freshIssuerRead,
@@ -754,7 +751,7 @@ export type ScopedUtsBrowserSession =
 export async function readScopedUtsBrowserSession(
   cookieHeader: string | null
 ): Promise<ScopedUtsBrowserSession | null> {
-  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader, true);
+  const resolved = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader, true);
   if (resolved?.family !== 'uts') return null;
   if (resolved.restrictedSession) return resolved.restrictedSession;
   const { user, webSessionId } = resolved.auth;
@@ -784,7 +781,7 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
   const opts = { adminOnly: false };
   const cookieHeader = (await headers()).get('cookie');
   try {
-    const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
+    const scoped = await resolveScopedBrowserSession(opts, cookieHeader);
     if (scoped !== null) {
       if (scoped.auth.user && scoped.family !== null && scoped.expires !== null) {
         return {
@@ -798,7 +795,7 @@ export async function getBrowserSessionState(): Promise<BrowserSessionState> {
       if (scoped.auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
       return refusedOrUnavailable(scoped.auth);
     }
-    const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
+    const uts = await resolveUtsBrowserSession(opts, cookieHeader);
     if (uts !== null) {
       if (uts.expires !== null) {
         return {
@@ -858,7 +855,7 @@ export async function getUserFromSession(): Promise<{ id: string } | null> {
   if (!acceptsBrowserSessions()) return null;
   const cookieHeader = (await headers()).get('cookie');
   if (hasScopedBrowserAuthority(cookieHeader) || hasBrowserBinding(cookieHeader)) {
-    const scoped = await resolveScopedBrowserSession({ adminOnly: false }, db, cookieHeader);
+    const scoped = await resolveScopedBrowserSession({ adminOnly: false }, cookieHeader);
     if (scoped !== null) {
       return scoped.family === 'nextauth' && scoped.auth.user ? { id: scoped.auth.user.id } : null;
     }
@@ -1244,7 +1241,7 @@ async function resolveSessionOnly(
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, headersList.get('cookie'), {
+  return resolveUserFromSession(opts, headersList.get('cookie'), {
     ...options,
     freshIssuerRead: true,
   });
@@ -1549,7 +1546,6 @@ export async function getUserFromSessionForCredentialIssuanceOrRedirect(
   return userOrRedirect(
     await resolveUserFromSession(
       { adminOnly: false, DANGEROUS_allowBlockedUsers: true },
-      db,
       headersList.get('cookie'),
       { freshIssuerRead: true }
     ),
@@ -1581,7 +1577,7 @@ export async function getBrowserSignInOrRedirect(
   }
   const opts = { adminOnly: false, DANGEROUS_allowBlockedUsers: true };
   const cookieHeader = headersList.get('cookie');
-  const scoped = await resolveScopedBrowserSession(opts, db, cookieHeader);
+  const scoped = await resolveScopedBrowserSession(opts, cookieHeader);
   if (scoped !== null) {
     return {
       user: await userOrRedirect(scoped.auth, loggedOutRedirectUrl),
@@ -1589,7 +1585,7 @@ export async function getBrowserSignInOrRedirect(
       ssoSourceOrganizationId: scoped.auth.ssoSourceOrganizationId,
     };
   }
-  const uts = await resolveUtsBrowserSession(opts, db, cookieHeader);
+  const uts = await resolveUtsBrowserSession(opts, cookieHeader);
   if (uts !== null) {
     const user = await userOrRedirect(uts.auth, loggedOutRedirectUrl);
     const { ssoSourceOrganizationId } = uts.auth;
@@ -2372,15 +2368,19 @@ async function resolveUserFromAuth(
     const sibling = perRequest.get(siblingKey);
     if (sibling !== undefined && sibling.epoch === epoch) {
       const siblingResult = await sibling.promise;
-      if (
-        siblingResult.user !== null &&
-        !isBlockedAccount(siblingResult.user) &&
-        browserSessionReadEpoch() === epoch
-      ) {
-        return siblingResult;
+      if (browserSessionReadEpoch() === epoch) {
+        if (siblingResult.user !== null && !isBlockedAccount(siblingResult.user)) {
+          return siblingResult;
+        }
+        // Share failures whose outcome does not depend on `DANGEROUS_allowBlockedUsers` (401
+        // ended/signed_out, 503 unavailable, 403 R0 domain blacklist, 403 SSO) so concurrent
+        // callers never incur duplicate sequential issuer timeouts.
+        if (siblingResult.user === null && siblingResult.refusalReason !== 'account_blocked') {
+          return cloneFailedAuthResponse(siblingResult);
+        }
       }
     }
-    const started = resolveUserFromSession(opts, db, cookieHeader, {
+    const started = resolveUserFromSession(opts, cookieHeader, {
       discoveryCookieHeader,
     });
     const entry = { epoch, promise: started };
@@ -2391,7 +2391,7 @@ async function resolveUserFromAuth(
     void started.then(evict, evict);
     return started;
   }
-  return resolveUserFromSession(opts, db, cookieHeader, {
+  return resolveUserFromSession(opts, cookieHeader, {
     discoveryCookieHeader,
     freshIssuerRead: opts.adminOnly === true ? true : undefined,
   });
@@ -2422,7 +2422,6 @@ const requestSessionAuthReads = new WeakMap<
  */
 async function resolveUserFromSession(
   opts: RequiredPermissions,
-  fromDb: typeof db,
   cookieHeader: string | null,
   {
     includeVerifiedExpiry,
@@ -2434,7 +2433,6 @@ async function resolveUserFromSession(
   try {
     const scoped = await resolveScopedBrowserSession(
       opts,
-      fromDb,
       cookieHeader,
       false,
       freshIssuerRead === true
@@ -2464,7 +2462,6 @@ async function resolveUserFromSession(
     // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
     const utsBrowserSession = await resolveUtsBrowserSession(
       opts,
-      fromDb,
       cookieHeader,
       undefined,
       freshIssuerRead === true

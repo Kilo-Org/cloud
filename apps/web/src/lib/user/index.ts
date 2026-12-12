@@ -1084,9 +1084,9 @@ export async function createOrUpdateUser(
     return failureResult('ADMISSION_REQUIRED');
   }
   const bouncerIp = bareIpLiteral(signupIp ?? undefined);
-  // Start read-only UTS email check, fail-open Discord guild check, and deletion HMAC key read
-  // before awaiting Bouncer/Stripe so independent upstream waits overlap while preserving exact
-  // Bouncer-first outcome precedence and keeping STS reads outside DB locks.
+  // Start the read-only internal UTS email check before awaiting Bouncer so both upstream waits
+  // overlap while preserving exact Bouncer-first outcome precedence. External Discord Bot API
+  // checks start only after Bouncer and `emailExists` admit the signup.
   const emailExistsPromise: Promise<
     { ok: true; value: boolean | null | undefined } | { ok: false; error: unknown }
   > | null = webAccountCopyEnabled()
@@ -1099,15 +1099,6 @@ export async function createOrUpdateUser(
           error => ({ ok: false as const, error })
         )
     : null;
-  const discordMembershipPromise: Promise<
-    { ok: true; isMember: boolean } | { ok: false; error: unknown }
-  > | null =
-    args.provider === 'discord'
-      ? checkDiscordGuildMembership(args.provider_account_id).then(
-          isMember => ({ ok: true as const, isMember }),
-          error => ({ ok: false as const, error })
-        )
-      : null;
 
   // A preview or staging deployment calls no Bouncer, so it admits signups as development does.
   if (!IS_DEVELOPMENT && bouncerEnabledForDeployment() && !options.skipSignupAdmission) {
@@ -1165,6 +1156,19 @@ export async function createOrUpdateUser(
     if (existsOutcome.value !== false) return failureResult('SIGNUP-UNAVAILABLE');
   }
   const newUserId = turnstile_guid ?? randomUUID();
+
+  // Overlap external Discord guild membership check with Stripe customer creation and the DB write
+  // transaction — only after Bouncer and `emailExists` have admitted the signup so rejected
+  // signups never spend Discord Bot API rate-limit quota.
+  const discordMembershipPromise: Promise<
+    { ok: true; isMember: boolean } | { ok: false; error: unknown }
+  > | null =
+    args.provider === 'discord'
+      ? checkDiscordGuildMembership(args.provider_account_id).then(
+          isMember => ({ ok: true as const, isMember }),
+          error => ({ ok: false as const, error })
+        )
+      : null;
 
   // New user creation path — Stripe customer is created before the DB
   // transaction because stripe_customer_id is NOT NULL. Overlap deletion HMAC

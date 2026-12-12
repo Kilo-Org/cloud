@@ -147,7 +147,6 @@ export type UtsForwardedAuth = {
   kiloApiAuthorization(target?: string): Promise<string>;
 };
 
-
 export type ForwardedAuth = LegacyForwardedAuth | UtsForwardedAuth;
 
 /** A search hit returned by the search tool. */

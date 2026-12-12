@@ -2,6 +2,7 @@ import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, web_session_signout_attempts, type User } from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { and, eq } from 'drizzle-orm';
+import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
@@ -84,7 +85,9 @@ async function rotateWebSessionPepper(
     .set({ web_session_pepper: rotation.pepper })
     .where(eq(kilocode_users.id, kiloUserId))
     .returning({ id: kilocode_users.id, google_user_email: kilocode_users.google_user_email });
-  return user ? { user, rotationId: rotation.rotationId } : null;
+  if (!user) return null;
+  bumpBrowserSessionReadEpoch();
+  return { user, rotationId: rotation.rotationId };
 }
 
 /**

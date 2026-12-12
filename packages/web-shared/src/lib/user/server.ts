@@ -2383,19 +2383,26 @@ async function resolveUserFromAuth(
     // sign-out, authority hold) are always observed immediately.
     const sibling = perRequest.get(siblingKey);
     if (sibling !== undefined && sibling.epoch === epoch) {
-      const siblingResult = await sibling.promise;
-      // Share failures whose outcome does not depend on `DANGEROUS_allowBlockedUsers` (401
-      // ended/signed_out, 503 unavailable, 403 R0 domain blacklist, 403 SSO) before the epoch
-      // guard: an ended/held issuer refusal bumps the epoch itself when evicting the read cache.
-      if (siblingResult.user === null && siblingResult.refusalReason !== 'account_blocked') {
-        return cloneFailedAuthResponse(siblingResult);
+      let siblingResult: GetAuthResponse | null = null;
+      try {
+        siblingResult = await sibling.promise;
+      } catch {
+        // Fall through to this caller's own resolve if the sibling threw a transient error.
       }
-      if (
-        browserSessionReadEpoch() === epoch &&
-        siblingResult.user !== null &&
-        !isBlockedAccount(siblingResult.user)
-      ) {
-        return siblingResult;
+      if (siblingResult !== null) {
+        // Share failures whose outcome does not depend on `DANGEROUS_allowBlockedUsers` (401
+        // ended/signed_out, 503 unavailable, 403 R0 domain blacklist, 403 SSO) before the epoch
+        // guard: an ended/held issuer refusal bumps the epoch itself when evicting the read cache.
+        if (siblingResult.user === null && siblingResult.refusalReason !== 'account_blocked') {
+          return cloneFailedAuthResponse(siblingResult);
+        }
+        if (
+          browserSessionReadEpoch() === epoch &&
+          siblingResult.user !== null &&
+          !isBlockedAccount(siblingResult.user)
+        ) {
+          return siblingResult;
+        }
       }
     }
     const started = resolveUserFromSession(opts, cookieHeader, {

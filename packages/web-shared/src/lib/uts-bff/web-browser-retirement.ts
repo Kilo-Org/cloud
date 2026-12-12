@@ -202,8 +202,22 @@ export async function reconcileBrowserSessionRetirements(
     );
   }
   if (retiredIds.length > 0) {
-    await db
-      .delete(web_browser_authorities)
-      .where(inArray(web_browser_authorities.binding_hash, retiredIds));
+    try {
+      await db
+        .delete(web_browser_authorities)
+        .where(inArray(web_browser_authorities.binding_hash, retiredIds));
+    } catch {
+      // Fall back to per-receipt delete isolation on a transient batch failure so surviving
+      // receipts still clean up and the cron returns 204 instead of aborting the batch.
+      for (const id of retiredIds) {
+        try {
+          await db
+            .delete(web_browser_authorities)
+            .where(eq(web_browser_authorities.binding_hash, id));
+        } catch {
+          warnExceptInTest('Could not delete a reconciled UTS browser retirement receipt');
+        }
+      }
+    }
   }
 }

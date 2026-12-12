@@ -160,13 +160,13 @@ export async function deliverSnapshot(
   // Each check reads in one snapshot: the account, its authority, its SSO policy, and the deletion
   // fence (an enqueued deletion request sets no column on the user row; only the fence sees it), so
   // a deletion requested while UTS imports the copy refuses the post-delivery check as well.
-  // Precompute the deletion-fence HMAC once outside the transactions so periodic STS secret
-  // revalidation cannot block inside the repeatable-read checks or locked compensation writer.
-  const precomputedHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
   const ssoOrgId = snapshot.sso_authority?.app_organization_id ?? null;
   const authorityOn = webAuthorityEnabled();
 
-  const ready = () =>
+  // Precompute the deletion-fence HMAC outside each transaction so periodic STS secret
+  // revalidation never blocks inside repeatable-read checks or the locked compensation writer,
+  // while recomputing fresh after delivery so a key rotation mid-delivery is never missed.
+  const ready = (hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>) =>
     db.transaction(
       async (tx): Promise<'ready' | 'retry' | 'deletion_requested'> => {
         // Single statement reads user + authority version + pending authority + optional SSO
@@ -232,7 +232,7 @@ export async function deliverSnapshot(
           email: snapshot.primary_email,
           userId: subject,
           executor: tx,
-          precomputed: precomputedHmac,
+          precomputed: hmac,
         });
         if (fence === 'unavailable') return 'retry';
         if (fence === 'active') return 'deletion_requested';
@@ -264,7 +264,8 @@ export async function deliverSnapshot(
   if (!operator) return { outcome: 'retry' };
   // A sign-out, deletion request, or authority change between the snapshot and the copy must
   // refuse the delivery before it lands; the same check after it confirms nothing moved under it.
-  const before = await ready();
+  const beforeHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
+  const before = await ready(beforeHmac);
   if (before !== 'ready') return settle(before);
   const { result } = await operator.deliverAccountImport(snapshot);
   if (
@@ -279,7 +280,8 @@ export async function deliverSnapshot(
       outcome: 'refused',
       reason: result.outcome === 'refused' ? result.error : result.outcome,
     };
-  const after = await ready();
+  const postDeliveryHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
+  const after = await ready(postDeliveryHmac);
   if (after === 'deletion_requested') {
     // The copy already landed active in UTS, which would let the next sign-in resolve there
     // without asking Web. Serialize on the user row with cancelPendingDeletionRequest and re-check
@@ -292,7 +294,7 @@ export async function deliverSnapshot(
           email: snapshot.primary_email,
           userId: subject,
           executor: tx,
-          precomputed: precomputedHmac,
+          precomputed: postDeliveryHmac,
         })) === 'active';
       if (stillActive && !(await holdsWebAuthority(tx, subject))) {
         await enqueueUserAuthority(tx, subject, {

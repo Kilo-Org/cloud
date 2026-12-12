@@ -589,7 +589,7 @@ describe('Analytics Engine data plane', () => {
     const result = await query({ sql: VALID_SQL }, fetchImpl);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
-      rows: [{ blob1: '[email]-note [email]-retry.2 [email] [email]' }],
+      rows: [['[email]-note [email]-retry.2 [email] [email]']],
     });
   });
 

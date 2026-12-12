@@ -97,6 +97,7 @@ const IMMEDIATE_FAILURE_COPY: ReadonlySet<ControlPlaneFailureReason> = new Set([
   'byoc_aws_stack_outdated',
   'github_installation_token_rejected',
   'github_ip_allow_list',
+  'disk_recovery_pending',
 ]);
 
 export function immediateFailureText(reason: string): string {

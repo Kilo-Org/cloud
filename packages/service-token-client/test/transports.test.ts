@@ -1,7 +1,12 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  PendingIdentityDenialError,
+  StsTransportError,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
-import { ServiceTokenError, ServiceTokenTransportError } from '../src/errors';
+import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
 import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
 
@@ -189,13 +194,13 @@ describe('createHttpServiceTokens', () => {
     expect(settled).toBeInstanceOf(ServiceTokenError);
     expect(settled).toMatchObject({
       reason: 'unavailable',
-      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+      cause: expect.any(PendingIdentityDenialError),
     });
     expect(identities).toBe(2);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it('returns the refusal when the identity source cannot invalidate before the deadline', async () => {
+  it('keeps the refusal pending when the identity source cannot invalidate before the deadline', async () => {
     const invalidate = vi.fn(() => Promise.withResolvers<boolean>().promise);
     const getIdentityToken = Object.assign(async () => 'identity-token', { invalidate });
     const fetchFn = vi.fn(async () =>
@@ -212,8 +217,12 @@ describe('createHttpServiceTokens', () => {
       settled = caught;
     });
     await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS - 1);
+    // The source may still drop the refused token, so the refusal is never cached as a denial.
     expect(settled).toBeInstanceOf(ServiceTokenError);
-    expect(settled).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+    expect(settled).toMatchObject({
+      reason: 'unavailable',
+      cause: expect.any(PendingIdentityDenialError),
+    });
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
@@ -268,7 +277,7 @@ describe('createHttpServiceTokens', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({
       reason: 'unavailable',
-      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+      cause: expect.any(PendingIdentityDenialError),
     });
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
@@ -328,7 +337,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'timeout',
     });
   });
@@ -350,7 +359,7 @@ describe('failure codes', () => {
       retryAfterSeconds: 5,
       code: 'upstream_unavailable',
     });
-    expect((error as ServiceTokenError).cause).toBeInstanceOf(ServiceTokenTransportError);
+    expect((error as ServiceTokenError).cause).toBeInstanceOf(StsTransportError);
     expect((error as ServiceTokenError).cause).toMatchObject({
       code: 'upstream_unavailable',
       status: 503,
@@ -374,7 +383,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'timeout',
       status: 200,
     });
@@ -398,7 +407,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'upstream_unavailable',
       status: 200,
     });
@@ -414,7 +423,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'malformed_response',
       status: 200,
     });
@@ -433,7 +442,7 @@ describe('failure codes', () => {
     const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
     expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'upstream_unavailable',
       status: 503,
       retryAfterSeconds: 30,
@@ -449,7 +458,7 @@ describe('failure codes', () => {
     const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
     expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'malformed_response',
       status: 200,
     });

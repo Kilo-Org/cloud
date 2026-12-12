@@ -49,10 +49,16 @@ export function secretCrudChallengeLookup(
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
     try {
-      const parsed = SecretCrudChallengeLookupResultSchema.safeParse(
-        await binding.secretCrudChallenge(request)
-      );
-      return parsed.success ? parsed.data : null;
+      const raw: unknown = await binding.secretCrudChallenge(request);
+      try {
+        const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
+        return parsed.success ? parsed.data : null;
+      } finally {
+        // workerd puts a disposer on an RPC result object; dropping it would hold STS's context.
+        const disposer: unknown =
+          typeof raw === 'object' && raw !== null ? Reflect.get(raw, Symbol.dispose) : undefined;
+        if (typeof disposer === 'function') disposer.call(raw);
+      }
     } catch {
       return null;
     }

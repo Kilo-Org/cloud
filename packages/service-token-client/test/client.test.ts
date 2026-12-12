@@ -1,4 +1,9 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  PendingIdentityDenialError,
+  StsTransportError,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DENIED_RECHECK_MS,
@@ -7,11 +12,10 @@ import {
   OPEN_ATTEMPT_STALE_MS,
   POLL_MAX_MS,
   POLL_START_MS,
-  PendingIdentityDenialError,
   createServiceTokens,
   type MintTransport,
 } from '../src/client';
-import { ServiceTokenError, ServiceTokenTransportError } from '../src/errors';
+import { ServiceTokenError } from '../src/errors';
 
 const ATTEMPT_TIMEOUT_MS = 10_000;
 const START = Date.UTC(2026, 10, 26, 12, 0, 0);
@@ -411,7 +415,7 @@ describe('failures', () => {
     expect(error.retryAfterSeconds).toBeGreaterThanOrEqual(9);
     // A binding answer has no HTTP status, so the cause names none.
     expect(error.cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       status: undefined,
       retryAfterSeconds: 10,
     });
@@ -430,9 +434,32 @@ describe('failures', () => {
     });
     expect((await settleError(client(transport).get(WEB))).reason).toBe('unavailable');
     const malformed = scripted(() => {
-      throw new ServiceTokenTransportError('malformed_response', 'broken contract');
+      throw new StsTransportError('malformed_response', 'broken contract');
     });
     expect((await settleError(client(malformed.transport).get(WEB))).reason).toBe('unavailable');
+  });
+
+  it('waits out a transport failure’s Retry-After before the next mint', async () => {
+    const { transport } = scripted(() => {
+      throw new StsTransportError('upstream_unavailable', 'STS answered 503 without a contract', {
+        status: 503,
+        retryAfterSeconds: 30,
+      });
+    }, issueAll());
+    const tokens = client(transport);
+
+    const error = await settleError(tokens.get(WEB));
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
+    expect(error.retryAfterSeconds).toBeGreaterThanOrEqual(29);
+
+    // Past the 2 s backoff but inside the 30 s Retry-After: no new mint.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect((await settleError(tokens.get(WEB))).reason).toBe('unavailable');
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(2);
   });
 
   it('a whole-call identity refusal denies every token of the call', async () => {
@@ -553,6 +580,116 @@ describe('denials', () => {
     // read denies instead of serving #1.
     const error = await settleError(tokens.get(WEB));
     expect(error).toMatchObject({ reason: 'denied', deniedReason: 'audience_not_allowed' });
+  });
+});
+
+describe('getHeld', () => {
+  it('answers a held token at once and renews it in the background when due', async () => {
+    const { transport } = scripted(issueAll());
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    // Past the renewal point: the held token still answers, and the renewal runs on `waitUntil`.
+    await vi.advanceTimersByTimeAsync(241_000);
+    const waitUntil = vi.fn();
+    expect(tokens.getHeld(WEB, { waitUntil })).toEqual({
+      status: 'token',
+      token: 'web:sts.canary#1',
+    });
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(transport).toHaveBeenCalledTimes(2);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#2' });
+  });
+
+  it('answers not_held while a mint runs, joins it, and answers the token once it lands', async () => {
+    const answered = Promise.withResolvers<MintResult>();
+    const answer = issueAll();
+    const { transport } = scripted(() => answered.promise);
+    const tokens = client(transport);
+    const waitUntil = vi.fn();
+
+    expect(tokens.getHeld(WEB, { waitUntil })).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB, { waitUntil })).toEqual({ status: 'not_held' });
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
+    // One mint, handed to `waitUntil` once: the later reads joined it.
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+
+    answered.resolve(answer({ tokens: [WEB] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+  });
+
+  it('answers a backoff as unavailable without calling STS, then mints once it ends', async () => {
+    const { transport } = scripted(unavailable, issueAll());
+    const tokens = client(transport);
+
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(tokens.getHeld(WEB)).toMatchObject({
+      status: 'unavailable',
+      error: { reason: 'unavailable', code: 'upstream_unavailable' },
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('answers a denial at once and rechecks it in the background once due', async () => {
+    let allow = false;
+    const issue = issueAll();
+    const { transport } = scripted(request =>
+      allow
+        ? issue(request)
+        : {
+            status: 'ok',
+            tokens: request.tokens.map(({ audience, scope }) => ({
+              status: 'denied',
+              audience,
+              scope,
+              reason: 'scope_not_allowed',
+            })),
+          }
+    );
+    const tokens = client(transport);
+
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(tokens.getHeld(WEB)).toMatchObject({
+      status: 'unavailable',
+      error: { reason: 'denied', deniedReason: 'scope_not_allowed' },
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    allow = true;
+    await vi.advanceTimersByTimeAsync(DENIED_RECHECK_MS);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses an invalid scope or mismatched audience without calling STS', () => {
+    const { transport } = scripted(issueAll());
+    expect(client(transport).getHeld({ audience: 'web', scope: 'Not a scope' })).toMatchObject({
+      status: 'unavailable',
+      error: { reason: 'denied', deniedReason: 'invalid_request', code: 'configuration' },
+    });
+    expect(
+      client(transport).getHeld({ audience: 'wrong-audience', scope: WEB.scope })
+    ).toMatchObject({
+      status: 'unavailable',
+      error: { reason: 'denied', deniedReason: 'invalid_request', code: 'configuration' },
+    });
+    expect(transport).not.toHaveBeenCalled();
   });
 });
 

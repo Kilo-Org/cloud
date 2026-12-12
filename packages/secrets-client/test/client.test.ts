@@ -1,7 +1,7 @@
-import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import { StsTransportError, type BundleRequest, type BundleResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { KEEP_ALIVE_MS, createSecrets } from '../src/client';
-import { SecretTransportError, SecretUnavailableError } from '../src/errors';
+import { SecretUnavailableError } from '../src/errors';
 
 const ETAG_1 = '"0123456789abcdef"';
 const ETAG_2 = '"fedcba9876543210"';
@@ -101,7 +101,7 @@ describe('createSecrets', () => {
     const transport = vi.fn<Transport>(async () => ok());
     const secrets = createSecrets(transport);
 
-    const reads = Promise.all([secrets.get(SECRET), secrets.get(SECRET), secrets.snapshot()]);
+    const reads = Promise.all([secrets.get(SECRET), secrets.get(SECRET), secrets.getMany([])]);
     // The two readers that did not start the fetch see its answer on their next poll.
     await advance(1);
     const [value, again, snapshot] = await reads;
@@ -142,7 +142,7 @@ describe('createSecrets', () => {
     await ctx.scheduled[0];
 
     expect(await secrets.get(SECRET)).toBe('rotated-token');
-    expect((await secrets.snapshot()).etag).toBe(ETAG_2);
+    expect((await secrets.getMany([])).etag).toBe(ETAG_2);
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
@@ -200,7 +200,7 @@ describe('createSecrets', () => {
     await advance(0.1);
     expect(read.state.settled).toBe(true);
     expect(await read.promise).toBe('ae-token');
-    expect((await secrets.snapshot()).stale).toBe(true);
+    expect((await secrets.getMany([])).stale).toBe(true);
     expect(transport).toHaveBeenCalledTimes(2);
 
     await advance(4.9);
@@ -369,7 +369,7 @@ describe('createSecrets', () => {
     await advance(301);
 
     expect(await secrets.get(SECRET)).toBe('ae-token');
-    const snapshot = await secrets.snapshot();
+    const snapshot = await secrets.getMany([]);
     expect(snapshot.etag).toBe(ETAG_1);
     expect(snapshot.fetchedAt).toBe('2026-11-25T00:05:00.000Z');
     expect(snapshot.stale).toBe(true);
@@ -385,7 +385,7 @@ describe('createSecrets', () => {
     await advance(301);
 
     expect(await secrets.get(SECRET)).toBe('ae-token');
-    expect((await secrets.snapshot()).stale).toBe(true);
+    expect((await secrets.getMany([])).stale).toBe(true);
   });
 
   it('serves the last good bundle while STS is unavailable, then fails after 24 hours', async () => {
@@ -397,7 +397,7 @@ describe('createSecrets', () => {
     await advance(301);
 
     expect(await secrets.get(SECRET)).toBe('ae-token');
-    expect((await secrets.snapshot()).stale).toBe(true);
+    expect((await secrets.getMany([])).stale).toBe(true);
 
     await advance(24 * 60 * 60 - 301);
     const error = await secrets.get(SECRET).catch((err: unknown) => err);
@@ -433,7 +433,7 @@ describe('createSecrets', () => {
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
     // A binding answer has no HTTP status, so the cause names none.
     expect((error as SecretUnavailableError).cause).toMatchObject({
-      name: 'SecretTransportError',
+      name: 'StsTransportError',
       status: undefined,
       retryAfterSeconds: 30,
     });
@@ -468,6 +468,37 @@ describe('createSecrets', () => {
     await advance(21);
     await secrets.get(SECRET);
     expect(transport).toHaveBeenCalledTimes(3);
+  });
+
+  it('waits out a transport failure’s Retry-After before calling STS again', async () => {
+    const transport = vi.fn<Transport>();
+    transport
+      .mockResolvedValueOnce(ok())
+      .mockRejectedValueOnce(
+        new StsTransportError('upstream_unavailable', 'STS answered 503 without a contract', {
+          status: 503,
+          retryAfterSeconds: 60,
+        })
+      )
+      .mockResolvedValueOnce(ok(ETAG_2, 'recovered-token'));
+    const secrets = createSecrets(transport);
+
+    await secrets.get(SECRET);
+    await advance(241);
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(0);
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    // Past the 5 s backoff but inside the 60 s Retry-After: the held bundle serves, STS waits.
+    await advance(30);
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    await advance(31);
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    await advance(0);
+    expect(transport).toHaveBeenCalledTimes(3);
+    expect(await secrets.get(SECRET)).toBe('recovered-token');
   });
 
   it('throws non-retryable when STS denies and stops serving held values', async () => {
@@ -570,7 +601,7 @@ describe('createSecrets', () => {
     late.resolve(ok(ETAG_3, 'late-token'));
     await ctx.scheduled[0];
     expect(await secrets.get(SECRET)).toBe('new-token');
-    expect((await secrets.snapshot()).etag).toBe(ETAG_2);
+    expect((await secrets.getMany([])).etag).toBe(ETAG_2);
 
     await advance(301);
     const read = track(secrets.get(SECRET, ctx));
@@ -619,7 +650,7 @@ describe('createSecrets', () => {
 
   it('rejects a bundle a validating transport flags as malformed', async () => {
     const transport = vi.fn<Transport>(async () => {
-      throw new SecretTransportError('malformed_response', 'broken contract');
+      throw new StsTransportError('malformed_response', 'broken contract');
     });
     const secrets = createSecrets(transport);
 
@@ -646,7 +677,7 @@ describe('createSecrets', () => {
     await advance(0.1);
 
     expect(await read.promise).toBe('new-token');
-    expect((await secrets.snapshot()).etag).toBe(ETAG_2);
+    expect((await secrets.getMany([])).etag).toBe(ETAG_2);
   });
 
   it('ages a stale not_modified confirmation from fetchedAt, not its receipt', async () => {
@@ -662,7 +693,7 @@ describe('createSecrets', () => {
     await advance(241);
     expect(await secrets.get(SECRET)).toBe('ae-token');
     await advance(0);
-    expect((await secrets.snapshot()).stale).toBe(true);
+    expect((await secrets.getMany([])).stale).toBe(true);
 
     // The confirmation reset receivedAt; fetchedAt is what keeps the 24 hour limit. The expired
     // bundle refreshes, and that refresh fails, so the stale copy still never serves.
@@ -826,7 +857,7 @@ describe('createSecrets', () => {
 
   it('classifies a validating transport\u2019s malformed answer as malformed', async () => {
     const transport = vi.fn<Transport>(async () => {
-      throw new SecretTransportError('malformed_response', 'broken contract');
+      throw new StsTransportError('malformed_response', 'broken contract');
     });
     const secrets = createSecrets(transport);
 

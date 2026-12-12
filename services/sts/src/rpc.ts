@@ -6,14 +6,21 @@ const DEADLINE = Symbol('deadline');
  * returns a disposer, and a method that returns an object with a disposer keeps its own context
  * open until its caller disposes that object: STS would end only when the calling Worker
  * remembered to. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/ The
- * disposer is non-enumerable, so the spread leaves it behind; nested values are plain data.
+ * disposer is non-enumerable, so the spread leaves it behind; nested values are plain data. A null
+ * result carries no disposer and is returned as is.
  */
-export function plainCopy<T extends object>(result: T & Partial<Disposable>): T {
+export function plainCopy<T extends object | null>(result: T): T {
   try {
-    return { ...result };
+    return result === null ? result : { ...result };
   } finally {
-    result[Symbol.dispose]?.();
+    dispose(result);
   }
+}
+
+/** Runs the disposer workerd puts on the top-level object of an RPC result, if there is one. */
+function dispose(result: object | null): void {
+  const disposer: unknown = result === null ? undefined : Reflect.get(result, Symbol.dispose);
+  if (typeof disposer === 'function') disposer.call(result);
 }
 
 export type DeadlineOutcome<T> =
@@ -40,16 +47,15 @@ export function deadlineFailureReason(outcome: DeadlineOutcome<unknown>): string
  * remembered to. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/ A result
  * that lands after the deadline, while this context lives, is disposed too.
  */
-export async function callWithDeadline<T extends object>(
+export async function callWithDeadline<T extends object | null>(
   call: () => Promise<T>,
   deadlineMs: number
 ): Promise<DeadlineOutcome<T>> {
-  // Partial: only a workerd RPC result carries a disposer, and only on its top-level object.
   // Created in an async callback, so a stub that throws as it is made becomes a rejection.
-  const pending: Promise<T & Partial<Disposable>> = Promise.try(call);
+  const pending: Promise<T> = Promise.try(call);
   const deadline = Promise.withResolvers<typeof DEADLINE>();
   const timer = setTimeout(() => deadline.resolve(DEADLINE), deadlineMs);
-  let result: (T & Partial<Disposable>) | typeof DEADLINE;
+  let result: T | typeof DEADLINE;
   try {
     result = await Promise.race([pending, deadline.promise]);
   } catch (error) {
@@ -59,10 +65,7 @@ export async function callWithDeadline<T extends object>(
   }
   if (result === DEADLINE) {
     // Once the context ends, workerd has cancelled the call, so no result arrives.
-    void pending.then(
-      late => late[Symbol.dispose]?.(),
-      () => undefined
-    );
+    void pending.then(dispose, () => undefined);
     return { status: 'deadline' };
   }
   return { status: 'answered', value: plainCopy(result) };

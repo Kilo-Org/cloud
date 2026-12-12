@@ -374,24 +374,6 @@ describe('shared exchanged token (D10)', () => {
     }
   });
 
-  it('does not share entries between key prefixes, in the cache or in memory', async () => {
-    const { calls, exchange } = fakeExchange({ budget: 100 });
-    const cache = fakeCache();
-    const instance = new SharedExchangedToken(cache, { settings: { jitterMs: 1 } });
-    const first = await instance.get(BASE_TOKEN, AUDIENCE, exchange, { keyPrefix: 'run-a' });
-    expect(first.report.source).toBe('exchanged');
-    const again = await instance.get(BASE_TOKEN, AUDIENCE, exchange, { keyPrefix: 'run-a' });
-    expect(again.report.source).toBe('memory');
-    const otherRun = await instance.get(BASE_TOKEN, AUDIENCE, exchange, { keyPrefix: 'run-b' });
-    expect(otherRun.report.source).toBe('exchanged');
-    const otherInstance = new SharedExchangedToken(cache, { settings: { jitterMs: 1 } });
-    const fromCache = await otherInstance.get(BASE_TOKEN, AUDIENCE, exchange, {
-      keyPrefix: 'run-b',
-    });
-    expect(fromCache.report.source).toBe('cache');
-    expect(calls.attempts).toBe(2);
-  });
-
   it('exchanges once per instance when the cache keeps nothing', async () => {
     const { calls, exchange } = fakeExchange({ budget: 100 });
     const nothing: SharedCache = {

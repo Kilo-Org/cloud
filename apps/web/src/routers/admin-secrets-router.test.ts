@@ -6,18 +6,27 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   STS_SECRET_CRUD_DEV_EXPORT_PATH,
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-  STS_SECRET_CRUD_OPEN_SLOT_PATH,
-  type SecretCrudResult,
 } from '@kilocode/sts-contracts';
 import type { User } from '@kilocode/db/schema';
-import { StsSecretCrudError, callStsSecretCrud } from '@/lib/admin-secrets/sts-secret-crud-client';
+import {
+  StsSecretCrudError,
+  callStsSecretCrud,
+  resolveSecretCrudCredentials,
+} from '@/lib/admin-secrets/sts-secret-crud-client';
 
 jest.mock('@/lib/admin-secrets/sts-secret-crud-client', () => {
   const actual = jest.requireActual('@/lib/admin-secrets/sts-secret-crud-client');
-  return { ...actual, callStsSecretCrud: jest.fn() };
+  return {
+    ...actual,
+    callStsSecretCrud: jest.fn(),
+    resolveSecretCrudCredentials: jest
+      .fn()
+      .mockResolvedValue({ workloadToken: 'workload-token', staffToken: 'staff-token' }),
+  };
 });
 
 const mockCall = jest.mocked(callStsSecretCrud);
+const mockResolveCredentials = jest.mocked(resolveSecretCrudCredentials);
 const requestId = '11111111-1111-4111-8111-111111111111';
 const slotToken = 's'.repeat(32);
 const now = '2026-01-02T03:04:05.000Z';
@@ -58,17 +67,12 @@ describe('adminSecretsRouter', () => {
     jest.clearAllMocks();
   });
 
-  it('opens a slot and retries once when an older STS refuses a slotless write', async () => {
-    const results: SecretCrudResult[] = [
-      { status: 'invalid_request' },
-      { status: 'ok', slotToken, request: requestView(admin.id) },
-      { status: 'ok', request: requestView(admin.id) },
-    ];
-    mockCall.mockImplementation(async () => {
-      const next = results.shift();
-      if (next === undefined) throw new Error('unexpected extra STS call');
-      if (next.status === 'invalid_request') throw new StsSecretCrudError(next);
-      return next;
+  it('executes a slotless blind write directly in one STS call', async () => {
+    mockCall.mockResolvedValue({
+      status: 'ok',
+      version: 3,
+      duplicateOfShared: false,
+      request: requestView(admin.id),
     });
     const caller = await createSessionCallerForUser(admin.id, {
       browserSessionFamily: 'uts',
@@ -89,11 +93,8 @@ describe('adminSecretsRouter', () => {
       })
     ).resolves.toMatchObject({ id: requestId });
 
-    expect(mockCall.mock.calls.map(([path]) => path)).toEqual([
-      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-      STS_SECRET_CRUD_OPEN_SLOT_PATH,
-      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-    ]);
+    expect(mockCall).toHaveBeenCalledTimes(1);
+    expect(mockCall.mock.calls[0]?.[0]).toBe(STS_SECRET_CRUD_EXECUTE_WRITE_PATH);
     expect(mockCall.mock.calls[0]?.[1]).toEqual({
       requestId,
       value: 'blind-value',
@@ -102,10 +103,9 @@ describe('adminSecretsRouter', () => {
     expect(mockCall.mock.calls[0]?.[2]).toMatchObject({
       session: { handle: 'handle-1', generation: 'generation-1' },
     });
-    expect(mockCall.mock.calls[2]?.[1]).toMatchObject({ slotToken });
   });
 
-  it('does not open a slot for a write that already carries one', async () => {
+  it('forwards a carried slotToken and never retries a refused write', async () => {
     mockCall.mockImplementation(async (_path, body) => {
       expect(body).toMatchObject({ slotToken });
       throw new StsSecretCrudError({ status: 'invalid_request' });
@@ -126,7 +126,12 @@ describe('adminSecretsRouter', () => {
   });
 
   it('reports the viewer subject so the page gates the blind-write form', async () => {
-    mockCall.mockResolvedValue({ status: 'ok', requests: [], activeHasMore: false });
+    mockCall.mockResolvedValue({
+      status: 'ok',
+      requests: [],
+      activeHasMore: false,
+      activeCursor: null,
+    });
     const caller = await createSessionCallerForUser(admin.id);
 
     await expect(caller.admin.secrets.listRequests({})).resolves.toMatchObject({
@@ -180,7 +185,12 @@ describe('adminSecretsRouter', () => {
       ],
     });
 
+    expect(mockResolveCredentials).toHaveBeenCalledTimes(1);
     expect(mockCall).toHaveBeenCalledTimes(2);
+    expect(mockCall.mock.calls.map(([, , options]) => options?.credentials)).toEqual([
+      { workloadToken: 'workload-token', staffToken: 'staff-token' },
+      { workloadToken: 'workload-token', staffToken: 'staff-token' },
+    ]);
     expect(mockCall.mock.calls.map(([path]) => path)).toEqual([
       STS_SECRET_CRUD_DEV_EXPORT_PATH,
       STS_SECRET_CRUD_DEV_EXPORT_PATH,

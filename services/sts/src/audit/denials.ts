@@ -465,17 +465,18 @@ export class DenialBuffer {
 const buffers = new Map<string, DenialBuffer>();
 
 /**
- * Counts refused requests in this isolate's buffer and returns the one denial-object hop to pass
- * to `waitUntil`, or null. A failed hop is logged and its counts are kept for the next hop: the
- * request is refused either way. A denial the denial object would refuse (`DenialSchema`) is
- * logged and dropped here, so it never makes the valid denials of its hop, or of later hops it
- * would be retried with, fail too.
+ * Counts refused requests in this isolate's buffer and hands the one denial-object hop, if any, to
+ * `waitUntil`, so it runs after the response. A failed hop is logged and its counts are kept for
+ * the next hop: the request is refused either way. A denial the denial object would refuse
+ * (`DenialSchema`) is logged and dropped here, so it never makes the valid denials of its hop, or
+ * of later hops it would be retried with, fail too.
  */
 export function recordDenial(
   env: Env,
   config: StsConfig,
+  waitUntil: (promise: Promise<unknown>) => void,
   ...denials: Denial[]
-): Promise<void> | null {
+): void {
   const recordable = denials.filter(denial => {
     if (DenialSchema.safeParse(denial).success) return true;
     console.error('sts: denial does not fit a denial row; dropped', {
@@ -484,7 +485,7 @@ export function recordDenial(
     });
     return false;
   });
-  if (recordable.length === 0) return null;
+  if (recordable.length === 0) return;
   let buffer = buffers.get(config.environment);
   if (buffer === undefined) {
     buffer = new DenialBuffer(
@@ -498,7 +499,8 @@ export function recordDenial(
     );
     buffers.set(config.environment, buffer);
   }
-  return buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  const hop = buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  if (hop !== null) waitUntil(hop);
 }
 
 /** Test seam: forgets every isolate buffer, so a test's first denial is sent again. */

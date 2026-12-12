@@ -9,7 +9,7 @@
     "test": "pnpm run test:workers && pnpm run test:node",
     "test:workers": "vitest run",
     "test:node": "vitest run --config vitest.node.config.ts",
-    "typecheck": "tsgo --noEmit && tsgo --noEmit -p proof/vercel-exchange/tsconfig.json",
+    "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/sts/src services/sts/test services/sts/proof"
   },
   "dependencies": {

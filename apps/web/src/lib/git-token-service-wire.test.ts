@@ -100,10 +100,19 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
-  createVercelStsSecretReader:
-    () =>
-    (...args: unknown[]) =>
-      mockReadSecret(...args),
+  createVercelStsSecretReader: () =>
+    Object.assign((...args: unknown[]) => mockReadSecret(...args), {
+      readMany: async (names: readonly string[]) => {
+        const values: Record<string, string> = {};
+        const missing: string[] = [];
+        for (const name of names) {
+          const value = await mockReadSecret(name);
+          if (value === undefined) missing.push(name);
+          else values[name] = value;
+        }
+        return { values, missing: new Set(missing) };
+      },
+    }),
 }));
 jest.mock('cloudflare:workers', () => ({ WorkerEntrypoint: class {} }), { virtual: true });
 // The receiver answers the live organization SSO policy from the real database; this wire test

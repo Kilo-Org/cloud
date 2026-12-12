@@ -265,6 +265,15 @@ describe('formatSecretCrudRefusal', () => {
     expect(deleteMessage).toContain('released the delete claim');
     expect(deleteMessage).toContain('stays active');
     expect(deleteMessage).not.toContain('submit a new production change request');
+
+    const exportMessage = formatSecretCrudRefusal(
+      'incomplete_visibility',
+      '/workloads/web',
+      'export'
+    );
+    expect(exportMessage).toContain('refused this dev export');
+    expect(exportMessage).toContain('download again');
+    expect(exportMessage).not.toContain('submit a new production change request');
   });
 
   it('fits the not_requester wording to writes and deletes', () => {

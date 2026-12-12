@@ -23,9 +23,14 @@ jest.mock('@kilocode/service-token-client/vercel', () => ({
   vercelIdentity: jest.fn(() => mockIdentity),
 }));
 
-const mockTokenGet = jest.fn<Promise<string>, [unknown, unknown]>();
+const mockTokenGetHeld = jest.fn<
+  | { status: 'token'; token: string }
+  | { status: 'not_held' }
+  | { status: 'unavailable'; error: unknown },
+  [unknown, { waitUntil?: (promise: Promise<unknown>) => void }?]
+>();
 const mockCreateHttpServiceTokens = jest.fn((_options: { stsUrl: string }) => ({
-  get: mockTokenGet,
+  getHeld: mockTokenGetHeld,
 }));
 jest.mock('@kilocode/service-token-client', () => ({
   ...(jest.requireActual('@kilocode/service-token-client') as Record<string, unknown>),
@@ -132,7 +137,7 @@ let consoleInfo: jest.SpyInstance;
 beforeEach(() => {
   mockAfter.mockReset();
   mockWaitUntil.mockReset();
-  mockTokenGet.mockReset();
+  mockTokenGetHeld.mockReset();
   mockCreateHttpServiceTokens.mockClear();
   mockFetch.mockReset();
   mockFetch.mockResolvedValue(new Response(null, { status: 204 }));
@@ -207,7 +212,7 @@ describe('api metrics sender resolution', () => {
 
 describe('api metrics sender, sts', () => {
   test('sends only an o11y:api-metrics.write token from production STS, never the configured secret', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({
       secret: SECRET,
       stsUrl: STS_ISSUERS.production,
@@ -217,12 +222,12 @@ describe('api metrics sender, sts', () => {
 
     expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
     expect(mockCreateHttpServiceTokens.mock.calls[0]?.[0].stsUrl).toBe(STS_ISSUERS.production);
-    expect(mockTokenGet).toHaveBeenCalledTimes(1);
-    expect(mockTokenGet.mock.calls[0]?.[0]).toEqual({
+    expect(mockTokenGetHeld).toHaveBeenCalledTimes(1);
+    expect(mockTokenGetHeld.mock.calls[0]?.[0]).toEqual({
       audience: 'o11y',
       scope: 'o11y:api-metrics.write',
     });
-    expect(mockTokenGet.mock.calls[0]?.[0]).toEqual(STS_O11Y_API_METRICS_WRITE);
+    expect(mockTokenGetHeld.mock.calls[0]?.[0]).toEqual(STS_O11Y_API_METRICS_WRITE);
 
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(sentTarget()).toBe(`${PRODUCTION_URL}/ingest/api-metrics`);
@@ -235,7 +240,7 @@ describe('api metrics sender, sts', () => {
   });
 
   test('sends without the shared secret configured', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({ secret: '' });
     sender.emitApiMetricsForResponse(params, Promise.resolve(null), performance.now());
     await runDeferred();
@@ -244,7 +249,7 @@ describe('api metrics sender, sts', () => {
   });
 
   test('a local process naming the sts-local issuer mints from it for the local o11y origin', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({
       url: LOCAL_URL,
       runtime: LOCAL,
@@ -260,7 +265,7 @@ describe('api metrics sender, sts', () => {
   test.each(['', 'https://sts.example.test'])(
     'a local process with STS_URL=%j mints only from loopback',
     async stsUrl => {
-      mockTokenGet.mockResolvedValue(TOKEN);
+      mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
       const { sender } = await loadSender({ url: LOCAL_URL, runtime: LOCAL, stsUrl });
       sender.emitApiMetrics(params);
       await runDeferred();
@@ -271,7 +276,7 @@ describe('api metrics sender, sts', () => {
   );
 
   test('Vercel production never mints from the loopback issuer', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({
       runtime: PRODUCTION,
       stsUrl: LOCAL_STS_ISSUER,
@@ -284,20 +289,27 @@ describe('api metrics sender, sts', () => {
   });
 
   test('one token client serves every send of the process', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({});
     sender.emitApiMetrics(params);
     sender.emitApiMetrics(params);
     await runDeferred();
 
     expect(mockCreateHttpServiceTokens).toHaveBeenCalledTimes(1);
-    expect(mockTokenGet).toHaveBeenCalledTimes(2);
+    expect(mockTokenGetHeld).toHaveBeenCalledTimes(2);
     expect(mockFetch).toHaveBeenCalledTimes(2);
   });
 
   test('a cold send does not wait for a mint: it drops the metric and renews in the background', async () => {
     const mint = Promise.withResolvers<string>();
-    mockTokenGet.mockReturnValue(mint.promise);
+    let started = false;
+    mockTokenGetHeld.mockImplementation((_request, ctx) => {
+      if (!started) {
+        started = true;
+        ctx?.waitUntil?.(mint.promise);
+      }
+      return { status: 'not_held' };
+    });
     const { sender } = await loadSender({});
 
     sender.emitApiMetrics(params);
@@ -305,24 +317,24 @@ describe('api metrics sender, sts', () => {
     expect(await runDeferred()).toBe(1);
     expect(performance.now() - startedAt).toBeLessThan(100);
 
-    // Nothing sent and the read left running under waitUntil.
+    // Nothing sent and the background mint runs under waitUntil.
     expect(mockFetch).not.toHaveBeenCalled();
-    expect(mockTokenGet).toHaveBeenCalledTimes(1);
+    expect(mockTokenGetHeld).toHaveBeenCalledTimes(1);
     expect(mockWaitUntil).toHaveBeenCalledTimes(1);
 
-    // While that read waits, later sends drop at once without asking the client again.
+    // While the mint runs, later sends drop at once and join the same background mint.
     sender.emitApiMetrics(params);
     sender.emitApiMetrics(params);
     expect(await runDeferred()).toBe(2);
     expect(mockFetch).not.toHaveBeenCalled();
-    expect(mockTokenGet).toHaveBeenCalledTimes(1);
+    expect(mockTokenGetHeld).toHaveBeenCalledTimes(3);
     expect(mockWaitUntil).toHaveBeenCalledTimes(1);
     expect(consoleError).not.toHaveBeenCalled();
 
     // The renewal lands; the next send finds the held token and reports the cold-start drops once.
     mint.resolve(TOKEN);
     await mockWaitUntil.mock.calls[0]?.[0];
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     sender.emitApiMetrics(params);
     await runDeferred();
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -340,7 +352,7 @@ describe('api metrics sender, sts', () => {
   });
 
   test('a warm first token logs the first-token line once, with no drops', async () => {
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     const { sender } = await loadSender({});
     for (let i = 0; i < 3; i++) sender.emitApiMetrics(params);
     await runDeferred();
@@ -355,12 +367,13 @@ describe('api metrics sender, sts', () => {
 
   test('a mint outage logs once on entry and once on recovery, with the count dropped', async () => {
     const { sender, ServiceTokenError } = await loadSender({});
-    mockTokenGet.mockRejectedValue(
-      new ServiceTokenError(
+    mockTokenGetHeld.mockReturnValue({
+      status: 'unavailable',
+      error: new ServiceTokenError(
         { reason: 'unavailable', retryAfterSeconds: 4 },
         STS_O11Y_API_METRICS_WRITE
-      )
-    );
+      ),
+    });
     for (let i = 0; i < 3; i++) sender.emitApiMetrics(params);
     await runDeferred();
 
@@ -376,7 +389,7 @@ describe('api metrics sender, sts', () => {
       }
     );
 
-    mockTokenGet.mockResolvedValue(TOKEN);
+    mockTokenGetHeld.mockReturnValue({ status: 'token', token: TOKEN });
     sender.emitApiMetrics(params);
     sender.emitApiMetrics(params);
     await runDeferred();
@@ -388,9 +401,10 @@ describe('api metrics sender, sts', () => {
     );
 
     // A second outage logs again.
-    mockTokenGet.mockRejectedValue(
-      new Error('no Vercel token for the STS audience: secret detail')
-    );
+    mockTokenGetHeld.mockReturnValue({
+      status: 'unavailable',
+      error: new Error('no Vercel token for the STS audience: secret detail'),
+    });
     sender.emitApiMetrics(params);
     await runDeferred();
     expect(consoleError).toHaveBeenCalledTimes(2);
@@ -420,7 +434,7 @@ describe('api metrics sender, sts', () => {
                 STS_O11Y_API_METRICS_WRITE
               )
             : new Error('no Vercel token for the STS audience: exchange answered 500');
-      mockTokenGet.mockRejectedValue(failure);
+      mockTokenGetHeld.mockReturnValue({ status: 'unavailable', error: failure });
       sender.emitApiMetrics(params);
       await runDeferred();
 
@@ -465,7 +479,7 @@ describe('api metrics sender, sends nothing', () => {
 
     expect(await runDeferred()).toBe(0);
     expect(mockFetch).not.toHaveBeenCalled();
-    expect(mockTokenGet).not.toHaveBeenCalled();
+    expect(mockTokenGetHeld).not.toHaveBeenCalled();
     expect(consoleError).not.toHaveBeenCalled();
     expect(consoleInfo).toHaveBeenCalledTimes(1);
     expect(consoleInfo).toHaveBeenCalledWith(
@@ -483,7 +497,7 @@ describe('api metrics sender, sends nothing', () => {
 
     expect(await runDeferred()).toBe(0);
     expect(mockFetch).not.toHaveBeenCalled();
-    expect(mockTokenGet).not.toHaveBeenCalled();
+    expect(mockTokenGetHeld).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
       'o11y api metrics: invalid sender configuration; sending nothing',

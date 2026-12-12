@@ -30,9 +30,6 @@ export const InternalReadProxyAxiomAplRequestSchema = z
       });
     }
   });
-export type InternalReadProxyAxiomAplRequest = z.infer<
-  typeof InternalReadProxyAxiomAplRequestSchema
->;
 
 const AxiomAplSuccessSchema = z.strictObject({
   status: z.literal('ok'),
@@ -57,4 +54,3 @@ export const InternalReadProxyAxiomAplResultSchema = z
       ctx.addIssue({ code: 'custom', path: ['rows'], message: 'row width mismatch' });
     }
   });
-export type InternalReadProxyAxiomAplResult = z.infer<typeof InternalReadProxyAxiomAplResultSchema>;

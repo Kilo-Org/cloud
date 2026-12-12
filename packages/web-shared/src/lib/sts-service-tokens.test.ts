@@ -4,7 +4,7 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilo
 
 // `stsServiceTokenIfHeldFrom` over the real `createHttpServiceTokens` client: only the network
 // (the STS mint call) and the Vercel identity are faked. A held token must come back as a token,
-// never as `not_held`: the client answers it within microtasks (see `HELD_TOKEN_MARGIN_SECONDS`).
+// never as `not_held`: the client's synchronous `getHeld` answers it from its cache.
 
 const mockWaitUntil = jest.fn<void, [Promise<unknown>]>();
 jest.mock('@vercel/functions', () => ({

@@ -1543,7 +1543,6 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.salesDemo.reset': 'organizationId',
   'admin.readProxy.revokeToken': 'tokenId',
   'admin.readProxy.revokeAllForUser': 'targetUserId',
-  'admin.secrets.openSlot': 'requestId',
   'admin.secrets.executeWrite': 'requestId',
   'admin.secrets.executeDelete': 'requestId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',

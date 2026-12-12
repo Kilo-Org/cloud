@@ -248,7 +248,7 @@ const REFUSAL_GUIDANCE: Readonly<Record<string, string>> = {
 export function formatSecretCrudRefusal(
   reason: string,
   folder: string,
-  operation?: 'write' | 'delete'
+  operation?: 'write' | 'delete' | 'export'
 ): string {
   const code = Object.keys(REFUSAL_GUIDANCE).find(
     candidate => reason.trim() === candidate || reason.includes(candidate)
@@ -257,7 +257,9 @@ export function formatSecretCrudRefusal(
   const guidance =
     code === 'incomplete_visibility' && operation === 'delete'
       ? 'STS could not confirm full visibility of this secret and released the delete claim, so this approval stays active. Resolve the visibility issue and retry deleting.'
-      : REFUSAL_GUIDANCE[code];
+      : code === 'incomplete_visibility' && operation === 'export'
+        ? 'STS refused this dev export: a secret in one of the exported dev folders is not visible to the dev CRUD identity. Grant it read access, then download again; no folders were exported.'
+        : REFUSAL_GUIDANCE[code];
   if (guidance === undefined) return reason;
   const folderNote = folder.trim() === '' ? '' : ` Folder: ${folder.trim()}.`;
   return `${guidance}${folderNote}`;

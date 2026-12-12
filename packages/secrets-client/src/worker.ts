@@ -1,6 +1,10 @@
-import { BundleResultSchema, type BundleRequest, type BundleResult } from '@kilocode/sts-contracts';
+import {
+  BundleResultSchema,
+  StsTransportError,
+  type BundleRequest,
+  type BundleResult,
+} from '@kilocode/sts-contracts';
 import { createSecrets } from './client';
-import { SecretTransportError } from './errors';
 import type { Secrets } from './types';
 
 /**
@@ -28,7 +32,7 @@ export function createWorkerSecrets(binding: BundleBinding): Secrets {
     // consumes the validated result without parsing it a second time.
     const parsed = BundleResultSchema.safeParse(raw);
     if (!parsed.success) {
-      throw new SecretTransportError(
+      throw new StsTransportError(
         'malformed_response',
         'STS answered a result that does not match the bundle contract',
         { cause: parsed.error }

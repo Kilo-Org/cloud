@@ -92,7 +92,6 @@ export type InternalReadProxyOperation<
 export const INTERNAL_READ_PROXY_TTL_DAYS = [1, 7, 30] as const;
 export type InternalReadProxyTtlDays = (typeof INTERNAL_READ_PROXY_TTL_DAYS)[number];
 export const INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS: InternalReadProxyTtlDays = 7;
-export const INTERNAL_READ_PROXY_MAX_TTL_DAYS: InternalReadProxyTtlDays = 30;
 export const InternalReadProxyTtlDaysSchema = z.union([z.literal(1), z.literal(7), z.literal(30)]);
 
 export const INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE = 2;
@@ -228,9 +227,6 @@ export type InternalReadProxyManageResult = z.infer<typeof InternalReadProxyMana
 export const InternalReadProxyEligibilityRequestSchema = z.strictObject({
   subject: z.string().min(1).max(256),
 });
-export type InternalReadProxyEligibilityRequest = z.infer<
-  typeof InternalReadProxyEligibilityRequestSchema
->;
 
 export const InternalReadProxyEligibilityResponseSchema = z.discriminatedUnion('status', [
   z.strictObject({

@@ -2,6 +2,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
 import { inArray } from 'drizzle-orm';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import {
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
@@ -15,21 +16,28 @@ import {
   STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
   STS_SECRET_CRUD_LIST_METADATA_PATH,
   STS_SECRET_CRUD_LIST_REQUESTS_PATH,
-  STS_SECRET_CRUD_OPEN_SLOT_PATH,
   STS_SECRET_CRUD_REJECT_PATH,
   STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
   STS_SECRET_CRUD_VALIDATE_CREATE_PATH,
-  SecretChangeOperationSchema,
-  SecretChangeReasonCodeSchema,
-  SecretFolderSchema,
-  SecretKeySchema,
+  SecretCrudApprovalChallengeRequestSchema,
+  SecretCrudApproveRequestSchema,
+  SecretCrudDevDeleteRequestSchema,
+  SecretCrudDevExportRequestSchema,
+  SecretCrudDevReadRequestSchema,
+  SecretCrudDevWriteRequestSchema,
+  SecretCrudExecuteDeleteRequestSchema,
+  SecretCrudExecuteWriteRequestSchema,
+  SecretCrudListRequestsRequestSchema,
+  SecretCrudSubmitRequestSchema,
+  SecretCrudValidateCreateRequestSchema,
   SecretValueSchema,
-  TicketRefSchema,
   secretCrudResultHttpStatus,
   type SecretCrudPath,
-  type SecretCrudResult,
 } from '@kilocode/sts-contracts';
-import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  recordAdminAction,
+  recordAdminActions,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
@@ -38,7 +46,10 @@ import {
   StsSecretCrudError,
   StsStaffStepUpRequiredError,
   callStsSecretCrud,
+  resolveSecretCrudCredentials,
   utsConfirmUrl,
+  type SecretCrudCredentials,
+  type SecretCrudOkResult,
 } from '@/lib/admin-secrets/sts-secret-crud-client';
 import {
   actorsFromRows,
@@ -90,8 +101,13 @@ async function call(
   session: RequestSessionMintSession | undefined,
   path: SecretCrudPath,
   body: Record<string, unknown>,
-  options?: { approval?: boolean; confirmationCode?: string; timeoutMs?: number }
-): Promise<SecretCrudResult> {
+  options?: {
+    approval?: boolean;
+    confirmationCode?: string;
+    timeoutMs?: number;
+    credentials?: SecretCrudCredentials;
+  }
+): Promise<SecretCrudOkResult> {
   try {
     return await callStsSecretCrud(path, body, { ...options, session });
   } catch (error) {
@@ -99,52 +115,12 @@ async function call(
   }
 }
 
-/**
- * The direct blind-write claim, with the rolling-deploy arm for an STS deployed before it: that
- * STS requires `slotToken` and refuses a body without one with `invalid_request` while validating
- * the request, before it claims anything. Opening the slot it expects and retrying once therefore
- * cannot double-claim a write. A slot the current UI never opens is only this arm's own.
- */
-async function executeWriteWithSlotFallback(
-  session: RequestSessionMintSession | undefined,
-  body: Record<string, unknown>,
-  slotToken: string | undefined,
-  requestId: string
-): Promise<SecretCrudResult> {
-  try {
-    return await callStsSecretCrud(
-      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-      {
-        ...body,
-        ...(slotToken === undefined ? {} : { slotToken }),
-      },
-      { session }
-    );
-  } catch (error) {
-    if (
-      slotToken !== undefined ||
-      !(error instanceof StsSecretCrudError) ||
-      error.result.status !== 'invalid_request'
-    ) {
-      throw toTrpcError(error);
-    }
-  }
-  const opened = await call(session, STS_SECRET_CRUD_OPEN_SLOT_PATH, { requestId });
-  if (opened.status !== 'ok' || opened.slotToken === undefined) {
+/** A successful STS result must carry the payload its route promises; absence is an outage. */
+function required<T>(value: T | undefined): T {
+  if (value === undefined) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
   }
-  try {
-    return await callStsSecretCrud(
-      STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
-      {
-        ...body,
-        slotToken: opened.slotToken,
-      },
-      { session }
-    );
-  } catch (error) {
-    throw toTrpcError(error);
-  }
+  return value;
 }
 
 /**
@@ -157,7 +133,7 @@ async function approveOrReject(
   session: RequestSessionMintSession | undefined,
   path: typeof STS_SECRET_CRUD_APPROVE_PATH | typeof STS_SECRET_CRUD_REJECT_PATH,
   input: { requestId: string; approvalNonce: string; confirmationCode: string }
-): Promise<SecretCrudResult> {
+): Promise<SecretCrudOkResult> {
   return call(
     session,
     path,
@@ -166,19 +142,43 @@ async function approveOrReject(
   );
 }
 
-const TargetInput = z.strictObject({ folder: SecretFolderSchema, key: SecretKeySchema });
-const RequestIdInput = z.strictObject({ requestId: z.uuid() });
+// Browser inputs derive from the STS contract schemas: the BFF owns `environment`,
+// STS owns every other field. Value-bearing inputs add the shared nonblank refinement.
+const NonBlankSecretValueSchema = SecretValueSchema.refine(v => v.trim().length > 0, {
+  message: 'secret value cannot be only whitespace',
+});
+const TargetInput = SecretCrudDevReadRequestSchema.omit({ environment: true });
+const RequestIdInput = SecretCrudExecuteDeleteRequestSchema;
+const DecisionInput = SecretCrudApproveRequestSchema.extend({
+  confirmationCode: z.string().min(20).max(255),
+});
+const DEV_EXPORT_CREDENTIAL_MARGIN_MS = 25_000;
+const DEV_EXPORT_CREDENTIAL_FALLBACK_REFRESH_MS = 15_000;
+
+function credentialExpiresAtMs(credentials: SecretCrudCredentials): number | null {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const token of [credentials.workloadToken, credentials.staffToken]) {
+    try {
+      const exp = decodeJwt(token).exp;
+      if (typeof exp !== 'number' || !Number.isFinite(exp)) return null;
+      earliest = Math.min(earliest, exp * 1000);
+    } catch {
+      return null;
+    }
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
 
 export const adminSecretsRouter = createTRPCRouter({
   prodList: adminProcedure.query(async ({ ctx }) => {
     const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_METADATA_PATH, {
       environment: 'production',
     });
-    return { secrets: result.status === 'ok' ? (result.secrets ?? []) : [] };
+    return { secrets: required(result.secrets) };
   }),
 
   validate: adminProcedure
-    .input(TargetInput.extend({ operation: SecretChangeOperationSchema }))
+    .input(SecretCrudValidateCreateRequestSchema.omit({ environment: true }))
     .query(async ({ input, ctx }) => {
       await call(ctx.utsBrowserSession, STS_SECRET_CRUD_VALIDATE_CREATE_PATH, {
         environment: 'production',
@@ -189,24 +189,16 @@ export const adminSecretsRouter = createTRPCRouter({
 
   submitRequest: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.requested'] } })
-    .input(
-      TargetInput.extend({
-        operation: SecretChangeOperationSchema,
-        reasonCode: SecretChangeReasonCodeSchema,
-        ticketRef: TicketRefSchema,
-      })
-    )
+    .input(SecretCrudSubmitRequestSchema.omit({ environment: true }))
     .mutation(async ({ input, ctx }) => {
       const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_SUBMIT_REQUEST_PATH, {
         environment: 'production',
         ...input,
       });
-      if (result.status !== 'ok' || result.request === undefined) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
+      const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.requested',
-        target: { type: 'other', id: result.request.id },
+        target: { type: 'other', id: request.id },
         message: 'Requested a production secret change',
         metadata: {
           operation: input.operation,
@@ -216,23 +208,20 @@ export const adminSecretsRouter = createTRPCRouter({
           ticketRef: input.ticketRef,
         },
       });
-      return result.request;
+      return request;
     }),
 
   listRequests: adminProcedure
-    .input(z.strictObject({ activeCursor: z.string().min(1).max(200).optional() }))
+    .input(SecretCrudListRequestsRequestSchema)
     .query(async ({ input, ctx }) => {
       // The viewer is the staff subject STS files a request under: this row's id is the UTS
       // subject (`request-actors.ts` resolves the same subs), so the page can tell the requester
       // of a request from everyone else before offering the blind-write form.
       const viewerSub = ctx.user.id;
       const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_REQUESTS_PATH, {
-        ...input,
+        ...(input.activeCursor === undefined ? {} : { activeCursor: input.activeCursor }),
       });
-      if (result.status !== 'ok') {
-        return { requests: [], actors: {}, activeHasMore: false, activeCursor: null, viewerSub };
-      }
-      const requests = result.requests ?? [];
+      const requests = required(result.requests);
       const uniqueSubs = collectRequestActorSubs(requests);
       let actors: SecretRequestActors = {};
       if (uniqueSubs.length > 0) {
@@ -256,8 +245,8 @@ export const adminSecretsRouter = createTRPCRouter({
       return {
         requests,
         actors,
-        activeHasMore: result.activeHasMore ?? false,
-        activeCursor: result.activeCursor ?? null,
+        activeHasMore: required(result.activeHasMore),
+        activeCursor: required(result.activeCursor),
         viewerSub,
       };
     }),
@@ -269,148 +258,89 @@ export const adminSecretsRouter = createTRPCRouter({
         reason: 'issues the STS approval challenge nonce; the decision itself is audited',
       },
     })
-    .input(
-      z.strictObject({
-        requestId: z.uuid(),
-        decision: z.enum(['approve', 'reject']),
-      })
-    )
+    .input(SecretCrudApprovalChallengeRequestSchema)
     .mutation(async ({ input, ctx }) => {
       const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, {
         requestId: input.requestId,
         decision: input.decision,
       });
-      if (result.status !== 'ok' || result.approvalNonce === undefined) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
+      const approvalNonce = required(result.approvalNonce);
       return {
-        approvalNonce: result.approvalNonce,
+        approvalNonce,
         confirmUrl: utsConfirmUrl({
           requestId: input.requestId,
-          nonce: result.approvalNonce,
+          nonce: approvalNonce,
         }),
       };
     }),
 
   approve: superadminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.approved'] } })
-    .input(
-      z.strictObject({
-        requestId: z.uuid(),
-        approvalNonce: z.string().min(32).max(128),
-        confirmationCode: z.string().min(20).max(255),
-      })
-    )
+    .input(DecisionInput)
     .mutation(async ({ input, ctx }) => {
       const result = await approveOrReject(
         ctx.utsBrowserSession,
         STS_SECRET_CRUD_APPROVE_PATH,
         input
       );
-      if (result.status !== 'ok' || result.request === undefined) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
+      const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.approved',
-        target: { type: 'other', id: result.request.id },
+        target: { type: 'other', id: request.id },
         message: 'Approved a production secret change',
         metadata: {
-          operation: result.request.operation,
-          folder: result.request.folder,
-          key: result.request.key,
-          approvals: result.request.approvals,
+          operation: request.operation,
+          folder: request.folder,
+          key: request.key,
+          approvals: request.approvals,
           fullyApproved: result.fullyApproved ?? false,
         },
       });
-      return result.request;
+      return request;
     }),
 
   reject: superadminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.rejected'] } })
-    .input(
-      z.strictObject({
-        requestId: z.uuid(),
-        approvalNonce: z.string().min(32).max(128),
-        confirmationCode: z.string().min(20).max(255),
-      })
-    )
+    .input(DecisionInput)
     .mutation(async ({ input, ctx }) => {
       const result = await approveOrReject(
         ctx.utsBrowserSession,
         STS_SECRET_CRUD_REJECT_PATH,
         input
       );
-      if (result.status !== 'ok' || result.request === undefined) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
+      const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.rejected',
-        target: { type: 'other', id: result.request.id },
+        target: { type: 'other', id: request.id },
         message: 'Rejected a production secret change',
         metadata: {
-          operation: result.request.operation,
-          folder: result.request.folder,
-          key: result.request.key,
+          operation: request.operation,
+          folder: request.folder,
+          key: request.key,
         },
       });
-      return result.request;
-    }),
-
-  // Retained temporarily for browser tabs still running the two-step open-slot UI
-  // during rollout; new tabs write directly via `executeWrite` without a slot.
-  openSlot: adminProcedure
-    .meta({
-      adminAudit: {
-        kind: 'exempt',
-        reason:
-          'opens the requester-bound blind-write slot; the write itself is audited on execute',
-      },
-    })
-    .input(RequestIdInput)
-    .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_OPEN_SLOT_PATH, input);
-      if (result.status !== 'ok' || result.slotToken === undefined) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
-      return { slotToken: result.slotToken, request: result.request };
+      return request;
     }),
 
   executeWrite: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.executed'] } })
-    .input(
-      z.strictObject({
-        requestId: z.uuid(),
-        slotToken: z.string().min(32).max(128).optional(),
-        value: SecretValueSchema.refine(v => v.trim().length > 0, {
-          message: 'secret value cannot be only whitespace',
-        }),
-        acknowledgeDuplicateOfShared: z.boolean(),
-      })
-    )
+    .input(SecretCrudExecuteWriteRequestSchema.extend({ value: NonBlankSecretValueSchema }))
     .mutation(async ({ input, ctx }) => {
-      const { slotToken, ...writeInput } = input;
-      const result = await executeWriteWithSlotFallback(
-        ctx.utsBrowserSession,
-        writeInput,
-        slotToken,
-        input.requestId
-      );
-      if (result.status !== 'ok' || result.request === undefined) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
+      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input);
+      const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.executed',
-        target: { type: 'other', id: result.request.id },
+        target: { type: 'other', id: request.id },
         message: 'Executed a production secret blind write',
         metadata: {
-          operation: result.request.operation,
-          folder: result.request.folder,
-          key: result.request.key,
-          infisicalVersion: result.version ?? null,
-          duplicateOfShared: result.duplicateOfShared ?? null,
+          operation: request.operation,
+          folder: request.folder,
+          key: request.key,
+          infisicalVersion: required(result.version),
+          duplicateOfShared: required(result.duplicateOfShared),
         },
       });
-      return result.request;
+      return request;
     }),
 
   executeDelete: adminProcedure
@@ -421,27 +351,25 @@ export const adminSecretsRouter = createTRPCRouter({
       const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_EXECUTE_DELETE_PATH, input, {
         timeoutMs: 35_000,
       });
-      if (result.status !== 'ok' || result.request === undefined) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
+      const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.executed',
-        target: { type: 'other', id: result.request.id },
+        target: { type: 'other', id: request.id },
         message: 'Executed a production secret delete',
         metadata: {
           operation: 'delete',
-          folder: result.request.folder,
-          key: result.request.key,
+          folder: request.folder,
+          key: request.key,
         },
       });
-      return result.request;
+      return request;
     }),
 
   devList: adminProcedure.query(async ({ ctx }) => {
     const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_LIST_PATH, {
       environment: 'dev',
     });
-    return { secrets: result.status === 'ok' ? (result.secrets ?? []) : [] };
+    return { secrets: required(result.secrets) };
   }),
 
   devRead: adminProcedure
@@ -452,16 +380,15 @@ export const adminSecretsRouter = createTRPCRouter({
         environment: 'dev',
         ...input,
       });
-      if (result.status !== 'ok') {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
-      }
+      const value = required(result.value);
+      const version = required(result.version);
       await recordAdminAction(ctx, {
         action: 'secret_crud.dev_reveal',
         target: { type: 'other', id: `${input.folder}/${input.key}` },
         message: 'Revealed a dev secret value',
         metadata: { folder: input.folder, key: input.key },
       });
-      return { value: result.value ?? '', version: result.version ?? 0 };
+      return { value, version };
     }),
 
   devExport: adminProcedure
@@ -469,56 +396,77 @@ export const adminSecretsRouter = createTRPCRouter({
     .input(
       z.strictObject({
         folders: z
-          .array(SecretFolderSchema)
+          .array(SecretCrudDevExportRequestSchema.shape.folder)
           .min(1)
           .max(MAX_DEV_EXPORT_FOLDERS)
           .refine(f => new Set(f).size === f.length, { message: 'folders must be unique' }),
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const results: SecretCrudResult[] = [];
+      // Reuse one credential pair across fast exports, checking actual JWT `exp` before each
+      // chunk so every 20s STS call starts with at least 25s of token life remaining.
+      let credentials: SecretCrudCredentials | null = null;
+      let expiresAtMs: number | null = null;
+      let resolvedAt = 0;
+      const results: SecretCrudOkResult[] = [];
       for (let i = 0; i < input.folders.length; i += 4) {
+        const now = Date.now();
+        if (
+          credentials === null ||
+          (expiresAtMs !== null
+            ? now + DEV_EXPORT_CREDENTIAL_MARGIN_MS >= expiresAtMs
+            : now - resolvedAt >= DEV_EXPORT_CREDENTIAL_FALLBACK_REFRESH_MS)
+        ) {
+          resolvedAt = now;
+          try {
+            credentials = await resolveSecretCrudCredentials(ctx.utsBrowserSession);
+          } catch (error) {
+            throw toTrpcError(error);
+          }
+          expiresAtMs = credentialExpiresAtMs(credentials);
+        }
+        const chunkCredentials = credentials;
         const chunk = input.folders.slice(i, i + 4);
         results.push(
           ...(await Promise.all(
             chunk.map(folder =>
-              call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_EXPORT_PATH, {
-                environment: 'dev',
-                folder,
-              })
+              call(
+                ctx.utsBrowserSession,
+                STS_SECRET_CRUD_DEV_EXPORT_PATH,
+                {
+                  environment: 'dev',
+                  folder,
+                },
+                { credentials: chunkCredentials }
+              )
             )
           ))
         );
       }
-      const folders: Array<{ folder: string; entries: Array<{ key: string; value: string }> }> = [];
-      for (const [index, result] of results.entries()) {
-        if (result.status !== 'ok') {
+      const folders = results.map((result, index) => {
+        const folder = input.folders[index];
+        if (folder === undefined) {
           throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'unavailable' });
         }
-        folders.push({
-          folder: input.folders[index] ?? '',
-          entries: result.entries ?? [],
-        });
-      }
-      for (const { folder, entries } of folders) {
-        await recordAdminAction(ctx, {
+        return { folder, entries: required(result.entries) };
+      });
+      await recordAdminActions(
+        ctx,
+        folders.map(({ folder, entries }) => ({
           action: 'secret_crud.dev_reveal',
           target: { type: 'other', id: folder },
           message: 'Exported dev secrets for one folder',
           metadata: { folder, count: entries.length },
-        });
-      }
+        }))
+      );
       return { folders };
     }),
 
   devWrite: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_crud.dev_write'] } })
     .input(
-      TargetInput.extend({
-        operation: z.enum(['create', 'update']),
-        value: SecretValueSchema.refine(v => v.trim().length > 0, {
-          message: 'secret value cannot be only whitespace',
-        }),
+      SecretCrudDevWriteRequestSchema.omit({ environment: true }).extend({
+        value: NonBlankSecretValueSchema,
       })
     )
     .mutation(async ({ input, ctx }) => {
@@ -526,18 +474,19 @@ export const adminSecretsRouter = createTRPCRouter({
         environment: 'dev',
         ...input,
       });
+      const version = required(result.version);
       await recordAdminAction(ctx, {
         action: 'secret_crud.dev_write',
         target: { type: 'other', id: `${input.folder}/${input.key}` },
         message: 'Wrote a dev secret',
         metadata: { folder: input.folder, key: input.key, operation: input.operation },
       });
-      return { version: result.status === 'ok' ? (result.version ?? 0) : 0 };
+      return { version };
     }),
 
   devDelete: adminProcedure
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_crud.dev_delete'] } })
-    .input(TargetInput)
+    .input(SecretCrudDevDeleteRequestSchema.omit({ environment: true }))
     .mutation(async ({ input, ctx }) => {
       await call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_DELETE_PATH, {
         environment: 'dev',

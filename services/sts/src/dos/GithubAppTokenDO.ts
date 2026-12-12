@@ -181,36 +181,29 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         : githubAppTokenGrants(bundledPolicy).filter(
             grant => grant.installation === input.grant.installation
           );
-    const grant =
-      candidates.find(candidate => {
-        const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
-          candidate.permissions;
-        return (
-          input.repositories.every(repository => candidate.repositories.includes(repository)) &&
-          Object.entries(input.permissions).every(([name, level]) => {
-            const allowed = allowedPermissions[name];
-            return allowed !== undefined && (level !== 'write' || allowed === 'write');
-          })
-        );
-      }) ?? candidates[0];
-    if (grant === undefined) return { status: 'denied', reason: 'grant_not_allowed' };
+    if (candidates.length === 0) return { status: 'denied', reason: 'grant_not_allowed' };
+    const asked = input.repositories;
+    // The one compiled grant that holds every asked repository and permission at its level.
+    const grant = candidates.find(candidate => {
+      const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
+        candidate.permissions;
+      return (
+        asked.every(repository => candidate.repositories.includes(repository)) &&
+        Object.entries(input.permissions).every(([name, level]) => {
+          const allowed = allowedPermissions[name];
+          return allowed !== undefined && (level !== 'write' || allowed === 'write');
+        })
+      );
+    });
+    if (grant === undefined) return { status: 'denied', reason: 'request_exceeds_grant' };
     const installationConfig: GithubAppInstallationConfig =
       GITHUB_APP_INSTALLATIONS[grant.installation];
-    // The loader refuses a grant outside the installation's list; this holds even for one that
+    // The loader refuses a grant outside the installation's owner; this holds even for one that
     // did not pass it, and for a stub caller.
-    const asked = input.repositories;
-    const allowedPermissions: Readonly<Record<string, 'read' | 'write' | undefined>> =
-      grant.permissions;
     if (
       asked.some(
-        repository =>
-          !grant.repositories.includes(repository) ||
-          repository.slice(0, repository.indexOf('/')) !== installationConfig.owner
-      ) ||
-      Object.entries(input.permissions).some(([name, level]) => {
-        const allowed = allowedPermissions[name];
-        return allowed === undefined || (level === 'write' && allowed !== 'write');
-      })
+        repository => repository.slice(0, repository.indexOf('/')) !== installationConfig.owner
+      )
     ) {
       return { status: 'denied', reason: 'request_exceeds_grant' };
     }

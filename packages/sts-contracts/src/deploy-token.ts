@@ -40,14 +40,10 @@ export const CloudflareDeployScriptSchema = z.string().regex(/^[a-z0-9][a-z0-9_-
 export const CloudflareDeployTokenRequestSchema = z.strictObject({
   script: CloudflareDeployScriptSchema.optional(),
 });
-export type CloudflareDeployTokenRequest = z.infer<typeof CloudflareDeployTokenRequestSchema>;
 
 export const CloudflareDeployTokenRevokeRequestSchema = z.strictObject({
   tokenId: CloudflareTokenIdSchema,
 });
-export type CloudflareDeployTokenRevokeRequest = z.infer<
-  typeof CloudflareDeployTokenRevokeRequestSchema
->;
 
 /**
  * Non-retryable: the caller gets no deploy token until its identity or policy changes, or, for
@@ -62,7 +58,6 @@ export const DEPLOY_TOKEN_DENIED_REASONS = [
   'not_configured',
   'script_not_allowed',
 ] as const;
-export type DeployTokenDeniedReason = (typeof DEPLOY_TOKEN_DENIED_REASONS)[number];
 
 /**
  * Retryable after `retryAfterSeconds`: the workload holds its policy's number of unexpired deploy
@@ -90,7 +85,6 @@ const IssuedDeployTokenSchema = z.strictObject({
   /** The policy's name for the permission set the token carries. */
   permissionSet: z.string().min(1).max(63),
 });
-export type IssuedCloudflareDeployToken = z.infer<typeof IssuedDeployTokenSchema>;
 
 export const CloudflareDeployTokenResultSchema = z.discriminatedUnion('status', [
   IssuedDeployTokenSchema,

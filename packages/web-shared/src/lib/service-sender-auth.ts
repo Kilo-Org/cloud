@@ -5,7 +5,7 @@ import {
   type ServiceSenderCredentialFailure,
 } from './service-credential-failure';
 import type { StsTokenFailure } from './sts-service-tokens';
-import { senderStsEnvironmentOf, type StsDeploymentRuntime } from './sts-deployment';
+import { stsEnvironmentOfRuntime, type StsDeploymentRuntime } from './sts-deployment';
 
 /**
  * The credential switch of a web sender to a Kilo service (D59). Exact lowercase values:
@@ -123,7 +123,7 @@ export function resolveServiceSenderAuth(config: {
   runtime: VercelRuntime;
   webOnly?: boolean;
 }): ServiceSenderAuth {
-  const environment = senderStsEnvironmentOf(config.runtime);
+  const environment = stsEnvironmentOfRuntime(config.runtime);
   const auth = SenderAuthSchema.safeParse(environment === 'production' ? 'sts' : config.auth);
   if (!auth.success) return { kind: 'refused', reason: 'invalid_auth' };
   if (auth.data === 'legacy') return { kind: 'legacy' };

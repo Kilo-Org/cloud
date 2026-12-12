@@ -75,6 +75,14 @@ export function classifyGithubFailure(
   return 'forbidden';
 }
 
+/** A transient failure: STS may ask again, after `retryAfterMs` when GitHub named a wait. */
+type GithubUnavailable = {
+  status: 'unavailable';
+  retryAfterMs: number | null;
+  httpStatus: number | null;
+  cause: GithubAppTokenFailureCause;
+};
+
 export type GithubInstallationLookup =
   /** The App is installed on the org, under this installation. */
   | { status: 'ok'; installation: GithubInstallation }
@@ -88,12 +96,7 @@ export type GithubInstallationLookup =
       httpStatus: number | null;
       cause: GithubAppTokenFailureCause;
     }
-  | {
-      status: 'unavailable';
-      retryAfterMs: number | null;
-      httpStatus: number | null;
-      cause: GithubAppTokenFailureCause;
-    };
+  | GithubUnavailable;
 
 export type GithubInstallationToken = {
   token: string;
@@ -117,12 +120,7 @@ export type GithubTokenCreation =
     }
   /** `revoked`: whether GitHub took back the token the answer named (a token it cannot verify). */
   | { status: 'invalid_response'; problem: string; revoked: boolean }
-  | {
-      status: 'unavailable';
-      retryAfterMs: number | null;
-      httpStatus: number | null;
-      cause: GithubAppTokenFailureCause;
-    };
+  | GithubUnavailable;
 
 export type GithubRelayAuth = {
   token: () => Promise<string | null>;
@@ -137,6 +135,18 @@ function retryAfterMs(response: Response): number | null {
   const seconds = Number(response.headers.get('retry-after'));
   if (Number.isFinite(seconds) && seconds > 0) return seconds * 1000;
   return response.status === 429 ? RATE_LIMITED_DEFAULT_WAIT_MS : null;
+}
+
+function unavailableAnswer(
+  response: Response,
+  cause: GithubAppTokenFailureCause
+): GithubUnavailable {
+  return {
+    status: 'unavailable',
+    retryAfterMs: retryAfterMs(response),
+    httpStatus: response.status,
+    cause,
+  };
 }
 
 async function readErrorMessage(response: Response): Promise<string | undefined> {
@@ -194,6 +204,20 @@ class GithubDeadlineError extends Error {
   }
 }
 
+/** Maps what a request threw before GitHub answered; any other error is rethrown. */
+function requestFailure(error: unknown): GithubUnavailable {
+  const cause =
+    error instanceof GithubRelayAuthError
+      ? 'relay_refused'
+      : error instanceof GithubDeadlineError
+        ? 'deadline'
+        : error instanceof GithubTransportError
+          ? 'transport'
+          : null;
+  if (cause === null) throw error;
+  return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause };
+}
+
 /** The API answers this environment talks to; a test passes its own. */
 export class GithubAppTokens {
   readonly #baseUrl: string;
@@ -214,6 +238,28 @@ export class GithubAppTokens {
     if (this.#relayAuth === undefined) return false;
     if (response.headers.has(GITHUB_RELAY_ERROR_HEADER)) return true;
     return response.headers.get(GITHUB_RELAY_UPSTREAM_HEADER) !== GITHUB_RELAY_UPSTREAM_VALUE;
+  }
+
+  /**
+   * The answers every App call reads alike: the relay's own refusal and a GitHub rate limit are
+   * unavailable; any other 403 is `forbidden`, with its classified cause. Null for every other
+   * answer, its body unread.
+   */
+  async #refusal(
+    response: Response
+  ): Promise<
+    GithubUnavailable | { status: 'forbidden'; cause: GithubAppTokenFailureCause } | null
+  > {
+    if (this.#isRelayRefusal(response)) {
+      await response.body?.cancel();
+      return unavailableAnswer(response, 'relay_refused');
+    }
+    if (response.status !== 403 && response.status !== 429) return null;
+    const cause = classifyGithubFailure(response.status, await readErrorMessage(response));
+    if (response.status === 429 || cause === 'rate_limit' || cause === 'secondary_rate_limit') {
+      return unavailableAnswer(response, cause);
+    }
+    return { status: 'forbidden', cause };
   }
 
   async #request(
@@ -273,26 +319,16 @@ export class GithubAppTokens {
     try {
       response = await this.#request(jwt, `/orgs/${encodeURIComponent(owner)}/installation`);
     } catch (error) {
-      if (error instanceof GithubRelayAuthError) {
-        return {
-          status: 'unavailable',
-          retryAfterMs: null,
-          httpStatus: null,
-          cause: 'relay_refused',
-        };
-      }
-      if (error instanceof GithubTransportError) {
-        return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'transport' };
-      }
-      throw error;
+      return requestFailure(error);
     }
-    if (this.#isRelayRefusal(response)) {
-      await response.body?.cancel();
+    const refusal = await this.#refusal(response);
+    if (refusal?.status === 'unavailable') return refusal;
+    if (refusal !== null) {
       return {
-        status: 'unavailable',
-        retryAfterMs: retryAfterMs(response),
-        httpStatus: response.status,
-        cause: 'relay_refused',
+        status: 'not_configured',
+        problem: refusal.cause,
+        httpStatus: 403,
+        cause: refusal.cause,
       };
     }
     if (response.status === 404) {
@@ -313,32 +349,9 @@ export class GithubAppTokens {
         cause: 'other',
       };
     }
-    if (response.status === 403 || response.status === 429) {
-      const message = await readErrorMessage(response);
-      const cause = classifyGithubFailure(response.status, message);
-      if (response.status === 429 || cause === 'rate_limit' || cause === 'secondary_rate_limit') {
-        return {
-          status: 'unavailable',
-          retryAfterMs: retryAfterMs(response),
-          httpStatus: response.status,
-          cause,
-        };
-      }
-      return {
-        status: 'not_configured',
-        problem: cause,
-        httpStatus: 403,
-        cause,
-      };
-    }
     if (response.status !== 200) {
       await response.body?.cancel();
-      return {
-        status: 'unavailable',
-        retryAfterMs: retryAfterMs(response),
-        httpStatus: response.status,
-        cause: 'other',
-      };
+      return unavailableAnswer(response, 'other');
     }
     let body: unknown;
     try {
@@ -400,43 +413,12 @@ export class GithubAppTokens {
         deadlineMs
       );
     } catch (error) {
-      if (error instanceof GithubRelayAuthError) {
-        return {
-          status: 'unavailable',
-          retryAfterMs: null,
-          httpStatus: null,
-          cause: 'relay_refused',
-        };
-      }
-      if (error instanceof GithubDeadlineError) {
-        return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'deadline' };
-      }
-      if (error instanceof GithubTransportError) {
-        return { status: 'unavailable', retryAfterMs: null, httpStatus: null, cause: 'transport' };
-      }
-      throw error;
+      return requestFailure(error);
     }
-    if (this.#isRelayRefusal(response)) {
-      await response.body?.cancel();
-      return {
-        status: 'unavailable',
-        retryAfterMs: retryAfterMs(response),
-        httpStatus: response.status,
-        cause: 'relay_refused',
-      };
-    }
-    if (response.status === 403 || response.status === 429) {
-      const message = await readErrorMessage(response);
-      const cause = classifyGithubFailure(response.status, message);
-      if (response.status === 429 || cause === 'rate_limit' || cause === 'secondary_rate_limit') {
-        return {
-          status: 'unavailable',
-          retryAfterMs: retryAfterMs(response),
-          httpStatus: response.status,
-          cause,
-        };
-      }
-      return { status: 'refused', reason: 'not_configured', httpStatus: 403, cause };
+    const refusal = await this.#refusal(response);
+    if (refusal?.status === 'unavailable') return refusal;
+    if (refusal !== null) {
+      return { status: 'refused', reason: 'not_configured', httpStatus: 403, cause: refusal.cause };
     }
     if (response.status === 401 || response.status === 404) {
       await response.body?.cancel();
@@ -458,12 +440,7 @@ export class GithubAppTokens {
     }
     if (response.status !== 200 && response.status !== 201) {
       await response.body?.cancel();
-      return {
-        status: 'unavailable',
-        retryAfterMs: retryAfterMs(response),
-        httpStatus: response.status,
-        cause: 'other',
-      };
+      return unavailableAnswer(response, 'other');
     }
     let body: unknown;
     try {

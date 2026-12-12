@@ -16,7 +16,9 @@ import {
   acceptFolderRead,
   resolveWorkloadSecrets,
   sharedReferenceTargets,
+  viewIndexer,
   type FolderCopy,
+  type FolderIndex,
   type RefusedReference,
 } from '../bundle/resolve';
 import {
@@ -163,6 +165,10 @@ export class RefresherDO extends DurableObject<Env> {
   #pendingRead: Promise<ReadOutcome> | null = null;
   #sealKey: Promise<string> | null = null;
   #lastInventory: string | null = null;
+  /** The historical index's floor, read or stamped once per object lifetime. */
+  #knownWorkloadsFloor: number | null = null;
+  /** Workloads whose index marker this object lifetime has already seen or written. */
+  readonly #recordedWorkloads = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -237,18 +243,25 @@ export class RefresherDO extends DurableObject<Env> {
    * trusts the index only once this floor is a full local-tail window old.
    */
   #knownWorkloadsSince(): number {
-    const kv = this.ctx.storage.kv;
-    const existing = kv.get<number>(KNOWN_WORKLOADS_SINCE_KEY);
-    if (existing !== undefined) return existing;
-    const now = Date.now();
-    kv.put(KNOWN_WORKLOADS_SINCE_KEY, now);
-    return now;
+    if (this.#knownWorkloadsFloor === null) {
+      const kv = this.ctx.storage.kv;
+      let floor = kv.get<number>(KNOWN_WORKLOADS_SINCE_KEY);
+      if (floor === undefined) {
+        floor = Date.now();
+        kv.put(KNOWN_WORKLOADS_SINCE_KEY, floor);
+      }
+      this.#knownWorkloadsFloor = floor;
+    }
+    return this.#knownWorkloadsFloor;
   }
 
-  /** Records `workload` in the historical index; the key is never deleted. */
+  /** Records `workload` in the historical index; the key is never deleted, so it is written once. */
   #noteKnownWorkload(workload: string): void {
+    if (this.#recordedWorkloads.has(workload)) return;
     this.#knownWorkloadsSince();
-    this.ctx.storage.kv.put(`${KNOWN_WORKLOAD_PREFIX}${workload}`, 1);
+    const key = `${KNOWN_WORKLOAD_PREFIX}${workload}`;
+    if (this.ctx.storage.kv.get(key) === undefined) this.ctx.storage.kv.put(key, 1);
+    this.#recordedWorkloads.add(workload);
   }
 
   /**
@@ -617,10 +630,11 @@ export class RefresherDO extends DurableObject<Env> {
 
   async #pushAll(view: ManagerView): Promise<void> {
     const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
+    const index = viewIndexer();
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
         this.#noteKnownWorkload(policy.workload);
-        const bundle = await this.#bundleFor(policy, view, false);
+        const bundle = await this.#bundleFor(policy, view, false, index);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
@@ -660,7 +674,8 @@ export class RefresherDO extends DurableObject<Env> {
   async #bundleFor(
     policy: Policy,
     view: ManagerView,
-    stale: boolean
+    stale: boolean,
+    index?: (copy: FolderCopy) => FolderIndex
   ): Promise<VersionedWorkloadBundle | null> {
     const own = ownFolder(policy, view);
     if (own === null) return null;
@@ -670,7 +685,8 @@ export class RefresherDO extends DurableObject<Env> {
       own.copy,
       own.shared,
       policy.aliases,
-      policy.localOnlySecrets
+      policy.localOnlySecrets,
+      index
     );
     return {
       workload: policy.workload,

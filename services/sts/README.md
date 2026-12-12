@@ -912,7 +912,7 @@ share it. It refuses to exchange an exchanged token (401, proof runs 2 and 3). A
 client therefore never exchanges once per instance: it shares the exchanged token through the
 Vercel Runtime Cache (decision D10, design 4.4 and Q49), with the algorithm in
 `packages/service-token-client/src/vercel/shared-token.ts` (`vercelIdentity` in the client's
-`/vercel` subpath; the proof harness re-exports it): key SHA-256 of the base token's `owner_id`,
+`/vercel` subpath): key SHA-256 of the base token's `owner_id`,
 `project_id`, `environment`, `custom_environment_id` and `deployment_id` and the audience (Vercel
 renews the base token during a deployment's life, even mid-wave, so the token itself is not in the
 key); memory, then the cache, a cached token used until its own `exp` minus 60 seconds whatever
@@ -985,7 +985,8 @@ from a function token of the same environment: build code is trusted like the de
 code (design 6.2). A custom-environment function token carries its slug as `environment` and
 `custom_environment_id`, so the `production` pin refuses it on the claims alone.
 
-**Merge gate: passed.** Proof run 3 (2026-11-25, `proof/vercel-exchange/README.md`) passed every
+**Merge gate: passed.** Proof run 3 (2026-11-25; the harness `proof/vercel-exchange/` was removed
+after the gate passed, see git history) passed every
 check of the gate run: a 2,500-invocation cold wave on 498 cold instances in `iad1` got every token
 with 2 exchanges, 0 × 429, time to token p99 1,954 ms and max 2,623 ms. For every environment pulled
 from the throwaway proof project, both the pulled and the exchanged token carry `user_id` (gate:

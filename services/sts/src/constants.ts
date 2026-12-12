@@ -129,6 +129,12 @@ export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
 export const TOKEN_SIGNER_RETRY_AFTER_SECONDS = 10;
 
 /**
+ * STS stops waiting for the secret-CRUD ledger's challenge lookup after this long and answers null.
+ * The lookup reads two rows with no call out of the object, like a mint's signer hop.
+ */
+export const SECRET_CRUD_CHALLENGE_DEADLINE_MS = 5_000;
+
+/**
  * A signer hop that takes at least this long is logged with its workload, shard, elapsed and
  * outcome. The signer's p99.9 was 442 ms over 2026-11-30 to 2026-12-04, so 1 s sits above ordinary
  * calls and the record holds only the rare slow one.

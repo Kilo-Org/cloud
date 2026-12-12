@@ -14,7 +14,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
 import { utcMinute } from '../audit/denials';
 import { bundleDeliveredEvent } from '../audit/events';
-import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { AuditLog, scheduleAlarmAt, type DeliveryTail } from '../audit/log';
 import { computeBundleEtag } from '../bundle/etag';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
@@ -156,7 +156,11 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
-  secretCrudDeliveryTail(key: string, sinceMs: number, ownFolderOnly = false) {
+  secretCrudDeliveryTail(
+    key: string,
+    sinceMs: number,
+    ownFolderOnly = false
+  ): DeliveryTail & { producerLastEventAt: number | null } {
     const kv = this.ctx.storage.kv;
     const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
@@ -173,11 +177,7 @@ export class BundleDO extends DurableObject<Env> {
         producerLastEventAt = lastEventAt;
       }
     }
-    return {
-      ...tail,
-      unrelayedCount: tail.unrelayed,
-      producerLastEventAt,
-    };
+    return { ...tail, producerLastEventAt };
   }
 
   async getBundle(

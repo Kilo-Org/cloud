@@ -51,8 +51,9 @@ export async function readServerSecret(
         : (envValue ?? getEnvVariable(name));
   if (read === undefined) return fallback;
   const pending = read(name, fallback);
-  if (!selected || optional) return pending;
-  return await selectedValueOrThrow(name, pending);
+  if (!selected || optional) return await pending;
+  const value = await pending;
+  return /\S/.test(value) ? value : await missingSelectedValue(name);
 }
 
 /**
@@ -72,19 +73,17 @@ export async function readServerSecrets(names: readonly string[]): Promise<strin
     names,
     names.map(name => getEnvVariable(name))
   );
-  return await Promise.all(
-    values.map(async (value, index) => {
-      const name = names[index];
-      if (!selected[index] || read.optional?.(name) === true || /\S/.test(value)) return value;
-      return await selectedValueOrThrow(name, Promise.resolve(value));
-    })
-  );
+  for (const [index, value] of values.entries()) {
+    const name = names[index];
+    if (selected[index] && read.optional?.(name) !== true && !/\S/.test(value)) {
+      return await missingSelectedValue(name);
+    }
+  }
+  return values;
 }
 
 /** A selected read that delivered nothing is `missing`, whichever read delivered it. */
-async function selectedValueOrThrow(name: string, pending: Promise<string>): Promise<string> {
-  const value = await pending;
-  if (/\S/.test(value)) return value;
+async function missingSelectedValue(name: string): Promise<never> {
   reportStsSecretReadFailure('missing');
   // Static import cannot work here: scripts and the database bootstrap import this module and
   // must not load the STS client, so the error class loads only on a failed selected read.

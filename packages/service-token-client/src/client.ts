@@ -1,19 +1,23 @@
 import {
   AudienceSchema,
   MAX_AUDIENCES_PER_MINT,
+  PendingIdentityDenialError,
   SERVICE_TOKEN_RENEW_FRACTION,
   ScopeSchema,
+  StsTransportError,
   scopeAudience,
   type IssuedToken,
   type MintRequest,
   type MintResult,
+  type StsFailureCode,
 } from '@kilocode/sts-contracts';
-import { ServiceTokenError, ServiceTokenTransportError } from './errors';
-import type { ServiceTokenDeniedReason, ServiceTokenFailureCode } from './errors';
+import { ServiceTokenError } from './errors';
+import type { ServiceTokenDeniedReason } from './errors';
 import type {
+  HeldServiceToken,
+  HeldServiceTokens,
   ServiceTokenReadOptions,
   ServiceTokenRequest,
-  ServiceTokens,
   ServiceTokensExecutionContext,
 } from './types';
 
@@ -23,26 +27,12 @@ import type {
  */
 export type MintAnswer = { result: MintResult; httpStatus?: number };
 
-/** Sends one mint request and returns the result; a transport error rejects. */
-export type MintTransport = (request: MintRequest) => Promise<MintResult | MintAnswer>;
-
 /**
- * Raised by a transport when STS refused the identity, the source confirmed it dropped the
- * refused token, and the retry with a fresh identity then failed (deadline, identity fetch,
- * or transport). The explicit denial must not degrade into an ordinary outage: the client
- * drops every token the rejected identity minted, answers a retryable failure, and asks
- * again after one backoff with whatever identity the source answers.
+ * Sends one mint request and returns the result; a transport error rejects. A
+ * `PendingIdentityDenialError` drops every token the rejected identity minted and backs off,
+ * then the client asks again with whatever identity the source answers.
  */
-export class PendingIdentityDenialError extends Error {
-  /** STS's retry delay from the retry's `unavailable` answer, when it named one. */
-  readonly retryAfterSeconds: number | undefined;
-
-  constructor(retryAfterSeconds?: number) {
-    super('STS refused the identity and the retry with a fresh identity failed');
-    this.name = 'PendingIdentityDenialError';
-    this.retryAfterSeconds = retryAfterSeconds;
-  }
-}
+export type MintTransport = (request: MintRequest) => Promise<MintResult | MintAnswer>;
 
 /**
  * How long a read that needs a mint waits for other reads to join its call: reads of one request
@@ -62,10 +52,8 @@ export const OPEN_ATTEMPT_STALE_MS = 1_000;
  * later: the request that presents it needs time to reach the callee. A 300 s token renews at
  * 240 s and keeps serving until 270 s.
  *
- * A read that finds a usable held token answers within microtasks: no timer, no I/O, even when it
- * starts a renewal. `stsServiceTokenIfHeldFrom` in `packages/web-shared/src/lib/sts-service-tokens.ts`
- * relies on that to tell a held token from a mint with a zero-delay timer; keep that path free of
- * awaits on timers or I/O (its test runs this client).
+ * `getHeld` answers from the same held token synchronously, starting the renewal in the
+ * background when it is due.
  */
 export const HELD_TOKEN_MARGIN_SECONDS = 30;
 /**
@@ -130,7 +118,7 @@ type Owned = {
 type Held = { token: string; renewAt: number; usableUntil: number };
 
 /** The failures since the last answer; `count` sets the backoff. */
-type Failure = { count: number; retryAt: number; cause: unknown; code: ServiceTokenFailureCode };
+type Failure = { count: number; retryAt: number; cause: unknown; code: StsFailureCode };
 
 /**
  * `attempt` is the one whose failure set the delay. A late `unavailable` answer from it extends
@@ -165,7 +153,7 @@ type CallOutcome =
       kind: 'failed';
       retryAfterMs: number;
       cause: unknown;
-      code: ServiceTokenFailureCode;
+      code: StsFailureCode;
     };
 
 /**
@@ -186,10 +174,19 @@ function splitIntoCalls(entries: readonly Entry[]): Entry[][] {
   return calls;
 }
 
+/** Whether STS could mint `target` at all: a valid audience and a valid scope of that audience. */
+function validTarget(target: ServiceTokenRequest): boolean {
+  return (
+    AudienceSchema.safeParse(target.audience).success &&
+    ScopeSchema.safeParse(target.scope).success &&
+    scopeAudience(target.scope) === target.audience
+  );
+}
+
 export function createServiceTokens(
   transport: MintTransport,
   options: ServiceTokensOptions
-): ServiceTokens {
+): HeldServiceTokens {
   const { attemptTimeoutMs } = options;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
   const keepAliveMs = MINT_BATCH_WINDOW_MS + attemptTimeoutMs + 5_000;
@@ -220,7 +217,7 @@ export function createServiceTokens(
     entry: Entry,
     retryAt: number,
     cause: unknown,
-    code: ServiceTokenFailureCode
+    code: StsFailureCode
   ): ServiceTokenError {
     const retryAfterSeconds = Math.max(1, Math.ceil((retryAt - Date.now()) / 1000));
     return new ServiceTokenError({ reason: 'unavailable', retryAfterSeconds, code }, entry.target, {
@@ -234,7 +231,7 @@ export function createServiceTokens(
     at: number,
     retryAfterMs: number,
     cause: unknown,
-    code: ServiceTokenFailureCode
+    code: StsFailureCode
   ) {
     const fetch = entry.fetch;
     if (fetch.state === 'backing_off') {
@@ -277,7 +274,7 @@ export function createServiceTokens(
         attempt,
         at,
         0,
-        new ServiceTokenTransportError('upstream_unavailable', 'STS answered attestation_expiring'),
+        new StsTransportError('upstream_unavailable', 'STS answered attestation_expiring'),
         'upstream_unavailable'
       );
       return;
@@ -363,7 +360,7 @@ export function createServiceTokens(
       attempt,
       attempt.startedAt + attemptTimeoutMs,
       0,
-      new ServiceTokenTransportError('timeout', `STS did not answer within ${attemptTimeoutMs} ms`),
+      new StsTransportError('timeout', `STS did not answer within ${attemptTimeoutMs} ms`),
       'timeout'
     );
   }
@@ -459,7 +456,7 @@ export function createServiceTokens(
         throw unavailable(
           entry,
           at + BACKOFF_BASE_MS,
-          new ServiceTokenTransportError('timeout', 'no STS answer before this read gave up'),
+          new StsTransportError('timeout', 'no STS answer before this read gave up'),
           'timeout'
         );
       }
@@ -489,7 +486,7 @@ export function createServiceTokens(
       entry,
       failure?.retryAt ?? now + BACKOFF_BASE_MS,
       failure?.cause ??
-        new ServiceTokenTransportError('upstream_unavailable', 'renewal left no usable token'),
+        new StsTransportError('upstream_unavailable', 'renewal left no usable token'),
       failure?.code ?? 'upstream_unavailable'
     );
   }
@@ -500,11 +497,7 @@ export function createServiceTokens(
       ctx?: ServiceTokensExecutionContext,
       options?: ServiceTokenReadOptions
     ) {
-      if (
-        !AudienceSchema.safeParse(target.audience).success ||
-        !ScopeSchema.safeParse(target.scope).success ||
-        scopeAudience(target.scope) !== target.audience
-      ) {
+      if (!validTarget(target)) {
         throw new ServiceTokenError({ reason: 'denied', deniedReason: 'invalid_request' }, target);
       }
       const entry = entryFor(target);
@@ -546,6 +539,50 @@ export function createServiceTokens(
         // `start` already handed every attempt this read owns to `ctx.waitUntil`, at launch.
       }
     },
+
+    getHeld(request: ServiceTokenRequest, ctx?: ServiceTokensExecutionContext): HeldServiceToken {
+      const target = { audience: request.audience, scope: request.scope };
+      if (!validTarget(target)) {
+        const error = new ServiceTokenError(
+          { reason: 'denied', deniedReason: 'invalid_request' },
+          target
+        );
+        return { status: 'unavailable', error };
+      }
+      const entry = entryFor(target);
+      const at = Date.now();
+      const running = entry.fetch.state === 'running' ? entry.fetch.attempt : null;
+      if (running !== null && at >= running.startedAt + attemptTimeoutMs) timeOut(entry, running);
+      const { fetch, held, denied } = entry;
+      const due =
+        fetch.state === 'idle' || (fetch.state === 'backing_off' && at >= fetch.failure.retryAt);
+      /** Starts or joins a mint no read awaits; its rejection, if any, is never unhandled. */
+      const mintInBackground = () => {
+        const owned: Owned[] = [];
+        start(entry, at, owned, ctx);
+        for (const own of owned) own.settled.catch(() => {});
+      };
+      if (denied !== null) {
+        // Sticky until a mint succeeds, as for `get`; a due recheck asks STS in the background.
+        if (at < denied.recheckAt || !due) {
+          const error = new ServiceTokenError(
+            { reason: 'denied', deniedReason: denied.reason },
+            entry.target
+          );
+          return { status: 'unavailable', error };
+        }
+        mintInBackground();
+        return { status: 'not_held' };
+      }
+      if (held !== null && at < held.renewAt) return { status: 'token', token: held.token };
+      if (due) mintInBackground();
+      if (held !== null && at < held.usableUntil) return { status: 'token', token: held.token };
+      if (fetch.state === 'backing_off' && !due) {
+        const { retryAt, cause, code } = fetch.failure;
+        return { status: 'unavailable', error: unavailable(entry, retryAt, cause, code) };
+      }
+      return { status: 'not_held' };
+    },
   };
 }
 
@@ -563,11 +600,13 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
         retryAfterMs: (cause.retryAfterSeconds ?? 0) * 1000,
       });
     }
+    // A transport's validated `Retry-After` delays the next attempt like STS's own answer.
+    const transportError = cause instanceof StsTransportError ? cause : null;
     return all({
       kind: 'failed',
-      retryAfterMs: 0,
+      retryAfterMs: (transportError?.retryAfterSeconds ?? 0) * 1000,
       cause,
-      code: cause instanceof ServiceTokenTransportError ? cause.code : 'upstream_unavailable',
+      code: transportError?.code ?? 'upstream_unavailable',
     });
   }
   const answer = 'result' in raw ? raw : { result: raw };
@@ -579,7 +618,7 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
       return all({
         kind: 'failed',
         retryAfterMs: result.retryAfterSeconds * 1000,
-        cause: new ServiceTokenTransportError('upstream_unavailable', 'STS answered unavailable', {
+        cause: new StsTransportError('upstream_unavailable', 'STS answered unavailable', {
           status: answer.httpStatus,
           retryAfterSeconds: result.retryAfterSeconds,
         }),
@@ -595,7 +634,7 @@ async function mint(transport: MintTransport, request: MintRequest): Promise<Cal
           return {
             kind: 'failed',
             retryAfterMs: 0,
-            cause: new ServiceTokenTransportError(
+            cause: new StsTransportError(
               'malformed_response',
               'STS answered a token the client did not request at this position'
             ),

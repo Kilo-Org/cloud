@@ -37,7 +37,7 @@ export type StsSecretReader = {
    * names it marks missing, so a caller can tell an unpublished value from an ungranted name. A
    * bundle failure still rejects.
    */
-  readMany?: (names: readonly string[]) => Promise<StsSecretSnapshot>;
+  readMany: (names: readonly string[]) => Promise<StsSecretSnapshot>;
 };
 
 /**
@@ -113,7 +113,7 @@ export function createStsSecretReader(options: {
    * Verifies the required names of one bundle version, then records that version as checked. A
    * read that delivers another version checks again.
    */
-  const verifyRequired = async (read: SecretsValues): Promise<void> => {
+  const verifyRequired = (read: SecretsValues): void => {
     const { requiredNames } = options;
     if (requiredNames === undefined || read.etag === checkedEtag) return;
     for (const requiredName of requiredNames) {
@@ -135,7 +135,7 @@ export function createStsSecretReader(options: {
     checkedEtag = read.etag;
   };
 
-  const read: StsSecretReader = async name => {
+  const read = async (name: string): Promise<string> => {
     const secrets = client();
     try {
       const { requiredNames } = options;
@@ -147,7 +147,7 @@ export function createStsSecretReader(options: {
         requiredNames.has(name) ? requiredNames : [...requiredNames, name],
         ctx
       );
-      await verifyRequired(read);
+      verifyRequired(read);
       const value = read.values[name];
       if (Object.hasOwn(read.values, name) && value !== undefined) return value;
       // The checked bundle omits this name. Only the bundle's own `missing` mark lets the caller
@@ -160,17 +160,20 @@ export function createStsSecretReader(options: {
     }
   };
 
-  read.readMany = async names => {
+  const readMany = async (names: readonly string[]): Promise<StsSecretSnapshot> => {
     try {
       const secrets = client();
+      const { requiredNames } = options;
+      const extra =
+        requiredNames === undefined ? [] : [...requiredNames].filter(name => !names.includes(name));
       // One `getMany` serves the snapshot read and the required-name check, so every returned
       // value and every `missing` mark comes from the bundle version whose completeness was
       // verified.
-      const read = await secrets.getMany(
-        [...new Set([...(options.requiredNames ?? []), ...names])],
-        ctx
-      );
-      await verifyRequired(read);
+      const read = await secrets.getMany(extra.length === 0 ? names : [...extra, ...names], ctx);
+      verifyRequired(read);
+      // `getMany` answers only the requested names, so without extra required names its values
+      // and `missing` marks are already the snapshot of `names`.
+      if (extra.length === 0) return { values: read.values, missing: read.missing };
       const values: Record<string, string> = {};
       const missing = new Set<string>();
       for (const name of names) {
@@ -184,7 +187,7 @@ export function createStsSecretReader(options: {
     }
   };
 
-  return read;
+  return Object.assign(read, { readMany });
 }
 
 /**

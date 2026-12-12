@@ -357,45 +357,16 @@ export class CloudflareTokens {
    * for (https://developers.cloudflare.com/api/resources/accounts/subresources/tokens/methods/list/).
    */
   async list(credential: string, page: number, perPage: number): Promise<TokenPage> {
-    let response: Response;
-    try {
-      response = await cloudflareFetch(
-        credential,
-        `/accounts/${this.accountId}/tokens?page=${page}&per_page=${perPage}&include_expired=true`,
-        { method: 'GET' }
-      );
-    } catch (error) {
-      if (error instanceof CloudflareTransportError) {
-        return {
-          status: 'unreachable',
-          detail: error.detail,
-          credentialRefused: false,
-          retryAfterMs: null,
-        };
-      }
-      throw error;
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return {
-        status: 'unreachable',
-        detail: `cloudflare token list failed with status ${response.status}`,
-        credentialRefused: isCredentialRefused(response.status),
-        retryAfterMs: retryAfterMs(response),
-      };
-    }
-    const parsed = ListedTokensSchema.safeParse(await response.json().catch(() => null));
-    if (!parsed.success) {
-      return {
-        status: 'unreachable',
-        detail: 'cloudflare token list response did not match',
-        credentialRefused: false,
-        retryAfterMs: null,
-      };
-    }
+    const read = await this.getJson(
+      credential,
+      `/accounts/${this.accountId}/tokens?page=${page}&per_page=${perPage}&include_expired=true`,
+      'token list',
+      ListedTokensSchema
+    );
+    if (read.status !== 'ok') return read;
     return {
       status: 'ok',
-      tokens: parsed.data.result.map(token => ({
+      tokens: read.body.result.map(token => ({
         id: token.id,
         name: token.name,
         expiresAt: token.expires_on ? Date.parse(token.expires_on) : null,

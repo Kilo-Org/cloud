@@ -1,19 +1,20 @@
 import {
   BundleResultSchema,
+  PendingIdentityDenialError,
   STS_BUNDLE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_STALE_HEADER,
+  StsTransportError,
+  bodyReadError,
   bundleResultHttpStatus,
+  classifyHttpFailure,
+  identityWithin,
+  invalidateWithin,
+  isDeadlineAbort,
   type BundleRequest,
+  type IdentityTokenSource,
 } from '@kilocode/sts-contracts';
-import { z } from 'zod';
-import {
-  FIRST_LOAD_DEADLINE_MS,
-  PendingIdentityDenialError,
-  createSecrets,
-  type BundleAnswer,
-} from './client';
-import { SecretTransportError } from './errors';
+import { FIRST_LOAD_DEADLINE_MS, createSecrets, type BundleAnswer } from './client';
 import type { Secrets } from './types';
 
 /**
@@ -24,21 +25,7 @@ import type { Secrets } from './types';
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
 /** A retry the source confirmed is not a denial: the attempt ran out of time instead. */
 const RETRY_DEADLINE_MESSAGE = 'STS bundle retry exceeded request deadline';
-/** The source has not said whether it dropped the refused token by the attempt's deadline. */
-const INVALIDATION_TIMED_OUT = Symbol('invalidation timed out');
-
-const FetchedAtSchema = z.iso.datetime();
-
-/**
- * Returns the caller's identity token for one attempt. `invalidate`, when the source caches
- * tokens it did not obtain itself, hears of every token STS refused: it drops one it took from
- * that cache, or notes that another request already replaced it, and says whether the attempt
- * may ask once more for a different one.
- */
-export type IdentityTokenSource = {
-  (): string | Promise<string>;
-  invalidate?: (token: string) => Promise<boolean>;
-};
+const IDENTITY_PURPOSE = 'a bundle read';
 
 export type HttpSecretsOptions = {
   /** Base URL of the STS Worker, for example `https://sts.kiloapps.io`. */
@@ -71,8 +58,8 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
 
   return createSecrets(async request => {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
-    const token = await identityBefore(identity, deadline);
-    if (!token) throw new SecretTransportError('configuration', 'STS identity token is empty');
+    const token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
+    if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
 
     const first = await postBundle(fetchFn, url, request, token, deadline);
     if (
@@ -86,7 +73,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
     /** One more try with `fresh`; a refusal there reaches `invalidate` too. */
     async function retryWith(fresh: string): Promise<BundleAnswer> {
       if (Date.now() >= deadline) {
-        throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
+        throw new StsTransportError('timeout', RETRY_DEADLINE_MESSAGE);
       }
       const second = await postBundle(fetchFn, url, request, fresh, deadline);
       if (second.result.status === 'unavailable') {
@@ -99,21 +86,21 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
         // A source that dropped the first token and still confirms dropping this one has nothing
         // left STS would accept, and one that never answers may still drop it: the refusal stays
         // provisional. Only a source that keeps this token ends the denial.
-        if ((await invalidateBefore(identity, fresh, deadline)) !== false) {
+        if ((await invalidateWithin(identity, fresh, deadline)) !== 'refused') {
           throw new PendingIdentityDenialError();
         }
       }
       return second;
     }
 
-    const invalidation = await invalidateBefore(identity, token, deadline);
-    if (invalidation === INVALIDATION_TIMED_OUT) {
+    const invalidation = await invalidateWithin(identity, token, deadline);
+    if (invalidation === 'timed_out') {
       // Its own timer came first: the source may still drop the refused token. The client keeps
       // the bundle unservable for one backoff and then retries with a fresh identity, instead of
       // caching a denial that would outlive the identity it names.
       throw new PendingIdentityDenialError();
     }
-    if (invalidation) {
+    if (invalidation === 'dropped') {
       // The source dropped the refused token, or another request already replaced it: STS has
       // explicitly rejected this identity, so any failure from here — the deadline, a fresh
       // identity that never arrives or is empty, or the retry itself — keeps that denial as a
@@ -121,66 +108,20 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       // the bundle a rejected identity fetched.
       try {
         if (Date.now() >= deadline) {
-          throw new SecretTransportError('timeout', RETRY_DEADLINE_MESSAGE);
+          throw new StsTransportError('timeout', RETRY_DEADLINE_MESSAGE);
         }
-        const fresh = await identityBefore(identity, deadline);
-        if (!fresh) throw new SecretTransportError('configuration', 'STS identity token is empty');
+        const fresh = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
+        if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
         return await retryWith(fresh);
       } catch (cause) {
         if (cause instanceof PendingIdentityDenialError) throw cause;
-        throw new PendingIdentityDenialError();
+        throw new PendingIdentityDenialError(
+          cause instanceof StsTransportError ? cause.retryAfterSeconds : undefined
+        );
       }
     }
     return first;
   });
-}
-
-/** The identity token, or a rejection once `deadline` passes first. */
-async function identityBefore(identity: IdentityTokenSource, deadline: number): Promise<string> {
-  const late = Promise.withResolvers<never>();
-  const handle = setTimeout(
-    () =>
-      late.reject(
-        new SecretTransportError(
-          'timeout',
-          'the STS identity token was not ready in time for a bundle read'
-        )
-      ),
-    Math.max(0, deadline - Date.now())
-  );
-  try {
-    return await Promise.race([Promise.resolve().then(() => identity()), late.promise]);
-  } finally {
-    clearTimeout(handle);
-  }
-}
-
-/**
- * Whether the identity source dropped the refused token, before `deadline`. `false` is the
- * source's own refusal, which keeps the denial terminal; a source that throws does the same. When
- * the waiter's own timer comes first the answer is `INVALIDATION_TIMED_OUT`: the source may still
- * finish dropping the token, so the caller answers a retryable failure instead of a cached denial.
- */
-async function invalidateBefore(
-  identity: IdentityTokenSource,
-  token: string,
-  deadline: number
-): Promise<boolean | typeof INVALIDATION_TIMED_OUT> {
-  const invalidate = identity.invalidate;
-  if (invalidate === undefined) return false;
-  const late = Promise.withResolvers<typeof INVALIDATION_TIMED_OUT>();
-  const handle = setTimeout(
-    () => late.resolve(INVALIDATION_TIMED_OUT),
-    Math.max(0, deadline - Date.now())
-  );
-  try {
-    const dropped = Promise.resolve()
-      .then(() => invalidate(token))
-      .catch(() => false);
-    return await Promise.race([dropped, late.promise]);
-  } finally {
-    clearTimeout(handle);
-  }
 }
 
 async function postBundle(
@@ -207,7 +148,7 @@ async function postBundle(
       signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
     });
   } catch (cause) {
-    throw new SecretTransportError(
+    throw new StsTransportError(
       isDeadlineAbort(cause) ? 'timeout' : 'upstream_unavailable',
       'the STS bundle request failed',
       { cause }
@@ -216,52 +157,23 @@ async function postBundle(
   return bundleResultFor(response);
 }
 
-/**
- * The request's own deadline ends the fetch rather than the upstream answering. Anything else a
- * fetch rejects with, such as a refused connection, is an upstream failure a retry may clear.
- */
-function isDeadlineAbort(cause: unknown): boolean {
-  if (typeof cause !== 'object' || cause === null || !('name' in cause)) return false;
-  return cause.name === 'TimeoutError' || cause.name === 'AbortError';
-}
-
 async function bundleResultFor(response: Response): Promise<BundleAnswer> {
   if (response.status === 304) {
-    const etag = response.headers.get('ETag');
-    if (etag === null) {
-      throw new SecretTransportError('malformed_response', 'STS answered 304 without an ETag', {
-        status: response.status,
-      });
-    }
+    // A 304 has no body: its headers are synthesized into a result here, so this transport
+    // validates that result once (a missing or invalid header fails it), and the client then
+    // consumes it without parsing it a second time.
     const stale = response.headers.get(STS_STALE_HEADER);
-    if (stale === null) {
-      throw new SecretTransportError(
-        'malformed_response',
-        `STS answered 304 without a ${STS_STALE_HEADER} header`,
-        { status: response.status }
-      );
-    }
-    const fetchedAt = response.headers.get(STS_FETCHED_AT_HEADER);
-    if (fetchedAt === null) {
-      throw new SecretTransportError(
-        'malformed_response',
-        `STS answered 304 without a ${STS_FETCHED_AT_HEADER} header`,
-        { status: response.status }
-      );
-    }
-    const synthesized = {
-      status: 'not_modified' as const,
-      etag,
-      stale: staleHeader(stale),
-      fetchedAt: fetchedAtHeader(fetchedAt),
-    };
-    // The headers are synthesized into a result here, so this transport validates that result
-    // once; the client then consumes it without parsing it a second time.
-    const parsed = BundleResultSchema.safeParse(synthesized);
+    const parsed = BundleResultSchema.safeParse({
+      status: 'not_modified',
+      etag: response.headers.get('ETag'),
+      stale: stale === 'true' ? true : stale === 'false' ? false : stale,
+      fetchedAt: response.headers.get(STS_FETCHED_AT_HEADER),
+    });
     if (!parsed.success) {
-      throw new SecretTransportError(
+      const headers = `ETag, ${STS_STALE_HEADER} or ${STS_FETCHED_AT_HEADER}`;
+      throw new StsTransportError(
         'malformed_response',
-        'STS answered 304 with fields that do not match the contract',
+        `STS answered 304 without a valid ${headers} header`,
         { status: response.status, cause: parsed.error }
       );
     }
@@ -270,7 +182,7 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
 
   if (response.status >= 300 && response.status < 400) {
     await response.body?.cancel();
-    throw new SecretTransportError(
+    throw new StsTransportError(
       'malformed_response',
       `STS answered a redirect (${response.status})`,
       { status: response.status }
@@ -283,91 +195,19 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
   try {
     body = await response.json();
   } catch (cause) {
-    throw bodyReadError(response, cause);
+    throw bodyReadError(response, cause, 'bundle');
   }
   const parsed = BundleResultSchema.safeParse(body);
   if (!parsed.success) {
-    throw classifiedResponse(response, 'STS answered a body that does not match the contract');
+    throw classifyHttpFailure(response, 'STS answered a body that does not match the contract');
   }
   const result = parsed.data;
   const expected = bundleResultHttpStatus(result);
   if (expected !== response.status) {
-    throw classifiedResponse(
+    throw classifyHttpFailure(
       response,
       `STS answered ${response.status} for a ${result.status} result`
     );
   }
   return { result, httpStatus: response.status };
-}
-
-/**
- * A body that the request deadline aborts is a timeout; a body interrupted in transit is an
- * upstream failure a retry may clear; a body that arrived but is not JSON breaks the contract.
- * The request signal stays attached to the response, so the body read ends with the attempt.
- */
-function bodyReadError(response: Response, cause: unknown): SecretTransportError {
-  if (isDeadlineAbort(cause)) {
-    return new SecretTransportError(
-      'timeout',
-      'the STS bundle answer did not arrive before the deadline',
-      { status: response.status, cause }
-    );
-  }
-  if (!(cause instanceof SyntaxError)) {
-    return new SecretTransportError(
-      'upstream_unavailable',
-      'the STS bundle answer failed in transit',
-      {
-        status: response.status,
-        retryAfterSeconds: retryAfterSeconds(response.headers.get('Retry-After')),
-        cause,
-      }
-    );
-  }
-  return classifiedResponse(response, 'STS answered without a JSON body');
-}
-
-/** The status answers 5xx or 429 as an upstream failure; every other unusable answer breaks the contract. */
-function classifiedResponse(response: Response, message: string): SecretTransportError {
-  if (response.status >= 500 || response.status === 429) {
-    return new SecretTransportError('upstream_unavailable', message, {
-      status: response.status,
-      retryAfterSeconds: retryAfterSeconds(response.headers.get('Retry-After')),
-    });
-  }
-  return new SecretTransportError('malformed_response', message, { status: response.status });
-}
-
-/** `Retry-After` in seconds, when it is a positive integer; an HTTP date is left to the backoff. */
-function retryAfterSeconds(header: string | null): number | undefined {
-  if (header === null) return undefined;
-  const seconds = Number(header);
-  return Number.isInteger(seconds) && seconds > 0 ? seconds : undefined;
-}
-
-function staleHeader(value: string): boolean {
-  switch (value) {
-    case 'false':
-      return false;
-    case 'true':
-      return true;
-    default:
-      throw new SecretTransportError(
-        'malformed_response',
-        `STS answered 304 with an invalid ${STS_STALE_HEADER} header`,
-        { status: 304 }
-      );
-  }
-}
-
-function fetchedAtHeader(value: string): string {
-  const parsed = FetchedAtSchema.safeParse(value);
-  if (!parsed.success) {
-    throw new SecretTransportError(
-      'malformed_response',
-      `STS answered 304 with an invalid ${STS_FETCHED_AT_HEADER} header`,
-      { status: 304 }
-    );
-  }
-  return parsed.data;
 }

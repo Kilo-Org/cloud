@@ -3,7 +3,6 @@ import {
   isLocalStsIssuer,
   isLoopbackStsUrl,
   matchesUtsEnvironment,
-  senderStsEnvironmentOf,
   stsEnvironmentOfRuntime,
   stsIssuerOfDeployment,
 } from './sts-deployment';
@@ -49,13 +48,7 @@ describe('stsIssuerOfDeployment', () => {
   });
 });
 
-describe('sender helpers', () => {
-  it('classifies production and local senders and refuses previews', () => {
-    expect(senderStsEnvironmentOf(PRODUCTION)).toBe('production');
-    expect(senderStsEnvironmentOf(LOCAL)).toBe('development');
-    expect(senderStsEnvironmentOf(STAGING)).toBeNull();
-  });
-
+describe('local issuer helpers', () => {
   it('recognizes only the exact local issuer', () => {
     expect(isLocalStsIssuer(LOCAL_STS_ISSUER)).toBe(true);
     expect(isLocalStsIssuer('http://localhost:9999')).toBe(false);

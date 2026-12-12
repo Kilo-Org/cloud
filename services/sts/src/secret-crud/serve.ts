@@ -37,6 +37,7 @@ import {
   type SecretCrudRefusalReason,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import type { z } from 'zod';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
@@ -56,6 +57,7 @@ import {
 import { approverRefusal, type StaffIdentity } from './staff-token';
 import { toView } from './state';
 import type { SecretCrudAuditRecord } from '../audit/events';
+import type { DeliveryTail } from '../audit/log';
 
 /**
  * Every secret-CRUD route's business logic (Step 14). The HTTP layer has already verified the
@@ -122,16 +124,7 @@ export type SecretCrudDeps = {
     key: string,
     sinceMs: number,
     ownFolderOnly: boolean
-  ) => Promise<{
-    deliveriesNamingKey: number;
-    unrelayed: number;
-    unrelayedCount: number;
-    scannedAll: boolean;
-    producerHighSeq: number;
-    producerLastEventAt: number | null;
-    scannedFromSeq: number;
-    scannedMaxSeq: number;
-  } | null>;
+  ) => Promise<(DeliveryTail & { producerLastEventAt: number | null }) | null>;
   /**
    * Every workload this deployment has ever filled a bundle for (the refresher's
    * historical index) and when that index started, so a `/shared` delete also proves the
@@ -246,13 +239,6 @@ function refused(reason: SecretCrudRefusalReason): SecretCrudResult {
   // The ledger's emergency-disable refusal is the deployment-level not_configured answer.
   if (reason === 'not_configured') return { status: 'not_configured' };
   return { status: 'refused', reason };
-}
-
-function randomToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
 /**
@@ -652,7 +638,7 @@ async function serveSecretCrudRoutes(
       // passkey ceremony, which refreshes the token's auth_time and amr; requiring a
       // fresh step-up here would refuse the very navigation that produces it.
       if (!deps.superAdmins.includes(staff.sub)) return refused('not_super_admin');
-      const approvalNonce = randomToken();
+      const approvalNonce = bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
       const result = await deps.ledger.issueChallenge({
         requestId: parsed.data.requestId,
         approverSub: staff.sub,
@@ -705,7 +691,7 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_OPEN_SLOT_PATH: {
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
-      const slotToken = randomToken();
+      const slotToken = bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
       const result = await deps.ledger.openSlot({
         requestId: parsed.data.requestId,
         requesterSub: staff.sub,
@@ -940,6 +926,8 @@ async function serveSecretCrudRoutes(
           return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         if (scan.hidden > 0) return release(refused('incomplete_visibility'));
         if (scan.referenced) return release(refused('still_referenced_in_policy'));
+        // An importing folder refuses on the scan alone: no workload discovery or Axiom query.
+        if (scan.imported) return release(refused('imported_by_folder'));
         // Reader workloads first: the Axiom check also proves each one's sequence coverage.
         // The refresher lives in this same Worker and stamps its workload-index floor
         // once at deploy, so that one timestamp is also the shared silence clock for
@@ -974,7 +962,6 @@ async function serveSecretCrudRoutes(
           deadlineMs,
         });
         if (!axiom.ok) return release(refused(axiom.reason));
-        if (scan.imported) return release(refused('imported_by_folder'));
         // Per-workload local tail: Axiom proves the relayed 744 h history; each reader
         // workload's own BundleDO audit stream re-proves everything unrelayed plus the
         // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
@@ -1109,6 +1096,8 @@ async function serveSecretCrudRoutes(
       if (deps.devClient === null) return { status: 'not_configured' };
       const read = await deps.devClient.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
+      // A folder export is all-or-nothing: a value the identity cannot see would be silently dropped.
+      if (read.hidden > 0) return refused('incomplete_visibility');
       return {
         status: 'ok',
         entries: read.entries
@@ -1179,8 +1168,8 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_write' });
-      if (!devAuth.ok) return refused(devAuth.reason);
+      // The attempt audit is the authorization: the ledger refuses it when dev CRUD is
+      // disabled or the actor is not staff, before the mutation reaches Infisical.
       const auditRefusal = await deps.ledger.recordAudit(
         {
           action: 'dev_delete_attempted',

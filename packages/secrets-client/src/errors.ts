@@ -1,16 +1,4 @@
-/**
- * Why a failed bundle read has no usable answer. `timeout` and `upstream_unavailable` may clear
- * on a retry: a deadline, an upstream 5xx or retry delay, or a provisional identity refusal.
- * `malformed_response` is an answer that breaks the contract, `denied` is a policy refusal that
- * a retry cannot change, and `configuration` is a local setup or policy fact a retry cannot
- * change.
- */
-export type SecretUnavailableCode =
-  | 'timeout'
-  | 'upstream_unavailable'
-  | 'malformed_response'
-  | 'denied'
-  | 'configuration';
+import type { StsFailureCode } from '@kilocode/sts-contracts';
 
 /**
  * Raise when a secret cannot be read. `retryable` tells the caller whether serving its
@@ -46,8 +34,8 @@ function describe(reason: SecretUnavailableReason, secretName: string | undefine
  */
 function codeFor(
   reason: SecretUnavailableReason,
-  requested: SecretUnavailableCode | undefined
-): SecretUnavailableCode {
+  requested: StsFailureCode | undefined
+): StsFailureCode {
   if (requested !== undefined) return requested;
   switch (reason) {
     case 'missing':
@@ -64,7 +52,7 @@ export type SecretUnavailableOptions = {
   secretName?: string;
   cause?: unknown;
   /** What kind of failure this is; `unavailable` reads name one. */
-  code?: SecretUnavailableCode;
+  code?: StsFailureCode;
   /** STS's `Retry-After`, in seconds, when it named one. */
   retryAfterSeconds?: number;
 };
@@ -72,7 +60,7 @@ export type SecretUnavailableOptions = {
 export class SecretUnavailableError extends Error {
   readonly reason: SecretUnavailableReason;
   readonly retryable: boolean;
-  readonly code: SecretUnavailableCode;
+  readonly code: StsFailureCode;
   readonly retryAfterSeconds: number | undefined;
 
   constructor(reason: SecretUnavailableReason, options: SecretUnavailableOptions = {}) {
@@ -85,28 +73,5 @@ export class SecretUnavailableError extends Error {
     this.retryable = RETRYABLE[reason];
     this.code = codeFor(reason, options.code);
     this.retryAfterSeconds = options.retryAfterSeconds;
-  }
-}
-
-/**
- * A failure below a bundle read, classified. It is the `cause` of the `SecretUnavailableError`
- * the client raises, so a caller can read the HTTP status and retry delay without parsing an
- * error message. Neither the message nor the fields carry a token or a secret value.
- */
-export class SecretTransportError extends Error {
-  readonly code: SecretUnavailableCode;
-  readonly status: number | undefined;
-  readonly retryAfterSeconds: number | undefined;
-
-  constructor(
-    code: SecretUnavailableCode,
-    message: string,
-    detail: { status?: number; retryAfterSeconds?: number; cause?: unknown } = {}
-  ) {
-    super(message, detail.cause === undefined ? undefined : { cause: detail.cause });
-    this.name = 'SecretTransportError';
-    this.code = code;
-    this.status = detail.status;
-    this.retryAfterSeconds = detail.retryAfterSeconds;
   }
 }

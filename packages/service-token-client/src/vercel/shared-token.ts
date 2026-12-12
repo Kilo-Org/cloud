@@ -2,12 +2,12 @@
  * Decision D10 (design 4.4, Q49): Vercel instances share the exchanged STS token through the
  * Vercel Runtime Cache instead of each exchanging its own, because `https://oidc.vercel.com/~token`
  * answers 429 after about 100 exchanges per burst, refilling within about 65 seconds, for a whole
- * project or team (proof runs 1 to 3). Web APIs only and no imports: `vercelIdentity` uses it, and
- * the proof harness in `services/sts/proof/vercel-exchange` copies this one file at deploy time.
+ * project or team (proof runs 1 to 3). Web APIs only and no imports, so the file runs unchanged in
+ * any runtime; `vercelIdentity` uses it.
  *
  * One request:
- * 1. The key is the SHA-256 of an optional `keyPrefix` (the proof run salts it per run), the base
- *    token's `owner_id`, `project_id`, `environment`, `custom_environment_id` and `deployment_id`
+ * 1. The key is the SHA-256 of an empty prefix line, the base token's `owner_id`, `project_id`,
+ *    `environment`, `custom_environment_id` and `deployment_id`
  *    (decoded, not verified), and the audience. Vercel renews the base token during a
  *    deployment's life, even mid-wave (proof run 2: two `iat` values 33 s apart on one
  *    deployment), so the key leaves the token itself out: every instance of a deployment shares
@@ -102,8 +102,6 @@ export type SharedTokenSettings = {
   deadlineMs: number;
   /** Lifetime of the refusal marker (step 2a); equals the client's `DENIED_RECHECK_MS`. */
   refusedTtlSeconds: number;
-  /** Mixed into the cache and memory key; the proof run salts each run so runs do not share. */
-  keyPrefix: string;
 };
 
 export const DEFAULT_SETTINGS: SharedTokenSettings = {
@@ -116,7 +114,6 @@ export const DEFAULT_SETTINGS: SharedTokenSettings = {
   exchangeRetryMs: 20_000,
   deadlineMs: 20_000,
   refusedTtlSeconds: 60,
-  keyPrefix: '',
 };
 
 export type TokenSource = 'memory' | 'cache' | 'cache_after_jitter' | 'exchanged' | 'poll';
@@ -273,10 +270,10 @@ export function expOf(token: string): number | null {
   return typeof exp === 'number' ? exp : null;
 }
 
-async function cacheKey(keyPrefix: string, deployment: string, audience: string): Promise<string> {
+async function cacheKey(deployment: string, audience: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(`${keyPrefix}\n${deployment}\n${audience}`)
+    new TextEncoder().encode(`\n${deployment}\n${audience}`)
   );
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0'));
   return `sts-exchange:${hex.join('')}`;
@@ -353,7 +350,7 @@ export class SharedExchangedToken {
     const deployment = deploymentOf(claims);
     const audience = claims?.aud;
     if (deployment === null || typeof audience !== 'string') return false;
-    const key = await cacheKey(this.settings.keyPrefix, deployment, audience);
+    const key = await cacheKey(deployment, audience);
     const remembered = this.memory.get(key);
     if (remembered === undefined) {
       // Another request already dropped this token and is deleting its cache entry. Its caller
@@ -421,13 +418,8 @@ export class SharedExchangedToken {
     return true;
   }
 
-  async get(
-    baseToken: string,
-    audience: string,
-    exchange: Exchange,
-    overrides: Partial<SharedTokenSettings> = {}
-  ): Promise<SharedTokenResult> {
-    const settings = { ...this.settings, ...overrides };
+  async get(baseToken: string, audience: string, exchange: Exchange): Promise<SharedTokenResult> {
+    const settings = this.settings;
     const { cache, clock } = this;
     const started = clock.now();
     const deadline = started + settings.deadlineMs;
@@ -505,7 +497,7 @@ export class SharedExchangedToken {
       return fail('the base token lacks a deployment claim');
     }
     const memoryOnly = isCustomEnvironment(baseClaims);
-    const key = await cacheKey(settings.keyPrefix, deployment, audience);
+    const key = await cacheKey(deployment, audience);
     const claimKey = `${key}:claim`;
     const owner = crypto.randomUUID();
     const isRefusedValue = (token: string): boolean =>

@@ -16,7 +16,6 @@ export const InternalReadProxyAeSqlRequestSchema = z.strictObject({
   maxRows: z.number().int().min(1).max(1_000).optional(),
   timeoutMs: z.number().int().min(1_000).max(30_000).optional(),
 });
-export type InternalReadProxyAeSqlRequest = z.infer<typeof InternalReadProxyAeSqlRequestSchema>;
 
 export const INTERNAL_READ_PROXY_AE_MAX_COLUMNS = 200;
 

@@ -244,7 +244,5 @@ function recordRefusals(
           },
         ]
   );
-  if (denials.length === 0) return;
-  const hop = recordDenial(env, config, ...denials);
-  if (hop !== null) waitUntil(hop);
+  recordDenial(env, config, waitUntil, ...denials);
 }

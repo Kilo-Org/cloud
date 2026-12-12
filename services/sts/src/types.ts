@@ -42,6 +42,12 @@ export const VersionedWorkloadBundleSchema = WorkloadBundleSchema.extend({
 
 export type VersionedWorkloadBundle = z.infer<typeof VersionedWorkloadBundleSchema>;
 
+/** A capped request body read: the document's text, or why it was not read. */
+export type BodyReadResult =
+  | { status: 'ok'; text: string }
+  | { status: 'too_large' }
+  | { status: 'timed_out' };
+
 export type PutBundleResult =
   | { status: 'stored'; changed: boolean; etag: string }
   | { status: 'superseded' }

@@ -90,19 +90,16 @@ export async function identityWithin(
   deadline: number,
   purpose: string
 ): Promise<string> {
+  const identityTimeout = () =>
+    new StsTransportError('timeout', `the STS identity token was not ready in time for ${purpose}`);
+  const remaining = deadline - Date.now();
+  if (remaining <= 0) throw identityTimeout();
   const late = Promise.withResolvers<never>();
-  const handle = setTimeout(
-    () =>
-      late.reject(
-        new StsTransportError(
-          'timeout',
-          `the STS identity token was not ready in time for ${purpose}`
-        )
-      ),
-    Math.max(0, deadline - Date.now())
-  );
+  const handle = setTimeout(() => late.reject(identityTimeout()), remaining);
   try {
-    return await Promise.race([Promise.resolve().then(() => identity()), late.promise]);
+    const token = await Promise.race([Promise.resolve().then(() => identity()), late.promise]);
+    if (Date.now() >= deadline) throw identityTimeout();
+    return token;
   } finally {
     clearTimeout(handle);
   }

@@ -13,7 +13,15 @@ import { classifyFailure, failureResponse } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import { appProfileHref, escapeHtml, page, secretCrudConfirmPage, unavailablePage } from './pages';
+import {
+  PRODUCTION_SECRETS_PATH,
+  PRODUCTION_SECRETS_REAUTH_PATH,
+  appProfileHref,
+  escapeHtml,
+  page,
+  secretCrudConfirmPage,
+  unavailablePage,
+} from './pages';
 import {
   AuthenticationResponseSchema,
   PASSKEY_CEREMONY_TIMEOUT_MS,
@@ -66,8 +74,6 @@ export function secretCrudChallengeLookup(
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
-const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
-const PRODUCTION_SECRETS_REAUTH_PATH = `${PRODUCTION_SECRETS_PATH}&reauth_required=1`;
 const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODUCTION_SECRETS_PATH)}`;
 
 const ChallengeRefSchema = z.strictObject({

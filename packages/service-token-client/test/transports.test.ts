@@ -340,7 +340,7 @@ describe('failure codes', () => {
     });
   }
 
-  it('times out without posting when the initial identity arrives after the request deadline', async () => {
+  it('times out without posting when the initial identity arrives past the mint identity reserve', async () => {
     const token = Promise.withResolvers<string>();
     const getIdentityToken = vi.fn(() => token.promise);
     const fetchFn = vi
@@ -351,14 +351,19 @@ describe('failure codes', () => {
     const reading = tokens.get(WEB).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS);
     expect(getIdentityToken).toHaveBeenCalledOnce();
-    // Move the clock without firing the timer racing the identity promise.
-    vi.setSystemTime(Date.now() + HTTP_ATTEMPT_TIMEOUT_MS + 1);
+    // Advance past the 5-second mint reserve (24.5s) while staying before the 29.5s overall deadline,
+    // without firing the timer racing the identity promise.
+    vi.setSystemTime(Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - 3_000);
     token.resolve('late-token');
 
     expect(await reading).toMatchObject({
       reason: 'unavailable',
       code: 'timeout',
-      cause: { name: 'StsTransportError', code: 'timeout', message: 'STS request timed out' },
+      cause: {
+        name: 'StsTransportError',
+        code: 'timeout',
+        message: 'the STS identity token was not ready in time for a mint',
+      },
     });
     expect(fetchFn).not.toHaveBeenCalled();
   });

@@ -653,7 +653,11 @@ describe('failure codes', () => {
       reason: 'unavailable',
       retryable: true,
       code: 'timeout',
-      cause: { name: 'StsTransportError', code: 'timeout', message: 'STS request timed out' },
+      cause: {
+        name: 'StsTransportError',
+        code: 'timeout',
+        message: 'the STS identity token was not ready in time for a bundle read',
+      },
     });
     expect(fetchFn).not.toHaveBeenCalled();
   });

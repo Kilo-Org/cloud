@@ -70,7 +70,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     request: MintRequest,
     token: string,
     deadline: number
-  ): Promise<{ token: string; result: MintResult; httpStatus: number }> {
+  ): Promise<MintAnswer> {
     let response: Response;
     try {
       response = await fetchFn(url, {
@@ -122,7 +122,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         `STS answered ${response.status} for a ${result.status} result`
       );
     }
-    return { token, result, httpStatus: response.status };
+    return { result, httpStatus: response.status };
   }
 
   return createServiceTokens(
@@ -136,7 +136,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
       // returning it as an ordinary outage would keep serving held tokens, so the shared
       // retry carries STS's retry delay into the pending denial instead. A second refusal
       // answers itself once its source confirms the drop (no `secondRefusalPendingOnDrop`).
-      const raced = await postStsWithIdentityRetry({
+      return postStsWithIdentityRetry({
         identity,
         deadline,
         firstToken,
@@ -153,8 +153,6 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           return fresh;
         },
       });
-      const answer: MintAnswer = { result: raced.result, httpStatus: raced.httpStatus };
-      return answer;
     },
     { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }
   );

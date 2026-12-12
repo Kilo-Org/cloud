@@ -2,7 +2,13 @@ import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contra
 import { classifyFailure } from '../oauth/errors';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import { escapeHtml, page, passkeyStepUpPage, unavailablePage } from './pages';
+import {
+  PRODUCTION_SECRETS_REAUTH_PATH,
+  escapeHtml,
+  page,
+  passkeyStepUpPage,
+  unavailablePage,
+} from './pages';
 import type { BrowserSession } from './store';
 
 /**
@@ -61,7 +67,7 @@ function recoveryHref(webOrigin: string, destination: URL): string {
     url.searchParams.set('reauth_required', '1');
     return url.toString();
   }
-  return `${webOrigin}/admin/secrets?tab=production&reauth_required=1`;
+  return `${webOrigin}${PRODUCTION_SECRETS_REAUTH_PATH}`;
 }
 
 function recoveryPage(webOrigin: string, destination: URL): Response {

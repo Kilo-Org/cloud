@@ -179,10 +179,11 @@ export function cachedAccessTokenKeys(
       }
       held.attemptedAt = startedAt;
     } else {
-      // Default policy (`failureHoldMs = 0`): while a healthy refresh is in flight, serve a known
-      // key from the held copy instead of returning 503 or stampeding the shard. Once a failed
-      // read releases its lease, later calls retry or fail closed to 503.
-      if (leases.size > 0 && found?.status === 'found' && age < freshMs + recheckMs) {
+      // Default policy (`failureHoldMs = 0`): while a healthy refresh is in flight (and no prior
+      // refresh has failed since the last good copy), serve a known key from the held copy instead
+      // of returning 503 or stampeding the shard. After any failed refresh, disable this grace
+      // until a successful read installs a fresh copy.
+      if (leases.size > 0 && held.failedAt === undefined && found?.status === 'found') {
         return found;
       }
       if (leases.size >= MAX_IN_FLIGHT_READS) return { status: 'unavailable' };
@@ -198,7 +199,7 @@ export function cachedAccessTokenKeys(
       leases.delete(readOrder);
     }
     if (result?.status !== 'answered') {
-      if (failureHoldMs > 0 && (held.readOrder ?? 0) < readOrder) {
+      if ((held.readOrder ?? 0) < readOrder) {
         held.failedAt = Math.max(startedAt, held.failedAt ?? -Infinity);
       }
       return unavailable();

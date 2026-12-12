@@ -612,33 +612,47 @@ describe('account API authentication', () => {
     }
   });
 
-  it('serves a known account key during a healthy warm refresh without 503 and fails closed after outage', async () => {
+  it('serves a burst of known account keys after an idle copy without 503, and disables grace after a failed refresh', async () => {
     const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
     if (answer.status !== 'answered') throw new Error('expected a signer key set');
     const kid = tokenKidOf(await accessToken());
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-    const refresh = Promise.withResolvers<SignerKeysRead>();
+    const healthyRefresh = Promise.withResolvers<SignerKeysRead>();
+    const retryRefresh1 = Promise.withResolvers<SignerKeysRead>();
+    const retryRefresh2 = Promise.withResolvers<SignerKeysRead>();
     const read = vi
       .fn<() => Promise<SignerKeysRead>>()
       .mockResolvedValueOnce(answer)
-      .mockImplementationOnce(() => refresh.promise)
-      .mockResolvedValue({ status: 'misconfigured' });
+      .mockImplementationOnce(() => healthyRefresh.promise)
+      .mockImplementationOnce(() => retryRefresh1.promise)
+      .mockImplementationOnce(() => retryRefresh2.promise);
     const lookup = cachedAccessTokenKeys({ copy: null }, read);
     try {
       await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
-      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_FRESH_MS);
+      // After an idle gap well past freshMs + recheckMs, a three-request burst triggers one refresh
+      // and all three succeed without 503.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_FRESH_MS + 60_000);
       const first = lookup(kid);
-      // Concurrent valid account request during a healthy refresh succeeds without a second shard read.
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
       await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
       expect(read).toHaveBeenCalledTimes(2);
-      // If that refresh fails and releases its lease, subsequent calls fail closed to 503.
-      refresh.resolve({ status: 'misconfigured' });
+      // If that refresh fails, warm-refresh grace is disabled until a fresh copy succeeds:
+      // concurrent lookups during a subsequent pending retry do not serve the stale copy.
+      healthyRefresh.resolve({ status: 'misconfigured' });
       await expect(first).resolves.toEqual({ status: 'unavailable' });
+      const second = lookup(kid);
+      const third = lookup(kid);
+      expect(read).toHaveBeenCalledTimes(4);
       await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
-      expect(read).toHaveBeenCalledTimes(3);
+      retryRefresh1.resolve(answer);
+      await expect(second).resolves.toMatchObject({ status: 'found' });
+      retryRefresh2.resolve(answer);
+      await expect(third).resolves.toMatchObject({ status: 'found' });
     } finally {
-      refresh.resolve({ status: 'misconfigured' });
+      healthyRefresh.resolve({ status: 'misconfigured' });
+      retryRefresh1.resolve({ status: 'misconfigured' });
+      retryRefresh2.resolve({ status: 'misconfigured' });
       clock.mockRestore();
     }
   });

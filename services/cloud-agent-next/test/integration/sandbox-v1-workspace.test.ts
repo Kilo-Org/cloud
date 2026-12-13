@@ -85,6 +85,7 @@ import {
   maintenanceAlarmAt,
   sandboxDb,
   seedAllocation,
+  startQueued,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider, setComputeAdmission, setTimers } from './helpers/sandbox-seams.js';
 
@@ -3788,12 +3789,17 @@ type RefusalRow = {
   run: () => Promise<string>;
 };
 
+/**
+ * The answer as one string: `ok`, a coded refusal with whether the client may retry it
+ * (`code (retryable): message` or `code (final): message`), or a thrown fault.
+ */
 async function answerOf(
-  call: Promise<{ error?: { code: string; message: string } }>
+  call: Promise<{ error?: { code: string; message: string; retryable: boolean } }>
 ): Promise<string> {
   try {
-    const result = await call;
-    return result.error === undefined ? 'ok' : `${result.error.code}: ${result.error.message}`;
+    const { error } = await call;
+    if (error === undefined) return 'ok';
+    return `${error.code} (${error.retryable ? 'retryable' : 'final'}): ${error.message}`;
   } catch (error) {
     return `fault: ${error instanceof Error ? error.message : String(error)}`;
   }
@@ -3883,15 +3889,14 @@ function whileQueued(
 ): Promise<string> {
   return runInDurableObject(stub, async (instance, state) => {
     const release = await holdQueue(instance, provider.adapter);
-    const answer = call(instance);
+    let started: { answer: Promise<string> };
     try {
-      // The call reaches the queue behind the held read before the state changes.
-      await new Promise(resolve => setTimeout(resolve, 0));
+      started = await startQueued(instance, () => call(instance));
       await meanwhile(instance, state);
     } finally {
       await release();
     }
-    return answer;
+    return started.answer;
   });
 }
 
@@ -3927,6 +3932,13 @@ function computeCheckRuns(
       return meanwhile(instance, state);
     });
   });
+}
+
+/** Makes the provider refuse a start because the account holds its maximum containers. */
+function refuseQuota(provider: ReturnType<typeof fakeProvider>): void {
+  provider.adapter.admitStart = async () => {
+    throw new ContainerUsageAdmissionError('container_limit_reached', 'Quota exceeded');
+  };
 }
 
 /** Starts an explicit Stop from inside a queued task and lets it set its in-flight fence. */
@@ -4095,7 +4107,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'workspace_stopping',
       second: 'credential_expired for a clone without credentials',
-      answer: 'workspace_stopping: The workspace is stopping',
+      answer: 'workspace_stopping (retryable): The workspace is stopping',
       run: async () => {
         const { stub } = await adoptedStub(repositoryWorkspace);
         await seedUnconfirmedStop(stub);
@@ -4105,7 +4117,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'credential_expired for a clone without credentials',
       second: 'invalid_network_secrets',
-      answer: 'credential_expired: The workspace needs a fresh Git credential to start',
+      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
       run: async () => {
         const { stub } = await adoptedStub(repositoryWorkspace);
         return prepareAnswer(stub, repositoryPreparation, {
@@ -4131,7 +4143,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'invalid_network_secrets',
       second: 'credentials for another session',
-      answer: /^invalid_network_secrets: /,
+      answer: /^invalid_network_secrets \(final\): /,
       run: async () => {
         const { stub } = await adoptedStub();
         return prepareAnswer(stub, preparation, {
@@ -4155,7 +4167,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'expired credentials',
       second: 'the queued workspace_stopping of a Stop in flight',
-      answer: 'credential_expired: The preparation credential has expired',
+      answer: 'credential_expired (retryable): The preparation credential has expired',
       run: async () => {
         const { stub, provider } = await stoppedWorkspace();
         return runInDurableObject(stub, async instance => {
@@ -4195,7 +4207,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'the queued workspace_stopping of a Stop in flight',
       second: 'prepare_superseded',
-      answer: 'workspace_stopping: The workspace is stopping',
+      answer: 'workspace_stopping (retryable): The workspace is stopping',
       run: async () => {
         const { stub, provider } = await stoppedWorkspace();
         let stopped: Promise<unknown> | undefined;
@@ -4215,7 +4227,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'prepare_superseded',
       second: 'the queued credential_expired of a grant that ends at once',
-      answer: 'prepare_superseded: The preparation was superseded',
+      answer: 'prepare_superseded (retryable): The preparation was superseded',
       run: async () => {
         const { stub, provider } = await stoppedWorkspace();
         await runInDurableObject(stub, instance => setTimers(instance, { credentialGrantMs: 0 }));
@@ -4236,7 +4248,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'the queued credential_expired of a grant that ends at once',
       second: 'compute_not_entitled',
-      answer: 'credential_expired: The preparation credential has expired',
+      answer: 'credential_expired (retryable): The preparation credential has expired',
       run: async () => {
         const { stub } = await stoppedWorkspace();
         await runInDurableObject(stub, instance => setTimers(instance, { credentialGrantMs: 0 }));
@@ -4247,7 +4259,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'the queued credential_expired of a grant that ends at once',
       second: 'restart_required',
-      answer: 'credential_expired: The preparation credential has expired',
+      answer: 'credential_expired (retryable): The preparation credential has expired',
       run: async () => {
         const { stub, wrapper } = await runningEc2WithSecretHost();
         await runInDurableObject(stub, instance => setTimers(instance, { credentialGrantMs: 0 }));
@@ -4264,7 +4276,7 @@ describe('sandbox v1 refusal order', () => {
       // task already refused a missing or deleted workspace, so nothing reaches it.
       first: 'restart_required',
       second: 'nothing later on a running allocation',
-      answer: 'restart_required: The new network secret hosts require a workspace restart',
+      answer: 'restart_required (final): The new network secret hosts require a workspace restart',
       run: async () => {
         const { stub, wrapper } = await runningEc2WithSecretHost();
         const answer = await prepareAnswer(stub, preparation, {
@@ -4278,7 +4290,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'compute_not_entitled',
       second: 'ensureAllocation’s check for a deleted workspace',
-      answer: 'compute_not_entitled: The workspace is not entitled to sandbox compute',
+      answer: 'compute_not_entitled (final): The workspace is not entitled to sandbox compute',
       run: async () => {
         const { stub } = await adoptedStub();
         await denyComputeOnce(stub, (_instance, state) => markWorkspaceDeleted(sandboxDb(state)));
@@ -4322,9 +4334,7 @@ describe('sandbox v1 refusal order', () => {
       answer: 'fault: The workspace is stopping',
       run: async () => {
         const { stub, provider } = await adoptedStub();
-        provider.adapter.admitStart = async () => {
-          throw new ContainerUsageAdmissionError('container_limit_reached', 'Quota exceeded');
-        };
+        refuseQuota(provider);
         await computeCheckRuns(stub, async instance => {
           await stopMeanwhile(instance);
           return { ok: true };
@@ -4335,13 +4345,48 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'compute_not_entitled',
       second: 'quota_exceeded',
-      answer: 'compute_not_entitled: The workspace is not entitled to sandbox compute',
+      answer: 'compute_not_entitled (final): The workspace is not entitled to sandbox compute',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        refuseQuota(provider);
+        await denyComputeOnce(stub);
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'compute_admission_unavailable for an entitlement check that may pass later',
+      second: 'quota_exceeded',
+      answer: 'compute_admission_unavailable (retryable): Compute admission is unavailable',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        refuseQuota(provider);
+        await computeCheckRuns(stub, () => ({
+          ok: false,
+          reason: 'entitlement_check_unavailable',
+          retryable: true,
+        }));
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'quota_exceeded',
+      second: 'nothing',
+      answer: 'quota_exceeded (final): The account holds the maximum active containers',
+      run: async () => {
+        const { stub, provider } = await adoptedStub();
+        refuseQuota(provider);
+        return prepareAnswer(stub, preparation);
+      },
+    },
+    {
+      first: 'compute_admission_unavailable for a billing admission that failed',
+      second: 'nothing',
+      answer: 'compute_admission_unavailable (retryable): Compute admission is unavailable',
       run: async () => {
         const { stub, provider } = await adoptedStub();
         provider.adapter.admitStart = async () => {
-          throw new ContainerUsageAdmissionError('container_limit_reached', 'Quota exceeded');
+          throw new Error('Billing is unavailable');
         };
-        await denyComputeOnce(stub);
         return prepareAnswer(stub, preparation);
       },
     },
@@ -4368,7 +4413,7 @@ describe('sandbox v1 refusal order', () => {
       first: 'disk_recovery_pending for an unconfirmed stop',
       second: 'not_ready',
       answer:
-        'disk_recovery_pending: The current workspace disk needs a confirmed stop or wrapper reconnect',
+        'disk_recovery_pending (retryable): The current workspace disk needs a confirmed stop or wrapper reconnect',
       run: async () => {
         const { stub, provider } = await adoptedStub(ec2Placement);
         retainDisk(provider);
@@ -4379,7 +4424,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'not_ready',
       second: 'the retained-disk probe answering stopping',
-      answer: 'not_ready: The workspace needs a valid preparation before wake',
+      answer: 'not_ready (retryable): The workspace needs a valid preparation before wake',
       run: async () => {
         const { stub, provider } = await adoptedStub({
           ...ec2Placement,
@@ -4400,7 +4445,7 @@ describe('sandbox v1 refusal order', () => {
       first: 'layers_required',
       second: 'credential_expired',
       answer:
-        'layers_required: The workspace needs its environment and profile layers to prepare a fresh disk',
+        'layers_required (retryable): The workspace needs its environment and profile layers to prepare a fresh disk',
       run: async () => {
         const { stub } = await stoppedWorkspace(
           { ...repositoryWorkspace, profileId: '22222222-2222-4222-8222-222222222222' },
@@ -4413,7 +4458,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'credential_expired',
       second: 'the refusals of the preparation it starts',
-      answer: 'credential_expired: The workspace needs a fresh Git credential to start',
+      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
       run: async () => {
         const { stub } = await stoppedWorkspace(
           repositoryWorkspace,
@@ -4427,7 +4472,7 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'the coded refusals of the preparation it starts',
       second: 'nothing',
-      answer: 'workspace_stopping: The workspace is stopping',
+      answer: 'workspace_stopping (retryable): The workspace is stopping',
       run: async () => {
         // Ephemeral compute skips wake's own disk check, so the preparation refuses.
         const { stub } = await stoppedWorkspace();
@@ -4465,19 +4510,19 @@ describe('sandbox v1 refusal order', () => {
   // Today: every gate refusal reads capture_failed with the same message, including the ones a
   // retry cannot fix (bug: the client cannot tell them apart).
   const captureFailed =
-    'capture_failed: There is no verified recoverable disk for the current allocation';
+    'capture_failed (retryable): There is no verified recoverable disk for the current allocation';
 
   const stopRows: RefusalRow[] = [
     {
       first: 'not_found',
       second: 'the gate’s refusal of a missing workspace',
-      answer: 'not_found: The workspace does not exist',
+      answer: 'not_found (final): The workspace does not exist',
       run: () => stopAnswer(freshStub()),
     },
     {
       first: 'workspace_deleted',
       second: 'the gate’s refusal of a deleted workspace',
-      answer: 'workspace_deleted: The workspace is deleted',
+      answer: 'workspace_deleted (final): The workspace is deleted',
       run: async () => {
         const { stub } = await adoptedStub();
         await seedDeleted(stub);

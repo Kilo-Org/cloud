@@ -80,7 +80,8 @@ export function failSql(state: DurableObjectState, failure: Error): () => void {
 /**
  * Holds the DO's serial queue until the returned function is called: a queued billing read waits
  * on `adapter`, the fake the DO uses. Queued work started meanwhile runs only after the release.
- * The DO needs a provider pin, which a started allocation has.
+ * The DO needs a provider pin, which a started allocation has. It fails if the hold does not
+ * hold, so a test that a call never waits on the queue cannot pass by default.
  */
 export async function holdQueue(
   instance: SandboxControlV2,
@@ -88,19 +89,62 @@ export async function holdQueue(
 ): Promise<() => Promise<void>> {
   const original = adapter.getBillingProjection;
   const held = Promise.withResolvers<void>();
-  const entered = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<'entered'>();
   adapter.getBillingProjection = async () => {
-    entered.resolve();
+    entered.resolve('entered');
     await held.promise;
     return undefined;
   };
   const read = instance.getWorkspaceBillingProjection();
-  await entered.promise;
-  return async () => {
+  const release = async () => {
     held.resolve();
-    await read;
-    adapter.getBillingProjection = original;
+    try {
+      await read;
+    } finally {
+      adapter.getBillingProjection = original;
+    }
   };
+  // A hold that does not hold puts the adapter back before it fails, whatever the read answered.
+  const fail = async (message: string, cause?: unknown): Promise<never> => {
+    await release().catch(() => undefined);
+    throw new Error(message, { cause });
+  };
+  const first = await Promise.race([entered.promise, read]).catch((error: unknown) => error);
+  if (first !== 'entered')
+    return fail(
+      'holdQueue: the billing read answered without the provider; is there a pin?',
+      first
+    );
+  // A read that waits on the queue must not answer while it is held; a refusal is an answer too.
+  const probe = instance.getWrapperId().then(
+    () => 'answered' as const,
+    () => 'answered' as const
+  );
+  const wait = new Promise<'held'>(resolve => setTimeout(() => resolve('held'), 50));
+  if ((await Promise.race([probe, wait])) !== 'held')
+    return fail('holdQueue: a queued read answered while the billing read held the queue');
+  return release;
+}
+
+/**
+ * Starts `call` and resolves once it has put a task on the serial queue, or has answered without
+ * one. With the queue held, that task waits, so a change made then is seen only by the call's
+ * queued checks, never by the checks it makes before the queue.
+ */
+export async function startQueued<T>(
+  instance: SandboxControlV2,
+  call: () => Promise<T>
+): Promise<{ answer: Promise<T> }> {
+  const operations = instance['operations'];
+  const tail = operations.tail;
+  const answer = call();
+  let answered = false;
+  void answer.then(
+    () => (answered = true),
+    () => (answered = true)
+  );
+  await waitFor(() => expect(operations.tail !== tail || answered).toBe(true), { interval: 5 });
+  return { answer };
 }
 
 /**

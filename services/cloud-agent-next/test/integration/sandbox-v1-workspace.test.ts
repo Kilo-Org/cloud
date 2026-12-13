@@ -1,6 +1,7 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { ContainerUsageAdmissionError } from '@kilocode/container-usage';
+import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
 import { AwsRequestError } from '@kilocode/worker-utils/aws-client';
 import {
   env,
@@ -328,7 +329,11 @@ async function adoptedStub(
   return { stub, provider };
 }
 
-async function connect(provider: { launchEnvs: Record<string, string>[] }, extraLaunches = 0) {
+async function connect(
+  provider: { launchEnvs: Record<string, string>[] },
+  extraLaunches = 0,
+  sandboxId = SANDBOX_ID
+) {
   await waitFor(
     () => expect(provider.launchEnvs.length).toBeGreaterThanOrEqual(1 + extraLaunches),
     { timeout: 20_000 }
@@ -338,7 +343,7 @@ async function connect(provider: { launchEnvs: Record<string, string>[] }, extra
   const credential = launchEnv.SANDBOX_CONTROL_CREDENTIAL;
   const allocationId = launchEnv.CONTROL_PLANE_ALLOCATION_ID;
   if (!credential || !allocationId) throw new Error('launch environment is missing identity');
-  const wrapper = trackWrapper(await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential }));
+  const wrapper = trackWrapper(await FakeWrapper.connect({ sandboxId, credential }));
   return { wrapper, allocationId };
 }
 
@@ -4755,7 +4760,6 @@ describe('sandbox v1 workspace credential grant', () => {
     vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue({
       SERVICE_TOKEN: { ...networkSecrets.SERVICE_TOKEN, allowedHosts: ['github.com'] },
     });
-
     // The Durable Object drops the renewal before it writes anything, so the
     // files restore and only the aliases stay unresolved.
     await expect(startSandbox(startEnv, auth as never, handle)).resolves.toMatchObject({
@@ -4797,6 +4801,196 @@ describe('sandbox v1 workspace credential grant', () => {
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
     );
     next.wrapper.close();
+  });
+
+  /**
+   * A stopped placed AWS workspace on its retained disk whose preparation grant
+   * expired through the real alarm. Its current renewal names more secret hosts
+   * than the stack proxy grant accepts, so only a wake without renewal can
+   * restore the disk. The workspace takes a placed key because an allowlist
+   * needs an isolated placement.
+   */
+  async function expiredAwsGrantWorkspace() {
+    const placedId = `sbx-${'a'.repeat(48)}`;
+    const installation = '11111111-1111-4111-8111-111111111111';
+    const baseAllowlist = Array.from({ length: 100 }, (_, index) => `base-${index}.example.com`);
+    const secretUuid = (index: number) =>
+      `22222222-2222-4222-8222-2222222222${index.toString(16).padStart(2, '0')}`;
+    const provider = fakeProvider();
+    const stub = sandboxNamespace.getByName(placedId);
+    await installTestDoubles(stub, provider);
+    await stub.adoptWorkspace({
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: 'sandbox-v1',
+      spec: spec({
+        mode: 'blank',
+        provider: 'aws-ec2',
+        allocation: 'aws-ec2-8g',
+        providerBinding: {
+          kind: 'aws-ec2',
+          source: { kind: 'byoc', userId: USER_ID, credentialId: EC2_CREDENTIAL_ID },
+        },
+        placement: {
+          sandboxKind: 'isolated',
+          egressMode: 'allowlist',
+          egressAllowlist: baseAllowlist,
+        },
+      }),
+    });
+    Object.assign(provider.adapter, {
+      retainedWorkspace: {
+        available: async () => true,
+        generation: async () => undefined,
+        verifyCurrentDisk: async () => true,
+        stopVerified: async () => 'terminal' as const,
+        destroy: async () => 'terminal' as const,
+      },
+    });
+    const secrets = (count: number) =>
+      Object.fromEntries(
+        Array.from({ length: count }, (_, index) => [
+          `SERVICE_${index}`,
+          {
+            aws: {
+              installation,
+              parameter: `/kilo/${installation}/secrets/${secretUuid(index)}`,
+              version: 1,
+            },
+            allowedHosts: Array.from({ length: 10 }, (_, host) => `s${index}-${host}.example.com`),
+            locations: ['header'],
+          },
+        ])
+      );
+    // The first preparation stays below the proxy's host limit; the renewal
+    // alone would push the effective allowlist past it.
+    const initial = secrets(10);
+    const renewal = secrets(20);
+
+    await stub.prepareWorkspaceSandbox({
+      ensure: {},
+      spec: prepareSpec,
+      credentials: { sessionId: prepareSpec.sessionId, networkSecrets: initial },
+    });
+    const { wrapper, allocationId } = await connect(provider, 0, placedId);
+    await wrapper.hello({
+      wrapperId: 'wr_aws_grant_wake',
+      allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (prepare?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: prepare.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+
+    wrapper.heartbeat(false, false, []);
+    await waitFor(async () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+        expect(disk).toMatchObject({ allocationId, prepared: true });
+        expect(disk?.idleConnectionId).toBeTruthy();
+      })
+    );
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => {
+      const state = await stub.getAllocationState();
+      expect(state.kind).toBe('stopped');
+      expect(state.unconfirmedProviderRef).toBeNull();
+    });
+    wrapper.close();
+
+    await runInDurableObject(stub, async instance => {
+      await instance['armAlarm'](await instance.getAllocationState());
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage, { logger: false })
+        .update(workspacePrepareGrantTable)
+        .set({ expires_at: Date.now() - 1 })
+        .where(eq(workspacePrepareGrantTable.workspace_id, WORKSPACE_ID))
+        .run();
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      expect(db.select().from(workspacePrepareGrantTable).get()).toBeUndefined();
+      expect(db.select().from(networkSecretSnapshotsTable).all()).toEqual([]);
+    });
+
+    return { stub, provider, placedId, renewal, allocationId };
+  }
+
+  it('restores the retained AWS disk when the renewal exceeds the proxy host limit', async () => {
+    const { stub, provider, placedId, renewal, allocationId } = await expiredAwsGrantWorkspace();
+
+    // The renewal alone would install an allowlist the stack proxy refuses, so
+    // the Durable Object drops it and the retained disk still restores.
+    await expect(
+      stub.wakeWorkspaceSandbox({
+        credentials: { sessionId: prepareSpec.sessionId, networkSecrets: renewal },
+        renewNetworkSecrets: true,
+      })
+    ).resolves.toMatchObject({ preparing: true });
+    const next = await connect(provider, 1, placedId);
+    await next.wrapper.hello({
+      wrapperId: 'wr_aws_grant_wake_restore',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const restored = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
+    // No renewed alias travels, and no grant was written for the rejected set.
+    expect(restored.spec.env?.SERVICE_0).toBeUndefined();
+    await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      expect(db.select().from(workspacePrepareGrantTable).get()).toBeUndefined();
+      expect(db.select().from(networkSecretSnapshotsTable).all()).toEqual([]);
+      const pin = Reflect.get(instance, 'providerPin') as { egressAllowlist?: string[] };
+      // The launch keeps a policy the AWS proxy grant accepts.
+      expect(awsStackProxyGrantSchema.shape.allowlist.safeParse(pin.egressAllowlist).success).toBe(
+        true
+      );
+    });
+    await waitFor(async () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+        expect(disk).toMatchObject({
+          allocationId: next.allocationId,
+          restore: { sourceAllocationId: allocationId, confirmed: true, retained: true },
+        });
+      })
+    );
+    next.wrapper.send({
+      type: 'sandbox.result',
+      requestId: restored.requestId,
+      ok: true,
+      result: { outcome: 'adopted', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+    next.wrapper.close();
+    // The placed object has its own teardown: let it commit the disconnect and
+    // drain its queue before the shared reset deletes every object.
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).not.toBe('connected'));
+    await runInDurableObject(stub, async instance => {
+      const internals = instance as unknown as {
+        enqueue<T>(task: () => Promise<T>): Promise<T>;
+      };
+      await internals.enqueue(async () => undefined);
+    });
   });
 
   it('pins EC2 proxy hosts and uses only the live workspace parameter version', async () => {

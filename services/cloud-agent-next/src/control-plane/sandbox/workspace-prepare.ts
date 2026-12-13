@@ -1,4 +1,6 @@
 import type { EnvironmentRepositoryIdentity } from '@kilocode/cloud-agent-profile';
+import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import { egressPolicySchema } from '@kilocode/worker-utils/egress-allowlist';
 import {
   assertNetworkSecretDestinations,
   networkSecretProviderError,
@@ -34,6 +36,8 @@ import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
 import { touchWorkspaceActivity, type WorkspaceTouchOwners } from './allocation-events.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
+import type { EnsureAllocationInput } from './provider-pin.js';
+import { launchEgressAllowlist } from './provider-pin.js';
 import { workspacePlacementInput } from './workspace-placement.js';
 import {
   parsePersistedPrepareSpec,
@@ -930,12 +934,38 @@ export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatab
 }
 
 /**
+ * Whether the renewal references alone would install an AWS proxy allowlist the
+ * proxy refuses. The pinned policy is already valid, so only the added secret
+ * hosts can exceed the grant's host limit.
+ */
+function renewalExceedsAwsProxyAllowlist(
+  platform: Platform,
+  ensure: EnsureAllocationInput,
+  secrets: unknown,
+  repositoryUrl: string | undefined
+): boolean {
+  const policy = egressPolicySchema.safeParse(ensure);
+  if (!policy.success) throw new ProviderCreationError('invalid_configuration');
+  const allowlist = launchEgressAllowlist(
+    policy.data,
+    Object.values(networkSecretsSchema.parse(secrets)).flatMap(secret => secret.allowedHosts),
+    platform.env(),
+    repositoryUrl
+  );
+  return (
+    allowlist !== undefined &&
+    !awsStackProxyGrantSchema.shape.allowlist.safeParse(allowlist).success
+  );
+}
+
+/**
  * The renewal-only references a wake may use: the current network-secret
  * references the caller re-read from the workspace's environment and profile.
- * A reference that moved provider, names an excluded destination or cannot be
- * minted is dropped before any write, so an unusable renewal never keeps the
- * files on a verified disk away. Every other wake failure is not a renewal
- * refusal and still fails the start.
+ * A reference that moved provider, names an excluded destination, cannot be
+ * minted, or would push an AWS stack proxy past its grant host limit is
+ * dropped before any write, so an unusable renewal never keeps the files on a
+ * verified disk away. Every other wake failure is not a renewal refusal and
+ * still fails the start.
  */
 function renewableNetworkSecretCredentials(
   platform: Platform,
@@ -946,12 +976,16 @@ function renewableNetworkSecretCredentials(
 ): SandboxPrepareCredentials | undefined {
   const secrets = credentials?.networkSecrets;
   if (credentials === undefined || Object.keys(secrets ?? {}).length === 0) return undefined;
-  const provider =
-    mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId).provider ??
-    owners.provider.kind();
+  const ensure = workspacePlacementInput(readWorkspaceSpec(db), platform.sandboxId);
+  const provider = ensure.provider ?? owners.provider.kind();
   let reason: string | null = null;
   try {
     if (networkSecretProviderError(provider, secrets) !== null) reason = 'provider_mismatch';
+    else if (
+      provider === 'aws-ec2' &&
+      renewalExceedsAwsProxyAllowlist(platform, ensure, secrets, spec.git?.url)
+    )
+      reason = 'proxy_allowlist_too_large';
     else
       assertNetworkSecretDestinations(networkSecretsSchema.parse(secrets), [
         ...networkSecretInfrastructureUrls(platform.env()),

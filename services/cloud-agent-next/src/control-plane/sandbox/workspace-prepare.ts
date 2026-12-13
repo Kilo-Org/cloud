@@ -734,6 +734,7 @@ async function waitForWrapperSocket(
   }
 }
 
+/** Marks an expired preparation failed, unless its dispatch is still running. */
 export function reconcileWorkspacePrepareDeadline(
   platform: Platform,
   db: PrepareDatabase,
@@ -759,6 +760,7 @@ export function reconcileWorkspacePrepareDeadline(
   );
 }
 
+/** Drops an expired setup/Git grant and records why a retry needs new input. */
 export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatabase): void {
   const grant = readWorkspacePrepareGrant(db);
   if (grant === null || !workspacePrepareGrantExpired(grant, Date.now())) return;

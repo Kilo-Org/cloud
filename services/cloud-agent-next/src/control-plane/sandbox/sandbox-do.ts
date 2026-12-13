@@ -11015,9 +11015,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.workspaceSpec()?.desiredState !== 'deleted';
   }
 
-  /** Starts the background preparation and records the in-flight fence. */
-  /** Marks an expired preparation failed, unless its dispatch is still running. */
-  /** Drops an expired setup/Git grant and records why a retry needs new input. */
   private nextWorkspaceProcessSignalAt(): number | null {
     const pending = liveSandboxProcesses(this.db).filter(
       record => record.pendingSignal !== null && record.status === 'running'

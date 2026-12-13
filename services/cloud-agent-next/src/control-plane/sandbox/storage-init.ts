@@ -79,7 +79,7 @@ export async function initializeStorage(
             kind: 'stopping' as const,
             providerRef: cutover.providerRef,
             // The backstop is the first ladder attempt: init must not run the
-            // stop inline, so the alarm resumes it (H2).
+            // stop inline, so the alarm resumes it.
             stopAt: Date.now() + platform.timers().providerStopAttemptMs,
           }),
     };

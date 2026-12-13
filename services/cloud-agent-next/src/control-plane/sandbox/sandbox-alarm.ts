@@ -235,7 +235,7 @@ export async function runSandboxAlarm(
           }
         );
         if (state.kind === 'creating' && owners.launch.busy()) {
-          // N2: the in-flight attempt owns the create deadline and dispatches
+          // The in-flight attempt owns the create deadline and dispatches
           // its own result, so the tick waits. The alarm keeps its backstop.
           return;
         }

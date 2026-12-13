@@ -3338,7 +3338,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       );
       return routeView(route, state.kind === 'connected');
     }
-    // H1: apply the Worker-selected provider pin before the first attempt. The
+    // Apply the Worker-selected provider pin before the first attempt. The
     // pin is only mutable while stopped; once an allocation exists its provider
     // is fixed and a repeated prepare must not re-decide it.
     if (selectedPin !== undefined && state.kind === 'stopped') {
@@ -4268,7 +4268,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * candidate set) through the provider's contained-credential hook. Runs inside
    * the operation queue and does not stop the sandbox: it returns `false` on
    * failure so callers can decide (retry vs. fail closed). Transient failures
-   * keep the route alive so a later send can retry (N2). A live Vercel sandbox
+   * keep the route alive so a later send can retry. A live Vercel sandbox
    * whose adapter lacks the hook cannot apply the policy, so it fails closed
    * exactly like a throwing hook.
    */
@@ -5713,7 +5713,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     switch (effect.type) {
       case 'create':
         if (this.createInFlight) return;
-        // H3: the provider call runs off the serialized queue; its result
+        // The provider call runs off the serialized queue; its result
         // re-enters through applyEvent fenced on allocationId.
         this.ctx.waitUntil(this.runCreate(effect.allocationId));
         return;
@@ -5877,7 +5877,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ) {
             throw new ProviderCreationError('invalid_configuration');
           }
-          // N2: create and launch share one bound (the create deadline).
+          // Create and launch share one bound (the create deadline).
           const startedAt = Date.now();
           const result = withTimeout(
             this.provider.create(intent),
@@ -5939,7 +5939,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           willRetrySnapshotCreate = await this.dispatchCreateFailed(allocationId);
           return;
         }
-        // N4: persist the ref before launch so an accepted `hello` never sees null.
+        // Persist the ref before launch so an accepted `hello` never sees null.
         createdRef = created.providerRef;
         if (pin.provider === 'cloudflare-containers') {
           try {
@@ -6194,7 +6194,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           );
           return;
         }
-        // N5: only clean up a container the reducer still owns. If a `hello`
+        // Only clean up a container the reducer still owns. If a `hello`
         // was accepted during a slow launch, the sandbox has an owner and must
         // not be destroyed here.
         if (createdRef !== null) {

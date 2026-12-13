@@ -470,6 +470,7 @@ import {
   routeView,
   writeRoute,
   type RouteContext,
+  type RouteDatabase,
   type RouteGrantIssue,
   type RoutePreparationProgress,
   type RouteRecord,
@@ -1239,7 +1240,290 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+/** The runtime tag of a status socket, which is also its attachment's `kind`. */
+const STATUS_SOCKET = 'sandbox-status';
+
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
+
+/** What a status snapshot reads besides storage. Each is read when a snapshot is built. */
+type StatusReads = {
+  /** Read when a UTS check runs: tests change the env on a live instance. */
+  env(): Env;
+  allocation(): Promise<AllocationState>;
+  /** The allocation with the provider that serves it. */
+  view(state: AllocationState): AllocationView;
+  idleTimeoutMs(state: AllocationState | null): number;
+};
+
+type StatusSnapshot = SandboxStatusSnapshot & WorkspaceSnapshotStatus;
+
+/**
+ * The status sockets the Session DO opens for its viewers: their attachment, the UTS recheck that
+ * holds a frame until the viewer's session is proven live, and the snapshot each one receives.
+ */
+function createStatusSockets(
+  ctx: Pick<DurableObjectState, 'getWebSockets' | 'acceptWebSocket' | 'waitUntil' | 'storage'>,
+  db: RouteDatabase,
+  reads: StatusReads
+) {
+  const project = (state: AllocationState | null): SandboxStatusSnapshot => {
+    const allocation = state === null ? null : reads.view(state);
+    return projectAllocationStatusSnapshot({
+      allocation,
+      observedAt: Date.now(),
+      inactivityTimeoutMs: reads.idleTimeoutMs(allocation),
+      runtimeIdentity: readRuntimeIdentity(ctx.storage.kv, allocation?.allocationId ?? null),
+    });
+  };
+
+  const snapshot = (
+    state: AllocationState | null,
+    identity: WorkspaceSnapshotIdentity | null
+  ): StatusSnapshot => ({ ...project(state), ...workspaceSnapshotStatus(db, identity) });
+
+  const deliver = (socket: WebSocket, sessionId: string, payload: StatusSnapshot): void => {
+    try {
+      socket.send(
+        JSON.stringify({
+          eventId: 0,
+          executionId: '',
+          sessionId,
+          streamEventType: 'cloud.sandbox.status',
+          timestamp: new Date(payload.observedAt).toISOString(),
+          data: payload,
+        })
+      );
+    } catch {
+      socket.close(1011, 'Status delivery failed');
+    }
+  };
+
+  /**
+   * Whether a status socket may receive this snapshot. A due UTS recheck holds the frame and
+   * resolves in the background (snapshots are periodic); a revoked or expired authorization
+   * closes the socket.
+   */
+  const mayReceive = (socket: WebSocket, attachment: Record<string, unknown>): boolean => {
+    if (!('utsSid' in attachment)) return true;
+    const parsedState = utsSocketLivenessSchema.safeParse(attachment);
+    if (!parsedState.success) {
+      closeWebSocketQuietly(socket, 1008, 'Invalid session');
+      return false;
+    }
+    const state = parsedState.data;
+    if (state.utsSid === undefined) return true;
+    const now = Date.now();
+    if (utsSocketAuthorizationExpired(state, now)) {
+      closeWebSocketQuietly(socket, 1008, 'Session expired');
+      return false;
+    }
+    if (!utsSocketRecheckDue(state, now)) return true;
+    if (statusUtsRechecks.has(socket)) return false;
+    const pending = revalidateUtsSocket(socket, state, record =>
+      checkUtsSocketRevocation(reads.env(), promise => ctx.waitUntil(promise), record)
+    ).then(async allowed => {
+      if (!allowed) return;
+      const sessionId = typeof attachment.sessionId === 'string' ? attachment.sessionId : undefined;
+      if (sessionId !== undefined) {
+        const parsed = workspaceSnapshotIdentitySchema.safeParse(
+          'identity' in attachment ? attachment.identity : null
+        );
+        const allocation = await reads.allocation();
+        if (utsSocketAuthorizationExpired(state, Date.now())) {
+          closeWebSocketQuietly(socket, 1008, 'Session expired');
+          return;
+        }
+        if (socket.readyState === WebSocket.OPEN) {
+          deliver(socket, sessionId, snapshot(allocation, parsed.success ? parsed.data : null));
+        }
+      }
+    });
+    statusUtsRechecks.set(socket, pending);
+    ctx.waitUntil(
+      pending
+        .finally(() => statusUtsRechecks.delete(socket))
+        .catch(error => {
+          logger
+            .withFields({ error: error instanceof Error ? error.name : typeof error })
+            .error('Sandbox status recheck failed');
+        })
+    );
+    return false;
+  };
+
+  return {
+    /** Whether `socket` is a status socket, which carries no wrapper frames. */
+    is(socket: WebSocket): boolean {
+      const attachment: unknown = socket.deserializeAttachment();
+      return (
+        typeof attachment === 'object' &&
+        attachment !== null &&
+        'kind' in attachment &&
+        attachment.kind === STATUS_SOCKET
+      );
+    },
+    /** When the next status socket owes a UTS recheck or expires, or null. */
+    alarmAt: (): number | null => nextUtsSocketAlarm(ctx.getWebSockets(STATUS_SOCKET)),
+    /** Rechecks every status socket whose UTS recheck is due. */
+    recheck: (): Promise<void> =>
+      recheckUtsSockets(ctx.getWebSockets(STATUS_SOCKET), record =>
+        checkUtsSocketRevocation(reads.env(), promise => ctx.waitUntil(promise), record)
+      ),
+    snapshot,
+    /** Sends `state`'s snapshot to every status socket that may receive it. */
+    broadcast(state: AllocationState): void {
+      const sockets = ctx.getWebSockets(STATUS_SOCKET);
+      if (sockets.length === 0) return;
+      // The allocation projection is identical for every socket; only the
+      // per-workspace snapshot fields differ.
+      const allocationSnapshot = project(state);
+      const workspaceStatuses = new Map<string, WorkspaceSnapshotStatus>();
+      for (const socket of sockets) {
+        const attachment: unknown = socket.deserializeAttachment();
+        if (
+          typeof attachment === 'object' &&
+          attachment !== null &&
+          'sessionId' in attachment &&
+          typeof attachment.sessionId === 'string'
+        ) {
+          if (!mayReceive(socket, attachment)) {
+            continue;
+          }
+          const parsed = workspaceSnapshotIdentitySchema.safeParse(
+            'identity' in attachment ? attachment.identity : null
+          );
+          const identity = parsed.success ? parsed.data : null;
+          const key =
+            identity === null
+              ? ''
+              : [
+                  identity.sandboxId,
+                  identity.userId,
+                  identity.workspaceId,
+                  identity.directory,
+                  identity.orgId ?? '',
+                ].join('\0');
+          let workspaceStatus = workspaceStatuses.get(key);
+          if (workspaceStatus === undefined) {
+            workspaceStatus = workspaceSnapshotStatus(db, identity);
+            workspaceStatuses.set(key, workspaceStatus);
+          }
+          deliver(socket, attachment.sessionId, { ...allocationSnapshot, ...workspaceStatus });
+        }
+      }
+    },
+    /**
+     * Accepts a status socket for a viewer the caller authorized and sends it `allocation`'s
+     * snapshot. A socket with a UTS session runs `arm` once accepted, so the alarm covers its
+     * recheck; a failed `arm` closes the socket and throws.
+     */
+    async open(
+      input: {
+        sessionId: string;
+        identity: WorkspaceSnapshotIdentity | null;
+        headers: Headers;
+        allocation: AllocationState;
+      },
+      arm: () => Promise<void>
+    ): Promise<Response> {
+      const { sessionId, identity, allocation } = input;
+      const utsSocket = utsSocketRecordFromHeaders(input.headers);
+      const attachment = {
+        kind: STATUS_SOCKET,
+        sessionId,
+        identity,
+        ...utsSocketLiveness(utsSocket),
+      };
+      if (utsSocketAuthorizationExpired(attachment, Date.now())) {
+        return new Response('Session expired', { status: 401 });
+      }
+      const pair = new WebSocketPair();
+      ctx.acceptWebSocket(pair[1], [STATUS_SOCKET]);
+      pair[1].serializeAttachment(attachment);
+      if (utsSocket !== null) {
+        try {
+          await arm();
+        } catch (error) {
+          closeWebSocketQuietly(pair[1], 1011, 'Sandbox status connection failed');
+          throw error;
+        }
+      }
+      if (pair[1].readyState === WebSocket.OPEN && mayReceive(pair[1], attachment)) {
+        deliver(pair[1], sessionId, snapshot(allocation, identity));
+      }
+      return new Response(null, { status: 101, webSocket: pair[0] });
+    },
+  };
+}
+
+type StatusSockets = ReturnType<typeof createStatusSockets>;
+
+/** The owners the status flows ask. Each answer is read when it is used. */
+type StatusOwners = {
+  status: StatusSockets;
+  allocation: { read(): Promise<AllocationState> };
+  sessions: { owner(): Promise<string | null> };
+};
+
+/**
+ * Opens a status socket for the Session DO, which forwards this internal path only for an
+ * authorized viewer; the stored owner must match the one it names. Enqueues itself.
+ */
+function openStatusSocket(
+  platform: Platform,
+  owners: StatusOwners,
+  request: Request,
+  url: URL
+): Promise<Response> {
+  return platform.enqueue(async () => {
+    const owner = await owners.sessions.owner();
+    const sessionId = url.searchParams.get('sessionId');
+    if (owner === null || owner !== url.searchParams.get('ownerId') || !sessionId)
+      return new Response('Sandbox owner mismatch', { status: 403 });
+    const allocation = await owners.allocation.read();
+    const parsedIdentity = workspaceSnapshotIdentitySchema.safeParse({
+      sandboxId: platform.sandboxId,
+      userId: owner,
+      workspaceId: url.searchParams.get('workspaceId'),
+      directory: url.searchParams.get('directory'),
+      orgId: url.searchParams.get('orgId') ?? undefined,
+    });
+    return owners.status.open(
+      {
+        sessionId,
+        identity: parsedIdentity.success ? parsedIdentity.data : null,
+        headers: request.headers,
+        allocation,
+      },
+      () => platform.reschedule()
+    );
+  });
+}
+
+/**
+ * The status snapshot without a socket. It never probes the provider or the wrapper; no owner
+ * means no evidence, so the snapshot is `unknown`. The workspace fields come only for an identity
+ * of this sandbox and its owner. Enqueues itself.
+ */
+function readStatusSnapshot(
+  platform: Platform,
+  owners: StatusOwners,
+  identity: WorkspaceSnapshotIdentity | null
+): Promise<StatusSnapshot> {
+  return platform.enqueue(async () => {
+    const owner = await owners.sessions.owner();
+    const allocation = owner === null ? null : await owners.allocation.read();
+    const parsedIdentity = workspaceSnapshotIdentitySchema.safeParse(identity);
+    return owners.status.snapshot(
+      allocation,
+      parsedIdentity.success &&
+        parsedIdentity.data.sandboxId === platform.sandboxId &&
+        parsedIdentity.data.userId === owner
+        ? parsedIdentity.data
+        : null
+    );
+  });
+}
 
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
@@ -1448,9 +1732,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.stopProviderConfirmed(providerRef, allocationId),
     },
     snapshots: createWorkspaceSnapshotState(this.db),
-    status: {
-      broadcast: (state: AllocationState) => this.broadcastStatusSnapshots(state),
-    },
+    status: createStatusSockets(this.ctx, this.db, {
+      env: () => this.env,
+      allocation: () => this.readAllocation(),
+      view: state => this.allocationView(state),
+      idleTimeoutMs: state => this.sandboxIdleTimeoutMs(state),
+    }),
     artifacts: createWorkspaceArtifactIndex({
       db: this.db,
       storage: this.ctx.storage,
@@ -1663,11 +1950,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /** Passive read for tests and B3's `status`/B10's badge. */
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
-    return {
-      ...(await this.readAllocation()),
-      provider: this.currentProvider(),
-      configuration: this.providerPin?.configuration ?? null,
-    };
+    return this.allocationView(await this.readAllocation());
   }
 
   /**
@@ -1679,30 +1962,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     identity: WorkspaceSnapshotIdentity | null = null
   ): Promise<SandboxStatusSnapshot> {
     await this.initialized;
-    return this.enqueue(async () => {
-      const owner = await this.requireOwner();
-      const allocation = owner === null ? null : await this.getAllocationState();
-      const parsedIdentity = workspaceSnapshotIdentitySchema.safeParse(identity);
-      return {
-        ...projectAllocationStatusSnapshot({
-          allocation,
-          observedAt: Date.now(),
-          inactivityTimeoutMs: this.sandboxIdleTimeoutMs(allocation),
-          runtimeIdentity: readRuntimeIdentity(
-            this.ctx.storage.kv,
-            allocation?.allocationId ?? null
-          ),
-        }),
-        ...workspaceSnapshotStatus(
-          this.db,
-          parsedIdentity.success &&
-            parsedIdentity.data.sandboxId === this.sandboxId &&
-            parsedIdentity.data.userId === owner
-            ? parsedIdentity.data
-            : null
-        ),
-      };
-    });
+    return readStatusSnapshot(this.platform, this.owners, identity);
   }
 
   /**
@@ -3530,51 +3790,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     const url = new URL(request.url);
     // Only the authorized Session DO forwards this internal path, using stored ownership.
-    if (url.pathname === '/status-stream') {
-      return this.enqueue(async () => {
-        const owner = await this.requireOwner();
-        const sessionId = url.searchParams.get('sessionId');
-        if (owner === null || owner !== url.searchParams.get('ownerId') || !sessionId)
-          return new Response('Sandbox owner mismatch', { status: 403 });
-        const allocation = await this.readAllocation();
-        const parsedIdentity = workspaceSnapshotIdentitySchema.safeParse({
-          sandboxId: this.sandboxId,
-          userId: owner,
-          workspaceId: url.searchParams.get('workspaceId'),
-          directory: url.searchParams.get('directory'),
-          orgId: url.searchParams.get('orgId') ?? undefined,
-        });
-        const identity = parsedIdentity.success ? parsedIdentity.data : null;
-        const utsSocket = utsSocketRecordFromHeaders(request.headers);
-        const attachment = {
-          kind: 'sandbox-status',
-          sessionId,
-          identity,
-          ...utsSocketLiveness(utsSocket),
-        };
-        if (utsSocketAuthorizationExpired(attachment, Date.now())) {
-          return new Response('Session expired', { status: 401 });
-        }
-        const pair = new WebSocketPair();
-        this.ctx.acceptWebSocket(pair[1], ['sandbox-status']);
-        pair[1].serializeAttachment(attachment);
-        if (utsSocket !== null) {
-          try {
-            await this.armAlarm(allocation);
-          } catch (error) {
-            closeWebSocketQuietly(pair[1], 1011, 'Sandbox status connection failed');
-            throw error;
-          }
-        }
-        if (
-          pair[1].readyState === WebSocket.OPEN &&
-          this.statusSocketMayReceive(pair[1], attachment)
-        ) {
-          this.sendStatusSnapshot(pair[1], sessionId, allocation, identity);
-        }
-        return new Response(null, { status: 101, webSocket: pair[0] });
-      });
-    }
+    if (url.pathname === '/status-stream')
+      return openStatusSocket(this.platform, this.owners, request, url);
     const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
     if (token === null)
       return new Response('Invalid or missing Authorization header', { status: 401 });
@@ -3646,7 +3863,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
     await this.initialized;
-    if (this.isStatusSocket(ws)) return;
+    if (this.owners.status.is(ws)) return;
     // Bulk data frames never enter the serial lifecycle queue: a long stdout or
     // file transfer must not delay a heartbeat, a grant renewal or a prepare.
     // The bound socket is resolved from the durable allocation and attachment,
@@ -3675,7 +3892,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async webSocketClose(ws: WebSocket): Promise<void> {
     await this.initialized;
     this.owners.pending.dropUploadsOn(ws);
-    if (this.isStatusSocket(ws)) {
+    if (this.owners.status.is(ws)) {
       ws.close();
       return;
     }
@@ -3707,11 +3924,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    const recheck = () =>
-      recheckUtsSockets(this.ctx.getWebSockets('sandbox-status'), record =>
-        checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
-      );
-    if (await runSocketOnlyAlarm(this.ctx.storage, () => this.utsSocketAlarmAt(), recheck)) {
+    if (
+      await runSocketOnlyAlarm(
+        this.ctx.storage,
+        () => this.owners.status.alarmAt(),
+        () => this.owners.status.recheck()
+      )
+    ) {
       return;
     }
     try {
@@ -3720,7 +3939,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       );
       await this.enqueue(async () => {
         try {
-          await recheck();
+          await this.owners.status.recheck();
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
             this.expireUnboundSockets(Date.now())
           );
@@ -3982,7 +4201,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
     const maintenanceAt = await this.maintenanceAlarmAt(state);
     const existing = await this.ctx.storage.getAlarm();
-    const at = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
+    const at = firstAlarmAt(maintenanceAt, this.owners.status.alarmAt());
     const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
     const keepEarlier = existing !== null && (at === null || existing <= at);
     saveMaintenanceAlarmAt(
@@ -4006,6 +4225,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private currentProvider(): AgentSandboxProvider {
     return this.providerPin?.provider ?? 'cloudflare-containers';
+  }
+
+  private allocationView(state: AllocationState): AllocationView {
+    return {
+      ...state,
+      provider: this.currentProvider(),
+      configuration: this.providerPin?.configuration ?? null,
+    };
   }
 
   private async readLegacyCutover(): Promise<LegacyCutover> {
@@ -9783,167 +10010,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       previous.unconfirmedProviderRef === state.unconfirmedProviderRef
     )
       return;
-    this.broadcastStatusSnapshots(state);
-  }
-
-  private broadcastStatusSnapshots(state: AllocationState): void {
-    const sockets = this.ctx.getWebSockets('sandbox-status');
-    if (sockets.length === 0) return;
-    // The allocation projection is identical for every socket; only the
-    // per-workspace snapshot fields differ.
-    const snapshot = this.statusSnapshot(state);
-    const workspaceStatuses = new Map<string, WorkspaceSnapshotStatus>();
-    for (const socket of sockets) {
-      const attachment: unknown = socket.deserializeAttachment();
-      if (
-        typeof attachment === 'object' &&
-        attachment !== null &&
-        'sessionId' in attachment &&
-        typeof attachment.sessionId === 'string'
-      ) {
-        if (!this.statusSocketMayReceive(socket, attachment)) {
-          continue;
-        }
-        const parsed = workspaceSnapshotIdentitySchema.safeParse(
-          'identity' in attachment ? attachment.identity : null
-        );
-        const identity = parsed.success ? parsed.data : null;
-        const key =
-          identity === null
-            ? ''
-            : [
-                identity.sandboxId,
-                identity.userId,
-                identity.workspaceId,
-                identity.directory,
-                identity.orgId ?? '',
-              ].join('\0');
-        let workspaceStatus = workspaceStatuses.get(key);
-        if (workspaceStatus === undefined) {
-          workspaceStatus = workspaceSnapshotStatus(this.db, identity);
-          workspaceStatuses.set(key, workspaceStatus);
-        }
-        this.sendStatusSnapshotData(socket, attachment.sessionId, snapshot, workspaceStatus);
-      }
-    }
-  }
-
-  /**
-   * Whether a sandbox-status socket may receive this snapshot. A due UTS
-   * recheck holds the frame and resolves in the background (snapshots are
-   * periodic); a revoked or expired authorization closes the socket.
-   */
-  private statusSocketMayReceive(socket: WebSocket, attachment: Record<string, unknown>): boolean {
-    if (!('utsSid' in attachment)) return true;
-    const parsedState = utsSocketLivenessSchema.safeParse(attachment);
-    if (!parsedState.success) {
-      closeWebSocketQuietly(socket, 1008, 'Invalid session');
-      return false;
-    }
-    const state = parsedState.data;
-    if (state.utsSid === undefined) return true;
-    const now = Date.now();
-    if (utsSocketAuthorizationExpired(state, now)) {
-      closeWebSocketQuietly(socket, 1008, 'Session expired');
-      return false;
-    }
-    if (!utsSocketRecheckDue(state, now)) return true;
-    if (statusUtsRechecks.has(socket)) return false;
-    const pending = revalidateUtsSocket(socket, state, record =>
-      checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record)
-    ).then(async allowed => {
-      if (!allowed) return;
-      const sessionId = typeof attachment.sessionId === 'string' ? attachment.sessionId : undefined;
-      if (sessionId !== undefined) {
-        const parsed = workspaceSnapshotIdentitySchema.safeParse(
-          'identity' in attachment ? attachment.identity : null
-        );
-        const allocation = await this.readAllocation();
-        if (utsSocketAuthorizationExpired(state, Date.now())) {
-          closeWebSocketQuietly(socket, 1008, 'Session expired');
-          return;
-        }
-        if (socket.readyState === WebSocket.OPEN) {
-          this.sendStatusSnapshot(
-            socket,
-            sessionId,
-            allocation,
-            parsed.success ? parsed.data : null
-          );
-        }
-      }
-    });
-    statusUtsRechecks.set(socket, pending);
-    this.ctx.waitUntil(
-      pending
-        .finally(() => statusUtsRechecks.delete(socket))
-        .catch(error => {
-          logger
-            .withFields({ error: error instanceof Error ? error.name : typeof error })
-            .error('Sandbox status recheck failed');
-        })
-    );
-    return false;
-  }
-
-  private statusSnapshot(state: AllocationState): SandboxStatusSnapshot {
-    return projectAllocationStatusSnapshot({
-      allocation: {
-        ...state,
-        provider: this.currentProvider(),
-        configuration: this.providerPin?.configuration ?? null,
-      },
-      observedAt: Date.now(),
-      inactivityTimeoutMs: this.sandboxIdleTimeoutMs(state),
-      runtimeIdentity: readRuntimeIdentity(this.ctx.storage.kv, state.allocationId),
-    });
-  }
-
-  private sendStatusSnapshot(
-    socket: WebSocket,
-    sessionId: string,
-    state: AllocationState,
-    identity: WorkspaceSnapshotIdentity | null
-  ): void {
-    this.sendStatusSnapshotData(
-      socket,
-      sessionId,
-      this.statusSnapshot(state),
-      workspaceSnapshotStatus(this.db, identity)
-    );
-  }
-
-  private sendStatusSnapshotData(
-    socket: WebSocket,
-    sessionId: string,
-    snapshot: SandboxStatusSnapshot,
-    workspaceStatus: WorkspaceSnapshotStatus
-  ): void {
-    const payload = { ...snapshot, ...workspaceStatus };
-    try {
-      socket.send(
-        JSON.stringify({
-          eventId: 0,
-          executionId: '',
-          sessionId,
-          streamEventType: 'cloud.sandbox.status',
-          timestamp: new Date(payload.observedAt).toISOString(),
-          data: payload,
-        })
-      );
-    } catch {
-      socket.close(1011, 'Status delivery failed');
-    }
-  }
-
-  private isStatusSocket(socket: WebSocket): boolean {
-    const attachment: unknown = socket.deserializeAttachment();
-    return (
-      typeof attachment === 'object' &&
-      attachment !== null &&
-      'kind' in attachment &&
-      attachment.kind === 'sandbox-status'
-    );
+    this.owners.status.broadcast(state);
   }
 
   async queueV1ReplayArtifactExpiry(input: {
@@ -10155,10 +10222,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ];
   }
 
-  private utsSocketAlarmAt(): number | null {
-    return nextUtsSocketAlarm(this.ctx.getWebSockets('sandbox-status'));
-  }
-
   private async maintenanceAlarmAt(
     state: AllocationState,
     now = Date.now()
@@ -10170,7 +10233,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const now = Date.now();
     pruneExpiredBackoff(this.alarmBackoffUntil, now);
     const maintenanceAt = await this.maintenanceAlarmAt(state, now);
-    const at = firstAlarmAt(maintenanceAt, this.utsSocketAlarmAt());
+    const at = firstAlarmAt(maintenanceAt, this.owners.status.alarmAt());
     // Each write replaces the pending alarm, and a replacement that lands while
     // that alarm is due cancels its delivery. Keep an instant that is due or
     // earlier than the computed one, and advance only to an earlier urgent

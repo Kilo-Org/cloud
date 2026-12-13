@@ -130,7 +130,7 @@ type PrepareDatabase = ReturnType<typeof drizzle>;
  * The owners the v1 workspace preparation and wake ask, besides those the prepare request asks.
  * Each answer is read when it is used.
  */
-type PrepareOwners = ControlOwners & {
+export type PrepareOwners = ControlOwners & {
   prepare: ReturnType<typeof createWorkspacePrepareState>;
   stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
   allocation: {

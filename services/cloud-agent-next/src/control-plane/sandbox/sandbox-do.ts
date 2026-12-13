@@ -96,6 +96,7 @@ import {
   retainedWorkspaceRestore,
   discardedWorkspaceDisk,
   type WorkspaceSnapshotSelectionReason,
+  type CaptureOwners,
 } from './workspace-snapshot.js';
 import {
   consumeCommandFailureNote,
@@ -423,6 +424,7 @@ import {
   renewWorkspaceLease,
   workspaceComputeAdmission,
   workspaceTick,
+  type WorkspaceLeaseState,
 } from './workspace-lease.js';
 import {
   createWorkspaceStopState,
@@ -430,6 +432,7 @@ import {
   stopWorkspace,
   workspaceIdleDue,
   workspaceReconnectAt,
+  type StopOwners,
 } from './workspace-stop.js';
 import {
   credentialRenewalDueAt,
@@ -487,14 +490,21 @@ import {
   type ControlPlaneSessionPeer,
   type ControlRuntimeCredentialProxyFence,
   type ControlRuntimeCredentialProxyFenceScope,
+  type SessionPeers,
 } from './session-peers.js';
-import { createStatusSockets, openStatusSocket, readStatusSnapshot } from './status-sockets.js';
+import {
+  createStatusSockets,
+  openStatusSocket,
+  readStatusSnapshot,
+  type StatusSockets,
+} from './status-sockets.js';
 import {
   acceptWrapperSocket,
   closeWrapperConnection,
   createWrapperLink,
   runtimeHarnessField,
   validateAllocationCredential,
+  type WrapperLink,
 } from './wrapper-link.js';
 import {
   finishWrapperHello,
@@ -521,6 +531,7 @@ import {
   releaseArtifactReservation,
   reserveArtifactUpload,
   sweepWorkspaceArtifactOrphans,
+  type ArtifactOwners,
 } from './workspace-artifacts.js';
 import {
   type CommitWorkspaceArtifactResult,
@@ -563,6 +574,7 @@ import {
   startWorkspacePrepare,
   wakeWorkspace,
   WorkspaceStartRefusal,
+  type PrepareOwners,
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
@@ -572,6 +584,7 @@ import {
   resumeWorkspaceTeardown,
   scheduleRetainedWorkspaceDeletion,
   workspaceDeletionRetryAt,
+  type TeardownOwners,
 } from './workspace-teardown.js';
 import {
   createSharedWorktreeChanges,
@@ -804,6 +817,607 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+type AlarmDatabase = ReturnType<typeof drizzle>;
+
+/** Retry instants for obligations that failed and have not succeeded since. */
+export function createSandboxAlarmState() {
+  return { backoffUntil: new Map<SandboxAlarmObligation, number>() };
+}
+
+/** The owners the alarm runs and schedules for. Each answer is read when it is used. */
+export type SandboxAlarmOwners = TeardownOwners &
+  CaptureOwners &
+  Pick<StopOwners, 'stop'> &
+  Pick<PrepareOwners, 'prepare'> &
+  Pick<ArtifactOwners, 'artifacts'> & {
+    alarm: ReturnType<typeof createSandboxAlarmState>;
+    status: Pick<StatusSockets, 'alarmAt' | 'recheck'>;
+    wrapper: Pick<WrapperLink, 'expireUnbound' | 'earliestHelloDeadlineAt'>;
+    sessions: Pick<SessionPeers, 'redispatchStops' | 'nextStopAt'>;
+    lease: Pick<WorkspaceLeaseState, 'nextCheckAt' | 'scheduleFirstCheck'>;
+    provider: { durable(): boolean };
+    routes: {
+      context(state: AllocationState): RouteContext;
+      /** Fails the routes of a create attempt and ends the attempt; call it on the serial queue. */
+      failCreationNow(
+        allocationId: string,
+        retryable: boolean,
+        reason: ControlPlaneFailureReason
+      ): Promise<void>;
+    };
+    credentials: {
+      /** Renews the route grants that are due; call it on the serial queue. */
+      renewDue(state: AllocationState): Promise<void>;
+      /** When the next route grant renewal or renewal retry is due, or null. */
+      nextRenewalAt(routes: readonly RouteRecord[]): number | null;
+      /** When the ready runtime's credential refresh is due to run again, or null. */
+      readyRetryAt(state: AllocationState): number | null;
+      /** Starts the ready runtime's credential refresh when one is due. */
+      refreshReadyRuntime(state: AllocationState): void;
+    };
+    launch: {
+      /** Whether a create attempt is in flight; it owns the create deadline. */
+      busy(): boolean;
+      /** Resumes an issued launch without regenerating its credential or startup environment. */
+      reconcile(): Promise<void>;
+      /** Ends a launch whose workspace restore cannot go on; false when there is none. */
+      failPendingRestore(state: AllocationState, reason: 'transient'): Promise<boolean>;
+    };
+    workspace: { idleTimeoutMs(state: AllocationState): number };
+    processes: Pick<
+      WorkspaceProcesses,
+      'reconcileWorkspaceProcessSignals' | 'nextWorkspaceProcessSignalAt'
+    >;
+  };
+
+/**
+ * The maintenance pass the alarm runs, after storage is initialized: each obligation runs on its
+ * own and backs off when it fails, and the alarm is armed again however the pass ends.
+ */
+export async function runSandboxAlarm(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: AlarmDatabase,
+  owners: SandboxAlarmOwners
+): Promise<void> {
+  if (
+    await runSocketOnlyAlarm(
+      storage,
+      () => owners.status.alarmAt(),
+      () => owners.status.recheck()
+    )
+  ) {
+    return;
+  }
+  try {
+    await runAlarmObligation(
+      platform,
+      owners,
+      SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch,
+      () => owners.launch.reconcile()
+    );
+    await platform.enqueue(async () => {
+      try {
+        await owners.status.recheck();
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets,
+          async () => owners.wrapper.expireUnbound(Date.now())
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
+          async () => owners.sessions.redispatchStops()
+        );
+        let state = await owners.allocation.read();
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.providerDeadline,
+          async () => {
+            const deadline = await providerDeadline(owners.provider.adapter(), state);
+            if (deadline !== undefined && Date.now() >= deadline.at) {
+              await platform.dispatch({
+                type: 'provider-failed',
+                at: Date.now(),
+                reason: deadline.reason,
+              });
+              state = await owners.allocation.read();
+            }
+          }
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline,
+          async () => {
+            const admissionDeadline =
+              state.kind === 'creating' &&
+              providerSupports(owners.provider.kind(), 'meteredBilling')
+                ? await storedNativeBillingAdmissionDeadlineAt(
+                    storage,
+                    await listRoutes(db),
+                    state.allocationId
+                  )
+                : undefined;
+            if (
+              admissionDeadline !== undefined &&
+              Date.now() >= admissionDeadline &&
+              state.allocationId !== null
+            ) {
+              await owners.routes.failCreationNow(state.allocationId, false, 'billing_unavailable');
+              state = await owners.allocation.read();
+            }
+          }
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.expiredRoutes,
+          async () => failExpiredRoutes(owners.routes.context(state))
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
+          async () => owners.credentials.renewDue(state)
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.routeRetry,
+          async () => {
+            if (
+              state.kind === 'stopped' &&
+              !owners.launch.busy() &&
+              (await routeRetryAllowed(owners.routes.context(state)))
+            ) {
+              await platform.dispatch({
+                type: 'ensure',
+                at: Date.now(),
+                allocationId: crypto.randomUUID(),
+              });
+              state = await owners.allocation.read();
+            }
+          }
+        );
+        if (state.kind === 'creating' && owners.launch.busy()) {
+          // N2: the in-flight attempt owns the create deadline and dispatches
+          // its own result, so the tick waits. The alarm keeps its backstop.
+          return;
+        }
+        let restoreFailed = false;
+        let restoreCheckFailed = false;
+        const restoreRetryAt = owners.alarm.backoffUntil.get(
+          SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline
+        );
+        if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
+          // The previous restore check failed and is still waiting to retry.
+          restoreCheckFailed = true;
+        } else {
+          try {
+            if (
+              state.kind === 'starting' &&
+              state.firstConnectDeadlineAt !== null &&
+              Date.now() >= state.firstConnectDeadlineAt
+            )
+              restoreFailed = await owners.launch.failPendingRestore(state, 'transient');
+            owners.alarm.backoffUntil.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
+          } catch (error) {
+            restoreCheckFailed = true;
+            owners.alarm.backoffUntil.set(
+              SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+              Date.now() + ALARM_FAILURE_BACKOFF_MS
+            );
+            logAlarmObligationFailure(
+              platform,
+              SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+              error
+            );
+          }
+        }
+        // A failed restore check must not let the generic tick stop the allocation.
+        if (restoreFailed || restoreCheckFailed) return;
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.allocationTick,
+          async () => {
+            await platform.dispatch({
+              type: 'tick',
+              at: Date.now(),
+              nextAllocationId: crypto.randomUUID(),
+              retryAllowed: await routeRetryAllowed(
+                owners.routes.context(await owners.allocation.read())
+              ),
+            });
+          }
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh,
+          async () => {
+            owners.credentials.refreshReadyRuntime(await owners.allocation.read());
+          }
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline,
+          async () => reconcileWorkspacePrepareDeadline(platform, db, owners)
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals,
+          async () =>
+            owners.processes.reconcileWorkspaceProcessSignals(await owners.allocation.read())
+        );
+        await runAlarmObligation(
+          platform,
+          owners,
+          SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant,
+          async () => expireWorkspacePrepareGrant(platform, db)
+        );
+      } finally {
+        owners.teardown.postponeDueRetry();
+        await armSandboxAlarm(platform, storage, db, owners, await owners.allocation.read());
+      }
+    });
+  } finally {
+    platform.waitUntil(
+      sweepWorkspaceArtifactOrphans(platform, storage, owners).catch(error =>
+        logAlarmObligationFailure(platform, SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep, error)
+      )
+    );
+    platform.waitUntil(
+      runIdleSnapshotCapture(platform, db, owners).catch(error =>
+        logAlarmObligationFailure(
+          platform,
+          SANDBOX_ALARM_OBLIGATIONS.workspaceSnapshotCapture,
+          error
+        )
+      )
+    );
+    await resumeWorkspaceTeardown(platform, storage, db, owners);
+  }
+}
+
+/** One obligation failing must not leave the remaining work unscheduled. */
+async function runAlarmObligation(
+  platform: Platform,
+  owners: Pick<SandboxAlarmOwners, 'alarm'>,
+  obligation: SandboxAlarmObligation,
+  task: () => Promise<unknown> | void
+): Promise<void> {
+  const retryAt = owners.alarm.backoffUntil.get(obligation);
+  if (retryAt !== undefined && Date.now() < retryAt) return;
+  try {
+    await task();
+    owners.alarm.backoffUntil.delete(obligation);
+  } catch (error) {
+    owners.alarm.backoffUntil.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
+    logAlarmObligationFailure(platform, obligation, error);
+  }
+}
+
+function logAlarmObligationFailure(
+  platform: Platform,
+  obligation: SandboxAlarmObligation,
+  error: unknown
+): void {
+  logControlDiagnostic(
+    'sandbox_alarm_obligation_failed',
+    {
+      sandboxId: platform.sandboxId,
+      obligation,
+      error: error instanceof Error ? error.name : 'unknown',
+    },
+    'error'
+  );
+}
+
+/**
+ * A cold start runs in the constructor, before the alarm handler of a wake.
+ * Replacing the pending alarm there cancels that delivery, and the next wake
+ * repeats it, so the handler never runs. Keep the pending alarm and advance
+ * it only when this start owns an earlier instant: the immediate stop that
+ * retires legacy credential grants must not wait for a later alarm.
+ */
+export async function armSandboxAlarmOnColdStart(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: AlarmDatabase,
+  owners: SandboxAlarmOwners,
+  state: AllocationState
+): Promise<void> {
+  const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state);
+  const existing = await storage.getAlarm();
+  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+  const keepEarlier = existing !== null && (at === null || existing <= at);
+  saveMaintenanceAlarmAt(
+    storage,
+    keepEarlier
+      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      : maintenanceAt
+  );
+  if (at === null) return;
+  if (existing === null || at < existing) {
+    await storage.setAlarm(at);
+    logAlarmSchedule({
+      entrypoint: 'SandboxControl',
+      objectName: platform.sandboxId,
+      source: 'cold_start',
+      alarmAt: at,
+      replacedAt: existing,
+    });
+  }
+}
+
+/**
+ * The allocation-owned alarm instant. A create attempt in flight owns the
+ * create deadline: its own result consumes that deadline. While that attempt
+ * still runs (its snapshot retry stop can extend it for minutes), an expired
+ * deadline must not re-arm the alarm, or every re-arm fires immediately. The
+ * attempt's own bound is the backstop instead.
+ */
+function allocationAlarmAt(
+  platform: Platform,
+  db: AlarmDatabase,
+  owners: SandboxAlarmOwners,
+  state: AllocationState
+): number | null {
+  const workspaceOwned = requiresSandboxV1(db) && workspaceMutable(db);
+  if (workspaceOwned && owners.provider.durable() && state.kind === 'disconnected') {
+    const reconnectAt = workspaceReconnectAt(platform, owners, state);
+    return reconnectAt !== null && owners.stop.inFlight()
+      ? Date.now() + platform.timers().providerStopAttemptMs
+      : reconnectAt;
+  }
+  const idleMs = workspaceOwned ? owners.workspace.idleTimeoutMs(state) : platform.timers().idleMs;
+  if (workspaceOwned && state.kind === 'connected') {
+    const heartbeatAt =
+      state.lastFrameAt === null ? Infinity : state.lastFrameAt + platform.timers().heartbeatMs;
+    const idleAt =
+      state.lastActivityAt === null || owners.stop.inFlight()
+        ? Infinity
+        : state.lastActivityAt + idleMs > Date.now()
+          ? state.lastActivityAt + idleMs
+          : Date.now() + ALARM_FAILURE_BACKOFF_MS;
+    // Wrapper heartbeats can keep postponing the liveness deadline.
+    const checkAt = owners.lease.nextCheckAt() ?? owners.lease.scheduleFirstCheck(Date.now());
+    const next = Math.min(heartbeatAt, idleAt, checkAt);
+    return Number.isFinite(next) ? next : null;
+  }
+  const at = nextAllocationAlarmAt(state, { ...platform.timers(), idleMs });
+  if (at === null || at > Date.now()) return at;
+  return owners.launch.busy() && state.kind === 'creating'
+    ? Date.now() + platform.timers().providerCreateMs
+    : at;
+}
+
+/**
+ * The earliest instant the allocation owns, or null when it owns none. One
+ * owner computes it, so every writer arms from the same candidates.
+ */
+async function alarmCandidates(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: AlarmDatabase,
+  owners: SandboxAlarmOwners,
+  state: AllocationState
+): Promise<AlarmCandidate<SandboxAlarmObligation>[]> {
+  // The one alarm is the earliest of the allocation timers and the route
+  // preparation deadlines, so a hung wrapper's route cannot outlive its
+  // preparation attempt.
+  const allocationAt = allocationAlarmAt(platform, db, owners, state);
+  const deadline = await providerDeadline(owners.provider.adapter(), state);
+  const routeAt = await earliestRouteDeadlineAt(db);
+  const renewalAt = owners.credentials.nextRenewalAt(await listRoutes(db));
+  // Pending work must survive loss of the in-memory launch continuation.
+  const retryAt =
+    state.kind === 'stopped' &&
+    routeAt !== null &&
+    (await routeRetryAllowed(owners.routes.context(state)))
+      ? Date.now() + platform.timers().providerCreateRetryMs
+      : null;
+  const disk = readWorkspaceSnapshotAllocation(db);
+  const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(await listRoutes(db));
+  const workspaceOwned = isSandboxV1Workspace(readWorkspaceSpec(db));
+  const snapshotSocket = owners.wrapper.bound(state);
+  let snapshotAt: number | null = null;
+  let snapshotReason: string;
+  if (!owners.provider.adapter().workspaceSnapshots?.capture) snapshotReason = 'no_live_capture';
+  else if (owners.snapshots.capturing()) snapshotReason = 'capture_pending';
+  else if (owners.pending.requests() !== 0) snapshotReason = 'control_pending';
+  else if (state.kind !== 'connected') snapshotReason = 'not_connected';
+  else if (state.lastActivityAt === null) snapshotReason = 'no_activity';
+  else if (disk === undefined) snapshotReason = 'untracked';
+  else if (disk.allocationId !== state.allocationId) snapshotReason = 'allocation_mismatch';
+  else if (disk.idleConnectionId !== state.connectionId)
+    snapshotReason = 'idle_connection_mismatch';
+  else if (snapshotRoutes.length === 0 && !workspaceOwned) snapshotReason = 'no_routes';
+  else if (snapshotRoutes.some(route => route.state !== 'ready'))
+    snapshotReason = 'route_not_ready';
+  else if (
+    !workspaceSnapshotRoutesEligible(snapshotRoutes, route =>
+      workspaceSnapshotRouteEligible(platform, db, owners, route)
+    )
+  )
+    snapshotReason = 'route_ineligible';
+  else if (snapshotSocket === null) snapshotReason = 'no_socket';
+  else if (!owners.wrapper.capturesWorkspace(snapshotSocket)) snapshotReason = 'not_capable';
+  else if (disk.attemptedIdleAt === workspaceSnapshotIdleAt(state, disk))
+    snapshotReason = 'already_attempted';
+  else {
+    snapshotReason = 'scheduled';
+    snapshotAt = workspaceSnapshotIdleAt(state, disk) + owners.wakeup.snapshotIdleMs();
+  }
+  logControlDiagnostic(
+    'workspace_snapshot_schedule',
+    {
+      sandboxId: platform.sandboxId,
+      workspaceId: disk?.owner.workspaceId,
+      allocationId: state.allocationId,
+      reason: snapshotReason,
+      snapshotAt,
+    },
+    'info',
+    { coalesceIdentity: `workspace_snapshot_schedule:${platform.sandboxId}` }
+  );
+  const admissionAt =
+    state.kind === 'creating' && providerSupports(owners.provider.kind(), 'meteredBilling')
+      ? await storedNativeBillingAdmissionDeadlineAt(
+          storage,
+          await listRoutes(db),
+          state.allocationId
+        )
+      : undefined;
+  const readyRetryAt = owners.credentials.readyRetryAt(state);
+  return [
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.providerDeadline],
+      at: deadline?.at ?? null,
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline],
+      at: admissionAt ?? null,
+    },
+    {
+      // The create, first-connect and tick deadlines all live on the
+      // allocation; any failed handler for one must back off this instant.
+      obligations: [
+        SANDBOX_ALARM_OBLIGATIONS.allocationTick,
+        SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
+        SANDBOX_ALARM_OBLIGATIONS.providerDeadline,
+      ],
+      at: allocationAt,
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.expiredRoutes],
+      at: routeAt,
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants],
+      at: renewalAt,
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh],
+      at: readyRetryAt,
+    },
+    { obligations: [SANDBOX_ALARM_OBLIGATIONS.routeRetry], at: retryAt },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceSnapshotCapture],
+      at: snapshotAt,
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
+      at: await workspaceDeletionRetryAt(storage, db, owners),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
+      at: owners.teardown.retained()?.retryAt ?? null,
+    },
+    {
+      // `expireUnboundSockets` consumes the wrapper hello deadlines.
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets],
+      at: owners.wrapper.earliestHelloDeadlineAt(),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops],
+      at: owners.sessions.nextStopAt(),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep],
+      at: nextWorkspaceArtifactOrphanSweepAt(platform, owners),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline],
+      at: workspacePrepareDeadlineAt(readWorkspaceSpec(db)),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals],
+      at: owners.processes.nextWorkspaceProcessSignalAt(),
+    },
+    {
+      obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant],
+      at: readWorkspacePrepareGrant(db)?.expiresAt ?? null,
+    },
+  ];
+}
+
+async function maintenanceAlarmAt(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: AlarmDatabase,
+  owners: SandboxAlarmOwners,
+  state: AllocationState,
+  now = Date.now()
+): Promise<number | null> {
+  return nextAlarmAfterFailure(
+    await alarmCandidates(platform, storage, db, owners, state),
+    owners.alarm.backoffUntil,
+    now
+  );
+}
+
+/** Arms the alarm for the earliest instant `state` and the other owners owe. */
+export async function armSandboxAlarm(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: AlarmDatabase,
+  owners: SandboxAlarmOwners,
+  state: AllocationState
+): Promise<void> {
+  const now = Date.now();
+  pruneExpiredBackoff(owners.alarm.backoffUntil, now);
+  const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state, now);
+  const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
+  // Each write replaces the pending alarm, and a replacement that lands while
+  // that alarm is due cancels its delivery. Keep an instant that is due or
+  // earlier than the computed one, and advance only to an earlier urgent
+  // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
+  const existing = await storage.getAlarm();
+  const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+  const keepEarlier =
+    existing !== null && at !== null && (existing <= at || existing <= Date.now());
+  saveMaintenanceAlarmAt(
+    storage,
+    keepEarlier
+      ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
+      : maintenanceAt
+  );
+  if (at === null) {
+    if (existing !== null) await storage.deleteAlarm();
+    return;
+  }
+  if (keepEarlier) return;
+  await storage.setAlarm(at);
+  logAlarmSchedule({
+    entrypoint: 'SandboxControl',
+    objectName: platform.sandboxId,
+    source: 'arm',
+    alarmAt: at,
+    replacedAt: existing,
+  });
+}
+
+/**
+ * Brings the alarm and the maintenance pass it owes forward to `at` unless they already come
+ * first; the pass is recorded too, so the alarm at `at` runs a full pass, not a socket-only one.
+ * It never moves the alarm later, so it cannot cancel a due delivery.
+ */
+export async function armSandboxAlarmBy(storage: DurableObjectStorage, at: number): Promise<void> {
+  const existing = await storage.getAlarm();
+  const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+  saveMaintenanceAlarmAt(storage, firstAlarmAt(previous === undefined ? existing : previous, at));
+  if (existing === null || existing > at) await storage.setAlarm(at);
+}
+
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -822,14 +1436,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   readonly sandboxId = this.ctx.id.name ?? this.ctx.id.toString();
-  /** Retry instants for obligations that failed and have not succeeded since. */
-  private readonly alarmBackoffUntil = new Map<SandboxAlarmObligation, number>();
   private readonly db = drizzle(this.ctx.storage, { logger: false });
   private readonly platform: Platform;
   private readonly io: WorkspaceIo;
   private readonly processes: WorkspaceProcesses;
   /** The owners plus the process and file APIs, which are built from the owners. */
-  private readonly frameOwners: FrameOwners;
+  private readonly allOwners: FrameOwners & SandboxAlarmOwners;
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private provider: ProviderAdapter;
@@ -971,10 +1583,24 @@ export class SandboxControlV2 extends DurableObject<Env> {
       dispatch: (frame: ControlPlaneWrapperFrame, expectedAllocationId?: string) =>
         this.dispatchToWrapper(frame, expectedAllocationId),
       context: (state: AllocationState) => this.routeContext(state),
+      failCreationNow: (
+        allocationId: string,
+        retryable: boolean,
+        reason: ControlPlaneFailureReason
+      ) => this.failCreationRoutesNow(allocationId, retryable, reason),
     },
     credentials: {
       ensureCurrent: (sessionId: string, state: AllocationState) =>
         this.ensureRouteCredentialsCurrent(sessionId, state),
+      renewDue: (state: AllocationState) => this.renewDueRouteGrants(state),
+      nextRenewalAt: (routes: readonly RouteRecord[]) =>
+        nextCredentialRenewalAt(
+          routes,
+          this.sandboxTimers().credentialGrantReissueBelowMs,
+          this.credentialRenewalRetryAt
+        ),
+      readyRetryAt: (state: AllocationState) => this.readyRuntimeRetryAt(state),
+      refreshReadyRuntime: (state: AllocationState) => this.launchReadyRuntimeRefresh(state),
     },
     pending: createPendingRequests(
       () => this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS
@@ -1016,6 +1642,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       peerFor: (ownerId, sessionId, options) => this.sessionPeerFor(ownerId, sessionId, options),
     }),
     launch: {
+      busy: () => this.createInFlight,
+      reconcile: () => this.reconcileProviderLaunch(),
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
       failPendingRestore: (state: AllocationState, reason: SnapshotStartFailureReason) =>
         this.failPendingWorkspaceRestore(state, reason),
@@ -1030,6 +1658,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     prepare: createWorkspacePrepareState(this.db),
     lease: createWorkspaceLeaseState(this.ctx.storage.kv, input => this.computeAdmissionFor(input)),
     teardown: createWorkspaceTeardownState(this.ctx.storage.kv),
+    alarm: createSandboxAlarmState(),
     workspace: {
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
@@ -1052,15 +1681,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
       waitUntil: work => this.ctx.waitUntil(work),
       enqueue: task => this.enqueue(task),
       dispatch: event => this.applyEvent(event),
-      reschedule: async state => this.armAlarm(state ?? (await this.readAllocation())),
-      armBy: at => this.armAlarmBy(at),
+      reschedule: async state =>
+        armSandboxAlarm(
+          this.platform,
+          this.ctx.storage,
+          this.db,
+          this.allOwners,
+          state ?? (await this.readAllocation())
+        ),
+      armBy: at => armSandboxAlarmBy(this.ctx.storage, at),
     };
     this.io = new WorkspaceIo(this.platform, this.db, this.owners);
     this.processes = new WorkspaceProcesses(this.platform, this.db, {
       ...this.owners,
       io: this.io,
     });
-    this.frameOwners = { ...this.owners, io: this.io, processes: this.processes };
+    this.allOwners = { ...this.owners, io: this.io, processes: this.processes };
     this.provider = this.providerFor(defaultPin(this.sandboxId, 'cloudflare-containers'));
     this.initialized = ctx.blockConcurrencyWhile(() => this.initializeStorage());
     ctx.waitUntil(this.initialized.then(() => this.reconcileProviderLaunch()));
@@ -1325,7 +1961,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const socket = this.owners.wrapper.bound(state);
       if (socket && this.owners.wrapper.attachment(socket)?.cloudWakeups)
         this.owners.wrapper.send(socket, { type: 'wakeup.end', sessionId, id });
-      await this.armAlarm(state);
+      await this.platform.reschedule(state);
     });
   }
 
@@ -1391,7 +2027,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const remaining = await listRoutes(this.db);
       if (remaining.some(route => route.state === 'preparing' || route.state === 'ready')) {
         // A newer chat already started new work on this sandbox; do not stop it.
-        await this.armAlarm(await this.readAllocation());
+        await this.platform.reschedule();
         return { stopEpoch: stop.epoch, stopAt: stop.at };
       }
       if (alreadyStopped && routes.length === 0) return { stopEpoch: stop.epoch, stopAt: stop.at };
@@ -1456,7 +2092,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // this sandbox. A policy rebuild would re-apply the live rules that other
       // sessions' routes share, and a transient provider failure there would
       // stop the sandbox over a release this session does not own.
-      await this.armAlarm(await this.readAllocation());
+      await this.platform.reschedule();
       return;
     }
     // A shared canonical handle survives on the other members, so removing
@@ -1475,7 +2111,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await this.applyVercelNetworkPolicyOrStop();
     }
     const state = await this.readAllocation();
-    await this.armAlarm(state);
+    await this.platform.reschedule(state);
     const socket = this.owners.wrapper.bound(state);
     if (socket !== null) {
       this.owners.wrapper.send(socket, { type: 'session.release', sessionId });
@@ -1528,7 +2164,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
         return { success: true };
       }
-      await this.armAlarm(state);
+      await this.platform.reschedule(state);
       return { success: true };
     });
   }
@@ -2776,14 +3412,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // not an in-memory field that a hibernation clears.
     if (
       this.owners.wrapper.bound(await this.readAllocation()) === ws &&
-      handleSandboxDataFrame(this.db, this.frameOwners, ws, message)
+      handleSandboxDataFrame(this.db, this.allOwners, ws, message)
     )
       return;
     // Resolve an outstanding control request before the serial queue so the
     // queued request that awaits it cannot block its own reply.
     resolveControlReply(this.owners.pending, ws, message);
     const admission = await this.enqueue(() =>
-      handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.frameOwners, ws, message)
+      handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.allOwners, ws, message)
     );
     if (!admission) return;
     try {
@@ -2796,7 +3432,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           this.platform,
           this.ctx.storage,
           this.db,
-          this.frameOwners,
+          this.allOwners,
           ws,
           admission,
           decision
@@ -2820,7 +3456,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const attachment = this.owners.wrapper.attachment(ws);
       if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
         this.owners.wrapper.write(ws, { credential: null });
-        await this.armAlarm(await this.readAllocation());
+        await this.platform.reschedule();
         return;
       }
       await this.applyEvent({
@@ -2839,187 +3475,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    if (
-      await runSocketOnlyAlarm(
-        this.ctx.storage,
-        () => this.owners.status.alarmAt(),
-        () => this.owners.status.recheck()
-      )
-    ) {
-      return;
-    }
-    try {
-      await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch, () =>
-        this.reconcileProviderLaunch()
-      );
-      await this.enqueue(async () => {
-        try {
-          await this.owners.status.recheck();
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
-            this.owners.wrapper.expireUnbound(Date.now())
-          );
-          await this.runAlarmObligation(
-            SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
-            async () => this.owners.sessions.redispatchStops()
-          );
-          let state = await this.readAllocation();
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.providerDeadline, async () => {
-            const deadline = await providerDeadline(this.provider, state);
-            if (deadline !== undefined && Date.now() >= deadline.at) {
-              await this.applyEvent({
-                type: 'provider-failed',
-                at: Date.now(),
-                reason: deadline.reason,
-              });
-              state = await this.readAllocation();
-            }
-          });
-          await this.runAlarmObligation(
-            SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline,
-            async () => {
-              const admissionDeadline =
-                state.kind === 'creating' &&
-                providerSupports(this.currentProvider(), 'meteredBilling')
-                  ? await storedNativeBillingAdmissionDeadlineAt(
-                      this.ctx.storage,
-                      await listRoutes(this.db),
-                      state.allocationId
-                    )
-                  : undefined;
-              if (
-                admissionDeadline !== undefined &&
-                Date.now() >= admissionDeadline &&
-                state.allocationId !== null
-              ) {
-                await this.failCreationRoutesNow(state.allocationId, false, 'billing_unavailable');
-                state = await this.readAllocation();
-              }
-            }
-          );
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expiredRoutes, async () =>
-            failExpiredRoutes(this.routeContext(state))
-          );
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants, async () =>
-            this.renewDueRouteGrants(state)
-          );
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.routeRetry, async () => {
-            if (
-              state.kind === 'stopped' &&
-              !this.createInFlight &&
-              (await routeRetryAllowed(this.routeContext(state)))
-            ) {
-              await this.applyEvent({
-                type: 'ensure',
-                at: Date.now(),
-                allocationId: crypto.randomUUID(),
-              });
-              state = await this.readAllocation();
-            }
-          });
-          if (state.kind === 'creating' && this.createInFlight) {
-            // N2: the in-flight attempt owns the create deadline and dispatches
-            // its own result, so the tick waits. The alarm keeps its backstop.
-            return;
-          }
-          let restoreFailed = false;
-          let restoreCheckFailed = false;
-          const restoreRetryAt = this.alarmBackoffUntil.get(
-            SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline
-          );
-          if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
-            // The previous restore check failed and is still waiting to retry.
-            restoreCheckFailed = true;
-          } else {
-            try {
-              if (
-                state.kind === 'starting' &&
-                state.firstConnectDeadlineAt !== null &&
-                Date.now() >= state.firstConnectDeadlineAt
-              )
-                restoreFailed = await this.failPendingWorkspaceRestore(state, 'transient');
-              this.alarmBackoffUntil.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
-            } catch (error) {
-              restoreCheckFailed = true;
-              this.alarmBackoffUntil.set(
-                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
-                Date.now() + ALARM_FAILURE_BACKOFF_MS
-              );
-              this.logAlarmObligationFailure(
-                SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
-                error
-              );
-            }
-          }
-          // A failed restore check must not let the generic tick stop the allocation.
-          if (restoreFailed || restoreCheckFailed) return;
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.allocationTick, async () => {
-            await this.applyEvent({
-              type: 'tick',
-              at: Date.now(),
-              nextAllocationId: crypto.randomUUID(),
-              retryAllowed: await this.retryAllowed(),
-            });
-          });
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh, async () => {
-            this.launchReadyRuntimeRefresh(await this.readAllocation());
-          });
-          await this.runAlarmObligation(
-            SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline,
-            async () => reconcileWorkspacePrepareDeadline(this.platform, this.db, this.owners)
-          );
-          await this.runAlarmObligation(
-            SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals,
-            async () => this.processes.reconcileWorkspaceProcessSignals(await this.readAllocation())
-          );
-          await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant, async () =>
-            expireWorkspacePrepareGrant(this.platform, this.db)
-          );
-        } finally {
-          this.owners.teardown.postponeDueRetry();
-          await this.armAlarm(await this.readAllocation());
-        }
-      });
-    } finally {
-      this.ctx.waitUntil(
-        sweepWorkspaceArtifactOrphans(this.platform, this.ctx.storage, this.owners).catch(error =>
-          this.logAlarmObligationFailure(SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep, error)
-        )
-      );
-      this.ctx.waitUntil(
-        runIdleSnapshotCapture(this.platform, this.db, this.owners).catch(error =>
-          this.logAlarmObligationFailure(SANDBOX_ALARM_OBLIGATIONS.workspaceSnapshotCapture, error)
-        )
-      );
-      await resumeWorkspaceTeardown(this.platform, this.ctx.storage, this.db, this.owners);
-    }
-  }
-
-  /** One obligation failing must not leave the remaining work unscheduled. */
-  private async runAlarmObligation(
-    obligation: SandboxAlarmObligation,
-    task: () => Promise<unknown> | void
-  ): Promise<void> {
-    const retryAt = this.alarmBackoffUntil.get(obligation);
-    if (retryAt !== undefined && Date.now() < retryAt) return;
-    try {
-      await task();
-      this.alarmBackoffUntil.delete(obligation);
-    } catch (error) {
-      this.alarmBackoffUntil.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
-      this.logAlarmObligationFailure(obligation, error);
-    }
-  }
-
-  private logAlarmObligationFailure(obligation: SandboxAlarmObligation, error: unknown): void {
-    logControlDiagnostic(
-      'sandbox_alarm_obligation_failed',
-      {
-        sandboxId: this.sandboxId,
-        obligation,
-        error: error instanceof Error ? error.name : 'unknown',
-      },
-      'error'
-    );
+    await runSandboxAlarm(this.platform, this.ctx.storage, this.db, this.allOwners);
   }
 
   private async initializeStorage(): Promise<void> {
@@ -3056,7 +3512,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       };
       await this.writeAllocation(state);
       await writeProviderPin(this.db, pin);
-      await this.armAlarmOnColdStart(state);
+      await armSandboxAlarmOnColdStart(
+        this.platform,
+        this.ctx.storage,
+        this.db,
+        this.allOwners,
+        state
+      );
       return;
     }
     await migrate(this.db, migrations);
@@ -3103,39 +3565,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
       }
     }
-    await this.armAlarmOnColdStart(state);
-  }
-
-  /**
-   * A cold start runs in the constructor, before the alarm handler of a wake.
-   * Replacing the pending alarm there cancels that delivery, and the next wake
-   * repeats it, so the handler never runs. Keep the pending alarm and advance
-   * it only when this start owns an earlier instant: the immediate stop that
-   * retires legacy credential grants must not wait for a later alarm.
-   */
-  private async armAlarmOnColdStart(state: AllocationState): Promise<void> {
-    const maintenanceAt = await this.maintenanceAlarmAt(state);
-    const existing = await this.ctx.storage.getAlarm();
-    const at = firstAlarmAt(maintenanceAt, this.owners.status.alarmAt());
-    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-    const keepEarlier = existing !== null && (at === null || existing <= at);
-    saveMaintenanceAlarmAt(
+    await armSandboxAlarmOnColdStart(
+      this.platform,
       this.ctx.storage,
-      keepEarlier
-        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
-        : maintenanceAt
+      this.db,
+      this.allOwners,
+      state
     );
-    if (at === null) return;
-    if (existing === null || at < existing) {
-      await this.ctx.storage.setAlarm(at);
-      logAlarmSchedule({
-        entrypoint: 'SandboxControl',
-        objectName: this.sandboxId,
-        source: 'cold_start',
-        alarmAt: at,
-        replacedAt: existing,
-      });
-    }
   }
 
   private currentProvider(): AgentSandboxProvider {
@@ -3322,7 +3758,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         unconfirmedProviderRef: state.unconfirmedProviderRef !== null,
       });
     }
-    await this.armAlarm(state);
+    await this.platform.reschedule(state);
     // Fail the routes before the stopped sweep: a failed route has no attempt
     // time left, so nothing else retries a create that just spent its budget.
     if (routeFailure !== undefined) {
@@ -3719,7 +4155,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       environment ?? null
     );
     if (route.state !== 'failed') {
-      if (started) await this.armAlarm(state);
+      if (started) await this.platform.reschedule(state);
       if (state.kind === 'stopped') {
         await this.applyEvent({
           type: 'ensure',
@@ -4716,7 +5152,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (state.kind !== 'connected') return;
     const next: AllocationState = { ...state, lastActivityAt: at };
     await this.writeAllocation(next, state);
-    await this.armAlarm(next);
+    await this.platform.reschedule(next);
   }
 
   private async touchWorkspaceActivity(allocationId: string | null): Promise<void> {
@@ -4805,7 +5241,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           at: Date.now(),
         });
         this.launchReadyRuntimeRefresh(next);
-        await this.armAlarm(next);
+        await this.platform.reschedule(next);
       }
       return;
     }
@@ -4893,7 +5329,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (retry && !this.createInFlight) {
       await this.applyEvent({ type: 'ensure', at: ctx.now(), allocationId: crypto.randomUUID() });
     } else {
-      await this.armAlarm(next);
+      await this.platform.reschedule(next);
     }
   }
 
@@ -5232,6 +5668,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
+  /** When the ready runtime's credential refresh is due to run again; later while one is in flight. */
+  private readyRuntimeRetryAt(state: AllocationState): number | null {
+    const readyRetry =
+      this.env.RUNTIME_HANDLE_ISSUER === 'uts' && state.kind === 'connected'
+        ? this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY)
+        : undefined;
+    return readyRetry !== undefined && readyRetry.connectionId === state.connectionId
+      ? this.readyRuntimeRetryFlight === readyRetry.connectionId
+        ? Math.max(readyRetry.at, Date.now() + READY_RUNTIME_RETRY_MS)
+        : readyRetry.at
+      : null;
+  }
+
   private launchReadyRuntimeRefresh(state: AllocationState): void {
     if (this.env.RUNTIME_HANDLE_ISSUER !== 'uts' || state.kind !== 'connected') return;
     const pending = this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY);
@@ -5267,7 +5716,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 routes,
               });
             }
-            await this.armAlarm(current);
+            await this.platform.reschedule(current);
           });
         }
       })().catch(() => undefined)
@@ -6207,7 +6656,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             );
           }
           if (billingAdmissionDeadlineAt !== undefined) {
-            await this.armAlarm(state);
+            await this.platform.reschedule(state);
             if (
               billingAdmissionDeadlineAt - Date.now() <
               this.sandboxTimers().billingAdmissionMinimumMs
@@ -7743,261 +8192,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<string> {
     await this.initialized;
     return queueReplayArtifactExpiry(this.platform, this.ctx.storage, this.db, this.owners, input);
-  }
-
-  /**
-   * The allocation-owned alarm instant. A create attempt in flight owns the
-   * create deadline: its own result consumes that deadline. While that attempt
-   * still runs (its snapshot retry stop can extend it for minutes), an expired
-   * deadline must not re-arm the alarm, or every re-arm fires immediately. The
-   * attempt's own bound is the backstop instead.
-   */
-  private allocationAlarmAt(state: AllocationState): number | null {
-    const workspaceOwned = requiresSandboxV1(this.db) && workspaceMutable(this.db);
-    if (workspaceOwned && this.workspaceComputeIsDurable() && state.kind === 'disconnected') {
-      const reconnectAt = workspaceReconnectAt(this.platform, this.owners, state);
-      return reconnectAt !== null && this.owners.stop.inFlight()
-        ? Date.now() + this.sandboxTimers().providerStopAttemptMs
-        : reconnectAt;
-    }
-    const idleMs = workspaceOwned ? this.sandboxIdleTimeoutMs(state) : this.sandboxTimers().idleMs;
-    if (workspaceOwned && state.kind === 'connected') {
-      const heartbeatAt =
-        state.lastFrameAt === null
-          ? Infinity
-          : state.lastFrameAt + this.sandboxTimers().heartbeatMs;
-      const idleAt =
-        state.lastActivityAt === null || this.owners.stop.inFlight()
-          ? Infinity
-          : state.lastActivityAt + idleMs > Date.now()
-            ? state.lastActivityAt + idleMs
-            : Date.now() + ALARM_FAILURE_BACKOFF_MS;
-      // Wrapper heartbeats can keep postponing the liveness deadline.
-      const checkAt =
-        this.owners.lease.nextCheckAt() ?? this.owners.lease.scheduleFirstCheck(Date.now());
-      const next = Math.min(heartbeatAt, idleAt, checkAt);
-      return Number.isFinite(next) ? next : null;
-    }
-    const at = nextAllocationAlarmAt(state, { ...this.sandboxTimers(), idleMs });
-    if (at === null || at > Date.now()) return at;
-    return this.createInFlight && state.kind === 'creating'
-      ? Date.now() + this.sandboxTimers().providerCreateMs
-      : at;
-  }
-
-  /**
-   * The earliest instant the allocation owns, or null when it owns none. One
-   * owner computes it, so every writer arms from the same candidates.
-   */
-  private async alarmCandidates(
-    state: AllocationState
-  ): Promise<AlarmCandidate<SandboxAlarmObligation>[]> {
-    // The one alarm is the earliest of the allocation timers and the route
-    // preparation deadlines, so a hung wrapper's route cannot outlive its
-    // preparation attempt.
-    const allocationAt = this.allocationAlarmAt(state);
-    const deadline = await providerDeadline(this.provider, state);
-    const routeAt = await earliestRouteDeadlineAt(this.db);
-    const renewalAt = nextCredentialRenewalAt(
-      await listRoutes(this.db),
-      this.sandboxTimers().credentialGrantReissueBelowMs,
-      this.credentialRenewalRetryAt
-    );
-    // Pending work must survive loss of the in-memory launch continuation.
-    const retryAt =
-      state.kind === 'stopped' &&
-      routeAt !== null &&
-      (await routeRetryAllowed(this.routeContext(state)))
-        ? Date.now() + this.sandboxTimers().providerCreateRetryMs
-        : null;
-    const disk = readWorkspaceSnapshotAllocation(this.db);
-    const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(await listRoutes(this.db));
-    const workspaceOwned = isSandboxV1Workspace(readWorkspaceSpec(this.db));
-    const snapshotSocket = this.owners.wrapper.bound(state);
-    let snapshotAt: number | null = null;
-    let snapshotReason: string;
-    if (!this.provider.workspaceSnapshots?.capture) snapshotReason = 'no_live_capture';
-    else if (this.owners.snapshots.capturing()) snapshotReason = 'capture_pending';
-    else if (this.owners.pending.requests() !== 0) snapshotReason = 'control_pending';
-    else if (state.kind !== 'connected') snapshotReason = 'not_connected';
-    else if (state.lastActivityAt === null) snapshotReason = 'no_activity';
-    else if (disk === undefined) snapshotReason = 'untracked';
-    else if (disk.allocationId !== state.allocationId) snapshotReason = 'allocation_mismatch';
-    else if (disk.idleConnectionId !== state.connectionId)
-      snapshotReason = 'idle_connection_mismatch';
-    else if (snapshotRoutes.length === 0 && !workspaceOwned) snapshotReason = 'no_routes';
-    else if (snapshotRoutes.some(route => route.state !== 'ready'))
-      snapshotReason = 'route_not_ready';
-    else if (
-      !workspaceSnapshotRoutesEligible(snapshotRoutes, route =>
-        workspaceSnapshotRouteEligible(this.platform, this.db, this.owners, route)
-      )
-    )
-      snapshotReason = 'route_ineligible';
-    else if (snapshotSocket === null) snapshotReason = 'no_socket';
-    else if (!this.owners.wrapper.capturesWorkspace(snapshotSocket)) snapshotReason = 'not_capable';
-    else if (disk.attemptedIdleAt === workspaceSnapshotIdleAt(state, disk))
-      snapshotReason = 'already_attempted';
-    else {
-      snapshotReason = 'scheduled';
-      snapshotAt = workspaceSnapshotIdleAt(state, disk) + this.snapshotIdleForWakeup();
-    }
-    logControlDiagnostic(
-      'workspace_snapshot_schedule',
-      {
-        sandboxId: this.sandboxId,
-        workspaceId: disk?.owner.workspaceId,
-        allocationId: state.allocationId,
-        reason: snapshotReason,
-        snapshotAt,
-      },
-      'info',
-      { coalesceIdentity: `workspace_snapshot_schedule:${this.sandboxId}` }
-    );
-    const admissionAt =
-      state.kind === 'creating' && providerSupports(this.currentProvider(), 'meteredBilling')
-        ? await storedNativeBillingAdmissionDeadlineAt(
-            this.ctx.storage,
-            await listRoutes(this.db),
-            state.allocationId
-          )
-        : undefined;
-    const readyRetry =
-      this.env.RUNTIME_HANDLE_ISSUER === 'uts' && state.kind === 'connected'
-        ? this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY)
-        : undefined;
-    const readyRetryAt =
-      readyRetry !== undefined && readyRetry.connectionId === state.connectionId
-        ? this.readyRuntimeRetryFlight === readyRetry.connectionId
-          ? Math.max(readyRetry.at, Date.now() + READY_RUNTIME_RETRY_MS)
-          : readyRetry.at
-        : null;
-    return [
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.providerDeadline],
-        at: deadline?.at ?? null,
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline],
-        at: admissionAt ?? null,
-      },
-      {
-        // The create, first-connect and tick deadlines all live on the
-        // allocation; any failed handler for one must back off this instant.
-        obligations: [
-          SANDBOX_ALARM_OBLIGATIONS.allocationTick,
-          SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
-          SANDBOX_ALARM_OBLIGATIONS.providerDeadline,
-        ],
-        at: allocationAt,
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.expiredRoutes],
-        at: routeAt,
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants],
-        at: renewalAt,
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh],
-        at: readyRetryAt,
-      },
-      { obligations: [SANDBOX_ALARM_OBLIGATIONS.routeRetry], at: retryAt },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceSnapshotCapture],
-        at: snapshotAt,
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
-        at: await workspaceDeletionRetryAt(this.ctx.storage, this.db, this.owners),
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
-        at: this.owners.teardown.retained()?.retryAt ?? null,
-      },
-      {
-        // `expireUnboundSockets` consumes the wrapper hello deadlines.
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets],
-        at: this.owners.wrapper.earliestHelloDeadlineAt(),
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops],
-        at: this.owners.sessions.nextStopAt(),
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep],
-        at: nextWorkspaceArtifactOrphanSweepAt(this.platform, this.owners),
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline],
-        at: workspacePrepareDeadlineAt(readWorkspaceSpec(this.db)),
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals],
-        at: this.processes.nextWorkspaceProcessSignalAt(),
-      },
-      {
-        obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant],
-        at: readWorkspacePrepareGrant(this.db)?.expiresAt ?? null,
-      },
-    ];
-  }
-
-  private async maintenanceAlarmAt(
-    state: AllocationState,
-    now = Date.now()
-  ): Promise<number | null> {
-    return nextAlarmAfterFailure(await this.alarmCandidates(state), this.alarmBackoffUntil, now);
-  }
-
-  private async armAlarm(state: AllocationState): Promise<void> {
-    const now = Date.now();
-    pruneExpiredBackoff(this.alarmBackoffUntil, now);
-    const maintenanceAt = await this.maintenanceAlarmAt(state, now);
-    const at = firstAlarmAt(maintenanceAt, this.owners.status.alarmAt());
-    // Each write replaces the pending alarm, and a replacement that lands while
-    // that alarm is due cancels its delivery. Keep an instant that is due or
-    // earlier than the computed one, and advance only to an earlier urgent
-    // instant. `getAlarm` is null inside the handler, so its re-arm still runs.
-    const existing = await this.ctx.storage.getAlarm();
-    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-    const keepEarlier =
-      existing !== null && at !== null && (existing <= at || existing <= Date.now());
-    saveMaintenanceAlarmAt(
-      this.ctx.storage,
-      keepEarlier
-        ? firstAlarmAt(previous === undefined ? existing : previous, maintenanceAt)
-        : maintenanceAt
-    );
-    if (at === null) {
-      if (existing !== null) await this.ctx.storage.deleteAlarm();
-      return;
-    }
-    if (keepEarlier) return;
-    await this.ctx.storage.setAlarm(at);
-    logAlarmSchedule({
-      entrypoint: 'SandboxControl',
-      objectName: this.sandboxId,
-      source: 'arm',
-      alarmAt: at,
-      replacedAt: existing,
-    });
-  }
-
-  /**
-   * Brings the alarm and the maintenance pass it owes forward to `at` unless they already come
-   * first; the pass is recorded too, so the alarm at `at` runs a full pass, not a socket-only one.
-   * It never moves the alarm later, so it cannot cancel a due delivery.
-   */
-  private async armAlarmBy(at: number): Promise<void> {
-    const existing = await this.ctx.storage.getAlarm();
-    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-    saveMaintenanceAlarmAt(
-      this.ctx.storage,
-      firstAlarmAt(previous === undefined ? existing : previous, at)
-    );
-    if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
   }
 
   private sandboxTimers(): SandboxTimers {

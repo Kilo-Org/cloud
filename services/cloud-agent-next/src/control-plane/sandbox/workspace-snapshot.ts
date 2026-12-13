@@ -778,7 +778,7 @@ export function createWorkspaceSnapshotState(db: RouteDatabase) {
 type WorkspaceSnapshotState = ReturnType<typeof createWorkspaceSnapshotState>;
 
 /** The owners the idle capture asks. Each answer is read when it is used. */
-type CaptureOwners = {
+export type CaptureOwners = {
   snapshots: WorkspaceSnapshotState;
   allocation: { read(): Promise<AllocationState> };
   wrapper: {

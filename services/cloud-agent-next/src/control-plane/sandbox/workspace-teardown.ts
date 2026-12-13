@@ -115,7 +115,7 @@ type TeardownDatabase = ReturnType<typeof drizzle>;
  * The owners a workspace teardown asks, besides those its worktree deletion requests ask. Each
  * answer is read when it is used.
  */
-type TeardownOwners = ControlOwners & {
+export type TeardownOwners = ControlOwners & {
   teardown: WorkspaceTeardownState;
   allocation: { read(): Promise<AllocationState> };
   wrapper: { bound(state: AllocationState): WebSocket | null };

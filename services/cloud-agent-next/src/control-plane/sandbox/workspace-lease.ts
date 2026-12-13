@@ -135,7 +135,7 @@ export function workspaceTick(facts: {
   };
 }
 
-type WorkspaceLeaseState = ReturnType<typeof createWorkspaceLeaseState>;
+export type WorkspaceLeaseState = ReturnType<typeof createWorkspaceLeaseState>;
 
 type LeaseDatabase = ReturnType<typeof drizzle>;
 

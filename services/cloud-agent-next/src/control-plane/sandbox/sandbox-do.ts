@@ -514,6 +514,7 @@ import {
   workspaceGitUrls,
 } from './prepare-spec.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
+import type { Platform } from './platform.js';
 import { networkSecretSnapshots, routes as routesTable } from './sqlite-schema.js';
 import {
   credentialRenewalDueAt,
@@ -1254,6 +1255,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /** Retry instants for obligations that failed and have not succeeded since. */
   private readonly alarmBackoffUntil = new Map<SandboxAlarmObligation, number>();
   private readonly db: ReturnType<typeof drizzle>;
+  private readonly platform: Platform;
   private readonly initialized: Promise<void>;
   private readonly workspaceArtifacts: WorkspaceArtifactIndex;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
@@ -1439,6 +1441,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
     super(ctx, env);
     this.sandboxId = ctx.id.name ?? ctx.id.toString();
     this.db = drizzle(ctx.storage, { logger: false });
+    this.platform = {
+      sandboxId: this.sandboxId,
+      env: () => this.env,
+      timers: () => this.sandboxTimers(),
+      waitUntil: work => this.ctx.waitUntil(work),
+      enqueue: task => this.enqueue(task),
+      dispatch: event => this.applyEvent(event),
+      reschedule: async () => this.armAlarm(await this.readAllocation()),
+    };
     this.workspaceArtifacts = createWorkspaceArtifactIndex({
       db: this.db,
       storage: ctx.storage,
@@ -11988,10 +11999,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private workspaceProcesses(): WorkspaceProcesses {
-    this.workspaceProcessesInstance ??= new WorkspaceProcesses({
+    this.workspaceProcessesInstance ??= new WorkspaceProcesses(this.platform, {
       db: this.db,
-      sandboxId: this.sandboxId,
-      enqueue: task => this.enqueue(task),
       readAllocation: () => this.readAllocation(),
       workspace: () => this.workspaceSpec(),
       mutable: () => this.workspaceMutable(),
@@ -12001,7 +12010,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       boundSocket: state => this.boundWrapperSocket(state),
       streamingSocket: () => this.sandboxWrapperSocket,
       send: (socket, frame) => this.trySendFrame(socket, frame),
-      armAlarm: state => this.armAlarm(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
     });
     return this.workspaceProcessesInstance;

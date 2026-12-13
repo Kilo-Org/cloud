@@ -10,6 +10,7 @@ import {
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import type { AllocationState } from './allocation.js';
+import type { Platform } from './platform.js';
 import {
   classifySandboxProcessStart,
   deleteSandboxProcess,
@@ -31,9 +32,6 @@ import type { WorkspaceSpecRecord } from './workspace-spec.js';
  */
 export type WorkspaceProcessPorts = {
   db: SandboxProcessDatabase;
-  sandboxId: string;
-  /** The DO's serial queue; not re-entrant, so a task must not enqueue again. */
-  enqueue<T>(task: () => Promise<T>): Promise<T>;
   readAllocation(): Promise<AllocationState>;
   workspace(): WorkspaceSpecRecord | null;
   /** False once the workspace is being deleted. */
@@ -50,7 +48,6 @@ export type WorkspaceProcessPorts = {
   /** The socket the wrapper last streamed on, for returning output credit. */
   streamingSocket(): WebSocket | null;
   send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean;
-  armAlarm(state: AllocationState): Promise<void>;
   networkSecretGrants(): readonly NetworkSecretGrant[] | undefined;
 };
 
@@ -94,7 +91,10 @@ export class WorkspaceProcesses {
   /** Output collected for the in-flight `exec` calls, keyed by process id. */
   private readonly execOutput = new Map<string, ExecCollector>();
 
-  constructor(private readonly ports: WorkspaceProcessPorts) {}
+  constructor(
+    private readonly platform: Platform,
+    private readonly ports: WorkspaceProcessPorts
+  ) {}
 
   /** Starts one durable process; nothing streams until the caller credits it. */
   async start(input: {
@@ -128,7 +128,7 @@ export class WorkspaceProcesses {
       cwd = workspaceCwd(input.cwd, workspace?.spec.directory ?? '');
     } catch {
       logControlDiagnostic('sandbox_v1_process_refused', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         processId: input.processId,
         reason: 'cwd_outside_workspace',
       });
@@ -141,13 +141,13 @@ export class WorkspaceProcesses {
         },
       };
     }
-    const recorded = await this.ports.enqueue(async () => {
+    const recorded = await this.platform.enqueue(async () => {
       const allocation = await this.ports.readAllocation();
       const start = {
         pid: input.processId,
         argv: input.argv,
         cwd: cwd ?? null,
-        allocationGeneration: allocation.allocationId ?? this.ports.sandboxId,
+        allocationGeneration: allocation.allocationId ?? this.platform.sandboxId,
         idempotencyKey: input.idempotencyKey ?? null,
         requestSha256: input.requestSha256 ?? null,
         startedAt: Date.now(),
@@ -169,7 +169,7 @@ export class WorkspaceProcesses {
         return { kind: 'not_ready' as const };
       const result = existing ?? recordSandboxProcessStart(this.ports.db, start);
       logControlDiagnostic('sandbox_v1_process_admitted', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         workspaceId: workspace?.workspaceId,
         processId: input.processId,
         result: result.kind,
@@ -184,7 +184,7 @@ export class WorkspaceProcesses {
     }
     if (recorded.kind === 'capacity') {
       logControlDiagnostic('sandbox_v1_process_capacity_refused', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         live: liveSandboxProcesses(this.ports.db).length,
       });
       return {
@@ -242,7 +242,9 @@ export class WorkspaceProcesses {
       // A conflict means the wrapper already has this process ID.
       const refused = wrapperReplied && result.error.code !== 'conflict';
       if (refused) {
-        await this.ports.enqueue(async () => deleteSandboxProcess(this.ports.db, input.processId));
+        await this.platform.enqueue(async () =>
+          deleteSandboxProcess(this.ports.db, input.processId)
+        );
       } else {
         const status = readSandboxProcess(this.ports.db, input.processId)?.status;
         if (status === 'running' || status === 'exited')
@@ -250,12 +252,14 @@ export class WorkspaceProcesses {
       }
       logControlDiagnostic(
         'sandbox_v1_process_start_failed',
-        { sandboxId: this.ports.sandboxId, processId: input.processId, code: result.error.code },
+        { sandboxId: this.platform.sandboxId, processId: input.processId, code: result.error.code },
         'warn'
       );
       return { ok: false, error: refused ? result.error : unconfirmed };
     }
-    await this.ports.enqueue(async () => markSandboxProcessRunning(this.ports.db, input.processId));
+    await this.platform.enqueue(async () =>
+      markSandboxProcessRunning(this.ports.db, input.processId)
+    );
     return { ok: true, processId: input.processId, replayed: false };
   }
 
@@ -265,7 +269,7 @@ export class WorkspaceProcesses {
     deferred?: { operationId: string; generation: string };
   }> {
     const expected = await this.ports.readAllocation();
-    return this.ports.enqueue(async () => {
+    return this.platform.enqueue(async () => {
       const state = await this.ports.readAllocation();
       if (
         !this.ports.mutable() ||
@@ -312,12 +316,12 @@ export class WorkspaceProcesses {
           signal: input.signal,
         });
       logControlDiagnostic('sandbox_v1_process_signalled', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         processId: input.processId,
         signal: input.signal,
         delivered: sent,
       });
-      await this.ports.armAlarm(state);
+      await this.platform.reschedule();
       return sent
         ? { ok: true }
         : {
@@ -448,7 +452,7 @@ export class WorkspaceProcesses {
         record?.error === 'output_drain_timeout' ||
         started.replayed;
       logControlDiagnostic('sandbox_v1_exec_finished', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         processId: input.processId,
         status: exit ?? 'unknown',
         exitCode: record?.exitCode ?? null,
@@ -461,7 +465,7 @@ export class WorkspaceProcesses {
         // No terminal frame arrived (disconnect or a lost process): the result is
         // not a success, even if some output was collected.
         logControlDiagnostic('sandbox_v1_exec_missing_terminal', {
-          sandboxId: this.ports.sandboxId,
+          sandboxId: this.platform.sandboxId,
           processId: input.processId,
           status: record?.status ?? 'missing',
         });

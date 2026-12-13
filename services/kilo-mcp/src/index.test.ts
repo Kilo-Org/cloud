@@ -2792,14 +2792,15 @@ describe('analytics wiring (s2)', () => {
       semanticCandidates: async () => [{ path: 'organizations.list', score: 0.9 }],
       analytics,
     });
+    const authWithSession: ForwardedAuth = { ...AUTH, sessionId: rawSessionId };
     const postWithSession = (body: unknown) =>
       handler(
         new Request('https://kilo-mcp.test/mcp', {
           method: 'POST',
-          headers: { ...JSON_HEADERS, 'Mcp-Session-Id': rawSessionId },
+          headers: JSON_HEADERS,
           body: JSON.stringify(body),
         }),
-        AUTH
+        authWithSession
       );
 
     await postWithSession({
@@ -2849,7 +2850,7 @@ describe('analytics wiring (s2)', () => {
     });
   });
 
-  it('prefers verified grant sessionId (legacy and UTS utsSessionId) over Mcp-Session-Id header', async () => {
+  it('hashes only verified grant sessionId (legacy and UTS utsSessionId) and ignores Mcp-Session-Id headers', async () => {
     const captured: Array<Record<string, unknown>> = [];
     const promises: Promise<unknown>[] = [];
     const analytics = createMcpAnalytics({
@@ -2913,6 +2914,17 @@ describe('analytics wiring (s2)', () => {
       }),
       utsAuth
     );
+
+    // A grant without a verified session ID omits sessionHash even when the
+    // caller supplies an `Mcp-Session-Id` header.
+    await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { ...JSON_HEADERS, 'Mcp-Session-Id': 'unverified-header-session' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 4, method: 'initialize', params: {} }),
+      }),
+      AUTH
+    );
     await settle(promises);
 
     const sessionEvents = eventsNamed(captured, 'kilo_mcp_session_started');
@@ -2924,9 +2936,11 @@ describe('analytics wiring (s2)', () => {
     expect(propertiesOf(searchEvents[0]!)['sessionHash']).toBe(legacyHash);
     expect(utsHash).toMatch(/^[0-9a-f]{16}$/);
     expect(utsHash).not.toBe(legacyHash);
+    expect(propertiesOf(sessionEvents[2]!)).not.toHaveProperty('sessionHash');
     expect(JSON.stringify(captured)).not.toContain('session-1');
     expect(JSON.stringify(captured)).not.toContain('uts-sid-987');
     expect(JSON.stringify(captured)).not.toContain('caller-spoofed-header');
+    expect(JSON.stringify(captured)).not.toContain('unverified-header-session');
   });
 });
 

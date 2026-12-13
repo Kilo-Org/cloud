@@ -1095,11 +1095,11 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         'Expected a JSON-RPC 2.0 request with a string "method".'
       );
     }
-    const rawSessionId =
-      auth.credential === 'uts'
-        ? (auth.utsSessionId ?? request.headers.get('Mcp-Session-Id'))
-        : (auth.sessionId ?? request.headers.get('Mcp-Session-Id'));
-    const sessionHash = await hashSessionId(rawSessionId);
+    // Hash only verified server-issued grant session IDs; never hash a
+    // caller-controlled header such as `Mcp-Session-Id`.
+    const sessionHash = await hashSessionId(
+      auth.credential === 'uts' ? auth.utsSessionId : auth.sessionId
+    );
 
     try {
       return await handleRpcMessage(parsed.data, auth, deps, sessionHash);

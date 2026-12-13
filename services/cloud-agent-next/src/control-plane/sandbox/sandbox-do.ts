@@ -170,17 +170,14 @@ import {
 } from '../../cloud-agent-authority.js';
 import { errorLogFields } from './error-log-fields.js';
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
-import {
-  isInteractiveSessionOrigin,
-  NATIVE_WAKEUP_DENIALS,
-} from '../../shared/control-plane-permission.js';
+import { NATIVE_WAKEUP_DENIALS } from '../../shared/control-plane-permission.js';
 import {
   CLOUD_WAKEUP_CAPABILITY,
   CLOUD_WAKEUP_HEADER,
   type CloudWakeupCommand,
   type CloudWakeupReply,
 } from '../../shared/cloud-wakeup.js';
-import { createSandboxWakeupPolicy } from './wakeup-policy.js';
+import { createSandboxWakeupPolicy, wakeupEligibility } from './wakeup-policy.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
 import {
@@ -1885,23 +1882,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     route: RouteRecord,
     socket: WebSocket
   ): ControlPlaneRouteSpec['cloudWakeup'] {
-    const attachment = this.readAttachment(socket);
-    const source = route.credentialSource;
-    if (
-      attachment?.cloudWakeups !== true ||
-      attachment.runtimeHarness !== 'kilo2' ||
-      this.currentProvider() !== 'cloudflare-containers' ||
-      source?.workspaceId === undefined ||
-      !isCloudWakeupEnabledForOrg(this.env, source.orgId) ||
-      !isInteractiveSessionOrigin(source.createdOnPlatform) ||
-      workspaceSnapshotIdentity(this.sandboxId, route.spec.directory, source) === null
-    )
-      return undefined;
-    if (attachment.workspaceSnapshots === true && this.workspaceSnapshotRouteEligible(route))
-      return 'snapshot';
-    if (this.env.ENVIRONMENT === 'development' && this.env.LOCAL_CLOUD_WAKEUPS === '1')
-      return 'stay-awake';
-    return undefined;
+    return wakeupEligibility({
+      env: this.env,
+      sandboxId: this.sandboxId,
+      wrapper: this.readAttachment(socket),
+      provider: this.currentProvider(),
+      route,
+      snapshotEligible: () => this.workspaceSnapshotRouteEligible(route),
+    });
   }
 
   private wakeupPolicy() {

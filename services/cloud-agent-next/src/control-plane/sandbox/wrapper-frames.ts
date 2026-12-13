@@ -26,6 +26,11 @@ import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js'
 import { type AgentSandboxProvider, type Env } from '../../types.js';
 import { connectionMatches, type AllocationState } from './allocation.js';
 import {
+  touchActivity,
+  touchWorkspaceActivity,
+  type WorkspaceTouchOwners,
+} from './allocation-events.js';
+import {
   notifyPreparingRoutes,
   onRouteFailed,
   onRouteProgress,
@@ -93,14 +98,8 @@ type FrameDatabase = ReturnType<typeof drizzle>;
  */
 export type FrameOwners = StopOwners &
   WrapperOwners &
-  SnapshotStartOwners & {
-    allocation: {
-      read(): Promise<AllocationState>;
-      /** Moves the idle clock of a connected allocation and rearms the alarm. */
-      touch(at: number): Promise<void>;
-      /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
-      touchWorkspace(allocationId: string | null): Promise<void>;
-    };
+  SnapshotStartOwners &
+  WorkspaceTouchOwners & {
     pending: PendingRequests;
     provider: { adapter(): ProviderAdapter; kind(): AgentSandboxProvider };
     snapshots: { fence(reason?: string): void };
@@ -337,9 +336,9 @@ export async function handleWrapperFrame(
       });
       owners.processes.acceptExit(frame);
       if (current && existing !== null) {
-        if (!requiresSandboxV1(db)) await owners.allocation.touch(Date.now());
+        if (!requiresSandboxV1(db)) await touchActivity(platform, owners, Date.now());
         else if (existing.status !== 'exited' && workspaceMutable(db))
-          await owners.allocation.touchWorkspace(currentState.allocationId);
+          await touchWorkspaceActivity(platform, db, owners, currentState.allocationId);
       }
       logControlDiagnostic('sandbox_v1_process_exited', {
         sandboxId: platform.sandboxId,
@@ -932,7 +931,7 @@ export async function finishWrapperHello(
     wrapperId: frame.wrapperId,
   });
   if (requiresSandboxV1(db) && liveSandboxProcesses(db).length > 0)
-    await owners.allocation.touch(Date.now());
+    await touchActivity(platform, owners, Date.now());
   // Only after the connection is committed may the DO send frames that can
   // produce an immediate reply (a signal can exit the process).
   owners.processes.reconcileWorkspaceProcessSignals(await owners.allocation.read());

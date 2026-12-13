@@ -320,7 +320,6 @@ import {
   applyAllocationEvent,
   createAllocation,
   touchActivity,
-  touchWorkspaceActivity,
   type AllocationEventOwners,
 } from './allocation-events.js';
 import { createWorkspaceLeaseState, workspaceComputeAdmission } from './workspace-lease.js';
@@ -609,9 +608,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   readonly sandboxId = this.ctx.id.name ?? this.ctx.id.toString();
   private readonly db = drizzle(this.ctx.storage, { logger: false });
-  private readonly allocationRow = createAllocation(this.db, this.ctx.storage.kv, state =>
-    this.owners.status.broadcast(state)
-  );
   private readonly platform: Platform;
   private readonly alarmBackoff: SandboxAlarmBackoff = new Map();
   private readonly io: WorkspaceIo;
@@ -721,24 +717,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * module. An object literal is a stand-in for an owner that still lives in this class: it holds
    * the questions that owner answers once it is a module, answered by today's private methods, and
    * goes when that owner moves out. Every answer reads the fields when it is called: init, launch
-   * and tests replace the provider after construction.
+   * and tests replace the provider after construction. A callback that asks another owner names its
+   * return type, since this record's type is inferred from its own initializer.
    */
   private readonly owners = {
-    allocation: {
-      read: () => this.readAllocation(),
-      commit: (state: AllocationState, previous: AllocationState) =>
-        this.allocationRow.commit(state, previous),
-      adopt: (state: AllocationState) => this.allocationRow.adopt(state),
-      clearLastFrame: (state: AllocationState) => this.allocationRow.clearLastFrame(state),
-      touch: (at: number) => touchActivity(this.platform, { allocation: this.allocationRow }, at),
-      touchWorkspace: (allocationId: string | null) =>
-        touchWorkspaceActivity(
-          this.platform,
-          this.db,
-          { ...this.owners, allocation: this.allocationRow },
-          allocationId
-        ),
-    },
+    allocation: createAllocation(this.db, this.ctx.storage.kv, (state): void =>
+      this.owners.status.broadcast(state)
+    ),
     wrapper: createWrapperLink(this.ctx),
     routes: {
       dispatch: (frame: ControlPlaneWrapperFrame, expectedAllocationId?: string) =>
@@ -791,7 +776,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     snapshots: createWorkspaceSnapshotState(this.db),
     status: createStatusSockets(this.ctx, this.db, {
       env: () => this.env,
-      allocation: () => this.readAllocation(),
+      allocation: (): Promise<AllocationState> => this.owners.allocation.read(),
       view: state => this.allocationView(state),
       idleTimeoutMs: state => this.sandboxIdleTimeoutMs(state),
     }),
@@ -808,7 +793,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     },
     sessions: createSessionPeers(this.ctx, this.db, this.sandboxId, {
       timers: () => this.sandboxTimers(),
-      allocation: () => this.readAllocation(),
+      allocation: (): Promise<AllocationState> => this.owners.allocation.read(),
       peerFor: (ownerId, sessionId, options) => this.sessionPeerFor(ownerId, sessionId, options),
     }),
     launch: createLaunchState(),
@@ -846,7 +831,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           this.db,
           this.allOwners,
           this.alarmBackoff,
-          state ?? (await this.readAllocation())
+          state ?? (await this.owners.allocation.read())
         ),
       armBy: at => armSandboxAlarmBy(this.ctx.storage, at),
     };
@@ -887,7 +872,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const request = nativeBillingStopRequestSchema.parse(input);
     return this.enqueue(async () => {
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       if (
         !providerSupports(this.owners.provider.kind(), 'meteredBilling') ||
         state.providerRef !== request.allocationRef
@@ -944,7 +929,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /** Passive read of the allocation: it never probes the provider or the wrapper. */
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
-    return this.allocationView(await this.readAllocation());
+    return this.allocationView(await this.owners.allocation.read());
   }
 
   /**
@@ -1043,7 +1028,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     await this.enqueue(async () => {
       this.wakeupPolicy().end(sessionId, id);
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       const socket = this.owners.wrapper.bound(state);
       if (socket && this.owners.wrapper.attachment(socket)?.cloudWakeups)
         this.owners.wrapper.send(socket, { type: 'wakeup.end', sessionId, id });
@@ -1150,7 +1135,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const sandboxClass = classifySandboxId(this.sandboxId);
       if (sandboxClass === 'shared' || sandboxClass === 'legacy-shared') return;
       if ((await listRoutes(this.db)).length !== 0) return;
-      await scheduleRetainedWorkspaceDeletion(this.owners, await this.readAllocation());
+      await scheduleRetainedWorkspaceDeletion(this.owners, await this.owners.allocation.read());
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
@@ -1193,14 +1178,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
     await deleteRoute(this.db, this.ctx.storage.kv, sessionId);
     if (released.state === 'preparing') {
-      await notifyWorkspacePreparationSettled(this.routeContext(await this.readAllocation()));
+      await notifyWorkspacePreparationSettled(
+        this.routeContext(await this.owners.allocation.read())
+      );
     }
     if (!sharedHandleSurvives) {
       // Rebuild the policy inside the queue; if it cannot apply, stop the
       // sandbox as a platform failure so the alias is not left injected.
       await this.applyVercelNetworkPolicyOrStop();
     }
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     await this.platform.reschedule(state);
     const socket = this.owners.wrapper.bound(state);
     if (socket !== null) {
@@ -1242,7 +1229,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const disk = readWorkspaceSnapshotAllocation(this.db);
       if (disk !== undefined)
         writeWorkspaceSnapshotAllocation(this.db, discardedWorkspaceDisk(disk));
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       await scheduleRetainedWorkspaceDeletion(this.owners, state);
       // The sandbox that failed the restore must not be adopted by the next
       // start; Start fresh promises a new sandbox.
@@ -1295,7 +1282,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const parsed = controlPlaneSessionRefPayloadSchema.parse(payload);
     return this.enqueue(async () => {
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       const route = await readRoute(this.db, parsed.sessionId);
       const routes = await listRoutes(this.db);
       const stop = await this.owners.stop.read();
@@ -1320,7 +1307,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async getWrapperId(): Promise<string | null> {
     await this.initialized;
     return this.enqueue(async () => {
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       return state.kind === 'connected' ? state.wrapperId : null;
     });
   }
@@ -1529,7 +1516,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } else if (!hasPreviewWorkspaceBinding(await listRoutes(this.db), scope)) {
       return { status: 'not_running' };
     }
-    const allocation = await this.readAllocation();
+    const allocation = await this.owners.allocation.read();
     if (workspaceOwned && (allocation.kind !== 'connected' || allocation.allocationId === null)) {
       return { status: 'not_running' };
     }
@@ -1552,7 +1539,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async requestPreviewTunnel(allocationId: string): Promise<PreviewTunnelDemandResult> {
     await this.initialized;
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     if (state.allocationId !== allocationId) return 'not_ready';
     const socket = this.owners.wrapper.bound(state);
     if (socket === null) return 'not_ready';
@@ -1792,7 +1779,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return null;
       const authority = this.workspaceNetworkSecretAuthority();
       if (authority === null) return null;
-      const allocation = await this.readAllocation();
+      const allocation = await this.owners.allocation.read();
       if (allocation.kind === 'stopped' || allocation.kind === 'stopping') return null;
       if (this.outboundContainerIdFor() !== input.outboundContainerId) return null;
       const grantAuthority: NetworkSecretAuthority = {
@@ -1837,7 +1824,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async readScmAdmissionContext() {
-    const allocation = await this.readAllocation();
+    const allocation = await this.owners.allocation.read();
     return {
       sandboxId: this.sandboxId,
       ownerId: await this.owners.sessions.owner(),
@@ -1902,7 +1889,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     try {
       const fence = await this.enqueue<ControlRuntimeCredentialProxyFenceScope | null>(async () => {
-        const state = await this.readAllocation();
+        const state = await this.owners.allocation.read();
         const currentFence = this.runtimeProxyFenceFor(state);
         if (currentFence === null) return null;
         const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
@@ -2008,7 +1995,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           .warn('Personal commit signing denied');
         return { type: 'denied', reason, sandboxId: this.sandboxId, provider };
       };
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       const fence = this.runtimeProxyFenceFor(state);
       if (fence === null || !sameRuntimeProxyControlBinding(input.fence, fence)) {
         return deny('runtime_binding_changed');
@@ -2198,7 +2185,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         throw new Error('Invalid runtime credential proxy member handle');
       }
       if ('fence' in claims) {
-        const current = this.runtimeProxyFenceFor(await this.readAllocation());
+        const current = this.runtimeProxyFenceFor(await this.owners.allocation.read());
         if (!current || !runtimeProxyClaimsMatchFence(claims, current)) {
           throw new Error('Runtime credential proxy member connection changed');
         }
@@ -2268,7 +2255,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const admittedIssuer = utsHandle ? 'uts' : 'legacy';
     const owner = await this.owners.sessions.owner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
-    const fence = this.runtimeProxyFenceFor(await this.readAllocation());
+    const fence = this.runtimeProxyFenceFor(await this.owners.allocation.read());
     if (fence === null || !runtimeProxyClaimsMatchFence(claims, fence)) return { type: 'denied' };
     const origin = await this.admitRuntimeProxyOrigin(fence.allocationId, input);
     if (origin === null) {
@@ -2324,7 +2311,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const latestRoute = latestRoutes.find(
         route => route.sessionId === candidate.member.sessionId
       );
-      const latestFence = this.runtimeProxyFenceFor(await this.readAllocation());
+      const latestFence = this.runtimeProxyFenceFor(await this.owners.allocation.read());
       const latestGrant = readScopeGrant(this.db, match.scopeGrantId);
       const decision = decideRenewedScopeCandidate({
         bindingMatches:
@@ -2373,7 +2360,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private denyScopeHandle(scopeGrantId: string): ScopeHandleResolution {
     this.ctx.waitUntil(
       this.enqueue(async () => {
-        const state = await this.readAllocation();
+        const state = await this.owners.allocation.read();
         await failReadyRoutesForScope(
           this.routeContext(state),
           scopeGrantId,
@@ -2407,7 +2394,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ) {
         throw new Error('Sandbox network policy requires a Vercel provider');
       }
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       if (
         (state.kind !== 'connected' && state.kind !== 'disconnected') ||
         state.providerRef === null
@@ -2435,7 +2422,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<boolean> {
     await this.initialized;
     return this.enqueue(async () => {
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       if (
         (state.kind !== 'creating' && state.kind !== 'starting') ||
         !(await validateAllocationCredential(
@@ -2506,7 +2493,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // The bound socket is resolved from the durable allocation and attachment,
     // not an in-memory field that a hibernation clears.
     if (
-      this.owners.wrapper.bound(await this.readAllocation()) === ws &&
+      this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
       handleSandboxDataFrame(this.db, this.allOwners, ws, message)
     )
       return;
@@ -2597,7 +2584,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     reason: ControlPlaneFailureReason,
     stage: string
   ): Promise<void> {
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     for (const route of await listRoutes(this.db)) {
       if (route.state === 'preparing') {
         await failCurrentAttempt(
@@ -2738,7 +2725,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // Sandbox owner admission: the first prepare names the owner;
     // a later prepare for a different owner is rejected, not silently accepted.
     await this.owners.sessions.claimOwner(source.userId);
-    let state = await this.readAllocation();
+    let state = await this.owners.allocation.read();
     if (state.kind === 'connected' || state.kind === 'disconnected')
       this.owners.snapshots.fence('preparation', spec.sessionId);
     // A sandbox_v1 attachment never re-decides the workspace's admitted
@@ -2944,7 +2931,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           at: Date.now(),
           allocationId: crypto.randomUUID(),
         });
-        state = await this.readAllocation();
+        state = await this.owners.allocation.read();
       }
       // A chat attached to an already live sandbox joins the current Session Sync incarnation
       // now; the `hello` hook only covers the routes that existed when the wrapper connected.
@@ -3002,7 +2989,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // rebind after a restart and a warm renewal all pass through here.
     await this.requireOrganizationMembership(source);
     const provider = this.owners.provider.kind();
-    const allocation = await this.readAllocation();
+    const allocation = await this.owners.allocation.read();
     diagnostic?.fact({
       provider,
       containment: this.credentialContainmentEnabled() ? 'enabled' : 'disabled',
@@ -3084,7 +3071,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           member.sessionId !== spec.sessionId && member.kiloSessionId !== source.kiloSessionId
       );
       if (incumbents.length > 0) {
-        const fence = this.runtimeProxyFenceFor(await this.readAllocation());
+        const fence = this.runtimeProxyFenceFor(await this.owners.allocation.read());
         if (fence !== null) {
           const accepted = await listAcceptedHandlesForScopeIncludingExpired(
             this.ctx.storage,
@@ -3212,7 +3199,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     payload: ControlPlaneDeliverPayload
   ): Promise<ControlPlaneDeliverResult> {
     if (!workspaceMutable(this.db) || this.owners.stop.inFlight()) return 'not_ready';
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     if (state.kind !== 'connected') return 'not_ready';
     if (requiresSandboxV1(this.db)) {
       const admission = await workspaceComputeAdmission(this.platform, this.db, this.owners);
@@ -3309,7 +3296,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         pendingNote = null;
       }
     }
-    await this.owners.allocation.touch(Date.now());
+    await touchActivity(this.platform, this.owners, Date.now());
     return 'sent';
   }
 
@@ -3851,7 +3838,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (PROVIDER_DESCRIPTORS[this.owners.provider.kind()].credentialTransport !== 'network-policy')
       return true;
     try {
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       const providerRef = state.providerRef;
       const provider = this.owners.provider.adapter();
       if (state.kind === 'stopping' || state.kind === 'stopped') return true;
@@ -3886,7 +3873,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   private async applyVercelNetworkPolicyOrStop(): Promise<void> {
     if (await this.refreshVercelNetworkPolicy()) return;
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     if (state.kind === 'stopped' || state.kind === 'stopping') return;
     const reason = this.refusedPolicyStopReason();
     await this.platform.dispatch({ type: 'stop-requested', at: Date.now(), reason });
@@ -3901,7 +3888,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       (this.owners.stop.inFlight() && frame.type !== 'session.abort')
     )
       return 'not_connected';
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     if (expectedAllocationId !== undefined && state.allocationId !== expectedAllocationId)
       return 'not_connected';
     const socket = this.owners.wrapper.bound(state);
@@ -3910,7 +3897,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       frame.type === 'session.answer' ? 'answer' : 'abort',
       'sessionId' in frame ? frame.sessionId : undefined
     );
-    if (frame.type === 'session.answer') await this.owners.allocation.touch(Date.now());
+    if (frame.type === 'session.answer')
+      await touchActivity(this.platform, this.owners, Date.now());
     return this.owners.wrapper.send(socket, frame) ? 'sent' : 'not_connected';
   }
 
@@ -4385,7 +4373,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // the Session DO name is `ownerId:sessionId`.
       const ownerId = await this.owners.sessions.owner();
       const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, sessionId);
-      const fence = this.runtimeProxyFenceFor(await this.readAllocation());
+      const fence = this.runtimeProxyFenceFor(await this.owners.allocation.read());
 
       if (fence !== null && (await this.isAdoptedScopeAtFence(route.grant, fence))) {
         const outcome = await this.sendSessionPrepareWithAdoptedScope({
@@ -4454,7 +4442,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           await this.enqueue(async () => {
             if (this.readyRuntimeRetryFlight === pending.connectionId)
               this.readyRuntimeRetryFlight = null;
-            const current = await this.readAllocation();
+            const current = await this.owners.allocation.read();
             if (current.connectionId !== pending.connectionId) return;
             if (routes.length === 0) {
               this.ctx.storage.kv.delete(READY_RUNTIME_RETRY_KEY);
@@ -4491,7 +4479,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (route.state !== 'ready' || grant?.kilo.runtimeProxy === undefined) continue;
       if (deadlines && !deadlines.has(route.sessionId)) continue;
       const shared = await this.enqueue(async () => {
-        const current = await this.readAllocation();
+        const current = await this.owners.allocation.read();
         if (current.kind !== 'connected' || current.connectionId !== fence.connectionId)
           return true;
         if (!(await this.isAdoptedScopeAtFence(grant, fence))) return false;
@@ -4528,7 +4516,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         continue;
       }
       const sent = await this.enqueue(async () => {
-        const current = await this.readAllocation();
+        const current = await this.owners.allocation.read();
         if (current.kind !== 'connected' || current.connectionId !== fence.connectionId)
           return true;
         const latest = await readRoute(this.db, route.sessionId);
@@ -4596,7 +4584,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // A wrapper restart or reallocation during the mint means another task
       // owns the current fence; drop out without failing the attempt it is
       // preparing.
-      const afterMint = this.runtimeProxyFenceFor(await this.readAllocation());
+      const afterMint = this.runtimeProxyFenceFor(await this.owners.allocation.read());
       if (afterMint === null || !sameRuntimeProxyControlBinding(fence, afterMint)) return;
       // A member minted under the current fence is already bound; a member from
       // a superseded fence (wrapper restart or reallocation while the route is
@@ -4620,7 +4608,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return;
         }
         // A restart during the bind supersedes this task too: do not send.
-        const afterBind = this.runtimeProxyFenceFor(await this.readAllocation());
+        const afterBind = this.runtimeProxyFenceFor(await this.owners.allocation.read());
         if (afterBind === null || !sameRuntimeProxyControlBinding(fence, afterBind)) return;
         const refreshed = await readRoute(this.db, sessionId);
         if (!isCurrentPreparingAttempt(refreshed, attemptId)) return;
@@ -4711,7 +4699,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     attemptId: string,
     expectedFence: ControlRuntimeCredentialProxyFence | null
   ): Promise<void> {
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     const socket = this.owners.wrapper.bound(state);
     if (socket === null) return;
     if (snapshotRestorePending(this.db, state.allocationId)) return;
@@ -4762,7 +4750,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const workspaceOwned = requiresSandboxV1(this.db);
     const dispatch = async () => {
       const gitSigning = await this.workspaceGitSigning();
-      const sendState = await this.readAllocation();
+      const sendState = await this.owners.allocation.read();
       if (this.owners.wrapper.bound(sendState) !== socket) return null;
       const sendRoute = await readRoute(this.db, sessionId);
       if (!isCurrentPreparingAttempt(sendRoute, attemptId)) return null;
@@ -4815,7 +4803,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (!isCurrentPreparingAttempt(route, input.attemptId)) return { kind: 'stale' };
       const grant = route.grant;
       if (grant === null || grant.kilo.runtimeProxy === undefined) return { kind: 'stale' };
-      const allocation = await this.readAllocation();
+      const allocation = await this.owners.allocation.read();
       const fence = this.runtimeProxyFenceFor(allocation);
       if (fence === null) return { kind: 'stale' };
       const scopeKey = scopeGrantId(grant);
@@ -5225,7 +5213,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     reason: ControlPlaneFailureReason = 'workspace_setup_failed'
   ): Promise<void> {
     await this.enqueue(async () => {
-      const state = await this.readAllocation();
+      const state = await this.owners.allocation.read();
       await failCurrentAttempt(this.routeContext(state), sessionId, attemptId, reason, stage);
     });
   }
@@ -5275,7 +5263,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     subtype?: ControlPlaneWorkspaceFailureSubtype,
     billingFailure?: CustomerBillingFailure
   ): Promise<void> {
-    const state = await this.readAllocation();
+    const state = await this.owners.allocation.read();
     if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
     if (!retryable) {
       if (reason === 'container_limit_reached' && requiresSandboxV1(this.db)) {
@@ -5319,11 +5307,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async retryAllowed(): Promise<boolean> {
-    return routeRetryAllowed(this.routeContext(await this.readAllocation()));
-  }
-
-  private async readAllocation(): Promise<AllocationState> {
-    return this.allocationRow.read();
+    return routeRetryAllowed(this.routeContext(await this.owners.allocation.read()));
   }
 
   async queueV1ReplayArtifactExpiry(input: {

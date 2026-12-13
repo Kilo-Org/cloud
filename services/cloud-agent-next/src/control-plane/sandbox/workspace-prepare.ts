@@ -27,6 +27,7 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
+import { touchWorkspaceActivity, type WorkspaceTouchOwners } from './allocation-events.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import { mergeWorkspaceEnsure } from './workspace-placement.js';
 import {
@@ -113,14 +114,10 @@ type PrepareDatabase = ReturnType<typeof drizzle>;
  * Each answer is read when it is used.
  */
 export type PrepareOwners = ControlOwners &
-  LaunchOwners & {
+  LaunchOwners &
+  WorkspaceTouchOwners & {
     prepare: WorkspacePrepareState;
     stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
-    allocation: {
-      read(): Promise<AllocationState>;
-      /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
-      touchWorkspace(allocationId: string | null): Promise<void>;
-    };
     /** Fences the workspace disk snapshot: the disk is about to change. */
     snapshots: { fence(reason?: string): void };
     provider: {
@@ -705,7 +702,7 @@ async function runSandboxPrepare(
       disk.owner.workspaceId === completed.workspaceId
     )
       writeWorkspaceSnapshotAllocation(db, { ...disk, prepared: true });
-    if (completed !== null) await owners.allocation.touchWorkspace(state.allocationId);
+    if (completed !== null) await touchWorkspaceActivity(platform, db, owners, state.allocationId);
     return completed;
   });
   if (record === null) {

@@ -99,7 +99,7 @@ export function createAllocation(
 }
 
 /** The allocation's owner: the row's read and its named writes. */
-export type Allocation = ReturnType<typeof createAllocation>;
+type Allocation = ReturnType<typeof createAllocation>;
 
 /** The owners a renewal of the allocation's provider lease asks. */
 type AllocationLeaseOwners = LeaseOwners & ProviderLeaseOwners;

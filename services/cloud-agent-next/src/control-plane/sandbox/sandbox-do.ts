@@ -693,8 +693,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   );
 
   /**
-   * Builds the adapter for a provider pin. Tests install a fake through
-   * `installFakeProvider`, which also replaces the adapter the constructor built.
+   * Builds the adapter for a provider pin. Tests install a fake through `installFakeProvider`,
+   * which also replaces the adapter the sandbox already serves.
    */
   providerFor: (pin: StoredProviderPin) => ProviderAdapter = pin =>
     createProviderAdapter(pin, {

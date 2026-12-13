@@ -194,7 +194,15 @@ const WAKE_NOT_READY: ControlPlaneRequestError = {
 };
 
 /** The first check a preparation or wake fails, and the diagnostic its refusal logs, if any. */
-type Refusal = { diagnostic?: { event: string; reason: string } } & (
+type Refusal = {
+  diagnostic?: {
+    event:
+      | 'sandbox_v1_prepare_refused'
+      | 'sandbox_v1_layers_required'
+      | 'workspace_credential_expired';
+    reason: string;
+  };
+} & (
   | { error: ControlPlaneRequestError }
   /** A plain error the RPC throws: the route answers 500, not a coded refusal. */
   | { fault: string }
@@ -206,12 +214,26 @@ function answerRefusal(
   workspace: WorkspaceSpecRecord,
   refusal: Refusal
 ): { error: ControlPlaneRequestError } {
-  if (refusal.diagnostic !== undefined)
-    logControlDiagnostic(refusal.diagnostic.event, {
+  const { diagnostic } = refusal;
+  if (diagnostic !== undefined) {
+    const fields = {
       sandboxId: platform.sandboxId,
       workspaceId: workspace.workspaceId,
-      reason: refusal.diagnostic.reason,
-    });
+      reason: diagnostic.reason,
+    };
+    // One literal per event, so each stays findable where it is logged.
+    switch (diagnostic.event) {
+      case 'sandbox_v1_prepare_refused':
+        logControlDiagnostic('sandbox_v1_prepare_refused', fields);
+        break;
+      case 'sandbox_v1_layers_required':
+        logControlDiagnostic('sandbox_v1_layers_required', fields);
+        break;
+      case 'workspace_credential_expired':
+        logControlDiagnostic('workspace_credential_expired', fields);
+        break;
+    }
+  }
   if ('fault' in refusal) throw new Error(refusal.fault);
   return { error: refusal.error };
 }

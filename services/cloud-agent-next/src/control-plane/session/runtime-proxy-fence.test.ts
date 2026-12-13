@@ -18,7 +18,7 @@ import {
 import type {
   ControlRuntimeCredentialProxyFenceScope,
   RuntimeProxyScopeViewUnavailableReason,
-} from '../sandbox/sandbox-do.js';
+} from '../sandbox/session-peers.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 
 const { loggerWarnMock, loggerWithFieldsMock } = vi.hoisted(() => ({

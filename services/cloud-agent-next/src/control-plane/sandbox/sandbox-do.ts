@@ -305,7 +305,7 @@ import {
   scopeBackingMatchesGrant,
   selectScopeHandleCandidates,
 } from './scope-handle-resolution.js';
-import { buildScopeGrantView, type ScopeGrantView } from './scope-view.js';
+import { buildScopeGrantView } from './scope-view.js';
 import type { RuntimeProxyGrantIssuance } from '../../runtime-credential-proxy-rpc.js';
 import { readScopeGrantView } from './scope-view-store.js';
 import type { SessionAttachPayload } from '../../shared/sandbox-control-protocol.js';
@@ -532,6 +532,7 @@ import {
   type CloudAgentMcpGrant,
   type ControlPlaneSessionPeer,
   type ControlRuntimeCredentialProxyFence,
+  type ControlRuntimeCredentialProxyFenceScope,
 } from './session-peers.js';
 import { createStatusSockets, openStatusSocket, readStatusSnapshot } from './status-sockets.js';
 import {
@@ -819,15 +820,6 @@ function persistedHandleDeadline(handle: string): number | null {
     ? claims.exp * 1000
     : null;
 }
-/** Why an adopted handle cannot serve the caller's canonical scope view. */
-export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing_canonical_grant';
-
-/** The fence plus, for an adopted handle, the current scope view or the reason it is unavailable. */
-export type ControlRuntimeCredentialProxyFenceScope = ControlRuntimeCredentialProxyFence & {
-  verifiedAllocationId?: string;
-  scopeView?: ScopeGrantView;
-  scopeViewUnavailable?: RuntimeProxyScopeViewUnavailableReason;
-};
 
 /** Why `/api/git-sign` refused to authorize one attempt. Never contains payload data. */
 export type GitCommitSigningDenialReason =

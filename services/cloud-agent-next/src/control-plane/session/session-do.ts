@@ -512,11 +512,11 @@ import {
   type ControlPlanePrepareInputWithSelection,
   type ControlPlaneSandboxSelection,
 } from './sandbox-selection.js';
+import type { GitCommitSigningAuthorization } from '../sandbox/sandbox-do.js';
 import type {
+  ControlRuntimeCredentialProxyFence,
   ControlRuntimeCredentialProxyFenceScope,
-  GitCommitSigningAuthorization,
-} from '../sandbox/sandbox-do.js';
-import type { ControlRuntimeCredentialProxyFence } from '../sandbox/session-peers.js';
+} from '../sandbox/session-peers.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import {
   diagnosticCause,

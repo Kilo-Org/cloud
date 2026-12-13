@@ -40,6 +40,7 @@ import {
   type WorkspaceArtifactsChanged,
 } from './notifications.js';
 import { listRoutes, type RouteDatabase } from './routes.js';
+import type { ScopeGrantView } from './scope-view.js';
 import { worktreeSubscriberKey } from './worktree-changes.js';
 
 const OWNER_KEY = 'control_plane_owner';
@@ -145,6 +146,16 @@ export type ControlRuntimeCredentialProxyFence = {
   connectionId: string;
   connectionOrdinal?: number;
   wrapperInstanceId: string;
+};
+
+/** Why an adopted handle cannot serve the caller's canonical scope view. */
+export type RuntimeProxyScopeViewUnavailableReason = 'scope_mismatch' | 'missing_canonical_grant';
+
+/** The fence plus, for an adopted handle, the current scope view or the reason it is unavailable. */
+export type ControlRuntimeCredentialProxyFenceScope = ControlRuntimeCredentialProxyFence & {
+  verifiedAllocationId?: string;
+  scopeView?: ScopeGrantView;
+  scopeViewUnavailable?: RuntimeProxyScopeViewUnavailableReason;
 };
 
 /**

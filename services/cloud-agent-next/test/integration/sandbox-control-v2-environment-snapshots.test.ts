@@ -40,7 +40,7 @@ import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
-import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
+import { installFakeProvider, seedAllocation, setTimers } from './helpers/sandbox-control.js';
 
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
 const KILO_SESSION = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -159,6 +159,8 @@ type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
   .SANDBOX_CONTROL;
 
+type LaunchScript = (options: ProviderLaunchOptions | undefined) => Promise<ProviderLaunchResult>;
+
 type FakeProvider = {
   adapter: ProviderAdapter;
   adapterFor: (allocationName: string) => ProviderAdapter;
@@ -168,6 +170,7 @@ type FakeProvider = {
   launchCommands: ProviderStartupCommand[];
   launchOptions: Array<ProviderLaunchOptions | undefined>;
   launchDeadlines: Array<number | undefined>;
+  launchDiagnostics: Array<ProviderLaunchOptions['snapshotDiagnostic']>;
   launchRefs: string[];
   stopRefs: Array<string | null>;
   stopMismatches: Array<{ boundName: string; ref: string | null }>;
@@ -187,7 +190,8 @@ function createFakeProvider(
     holdCreateIndex?: number;
     holdStop?: boolean;
     launchError?: Error;
-    launches?: Array<ProviderLaunchResult | Error>;
+    /** The answer to each launch in turn; a function answers as it likes. */
+    launches?: Array<ProviderLaunchResult | Error | LaunchScript>;
     creates?: Array<{ snapshotFailed?: true } | { unresolved: true } | undefined>;
     createErrors?: Array<Error | undefined>;
     createErrorsBeforeRef?: Array<Error | undefined>;
@@ -196,6 +200,8 @@ function createFakeProvider(
     vercel?: boolean;
     events?: string[];
     stopResult?: StopResult;
+    /** The answer to each stop in turn, before `stopResult`; a function answers as it likes. */
+    stops?: Array<StopResult | (() => Promise<StopResult>)>;
     stopError?: Error;
     stopDelayMs?: number;
   } = {}
@@ -212,6 +218,7 @@ function createFakeProvider(
     launchCommands: [],
     launchOptions: [],
     launchDeadlines: [],
+    launchDiagnostics: [],
     launchRefs: [],
     stopRefs: [],
     stopMismatches: [],
@@ -262,6 +269,7 @@ function createFakeProvider(
       }
       provider.launchOptions.push(launchOptions === undefined ? undefined : recordedOptions);
       provider.launchDeadlines.push(deadlineAt);
+      provider.launchDiagnostics.push(snapshotDiagnostic);
       provider.launchRefs.push(ref);
       if (options.launchError !== undefined) throw options.launchError;
       if (provider.launchHold) {
@@ -271,6 +279,7 @@ function createFakeProvider(
       }
       const result = options.launches?.[launchIndex];
       if (result instanceof Error) throw result;
+      if (typeof result === 'function') return result(launchOptions);
       return result ?? { startSource: options.startSource ?? 'image' };
     },
     async observe(ref, intent) {
@@ -287,6 +296,7 @@ function createFakeProvider(
       return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
     },
     async stop(ref) {
+      const stopIndex = provider.stopRefs.length;
       provider.stopRefs.push(ref);
       if (options.stopError) throw options.stopError;
       if (options.stopDelayMs) {
@@ -297,7 +307,9 @@ function createFakeProvider(
           releaseStop = resolve;
         });
       }
-      return options.stopResult ?? 'terminal';
+      const scripted = options.stops?.[stopIndex];
+      if (typeof scripted === 'function') return scripted();
+      return scripted ?? options.stopResult ?? 'terminal';
     },
     async ensureLeaseAtLeast() {},
     async logs() {
@@ -714,7 +726,7 @@ describe('environment snapshot launch', () => {
       stopError: scenario.stopError,
     });
     const { stub, peer } = await setup('sbx__repo_retry_stop_failed', provider);
-    // The repeated stop is covered by unit tests; one attempt keeps this test fast.
+    // The repeated stop is the unit test of snapshot-start.ts; one attempt keeps this test fast.
     await runInDurableObject(stub, instance => {
       setTimers(instance, { snapshotRetryStopMs: 0 });
     });
@@ -729,6 +741,7 @@ describe('environment snapshot launch', () => {
         reason: 'stop_failed',
         errorName: scenario.errorName,
         cause: scenario.cause,
+        launchFailureStage: 'provider_rejection',
         launchErrorName: 'TypeError',
         launchCause: 'provider_rejected_start',
         attempt: 1,
@@ -1042,6 +1055,509 @@ describe('environment snapshot launch', () => {
   });
 });
 
+/**
+ * Holds `Date.now()` still unless the test or a fake moves it, so a launch's measured durations,
+ * deadlines and start times are exact. Real timers still run.
+ */
+function holdClock() {
+  let now = Date.now();
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  return {
+    get now() {
+      return now;
+    },
+    advance(ms: number) {
+      now += ms;
+    },
+    set(at: number) {
+      now = at;
+    },
+  };
+}
+
+/** A launch that never answers and spends its whole bound, so the DO's own deadline ends it. */
+function hangToDeadline(clock: ReturnType<typeof holdClock>): LaunchScript {
+  return async options => {
+    if (options?.deadlineAt === undefined) throw new Error('launch has no deadline');
+    clock.set(options.deadlineAt);
+    return new Promise<never>(() => {});
+  };
+}
+
+function diagnostics(fields: { mock: { calls: Array<[Record<string, unknown>]> } }, event: string) {
+  return fields.mock.calls
+    .map(([record]) => record)
+    .filter(record => record.diagnosticEvent === event);
+}
+
+/** The stops the DO sends to clean up a failed launch, as opposed to stopping the allocation. */
+function cleanupStops(fields: { mock: { calls: Array<[Record<string, unknown>]> } }) {
+  return diagnostics(fields, 'stop_origin').filter(record => record.origin === 'cleanup');
+}
+
+const STOP_ATTEMPT_MS = CONTROL_PLANE_TIMERS.sandbox.providerStopAttemptMs;
+
+describe('environment snapshot launch retry diagnostics', () => {
+  it('times each restore attempt separately from the stop between attempts', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const clock = holdClock();
+    const provider = createFakeProvider({
+      launches: [
+        async () => {
+          clock.advance(120);
+          return { startSource: 'repository', snapshotFailed: true };
+        },
+        async () => {
+          clock.advance(230);
+          return { startSource: 'repository' };
+        },
+      ],
+      stops: [
+        async () => {
+          clock.advance(500);
+          return 'terminal';
+        },
+      ],
+    });
+    const { stub } = await setup('sbx__snapshot_attempt_timing', provider);
+    await stub.prepare(prepareInput(BUILD));
+    await waitFor(() =>
+      expect(diagnostics(fields, 'snapshot_restore_attempt_finished')).toHaveLength(2)
+    );
+
+    const allocationId = provider.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+    expect(diagnostics(fields, 'snapshot_restore_attempt_finished')).toEqual([
+      expect.objectContaining({
+        allocationId,
+        stage: 'provider_launch',
+        snapshotKind: 'environment',
+        attempt: 1,
+        durationMs: 120,
+        outcome: 'failed',
+        reason: 'transient',
+        willRetry: true,
+      }),
+      expect.objectContaining({
+        allocationId,
+        stage: 'provider_launch',
+        snapshotKind: 'environment',
+        attempt: 2,
+        durationMs: 230,
+        outcome: 'restored',
+        willRetry: false,
+      }),
+    ]);
+  });
+
+  it.each([
+    {
+      name: 'DO launch deadline without a provider error',
+      launch: hangToDeadline,
+      launchFailureStage: 'launch_deadline',
+      launchErrorName: 'Error',
+      launchCause: 'Sandbox_launch_timed_out',
+    },
+    {
+      name: 'provider rejection before snapshot classification',
+      launch:
+        (clock: ReturnType<typeof holdClock>): LaunchScript =>
+        async () => {
+          clock.advance(1_000);
+          throw Object.assign(new Error('provider rejected start'), {
+            name: 'ProviderRejectionError',
+          });
+        },
+      launchFailureStage: 'provider_rejection',
+      launchErrorName: 'ProviderRejectionError',
+      launchCause: 'provider_rejected_start',
+    },
+    {
+      name: 'transient snapshot failure',
+      launch: (): LaunchScript => async () => ({ startSource: 'repository', snapshotFailed: true }),
+      launchFailureStage: 'provider_snapshot',
+      launchErrorName: 'unknown',
+      launchCause: 'transient',
+    },
+  ])(
+    'records one failure and the blocked stage when the stop after $name fails',
+    async scenario => {
+      const fields = vi.spyOn(logger, 'withFields');
+      const clock = holdClock();
+      let launchEndedAt = 0;
+      const launch = scenario.launch(clock);
+      const provider = createFakeProvider({
+        launches: [
+          options => {
+            const result = launch(options);
+            launchEndedAt = clock.now;
+            return result;
+          },
+        ],
+        // The stop uses its whole attempt bound and is not confirmed.
+        stops: [
+          async () => {
+            clock.advance(STOP_ATTEMPT_MS);
+            return 'retryable';
+          },
+        ],
+      });
+      const sandboxId = `sbx__snapshot_stop_failed_${scenario.launchFailureStage}`;
+      const { stub, peer } = await setup(sandboxId, provider);
+      // One stop attempt: the repeated stop is the unit test of snapshot-start.ts.
+      await runInDurableObject(stub, instance => setTimers(instance, { snapshotRetryStopMs: 0 }));
+      await stub.prepare(prepareInput(BUILD));
+      await waitForFailed(peer);
+      await waitFor(() => expect(diagnostics(fields, 'snapshot_start_blocked')).toHaveLength(1));
+
+      const startedAt = provider.launchDiagnostics[0]?.startedAt ?? NaN;
+      expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual([
+        expect.objectContaining({
+          sandboxId,
+          allocationId: provider.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID,
+          source: 'environment',
+          failureStage: 'retry_stop',
+          reason: 'stop_failed',
+          errorName: 'none',
+          cause: 'stop_not_confirmed',
+          launchFailureStage: scenario.launchFailureStage,
+          launchErrorName: scenario.launchErrorName,
+          launchCause: scenario.launchCause,
+          attempt: 1,
+          elapsedMs: launchEndedAt - startedAt + STOP_ATTEMPT_MS,
+        }),
+      ]);
+      expect(diagnostics(fields, 'snapshot_start_blocked')).toEqual([
+        expect.objectContaining({
+          reason: 'environment_snapshot_start_failed',
+          failureStage: 'retry_stop',
+          errorName: 'none',
+          cause: 'stop_not_confirmed',
+        }),
+      ]);
+      expect(provider.launchEnvs).toHaveLength(1);
+      expect(cleanupStops(fields)).toHaveLength(1);
+      expect(environmentSnapshotDetails(peer)).not.toContain('Retrying the snapshot start');
+    }
+  );
+
+  it('gives a retry after a DO launch deadline its own deadline and startup command', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const clock = holdClock();
+    const provider = createFakeProvider({
+      launches: [hangToDeadline(clock), hangToDeadline(clock)],
+    });
+    const { stub, peer } = await setup('sbx__snapshot_deadline_retry', provider);
+    await stub.prepare(prepareInput(BUILD));
+    await waitForFailed(peer);
+
+    const [firstDeadline, retryDeadline] = provider.launchDeadlines;
+    if (firstDeadline === undefined) throw new Error('Missing the first launch deadline');
+    expect(retryDeadline).toBe(firstDeadline + DEADLINE_MS.repositoryStartup);
+    const firstConnect = CONTROL_PLANE_TIMERS.sandbox.wrapperFirstConnectMs;
+    expect(provider.launchCommands[0]?.argv.join('\n')).toContain(
+      String(firstDeadline + firstConnect)
+    );
+    expect(provider.launchCommands[1]?.argv.join('\n')).toContain(
+      String(firstDeadline + DEADLINE_MS.repositoryStartup + firstConnect)
+    );
+    expect(cleanupStops(fields)).toHaveLength(1);
+    expect(environmentSnapshotDetails(peer)).toContain('Retrying the snapshot start');
+    const allocationId = provider.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+    expect(diagnostics(fields, 'snapshot_launch_retry')).toEqual([
+      expect.objectContaining({
+        allocationId,
+        attempt: 2,
+        previousDeadlineAt: firstDeadline,
+        deadlineAt: retryDeadline,
+      }),
+    ]);
+    const startedAt = provider.launchDiagnostics[0]?.startedAt ?? NaN;
+    expect(
+      diagnostics(fields, 'snapshot_launch_failed').map(record => [
+        record.attempt,
+        record.failureStage,
+        record.elapsedMs,
+      ])
+    ).toEqual([
+      [1, 'launch_deadline', firstDeadline - startedAt],
+      [2, 'launch_deadline', DEADLINE_MS.repositoryStartup],
+    ]);
+  });
+
+  it('measures a short retry separately from a timed-out first attempt and its stop', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const clock = holdClock();
+    const provider = createFakeProvider({
+      launches: [
+        hangToDeadline(clock),
+        async () => {
+          clock.advance(1_000);
+          throw new TypeError('provider rejected retry');
+        },
+      ],
+      stops: [
+        async () => {
+          clock.advance(10_000);
+          return 'terminal';
+        },
+      ],
+    });
+    const { stub, peer } = await setup('sbx__snapshot_short_retry', provider);
+    await stub.prepare(prepareInput(BUILD));
+    await waitForFailed(peer);
+
+    const allocationId = provider.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+    const [first, second] = provider.launchDiagnostics;
+    const firstDeadline = provider.launchDeadlines[0] ?? NaN;
+    expect(first).toEqual({
+      allocationId,
+      source: 'environment',
+      attempt: 1,
+      startedAt: first?.startedAt,
+    });
+    expect(second).toEqual({
+      allocationId,
+      source: 'environment',
+      attempt: 2,
+      startedAt: firstDeadline + 10_000,
+    });
+    expect(diagnostics(fields, 'snapshot_launch_failed').filter(r => r.attempt === 2)).toEqual([
+      expect.objectContaining({ failureStage: 'provider_rejection', elapsedMs: 1_000 }),
+    ]);
+  });
+
+  it('keeps the same snapshot and gives the bounded second attempt its own deadline', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const clock = holdClock();
+    const provider = createFakeProvider({
+      launches: [new TypeError('provider rejected start'), { startSource: 'repository' }],
+    });
+    const lookup = fakeEnvironmentBuild();
+    const { stub } = await setup('sbx__snapshot_bounded_retry', provider, {
+      ENVIRONMENT_BUILD: {
+        getByName: () => ({
+          // The lookup runs after the create set the first deadline; a second passes in it, so
+          // a retry that reused that deadline would differ from one given its own.
+          resolveSnapshot: async (input: unknown) => {
+            clock.advance(1_000);
+            return lookup.namespace.getByName().resolveSnapshot(input);
+          },
+        }),
+      },
+    });
+    await stub.prepare(prepareInput(BUILD));
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('starting'));
+
+    const allocationId = provider.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+    expect(provider.launchEnvs).toHaveLength(2);
+    expect(cleanupStops(fields)).toHaveLength(1);
+    expect(provider.launchOptions.map(option => option?.snapshot)).toEqual([SNAPSHOT, SNAPSHOT]);
+    expect(provider.launchDeadlines).toEqual([
+      clock.now - 1_000 + DEADLINE_MS.repositoryStartup,
+      clock.now + DEADLINE_MS.repositoryStartup,
+    ]);
+    expect(provider.launchDiagnostics).toEqual([
+      { allocationId, source: 'environment', attempt: 1, startedAt: clock.now },
+      { allocationId, source: 'environment', attempt: 2, startedAt: clock.now },
+    ]);
+    expect(diagnostics(fields, 'snapshot_launch_failed')).toHaveLength(1);
+  });
+
+  it('records a deadline that passes before the retry reaches the provider', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const clock = holdClock();
+    let relaunching = false;
+    const provider = createFakeProvider({
+      launches: [
+        async () => {
+          relaunching = true;
+          throw new TypeError('provider rejected start');
+        },
+      ],
+    });
+    const { stub, peer } = await setup('sbx__snapshot_retry_deadline', provider, {
+      ...WITH_SNAPSHOT,
+      RUNTIME_RELEASE_BUCKET: {
+        async head() {
+          // The retry's runtime read takes the retry's whole bound, so the deadline passes
+          // after the startup command is built and before the provider is called.
+          if (relaunching) clock.advance(DEADLINE_MS.repositoryStartup);
+          relaunching = false;
+          return { size: 1 };
+        },
+      },
+    });
+    await stub.prepare(prepareInput(BUILD));
+    await waitForFailed(peer);
+    await waitFor(() => expect(diagnostics(fields, 'snapshot_start_blocked')).toHaveLength(1));
+
+    expect(provider.launchEnvs).toHaveLength(1);
+    expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual([
+      expect.objectContaining({ failureStage: 'provider_rejection', attempt: 1 }),
+      expect.objectContaining({
+        failureStage: 'launch_deadline',
+        reason: 'launch_deadline',
+        errorName: 'Error',
+        cause: 'Sandbox_launch_timed_out',
+        attempt: 2,
+        elapsedMs: 0,
+      }),
+    ]);
+    expect(diagnostics(fields, 'snapshot_start_blocked')).toEqual([
+      expect.objectContaining({ failureStage: 'launch_deadline', attempt: 2 }),
+    ]);
+  });
+
+  it('records the ownership race during retry without stopping or relaunching', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const sandboxId = 'sbx__snapshot_owned_during_launch';
+    const provider = createFakeProvider({
+      holdLaunch: true,
+      launches: [new TypeError('provider rejected start')],
+    });
+    const { stub } = await setup(sandboxId, provider);
+    await stub.prepare(prepareInput(BUILD));
+    // The wrapper connects while the launch is in flight, then the launch fails.
+    const { wrapper } = await connect(sandboxId, provider);
+    await releaseHeld(stub, () => provider.releaseLaunch());
+    await prepareFrameOf(wrapper);
+
+    expect(provider.stopRefs).toEqual([]);
+    expect(provider.launchEnvs).toHaveLength(1);
+    expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual([
+      expect.objectContaining({
+        failureStage: 'allocation_owned',
+        reason: 'allocation_owned',
+        errorName: 'TypeError',
+        cause: 'provider_rejected_start',
+      }),
+    ]);
+  });
+
+  it.each([
+    { name: 'confirmed', stopResult: 'terminal' as const },
+    { name: 'unconfirmed', stopResult: 'retryable' as const },
+  ])(
+    'does not relaunch when a wrapper takes the allocation during a $name stop',
+    async ({ name, stopResult }) => {
+      const fields = vi.spyOn(logger, 'withFields');
+      const sandboxId = `sbx__snapshot_owned_during_stop_${name}`;
+      const provider = createFakeProvider({
+        launches: [new TypeError('provider rejected start')],
+        holdStop: true,
+        stopResult,
+      });
+      const { stub, peer } = await setup(sandboxId, provider);
+      await runInDurableObject(stub, instance =>
+        setTimers(instance, { providerStopLadderMs: [0] })
+      );
+      await stub.prepare(prepareInput(BUILD));
+      await waitFor(() => expect(provider.stopRefs).toHaveLength(1));
+      const { wrapper } = await connect(sandboxId, provider);
+      await releaseHeld(stub, () => provider.releaseStop());
+      await prepareFrameOf(wrapper);
+
+      // A confirmed stop finds the wrapper when the retry would move the deadline; an
+      // unconfirmed one finds it before the next stop.
+      expect(provider.stopRefs).toHaveLength(1);
+      expect(provider.launchEnvs).toHaveLength(1);
+      expect(environmentSnapshotDetails(peer)).not.toContain('Retrying the snapshot start');
+      expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual([
+        expect.objectContaining({
+          failureStage: 'allocation_owned',
+          reason: 'allocation_owned',
+          attempt: 1,
+        }),
+      ]);
+    }
+  );
+
+  it('does not dispatch a launch or stop when the wrapper is already connected', async () => {
+    const sandboxId = 'sbx__snapshot_connected_before_launch';
+    const provider = createFakeProvider();
+    let sandbox: { instance: SandboxControlV2; state: DurableObjectState } | undefined;
+    const lookups = fakeEnvironmentBuild();
+    const { stub } = await setup(sandboxId, provider, {
+      ENVIRONMENT_BUILD: {
+        getByName: () => ({
+          // The snapshot lookup runs after the create; a wrapper is connected when it answers.
+          resolveSnapshot: async (input: unknown) => {
+            if (sandbox === undefined) throw new Error('Missing the sandbox');
+            const {
+              provider: _provider,
+              configuration: _configuration,
+              ...current
+            } = await sandbox.instance.getAllocationState();
+            seedAllocation(sandbox.state, {
+              ...current,
+              kind: 'connected',
+              connectionId: 'connection-early',
+              wrapperId: 'wr_early',
+              lastFrameAt: Date.now(),
+            });
+            return lookups.namespace.getByName().resolveSnapshot(input);
+          },
+        }),
+      },
+    });
+    await runInDurableObject(stub, (instance, state) => {
+      sandbox = { instance, state };
+    });
+    await stub.prepare(prepareInput(BUILD));
+    await waitFor(() => expect(lookups.lookups).toHaveLength(1));
+    await waitFor(async () =>
+      expect(await readLaunchRecord(stub)).toMatchObject({ startSource: 'repository' })
+    );
+
+    expect(provider.createIntents).toHaveLength(1);
+    expect(provider.launchEnvs).toEqual([]);
+    expect(provider.stopRefs).toEqual([]);
+    expect((await stub.getAllocationState()).kind).toBe('connected');
+  });
+
+  it('repeats an unconfirmed stop and retries the launch once the stop is confirmed', async () => {
+    const provider = createFakeProvider({
+      launches: [new TypeError('provider rejected start'), { startSource: 'repository' }],
+      stops: ['retryable', 'retryable'],
+    });
+    const { stub, peer } = await setup('sbx__snapshot_stop_repeated', provider);
+    await runInDurableObject(stub, instance => setTimers(instance, { providerStopLadderMs: [0] }));
+    await stub.prepare(prepareInput(BUILD));
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('starting'));
+
+    expect(provider.stopRefs).toHaveLength(3);
+    // The wait shows once, after the first unconfirmed stop.
+    const details = environmentSnapshotDetails(peer);
+    expect(
+      details.filter(detail => detail === 'Waiting for the failed sandbox to stop')
+    ).toHaveLength(1);
+    expect(details.filter(detail => detail === 'Retrying the snapshot start')).toHaveLength(1);
+    expect(provider.launchEnvs).toHaveLength(2);
+  });
+
+  it('bounds and sanitizes provider error names and causes', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const rejection = () =>
+      Object.assign(new Error('provider rejected start '.repeat(100)), {
+        name: 'Provider Error '.repeat(100),
+      });
+    const provider = createFakeProvider({ launches: [rejection(), rejection()] });
+    const { stub, peer } = await setup('sbx__snapshot_error_bounds', provider);
+    await stub.prepare(prepareInput(BUILD));
+    await waitForFailed(peer);
+
+    expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual(
+      [1, 2].map(attempt =>
+        expect.objectContaining({
+          attempt,
+          errorName: 'Provider_Error_'.repeat(100).slice(0, 128),
+          cause: 'provider_rejected_start_'.repeat(100).slice(0, 128),
+        })
+      )
+    );
+  });
+});
+
 describe('environment snapshot session preparation', () => {
   it('delivers queued messages once and attaches the command failure note to the first prompt', async () => {
     const diagnostics = vi.spyOn(logger, 'withFields');
@@ -1351,6 +1867,7 @@ describe('Vercel BYOC environment snapshot restore', () => {
   });
 
   it('recreates from the same Vercel snapshot after a transient launch failure', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
     const sandboxId = 'sbx__vercel_snapshot_launch_retry';
     const provider = createFakeProvider({
       vercel: true,
@@ -1363,6 +1880,19 @@ describe('Vercel BYOC environment snapshot restore', () => {
     await stub.prepare({ ...prepareInput(BUILD), sandboxSelection: VERCEL_SELECTION });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     await waitFor(async () => expect((await stub.getAllocationState()).providerRef).toBeNull());
+    // A snapshot that started at create is not stopped and relaunched: the launch error reaches
+    // the create failure unchanged, which stops the sandbox once.
+    expect(provider.launchEnvs).toHaveLength(1);
+    expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual([]);
+    expect(diagnostics(fields, 'snapshot_launch_retry')).toEqual([]);
+    expect(diagnostics(fields, 'create_failed')).toEqual([
+      expect.objectContaining({
+        stage: 'launch',
+        errorName: 'Error',
+        cause: 'temporary_command_request_failure',
+      }),
+    ]);
+    expect(cleanupStops(fields)).toHaveLength(1);
     await runInDurableObject(stub, async (instance, state) => {
       const db = drizzle(state.storage, { logger: false });
       await db

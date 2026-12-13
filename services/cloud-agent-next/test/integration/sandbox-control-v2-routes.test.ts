@@ -690,6 +690,9 @@ describe('SandboxControlV2 routes and forwarding', () => {
   });
 
   it('bounds flood retention while heartbeat, reconnect, alarm and physical stop bypass a held peer', async () => {
+    const floodBatches = 20;
+    // Each flood batch's text starts with its index, so the peer can tell which ones it got.
+    const chunk = (index: number) => `${index}:`.padEnd(500_000, 'x');
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
@@ -703,20 +706,26 @@ describe('SandboxControlV2 routes and forwarding', () => {
     );
     let release: (() => void) | undefined;
     let entered = false;
-    // Characters of event text the peer received; the first batch waits for `release`.
+    // The flood batches the peer received after the held first batch, and their text.
+    const delivered: number[] = [];
     let deliveredText = 0;
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => ({
         ...peer.forSession(sessionId),
         onEvents: async notification => {
-          for (const event of notification.events) {
-            deliveredText += String(event.properties.text ?? '').length;
+          if (!entered) {
+            entered = true;
+            await new Promise<void>(resolve => {
+              release = resolve;
+            });
+            return;
           }
-          if (entered) return;
-          entered = true;
-          await new Promise<void>(resolve => {
-            release = resolve;
-          });
+          for (const event of notification.events) {
+            const text = String(event.properties.text ?? '');
+            if (text === 'held') continue;
+            delivered.push(Number(text.slice(0, text.indexOf(':'))));
+            deliveredText += text.length;
+          }
         },
       });
     });
@@ -728,12 +737,11 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
     await waitFor(() => expect(entered).toBe(true));
     // A flood larger than the retained-bytes bound queues behind the held batch.
-    const chunk = 'x'.repeat(500_000);
-    for (let index = 0; index < 20; index++) {
+    for (let index = 0; index < floodBatches; index++) {
       wrapper.send({
         type: 'session.events',
         sessionId: SESSION,
-        events: [{ type: 'text', properties: { text: chunk } }],
+        events: [{ type: 'text', properties: { text: chunk(index) } }],
       });
     }
     const before = await readState(stub);
@@ -754,13 +762,21 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await waitFor(() => expect(provider.stopCalls).toHaveLength(1), { timeout: 500 });
     expect((await readState(stub)).kind).toBe('stopped');
     await releaseGate(stub, () => release?.());
-    // The bound dropped the oldest flood batches, and the peer never got more than it retains.
-    await waitFor(
-      () =>
-        expect(notificationLosses(fields)).toContainEqual(
-          expect.objectContaining({ cause: 'capacity' })
-        ),
-      { timeout: 5_000 }
+    // The bound dropped the oldest flood batches and kept the newest, which reach the peer once
+    // it answers: every batch is delivered or counted lost, and the peer never got more than the
+    // bound retains. The cap on retained entries is in notifications.test.ts, since a flood that
+    // reaches it would need over a thousand frames.
+    const capacityLost = () =>
+      notificationLosses(fields)
+        .filter(loss => loss.cause === 'capacity')
+        .reduce((sum, loss) => sum + Number(loss.eventCount), 0);
+    await waitFor(() => expect(delivered.length + capacityLost()).toBe(floodBatches), {
+      timeout: 5_000,
+    });
+    expect(capacityLost()).toBeGreaterThan(0);
+    expect(delivered.length).toBeGreaterThan(0);
+    expect(delivered).toEqual(
+      Array.from({ length: delivered.length }, (_, index) => capacityLost() + index)
     );
     expect(deliveredText).toBeLessThanOrEqual(SANDBOX_NOTIFICATION_LIMITS.bytes);
     wrapper.close();

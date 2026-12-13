@@ -732,12 +732,19 @@ type WorkspaceProviderLease = {
  * The v1 workspace lease: when compute admission is next checked, the provider lease last
  * confirmed for an allocation with its retry window, and the one check in flight.
  */
-function createWorkspaceLeaseState(kv: DurableObjectStorage['kv']) {
+function createWorkspaceLeaseState(
+  kv: DurableObjectStorage['kv'],
+  admit: (
+    input: Parameters<typeof admitWorkspaceCompute>[0]
+  ) => ReturnType<typeof admitWorkspaceCompute>
+) {
   let flight: { allocationId: string; renew: boolean; promise: Promise<void> } | null = null;
   const scheduleCheck = (at: number): void => {
     kv.put(COMPUTE_ADMISSION_CHECK_KEY, at);
   };
   return {
+    /** Asks billing whether the workspace's owner may run compute now. */
+    admit,
     /** When compute admission is next checked; undefined until a check is scheduled. */
     nextCheckAt: (): number | undefined => kv.get<number>(COMPUTE_ADMISSION_CHECK_KEY),
     scheduleCheck,
@@ -831,6 +838,194 @@ function workspaceTick(facts: {
     recheckLease: due && !facts.stopping,
     idleStop: facts.idleDue,
   };
+}
+
+type WorkspaceLeaseState = ReturnType<typeof createWorkspaceLeaseState>;
+
+type LeaseDatabase = ReturnType<typeof drizzle>;
+
+/** The owners a lease check asks, besides those the stop it may start asks. */
+type LeaseOwners = Parameters<typeof startWorkspaceStop>[2] & {
+  lease: WorkspaceLeaseState;
+  provider: { adapter(): ProviderAdapter; leaseMs(): number };
+};
+
+/**
+ * The authoritative compute-admission recheck inside the DO. It reads the persisted placement
+ * and payer and re-proves the rollout, the live account and the entitlement immediately before
+ * physical compute is created, resumed or its grants renewed, so a queued send, an alarm flush
+ * or a paid-to-free downgrade cannot start compute the API would refuse.
+ */
+async function workspaceComputeAdmission(
+  platform: Platform,
+  owners: Pick<LeaseOwners, 'lease' | 'workspace'>
+) {
+  const workspace = owners.workspace.spec();
+  if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true } as const;
+  const result = await owners.lease.admit({
+    env: platform.env(),
+    owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
+    providerBinding: workspace.spec.providerBinding,
+    allocation: workspace.spec.allocation,
+  });
+  if (!result.ok) {
+    logControlDiagnostic(
+      'sandbox_v1_compute_refused',
+      { sandboxId: platform.sandboxId, reason: result.reason },
+      'warn'
+    );
+  }
+  return result;
+}
+
+/**
+ * Renews a connected allocation's provider lease on activity. While a retry window is open, the
+ * scheduled check renews instead; the check stores the window and its time together.
+ */
+async function renewWorkspaceLease(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: LeaseOwners,
+  state: AllocationState
+): Promise<void> {
+  if (
+    owners.lease.read(state.allocationId)?.retryUntil !== undefined &&
+    Date.now() < (owners.lease.nextCheckAt() ?? Infinity)
+  )
+    return;
+  await recheckWorkspaceLease(platform, db, owners, state, true);
+}
+
+/**
+ * Rechecks compute admission for the allocation and renews its provider lease when it is due, or
+ * when `renew`. Joins the check in flight for the same allocation. A denied admission, or a retry
+ * window that runs out, stops the workspace.
+ */
+function recheckWorkspaceLease(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: LeaseOwners,
+  state: AllocationState,
+  renew = false
+): Promise<void> {
+  if (state.allocationId === null || state.providerRef === null || owners.stop.inFlight())
+    return Promise.resolve();
+  const { allocationId, providerRef } = state;
+  return owners.lease.join(allocationId, renew, async request => {
+    try {
+      await checkWorkspaceLease(platform, db, owners, allocationId, request, providerRef);
+    } catch (error) {
+      logControlDiagnostic(
+        'lease_renewal_failed',
+        {
+          allocationId,
+          reason: 'admission_check_failed',
+          errorName: error instanceof Error ? error.name : 'unknown',
+        },
+        'warn'
+      );
+    }
+  });
+}
+
+async function checkWorkspaceLease(
+  platform: Platform,
+  db: LeaseDatabase,
+  owners: LeaseOwners,
+  allocationId: string,
+  request: { readonly renew: boolean },
+  providerRef: string
+): Promise<void> {
+  const startedAt = Date.now();
+  const lease = owners.lease.read(allocationId) ?? { allocationId };
+  // Keep time for the normal disk capture and stop after the last confirmed lease.
+  const stopBy =
+    lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
+  const admission = await withTimeout(
+    workspaceComputeAdmission(platform, owners),
+    COMPUTE_ADMISSION_TIMEOUT_MS,
+    'Compute admission timed out'
+  ).catch(() => {
+    logControlDiagnostic(
+      'sandbox_v1_compute_refused',
+      { reason: 'entitlement_check_unavailable' },
+      'warn'
+    );
+    return { ok: false, retryable: true } as const;
+  });
+  let expiresAt = lease.expiresAt;
+  let unavailable = !admission.ok && admission.retryable === true;
+  const current = await owners.allocation.read();
+  if (
+    current.kind !== 'connected' ||
+    current.allocationId !== allocationId ||
+    current.providerRef !== providerRef ||
+    owners.stop.inFlight()
+  )
+    return;
+  if (
+    admission.ok &&
+    (request.renew ||
+      expiresAt === undefined ||
+      lease.retryUntil !== undefined ||
+      stopBy <= startedAt + COMPUTE_ADMISSION_INTERVAL_MS)
+  ) {
+    const leaseMs = owners.provider.leaseMs();
+    const renewalStartedAt = Date.now();
+    const renewed = await withTimeout(
+      owners.provider.adapter().ensureLeaseAtLeast(providerRef, leaseMs),
+      COMPUTE_ADMISSION_TIMEOUT_MS,
+      'Sandbox lease renewal timed out'
+    ).then(
+      () => true,
+      () => false
+    );
+    if (renewed) {
+      expiresAt = Math.max(expiresAt ?? 0, renewalStartedAt + leaseMs);
+    } else {
+      unavailable = true;
+      logControlDiagnostic(
+        'lease_renewal_failed',
+        { allocationId, reason: 'provider_unavailable' },
+        'warn'
+      );
+    }
+  }
+  await platform.enqueue(async () => {
+    const latest = await owners.allocation.read();
+    if (
+      latest.kind !== 'connected' ||
+      latest.allocationId !== allocationId ||
+      latest.providerRef !== providerRef ||
+      !owners.workspace.mutable()
+    )
+      return;
+    const now = Date.now();
+    const retryUntil = unavailable
+      ? (lease.retryUntil ?? Math.min(startedAt + COMPUTE_ADMISSION_RETRY_WINDOW_MS, stopBy))
+      : undefined;
+    owners.lease.write({ allocationId, expiresAt, retryUntil });
+    const stop =
+      (!admission.ok && !admission.retryable) || (retryUntil !== undefined && now >= retryUntil);
+    const checkAt = stop
+      ? now + COMPUTE_ADMISSION_RETRY_MS
+      : retryUntil === undefined
+        ? Math.min(
+            now + COMPUTE_ADMISSION_INTERVAL_MS,
+            (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
+          )
+        : Math.min(now + COMPUTE_ADMISSION_RETRY_MS, retryUntil);
+    owners.lease.scheduleCheck(checkAt);
+    if (stop) {
+      logControlDiagnostic('sandbox_v1_compute_stop_requested', {
+        allocationId,
+        reason: retryUntil === undefined ? 'entitlement_denied' : 'lease_retry_exhausted',
+      });
+      // Before the alarm is rearmed: the alarm time depends on the stop in flight.
+      platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'lease', allocationId }));
+    }
+    await platform.reschedule();
+  });
 }
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
@@ -1579,7 +1774,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
     },
     stop: createWorkspaceStopState(this.ctx.storage),
-    lease: createWorkspaceLeaseState(this.ctx.storage.kv),
+    lease: createWorkspaceLeaseState(this.ctx.storage.kv, input => this.computeAdmissionFor(input)),
     io: {
       request: (
         frame: ControlPlaneSandboxRequestFrame,
@@ -3059,7 +3254,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         workspace.spec.owner.userId !== scope.ownerId ||
         workspace.spec.owner.orgId !== scope.organizationId ||
         workspace.desiredState !== 'ready' ||
-        !(await this.v1ComputeAdmitted())
+        !(await workspaceComputeAdmission(this.platform, this.owners)).ok
       )
         return { status: 'not_running' };
     } else if (!hasPreviewWorkspaceBinding(await listRoutes(this.db), scope)) {
@@ -4767,7 +4962,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (tick.kind === 'connected') {
           if (tick.scheduleCheckAt !== undefined)
             this.owners.lease.scheduleCheck(tick.scheduleCheckAt);
-          if (tick.recheckLease) this.ctx.waitUntil(this.recheckWorkspaceLease(previous));
+          if (tick.recheckLease)
+            this.ctx.waitUntil(
+              recheckWorkspaceLease(this.platform, this.db, this.owners, previous)
+            );
           if (tick.idleStop)
             this.ctx.waitUntil(
               startWorkspaceStop(this.platform, this.db, this.owners, { kind: 'idle' })
@@ -5590,7 +5788,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const state = await this.readAllocation();
     if (state.kind !== 'connected') return 'not_ready';
     if (this.requiresSandboxV1()) {
-      const admission = await this.v1ComputeAdmission();
+      const admission = await workspaceComputeAdmission(this.platform, this.owners);
       if (!admission.ok) return admission.retryable ? 'not_ready' : 'compute_not_entitled';
     }
     let route = await readRoute(this.db, payload.sessionId);
@@ -5740,7 +5938,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     pruneCredentialRenewalRetries(retries, routes);
     const threshold = this.sandboxTimers().credentialGrantReissueBelowMs;
     const expiredScopes = new Set<string>();
-    let admission: Awaited<ReturnType<typeof this.v1ComputeAdmission>> | undefined;
+    let admission: Awaited<ReturnType<typeof workspaceComputeAdmission>> | undefined;
     for (const listed of routes) {
       const dueAt = credentialRenewalDueAt(listed, threshold, retries);
       if (dueAt === null || dueAt > Date.now()) continue;
@@ -5748,7 +5946,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (route?.state !== 'ready' || route.grant === null) continue;
       const { scopeId, expiresAt } = route.grant;
       if (this.requiresSandboxV1()) {
-        admission ??= await this.v1ComputeAdmission();
+        admission ??= await workspaceComputeAdmission(this.platform, this.owners);
         if (!admission.ok) {
           if (admission.retryable && Date.now() < expiresAt) {
             retries.set(scopeId, Date.now() + this.sandboxTimers().credentialGrantRenewalRetryMs);
@@ -9376,14 +9574,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     )
       return;
     if (this.requiresSandboxV1()) {
-      // While a retry window is open, the scheduled check renews, not activity. The check stores
-      // the window and its time together.
-      if (
-        this.owners.lease.read(state.allocationId)?.retryUntil !== undefined &&
-        Date.now() < (this.owners.lease.nextCheckAt() ?? Infinity)
-      )
-        return;
-      await this.recheckWorkspaceLease(state, true);
+      await renewWorkspaceLease(this.platform, this.db, this.owners, state);
       return;
     }
     const current = await this.readAllocation();
@@ -12161,156 +12352,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return workspace !== null && isSandboxV1Workspace(workspace);
   }
 
-  /**
-   * The authoritative compute-admission recheck inside the DO. It reads the persisted placement
-   * and payer and re-proves the rollout, the live account and the entitlement immediately before
-   * physical compute is created, resumed or its grants renewed, so a queued send, an alarm flush
-   * or a paid-to-free downgrade cannot start compute the API would refuse.
-   */
-  private async v1ComputeAdmission() {
-    const workspace = this.workspaceSpec();
-    if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true } as const;
-    const result = await this.computeAdmissionFor({
-      env: this.env,
-      owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
-      providerBinding: workspace.spec.providerBinding,
-      allocation: workspace.spec.allocation,
-    });
-    if (!result.ok) {
-      logControlDiagnostic(
-        'sandbox_v1_compute_refused',
-        { sandboxId: this.sandboxId, reason: result.reason },
-        'warn'
-      );
-    }
-    return result;
-  }
-
-  private async v1ComputeAdmitted(): Promise<boolean> {
-    return (await this.v1ComputeAdmission()).ok;
-  }
-
-  private recheckWorkspaceLease(state: AllocationState, renew = false): Promise<void> {
-    if (state.allocationId === null || state.providerRef === null || this.owners.stop.inFlight())
-      return Promise.resolve();
-    const { allocationId, providerRef } = state;
-    return this.owners.lease.join(allocationId, renew, async request => {
-      try {
-        await this.checkWorkspaceLease(allocationId, request, providerRef);
-      } catch (error) {
-        logControlDiagnostic(
-          'lease_renewal_failed',
-          {
-            allocationId,
-            reason: 'admission_check_failed',
-            errorName: error instanceof Error ? error.name : 'unknown',
-          },
-          'warn'
-        );
-      }
-    });
-  }
-
-  private async checkWorkspaceLease(
-    allocationId: string,
-    request: { readonly renew: boolean },
-    providerRef: string
-  ): Promise<void> {
-    const startedAt = Date.now();
-    const lease = this.owners.lease.read(allocationId) ?? { allocationId };
-    // Keep time for the normal disk capture and stop after the last confirmed lease.
-    const stopBy =
-      lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
-    const admission = await withTimeout(
-      this.v1ComputeAdmission(),
-      COMPUTE_ADMISSION_TIMEOUT_MS,
-      'Compute admission timed out'
-    ).catch(() => {
-      logControlDiagnostic(
-        'sandbox_v1_compute_refused',
-        { reason: 'entitlement_check_unavailable' },
-        'warn'
-      );
-      return { ok: false, retryable: true } as const;
-    });
-    let expiresAt = lease.expiresAt;
-    let unavailable = !admission.ok && admission.retryable === true;
-    const current = await this.readAllocation();
-    if (
-      current.kind !== 'connected' ||
-      current.allocationId !== allocationId ||
-      current.providerRef !== providerRef ||
-      this.owners.stop.inFlight()
-    )
-      return;
-    if (
-      admission.ok &&
-      (request.renew ||
-        expiresAt === undefined ||
-        lease.retryUntil !== undefined ||
-        stopBy <= startedAt + COMPUTE_ADMISSION_INTERVAL_MS)
-    ) {
-      const leaseMs = this.workspaceLeaseMs();
-      const renewalStartedAt = Date.now();
-      const renewed = await withTimeout(
-        this.provider.ensureLeaseAtLeast(providerRef, leaseMs),
-        COMPUTE_ADMISSION_TIMEOUT_MS,
-        'Sandbox lease renewal timed out'
-      ).then(
-        () => true,
-        () => false
-      );
-      if (renewed) {
-        expiresAt = Math.max(expiresAt ?? 0, renewalStartedAt + leaseMs);
-      } else {
-        unavailable = true;
-        logControlDiagnostic(
-          'lease_renewal_failed',
-          { allocationId, reason: 'provider_unavailable' },
-          'warn'
-        );
-      }
-    }
-    await this.enqueue(async () => {
-      const latest = await this.readAllocation();
-      if (
-        latest.kind !== 'connected' ||
-        latest.allocationId !== allocationId ||
-        latest.providerRef !== providerRef ||
-        !this.workspaceMutable()
-      )
-        return;
-      const now = Date.now();
-      const retryUntil = unavailable
-        ? (lease.retryUntil ?? Math.min(startedAt + COMPUTE_ADMISSION_RETRY_WINDOW_MS, stopBy))
-        : undefined;
-      this.owners.lease.write({ allocationId, expiresAt, retryUntil });
-      const stop =
-        (!admission.ok && !admission.retryable) || (retryUntil !== undefined && now >= retryUntil);
-      const checkAt = stop
-        ? now + COMPUTE_ADMISSION_RETRY_MS
-        : retryUntil === undefined
-          ? Math.min(
-              now + COMPUTE_ADMISSION_INTERVAL_MS,
-              (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
-            )
-          : Math.min(now + COMPUTE_ADMISSION_RETRY_MS, retryUntil);
-      this.owners.lease.scheduleCheck(checkAt);
-      if (stop) {
-        logControlDiagnostic('sandbox_v1_compute_stop_requested', {
-          allocationId,
-          reason: retryUntil === undefined ? 'entitlement_denied' : 'lease_retry_exhausted',
-        });
-        this.ctx.waitUntil(
-          startWorkspaceStop(this.platform, this.db, this.owners, { kind: 'lease', allocationId })
-        );
-      }
-      await this.armAlarm(latest);
-    });
-  }
-
   private async assertV1ComputeAdmission(): Promise<void> {
-    const admission = await this.v1ComputeAdmission();
+    const admission = await workspaceComputeAdmission(this.platform, this.owners);
     if (admission.ok) return;
     if (admission.retryable)
       throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);

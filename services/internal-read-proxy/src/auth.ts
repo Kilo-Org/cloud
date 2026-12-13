@@ -46,7 +46,7 @@ export type ManageAuthResult =
     };
 
 export type StsWorkloadAuthResult =
-  | { ok: true; workload: string; jti: string; expiresAtMs: number }
+  | { ok: true }
   | { ok: false; kind: 'identity_rejected' | 'unavailable'; retryAfterSeconds?: number };
 
 export type QueryAuthorityResult =
@@ -115,8 +115,7 @@ export function extractBearer(request: Request, headerName: string): string | nu
 /**
  * Verifies one STS workload JWT: the credential must be an STS access token for `scope` from the
  * named service workload. A verifier 503 maps to `unavailable` (retry-after 15); every other
- * failure is `identity_rejected`. The returned `jti`/`expiresAtMs` come from the verified
- * claims; a route that needs a UUID `jti` validates it itself.
+ * failure is `identity_rejected`.
  */
 export async function verifyStsWorkload(
   request: Request,
@@ -141,12 +140,7 @@ export async function verifyStsWorkload(
   ) {
     return { ok: false, kind: 'identity_rejected' };
   }
-  return {
-    ok: true,
-    workload: result.caller.workload,
-    jti: result.claims.jti,
-    expiresAtMs: result.claims.exp * 1000,
-  };
+  return { ok: true };
 }
 
 export async function verifyManageRequest(
@@ -205,6 +199,12 @@ export async function verifyManageRequest(
     return { ok: false, kind: 'step_up_required' };
   }
   return { ok: true, staff: { sub: parsed.data.sub } };
+}
+
+/** Starts a cold eligibility credential mint without waiting for its result. */
+export function prefetchWebEligibilityToken(env: Env, waitUntil: WaitUntil): void {
+  if (env.STS === undefined) return;
+  void readStsToken(env.STS, STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ, { waitUntil });
 }
 
 export async function fetchWebEligibility(
@@ -292,7 +292,6 @@ export async function verifyQueryAuthority(
   );
   if (!feedOutcome.ok) {
     controller.abort();
-    void eligibilityPromise.catch(() => undefined);
     return { ok: false, kind: 'unavailable', retryAfterSeconds: 30 };
   }
   const feed = feedOutcome.feed;

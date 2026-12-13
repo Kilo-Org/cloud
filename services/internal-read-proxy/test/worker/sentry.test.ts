@@ -14,10 +14,11 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { Event } from '../../src/sentry/project';
+import { createSentryProjections } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
+const Event = createSentryProjections().Event;
 const CONFIG = readConfig(env);
 const TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
 const UPSTREAM_TOKEN = ['sntrys', 'synthetic-only'].join('_');
@@ -160,7 +161,7 @@ describe('Sentry internal read proxy', () => {
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     const [url, init] = fetchUpstream.mock.calls[0]!;
     expect(urlOf(url)).toBe(
-      'https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0'
+      'https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0&collapse=latestDeploys&collapse=unusedFeatures'
     );
     expect(init).toMatchObject({
       method: 'GET',
@@ -211,7 +212,11 @@ describe('Sentry internal read proxy', () => {
     expect(`${url.origin}${url.pathname}`).toBe(
       'https://sentry.io/api/0/organizations/anaconda-nq/issues/'
     );
-    expect(Object.fromEntries(url.searchParams)).toEqual({ ...body, limit: '25' });
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      ...body,
+      limit: '25',
+      collapse: 'unhandled',
+    });
     expect(url.hash).toBe('');
     const otherResult = await proxy.post(PATHS.sentryIssuesList, { ...body, query: 'second term' });
     expect(otherResult.status).toBe(200);
@@ -301,6 +306,7 @@ describe('Sentry internal read proxy', () => {
           project: 'web_app',
           query: '',
           limit: '100',
+          collapse: 'unhandled',
         });
       }
 
@@ -410,7 +416,7 @@ describe('Sentry internal read proxy', () => {
       expect(result.body).toEqual({ status: 'ok', durationMs: expect.any(Number), issue: ISSUE });
     }
     expect(fetchUpstream.mock.calls.map(([url]) => urlOf(url))).toEqual([
-      'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/',
+      'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/?collapse=release&collapse=tags&collapse=stats',
       'https://sentry.io/api/0/organizations/anaconda-nq/shortids/WEB-1/',
     ]);
   });
@@ -1114,5 +1120,117 @@ describe('Sentry internal read proxy', () => {
         },
       ],
     });
+  });
+
+  it('keeps redaction byte-identical across header, quoted-secret, email, IP, and JWT fixtures', () => {
+    const jwt = `eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.${'c'.repeat(20)}`;
+    const message = [
+      'Cookie: session=opaque-value; path=/',
+      `Authorization: Bearer ${jwt}`,
+      'x-api-key=opaque-value',
+      '{"token":"opaque-value","status":"failed"}',
+      `contact reader@example.test from 10.1.2.3 jwt ${jwt}`,
+    ].join('\n');
+    expect(Event.parse({ eventID: EVENT_ID, message }).message).toBe(
+      [
+        '[secret]',
+        'Authorization: [secret]',
+        '[secret]',
+        '{"[redacted-header]":"[secret]","status":"failed"}',
+        'contact [email] from [ip] jwt [secret]',
+      ].join('\n')
+    );
+    expect(
+      Event.parse({ eventID: EVENT_ID, title: JSON.stringify({ password: 'opaque-value' }) }).title
+    ).toBe('{"[redacted-header]":"[secret]"}');
+    // Release versions take the credential+email path; semver shapes stay intact.
+    expect(Event.parse({ eventID: EVENT_ID, release: 'web@2.0.0-beta.rc-canary' }).release).toBe(
+      'web@2.0.0-beta.rc-canary'
+    );
+    expect(
+      Event.parse({ eventID: EVENT_ID, release: 'person@1.2.3-beta.example.com' }).release
+    ).toBe('[email]');
+    // Repeated short strings project identically through the response memo.
+    const repeated = 'failed at 10.1.2.3 for reader@example.test';
+    expect(Event.parse({ eventID: EVENT_ID, title: repeated }).title).toBe(
+      'failed at [ip] for [email]'
+    );
+    expect(Event.parse({ eventID: EVENT_ID, title: repeated }).title).toBe(
+      'failed at [ip] for [email]'
+    );
+  });
+
+  it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
+    const parsed = Event.parse({
+      eventID: EVENT_ID,
+      tags: [
+        { key: 'environment', value: 'development' },
+        { key: 'release', value: 'web@2.0.0-beta.rc-canary' },
+        { key: 'user.email', value: 'private-fixture' },
+        { key: 'level', value: 42 },
+        null,
+        'junk',
+        { key: 'transaction', value: 'failed at 10.1.2.3 for reader@example.test' },
+      ],
+    });
+    expect(parsed.tags).toEqual([
+      { key: 'environment', value: 'development' },
+      { key: 'release', value: 'web@2.0.0-beta.rc-canary' },
+      { key: 'transaction', value: 'failed at [ip] for [email]' },
+      // `release` and `environment` also surface as top-level fields.
+    ]);
+    expect(parsed).toMatchObject({
+      release: 'web@2.0.0-beta.rc-canary',
+      environment: 'development',
+    });
+    expect(JSON.stringify(parsed)).not.toContain('private-fixture');
+
+    const eventProjection = createSentryProjections().Event;
+    const bare = eventProjection.parse({ eventID: EVENT_ID });
+    expect(bare).toMatchObject({ eventID: EVENT_ID });
+    expect(bare.tags).toBeUndefined();
+    expect(bare.message).toBeUndefined();
+    expect(bare.exception).toBeUndefined();
+    expect(bare.breadcrumbs).toBeUndefined();
+    expect(bare.stacktrace).toBeUndefined();
+    expect(bare.threads).toBeUndefined();
+
+    const requestOnly = eventProjection.parse({
+      eventID: EVENT_ID,
+      entries: [{ type: 'request', data: { cookies: 'private-fixture' } }],
+    });
+    expect(requestOnly.exception).toBeUndefined();
+    expect(requestOnly.breadcrumbs).toBeUndefined();
+    expect(requestOnly.stacktrace).toBeUndefined();
+    expect(requestOnly.threads).toBeUndefined();
+    expect(JSON.stringify(requestOnly)).not.toContain('private-fixture');
+
+    // Release redaction must run the conditional second credential pass even when SECRET_HINT
+    // does not match (e.g. `code` or a Bearer token glued immediately after a DSN).
+    const releaseProjection = createSentryProjections().Release;
+    expect(releaseProjection.parse({ version: 'v?code="abc"tail' }).version).toBe(
+      'v?code=[secret]'
+    );
+    expect(
+      releaseProjection.parse({
+        version: 'https://deadbeef@o1.ingest.sentry.io/12345Bearer myval',
+      }).version
+    ).toBe('[secret]Bearer [secret]');
+  });
+
+  it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {
+    const largeTitle = 'x'.repeat(512 * 1024);
+    const valid = () => ({ eventID: EVENT_ID, title: largeTitle });
+    // The trailing element would fail projection (no eventID) if it were ever reached; the
+    // envelope crosses 2 MiB on the large events, so the answer must be the size refusal.
+    const fetchUpstream = stubFetch(
+      Response.json([valid(), valid(), valid(), valid(), valid(), {}], {
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
+    expect(result.status).toBe(413);
+    expect(result.body).toEqual({ status: 'response_too_large' });
   });
 });

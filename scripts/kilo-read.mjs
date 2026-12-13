@@ -9,12 +9,14 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
 import {
   formatOption,
@@ -292,9 +294,13 @@ export function formatTable(columns, rows) {
         : sanitizeTerminalText(typeof v === 'object' ? JSON.stringify(v) : String(v))
     )
   );
-  const widths = names.map((name, i) =>
-    Math.min(64, Math.max(name.length, ...strRows.map(r => (r[i] ?? '').length)))
-  );
+  const widths = names.map(name => Math.min(64, name.length));
+  for (const row of strRows) {
+    for (let i = 0; i < widths.length; i++) {
+      const length = (row[i] ?? '').length;
+      if (length > widths[i]) widths[i] = Math.min(64, length);
+    }
+  }
   const pad = (val, w) => (val.length > w ? `${val.slice(0, Math.max(1, w - 1))}…` : val.padEnd(w));
   const sep = widths.map(w => '-'.repeat(w)).join('-+-');
   const lines = [
@@ -407,10 +413,115 @@ export function parseCliArgs(argv) {
   return { command, opts: baseOpts(origin, {}) };
 }
 
+// Local CLI memory bound on trimmed stdin/`--file` query text, matching the Worker's 64 KiB
+// request-body cap (`INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES`). Queries near this bound can
+// still exceed 64 KiB after JSON wrapping/escaping and be refused with 413 by the Worker.
+const MAX_INPUT_BYTES = 64 * 1024;
+
+/**
+ * Streaming whitespace-trimming byte limiter: discards leading/trailing whitespace without
+ * counting it against `maxBytes` and caps retained memory at O(`maxBytes`) even for arbitrarily
+ * large whitespace-padded inputs.
+ */
+function createTrimmedInputLimiter(maxBytes, errorMessage) {
+  const decoder = new StringDecoder('utf8');
+  const parts = [];
+  let started = false;
+  let committedBytes = 0;
+  let trailingWs = '';
+  let trailingWsBytes = 0;
+  let trailingOverflow = false;
+
+  const pushText = text => {
+    if (text.length === 0) return;
+    let slice = text;
+    if (!started) {
+      slice = slice.trimStart();
+      if (slice.length === 0) return;
+      started = true;
+    }
+    const trimmedEndLen = slice.trimEnd().length;
+    if (trimmedEndLen === 0) {
+      if (!trailingOverflow) {
+        const len = Buffer.byteLength(slice, 'utf8');
+        if (committedBytes + trailingWsBytes + len > maxBytes) {
+          trailingOverflow = true;
+          trailingWs = '';
+          trailingWsBytes = 0;
+        } else {
+          trailingWs += slice;
+          trailingWsBytes += len;
+        }
+      }
+      return;
+    }
+    if (trailingOverflow) {
+      throw new Error(errorMessage);
+    }
+    const core = trimmedEndLen === slice.length ? slice : slice.slice(0, trimmedEndLen);
+    const nextWs = trimmedEndLen === slice.length ? '' : slice.slice(trimmedEndLen);
+    const addedBytes = trailingWsBytes + Buffer.byteLength(core, 'utf8');
+    if (committedBytes + addedBytes > maxBytes) {
+      throw new Error(errorMessage);
+    }
+    if (trailingWs.length > 0) {
+      parts.push(trailingWs);
+      trailingWs = '';
+      trailingWsBytes = 0;
+    }
+    parts.push(core);
+    committedBytes += addedBytes;
+    if (nextWs.length > 0) {
+      const nextWsBytes = Buffer.byteLength(nextWs, 'utf8');
+      if (committedBytes + nextWsBytes > maxBytes) {
+        trailingOverflow = true;
+      } else {
+        trailingWs = nextWs;
+        trailingWsBytes = nextWsBytes;
+      }
+    }
+  };
+
+  return {
+    push(chunk) {
+      pushText(typeof chunk === 'string' ? chunk : decoder.write(chunk));
+    },
+    finish() {
+      pushText(decoder.end());
+      return parts.join('');
+    },
+  };
+}
+
 async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString('utf8');
+  const limiter = createTrimmedInputLimiter(
+    MAX_INPUT_BYTES,
+    `Input exceeds the ${MAX_INPUT_BYTES}-byte limit.`
+  );
+  for await (const chunk of process.stdin) {
+    limiter.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return limiter.finish();
+}
+
+/** Reads a query file, enforcing `MAX_INPUT_BYTES` on the trimmed content without loading it whole. */
+function readBoundedFileText(filePath) {
+  const fd = openSync(filePath, constants.O_RDONLY);
+  const limiter = createTrimmedInputLimiter(
+    MAX_INPUT_BYTES,
+    `Input file exceeds the ${MAX_INPUT_BYTES}-byte limit: ${filePath}`
+  );
+  try {
+    const chunk = Buffer.alloc(16 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      limiter.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+    }
+    return limiter.finish();
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function readHiddenTty(promptText) {
@@ -484,7 +595,7 @@ async function runLogin(opts) {
 export async function readQueryText(opts, usage) {
   let text = opts.positional.join(' ').trim();
   if (opts.file) {
-    text = readFileSync(opts.file, 'utf8').trim();
+    text = readBoundedFileText(opts.file).trim();
   } else if (!text && !process.stdin.isTTY) {
     text = (await readStdin()).trim();
   }

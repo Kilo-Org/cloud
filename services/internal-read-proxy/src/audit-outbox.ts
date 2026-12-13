@@ -1,14 +1,10 @@
 import {
   AuditEventSchema,
-  encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
   isInternalReadProxyAuditEvent,
   relayAudit,
   type AuditEvent,
-  type AuditRelayStore,
 } from '@kilocode/sts-contracts';
-import { and, asc, eq, gt, inArray, lt, lte } from 'drizzle-orm';
-import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
-import { auditEvent, auditPrune, auditWatermark } from './audit/sqlite-schema';
 
 export const AUDIT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 export const AUDIT_PRUNE_INTERVAL_MS = 60 * 60 * 1000;
@@ -24,14 +20,15 @@ const ENCODER = new TextEncoder();
 
 export class AuditOutbox {
   readonly #storage: DurableObjectStorage;
-  readonly #db: DrizzleSqliteDODatabase;
   readonly #queue: Queue;
+  #validatedFromSeq: number | null = null;
+  #latestSeq: number | null = null;
+  #relayedSeq: number | null = null;
   #scheduledAlarmAt: number | null = null;
   #alarmChain: Promise<void> = Promise.resolve();
 
   constructor(storage: DurableObjectStorage, queue: Queue) {
     this.#storage = storage;
-    this.#db = drizzle(storage);
     this.#queue = queue;
   }
 
@@ -64,7 +61,10 @@ export class AuditOutbox {
       }
     };
     const next = this.#alarmChain.then(run, run);
-    this.#alarmChain = next.catch(() => undefined);
+    this.#alarmChain = next.catch(() => {
+      this.#scheduledAlarmAt = null;
+      this.invalidateCaches();
+    });
     await next;
   }
 
@@ -74,121 +74,157 @@ export class AuditOutbox {
    * atomically. Throws on an invalid or oversized event.
    */
   appendSync(event: AuditEvent): void {
-    if (!AuditEventSchema.safeParse(event).success || !isInternalReadProxyAuditEvent(event)) {
+    try {
+      const validated = this.#validateEvent(event);
+      const json = JSON.stringify(validated);
+      if (
+        json.length >= FAST_SAFE_JSON_CHARS &&
+        ENCODER.encode(json).byteLength >= MAX_SYNC_EVENT_BYTES
+      ) {
+        throw new Error('audit event exceeds synchronous append size bound');
+      }
+      const { seq } = this.#storage.sql
+        .exec<{ seq: number }>(
+          'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
+          json,
+          Date.now()
+        )
+        .one();
+      this.#validatedFromSeq ??= seq;
+      this.#latestSeq = seq;
+    } catch (error) {
+      this.invalidateCaches();
+      throw error;
+    }
+  }
+
+  /** Forgets cached storage state after a failed operation or enclosing transaction rollback. */
+  invalidateCaches(): void {
+    this.#validatedFromSeq = null;
+    this.#latestSeq = null;
+    this.#relayedSeq = null;
+  }
+
+  #validateEvent(event: unknown): AuditEvent {
+    const parsed = AuditEventSchema.safeParse(event);
+    if (!parsed.success || !isInternalReadProxyAuditEvent(parsed.data)) {
       throw new Error('audit event failed internal-read-proxy stream schema validation');
     }
-    const json = JSON.stringify(event);
-    if (
-      json.length >= FAST_SAFE_JSON_CHARS &&
-      ENCODER.encode(json).byteLength >= MAX_SYNC_EVENT_BYTES
-    ) {
-      throw new Error('audit event exceeds synchronous append size bound');
-    }
-    this.#db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
+    return parsed.data;
   }
+
   async relay(stream: string): Promise<number> {
-    return await relayAudit({
-      store: this.#store(),
-      stream,
-      encode: ({ stream: batchStream, fromSeq, toSeq, rows }) =>
-        encodeAuditBatch({ schemaVersion: 1, stream: batchStream, fromSeq, toSeq, events: rows }),
-      send: async bytes => {
-        await this.#queue.send(bytes, { contentType: 'bytes' });
-      },
-    });
+    try {
+      return await relayAudit<string>({
+        store: {
+          nextRows: (afterSeq, limit) =>
+            this.#storage.sql
+              .exec<{ seq: number; event: string }>(
+                'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+                afterSeq,
+                limit
+              )
+              .toArray(),
+          watermark: () => this.#watermark(),
+          advanceWatermark: toSeq => {
+            this.#storage.sql.exec(
+              `INSERT INTO audit_watermark (id, relayed_seq) VALUES (1, ?)
+               ON CONFLICT (id) DO UPDATE SET relayed_seq = excluded.relayed_seq`,
+              toSeq
+            );
+            this.#relayedSeq = toSeq;
+          },
+        },
+        stream,
+        encode: ({ stream: batchStream, fromSeq, toSeq, rows }) => {
+          // A prior isolate can have written rows under an older schema.
+          const validatedFromSeq = this.#validatedFromSeq;
+          for (let i = 0; i < rows.length; i += 1) {
+            if (validatedFromSeq !== null && fromSeq + i >= validatedFromSeq) break;
+            AuditEventSchema.parse(JSON.parse(rows[i]));
+          }
+          return encodePrevalidatedAuditBatchJson({
+            stream: batchStream,
+            fromSeq,
+            toSeq,
+            rawEventJsons: rows,
+          });
+        },
+        send: async bytes => {
+          await this.#queue.send(bytes, { contentType: 'bytes' });
+        },
+      });
+    } catch (error) {
+      this.invalidateCaches();
+      throw error;
+    }
   }
 
   hasPending(): boolean {
-    const wm = this.#watermark();
-    const row = this.#db
-      .select({ seq: auditEvent.seq })
-      .from(auditEvent)
-      .where(gt(auditEvent.seq, wm))
-      .limit(1)
-      .get();
-    return row !== undefined;
+    this.#latestSeq ??=
+      this.#storage.sql
+        .exec<{ seq: number }>('SELECT seq FROM audit_event ORDER BY seq DESC LIMIT 1')
+        .next().value?.seq ?? 0;
+    return this.#latestSeq > this.#watermark();
   }
 
-  hasAnyRows(): boolean {
-    const row = this.#db.select({ seq: auditEvent.seq }).from(auditEvent).limit(1).get();
-    return row !== undefined;
+  #oldestRow(): { seq: number; created_at: number } | undefined {
+    return this.#storage.sql
+      .exec<{ seq: number; created_at: number }>(
+        'SELECT seq, created_at FROM audit_event ORDER BY seq ASC LIMIT 1'
+      )
+      .next().value;
+  }
+
+  oldestCreatedAt(): number | null {
+    return this.#oldestRow()?.created_at ?? null;
   }
 
   pruneIfDue(nowMs: number): { due: boolean; moreToPruneNow: boolean } {
-    const last = this.#db
-      .select({ prunedAt: auditPrune.prunedAt })
-      .from(auditPrune)
-      .where(eq(auditPrune.id, 1))
-      .get();
-    if (last !== undefined && nowMs - last.prunedAt < AUDIT_PRUNE_INTERVAL_MS) {
-      return { due: false, moreToPruneNow: false };
-    }
-    const wm = this.#watermark();
-    const cutoff = nowMs - AUDIT_RETENTION_MS;
-    // O(1) primary-key short-circuit: `seq` increases monotonically with `created_at`, so when the
-    // oldest row is still within retention or unrelayed, no scan is needed.
-    const oldest = this.#db
-      .select({ seq: auditEvent.seq, createdAt: auditEvent.createdAt })
-      .from(auditEvent)
-      .orderBy(asc(auditEvent.seq))
-      .limit(1)
-      .get();
-    let hitBatchCap = false;
-    if (oldest !== undefined && oldest.seq <= wm && oldest.createdAt < cutoff) {
-      for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
-        const batchSubquery = this.#db
-          .select({ seq: auditEvent.seq })
-          .from(auditEvent)
-          .where(and(lte(auditEvent.seq, wm), lt(auditEvent.createdAt, cutoff)))
-          .orderBy(asc(auditEvent.seq))
-          .limit(PRUNE_BATCH_ROWS);
-        const deleted = this.#db
-          .delete(auditEvent)
-          .where(inArray(auditEvent.seq, batchSubquery))
-          .returning({ seq: auditEvent.seq })
-          .all().length;
-        if (deleted < PRUNE_BATCH_ROWS) break;
-        if (i === PRUNE_MAX_BATCHES - 1) hitBatchCap = true;
+    try {
+      const last = this.#storage.sql
+        .exec<{ pruned_at: number }>('SELECT pruned_at FROM audit_prune WHERE id = 1')
+        .next().value;
+      if (last !== undefined && nowMs - last.pruned_at < AUDIT_PRUNE_INTERVAL_MS) {
+        return { due: false, moreToPruneNow: false };
       }
+      const wm = this.#watermark();
+      const cutoff = nowMs - AUDIT_RETENTION_MS;
+      // The oldest row short-circuits the delete when nothing has expired or been relayed.
+      const oldest = this.#oldestRow();
+      if (oldest !== undefined && oldest.seq <= wm && oldest.created_at <= cutoff) {
+        for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
+          const deleted = this.#storage.sql
+            .exec<{ seq: number }>(
+              `DELETE FROM audit_event WHERE seq IN (
+                 SELECT seq FROM audit_event WHERE seq <= ? AND created_at <= ?
+                 ORDER BY seq ASC LIMIT ?
+               ) RETURNING seq`,
+              wm,
+              cutoff,
+              PRUNE_BATCH_ROWS
+            )
+            .toArray().length;
+          if (deleted < PRUNE_BATCH_ROWS) break;
+          if (i === PRUNE_MAX_BATCHES - 1) return { due: true, moreToPruneNow: true };
+        }
+      }
+      this.#storage.sql.exec(
+        `INSERT INTO audit_prune (id, pruned_at) VALUES (1, ?)
+         ON CONFLICT (id) DO UPDATE SET pruned_at = excluded.pruned_at`,
+        nowMs
+      );
+      return { due: true, moreToPruneNow: false };
+    } catch (error) {
+      this.invalidateCaches();
+      throw error;
     }
-    if (!hitBatchCap) {
-      this.#db
-        .insert(auditPrune)
-        .values({ id: 1, prunedAt: nowMs })
-        .onConflictDoUpdate({ target: auditPrune.id, set: { prunedAt: nowMs } })
-        .run();
-    }
-    return { due: true, moreToPruneNow: hitBatchCap };
   }
 
   #watermark(): number {
-    return (
-      this.#db
-        .select({ relayedSeq: auditWatermark.relayedSeq })
-        .from(auditWatermark)
-        .where(eq(auditWatermark.id, 1))
-        .get()?.relayedSeq ?? 0
-    );
-  }
-
-  #store(): AuditRelayStore {
-    return {
-      watermark: () => this.#watermark(),
-      advanceWatermark: toSeq => {
-        this.#db
-          .insert(auditWatermark)
-          .values({ id: 1, relayedSeq: toSeq })
-          .onConflictDoUpdate({ target: auditWatermark.id, set: { relayedSeq: toSeq } })
-          .run();
-      },
-      nextRows: (afterSeq, limit) =>
-        this.#db
-          .select({ seq: auditEvent.seq, event: auditEvent.event })
-          .from(auditEvent)
-          .where(gt(auditEvent.seq, afterSeq))
-          .orderBy(asc(auditEvent.seq))
-          .limit(limit)
-          .all(),
-    };
+    return (this.#relayedSeq ??=
+      this.#storage.sql
+        .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark WHERE id = 1')
+        .next().value?.relayed_seq ?? 0);
   }
 }

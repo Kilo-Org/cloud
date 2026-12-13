@@ -191,22 +191,6 @@ export async function drainPendingReadProxyRevocations(
 ): Promise<DrainReadProxyRevocationsSummary> {
   const totalStartedAt = Date.now();
   const selectStartedAt = Date.now();
-  // Start stalled-row observability count beside the bounded pending query, but never let
-  // telemetry failure or latency gate revocation dispatch: only `pending` is awaited before
-  // delivery starts, and the telemetry promise settles fail-soft at summary time.
-  const stalledPromise: Promise<number | null> = db
-    .select({ value: sql<number>`count(*)` })
-    .from(internal_read_proxy_revocations)
-    .where(
-      and(
-        isNull(internal_read_proxy_revocations.delivered_at),
-        gte(internal_read_proxy_revocations.attempt_count, STALLED_REVOCATION_ATTEMPTS)
-      )
-    )
-    .then(
-      rows => Number(rows[0]?.value ?? 0),
-      () => null
-    );
   const pending = await db
     .select()
     .from(internal_read_proxy_revocations)
@@ -217,8 +201,32 @@ export async function drainPendingReadProxyRevocations(
     )
     .limit(limit);
   const selectMs = Date.now() - selectStartedAt;
+  // Stalled-row observability: when the bounded SELECT returned fewer than `limit` rows,
+  // `pending` already holds every undelivered row, so count stalled rows in memory with no
+  // second query. Only a full batch (`pending.length === limit`) cannot prove the total, so
+  // only then run the fail-soft `COUNT(*)` beside delivery, awaited after delivery, and
+  // never let telemetry failure or latency gate revocation dispatch.
+  const stalledPromise: Promise<number | null> | null =
+    pending.length === limit
+      ? db
+          .select({ value: sql<number>`count(*)` })
+          .from(internal_read_proxy_revocations)
+          .where(
+            and(
+              isNull(internal_read_proxy_revocations.delivered_at),
+              gte(internal_read_proxy_revocations.attempt_count, STALLED_REVOCATION_ATTEMPTS)
+            )
+          )
+          .then(
+            rows => Number(rows[0]?.value ?? 0),
+            () => null
+          )
+      : null;
+  const stalledFromPending = pending.filter(
+    row => row.attempt_count >= STALLED_REVOCATION_ATTEMPTS
+  ).length;
   if (pending.length === 0) {
-    const stalled = (await stalledPromise) ?? 0;
+    const stalled = stalledPromise === null ? stalledFromPending : ((await stalledPromise) ?? 0);
     if (stalled > 0) {
       console.warn(
         JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
@@ -293,16 +301,25 @@ export async function drainPendingReadProxyRevocations(
     Array.from({ length: Math.min(DRAIN_CONCURRENCY, queues.length) }, () => runSubjectQueue())
   );
 
+  // Persist every terminal outcome concurrently: the delivered batch and each distinct-error
+  // failed batch start together and settle via `allSettled`, so one batch's latency or
+  // failure never delays the others. Accounting stays exact: a rejected delivered-batch
+  // write counts those rows failed (the proxy confirmed them but the DB did not persist
+  // delivery, so the caller retries), while failed-batch errors stay fail-soft because
+  // those rows already count failed.
   let delivered = 0;
+  const persistenceWrites: Array<Promise<unknown>> = [];
   if (deliveredIds.length > 0) {
-    try {
-      await recordDeliveredBatch(deliveredIds);
-      delivered = deliveredIds.length;
-    } catch {
-      // The proxy confirmed these rows but the DB did not persist delivery;
-      // count them failed so the caller retries instead of believing them delivered.
-      failed += deliveredIds.length;
-    }
+    persistenceWrites.push(
+      recordDeliveredBatch(deliveredIds).then(
+        () => {
+          delivered = deliveredIds.length;
+        },
+        () => {
+          failed += deliveredIds.length;
+        }
+      )
+    );
   }
   if (failedRows.length > 0) {
     const failedIdsByError = new Map<string, string[]>();
@@ -315,15 +332,12 @@ export async function drainPendingReadProxyRevocations(
       }
     }
     for (const [lastError, ids] of failedIdsByError) {
-      try {
-        await recordFailedBatch(ids, lastError);
-      } catch {
-        // The delivery already failed; a failed attempt record does not change that.
-      }
+      persistenceWrites.push(recordFailedBatch(ids, lastError).catch(() => undefined));
     }
   }
+  await Promise.allSettled(persistenceWrites);
   const deliverMs = Date.now() - deliverStartedAt;
-  const stalled = (await stalledPromise) ?? 0;
+  const stalled = stalledPromise === null ? stalledFromPending : ((await stalledPromise) ?? 0);
   if (stalled > 0) {
     console.warn(
       JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })

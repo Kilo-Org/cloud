@@ -23,6 +23,9 @@ const mockPendingRows: PendingRow[] = [];
 const mockUpdateSets: Array<Record<string, unknown>> = [];
 const mockFailDeliveredUpdate = { value: false };
 const mockStalledCount = { value: 0 };
+const mockStalledQueries = { value: 0 };
+const mockFailStalledQuery = { value: false };
+const mockHoldUpdates: { value: Promise<void> | null } = { value: null };
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -35,11 +38,13 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
           then: (
             onFulfilled: ((value: Array<{ value: number }>) => unknown) | null | undefined,
             onRejected?: ((reason: unknown) => unknown) | null | undefined
-          ): Promise<unknown> =>
-            Promise.resolve([{ value: mockStalledCount.value }]).then(
-              onFulfilled ?? undefined,
-              onRejected ?? undefined
-            ),
+          ): Promise<unknown> => {
+            mockStalledQueries.value += 1;
+            const stalledResult = mockFailStalledQuery.value
+              ? Promise.reject(new Error('stalled count down'))
+              : Promise.resolve([{ value: mockStalledCount.value }]);
+            return stalledResult.then(onFulfilled ?? undefined, onRejected ?? undefined);
+          },
         }),
       }),
     }),
@@ -48,6 +53,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
         mockUpdateSets.push(values);
         return {
           where: async () => {
+            if (mockHoldUpdates.value !== null) {
+              await mockHoldUpdates.value;
+            }
             if (mockFailDeliveredUpdate.value && 'delivered_at' in values) {
               throw new Error('db down');
             }
@@ -85,6 +93,9 @@ describe('drainPendingReadProxyRevocations', () => {
     mockUpdateSets.length = 0;
     mockFailDeliveredUpdate.value = false;
     mockStalledCount.value = 0;
+    mockStalledQueries.value = 0;
+    mockFailStalledQuery.value = false;
+    mockHoldUpdates.value = null;
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 
@@ -100,24 +111,69 @@ describe('drainPendingReadProxyRevocations', () => {
     });
     expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toEqual([]);
+    // An empty batch is below any positive limit, so stalled comes from memory alone.
+    expect(mockStalledQueries.value).toBe(0);
   });
 
-  it('reports stalled rows in summary metrics while continuing to retry pending rows', async () => {
+  it('reports stalled rows from the pending batch in memory, with no stalled DB query, while continuing to retry pending rows', async () => {
+    // A DB `COUNT(*)` would report 3, but a below-limit batch holds every undelivered row,
+    // so the in-memory count (1) is authoritative and no stalled query runs.
     mockStalledCount.value = 3;
-    mockPendingRows.push(row('old1', 'user-old', { attempt_count: STALLED_REVOCATION_ATTEMPTS }));
+    mockPendingRows.push(
+      row('old1', 'user-old', { attempt_count: STALLED_REVOCATION_ATTEMPTS }),
+      row('fresh1', 'user-fresh')
+    );
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       await expect(drainPendingReadProxyRevocations()).resolves.toMatchObject({
-        attempted: 1,
-        delivered: 1,
+        attempted: 2,
+        delivered: 2,
         failed: 0,
-        stalled: 3,
+        stalled: 1,
       });
     } finally {
       warn.mockRestore();
     }
     expect(STALLED_REVOCATION_ATTEMPTS).toBe(50);
-    expect(mockRevokeSubject).toHaveBeenCalledTimes(1);
+    expect(mockRevokeSubject).toHaveBeenCalledTimes(2);
+    expect(mockStalledQueries.value).toBe(0);
+  });
+
+  it('runs the fail-soft stalled COUNT query only when the pending batch fills the limit', async () => {
+    mockStalledCount.value = 3;
+    mockPendingRows.push(
+      row('old1', 'user-old', { attempt_count: STALLED_REVOCATION_ATTEMPTS }),
+      row('b1', 'user-b')
+    );
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(drainPendingReadProxyRevocations(2)).resolves.toMatchObject({
+        attempted: 2,
+        delivered: 2,
+        failed: 0,
+        // The batch is full, so rows beyond it may also be stalled: the DB count wins.
+        stalled: 3,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(mockStalledQueries.value).toBe(1);
+  });
+
+  it('reports zero stalled when the full-batch stalled COUNT query fails', async () => {
+    mockFailStalledQuery.value = true;
+    mockStalledCount.value = 3;
+    mockPendingRows.push(
+      row('old1', 'user-old', { attempt_count: STALLED_REVOCATION_ATTEMPTS }),
+      row('b1', 'user-b')
+    );
+    await expect(drainPendingReadProxyRevocations(2)).resolves.toMatchObject({
+      attempted: 2,
+      delivered: 2,
+      failed: 0,
+      stalled: 0,
+    });
+    expect(mockStalledQueries.value).toBe(1);
   });
 
   it('delivers distinct subjects concurrently, keeps per-subject order, and persists one batched delivered_at update', async () => {
@@ -176,6 +232,40 @@ describe('drainPendingReadProxyRevocations', () => {
     // Only the batched update was attempted; no per-row fallback record is made.
     expect(mockUpdateSets).toHaveLength(1);
     expect(mockUpdateSets[0]).toHaveProperty('delivered_at');
+  });
+
+  it('starts the delivered batch and every distinct-error failed batch concurrently', async () => {
+    mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'), row('c1', 'user-c'));
+    mockRevokeSubject
+      .mockResolvedValueOnce({ status: 'revoked' })
+      .mockRejectedValueOnce(new Error('sts down'))
+      .mockRejectedValueOnce(new Error('proxy unavailable'));
+    const hold = Promise.withResolvers<void>();
+    const releaseUpdates = hold.resolve;
+    mockHoldUpdates.value = hold.promise;
+    const drainPromise = drainPendingReadProxyRevocations(20);
+    // Flush every pending microtask while all DB writes are held: sequential persistence
+    // would have started only the delivered batch, concurrency starts all three.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    try {
+      expect(mockUpdateSets).toHaveLength(3);
+    } finally {
+      releaseUpdates();
+      mockHoldUpdates.value = null;
+    }
+    await expect(drainPromise).resolves.toMatchObject({
+      attempted: 3,
+      delivered: 1,
+      failed: 2,
+      stalled: 0,
+    });
+    expect(mockUpdateSets.filter(set => 'delivered_at' in set)).toHaveLength(1);
+    expect(
+      mockUpdateSets
+        .filter(set => !('delivered_at' in set))
+        .map(set => set.last_error)
+        .sort()
+    ).toEqual(['proxy unavailable', 'sts down']);
   });
 
   it('records a failed proxy delivery via recordAttempt and batches only the confirmed rows', async () => {
@@ -272,6 +362,9 @@ describe('deliverReadProxyRevocationRow', () => {
     mockPendingRows.length = 0;
     mockUpdateSets.length = 0;
     mockFailDeliveredUpdate.value = false;
+    mockStalledQueries.value = 0;
+    mockFailStalledQuery.value = false;
+    mockHoldUpdates.value = null;
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 

@@ -19,7 +19,7 @@ import {
   UPSTREAM_UNAVAILABLE,
   mapUpstreamStatus,
   readBoundedResponse,
-  readRequiredProxySecret,
+  readRequiredProxySecrets,
 } from '../upstream';
 import { parseR2ListXml } from './list-xml';
 
@@ -94,12 +94,15 @@ export async function connectR2(
     return { status: 'forbidden', reason: 'bucket_not_allowed', target: bucket };
   }
   try {
-    const [accessKey, secretKey] = await Promise.all([
-      readRequiredProxySecret(env, 'IRP_R2_ACCESS_KEY_ID', ctx),
-      readRequiredProxySecret(env, 'IRP_R2_SECRET_ACCESS_KEY', ctx),
-    ]);
-    if (!accessKey.ok) return accessKey.refusal;
-    if (!secretKey.ok) return secretKey.refusal;
+    const [accessKey, secretKey] = await readRequiredProxySecrets(
+      env,
+      ['IRP_R2_ACCESS_KEY_ID', 'IRP_R2_SECRET_ACCESS_KEY'],
+      ctx
+    );
+    if (accessKey === undefined || !accessKey.ok)
+      return accessKey?.refusal ?? { status: 'not_configured' };
+    if (secretKey === undefined || !secretKey.ok)
+      return secretKey?.refusal ?? { status: 'not_configured' };
     return new R2Client(
       awsClientForCredentials(accessKey.value, secretKey.value),
       fetchImpl,

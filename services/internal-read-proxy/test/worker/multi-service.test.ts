@@ -402,7 +402,7 @@ describe('internal-read-proxy multi-service ledgers', () => {
     );
     expect(res.status).toBe(200);
     expect(warm).toHaveBeenCalledTimes(1);
-    expect(warm).toHaveBeenCalledWith({ waitUntil: expect.any(Function) });
+    expect(warm).toHaveBeenCalledWith({ waitUntil: expect.any(Function), issuers: 'sts' });
   });
 
   it('fails revoke-subject closed with 503 when any service ledger fails, then completes on retry', async () => {

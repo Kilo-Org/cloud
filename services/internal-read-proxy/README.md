@@ -62,11 +62,6 @@ node scripts/kilo-read.mjs ae "SHOW TABLES"
 For raw HTTP requests, send `POST` with `Authorization: Bearer <token>` and
 `Content-Type: application/json`.
 
-The `kwf-janitor-sentry` workload instead authenticates to the Sentry routes with a short-lived
-STS JWT (`aud: internal-read-proxy`, scope `internal-read-proxy:sentry.read`) minted from its
-production GCP OIDC identity; no `kilo_irp_` token is involved. Workload bearers are refused on
-every non-Sentry route.
-
 ## 4. Revoke tokens
 
 Revoke any active token from its row at `https://app.kilo.ai/admin/read-proxy`. Revocation, admin

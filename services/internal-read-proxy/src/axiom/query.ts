@@ -83,7 +83,7 @@ const UpstreamTableSchema = z.object({
   name: z.string().optional(),
   sources: z.array(z.object({ name: DatasetSchema })).optional(),
   fields: z.array(z.object({ name: z.string(), type: z.string() })),
-  columns: z.array(z.array(z.unknown())).nullish(),
+  columns: z.array(z.custom<unknown[]>(Array.isArray)).nullish(),
 });
 const UpstreamResponseSchema = z.object({
   datasetNames: z.array(DatasetSchema).optional(),

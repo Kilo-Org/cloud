@@ -320,14 +320,103 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(bimodal.truncated).toBe(true);
       }
 
-      // Single-pass `executeReadOnlyQueryEncoded` produces byte-identical JSON to `JSON.stringify(result)`.
-      const encoded = await executeReadOnlyQueryEncoded(connStr, {
+      // Single-pass `executeReadOnlyQueryEncoded` (event-only `pg.Query`: no completion
+      // callback and no client `query_timeout`) retains no raw rows in `pg` and no duplicate
+      // `rows` array in encoded mode, while producing byte-identical JSON to the
+      // non-encoded result (modulo `durationMs`). Capture the streamed `pg.Query` to prove
+      // `_accumulateRows` stayed false and its Result held 0 rows during and after streaming.
+      type PgQueryInternals = {
+        _accumulateRows?: boolean;
+        _result?: { rows: unknown[] };
+      };
+      const origQueryForEncoded = pg.Client.prototype.query;
+      const streamedQueries: PgQueryInternals[] = [];
+      let maxRetainedRawRows = 0;
+      pg.Client.prototype.query = function wrappedEncodedQuery(
+        this: pg.Client,
+        ...args: unknown[]
+      ) {
+        const [firstArg] = args;
+        if (firstArg instanceof pg.Query) {
+          const internals = firstArg as unknown as PgQueryInternals;
+          streamedQueries.push(internals);
+          firstArg.on('row', () => {
+            maxRetainedRawRows = Math.max(maxRetainedRawRows, internals._result?.rows.length ?? 0);
+          });
+        }
+        return (origQueryForEncoded as (this: pg.Client, ...a: unknown[]) => unknown).apply(
+          this,
+          args
+        );
+      } as typeof pg.Client.prototype.query;
+      const encoded = await (async () => {
+        try {
+          return await executeReadOnlyQueryEncoded(connStr, {
+            sql: 'SELECT id, label || \' "quoted" é 🚀\' AS txt FROM items WHERE id <= 10 ORDER BY id',
+            maxRows: 10,
+          });
+        } finally {
+          pg.Client.prototype.query = origQueryForEncoded;
+        }
+      })();
+      expect(encoded.result.status).toBe('ok');
+      expect(encoded.preEncodedBody).toBeDefined();
+      const streamedQuery = streamedQueries[0];
+      expect(streamedQuery).toBeDefined();
+      expect(streamedQuery?._accumulateRows).toBe(false);
+      expect(maxRetainedRawRows).toBe(0);
+      expect(streamedQuery?._result?.rows).toHaveLength(0);
+
+      const plainEncodedPeer = await executeReadOnlyQuery(connStr, {
         sql: 'SELECT id, label || \' "quoted" é 🚀\' AS txt FROM items WHERE id <= 10 ORDER BY id',
         maxRows: 10,
       });
-      expect(encoded.result.status).toBe('ok');
-      expect(encoded.preEncodedBody).toBeDefined();
-      expect(new TextDecoder().decode(encoded.preEncodedBody)).toBe(JSON.stringify(encoded.result));
+      expect(plainEncodedPeer.status).toBe('ok');
+      if (encoded.result.status === 'ok' && plainEncodedPeer.status === 'ok') {
+        // Encoded mode retains no duplicate rows array; `rowCount` is authoritative and
+        // the non-encoded peer keeps its `rows` intact.
+        expect(encoded.result.rows).toEqual([]);
+        expect(encoded.result.rowCount).toBe(10);
+        expect(plainEncodedPeer.rows).toHaveLength(10);
+        expect(new TextDecoder().decode(encoded.preEncodedBody)).toBe(
+          JSON.stringify({ ...plainEncodedPeer, durationMs: encoded.result.durationMs })
+        );
+      }
+
+      // Truncated encoded output matches the non-encoded truncated prefix exactly (same
+      // `rowCount`, `truncated`, and body bytes), again with no retained `rows`.
+      const encodedTruncated = await executeReadOnlyQueryEncoded(connStr, {
+        sql: "SELECT g, repeat('a', 180000) AS payload FROM generate_series(1, 20) AS g",
+        maxRows: 20,
+      });
+      const plainTruncated = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, repeat('a', 180000) AS payload FROM generate_series(1, 20) AS g",
+        maxRows: 20,
+      });
+      expect(encodedTruncated.result.status).toBe('ok');
+      expect(encodedTruncated.preEncodedBody).toBeDefined();
+      if (encodedTruncated.result.status === 'ok' && plainTruncated.status === 'ok') {
+        expect(encodedTruncated.result.truncated).toBe(true);
+        expect(encodedTruncated.result.rowCount).toBe(plainTruncated.rowCount);
+        expect(encodedTruncated.result.rowCount).toBeGreaterThan(0);
+        expect(encodedTruncated.result.rowCount).toBeLessThan(20);
+        expect(encodedTruncated.result.rows).toEqual([]);
+        expect(new TextDecoder().decode(encodedTruncated.preEncodedBody)).toBe(
+          JSON.stringify({ ...plainTruncated, durationMs: encodedTruncated.result.durationMs })
+        );
+      }
+
+      // Error precedence after JSON-cap hit: a genuine PostgreSQL error raised on a later
+      // row after crossing the 2 MiB cap must still fail as `query_error`, never return a
+      // false-success truncated result.
+      const lateError = await executeReadOnlyQueryEncoded(connStr, {
+        sql: "SELECT g, repeat('a', 180000) AS payload, 1 / CASE WHEN g = 20 THEN 0 ELSE 1 END AS guard FROM generate_series(1, 20) AS g",
+        maxRows: 20,
+      });
+      expect(lateError.result.status).toBe('query_error');
+      if (lateError.result.status === 'query_error') {
+        expect(lateError.result.code).toBe('22012');
+      }
 
       // Round-trip proof: a 1,000-row query uses exactly 3 client.query exchanges (preamble,
       // single WindowAgg SELECT, ROLLBACK) instead of 254 cursor FETCH exchanges.

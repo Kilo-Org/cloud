@@ -3,6 +3,7 @@ import {
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyDbExplainRequestSchema,
   InternalReadProxyDbQueryRequestSchema,
+  serviceResultHttpStatus,
   type AuditEvent,
   type InternalReadProxyKnownService,
   type InternalReadProxyOperation,
@@ -23,6 +24,7 @@ import { r2Routes } from './r2/routes';
 import { sentryRoutes } from './sentry/routes';
 import type { AuthenticateTokenOutcome } from './token-ledger';
 import { sha256Hex } from './token-ledger';
+import { utf8ByteLength } from './upstream';
 
 /** Request metadata every `query.*` audit event of a route carries after `operation`. */
 export type RouteAuditMetadata = AuditEvent['data']['attributes'];
@@ -35,14 +37,43 @@ export type RouteOkResult = {
   truncated?: boolean;
 };
 export type RouteResult = RouteOkResult | InternalReadProxyServiceError;
-export type RouteExecutionOutput = {
-  result: RouteResult;
-  bytesOut: number;
-  /** Pre-encoded UTF-8 JSON body for `result` whose byte length equals `bytesOut`. */
+export type RouteExecutionOutput = (
+  | RouteOkResult
+  | Pick<InternalReadProxyServiceError, 'status'>
+) & {
+  httpStatus: number;
+  retryAfterSeconds: number | undefined;
   encodedBody: Uint8Array;
 };
 
 const ENCODER = new TextEncoder();
+
+export function compactRouteOutput(
+  result: RouteResult,
+  encodedBody: Uint8Array
+): RouteExecutionOutput {
+  const { status } = result;
+  const httpStatus = serviceResultHttpStatus(result);
+  return status === 'ok'
+    ? {
+        status,
+        httpStatus,
+        encodedBody,
+        retryAfterSeconds: undefined,
+        durationMs: result.durationMs,
+        rowCount: result.rowCount,
+        truncated: result.truncated,
+      }
+    : {
+        status,
+        httpStatus,
+        encodedBody,
+        retryAfterSeconds:
+          status === 'unavailable' || status === 'rate_limited'
+            ? result.retryAfterSeconds
+            : undefined,
+      };
+}
 
 /**
  * Encodes `result` to JSON once. When `maxBytes` is set and an `ok` result exceeds it, the
@@ -56,9 +87,9 @@ export function encodeRouteOutput<Result extends RouteResult>(
   if (result.status === 'ok' && maxBytes !== undefined && encodedBody.byteLength > maxBytes) {
     const refusal: InternalReadProxyServiceError = { status: 'response_too_large' };
     const refusalBody = ENCODER.encode(JSON.stringify(refusal));
-    return { result: refusal, bytesOut: refusalBody.byteLength, encodedBody: refusalBody };
+    return compactRouteOutput(refusal, refusalBody);
   }
-  return { result, bytesOut: encodedBody.byteLength, encodedBody };
+  return compactRouteOutput(result, encodedBody);
 }
 
 /** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
@@ -70,10 +101,7 @@ export type RouteConnectionRefusal =
 
 export type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
 
-/** Who admitted the request: an admin `kilo_irp_` token, or an STS workload JWT (Sentry only). */
-export type QueryPrincipal =
-  | { kind: 'admin-token'; token: AuthenticatedToken }
-  | { kind: 'workload'; workload: string };
+export type QueryPrincipal = { kind: 'admin-token'; token: AuthenticatedToken };
 
 /** Backends a test replaces; production uses the real implementations. */
 export type RouteDeps = {
@@ -171,7 +199,7 @@ function dbRoute<Body extends { sql: string }>(
         async buildAuditMetadata() {
           return {
             sqlSha256: await sha256Hex(body.sql),
-            sqlLength: ENCODER.encode(body.sql).byteLength,
+            sqlLength: utf8ByteLength(body.sql),
             sqlPreview: getAnalyzed().preview,
           };
         },
@@ -215,7 +243,7 @@ const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
           options
         );
         return preEncodedBody !== undefined
-          ? { result, bytesOut: preEncodedBody.byteLength, encodedBody: preEncodedBody }
+          ? compactRouteOutput(result, preEncodedBody)
           : encodeRouteOutput(result, INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES);
       }
     ),

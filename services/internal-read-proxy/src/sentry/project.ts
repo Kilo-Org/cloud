@@ -8,6 +8,17 @@ import { redactCredentials, redactEmailAddresses, redactSensitive } from '../ups
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
 const AuthorizationHeader = /\b(?:proxy-)?authorization[ \t]*:[^\r\n]+/gi;
+// Every pattern below (`CookieHeader`, `CredentialHeader`, `AuthorizationHeader`, and every
+// `SECRET_KEY_NAMES` alternative) contains one of these substrings, so a text without a hint
+// cannot match any of them.
+const SECRET_HINT = /key|token|secret|passw|cookie|authori/i;
+// The enum contains no redaction placeholder (`[secret]`, `[email]`, `[ip]`, `[redacted-header]`),
+// so a raw key: projectText(enum value) is the identity on every member, and no non-enum raw key
+// can be redacted INTO an enum member (redaction only inserts bracketed placeholders).
+type SentryTagKey = z.infer<typeof SentryTagKeySchema>;
+const ALLOWED_TAG_KEYS: ReadonlyMap<string, SentryTagKey> = new Map(
+  SentryTagKeySchema.options.map(option => [option, option])
+);
 
 function secretValueEnd(text: string, start: number): number {
   const first = text[start];
@@ -85,6 +96,13 @@ const SECRET_KEY_RE = new RegExp(
 );
 
 function redactQuotedSecrets(text: string): string {
+  if (
+    text.length < 6 ||
+    (text.indexOf(':') === -1 && text.indexOf('=') === -1 && text.indexOf(',') === -1) ||
+    !SECRET_HINT.test(text)
+  ) {
+    return text;
+  }
   const key = SECRET_KEY_RE;
   key.lastIndex = 0;
   let chunks: string[] | undefined;
@@ -118,6 +136,13 @@ function redactQuotedSecrets(text: string): string {
 }
 
 function scrubSentryHeaders(value: string): string {
+  if (
+    value.length < 7 ||
+    (value.indexOf(':') === -1 && value.indexOf('=') === -1) ||
+    !SECRET_HINT.test(value)
+  ) {
+    return value;
+  }
   return value
     .replace(CookieHeader, '[secret]')
     .replace(CredentialHeader, '[secret]')
@@ -146,183 +171,256 @@ function projectReleaseVersion(value: string): string {
   return redactEmailAddresses(scrubbed, { exactDomainOnly: true });
 }
 
-const Text = z.string().transform(projectText);
-const ReleaseVersionText = z.string().transform(projectReleaseVersion);
-const OptionalText = Text.nullish().catch(undefined);
-const OptionalInt = z.number().int().nullish().catch(undefined);
+const MEMO_MAX_ENTRIES = 2048;
+const MEMO_MAX_CHARS = 256;
 
-const ProjectRef = z.object({ id: Text, slug: Text, name: OptionalText });
-
-export const Project = ProjectRef.extend({
-  platform: OptionalText,
-  status: OptionalText,
-  dateCreated: OptionalText,
-});
-
-export const Issue = z.object({
-  id: Text,
-  shortId: Text,
-  title: OptionalText,
-  culprit: OptionalText,
-  level: OptionalText,
-  status: OptionalText,
-  project: ProjectRef.optional().catch(undefined),
-  count: OptionalText,
-  userCount: OptionalInt,
-  firstSeen: OptionalText,
-  lastSeen: OptionalText,
-  permalink: OptionalText,
-  metadata: z
-    .object({
-      type: OptionalText,
-      value: OptionalText,
-      filename: OptionalText,
-      function: OptionalText,
-    })
-    .optional()
-    .catch(undefined),
-});
-
-const Issues = z.array(Issue);
-
-export function projectIssues(project: string | undefined) {
-  if (project === undefined) return Issues;
-  return z.preprocess(
-    value =>
-      Array.isArray(value)
-        ? value.filter(
-            (issue: unknown) =>
-              issue !== null &&
-              typeof issue === 'object' &&
-              'project' in issue &&
-              issue.project !== null &&
-              typeof issue.project === 'object' &&
-              'slug' in issue.project &&
-              issue.project.slug === project
-          )
-        : value,
-    Issues
-  );
+function memoizedProjection(
+  memo: Map<string, string>,
+  value: string,
+  project: (value: string) => string
+): string {
+  if (value.length > MEMO_MAX_CHARS) return project(value);
+  const hit = memo.get(value);
+  if (hit !== undefined) return hit;
+  const projected = project(value);
+  if (memo.size < MEMO_MAX_ENTRIES) memo.set(value, projected);
+  return projected;
 }
 
-const Frame = z.object({
-  filename: OptionalText,
-  function: OptionalText,
-  module: OptionalText,
-  lineNo: OptionalInt,
-  colNo: OptionalInt,
-  inApp: z.boolean().nullish().catch(undefined),
-});
+/**
+ * Builds one response's Sentry projections. The two memos live only for this projection set, so
+ * the routes create a fresh set per request: repeated short strings within one upstream response
+ * are projected once, and nothing is retained across responses.
+ */
+export function createSentryProjections() {
+  const textMemo = new Map<string, string>();
+  const releaseMemo = new Map<string, string>();
+  const memoText = (value: string): string => memoizedProjection(textMemo, value, projectText);
+  const memoReleaseVersion = (value: string): string =>
+    memoizedProjection(releaseMemo, value, projectReleaseVersion);
 
-const Exception = z.object({
-  values: z.array(
+  const Text = z.string().transform(memoText);
+  const ReleaseVersionText = z.string().transform(memoReleaseVersion);
+  const OptionalText = Text.nullish().catch(undefined);
+  const OptionalInt = z.number().int().nullish().catch(undefined);
+
+  const buildProjectRef = () => z.object({ id: Text, slug: Text, name: OptionalText });
+  const buildProject = () =>
+    buildProjectRef().extend({
+      platform: OptionalText,
+      status: OptionalText,
+      dateCreated: OptionalText,
+    });
+  const buildIssue = () =>
     z.object({
-      type: OptionalText,
-      value: OptionalText,
-      module: OptionalText,
-      stacktrace: z
-        .object({ frames: z.array(Frame) })
+      id: Text,
+      shortId: Text,
+      title: OptionalText,
+      culprit: OptionalText,
+      level: OptionalText,
+      status: OptionalText,
+      project: buildProjectRef().optional().catch(undefined),
+      count: OptionalText,
+      userCount: OptionalInt,
+      firstSeen: OptionalText,
+      lastSeen: OptionalText,
+      permalink: OptionalText,
+      metadata: z
+        .object({
+          type: OptionalText,
+          value: OptionalText,
+          filename: OptionalText,
+          function: OptionalText,
+        })
         .optional()
         .catch(undefined),
-    })
-  ),
-});
+    });
 
-const Stacktrace = z.object({ frames: z.array(Frame) });
-const Threads = z.object({
-  values: z.array(
+  // Raw-scope filter for `issues.list`: runs on the unredacted element, before projection.
+  const issueProjectFilter = (project: string | undefined) =>
+    project === undefined
+      ? undefined
+      : (issue: unknown): boolean =>
+          issue !== null &&
+          typeof issue === 'object' &&
+          'project' in issue &&
+          issue.project !== null &&
+          typeof issue.project === 'object' &&
+          'slug' in issue.project &&
+          issue.project.slug === project;
+
+  const buildRelease = () =>
     z.object({
-      crashed: z.boolean().nullish().catch(undefined),
-      current: z.boolean().nullish().catch(undefined),
-      stacktrace: z.unknown().optional(),
-    })
-  ),
-});
-// Sentry reports ids as strings on some endpoints and numbers on others; project both as text.
-const OptionalIdText = z
-  .union([
-    Text,
-    z
-      .number()
-      .int()
-      .transform(value => String(value)),
-  ])
-  .nullish()
-  .catch(undefined);
+      version: ReleaseVersionText,
+      dateCreated: OptionalText,
+      lastCommit: z.object({ id: Text }).nullish().catch(undefined),
+    });
 
-export const Release = z.object({
-  version: ReleaseVersionText,
-  dateCreated: OptionalText,
-  lastCommit: z.object({ id: Text }).nullish().catch(undefined),
-});
+  const buildEvent = () => {
+    const Frame = z.object({
+      filename: OptionalText,
+      function: OptionalText,
+      module: OptionalText,
+      lineNo: OptionalInt,
+      colNo: OptionalInt,
+      inApp: z.boolean().nullish().catch(undefined),
+    });
 
-const Breadcrumbs = z.object({
-  values: z.array(
-    z.object({
-      category: OptionalText,
-      level: OptionalText,
-      message: OptionalText,
-      timestamp: OptionalText,
-      type: OptionalText,
-    })
-  ),
-});
+    const Exception = z.object({
+      values: z.array(
+        z.object({
+          type: OptionalText,
+          value: OptionalText,
+          module: OptionalText,
+          stacktrace: z
+            .object({ frames: z.array(Frame) })
+            .optional()
+            .catch(undefined),
+        })
+      ),
+    });
 
-const Message = z.object({ formatted: OptionalText, message: OptionalText });
-const Tag = z
-  .object({ key: Text.pipe(SentryTagKeySchema), value: z.string() })
-  .transform(({ key, value }) => ({
-    key,
-    value: key === 'release' ? projectReleaseVersion(value) : projectText(value),
-  }));
-
-export const Event = z
-  .object({
-    eventID: Text,
-    dateCreated: OptionalText,
-    title: OptionalText,
-    message: OptionalText,
-    platform: OptionalText,
-    release: z
+    const Stacktrace = z.object({ frames: z.array(Frame) });
+    const Threads = z.object({
+      values: z.array(
+        z.object({
+          crashed: z.boolean().nullish().catch(undefined),
+          current: z.boolean().nullish().catch(undefined),
+          stacktrace: z.unknown().optional(),
+        })
+      ),
+    });
+    // Sentry reports ids as strings on some endpoints and numbers on others; project both as text.
+    const OptionalIdText = z
       .union([
-        ReleaseVersionText,
-        z.object({ version: ReleaseVersionText }).transform(release => release.version),
+        Text,
+        z
+          .number()
+          .int()
+          .transform(value => String(value)),
       ])
       .nullish()
-      .catch(undefined),
-    environment: OptionalText,
-    groupID: OptionalIdText,
-    projectID: OptionalIdText,
-    tags: z
-      .array(Tag.nullable().catch(null))
-      .transform(tags => tags.filter(tag => tag !== null))
-      .optional()
-      .catch(undefined),
-    entries: z
-      .array(z.object({ type: z.string(), data: z.unknown() }).nullable().catch(null))
-      .optional()
-      .catch(undefined),
-  })
-  .transform(({ entries, ...event }) => {
-    const entry = (type: string): unknown => entries?.find(item => item?.type === type)?.data;
-    const tag = (key: string) => event.tags?.find(item => item.key === key)?.value;
-    const message = event.message ? undefined : Message.safeParse(entry('message')).data;
-    const threadValues = Threads.safeParse(entry('threads')).data?.values;
-    const threads = threadValues
-      ?.filter(thread => thread.crashed === true || thread.current === true)
-      .map(thread => ({
-        crashed: thread.crashed,
-        current: thread.current,
-        stacktrace: Stacktrace.safeParse(thread.stacktrace).data,
-      }));
-    return {
-      ...event,
-      message: event.message || message?.formatted || message?.message || event.message,
-      release: event.release ?? tag('release'),
-      environment: event.environment ?? tag('environment'),
-      exception: Exception.safeParse(entry('exception')).data,
-      breadcrumbs: Breadcrumbs.safeParse(entry('breadcrumbs')).data?.values,
-      stacktrace: Stacktrace.safeParse(entry('stacktrace')).data,
-      threads,
-    };
-  });
+      .catch(undefined);
+
+    const Breadcrumbs = z.object({
+      values: z.array(
+        z.object({
+          category: OptionalText,
+          level: OptionalText,
+          message: OptionalText,
+          timestamp: OptionalText,
+          type: OptionalText,
+        })
+      ),
+    });
+
+    const Message = z.object({ formatted: OptionalText, message: OptionalText });
+
+    return z
+      .object({
+        eventID: Text,
+        dateCreated: OptionalText,
+        title: OptionalText,
+        message: OptionalText,
+        platform: OptionalText,
+        release: z
+          .union([
+            ReleaseVersionText,
+            z.object({ version: ReleaseVersionText }).transform(release => release.version),
+          ])
+          .nullish()
+          .catch(undefined),
+        environment: OptionalText,
+        groupID: OptionalIdText,
+        projectID: OptionalIdText,
+        // Raw tags: allowed keys are checked before any projection of tag values (see above).
+        tags: z.unknown().optional().catch(undefined),
+        entries: z
+          .array(z.object({ type: z.string(), data: z.unknown() }).nullable().catch(null))
+          .optional()
+          .catch(undefined),
+      })
+      .transform(({ entries, tags: rawTags, ...event }) => {
+        let tags: Array<{ key: SentryTagKey; value: string }> | undefined;
+        if (Array.isArray(rawTags)) {
+          tags = [];
+          for (const rawTag of rawTags) {
+            if (rawTag === null || typeof rawTag !== 'object') continue;
+            const key: unknown = Reflect.get(rawTag, 'key');
+            const value: unknown = Reflect.get(rawTag, 'value');
+            if (typeof key !== 'string') continue;
+            const allowedKey = ALLOWED_TAG_KEYS.get(key);
+            if (allowedKey === undefined || typeof value !== 'string') continue;
+            tags.push({
+              key: allowedKey,
+              value: allowedKey === 'release' ? memoReleaseVersion(value) : memoText(value),
+            });
+          }
+        }
+        const tagValue = (key: string): string | undefined =>
+          tags?.find(item => item.key === key)?.value;
+        // One scan into a first-match map; only present subtrees are parsed below.
+        const firstEntry = new Map<string, unknown>();
+        if (entries !== undefined) {
+          for (const item of entries) {
+            if (item !== null && !firstEntry.has(item.type)) firstEntry.set(item.type, item.data);
+          }
+        }
+        let message: z.infer<typeof Message> | undefined;
+        if (!event.message && firstEntry.has('message')) {
+          message = Message.safeParse(firstEntry.get('message')).data;
+        }
+        const threadValues = firstEntry.has('threads')
+          ? Threads.safeParse(firstEntry.get('threads')).data?.values
+          : undefined;
+        const threads = threadValues
+          ?.filter(thread => thread.crashed === true || thread.current === true)
+          .map(thread => ({
+            crashed: thread.crashed,
+            current: thread.current,
+            stacktrace: Stacktrace.safeParse(thread.stacktrace).data,
+          }));
+        return {
+          ...event,
+          tags,
+          message: event.message || message?.formatted || message?.message || event.message,
+          release: event.release ?? tagValue('release'),
+          environment: event.environment ?? tagValue('environment'),
+          exception: firstEntry.has('exception')
+            ? Exception.safeParse(firstEntry.get('exception')).data
+            : undefined,
+          breadcrumbs: firstEntry.has('breadcrumbs')
+            ? Breadcrumbs.safeParse(firstEntry.get('breadcrumbs')).data?.values
+            : undefined,
+          stacktrace: firstEntry.has('stacktrace')
+            ? Stacktrace.safeParse(firstEntry.get('stacktrace')).data
+            : undefined,
+          threads,
+        };
+      });
+  };
+
+  // Construct only the projection family requested by this route, keeping memos response-local.
+  let projectSchema: ReturnType<typeof buildProject> | undefined;
+  let issueSchema: ReturnType<typeof buildIssue> | undefined;
+  let eventSchema: ReturnType<typeof buildEvent> | undefined;
+  let releaseSchema: ReturnType<typeof buildRelease> | undefined;
+
+  return {
+    get Project() {
+      return (projectSchema ??= buildProject());
+    },
+    get Issue() {
+      return (issueSchema ??= buildIssue());
+    },
+    get Event() {
+      return (eventSchema ??= buildEvent());
+    },
+    get Release() {
+      return (releaseSchema ??= buildRelease());
+    },
+    issueProjectFilter,
+  };
+}
+
+export type SentryIssueProjection = z.infer<ReturnType<typeof createSentryProjections>['Issue']>;

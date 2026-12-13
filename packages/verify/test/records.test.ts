@@ -403,6 +403,39 @@ describe.each([browser, utsToken])('$name fails closed', method => {
   });
 });
 
+describe('checkBrowserSession allowHeldDenialOnRefreshFailure', () => {
+  it('returns held denial by default on refresh failure, and 503 when disabled', async () => {
+    list(h, { revokedSids: new Set([SID]) });
+    const record = browser.record(h) as BrowserSessionRecord;
+    // Prime the held feed with a signed denial.
+    expect(await h.verifier.checkBrowserSession(record, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    // Simulate a feed refresh outage.
+    h.feed.mode = 'fail';
+    expect(await h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'refresh' })).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    expect(
+      await h.verifier.checkBrowserSession(record, {
+        ...h.ctx,
+        feed: 'refresh',
+        allowHeldDenialOnRefreshFailure: false,
+      })
+    ).toEqual(UNAVAILABLE);
+    // Held-only read still surfaces the cached denial directly.
+    expect(await h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'held-only' })).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+  });
+});
+
 describe('a verifier without a UTS issuer', () => {
   const verifier = createVerifier({
     audience: AUDIENCE,

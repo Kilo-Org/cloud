@@ -127,34 +127,45 @@ export default function AdminReadProxyPage() {
     toast.error(err.message);
   };
 
-  const mintMutation = useMutation(
-    trpc.admin.readProxy.mintToken.mutationOptions({
-      onSuccess: (result, variables) => {
-        setMutationStepUpRequired(false);
-        invalidate();
+  const { mutationKey: mintMutationKey, mutationFn: rawMintToken } =
+    trpc.admin.readProxy.mintToken.mutationOptions();
+  type MintVariables = Parameters<NonNullable<typeof rawMintToken>>[0];
+  const mintMutation = useMutation({
+    mutationKey: mintMutationKey,
+    // Keep the one-time bearer token strictly in ephemeral React state: strip `token` before
+    // returning so TanStack Query's mutation cache only ever retains the token summary.
+    mutationFn: async (variables: MintVariables, context) => {
+      if (!rawMintToken) {
+        throw new Error('Mint mutation is unavailable.');
+      }
+      const result = await rawMintToken(variables, context);
+      const [firstBucket] = result.summary.allowedBuckets ?? [];
+      setRevealed({
+        token: result.token,
+        service: variables.service ?? 'db',
+        ...(firstBucket === undefined ? {} : { firstBucket }),
+      });
+      return { summary: result.summary };
+    },
+    onSuccess: () => {
+      setMutationStepUpRequired(false);
+      invalidate();
+      setMintOpen(false);
+      setLabel('');
+      setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
+      setAllowedBuckets([]);
+      setCopiedToken(false);
+      setCopiedCmd(false);
+      setClipboardError(null);
+      toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
+    },
+    onError: err => {
+      if (err.message === 'uts_step_up_required') {
         setMintOpen(false);
-        setLabel('');
-        setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
-        setAllowedBuckets([]);
-        const [firstBucket] = result.summary.allowedBuckets ?? [];
-        setRevealed({
-          token: result.token,
-          service: variables.service ?? 'db',
-          ...(firstBucket === undefined ? {} : { firstBucket }),
-        });
-        setCopiedToken(false);
-        setCopiedCmd(false);
-        setClipboardError(null);
-        toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
-      },
-      onError: err => {
-        if (err.message === 'uts_step_up_required') {
-          setMintOpen(false);
-        }
-        handleMutationError(err);
-      },
-    })
-  );
+      }
+      handleMutationError(err);
+    },
+  });
 
   const revokeMutation = useMutation(
     trpc.admin.readProxy.revokeToken.mutationOptions({

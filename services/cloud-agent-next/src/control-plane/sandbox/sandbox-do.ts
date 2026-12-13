@@ -1400,8 +1400,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly owners = {
     allocation: {
       read: () => this.readAllocation(),
-      /** Moves a connected allocation's idle clock and rearms the alarm. */
-      touch: (at: number) => this.touchActivity(at),
       /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
       clearLastFrame: (state: AllocationState) =>
         this.writeAllocation({ ...state, lastFrameAt: null }, state),
@@ -1460,8 +1458,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     },
     sessions: {
       claimOwner: (userId: string) => this.initializeOwner(userId),
-      notify: (sessionId: string, notification: SandboxNotification) =>
-        this.notifications.enqueue(sessionId, notification),
       retire: (sessionId: string) => this.notifications.retire(sessionId),
     },
     launch: {

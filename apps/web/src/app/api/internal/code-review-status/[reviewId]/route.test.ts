@@ -1590,6 +1590,49 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('persists a user cancellation with the caller terminal reason', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      await POST(
+        makeRequest({
+          status: 'cancelled',
+          errorMessage: 'Review cancelled: Cancelled by user',
+          terminalReason: 'user_cancelled',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'cancelled',
+        expect.objectContaining({ terminalReason: 'user_cancelled' })
+      );
+    });
+
+    it('keeps a superseded cancellation when a user cancellation arrives later', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'cancelled', terminal_reason: 'superseded' })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'cancelled',
+          errorMessage: 'Review cancelled: Cancelled by user',
+          terminalReason: 'user_cancelled',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({
+        success: true,
+        message: 'Review already in terminal state',
+        currentStatus: 'cancelled',
+        terminalReason: 'superseded',
+      });
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
+    });
+
     it('derives the terminal reason from the structured failure payload', async () => {
       mockGetCodeReviewById.mockResolvedValue(makeReview());
 

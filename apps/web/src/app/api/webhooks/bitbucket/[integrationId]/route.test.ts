@@ -741,7 +741,12 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
       expect.objectContaining({ id: reviewId, status: 'cancelled', terminal_reason: 'superseded' })
     );
     expect((await organizationWebhookEvents())[0]?.processed).toBe(true);
-    expect(mockCancelReview).toHaveBeenCalledWith(reviewId, expect.any(String), undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      reviewId,
+      expect.any(String),
+      undefined,
+      'superseded'
+    );
     expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
   });
 
@@ -878,7 +883,12 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
         terminal_reason: 'superseded',
       })
     );
-    expect(mockCancelReview).toHaveBeenCalledWith(olderReviewId, expect.any(String), undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      olderReviewId,
+      expect.any(String),
+      undefined,
+      'superseded'
+    );
     expect((await organizationWebhookEvents())[0]).toEqual(
       expect.objectContaining({ processed: true, errors: null })
     );
@@ -916,7 +926,12 @@ describe('POST /api/webhooks/bitbucket/[integrationId]', () => {
     expect(reviews.find(review => review.id === olderReviewId)).toEqual(
       expect.objectContaining({ status: 'cancelled', terminal_reason: 'superseded' })
     );
-    expect(mockCancelReview).toHaveBeenCalledWith(olderReviewId, expect.any(String), undefined);
+    expect(mockCancelReview).toHaveBeenCalledWith(
+      olderReviewId,
+      expect.any(String),
+      undefined,
+      'superseded'
+    );
   });
 
   it('keeps the current-head review and older work on an unmatched delivery', async () => {

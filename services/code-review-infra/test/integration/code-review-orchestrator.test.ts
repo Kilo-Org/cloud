@@ -1901,10 +1901,15 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    await expect(stub.cancel('superseded')).resolves.toBe(true);
+    await expect(stub.cancel('Cancelled by user', 'user_cancelled')).resolves.toBe(true);
     await expect(stub.status()).resolves.toMatchObject({
       status: 'cancelled',
-      errorMessage: 'Review cancelled: superseded',
+      errorMessage: 'Review cancelled: Cancelled by user',
+      terminalReason: 'user_cancelled',
+    });
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
     });
     expect(fetchCalls(fetchMock, '/trpc/interruptSession')).toHaveLength(1);
   });
@@ -3827,13 +3832,33 @@ describe('native Durable Object retry policy', () => {
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: 'stop' }),
+        body: JSON.stringify({ reason: 'stop', terminalReason: 'superseded' }),
       },
       namespace
     );
 
     expect(operation).toHaveBeenCalledTimes(1);
+    expect(operation).toHaveBeenCalledWith('stop', 'superseded');
     expect(response.status).toBe(500);
     await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
+  });
+
+  it('rejects a cancel whose terminal reason is outside the shared list', async () => {
+    const { namespace, operation } = fakeOrchestrator('cancel', {});
+
+    const response = await fetchReviewWithOrchestrator(
+      'cancel',
+      `/reviews/${crypto.randomUUID()}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'stop', terminalReason: 'Cancelled by user' }),
+      },
+      namespace
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Invalid terminalReason' });
+    expect(operation).not.toHaveBeenCalled();
   });
 });

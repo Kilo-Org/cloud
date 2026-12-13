@@ -23,6 +23,10 @@
 import { Hono, type Context } from 'hono';
 import type { Env, CodeReviewRequest, CodeReviewResponse } from './types';
 import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
+import {
+  CLOUD_AGENT_TERMINAL_REASONS,
+  type CloudAgentTerminalReason,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
 import { doNameForAttempt } from './do-name';
 import {
   REVIEW_ROUTES,
@@ -172,25 +176,48 @@ app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
     return c.json({ error: 'reviewId parameter required' }, 400);
   }
 
-  let body: { reason?: string; attemptId?: string };
+  let body: { reason?: unknown; attemptId?: unknown; terminalReason?: unknown };
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
-  const reason = body.reason;
-  const attemptId = c.req.query('attemptId') ?? body.attemptId;
+  const reason = typeof body.reason === 'string' ? body.reason : undefined;
+  const attemptId =
+    c.req.query('attemptId') ?? (typeof body.attemptId === 'string' ? body.attemptId : undefined);
+  const terminalReason = parseCancelTerminalReason(body.terminalReason);
+  if (body.terminalReason !== undefined && terminalReason === undefined) {
+    // Never let free text reach the status callback's terminal_reason column. A
+    // malformed value is a caller bug, so answer it instead of cancelling with
+    // no reason and leaving the outcome unattributed.
+    return c.json({ error: 'Invalid terminalReason' }, 400);
+  }
 
-  console.log('[POST /reviews/:reviewId/cancel] Cancelling review', { reviewId, reason });
+  console.log('[POST /reviews/:reviewId/cancel] Cancelling review', {
+    reviewId,
+    reason,
+    terminalReason,
+  });
 
   // Get Durable Object ID
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doNameForAttempt(reviewId, attemptId));
 
   // Cancel via RPC
-  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).cancel(reason);
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).cancel(reason, terminalReason);
 
   return c.json({ success: result, reviewId });
 });
+
+/**
+ * The cancelling caller's structured reason, or undefined when the body carries
+ * none or a value outside the shared terminal-reason list.
+ */
+function parseCancelTerminalReason(value: unknown): CloudAgentTerminalReason | undefined {
+  if (typeof value !== 'string') return undefined;
+  return (CLOUD_AGENT_TERMINAL_REASONS as readonly string[]).includes(value)
+    ? (value as CloudAgentTerminalReason)
+    : undefined;
+}
 
 // Route: POST /reviews/:reviewId/retry-fresh
 app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {

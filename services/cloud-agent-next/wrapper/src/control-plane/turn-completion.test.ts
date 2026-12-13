@@ -1,28 +1,56 @@
 import { describe, expect, it } from 'bun:test';
+import {
+  BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
+  type BackgroundActivityInventory,
+  type BackgroundJob,
+} from '../../../src/shared/background-activity.js';
 import { DrainSessionError } from '../kilo-api.js';
 import type { Harness } from './harness.js';
 import type { PendingPrompt, TurnKiloRuntime } from './turn.js';
-import { createTurnCompletion } from './turn-completion.js';
+import { createTurnCompletion, QUIET_DRAIN_INVENTORY_TIMEOUT_MS } from './turn-completion.js';
 
 const QUIET_DRAIN_MS = 20 * 60_000;
+const INVENTORY_PREFIX = 'turn: quiet drain background inventory ';
 
 async function settle() {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 }
 
-function fixture(drain: NonNullable<Harness['drainSession']>) {
+function inventory(
+  overrides: Partial<BackgroundActivityInventory> = {}
+): BackgroundActivityInventory {
+  return {
+    sessionID: 'ses_test',
+    jobs: [],
+    sessions: [{ id: 'ses_test' }],
+    waits: [],
+    ...overrides,
+  };
+}
+
+function fixture(
+  drain: NonNullable<Harness['drainSession']>,
+  readInventory: (signal: AbortSignal) => Promise<BackgroundActivityInventory> = async () =>
+    inventory()
+) {
   const timers: Array<{ ms: number; handler(): void; cancelled: boolean }> = [];
   const outcomes: Array<{ status: string; reason?: string }> = [];
   const diagnostics: string[] = [];
   const warnings: string[] = [];
   const interrupts: Array<{ client: Harness; nativeRuntimeId: string }> = [];
+  const inventoryReads: AbortSignal[] = [];
+  const processStops: string[] = [];
+  const events: string[] = [];
   let active = true;
   let finalizations = 0;
   let executions: number[] | undefined = [];
+  let attemptId: string | undefined = 'attempt-1';
   const tokens: string[] = [];
-  const prompts = [{ dispatched: true, payload: {} }] as PendingPrompt[];
+  const prompts = [
+    { dispatched: true, payload: { messageId: 'm1' } },
+  ] as unknown as PendingPrompt[];
   const client = {
-    async drainSession(input) {
+    async drainSession(input: Parameters<NonNullable<Harness['drainSession']>>[0]) {
       tokens.push(input.token ?? '');
       const result = await drain(input);
       if (result)
@@ -35,7 +63,19 @@ function fixture(drain: NonNullable<Harness['drainSession']>) {
         });
       return result;
     },
-  } as Harness;
+    reads: {
+      async getBackgroundActivity(_sessionId: string, _directory: string, signal: AbortSignal) {
+        events.push('read');
+        inventoryReads.push(signal);
+        return readInventory(signal);
+      },
+    },
+    worktree: {
+      async stopSessionProcesses(_directory: string, sessionId: string) {
+        processStops.push(sessionId);
+      },
+    },
+  } as unknown as Harness;
   const runtime = {
     client,
     nativeRuntimeId: 'runtime',
@@ -70,9 +110,11 @@ function fixture(drain: NonNullable<Harness['drainSession']>) {
       clearInterval,
     },
     quietDrainMs: QUIET_DRAIN_MS,
+    attemptId: () => attemptId,
     reserveDelivery() {},
     submitPublication: async () => {},
     interruptAndFinalize(client, nativeRuntimeId) {
+      events.push('interrupt');
       interrupts.push({ client, nativeRuntimeId });
     },
     autoCommit: async () => {},
@@ -83,6 +125,7 @@ function fixture(drain: NonNullable<Harness['drainSession']>) {
     log: message => diagnostics.push(message),
     warn: message => warnings.push(message),
     outcome(status, reason) {
+      events.push('outcome');
       outcomes.push({ status, ...(reason ? { reason } : {}) });
       active = false;
     },
@@ -98,15 +141,26 @@ function fixture(drain: NonNullable<Harness['drainSession']>) {
     diagnostics,
     warnings,
     tokens,
+    inventoryReads,
+    processStops,
+    events,
     finalizations: () => finalizations,
     setExecutions(value: number[] | undefined) {
       executions = value;
+    },
+    setAttemptId(value: string | undefined) {
+      attemptId = value;
     },
     fire(ms: number) {
       const timer = timers.find(timer => timer.ms === ms && !timer.cancelled);
       if (!timer) throw new Error(`Missing ${ms}ms timer`);
       timer.cancelled = true;
       timer.handler();
+    },
+    inventoryLine() {
+      const line = diagnostics.find(message => message.startsWith(INVENTORY_PREFIX));
+      if (line === undefined) throw new Error('Missing quiet drain inventory diagnostic');
+      return JSON.parse(line.slice(INVENTORY_PREFIX.length)) as Record<string, unknown>;
     },
   };
 }
@@ -128,6 +182,199 @@ describe('completed assistant turn drain', () => {
     expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
     expect(h.tokens).toHaveLength(1);
     expect(h.finalizations()).toBe(0);
+    h.completion.dispose();
+  });
+
+  it('logs the bounded background inventory when the quiet drain expires with active work', async () => {
+    const shell: BackgroundJob = {
+      kind: 'shell',
+      id: 'job_shell',
+      sessionID: 'ses_test',
+      status: 'running',
+      title: 'private title',
+      command: 'private command',
+      shellID: 'shell_1',
+      time: { started: 1 },
+    };
+    const subagent: BackgroundJob = {
+      kind: 'subagent',
+      id: 'job_subagent',
+      sessionID: 'ses_test',
+      status: 'running',
+      agent: 'code',
+      description: 'private description',
+      childSessionID: 'ses_child',
+      time: { started: 2 },
+    };
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () =>
+        inventory({
+          jobs: [shell, subagent],
+          sessions: [{ id: 'ses_test' }, { id: 'ses_child', parentID: 'ses_test' }],
+          waits: [{ sessionID: 'ses_child', kind: 'question' }],
+        })
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.inventoryLine()).toMatchObject({
+      sessionId: 'workspace_test',
+      kiloSessionId: 'ses_test',
+      messageId: 'm1',
+      attemptId: 'attempt-1',
+      status: 'ok',
+      observation: 'best_effort',
+      runningJobs: 2,
+      shellJobs: 1,
+      subagentJobs: 1,
+      sessionsInTree: 2,
+      waits: 1,
+      atLimit: false,
+    });
+    const line = h.diagnostics.find(message => message.startsWith(INVENTORY_PREFIX));
+    expect(line).not.toContain('private command');
+    expect(line).not.toContain('private title');
+    expect(line).not.toContain('private description');
+    expect(h.events).toEqual(['read', 'interrupt', 'outcome']);
+    expect(h.interrupts).toEqual([{ client: h.client, nativeRuntimeId: 'runtime' }]);
+    expect(h.processStops).toEqual([]);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    h.completion.dispose();
+  });
+
+  it('reads the attempt id when the observation line is written', async () => {
+    const gate = Promise.withResolvers<BackgroundActivityInventory>();
+    const h = fixture(
+      () => new Promise(() => undefined),
+      () => gate.promise
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.diagnostics.some(message => message.startsWith(INVENTORY_PREFIX))).toBe(false);
+    // A same-binding re-registration can replace the attempt while the turn lives.
+    h.setAttemptId('attempt-2');
+    gate.resolve(inventory());
+    await settle();
+    expect(h.inventoryLine()).toMatchObject({ attemptId: 'attempt-2' });
+    h.completion.dispose();
+  });
+
+  it('logs zero background counts when the quiet drain expires with no work', async () => {
+    const h = fixture(() => new Promise(() => undefined));
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.inventoryLine()).toMatchObject({
+      status: 'ok',
+      observation: 'best_effort',
+      runningJobs: 0,
+      shellJobs: 0,
+      subagentJobs: 0,
+      sessionsInTree: 1,
+      waits: 0,
+      atLimit: false,
+    });
+    expect(h.interrupts).toHaveLength(1);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    h.completion.dispose();
+  });
+
+  it('does not read or log the inventory when the drain completes normally', async () => {
+    const h = fixture(async () => true);
+    h.completion.request('runtime');
+    await settle();
+    expect(h.outcomes).toEqual([{ status: 'completed' }]);
+    expect(h.inventoryReads).toHaveLength(0);
+    expect(
+      h.diagnostics.some(message => message.includes('quiet drain background inventory'))
+    ).toBe(false);
+    h.completion.dispose();
+  });
+
+  it('fails open without copying exception text when the inventory read rejects', async () => {
+    const sensitive = 'Unexpected token in JSON at position 3: "user-1 secret prompt text"';
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () => {
+        throw new Error(sensitive);
+      }
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    const line = h.inventoryLine();
+    expect(line).toMatchObject({ status: 'error', errorKind: 'rejected' });
+    const text = JSON.stringify(line);
+    expect(text).not.toContain('Unexpected token');
+    expect(text).not.toContain('secret prompt text');
+    expect(text).not.toContain('user-1');
+    expect(h.interrupts).toHaveLength(1);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    h.completion.dispose();
+  });
+
+  it('settles before a pending observation resolves and labels a capped inventory', async () => {
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () =>
+        new Promise<BackgroundActivityInventory>(resolve => {
+          // Resolve only after the settlement assertions below.
+          setTimeout(
+            () =>
+              resolve(
+                inventory({
+                  sessions: Array.from(
+                    { length: BACKGROUND_ACTIVITY_INVENTORY_LIMIT },
+                    (_, index) => ({ id: `ses_child_${index}` })
+                  ),
+                })
+              ),
+            0
+          );
+        })
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.interrupts).toHaveLength(1);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    expect(h.diagnostics.some(message => message.startsWith(INVENTORY_PREFIX))).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await settle();
+    expect(h.inventoryLine()).toMatchObject({
+      status: 'ok',
+      observation: 'best_effort',
+      sessionsInTree: BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
+      atLimit: true,
+    });
+    h.completion.dispose();
+  });
+
+  it('fails open when the inventory read exceeds its bound', async () => {
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () => new Promise<BackgroundActivityInventory>(() => undefined)
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.interrupts).toHaveLength(1);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    expect(h.diagnostics.some(message => message.startsWith(INVENTORY_PREFIX))).toBe(false);
+    h.fire(QUIET_DRAIN_INVENTORY_TIMEOUT_MS);
+    await settle();
+    expect(h.inventoryLine()).toMatchObject({ status: 'timeout' });
+    expect(h.inventoryReads[0].aborted).toBe(true);
+    expect(h.interrupts).toHaveLength(1);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
     h.completion.dispose();
   });
 

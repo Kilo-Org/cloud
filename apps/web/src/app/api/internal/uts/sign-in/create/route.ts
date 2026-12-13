@@ -7,7 +7,6 @@ import {
   createOrUpdateUser,
   findUserIdentityByNormalizedEmail,
 } from '@/lib/user';
-import type { PrecomputedDeletionHmac } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import {
   exactProviderKey,
   webAuthProviderId,
@@ -117,8 +116,7 @@ async function settleExisting(
   subject: string,
   identity: SignupIdentity,
   readContinuity?: UtsImportContinuityReader,
-  continuityRegistrations?: SignupImportPlanContinuityRegistrations,
-  precomputedDeletionHmac?: PrecomputedDeletionHmac
+  continuityRegistrations?: SignupImportPlanContinuityRegistrations
 ): Promise<UtsSignInCreateResponse> {
   const settled = await settleMirror({
     subject,
@@ -126,7 +124,6 @@ async function settleExisting(
     expected: identity,
     readContinuity,
     continuityRegistrations,
-    precomputedDeletionHmac,
     // A signup may only land on an account outside an SSO-required domain.
     answerFor: snapshot =>
       snapshot.sso_authority !== null ? ({ outcome: 'sso_required' } as const) : null,
@@ -300,8 +297,7 @@ async function create(
       result.user.id,
       identity,
       readContinuity,
-      plan.continuityRegistrations,
-      result.precomputedDeletionHmac
+      plan.continuityRegistrations
     );
   if (result.error === 'EMAIL-ALREADY-USED' || result.error === 'DIFFERENT-OAUTH') {
     const racedAdmission = await resumeAdmission(

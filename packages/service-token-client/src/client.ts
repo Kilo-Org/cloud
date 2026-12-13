@@ -539,8 +539,11 @@ export function createServiceTokens(
         }
       }
       if (entry.denied !== null) {
-        // Sticky until a mint succeeds: only the read that asks STS again waits for the answer.
-        const waiting = fetch.state === 'running' && fetch.attempt === mine;
+        // Sticky until a mint succeeds: while the cooldown is active throw immediately, but once
+        // the recheck window is due, wait for our own attempt or an already-running recheck
+        // (including one started by a preceding `getHeld` probe on the same caller path).
+        const waiting =
+          fetch.state === 'running' && (fetch.attempt === mine || at >= entry.denied.recheckAt);
         const retryDue =
           fetch.state === 'idle' || (fetch.state === 'backing_off' && at >= fetch.failure.retryAt);
         if (!waiting && (at < entry.denied.recheckAt || !retryDue)) {
@@ -698,15 +701,17 @@ export function createServiceTokens(
       const due =
         fetch.state === 'idle' || (fetch.state === 'backing_off' && at >= fetch.failure.retryAt);
       if (denied !== null) {
-        // Sticky until a mint succeeds, as for `get`; a due recheck asks STS in the background.
-        if (at < denied.recheckAt || !due) {
+        // Sticky until a mint succeeds, as for `get`; once the recheck window is due, start a
+        // background recheck if idle and report `not_held` (also while a due recheck is already
+        // running) so a waiting caller routes into `get` and awaits that recheck within budget.
+        if (at < denied.recheckAt || (!due && fetch.state !== 'running')) {
           const error = new ServiceTokenError(
             { reason: 'denied', deniedReason: denied.reason },
             entry.target
           );
           return { status: 'unavailable', error };
         }
-        startInBackground(entry, at, ctx);
+        if (due) startInBackground(entry, at, ctx);
         return { status: 'not_held' };
       }
       if (due) startInBackground(entry, at, ctx);

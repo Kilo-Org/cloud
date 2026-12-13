@@ -512,4 +512,50 @@ describe('verifyAppleJwtWithJwks', () => {
     ).resolves.toMatchObject({ sub: 'user-3' });
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it('refetches direct with a fresh timeout and clamps fetchedAt when the initial Date is far in the future', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    let now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const futureDate = new Date(now + 120_000).toUTCString();
+    const cdnAgedDirectDate = new Date(now - 30 * 60 * 1000).toUTCString();
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ keys: [jwkForKey('future-key')] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', date: futureDate },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ keys: [jwkForKey('direct-key')] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', date: cdnAgedDirectDate },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ keys: [jwkForKey('refreshed-key')] }), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            date: new Date(now + 40 * 60 * 1000).toUTCString(),
+          },
+        })
+      );
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('direct-key', { sub: 'user-1' }), 'com.kilocode.kiloapp')
+    ).resolves.toMatchObject({ sub: 'user-1' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Direct refetch gets its own AbortSignal instead of reusing the initial fetch's timer.
+    expect(fetchMock.mock.calls[1]?.[1]?.signal).not.toBe(fetchMock.mock.calls[0]?.[1]?.signal);
+
+    // Because the direct refetch's Date was 30 min old, advancing 35 min crosses the 1 h TTL
+    // and triggers a fresh fetch (whereas stamping Date.now() would not have refreshed yet).
+    now += 35 * 60 * 1000;
+    await expect(
+      verifyAppleJwtWithJwks(signToken('refreshed-key', { sub: 'user-2' }), 'com.kilocode.kiloapp')
+    ).resolves.toMatchObject({ sub: 'user-2' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
 });

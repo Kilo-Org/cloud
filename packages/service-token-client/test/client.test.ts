@@ -676,7 +676,12 @@ describe('getHeld', () => {
     allow = true;
     await vi.advanceTimersByTimeAsync(DENIED_RECHECK_MS);
     expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
-    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    // A waiting caller routed right after a due getHeld probe awaits the running recheck
+    // instead of throwing the stale denial immediately, and a concurrent getHeld probe sees
+    // `not_held` while that due recheck is still in flight.
+    const waited = tokens.get(WEB);
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
+    expect(await settle(waited)).toBe('web:sts.canary#1');
     expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
     expect(transport).toHaveBeenCalledTimes(2);
   });

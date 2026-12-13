@@ -45,6 +45,8 @@ export const FEED_MAX_FUTURE_MS = 5_000;
 
 /** JWS `typ` of a signed feed head. */
 export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
+/** Receiver-side cap matching `FEED_INLINE_LIST_MAX_BYTES` in `@kilocode/uts-contracts`. */
+export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 
 /**
  * The payload of a signed feed head (design 5.6): when a feed object signed it, as a JWT
@@ -252,9 +254,13 @@ export function createRevocationFeed(
         let list: RevocationList | null = null;
         if (held !== null && held.head.listHash === head.listHash) {
           list = held.list;
-        } else if (inlineList !== undefined) {
-          // The list beside the verified head: the same SHA-256 check a fetched list gets,
-          // so bad inline bytes fall through to the fetch below instead of failing it.
+        } else if (
+          inlineList !== undefined &&
+          inlineList.byteLength <= FEED_INLINE_LIST_MAX_BYTES
+        ) {
+          // The list beside the verified head: bounded at 512 KiB and verified with the same
+          // SHA-256 check a fetched list gets, so oversized or bad inline bytes fall through
+          // to the list fetch below instead of being hashed/parsed or failing the refresh.
           try {
             list = await parseRevocationList(head.listHash, inlineList);
           } catch {

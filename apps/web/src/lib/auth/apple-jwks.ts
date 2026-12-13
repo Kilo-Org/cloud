@@ -103,23 +103,38 @@ function jwkEntryToPem(jwk: AppleJwkEntry): string | null {
  * leaves no usable entry, is a refresh failure. Error messages describe the
  * shape problem only and never include key material.
  */
+const MAX_ORIGIN_DATE_FUTURE_SKEW_MS = 60_000;
+
 async function fetchApplePublicKeys(initial: boolean) {
   const url = appleJwksUrl();
-  const signal = AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS);
   let response = await fetch(url, {
-    signal,
+    signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
     ...(initial ? { next: { revalidate: CACHE_TTL_MS / 1000 } } : { cache: 'no-store' }),
   });
   let fetchedAt = Date.now();
   if (initial && response.ok) {
     // Next can serve a stale response while revalidating. Carry the origin
-    // date into the isolate's stale bound, or ask Apple directly if it is
-    // missing or already outside the initial cache's allowed age.
+    // date into the isolate's stale bound, or ask Apple directly (with its
+    // own timeout budget) if the date is missing, outside the allowed age,
+    // or implausibly far in the future.
     const originAt = Date.parse(response.headers.get('date') ?? '');
-    if (!Number.isFinite(originAt) || fetchedAt - originAt >= CACHE_TTL_MS) {
+    if (
+      !Number.isFinite(originAt) ||
+      fetchedAt - originAt >= CACHE_TTL_MS ||
+      originAt - fetchedAt > MAX_ORIGIN_DATE_FUTURE_SKEW_MS
+    ) {
       void response.body?.cancel().catch(() => undefined);
-      response = await fetch(url, { signal, cache: 'no-store' });
+      response = await fetch(url, {
+        signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
+        cache: 'no-store',
+      });
       fetchedAt = Date.now();
+      if (response.ok) {
+        const directOriginAt = Date.parse(response.headers.get('date') ?? '');
+        if (Number.isFinite(directOriginAt)) {
+          fetchedAt = Math.min(fetchedAt, directOriginAt);
+        }
+      }
     } else {
       fetchedAt = Math.min(fetchedAt, originAt);
     }

@@ -573,6 +573,38 @@ describe('a list carried inline beside the head', () => {
     expect(read.list.revokedSids.size).toBe(0);
     expect(state.listCalls).toBe(1);
   });
+
+  it('ignores an oversized inline list (> 512 KiB) and falls back to source.list', async () => {
+    const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const keys = await importKeySet({ keys: [tokenSigner.jwk, signer.jwk] }, 'uts');
+    const feed = fakeFeed(signer);
+    let listCalls = 0;
+    const oversized = new Uint8Array(512 * 1024 + 1);
+    const revocation = createRevocationFeed(
+      {
+        async head() {
+          const { head } = await feed.current();
+          return { head, list: oversized };
+        },
+        async list() {
+          listCalls += 1;
+          return (await feed.current()).list;
+        },
+      },
+      kid => keys.feedKeys.get(kid) ?? null
+    );
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const read = await revocation.read(newCallScope(), true);
+      if (read.status !== 'ok') throw new Error(read.status);
+      expect(listCalls).toBe(1);
+      // The oversized inline buffer is dropped before SHA-256 hashing.
+      expect(digest).not.toHaveBeenCalledWith('SHA-256', oversized);
+    } finally {
+      digest.mockRestore();
+    }
+  });
 });
 
 describe('a cancelled request', () => {

@@ -241,7 +241,6 @@ import { getDomain } from 'tldts';
 import {
   authPassesDeletionFence,
   precomputeDeletionEmailHmac,
-  type PrecomputedDeletionHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -404,7 +403,6 @@ export type CreateOrUpdateUserResult =
         user: User;
         isNew: boolean;
         deferredSignInEvent?: DeferredSignInEvent;
-        precomputedDeletionHmac?: PrecomputedDeletionHmac;
       },
       UserSettlementError
     >
@@ -1444,7 +1442,6 @@ export async function createOrUpdateUser(
   return successResult({
     user: savedUser,
     isNew: true,
-    precomputedDeletionHmac: precomputedSignupHmac,
   });
 }
 

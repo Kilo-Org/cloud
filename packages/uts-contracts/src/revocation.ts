@@ -539,7 +539,9 @@ export function feedReaderSources(
       signal
     );
     if (read.status !== 'ok') throw new Error(`feed head ${read.status}`);
-    return read.list === undefined ? read.head : { head: read.head, list: copyBytes(read.list) };
+    return read.list === undefined || read.list.byteLength > FEED_INLINE_LIST_MAX_BYTES
+      ? read.head
+      : { head: read.head, list: copyBytes(read.list) };
   }
   const sources: UtsFeedSources & { jwks: JwksSourcePort } = {
     feed: {

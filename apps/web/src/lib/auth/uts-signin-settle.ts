@@ -100,8 +100,6 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     AccountImportContinuityRead,
     { status: 'read' }
   >['registrations'];
-  /** Signup already computed this before its write. Only the pre-delivery fence reuses it. */
-  precomputedDeletionHmac?: PrecomputedDeletionHmac;
   answerFor?: (snapshot: Exclude<WebMirrorImportRequest, { status: 'deleted' }>) => A | null;
   /** Answers the mailbox step a caller names; `null` refuses the address as any other refusal. */
   mailboxStep?: (source: {
@@ -187,9 +185,9 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   // re-checks the normalized address against the snapshot, so an owner address that differs
   // only by delivery normalization still folds to the same fence. The precompute never
   // rejects, so an early refusal below cannot leave an unhandled rejection.
-  const pendingBeforeHmac =
-    input.precomputedDeletionHmac ??
-    (owner ? precomputeDeletionEmailHmac(owner.google_user_email) : undefined);
+  const pendingBeforeHmac = owner
+    ? precomputeDeletionEmailHmac(owner.google_user_email)
+    : undefined;
   const source = await (typeof mirror === 'function' ? mirror() : mirror);
   if (source.outcome === 'retry' || source.outcome === 'refused') return source;
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
@@ -222,7 +220,7 @@ export async function deliverSnapshot(
   subject: string,
   snapshot: WebMirrorImportRequest,
   expected?: { provider: string; subject: string },
-  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac> | PrecomputedDeletionHmac
+  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac>
 ): Promise<MirrorSettlement> {
   if (snapshot.status === 'deleted') return { outcome: 'refused', reason: 'account_deleted' };
   // The snapshot must still carry the identity this request proved, not merely an account id.

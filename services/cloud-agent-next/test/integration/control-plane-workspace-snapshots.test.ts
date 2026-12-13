@@ -72,6 +72,7 @@ import {
   watchBackground,
   rearm,
   failSocketWrites,
+  setEnv,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
@@ -1361,7 +1362,7 @@ describe('idle workspace disk checkpoint', () => {
       await authorizeWakeups(test);
       const wakeup = await scheduleWakeup(wrapper, test, 'before-disable', '20m');
       await runInDurableObject(test.sandbox, instance => {
-        instance.env.CLOUD_WAKEUP_ORG_IDS = '';
+        setEnv(instance, { CLOUD_WAKEUP_ORG_IDS: '' });
         setTimers(instance, {
           workspaceSnapshotIdleMs: 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs,
         });
@@ -1633,7 +1634,7 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup();
     const wrapper = await test.checkpoint();
     await runInDurableObject(test.sandbox, instance => {
-      instance['env'].WORKSPACE_SNAPSHOT_IDS = '';
+      setEnv(instance, { WORKSPACE_SNAPSHOT_IDS: '' });
     });
     await test.idle(wrapper);
     await test.alarm();
@@ -1651,7 +1652,7 @@ describe('idle workspace disk checkpoint', () => {
     const sourceAllocationId = (await test.sandbox.getAllocationState()).allocationId;
     await test.cold();
     await runInDurableObject(test.sandbox, instance => {
-      instance['env'].WORKSPACE_SNAPSHOT_IDS = '';
+      setEnv(instance, { WORKSPACE_SNAPSHOT_IDS: '' });
     });
     await test.session.send(prompt('m2'));
     const { wrapper } = await test.connect(1);
@@ -1669,7 +1670,7 @@ describe('idle workspace disk checkpoint', () => {
     await test.messageState('m2', 'completed');
     await test.cold();
     await runInDurableObject(test.sandbox, instance => {
-      instance['env'].WORKSPACE_SNAPSHOT_IDS = USER;
+      setEnv(instance, { WORKSPACE_SNAPSHOT_IDS: USER });
     });
     await test.session.send(prompt('m3'));
     const resumed = await test.connect(2);

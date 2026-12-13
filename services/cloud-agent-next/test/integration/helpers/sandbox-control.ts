@@ -1,7 +1,7 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import type { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { expect, vi } from 'vitest';
+import { expect, onTestFinished, vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
 import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../../../src/control-plane/socket-alarm.js';
@@ -206,12 +206,53 @@ export function watchBackground(state: DurableObjectState): {
   };
 }
 
+/** Each env object's keys as they were before the running test first set them. */
+const envBeforeTest = new WeakMap<object, Map<string, PropertyDescriptor | undefined>>();
+
+/**
+ * Sets `patch` on the DO's env object itself, so whatever holds that object sees it. The test
+ * Worker hands one env object to every DO and to the test, so they all see the keys: they go back
+ * to their values from before the test when it ends, or from before this call when the returned
+ * function is called.
+ */
+export function setEnv(instance: SandboxControlV2, patch: Record<string, unknown>): () => void {
+  const target = instance['env'] as unknown as Record<string, unknown>;
+  let beforeTest = envBeforeTest.get(target);
+  if (beforeTest === undefined) {
+    const saved = new Map<string, PropertyDescriptor | undefined>();
+    beforeTest = saved;
+    envBeforeTest.set(target, saved);
+    onTestFinished(() => {
+      envBeforeTest.delete(target);
+      restoreKeys(target, saved);
+    });
+  }
+  const beforeCall = new Map<string, PropertyDescriptor | undefined>();
+  for (const key of Object.keys(patch)) {
+    const descriptor = Object.getOwnPropertyDescriptor(target, key);
+    beforeCall.set(key, descriptor);
+    if (!beforeTest.has(key)) beforeTest.set(key, descriptor);
+  }
+  Object.assign(target, patch);
+  return () => restoreKeys(target, beforeCall);
+}
+
+function restoreKeys(
+  target: Record<string, unknown>,
+  saved: Map<string, PropertyDescriptor | undefined>
+): void {
+  for (const [key, descriptor] of saved) {
+    if (descriptor === undefined) Reflect.deleteProperty(target, key);
+    else Object.defineProperty(target, key, descriptor);
+  }
+}
+
 /** Makes the DO check status socket sessions against `fixture`'s revocation feed. */
 export function installUtsFixture(
   instance: SandboxControlV2,
   fixture: Pick<Awaited<ReturnType<typeof createUtsFixture>>, 'environment' | 'feed'>
 ): void {
-  Object.assign(instance['env'], { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+  setEnv(instance, { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
 }
 
 /**
@@ -275,7 +316,8 @@ export async function expireAllocation(stub: DurableObjectStub<SandboxControlV2>
 
 /**
  * A second instance over the same storage, as after an eviction: its constructor runs the storage
- * start-up again. `reinstall` sets its seams before that start-up reaches the provider.
+ * start-up again. `reinstall` sets its seams before that start-up reaches the provider. The stub
+ * still routes to the old instance, so read the fresh one's memory through the returned instance.
  */
 export async function restart(
   instance: SandboxControlV2,

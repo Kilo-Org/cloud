@@ -61,7 +61,7 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
-import { watchBackground } from './helpers/sandbox-control.js';
+import { setEnv, watchBackground } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const NATIVE_KILO_TOKEN =
@@ -2590,12 +2590,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
         });
         installFakeProvider(instance, provider.adapter);
-        Object.assign(instance, {
-          env: {
-            ...instance['env'],
-            SANDBOX_CONTAINERS: {
-              idFromName: (name: string) => ({ toString: () => `oc_${name}` }),
-            },
+        setEnv(instance, {
+          SANDBOX_CONTAINERS: {
+            idFromName: (name: string) => ({ toString: () => `oc_${name}` }),
           },
         });
       });
@@ -2724,12 +2721,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
         });
         installFakeProvider(instance, provider.adapter);
-        Object.assign(instance, {
-          env: {
-            ...instance['env'],
-            SANDBOX_CONTAINERS: {
-              idFromName: (name: string) => ({ toString: () => `oc_${name}` }),
-            },
+        setEnv(instance, {
+          SANDBOX_CONTAINERS: {
+            idFromName: (name: string) => ({ toString: () => `oc_${name}` }),
           },
         });
       });
@@ -2849,13 +2843,10 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
       installFakeProvider(instance, provider.adapter);
-      Object.assign(instance, {
-        env: {
-          ...instance['env'],
-          CONTROL_PLANE_TIMER_DIVISOR: '10',
-          SANDBOX_CONTAINERS: {
-            idFromName: (name: string) => ({ toString: () => `oc_${name}` }),
-          },
+      setEnv(instance, {
+        CONTROL_PLANE_TIMER_DIVISOR: '10',
+        SANDBOX_CONTAINERS: {
+          idFromName: (name: string) => ({ toString: () => `oc_${name}` }),
         },
       });
     });

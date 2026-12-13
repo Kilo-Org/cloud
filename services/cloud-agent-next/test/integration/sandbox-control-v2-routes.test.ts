@@ -58,6 +58,7 @@ import {
   expireAllocation,
   failSocketWrites,
   sandboxDb,
+  setEnv,
   watchBackground,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider } from './helpers/sandbox-seams.js';
@@ -3188,7 +3189,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     let mintStarted = false;
     let releaseMint: (() => void) | undefined;
     await runInDurableObject(stub, instance => {
-      instance.env.WORKER_URL = 'https://worker.example.com';
+      setEnv(instance, { WORKER_URL: 'https://worker.example.com' });
       instance.sessionPeerFor = (_owner, sessionId) => {
         const peer = mintingPeer(sessionId);
         return {

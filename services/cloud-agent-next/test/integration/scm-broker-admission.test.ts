@@ -6,6 +6,7 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { StoredProviderPin } from '../../src/control-plane/sandbox/provider-adapters.js';
 import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { setEnv } from './helpers/sandbox-control.js';
 import { createVercelJwksCache } from '../../src/scm-broker/vercel-jwks.js';
 import { authenticateVercelForwardToken } from '../../src/scm-broker/vercel-identity.js';
 import type { ControlPlaneScmForwardAdmission } from '../../src/shared/control-plane-protocol.js';
@@ -65,7 +66,7 @@ async function seedVercelAllocation(
   await evictDurableObject(stub);
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
-    Object.assign(instance, { env: { ...instance.env, WORKER_URL: 'https://worker.test' } });
+    setEnv(instance, { WORKER_URL: 'https://worker.test' });
   });
 }
 

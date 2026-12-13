@@ -41,6 +41,7 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { waitFor } from './wait-for.js';
+import { setEnv } from './helpers/sandbox-control.js';
 import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const namespace = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
@@ -551,7 +552,7 @@ describe('downloaded startup in the allocation owner', () => {
     async function recreate(h: Harness, envChange: Record<string, string>) {
       await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
       await runInDurableObject(h.stub, instance => {
-        Object.assign(instance.env, envChange);
+        setEnv(instance, envChange);
       });
       expect(await report(h, 0, 'base_incompatible')).toBe(true);
       await waitFor(() => expect(h.provider.launches.length).toBe(2));
@@ -697,8 +698,7 @@ describe('downloaded startup in the allocation owner', () => {
         await runInDurableObject(h.stub, async (instance, state) => {
           expect(await state.storage.get('runtime_harness')).toBeUndefined();
           expect(await state.storage.get('wrapper_credential_hash')).toBeUndefined();
-          instance.env.RUNTIME_KILO2_ORG_IDS = '';
-          instance.env.RUNTIME_RELEASE_DESCRIPTOR_KILO2 = '';
+          setEnv(instance, { RUNTIME_KILO2_ORG_IDS: '', RUNTIME_RELEASE_DESCRIPTOR_KILO2: '' });
         });
         await prepare(h, isolatedTarget);
         expect(harnessOf(h, 0)).toBe('kilo');
@@ -725,8 +725,10 @@ describe('downloaded startup in the allocation owner', () => {
       );
       expect(h.provider.calls.create).toBe(0);
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_RELEASE_DESCRIPTOR = descriptor;
-        instance.env.RUNTIME_KILO2_ORG_IDS = TARGET_ORG;
+        setEnv(instance, {
+          RUNTIME_RELEASE_DESCRIPTOR: descriptor,
+          RUNTIME_KILO2_ORG_IDS: TARGET_ORG,
+        });
       });
       await prepare(h, isolatedTarget);
       expect(harnessOf(h, 0)).toBe('kilo2');
@@ -767,7 +769,7 @@ describe('downloaded startup in the allocation owner', () => {
     async startupMode => {
       const h = await setup('sbx__runtime_existing');
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_STARTUP_MODE = undefined;
+        setEnv(instance, { RUNTIME_STARTUP_MODE: undefined });
       });
       await prepare(h);
       await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
@@ -779,9 +781,11 @@ describe('downloaded startup in the allocation owner', () => {
       const before = await h.stub.getAllocationState();
       expect((await record(h))?.startupMode).toBe(startupMode);
       await runInDurableObject(h.stub, instance => {
-        instance.env.RUNTIME_STARTUP_MODE = 'preinstalled';
-        instance.env.NATIVE_RUNTIME_IMAGE = 'all-in-one';
-        instance.env.RUNTIME_INTERACTIVE_ORG_IDS = TARGET_ORG;
+        setEnv(instance, {
+          RUNTIME_STARTUP_MODE: 'preinstalled',
+          NATIVE_RUNTIME_IMAGE: 'all-in-one',
+          RUNTIME_INTERACTIVE_ORG_IDS: TARGET_ORG,
+        });
       });
       const calls = { ...h.provider.calls };
       await evictAllDurableObjects();

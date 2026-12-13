@@ -65,7 +65,7 @@ import {
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
-import { expireAllocation, restart } from './helpers/sandbox-control.js';
+import { expireAllocation, restart, setEnv } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__control_v2_credentials';
@@ -1994,10 +1994,12 @@ describe('SandboxControlV2 credentials (B3)', () => {
       const broker = createFakeCredentialBroker(appType);
       const stub = await setup(provider, broker);
       await runInDurableObject(stub, instance => {
-        instance.env.GITHUB_APP_SLUG = 'review';
-        instance.env.GITHUB_APP_BOT_USER_ID = '123';
-        instance.env.GITHUB_LITE_APP_SLUG = 'review-lite';
-        instance.env.GITHUB_LITE_APP_BOT_USER_ID = '456';
+        setEnv(instance, {
+          GITHUB_APP_SLUG: 'review',
+          GITHUB_APP_BOT_USER_ID: '123',
+          GITHUB_LITE_APP_SLUG: 'review-lite',
+          GITHUB_LITE_APP_BOT_USER_ID: '456',
+        });
       });
       const input = prepareInput(SESSION, {
         ...credentialsSource(SESSION, {
@@ -2520,10 +2522,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const provider = createFakeProvider();
     const override = 'https://mcp.example.com/mcp';
     const stub = await setup(provider);
-    const previous = await runInDurableObject(stub, instance => {
-      const value = instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE;
-      instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE = override;
-      return value;
+    await runInDurableObject(stub, instance => {
+      setEnv(instance, { CLOUD_AGENT_MCP_URL_OVERRIDE: override });
     });
     const issueMcpGrant = vi.fn(async () => undefined);
     const logged: Record<string, unknown>[] = [];
@@ -2544,9 +2544,6 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(frameTypes).not.toContain('session.prepare');
     } finally {
       fields.mockRestore();
-      await runInDurableObject(stub, instance => {
-        instance.env.CLOUD_AGENT_MCP_URL_OVERRIDE = previous;
-      });
     }
     expect(issueMcpGrant).not.toHaveBeenCalled();
     expect(logged).toContainEqual(
@@ -4523,7 +4520,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const stub = await setup(provider, broker);
     let gitlabIssued = 0;
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitLabSessionCapability() {
@@ -4618,7 +4615,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const issued: Array<Record<string, unknown>> = [];
     const authorized: Array<Record<string, unknown>> = [];
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitHubSessionCapability(params: Record<string, unknown>) {
@@ -4824,7 +4821,7 @@ describe('SandboxControlV2 environment repository credentials', () => {
     const broker = createFakeCredentialBroker();
     const stub = await setup(provider, broker);
     await runInDurableObject(stub, instance => {
-      Object.assign(instance.env, {
+      setEnv(instance, {
         GIT_TOKEN_SERVICE: {
           ...broker,
           async issueGitLabSessionCapability() {

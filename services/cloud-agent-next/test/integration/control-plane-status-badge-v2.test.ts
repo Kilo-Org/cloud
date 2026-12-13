@@ -46,6 +46,7 @@ import {
   installUtsFixture,
   maintenanceAlarmAt,
   seedAllocation,
+  setEnv,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider } from './helpers/sandbox-seams.js';
 
@@ -263,7 +264,7 @@ describe('sandbox status badge projection (B10)', () => {
     await fixture.setRevokedSessions([sid]);
     setUtsSocketHeaders(headers, { sub: USER_ID, sid, issuedAt: Math.floor(now / 1000) });
     await runInDurableObject(sandbox, instance => {
-      Object.assign(instance.env, { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+      setEnv(instance, { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
     });
     const response = await sandbox.fetch(
       new Request(

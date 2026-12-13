@@ -73,6 +73,7 @@ import {
   installAwsEgressAdmission,
   restart,
   seedAllocation,
+  setEnv,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
@@ -1208,12 +1209,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const scopeResolution = vi
       .spyOn(SandboxControlV2.prototype, 'resolveScopeHandle')
       .mockImplementation(async function (this: SandboxControlV2, input) {
-        const secret = this.env.NEXTAUTH_SECRET;
-        Object.assign(this.env, { NEXTAUTH_SECRET: { get: readSecret } });
+        const restore = setEnv(this, { NEXTAUTH_SECRET: { get: readSecret } });
         try {
           return await resolveScope.call(this, input);
         } finally {
-          Object.assign(this.env, { NEXTAUTH_SECRET: secret });
+          restore();
         }
       });
     try {
@@ -1966,7 +1966,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       // Only a listed sandbox owner or paying organization needs the proof.
       const enforceFor = (ids: string) =>
         runInDurableObject(sandboxStub, instance => {
-          instance['env'].RUNTIME_PROXY_ORIGIN_ENFORCE_IDS = ids;
+          setEnv(instance, { RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: ids });
         });
       try {
         for (const ids of ['', 'user_other']) {
@@ -2957,7 +2957,7 @@ describe('AWS personal commit signing through the stack proxy', () => {
     };
     await runInDurableObject(sandbox, instance => {
       installAwsEgressAdmission(instance, fixture.api);
-      Object.assign(instance.env as object, {
+      setEnv(instance, {
         AWS_STACK_PROXY: { getByName: () => ({ status: async () => status }) },
       });
     });

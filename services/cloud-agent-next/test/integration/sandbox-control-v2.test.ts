@@ -66,6 +66,7 @@ import {
   holdQueue,
   rearm,
   expireAllocation,
+  setEnv,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
@@ -269,24 +270,14 @@ async function startAllocation(
     await instance.getAllocationState();
     backgrounds.get(sandboxId)?.stop();
     backgrounds.set(sandboxId, watchBackground(state));
-    if (options.provider === 'vercel') Object.assign(instance.env, VERCEL_RUNTIME_ENV);
-    if (options.runtimeReleaseBucket !== undefined) {
-      Object.assign(instance.env as object, {
-        RUNTIME_RELEASE_BUCKET: options.runtimeReleaseBucket,
-      });
+    if (options.provider === 'vercel') setEnv(instance, VERCEL_RUNTIME_ENV);
+    if (options.runtimeReleaseBucket !== undefined)
+      setEnv(instance, { RUNTIME_RELEASE_BUCKET: options.runtimeReleaseBucket });
+    if (options.meter !== undefined) {
+      await state.storage.put('control_plane_owner', 'owner-1');
+      setEnv(instance, { CONTAINER_USAGE_METER: options.meter });
     }
-    if (options.meter !== undefined) await state.storage.put('control_plane_owner', 'owner-1');
     installFakeProvider(instance, provider.adapter);
-    Object.assign(instance, {
-      ...(options.meter === undefined
-        ? {}
-        : {
-            env: {
-              ...instance.env,
-              ...(options.meter === undefined ? {} : { CONTAINER_USAGE_METER: options.meter }),
-            },
-          }),
-    });
     if (options.billingAdmissionMs !== undefined)
       setTimers(instance, { billingAdmissionMs: options.billingAdmissionMs });
     if (options.timers !== undefined) setTimers(instance, options.timers);
@@ -3228,20 +3219,17 @@ describe('SandboxControlV2 allocation egress policy', () => {
         const pin = await readStoredProviderPin(sandboxDb(state), sandboxId);
         expect(pin?.egressAllowlist).toEqual(expected);
         expect(pin?.egressAudit).toBe(true);
-        Object.assign(instance, {
-          env: {
-            ...instance.env,
-            SANDBOX_CONTAINERS: {
-              getByName: (id: string) => {
-                expect(id).toBe(sandboxId);
-                return {
-                  launchWrapper: async (input: ContainersLaunchInput) => {
-                    launches.push(input);
-                    return { startSource: 'image' as const };
-                  },
-                  ensureLeaseAtLeast: async () => undefined,
-                };
-              },
+        setEnv(instance, {
+          SANDBOX_CONTAINERS: {
+            getByName: (id: string) => {
+              expect(id).toBe(sandboxId);
+              return {
+                launchWrapper: async (input: ContainersLaunchInput) => {
+                  launches.push(input);
+                  return { startSource: 'image' as const };
+                },
+                ensureLeaseAtLeast: async () => undefined,
+              };
             },
           },
         });
@@ -4252,12 +4240,7 @@ describe('SandboxControlV2 commit-read timeout', () => {
       const provider = createFakeProvider();
       const stub = sandboxNamespace.getByName(scenario.sandboxId);
       await runInDurableObject(stub, instance => {
-        delete (instance.env as Record<string, unknown>).CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE;
-        if (scenario.gate !== undefined) {
-          Object.assign(instance.env, {
-            CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: scenario.gate,
-          });
-        }
+        setEnv(instance, { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE: scenario.gate });
       });
 
       await startAllocation(provider, {

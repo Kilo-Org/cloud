@@ -1256,6 +1256,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly alarmBackoffUntil = new Map<SandboxAlarmObligation, number>();
   private readonly db: ReturnType<typeof drizzle>;
   private readonly platform: Platform;
+  private readonly processes: WorkspaceProcesses;
   private readonly initialized: Promise<void>;
   private readonly workspaceArtifacts: WorkspaceArtifactIndex;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
@@ -1342,7 +1343,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     promise: Promise<void>;
   } | null = null;
   private workspaceDeletionFlight: Promise<'complete' | 'pending'> | null = null;
-  private workspaceProcessesInstance: WorkspaceProcesses | null = null;
 
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
   private readonly credentialRenewalRetryAt: CredentialRenewalRetries = new Map();
@@ -1416,6 +1416,97 @@ export class SandboxControlV2 extends DurableObject<Env> {
       getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
     });
 
+  /**
+   * Stand-ins for the owners that still live in this class. Each holds the questions its owner
+   * answers once it is a module, answered by today's private methods, and goes with the move that
+   * brings that owner. Every answer reads the fields when it is called: init, launch and tests
+   * replace the provider after construction.
+   */
+  private readonly owners = {
+    allocation: {
+      read: () => this.readAllocation(),
+      /** Moves a connected allocation's idle clock and rearms the alarm. */
+      touch: (at: number) => this.touchActivity(at),
+      /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
+      clearLastFrame: (state: AllocationState) =>
+        this.writeAllocation({ ...state, lastFrameAt: null }, state),
+    },
+    wrapper: {
+      bound: (state: AllocationState) => this.boundWrapperSocket(state),
+      send: (socket: WebSocket, frame: ControlPlaneWrapperFrame) =>
+        this.trySendFrame(socket, frame),
+      attachment: (socket: WebSocket) => this.readAttachment(socket),
+      capturesWorkspace: (socket: WebSocket) => this.workspaceCaptureCapable(socket),
+    },
+    pending: {
+      /** Control requests still waiting for a wrapper reply. */
+      requests: () => this.pendingControlRequests.size,
+      /** File uploads whose write window is open. */
+      uploads: () => this.workspaceUploads.size,
+      begin: (
+        frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
+        timeoutMs?: number,
+        timeoutFailure?: ControlPlaneControlResult,
+        validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
+        onWrapperReply?: () => void
+      ) =>
+        this.beginWrapperControlRequest(
+          frame,
+          timeoutMs,
+          timeoutFailure,
+          validateDispatch,
+          onWrapperReply
+        ),
+      uploadSocket: (requestId: string) => this.workspaceUploads.get(requestId),
+      trackUpload: (requestId: string, socket: WebSocket) => {
+        this.workspaceUploads.set(requestId, socket);
+      },
+      dropUpload: (requestId: string) => {
+        this.workspaceUploads.delete(requestId);
+      },
+    },
+    provider: {
+      adapter: () => this.provider,
+      pin: () => this.providerPin,
+      kind: () => this.currentProvider(),
+      location: () => this.providerForLocation(),
+      durable: () => this.workspaceComputeIsDurable(),
+      leaseMs: () => this.workspaceLeaseMs(),
+      stopConfirmed: (providerRef: string | null, allocationId: string | null) =>
+        this.stopProviderConfirmed(providerRef, allocationId),
+    },
+    snapshots: {
+      fence: (reason?: string, sessionId?: string) =>
+        this.fenceWorkspaceSnapshot(reason, sessionId),
+      abortCapture: () => this.workspaceSnapshotCapturePending?.abort(),
+      routeEligible: (route: RouteRecord) => this.workspaceSnapshotRouteEligible(route),
+    },
+    sessions: {
+      claimOwner: (userId: string) => this.initializeOwner(userId),
+      notify: (sessionId: string, notification: SandboxNotification) =>
+        this.notifications.enqueue(sessionId, notification),
+      retire: (sessionId: string) => this.notifications.retire(sessionId),
+    },
+    launch: {
+      ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
+    },
+    // The process API also asks these three; the stop state (step 9), the io move and the
+    // workspace-spec functions replace them.
+    stop: { inFlight: () => this.workspaceStopFlight !== null },
+    io: {
+      request: (
+        frame: ControlPlaneSandboxRequestFrame,
+        timeoutMs?: number,
+        onWrapperReply?: () => void
+      ) => this.requestSandbox(frame, timeoutMs, onWrapperReply),
+    },
+    workspace: {
+      spec: () => this.workspaceSpec(),
+      mutable: () => this.workspaceMutable(),
+      networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
+    },
+  };
+
   private readonly notifications = createSandboxNotificationDispatcher({
     budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
     send: async (sessionId, notification, deadlineAt, signal) => {
@@ -1450,6 +1541,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       dispatch: event => this.applyEvent(event),
       reschedule: async () => this.armAlarm(await this.readAllocation()),
     };
+    this.processes = new WorkspaceProcesses(this.platform, this.db, this.owners);
     this.workspaceArtifacts = createWorkspaceArtifactIndex({
       db: this.db,
       storage: ctx.storage,
@@ -9756,7 +9848,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           error: frame.error ?? null,
           endedAt: Date.now(),
         });
-        this.workspaceProcesses().acceptExit(frame);
+        this.processes.acceptExit(frame);
         if (current && existing !== null) {
           if (!this.requiresSandboxV1()) await this.touchActivity(Date.now());
           else if (existing.status !== 'exited' && this.workspaceMutable())
@@ -11968,26 +12060,26 @@ export class SandboxControlV2 extends DurableObject<Env> {
     input: Parameters<WorkspaceProcesses['start']>[0]
   ): ReturnType<WorkspaceProcesses['start']> {
     await this.initialized;
-    return this.workspaceProcesses().start(input);
+    return this.processes.start(input);
   }
 
   async signalWorkspaceProcess(
     input: Parameters<WorkspaceProcesses['signal']>[0]
   ): ReturnType<WorkspaceProcesses['signal']> {
     await this.initialized;
-    return this.workspaceProcesses().signal(input);
+    return this.processes.signal(input);
   }
 
   async getWorkspaceProcesses(): Promise<SandboxProcessRecord[]> {
     await this.initialized;
-    return this.workspaceProcesses().list();
+    return this.processes.list();
   }
 
   async readWorkspaceProcessOutput(
     input: Parameters<WorkspaceProcesses['readOutput']>[0]
   ): ReturnType<WorkspaceProcesses['readOutput']> {
     await this.initialized;
-    return this.workspaceProcesses().readOutput(input);
+    return this.processes.readOutput(input);
   }
 
   /** Runs a bounded command and returns its output. */
@@ -11995,24 +12087,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     input: Parameters<WorkspaceProcesses['exec']>[0]
   ): ReturnType<WorkspaceProcesses['exec']> {
     await this.initialized;
-    return this.workspaceProcesses().exec(input);
-  }
-
-  private workspaceProcesses(): WorkspaceProcesses {
-    this.workspaceProcessesInstance ??= new WorkspaceProcesses(this.platform, {
-      db: this.db,
-      readAllocation: () => this.readAllocation(),
-      workspace: () => this.workspaceSpec(),
-      mutable: () => this.workspaceMutable(),
-      stopping: () => this.workspaceStopFlight !== null,
-      request: (frame, timeoutMs, onWrapperReply) =>
-        this.requestSandbox(frame, timeoutMs, onWrapperReply),
-      boundSocket: state => this.boundWrapperSocket(state),
-      streamingSocket: () => this.sandboxWrapperSocket,
-      send: (socket, frame) => this.trySendFrame(socket, frame),
-      networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
-    });
-    return this.workspaceProcessesInstance;
+    return this.processes.exec(input);
   }
 
   /** The workspace file API, confined by the wrapper to the workspace root. */
@@ -12654,7 +12729,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     if (data.type === 'sandbox.process.output') {
       recordSandboxProcessOutput(this.db, { pid: data.processId, seq: data.seq });
-      this.workspaceProcesses().acceptOutput(data);
+      this.processes.acceptOutput(data, this.sandboxWrapperSocket);
       return true;
     }
     return false;

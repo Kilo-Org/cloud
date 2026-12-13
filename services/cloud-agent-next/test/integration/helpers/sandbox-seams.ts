@@ -8,9 +8,9 @@ import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
  */
 
 /**
- * Makes the DO use `adapter` from now on. Init already served the stored pin's adapter, so it is
- * replaced as well as the factory; before init has run, init builds it through `forPin`. Pass
- * `forPin` when each pin needs its own adapter.
+ * Makes the DO use `adapter` from now on. A pinned sandbox already serves its pin's adapter, so it
+ * is replaced as well as the factory; an unpinned one builds its default adapter through `forPin`
+ * when first asked. Pass `forPin` when each pin needs its own adapter.
  */
 export function installFakeProvider(
   instance: SandboxControlV2,

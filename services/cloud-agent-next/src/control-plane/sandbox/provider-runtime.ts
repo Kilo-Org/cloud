@@ -25,8 +25,9 @@ type ProviderRuntimeDatabase = ReturnType<typeof drizzle>;
 
 /**
  * Which provider adapter serves this sandbox and the pin it was built from, held in memory and in
- * the allocation row's pin column. Until init restores a pin, the sandbox is unpinned and served by
- * the default container adapter. Also owns the runtime harness every allocation of the sandbox runs.
+ * the allocation row's pin column. Until a pin is restored or bound, the sandbox is unpinned and
+ * served by the default container adapter, built on first use so a factory replaced before then
+ * builds it. Also owns the runtime harness every allocation of the sandbox runs.
  */
 export function createProviderRuntime(
   db: ProviderRuntimeDatabase,
@@ -41,7 +42,9 @@ export function createProviderRuntime(
   }
 ) {
   let pin: StoredProviderPin | null = null;
-  let adapter = deps.build(defaultPin(sandboxId, 'cloudflare-containers'));
+  let adapter: ProviderAdapter | null = null;
+  const served = (): ProviderAdapter =>
+    (adapter ??= deps.build(defaultPin(sandboxId, 'cloudflare-containers')));
   /** Writes the pin column. The column belongs to the allocation row: write it once the row exists. */
   const store = (next: StoredProviderPin) => writeProviderPin(db, next);
   /** Serves the sandbox from `next` and its adapter, built from the pin when none is given. */
@@ -51,14 +54,14 @@ export function createProviderRuntime(
   };
   const allocationName = () => pin?.allocationName ?? sandboxId;
   return {
-    adapter: () => adapter,
+    adapter: served,
     pin: () => pin,
     kind: (): AgentSandboxProvider => pin?.provider ?? 'cloudflare-containers',
     /** The physical name of the sandbox's allocation. */
     allocationName,
     /** Whether the workspace disk outlives the compute that runs it. */
     durable: () =>
-      adapter.workspaceSnapshots !== undefined || adapter.retainedWorkspace !== undefined,
+      served().workspaceSnapshots !== undefined || served().retainedWorkspace !== undefined,
     /** Builds the adapter for `next` without serving it, so a failure changes nothing. */
     build: (next: StoredProviderPin) => deps.build(next),
     store,
@@ -111,7 +114,7 @@ export function createProviderRuntime(
     ): Promise<{ confirmed: boolean; errorName: string; cause: string }> {
       let failure: { errorName: string; cause: string } | undefined;
       const result = await withTimeout(
-        adapter.stop(ref, null),
+        served().stop(ref, null),
         deps.timers().providerStopAttemptMs,
         'Sandbox cleanup stop timed out'
       ).catch(error => {
@@ -147,7 +150,7 @@ export function createProviderRuntime(
       try {
         return (
           (await withTimeout(
-            adapter.stop(providerRef, intent),
+            served().stop(providerRef, intent),
             deps.timers().providerStopAttemptMs,
             'Worktree deletion stop timed out'
           )) === 'terminal'
@@ -162,7 +165,7 @@ export function createProviderRuntime(
       if (current === null) return null;
       let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
       try {
-        projection = await adapter.getBillingProjection?.();
+        projection = await served().getBillingProjection?.();
       } catch {
         projection = undefined;
       }

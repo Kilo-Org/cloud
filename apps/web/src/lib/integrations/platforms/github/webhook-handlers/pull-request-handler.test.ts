@@ -567,6 +567,14 @@ describe('handlePullRequest', () => {
               required: false,
               lens: 'x',
             },
+            {
+              id: 'performance',
+              role: 'performance',
+              name: 'Performance',
+              enabled: true,
+              required: false,
+              lens: 'y',
+            },
           ],
         },
         council_enabled_repository_ids: [123],
@@ -594,6 +602,35 @@ describe('handlePullRequest', () => {
       sessionId: null,
     });
     expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('restarts a council review when the council config is inactive', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: { council: { enabled: false } },
+    });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'council',
+      session_id: null,
+    });
+    mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'retried' });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review restarted for this commit',
+      reviewId: 'review-1',
+    });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalled();
   });
 
   it('answers a duplicate delivery with 200 and the existing review, without a check run', async () => {

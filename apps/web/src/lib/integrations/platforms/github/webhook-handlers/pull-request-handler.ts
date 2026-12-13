@@ -367,33 +367,40 @@ export async function handlePullRequestCodeReview(
         let canRestart = true;
         if (existingReview.review_type === 'council') {
           const councilConfigActive = isCouncilActive(config.council);
-          const councilEnabledForRepo =
-            Array.isArray(config.council_enabled_repository_ids) &&
-            config.council_enabled_repository_ids.includes(repository.id);
-          const councilEntitled =
-            councilConfigActive && councilEnabledForRepo
-              ? await isCouncilEntitledForOwner(owner)
-              : false;
-          const currentReviewType = determineAutomatedReviewType(
-            {
-              isDraft: pull_request.draft ?? false,
-              isBot: pull_request.user.type === 'Bot',
-              isFork: checkoutRef.isForkPr,
-              author: pull_request.user.login,
-              labels: (pull_request.labels ?? []).map(label => label.name),
-            },
-            {
-              councilEntitled,
-              councilConfigActive,
-              councilEnabledForRepo,
-              selection: { requiredLabels: config.council?.required_labels },
+          // An inactive council config runs the stored row as standard, the same
+          // decision the recovery sweep's restart admission makes, so it does
+          // not block the restart. An active config that no longer selects
+          // council does.
+          if (councilConfigActive) {
+            const councilEnabledForRepo =
+              Array.isArray(config.council_enabled_repository_ids) &&
+              config.council_enabled_repository_ids.includes(repository.id);
+            const councilEntitled =
+              councilConfigActive && councilEnabledForRepo
+                ? await isCouncilEntitledForOwner(owner)
+                : false;
+            const currentReviewType = determineAutomatedReviewType(
+              {
+                isDraft: pull_request.draft ?? false,
+                isBot: pull_request.user.type === 'Bot',
+                isFork: checkoutRef.isForkPr,
+                author: pull_request.user.login,
+                labels: (pull_request.labels ?? []).map(label => label.name),
+              },
+              {
+                councilEntitled,
+                councilConfigActive,
+                councilEnabledForRepo,
+                selection: { requiredLabels: config.council?.required_labels },
+              }
+            );
+            canRestart = currentReviewType === 'council';
+            if (!canRestart) {
+              logExceptInTest(
+                'A council review closed with its pull request is no longer selected',
+                { reviewId: existingReview.id }
+              );
             }
-          );
-          canRestart = currentReviewType === 'council';
-          if (!canRestart) {
-            logExceptInTest('A council review closed with its pull request is no longer selected', {
-              reviewId: existingReview.id,
-            });
           }
         }
 

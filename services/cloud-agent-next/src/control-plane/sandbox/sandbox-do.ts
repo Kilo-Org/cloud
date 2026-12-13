@@ -157,7 +157,6 @@ import {
   nativeBillingAdmissionDeadlineAt,
 } from './native-billing-admission.js';
 import { CloudAgentRunContainerSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { parseSandboxBillingInput, SANDBOX_USAGE_SKUS } from '../../container-usage-context.js';
@@ -225,14 +224,12 @@ import {
 } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
 import {
+  networkSecretAwsParameters,
   readWorkspaceNetworkSecretGrants,
   routeNetworkSecretSnapshot,
   deleteNetworkSecretSnapshot,
 } from './network-secret-snapshot.js';
-import {
-  networkSecretGrantsSchema,
-  type NetworkSecretGrant,
-} from '../../network-secrets/grants.js';
+import type { NetworkSecretGrant } from '../../network-secrets/grants.js';
 import { NetworkSecretConfigurationError } from '../../network-secrets/errors.js';
 import { admitNetworkSecretCredential } from '../../network-secrets/admission.js';
 import {
@@ -471,6 +468,10 @@ import {
   onWrapperConnected,
   pendingRouteDeadlineAt,
   readRoute,
+  readStoredRoutes,
+  failStoredRoutesOnRestart,
+  routesKeepInteractiveIdle,
+  storedRouteGrantLost,
   routeRetryAllowed,
   routeView,
   writeRoute,
@@ -517,7 +518,6 @@ import {
   workspaceIdleDue,
   workspaceReconnectAt,
 } from './workspace-stop.js';
-import { networkSecretSnapshots, routes as routesTable } from './sqlite-schema.js';
 import {
   credentialRenewalDueAt,
   nextCredentialRenewalAt,
@@ -2523,20 +2523,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const workspace = this.workspaceSpec();
     const environmentId = workspace?.spec.environmentId ?? null;
-    const parameters = new Set<string>();
-    for (const row of this.db
-      .select({ secrets: networkSecretSnapshots.secrets })
-      .from(networkSecretSnapshots)
-      .all()) {
-      try {
-        for (const grant of networkSecretGrantsSchema.parse(JSON.parse(row.secrets))) {
-          if ('aws' in grant) parameters.add(grant.aws.parameter);
-        }
-      } catch {
-        // A malformed snapshot cannot name a parameter; it keeps no value resolvable.
-      }
-    }
-    return { environmentId, parameters: [...parameters] };
+    return { environmentId, parameters: networkSecretAwsParameters(this.db) };
   }
 
   /**
@@ -4143,17 +4130,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     this.providerPin = pin;
     this.provider = this.providerFor(pin);
     let state = rowToState(row);
-    const routes = this.db.select().from(routesTable).all();
+    const routes = readStoredRoutes(this.db);
     if (
       (pin.containment && (!pin.containment.kilocode || !pin.containment.github)) ||
       listScopeGrants(this.db).some(grant => grant.containmentEnabled === false) ||
-      routes.some(
-        route =>
-          route.grant?.trimStart().startsWith('{') ||
-          (route.state === 'ready' &&
-            route.credential_source !== null &&
-            (route.grant === null || readScopeGrant(this.db, route.grant) === null))
-      )
+      routes.some(route => storedRouteGrantLost(this.db, route))
     ) {
       // Per-route snapshots do not identify which sibling's aliases the runtime installed.
       const now = Date.now();
@@ -4168,16 +4149,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           : stopped;
       this.db.transaction(tx => {
         retireScopeGrants(tx, this.ctx.storage.kv);
-        for (const route of routes) {
-          tx.update(routesTable)
-            .set({
-              grant: null,
-              ...(route.state === 'failed' ? {} : { state: 'failed', reason: 'agent_restarted' }),
-              updated_at: now,
-            })
-            .where(eq(routesTable.session_id, route.session_id))
-            .run();
-        }
+        failStoredRoutesOnRestart(tx, routes, now);
         updateAllocationState(tx, state);
       });
       for (const route of routes) {
@@ -10841,32 +10813,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return false;
   }
 
-  /**
-   * Derived from the routes table on every lookup, so no route write can leave
-   * it stale. SQLite extracts only the origin; an unreadable credential source
-   * keeps the longer interactive window.
-   */
   private sandboxIdleTimeoutMs(state: AllocationState | null): number {
     const timers = this.sandboxTimers();
     // The workspace's own timeout wins over every origin-derived default, down
     // to the stopped state: a caller that asked for 30 minutes keeps it.
     const configured = workspaceIdleTimeoutMs(this.workspaceSpec());
     if (state?.kind !== 'connected') return configured ?? timers.idleMs;
-    const source = routesTable.credential_source;
-    const routes = this.db
-      .select({
-        state: routesTable.state,
-        readable: sql<number>`coalesce(json_valid(${source}), 1)`,
-        origin: sql<unknown>`case when json_valid(${source}) then json_extract(${source}, '$.createdOnPlatform') end`,
-      })
-      .from(routesTable)
-      .all();
-    const normal =
-      configured ??
-      (routes.some(route => route.state === 'preparing' || route.readable === 0) ||
-      sandboxIdlePolicyForOrigins(routes.map(route => route.origin)) === 'interactive'
-        ? timers.idleMs
-        : timers.unattendedIdleMs);
+    const interactive = routesKeepInteractiveIdle(this.db);
+    const normal = configured ?? (interactive ? timers.idleMs : timers.unattendedIdleMs);
     return Math.max(
       normal,
       this.wakeupPolicy().read(Date.now()).holdUntil - (state.lastActivityAt ?? Date.now())

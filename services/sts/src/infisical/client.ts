@@ -609,7 +609,10 @@ export class InfisicalClient {
         deadlineMs
       );
       if (response.status === 401 || response.status === 403) this.token = null;
-      if (!response.ok) return null;
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        return null;
+      }
       const parsed = SecretImportsResponseSchema.safeParse(
         await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
       );
@@ -690,7 +693,10 @@ export class InfisicalClient {
         deadlineMs
       );
       if (response.status === 401 || response.status === 403) this.token = null;
-      if (!response.ok) return null;
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        return null;
+      }
       const parsed = FolderListResponseSchema.safeParse(
         await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
       );
@@ -774,6 +780,7 @@ export class InfisicalClient {
         }),
       });
       if (response.status === 401 || response.status === 403) this.token = null;
+      void response.body?.cancel().catch(() => undefined);
       return response.ok;
     } catch {
       return false;
@@ -847,6 +854,7 @@ export class InfisicalClient {
         }
       }
       if (response.status === 404) {
+        void response.body?.cancel().catch(() => undefined);
         throw new ManagerUnreachableError('manager crud read failed with status 404', null);
       }
       if (response.status === 401 || response.status === 403) this.token = null;
@@ -939,9 +947,16 @@ export class InfisicalClient {
         params.deadlineMs
       );
       if (response.status === 401 || response.status === 403) this.token = null;
-      if (response.status === 404) return { status: 'not_found' };
-      if (response.status === 409) return { status: 'conflict' };
+      if (response.status === 404) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 'not_found' };
+      }
+      if (response.status === 409) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 'conflict' };
+      }
       if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
         return {
           status: 'unreachable',
           detail: `manager crud write failed with status ${response.status}`,

@@ -274,7 +274,7 @@ export class BundleDO extends DurableObject<Env> {
         // a checkpoint below the highest emitted sequence) and defers the work to a 1s
         // alarm, which yields between slices. While behind, the delete gate's capped
         // scan already covers the unindexed rows, so reads never wait on the catch-up.
-        // A completed backfill owes nothing and this instance writes no KV.
+        // Once initialized, a completed backfill owes nothing and this instance writes no KV.
         const pendingKey = kv.get<boolean>(BACKFILL_PENDING_KEY) === true;
         const existingCheckpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT);
         const rawCheckpoint = existingCheckpoint ?? 0;
@@ -554,18 +554,25 @@ export class BundleDO extends DurableObject<Env> {
     if (row === null) return { status: 'miss' };
     if (row.policyHash !== input.expectedPolicyHash) return { status: 'miss' };
     if (row.etag !== input.expectedEtag) return { status: 'miss' };
-    const fence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-    if (fence !== undefined && input.generation < fence) return { status: 'miss' };
     const refreshed: BundleRow = { ...row, fetchedAt: input.fetchedAt, stale: input.stale };
-    // Publish the cache only after the transaction returns, like `#writeBundle`: a
-    // rolled-back touch must not advance the copy this instance serves from.
+    // Check and advance the generation fence inside the transaction, matching `#writeBundle`:
+    // a delayed older `putBundleV2` or fill must not overwrite a newer touch. Publish the
+    // memory cache only after the transaction commits.
+    let updated = false;
     this.ctx.storage.transactionSync(() => {
+      const fence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
+      if (fence !== undefined && input.generation < fence) return;
+      if (fence === undefined || input.generation > fence) {
+        this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, input.generation);
+      }
       this.#db
         .update(schema.bundle)
         .set({ fetchedAt: input.fetchedAt, stale: input.stale })
         .where(eq(schema.bundle.id, 1))
         .run();
+      updated = true;
     });
+    if (!updated) return { status: 'miss' };
     this.#cachedRow = refreshed;
     return { status: 'ok' };
   }

@@ -250,7 +250,10 @@ async function aplQuery(
     },
     Math.min(8_000, remainingMs)
   );
-  if (!response.ok) throw new Error('axiom query failed');
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('axiom query failed');
+  }
   return response.json();
 }
 

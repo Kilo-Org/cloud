@@ -995,13 +995,22 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
       })
     ).toEqual({ status: 'miss' });
     expect(await rowOf(stub)).toEqual(before);
-    // A hit at the fence generation updates only fetchedAt and stale.
-    expect(await stub.touchBundleV2(base)).toEqual({ status: 'ok' });
+    // A hit at a newer generation advances the generation fence and updates only fetchedAt and stale.
+    const newerGeneration = fence + 10;
+    expect(await stub.touchBundleV2({ ...base, generation: newerGeneration })).toEqual({
+      status: 'ok',
+    });
     expect(await rowOf(stub)).toEqual({
       fetched_at: touchedAt,
       stale: 1,
       etag: before.etag,
       policyHash: before.policyHash,
+    });
+    // A delayed full push from an older generation (fence < g < newerGeneration) is superseded
+    // and cannot overwrite the touched row.
+    const delayed = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } });
+    expect(await stub.putBundleV2({ ...delayed, generation: fence + 5 })).toEqual({
+      status: 'superseded',
     });
     expect(await read(stub)).toMatchObject({
       status: 'ok',

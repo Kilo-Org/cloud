@@ -962,4 +962,35 @@ describe('waiting reads', () => {
     expect(token).toBe('web:sts.canary#1');
     expect(requests).toEqual([{ tokens: [WEB] }]);
   });
+
+  it('rejects an invalid batchWindowMs outside [0, attemptTimeoutMs)', () => {
+    const { transport } = scripted(issueAll());
+    expect(() =>
+      createServiceTokens(transport, { attemptTimeoutMs: ATTEMPT_TIMEOUT_MS, batchWindowMs: -1 })
+    ).toThrow(RangeError);
+    expect(() =>
+      createServiceTokens(transport, {
+        attemptTimeoutMs: ATTEMPT_TIMEOUT_MS,
+        batchWindowMs: ATTEMPT_TIMEOUT_MS,
+      })
+    ).toThrow(RangeError);
+  });
+
+  it('does not opportunistically coalesce an already-expired token ahead of live audiences', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = client(transport);
+    const first = tokens.get(WEB);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS);
+    await expect(first).resolves.toBe('web:sts.canary#1');
+    // Read while held so readSinceMint is true, then advance past usableUntil (270s).
+    await expect(tokens.get(WEB)).resolves.toBe('web:sts.canary#1');
+    await vi.advanceTimersByTimeAsync(280_000);
+    requests.length = 0;
+
+    // A fresh call for O11Y must NOT piggyback the already-expired WEB token.
+    const next = tokens.get(O11Y);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS);
+    await expect(next).resolves.toBe('o11y:sts.canary#2');
+    expect(requests).toEqual([{ tokens: [O11Y] }]);
+  });
 });

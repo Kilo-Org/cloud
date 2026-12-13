@@ -375,8 +375,9 @@ describe('signed key-set snapshot', () => {
       state.storage.kv.get(`${JWKS_SNAPSHOT_PREFIX}current`)
     );
     expect(stored).toMatchObject({
+      issuer: config.issuer,
       keyVersion: KEY_VERSION,
-      revokedKids: revoked.join(','),
+      excludedKids: revoked.join(','),
       jws: first.jws,
     });
     await runInDurableObject(keySet(), (_instance, state) => state.abort('cold start')).catch(
@@ -388,6 +389,19 @@ describe('signed key-set snapshot', () => {
     );
     expect(cold.jws).toBe(first.jws);
     expect(read).not.toHaveBeenCalled();
+    // Mixed-version emergency revocation: when the DO config adds a newly revoked kid while an
+    // older edge isolate still passes the old caller list, the persisted snapshot must NOT be
+    // reused — it must re-sign excluding the new DO-configured kid.
+    const extraRevoked = unusedKid();
+    const afterConfigRevocation = await runInDurableObject(keySet(), (_instance, state) =>
+      new TokenKeySetDO(state, {
+        ...env,
+        TOKEN_SIGNING_KIDS_REVOKED: extraRevoked,
+      }).signSnapshot(KEY_VERSION, revoked)
+    );
+    expect(afterConfigRevocation.jws).not.toBeNull();
+    expect(afterConfigRevocation.jws).not.toBe(first.jws);
+    expect(read).toHaveBeenCalled();
     await runInDurableObject(keySet(), async (_instance, state) => {
       const instance = new TokenKeySetDO(state, env);
       await instance.invalidate(0);
@@ -395,6 +409,5 @@ describe('signed key-set snapshot', () => {
       const after = await instance.signSnapshot(KEY_VERSION, revoked);
       expect(after.jws).not.toBeNull();
     });
-    expect(read).toHaveBeenCalled();
   });
 });

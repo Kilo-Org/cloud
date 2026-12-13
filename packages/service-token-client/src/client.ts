@@ -204,8 +204,8 @@ function splitIntoCalls(entries: readonly Entry[]): Entry[][] {
  * Whether `attempt` lost its batch timer: still unsent past `OPEN_ATTEMPT_STALE_MS`. A sent attempt
  * is never abandoned, so a slow STS answer never costs a second mint.
  */
-function abandoned(attempt: Attempt, at: number): boolean {
-  return !attempt.dispatched && at >= attempt.startedAt + OPEN_ATTEMPT_STALE_MS;
+function abandoned(attempt: Attempt, at: number, staleMs: number): boolean {
+  return !attempt.dispatched && at >= attempt.startedAt + staleMs;
 }
 
 /** Whether STS could mint `target` at all: a valid audience and a valid scope of that audience. */
@@ -223,6 +223,10 @@ export function createServiceTokens(
 ): HeldServiceTokens {
   const { attemptTimeoutMs } = options;
   const batchWindowMs = options.batchWindowMs ?? MINT_BATCH_WINDOW_MS;
+  if (!Number.isFinite(batchWindowMs) || batchWindowMs < 0 || batchWindowMs >= attemptTimeoutMs) {
+    throw new RangeError('batchWindowMs must be a finite number in [0, attemptTimeoutMs)');
+  }
+  const openAttemptStaleMs = Math.max(OPEN_ATTEMPT_STALE_MS, batchWindowMs + 1_000);
   const notifyWaiters = options.notifyWaiters === true;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
   const keepAliveMs = batchWindowMs + attemptTimeoutMs + 5_000;
@@ -371,7 +375,8 @@ export function createServiceTokens(
         entry.denied !== null ||
         fetch.state !== 'idle' ||
         !entry.readSinceMint ||
-        at < held.renewAt - RENEW_COALESCE_WINDOW_MS
+        at < held.renewAt - RENEW_COALESCE_WINDOW_MS ||
+        at >= held.usableUntil
       ) {
         continue;
       }
@@ -424,7 +429,7 @@ export function createServiceTokens(
     ctx: ServiceTokensExecutionContext | undefined
   ): Attempt {
     const failure = entry.fetch.state === 'idle' ? null : entry.fetch.failure;
-    if (open !== null && at >= open.startedAt + OPEN_ATTEMPT_STALE_MS) open = null;
+    if (open !== null && at >= open.startedAt + openAttemptStaleMs) open = null;
     let attempt = open;
     if (attempt === null) {
       attempt = { id: nextAttemptId++, startedAt: at, entries: [], dispatched: false };
@@ -522,7 +527,7 @@ export function createServiceTokens(
       const at = Date.now();
       const { fetch, held } = entry;
       if (fetch.state === 'running') {
-        if (abandoned(fetch.attempt, at)) {
+        if (abandoned(fetch.attempt, at, openAttemptStaleMs)) {
           // Its batch timer died with the request that opened it: send this key now instead of
           // waiting out the attempt timeout and a backoff for a call STS never received.
           mine = start(entry, at, owned, ctx);
@@ -686,7 +691,7 @@ export function createServiceTokens(
       const running = entry.fetch.state === 'running' ? entry.fetch.attempt : null;
       if (running !== null) {
         // A batch whose timer died with its request: send this key again now, as `get` does.
-        if (abandoned(running, at)) startInBackground(entry, at, ctx);
+        if (abandoned(running, at, openAttemptStaleMs)) startInBackground(entry, at, ctx);
         else if (at >= running.startedAt + attemptTimeoutMs) timeOut(entry, running);
       }
       const { fetch, held, denied } = entry;

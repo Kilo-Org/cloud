@@ -32,6 +32,7 @@ import {
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
 import { createEncryptionKey, importSealKey } from '../crypto/aes';
+import { sha256Base64Url } from '../crypto/hash';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
@@ -192,6 +193,9 @@ export class RefresherDO extends DurableObject<Env> {
   /** The policy hash this instance has reconciled (its audit row committed); null until it has. */
   #policyReconciledHash: string | null = null;
   #lastInventory: string | null = null;
+  /** True only when `#lastInventory` and `#cachedDuplicateCount` cover the current folder copies and their audit row committed. */
+  #inventoryCurrent = false;
+  #cachedDuplicateCount: number | null = null;
   /**
    * The last successful push per workload: its policy hash, the ETag the bundle object
    * stored for it, and a signature of the resolved content. An identical next push
@@ -584,12 +588,23 @@ export class RefresherDO extends DurableObject<Env> {
       });
       ci = storedCi(stored, true);
     }
-    // An all-unchanged read (every folder answered 304) cannot change the duplicate
-    // inventory once one report has been recorded: skip the full scan and signature.
-    // The first read still scans, because `#lastInventory` starts null.
+    // An all-unchanged complete read cannot change the duplicate inventory once the current
+    // copies have been scanned and audited: emit the cached count log for the 15-minute
+    // alert without rescanning every secret. Any folder change, `/ci` failure, or failed
+    // audit append clears `#inventoryCurrent` so the next complete read scans and retries.
     const allUnchanged = reads.every(([, outcome]) => outcome.status === 'unchanged');
-    if (ciFailure === null && !(allUnchanged && this.#lastInventory !== null)) {
-      await this.#reportDuplicateValues(copies.values());
+    if (!allUnchanged || ciFailure !== null) {
+      this.#inventoryCurrent = false;
+    }
+    if (ciFailure === null) {
+      if (allUnchanged && this.#inventoryCurrent && this.#cachedDuplicateCount !== null) {
+        console.info('sts: manager duplicate values', {
+          environment: this.#config.environment,
+          count: this.#cachedDuplicateCount,
+        });
+      } else {
+        await this.#reportDuplicateValues(copies.values());
+      }
     }
     return {
       status: 'ok',
@@ -652,14 +667,21 @@ export class RefresherDO extends DurableObject<Env> {
     const environment = this.#config.environment;
     console.info('sts: manager duplicate values', { environment, count: inventory.groups.length });
     const signature = JSON.stringify(inventory);
-    if (signature === this.#lastInventory) return;
+    if (signature === this.#lastInventory) {
+      this.#cachedDuplicateCount = inventory.groups.length;
+      this.#inventoryCurrent = true;
+      return;
+    }
     try {
       await this.#audit.append(
         this.#stream,
         managerDuplicateValuesEvent({ environment, ...inventory })
       );
       this.#lastInventory = signature;
+      this.#cachedDuplicateCount = inventory.groups.length;
+      this.#inventoryCurrent = true;
     } catch (error) {
+      this.#inventoryCurrent = false;
       console.error('sts: duplicate-value audit append failed', { reason: errorName(error) });
     }
   }
@@ -737,13 +759,18 @@ export class RefresherDO extends DurableObject<Env> {
           // instead of transferring the secrets again. A `miss`, or any RPC error from
           // an older bundle object that has no `touchBundleV2` yet (mixed-version
           // rollout), falls through to the full push below.
-          const contentSignature = JSON.stringify({
-            secrets: bundle.secrets,
-            missing: bundle.missing,
-          });
+          // Store only a SHA-256 digest of the resolved content — never retain plaintext secret
+          // values in memory across refresh cycles.
+          const contentSignature = await sha256Base64Url(
+            JSON.stringify({
+              secrets: bundle.secrets,
+              missing: bundle.missing,
+            })
+          );
           const lastPushed = this.#lastPushedBundle.get(policy.workload);
           let status: string | undefined;
           let storedEtag: string | undefined;
+          let touchFailed = false;
           if (
             lastPushed !== undefined &&
             lastPushed.policyHash === bundle.policyHash &&
@@ -767,12 +794,19 @@ export class RefresherDO extends DurableObject<Env> {
                 storedEtag = lastPushed.etag;
               }
             } catch {
-              // Older bundle object or a failed touch RPC: the full push decides.
+              // Older bundle object or a failed touch RPC: recreate the stub (per Cloudflare's
+              // DO stub contract) before falling back to the full push.
+              touchFailed = true;
             }
           }
           if (status === undefined) {
+            const pushStub = touchFailed
+              ? getBundleStub(this.env, this.#config, policy.workload, {
+                  retry: stubRetryForDeadline(deadlineAt),
+                })
+              : stub;
             const pushed = await withCallScope({ deadlineAt }, async () =>
-              plainRpcResult(stub.putBundleV2(bundle))
+              plainRpcResult(pushStub.putBundleV2(bundle))
             );
             status = pushed.status;
             if (pushed.status === 'stored') storedEtag = pushed.etag;

@@ -486,10 +486,12 @@ export function loadPolicyDocuments(
       return view.effectiveByWorkload.get(workload) ?? null;
     }
     const base = policyForWorkload(workload);
-    const applied =
-      base !== null && base.environments.includes(environment)
-        ? effectivePolicy(base, environment)
-        : null;
+    // Do not negative-cache unknown workload names: `policyForWorkload` is already O(1) via
+    // `Object.hasOwn`, and caching arbitrary unknown strings would grow unboundedly.
+    if (base === null) return null;
+    const applied = base.environments.includes(environment)
+      ? effectivePolicy(base, environment)
+      : null;
     if (applied !== null) policyMembershipSets(applied);
     view.effectiveByWorkload.set(workload, applied);
     return applied;
@@ -535,20 +537,39 @@ export function loadPolicyDocuments(
 
   // Hashes are kept as strings, never promises, so no request awaits a digest another request
   // started (workerd ties a promise to the request that created it).
+  const EMPTY_POLICIES: Policy[] = [];
+  // Lazily indexed once from raw documents so warm `byIssuer` lookups are O(1) without scanning
+  // all documents or caching attacker-controlled unknown `iss` claims.
+  let filesByIssuer: Map<string, string[]> | null = null;
+  const policiesByIssuer = new Map<string, Policy[]>();
+  const issuerFiles = (): Map<string, string[]> => {
+    if (filesByIssuer !== null) return filesByIssuer;
+    const index = new Map<string, string[]>();
+    for (const [file, document] of Object.entries(documentsByFile)) {
+      const issuer = rawIssuerForDocument(document);
+      if (issuer === null) continue;
+      const bucket = index.get(issuer);
+      if (bucket === undefined) index.set(issuer, [file]);
+      else bucket.push(file);
+    }
+    filesByIssuer = index;
+    return index;
+  };
   const policyHashes = new Map<StsEnvironment, string>();
   const workloadHashes = new Map<string, string>();
   return {
     all: () => ensureAll(),
     forEnvironment: environment => servedOf(environment),
     byIssuer: issuer => {
-      if (allPolicies !== null) {
-        return allPolicies.filter(policy => issuerForPolicyIdentity(policy.identity) === issuer);
-      }
-      const matches: Policy[] = [];
-      for (const [file, document] of Object.entries(documentsByFile)) {
-        if (rawIssuerForDocument(document) === issuer) matches.push(policyForFile(file));
-      }
-      return matches.sort((left, right) => left.workload.localeCompare(right.workload));
+      const cached = policiesByIssuer.get(issuer);
+      if (cached !== undefined) return cached;
+      const files = issuerFiles().get(issuer);
+      if (files === undefined) return EMPTY_POLICIES;
+      const matches = files
+        .map(file => policyForFile(file))
+        .sort((left, right) => left.workload.localeCompare(right.workload));
+      policiesByIssuer.set(issuer, matches);
+      return matches;
     },
     has: workload => policyForWorkload(workload) !== null,
     get: (environment, workload) => effectiveFor(environment, workload),

@@ -385,8 +385,9 @@ rotating the canonical row changes the dependent bundles without editing the ref
   logins merge into one.
 - **Starting the loop.** A cron trigger (`*/5 * * * *` in production, none locally)
   calls the refresher's `ensureStarted`, so the first refresh and the deploy's policy-change event
-  happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher,
-  in the background and at most once a minute, to confirm its alarm; the read never waits on it.
+  happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher
+  in the background to confirm its alarm when no push or touch has arrived within one refresh
+  interval plus a minute (5 minutes); the read never waits on it.
 
 ### Bundle and refresher audit events
 

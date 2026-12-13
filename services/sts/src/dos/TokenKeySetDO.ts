@@ -19,7 +19,7 @@ import {
   type Env,
   type StsConfig,
 } from '../env';
-import { JWKS_SNAPSHOT_LIFETIME_MS, signJwksSnapshot } from '../jwks-snapshot';
+import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import { getTokenKeySetId, getTokenSignerStub } from './stubs';
@@ -38,14 +38,14 @@ const JWKS_SNAPSHOT_STORAGE_KEY = `${JWKS_SNAPSHOT_PREFIX}current`;
 /** The signed public snapshot as persisted: a cold object reuses it while `cacheUntil` is fresh. */
 const PersistedJwksSnapshotSchema = z.strictObject({
   jws: z.string().min(1),
+  /** The issuer embedded in the signed snapshot. */
+  issuer: z.string().min(1),
   /** The snapshot signing-key version the JWS was signed under. */
   keyVersion: z.string().min(1),
-  /** The comma-joined revoked-kid list the snapshot was built under. */
-  revokedKids: z.string(),
+  /** Sorted, deduplicated effective excluded kids (caller list unioned with DO config). */
+  excludedKids: z.string(),
   /** The `builtAt` of the key-set document the snapshot was signed from. */
   builtAt: z.number().int(),
-  /** The JWS `exp` in ms (`issued_at + JWKS_SNAPSHOT_LIFETIME_MS`): never served past it. */
-  expiresAt: z.number().int(),
   /** Reuse bound in ms: the earlier of the snapshot cache period and the document's expiry. */
   cacheUntil: z.number().int(),
 });
@@ -156,8 +156,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
   readonly #foregroundRetryAt = new Map<string, number>();
   #snapshotKey: { version: string; key: CryptoKey } | null = null;
   #snapshot: {
+    issuer: string;
     version: string;
-    revokedKids: string;
+    excludedKids: string;
     jws: string;
     /** Reuse bound in ms; no copy is served past it. */
     expiresAt: number;
@@ -210,8 +211,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
     );
     if (persisted.success) {
       this.#snapshot = {
+        issuer: persisted.data.issuer,
         version: persisted.data.keyVersion,
-        revokedKids: persisted.data.revokedKids,
+        excludedKids: persisted.data.excludedKids,
         jws: persisted.data.jws,
         expiresAt: persisted.data.cacheUntil,
         builtAt: persisted.data.builtAt,
@@ -275,10 +277,17 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const issuedAt = Date.now();
     const revokedKidsList = RevokedKidsSchema.parse(revokedKids);
     const revoked = revokedKidsList.join(',');
+    // Bind reuse to both caller-supplied and DO-configured revocations plus issuer, so a
+    // mixed-version rollout where an older edge isolate omits a newly revoked kid never
+    // receives a pre-revocation persisted snapshot.
+    const excludedKids = [...new Set([...revokedKidsList, ...this.#config.revokedTokenKids])]
+      .sort()
+      .join(',');
     const cached = this.#snapshot;
     if (
-      cached?.version === version &&
-      cached.revokedKids === revoked &&
+      cached?.issuer === this.#config.issuer &&
+      cached.version === version &&
+      cached.excludedKids === excludedKids &&
       cached.expiresAt > issuedAt
     ) {
       // A persisted snapshot (loaded on cold start) is reused only while the document it
@@ -352,21 +361,23 @@ export class TokenKeySetDO extends DurableObject<Env> {
         issuedAt + JWKS_SNAPSHOT_CACHE_MS,
         keySet.builtAt + TOKEN_JWKS_CACHE_MS
       );
+      const excludedKids = [...excluded].sort().join(',');
       this.#snapshot = {
+        issuer: this.#config.issuer,
         version,
-        revokedKids: revoked,
+        excludedKids,
         jws,
         expiresAt: cacheUntil,
         builtAt: keySet.builtAt,
       };
-      // Persist beside the memory copy so a cold object re-signs nothing: the entry carries
-      // the JWS `exp` too, and reuse stays bounded by `cacheUntil` and the document above.
+      // Persist beside the memory copy so a cold object re-signs nothing: bound to issuer,
+      // signing version, effective excluded kids, document `builtAt`, and `cacheUntil`.
       const persisted: PersistedJwksSnapshot = {
         jws,
+        issuer: this.#config.issuer,
         keyVersion: version,
-        revokedKids: revoked,
+        excludedKids,
         builtAt: keySet.builtAt,
-        expiresAt: issuedAt + JWKS_SNAPSHOT_LIFETIME_MS,
         cacheUntil,
       };
       this.ctx.storage.kv.put(JWKS_SNAPSHOT_STORAGE_KEY, persisted);

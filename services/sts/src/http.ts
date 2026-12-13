@@ -321,10 +321,8 @@ let signedSnapshotCache:
  */
 let signedSnapshotInFlight: { key: string; startedAt: number; ownerDone: boolean } | null = null;
 
-/** Follower poll delays between cache checks while an owner builds the snapshot. */
+/** Follower poll delays between cache checks while an owner builds the snapshot (465 ms max). */
 const JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
-/** Total follower wait for an owner's build before the follower makes its own DO call. */
-const JWKS_SNAPSHOT_FOLLOWER_WAIT_MS = 500;
 
 /**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
@@ -358,18 +356,25 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   // waits on, never the owner's promise. Owner failure, a cleared marker, or the wait
   // cap ends the poll and this request makes its own call below.
   const inFlightAtArrival = signedSnapshotInFlight;
-  if (inFlightAtArrival?.key === cacheKey && !inFlightAtArrival.ownerDone) {
-    let waitedMs = 0;
+  if (
+    inFlightAtArrival?.key === cacheKey &&
+    !inFlightAtArrival.ownerDone &&
+    Date.now() - inFlightAtArrival.startedAt < TOKEN_KEY_SET_DEADLINE_MS
+  ) {
     for (const pollMs of JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS) {
-      if (waitedMs + pollMs > JWKS_SNAPSHOT_FOLLOWER_WAIT_MS) break;
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, pollMs);
       await promise;
-      waitedMs += pollMs;
       const filled = readCache();
       if (filled !== null) return snapshotResponse(filled);
       const marker = signedSnapshotInFlight;
-      if (marker?.key !== cacheKey || marker.ownerDone) break;
+      if (
+        marker?.key !== cacheKey ||
+        marker.ownerDone ||
+        Date.now() - marker.startedAt >= TOKEN_KEY_SET_DEADLINE_MS
+      ) {
+        break;
+      }
     }
     const filled = readCache();
     if (filled !== null) return snapshotResponse(filled);

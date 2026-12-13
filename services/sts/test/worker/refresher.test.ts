@@ -695,7 +695,7 @@ describe('manager reads', () => {
     'falls back to a full push when touchBundleV2 answers %s',
     async failure => {
       installManager({ secrets: MANAGER });
-      const counts = { put: 0, touch: 0 };
+      const counts = { put: 0, touch: 0, getByName: 0 };
       await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
         const namespace = new Proxy(env.STS_BUNDLE_DO, {
           get(target, property) {
@@ -703,10 +703,13 @@ describe('manager reads', () => {
             return (name: string) => {
               const stub = target.getByName(name);
               if (name !== 'development:o11y') return stub;
+              counts.getByName += 1;
+              let broken = false;
               return new Proxy(stub, {
                 get(inner, method) {
                   if (method === 'putBundleV2') {
                     return async (bundle: VersionedWorkloadBundle) => {
+                      if (broken) throw new Error('reused broken DO stub');
                       counts.put += 1;
                       return await inner.putBundleV2(bundle);
                     };
@@ -715,6 +718,7 @@ describe('manager reads', () => {
                     return async () => {
                       counts.touch += 1;
                       if (failure === 'missing method') {
+                        broken = true;
                         throw new TypeError('The RPC receiver does not implement "touchBundleV2".');
                       }
                       return { status: 'miss' as const };
@@ -730,7 +734,12 @@ describe('manager reads', () => {
         await refresher.refreshAll();
         await refresher.refreshAll();
       });
-      expect(counts).toEqual({ put: 2, touch: 1 });
+      expect(counts).toEqual({
+        put: 2,
+        touch: 1,
+        // A throwing touch must recreate the DO stub before calling putBundleV2.
+        getByName: failure === 'missing method' ? 3 : 2,
+      });
       expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
         value: 'ae-token',
         version: 1,
@@ -1543,9 +1552,10 @@ environmentGrants:
         resolvedReferencesTruncated: false,
       },
     ]);
-    // The second refresh reads every folder unchanged (304), so the duplicate scan is
-    // skipped once an inventory is recorded; the rotated third read scans again.
+    // Every complete refresh (including the all-304 second refresh) still logs the duplicate
+    // count for the 15-minute Axiom alert, reusing the cached count without rescanning.
     expect(logs.mock.calls.filter(call => call[0] === 'sts: manager duplicate values')).toEqual([
+      ['sts: manager duplicate values', { environment: 'development', count: 2 }],
       ['sts: manager duplicate values', { environment: 'development', count: 2 }],
       ['sts: manager duplicate values', { environment: 'development', count: 2 }],
     ]);

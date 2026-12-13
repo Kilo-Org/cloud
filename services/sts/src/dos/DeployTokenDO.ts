@@ -2233,7 +2233,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     let target = this.#audit.nextAlarmAt(now, failed) ?? Number.POSITIVE_INFINITY;
     const [nextDeletion] = this.#owedDeletions(Number.MAX_SAFE_INTEGER, 1);
     if (nextDeletion !== undefined) {
-      const due = Math.max(nextDeletion.deleteRetryAt ?? now, this.#credentialHold.until);
+      const due = Math.max(nextDeletion.deleteRetryAt ?? now, this.#cloudflareResumeAt());
       target = Math.min(
         target,
         afterAlarm ? Math.max(due, now + DEPLOY_TOKEN_DELETE_RETRY_MS) : due

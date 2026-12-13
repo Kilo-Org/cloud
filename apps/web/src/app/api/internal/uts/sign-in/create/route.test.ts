@@ -678,20 +678,24 @@ it('resumes a concurrent admission that commits after the first lookup', async (
   ssoPolicy.mockImplementationOnce(async () => {
     users.push(input.admissionId);
     const createdAt = new Date().toISOString();
-    await db.insert(kilocode_users).values(
-      defineTestUserInsert({
-        id: input.admissionId,
-        google_user_email: input.email,
+    // Commit user and auth-provider atomically (matching createOrUpdateUser's transaction)
+    // so parallel preflight reads cannot observe a half-written user row without its method.
+    await db.transaction(async tx => {
+      await tx.insert(kilocode_users).values(
+        defineTestUserInsert({
+          id: input.admissionId,
+          google_user_email: input.email,
+          created_at: createdAt,
+        })
+      );
+      await tx.insert(user_auth_provider).values({
+        provider: 'email',
+        provider_account_id: input.email,
+        kilo_user_id: input.admissionId,
+        email: input.email,
+        avatar_url: '',
         created_at: createdAt,
-      })
-    );
-    await db.insert(user_auth_provider).values({
-      provider: 'email',
-      provider_account_id: input.email,
-      kilo_user_id: input.admissionId,
-      email: input.email,
-      avatar_url: '',
-      created_at: createdAt,
+      });
     });
     return { status: 'not_required', domain: 'example.com' };
   });

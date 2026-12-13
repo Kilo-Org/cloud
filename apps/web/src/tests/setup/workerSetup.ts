@@ -132,6 +132,17 @@ beforeAll(async () => {
   markSetupCompleted(workerId);
 }, 60000);
 
+// Clear process-wide STS and WIF singleton caches between tests so files that rely on
+// `jest.resetModules()` for per-test isolation do not inherit clients from earlier tests
+// (without importing those modules eagerly before test-level `jest.mock(...)` calls).
+afterEach(() => {
+  globalThis.__kilocodeStsServiceTokenClients?.clear();
+  globalThis.__kilocodeStsSecretBundleClients?.clear();
+  globalThis.__kilocodeStsDeploymentIdentities?.clear();
+  globalThis.__kiloVercelWifCaches?.tokenCache.clear();
+  globalThis.__kiloVercelWifCaches?.inflightExchanges.clear();
+});
+
 afterAll(async () => {
   const posthogPromise = shutdownPosthog();
   await cleanupDbForTest();

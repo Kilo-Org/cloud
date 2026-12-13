@@ -130,6 +130,9 @@ it('keeps BYOK ownership from a gateway refusal carried in the native response b
     safeMessage: BYOK_REJECTION_MESSAGE,
     providerOwnership: 'byok',
   });
+  // Only the fixed tag travels; the gateway's refusal text does not.
+  expect(translated).toMatchObject({ data: { responseBody: '{"error_type":"byok_error"}' } });
+  expect(JSON.stringify(translated)).not.toContain(BYOK_REFUSAL_TEXT);
 });
 
 it('keeps an unrelated 400 body at the current reason and ownership', () => {
@@ -145,4 +148,28 @@ it('keeps an unrelated 400 body at the current reason and ownership', () => {
     safeMessage: 'Assistant request was invalid',
     providerOwnership: 'unknown',
   });
+  expect(JSON.stringify(translated)).not.toContain('responseBody');
 });
+
+// A non-BYOK gateway origin tag must not reach the classifier: the status still
+// decides, as it did before the BYOK evidence was translated.
+it.each(['temporarily_unavailable', 'upstream_disconnect'] as const)(
+  'drops a non-BYOK gateway tag %s from the translated error',
+  errorType => {
+    const translated = nativeTurnError({
+      type: 'provider.transport',
+      message: 'Upstream failed',
+      status: 503,
+      response: {
+        body: JSON.stringify({ error: 'Gateway failure', error_type: errorType }),
+      },
+    });
+
+    expect(classifyAssistantFailure(translated, 'managed')).toEqual({
+      reason: 'provider_unavailable',
+      safeMessage: 'Assistant service is unavailable',
+      providerOwnership: 'managed',
+    });
+    expect(JSON.stringify(translated)).not.toContain('responseBody');
+  }
+);

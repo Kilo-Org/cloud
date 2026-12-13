@@ -3,9 +3,15 @@ import {
   assistantFailureMessage,
   classifyAssistantFailure,
   hasAccountQuotaBodyEvidence,
+  hasGatewayByokTag,
   NATIVE_CHATGPT_USAGE_LIMIT_TYPE,
 } from '../../../src/shared/assistant-failure.js';
 import { assistantUnknownSubtype } from '../../../src/shared/assistant-unknown-subtype.js';
+
+// The only body evidence a translated native error carries: the gateway's fixed
+// BYOK tag. A canonical body keeps the classification rule in one place and
+// never copies provider text.
+const BYOK_EVIDENCE_BODY = '{"error_type":"byok_error"}';
 
 export const nativeErrorSchema = z.object({
   type: z.string(),
@@ -57,11 +63,13 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
       : 'APIError';
   const data = status === undefined ? {} : { statusCode: status };
   // A gateway refusal marks BYOK ownership only in its body's fixed `error_type`.
-  // The shared classifier reads that token from the v1 `responseBody` field, so
-  // the body is carried as evidence, never as text.
+  // The shared classifier reads that tag from the v1 `responseBody` field. Carry
+  // a canonical body with only that tag, so no other gateway origin token can
+  // change the classification and no provider text travels with the error.
+  const byokEvidence = hasGatewayByokTag(error.response?.body) ? BYOK_EVIDENCE_BODY : undefined;
   const evidence = {
     ...data,
-    ...(error.response === undefined ? {} : { responseBody: error.response.body }),
+    ...(byokEvidence === undefined ? {} : { responseBody: byokEvidence }),
   };
   const message = classifyAssistantFailure({ type: error.type, message: error.message });
   const byokPrefix = message.providerOwnership === 'byok' ? '[BYOK] ' : '';
@@ -94,8 +102,8 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
     };
   }
   // Generic request rejections omit the native context-overflow classification.
-  // The body evidence is already part of the translated error, so a gateway
-  // refusal that marks BYOK ownership only in its fixed `error_type` keeps it.
+  // A canonical BYOK body, when present, keeps the ownership the message alone
+  // cannot name.
   const structured = classifyAssistantFailure({
     name,
     data: {

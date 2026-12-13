@@ -69,10 +69,11 @@ import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabi
 
 type AlarmDatabase = ReturnType<typeof drizzle>;
 
-/** Retry instants for obligations that failed and have not succeeded since. */
-export function createSandboxAlarmState() {
-  return { backoffUntil: new Map<SandboxAlarmObligation, number>() };
-}
+/**
+ * Retry instants for obligations that failed and have not succeeded since. Only the alarm reads or
+ * writes it; it lives in memory, so a new instance starts with nothing backed off.
+ */
+export type SandboxAlarmBackoff = Map<SandboxAlarmObligation, number>;
 
 /** The owners the alarm runs and schedules for. Each answer is read when it is used. */
 export type SandboxAlarmOwners = TeardownOwners &
@@ -80,7 +81,6 @@ export type SandboxAlarmOwners = TeardownOwners &
   Pick<StopOwners, 'stop'> &
   Pick<PrepareOwners, 'prepare'> &
   Pick<ArtifactOwners, 'artifacts'> & {
-    alarm: ReturnType<typeof createSandboxAlarmState>;
     status: Pick<StatusSockets, 'alarmAt' | 'recheck'>;
     wrapper: Pick<WrapperLink, 'expireUnbound' | 'earliestHelloDeadlineAt'>;
     sessions: Pick<SessionPeers, 'redispatchStops' | 'nextStopAt'>;
@@ -128,7 +128,8 @@ export async function runSandboxAlarm(
   platform: Platform,
   storage: DurableObjectStorage,
   db: AlarmDatabase,
-  owners: SandboxAlarmOwners
+  owners: SandboxAlarmOwners,
+  backoff: SandboxAlarmBackoff
 ): Promise<void> {
   if (
     await runSocketOnlyAlarm(
@@ -142,7 +143,7 @@ export async function runSandboxAlarm(
   try {
     await runAlarmObligation(
       platform,
-      owners,
+      backoff,
       SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch,
       () => owners.launch.reconcile()
     );
@@ -151,20 +152,20 @@ export async function runSandboxAlarm(
         await owners.status.recheck();
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets,
           async () => owners.wrapper.expireUnbound(Date.now())
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
           async () => owners.sessions.redispatchStops()
         );
         let state = await owners.allocation.read();
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.providerDeadline,
           async () => {
             const deadline = await providerDeadline(owners.provider.adapter(), state);
@@ -180,7 +181,7 @@ export async function runSandboxAlarm(
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.billingAdmissionDeadline,
           async () => {
             const admissionDeadline =
@@ -204,19 +205,19 @@ export async function runSandboxAlarm(
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.expiredRoutes,
           async () => failExpiredRoutes(owners.routes.context(state))
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.renewRouteGrants,
           async () => owners.credentials.renewDue(state)
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.routeRetry,
           async () => {
             if (
@@ -240,9 +241,7 @@ export async function runSandboxAlarm(
         }
         let restoreFailed = false;
         let restoreCheckFailed = false;
-        const restoreRetryAt = owners.alarm.backoffUntil.get(
-          SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline
-        );
+        const restoreRetryAt = backoff.get(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
         if (restoreRetryAt !== undefined && Date.now() < restoreRetryAt) {
           // The previous restore check failed and is still waiting to retry.
           restoreCheckFailed = true;
@@ -254,10 +253,10 @@ export async function runSandboxAlarm(
               Date.now() >= state.firstConnectDeadlineAt
             )
               restoreFailed = await owners.launch.failPendingRestore(state, 'transient');
-            owners.alarm.backoffUntil.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
+            backoff.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
           } catch (error) {
             restoreCheckFailed = true;
-            owners.alarm.backoffUntil.set(
+            backoff.set(
               SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline,
               Date.now() + ALARM_FAILURE_BACKOFF_MS
             );
@@ -272,7 +271,7 @@ export async function runSandboxAlarm(
         if (restoreFailed || restoreCheckFailed) return;
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.allocationTick,
           async () => {
             await platform.dispatch({
@@ -287,7 +286,7 @@ export async function runSandboxAlarm(
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.readyRuntimeRefresh,
           async () => {
             owners.credentials.refreshReadyRuntime(await owners.allocation.read());
@@ -295,26 +294,33 @@ export async function runSandboxAlarm(
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline,
           async () => reconcileWorkspacePrepareDeadline(platform, db, owners)
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals,
           async () =>
             owners.processes.reconcileWorkspaceProcessSignals(await owners.allocation.read())
         );
         await runAlarmObligation(
           platform,
-          owners,
+          backoff,
           SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant,
           async () => expireWorkspacePrepareGrant(platform, db)
         );
       } finally {
         owners.teardown.postponeDueRetry();
-        await armSandboxAlarm(platform, storage, db, owners, await owners.allocation.read());
+        await armSandboxAlarm(
+          platform,
+          storage,
+          db,
+          owners,
+          backoff,
+          await owners.allocation.read()
+        );
       }
     });
   } finally {
@@ -339,17 +345,17 @@ export async function runSandboxAlarm(
 /** One obligation failing must not leave the remaining work unscheduled. */
 async function runAlarmObligation(
   platform: Platform,
-  owners: Pick<SandboxAlarmOwners, 'alarm'>,
+  backoff: SandboxAlarmBackoff,
   obligation: SandboxAlarmObligation,
   task: () => Promise<unknown> | void
 ): Promise<void> {
-  const retryAt = owners.alarm.backoffUntil.get(obligation);
+  const retryAt = backoff.get(obligation);
   if (retryAt !== undefined && Date.now() < retryAt) return;
   try {
     await task();
-    owners.alarm.backoffUntil.delete(obligation);
+    backoff.delete(obligation);
   } catch (error) {
-    owners.alarm.backoffUntil.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
+    backoff.set(obligation, Date.now() + ALARM_FAILURE_BACKOFF_MS);
     logAlarmObligationFailure(platform, obligation, error);
   }
 }
@@ -384,7 +390,8 @@ export async function armSandboxAlarmOnColdStart(
   owners: SandboxAlarmOwners,
   state: AllocationState
 ): Promise<void> {
-  const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state);
+  // Nothing has failed yet: a cold start runs once, in the constructor of a new instance.
+  const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state, new Map());
   const existing = await storage.getAlarm();
   const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   const previous = storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
@@ -606,11 +613,12 @@ async function maintenanceAlarmAt(
   db: AlarmDatabase,
   owners: SandboxAlarmOwners,
   state: AllocationState,
+  backoff: SandboxAlarmBackoff,
   now = Date.now()
 ): Promise<number | null> {
   return nextAlarmAfterFailure(
     await alarmCandidates(platform, storage, db, owners, state),
-    owners.alarm.backoffUntil,
+    backoff,
     now
   );
 }
@@ -621,11 +629,20 @@ export async function armSandboxAlarm(
   storage: DurableObjectStorage,
   db: AlarmDatabase,
   owners: SandboxAlarmOwners,
+  backoff: SandboxAlarmBackoff,
   state: AllocationState
 ): Promise<void> {
   const now = Date.now();
-  pruneExpiredBackoff(owners.alarm.backoffUntil, now);
-  const maintenanceAt = await maintenanceAlarmAt(platform, storage, db, owners, state, now);
+  pruneExpiredBackoff(backoff, now);
+  const maintenanceAt = await maintenanceAlarmAt(
+    platform,
+    storage,
+    db,
+    owners,
+    state,
+    backoff,
+    now
+  );
   const at = firstAlarmAt(maintenanceAt, owners.status.alarmAt());
   // Each write replaces the pending alarm, and a replacement that lands while
   // that alarm is due cancels its delivery. Keep an instant that is due or

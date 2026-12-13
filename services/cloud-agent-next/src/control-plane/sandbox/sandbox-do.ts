@@ -462,8 +462,8 @@ import {
 import {
   armSandboxAlarm,
   armSandboxAlarmBy,
-  createSandboxAlarmState,
   runSandboxAlarm,
+  type SandboxAlarmBackoff,
 } from './sandbox-alarm.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
 import { resetRuntimeIdentity } from './runtime-identity.js';
@@ -775,6 +775,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   readonly sandboxId = this.ctx.id.name ?? this.ctx.id.toString();
   private readonly db = drizzle(this.ctx.storage, { logger: false });
   private readonly platform: Platform;
+  private readonly alarmBackoff: SandboxAlarmBackoff = new Map();
   private readonly io: WorkspaceIo;
   private readonly processes: WorkspaceProcesses;
   /** The owners plus the process and file APIs, which are built from the owners. */
@@ -996,7 +997,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     prepare: createWorkspacePrepareState(this.db),
     lease: createWorkspaceLeaseState(this.ctx.storage.kv, input => this.computeAdmissionFor(input)),
     teardown: createWorkspaceTeardownState(this.ctx.storage.kv),
-    alarm: createSandboxAlarmState(),
     workspace: {
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
@@ -1025,6 +1025,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           this.ctx.storage,
           this.db,
           this.allOwners,
+          this.alarmBackoff,
           state ?? (await this.readAllocation())
         ),
       armBy: at => armSandboxAlarmBy(this.ctx.storage, at),
@@ -2815,7 +2816,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
-    await runSandboxAlarm(this.platform, this.ctx.storage, this.db, this.allOwners);
+    await runSandboxAlarm(
+      this.platform,
+      this.ctx.storage,
+      this.db,
+      this.allOwners,
+      this.alarmBackoff
+    );
   }
 
   private currentProvider(): AgentSandboxProvider {

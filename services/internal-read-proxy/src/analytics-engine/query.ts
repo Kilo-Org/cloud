@@ -2,10 +2,14 @@ import {
   INTERNAL_READ_PROXY_AE_MAX_COLUMNS,
   InternalReadProxyAeColumnSchema,
   InternalReadProxyAeSqlRequestSchema,
-  type InternalReadProxyAeSqlResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { encodeRouteOutput, type ProxyRouteDefinition, type RouteExecutionOutput } from '../routes';
+import {
+  compactRouteOutput,
+  encodeRouteOutput,
+  type ProxyRouteDefinition,
+  type RouteExecutionOutput,
+} from '../routes';
 import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
@@ -37,7 +41,11 @@ const REDACTED_SECRET = '[secret]';
 
 const UpstreamResultSchema = z.object({
   meta: z.array(InternalReadProxyAeColumnSchema).max(INTERNAL_READ_PROXY_AE_MAX_COLUMNS),
-  data: z.array(z.record(z.string(), z.unknown())),
+  data: z.array(
+    z.custom<Record<string, unknown>>(
+      value => value !== null && typeof value === 'object' && !Array.isArray(value)
+    )
+  ),
 });
 
 const GuardedRequestSchema = InternalReadProxyAeSqlRequestSchema.transform((body, ctx) => {
@@ -53,18 +61,17 @@ type GuardedRequest = z.infer<typeof GuardedRequestSchema>;
 const REDACT_MEMO_MAX_ENTRIES = 2048;
 const REDACT_MEMO_MAX_CHARS = 256;
 
-function redactSensitiveMemoized(text: string, memo: Map<string, string>): string {
-  if (text.length > REDACT_MEMO_MAX_CHARS) return redactSensitive(text);
+function redactAeText(text: string, memo: Map<string, string>): string {
+  if (text.length > REDACT_MEMO_MAX_CHARS) {
+    const redacted = redactSensitive(text);
+    return text.indexOf('.') === -1 ? redacted : redacted.replace(IPV4, '[ip]');
+  }
   const hit = memo.get(text);
   if (hit !== undefined) return hit;
-  const redacted = redactSensitive(text);
+  const sensitive = redactSensitive(text);
+  const redacted = text.indexOf('.') === -1 ? sensitive : sensitive.replace(IPV4, '[ip]');
   if (memo.size < REDACT_MEMO_MAX_ENTRIES) memo.set(text, redacted);
   return redacted;
-}
-
-function redactAeText(text: string, memo: Map<string, string>): string {
-  const redacted = redactSensitiveMemoized(text, memo);
-  return text.indexOf('.') === -1 ? redacted : redacted.replace(IPV4, '[ip]');
 }
 
 function redactAeField(
@@ -149,8 +156,8 @@ async function executeQuery(
 
     const sensitiveCols = meta.map(column => SENSITIVE_KEY.test(column.name));
     let visibleRows = 0;
+    let rowCount = 0;
     let rowBytes = 0;
-    const rows: unknown[][] = [];
     const rowStrings: string[] = [];
     for (const record of data) {
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
@@ -163,7 +170,7 @@ async function executeQuery(
       const rowString = JSON.stringify(row);
       rowBytes += utf8ByteLength(rowString);
       if (rowBytes > MAX_RESPONSE_BYTES) return encodeRouteOutput({ status: 'response_too_large' });
-      rows.push(row);
+      rowCount += 1;
       rowStrings.push(rowString);
     }
     const columns = meta.map(({ name, type }) => ({
@@ -173,22 +180,21 @@ async function executeQuery(
     const endedAt = Date.now();
     if (endedAt >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
     const result = {
-      status: 'ok',
+      status: 'ok' as const,
       columns,
-      rows,
-      rowCount: rows.length,
+      rowCount,
       truncated: visibleRows > maxRows,
       durationMs: Math.max(0, endedAt - startedAt),
-    } satisfies InternalReadProxyAeSqlResult;
+    };
     const prefix = `{"status":"ok","columns":${JSON.stringify(columns)},"rows":[`;
-    const suffix = `],"rowCount":${rows.length},"truncated":${result.truncated},"durationMs":${result.durationMs}}`;
+    const suffix = `],"rowCount":${rowCount},"truncated":${result.truncated},"durationMs":${result.durationMs}}`;
     const totalBytes =
-      utf8ByteLength(prefix) + rowBytes + Math.max(0, rows.length - 1) + utf8ByteLength(suffix);
+      utf8ByteLength(prefix) + rowBytes + Math.max(0, rowCount - 1) + utf8ByteLength(suffix);
     if (totalBytes > MAX_RESPONSE_BYTES) {
       return encodeRouteOutput({ status: 'response_too_large' });
     }
     const encodedBody = encoder.encode(`${prefix}${rowStrings.join(',')}${suffix}`);
-    return { result, bytesOut: encodedBody.byteLength, encodedBody };
+    return compactRouteOutput(result, encodedBody);
   } catch {
     return encodeRouteOutput(
       signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE

@@ -7,6 +7,7 @@ import {
   AUDIT_PRUNE_INTERVAL_MS,
   AUDIT_RELAY_DELAY_MS,
   AUDIT_RELAY_RETRY_MS,
+  AUDIT_RETENTION_MS,
   AuditOutbox,
 } from './audit-outbox';
 import * as schema from './audit/sqlite-schema';
@@ -23,16 +24,14 @@ export class AuditDO extends DurableObject<Env> {
     super(ctx, env);
     this.#config = readConfig(env);
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
-    const db = drizzle(ctx.storage, { schema });
-    void ctx.blockConcurrencyWhile(async () => {
-      const migrationCount = migrations.journal.entries.length;
-      const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
-      if (typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount) {
-        return;
-      }
-      await migrate(db, migrations);
-      ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
-    });
+    const migrationCount = migrations.journal.entries.length;
+    const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
+    if (!(typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount)) {
+      void ctx.blockConcurrencyWhile(async () => {
+        await migrate(drizzle(ctx.storage, { schema }), migrations);
+        ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
+      });
+    }
   }
 
   async record(shard: 0 | 1 | 2 | 3, rawEvent: AuditEvent): Promise<{ ok: true }> {
@@ -70,12 +69,17 @@ export class AuditDO extends DurableObject<Env> {
     }
     const now = Date.now();
     const pruneResult = this.#outbox.pruneIfDue(now);
-    if (failed || this.#outbox.hasPending()) {
+    if (failed || this.#outbox.hasPending() || pruneResult.moreToPruneNow) {
       await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_RETRY_MS, now);
-    } else if (pruneResult.moreToPruneNow) {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_RETRY_MS, now);
-    } else if (this.#outbox.hasAnyRows()) {
-      await this.#outbox.scheduleAlarm(now + AUDIT_PRUNE_INTERVAL_MS, now);
+      return;
+    }
+    const oldest = this.#outbox.oldestCreatedAt();
+    if (oldest !== null) {
+      const next = Math.min(
+        now + 24 * 60 * 60 * 1000,
+        Math.max(now + AUDIT_PRUNE_INTERVAL_MS, oldest + AUDIT_RETENTION_MS)
+      );
+      await this.#outbox.scheduleAlarm(next, now);
     }
   }
 }

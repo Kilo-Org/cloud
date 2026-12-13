@@ -1,8 +1,8 @@
 import type { AuditEvent } from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
-import type { Env, ProxyConfig } from '../../src/env';
+import type { ProxyConfig } from '../../src/env';
 import { runAdmittedQuery } from '../../src/query-execution';
-import { encodeRouteOutput, type RouteRequest } from '../../src/routes';
+import { encodeRouteOutput } from '../../src/routes';
 
 const config: ProxyConfig = {
   environment: 'development',
@@ -10,7 +10,6 @@ const config: ProxyConfig = {
   stsIssuer: 'http://localhost:8825',
   webOrigin: 'http://localhost:3000',
 };
-const testEnv = {} as unknown as Env;
 const TOKEN_ID = crypto.randomUUID();
 const REQUEST_ATTRIBUTES = {
   requestSha256: 'a'.repeat(64),
@@ -19,85 +18,89 @@ const REQUEST_ATTRIBUTES = {
   target: 'org',
 };
 
-function executorHarness(reconfirmStatus: 'ok' | 'unavailable' | 'revoked') {
-  const executor = vi.fn(async () => encodeRouteOutput({ status: 'ok', durationMs: 1 }));
-  const routeRequest: RouteRequest = {
-    buildAuditMetadata: async () => REQUEST_ATTRIBUTES,
-    connect: async () => executor,
-  };
-  const recordAudit = vi.fn(async (_event: AuditEvent) => undefined);
-  const releaseLease = vi.fn(() => undefined);
-  const confirmDispatch = vi.fn(async () => ({ status: 'ok' as const }));
-  const reconfirmDispatch = vi.fn(async () => ({ status: reconfirmStatus }));
+const payload = { status: 'ok' as const, release: { version: 'v1' }, durationMs: 1 };
+
+function executorHarness(
+  recordAudit: (event: AuditEvent) => Promise<void>,
+  leaseExpiresAt?: number
+) {
+  const executor = vi.fn(async () => encodeRouteOutput(payload));
+  const releaseLease = vi.fn(async (_event: AuditEvent | null) => ({ outcomeRecorded: false }));
   return {
     executor,
-    recordAudit,
     releaseLease,
-    async run() {
-      return await runAdmittedQuery({
+    run: () =>
+      runAdmittedQuery({
         config,
-        env: testEnv,
-        deps: {},
-        waitUntil: () => undefined,
-        routeRequest,
         service: 'sentry',
         operation: 'release.get',
-        actor: { kind: 'workload', id: 'kwf-janitor-sentry' },
+        actor: { kind: 'user', id: 'admin-audit-test' },
         auditTokenId: TOKEN_ID,
-        principal: { kind: 'workload', workload: 'kwf-janitor-sentry' },
-        lease: { leaseId: crypto.randomUUID(), expiresAtMs: Date.now() + 45_000 },
-        confirmDispatch,
-        reconfirmDispatch,
+        lease: { expiresAtMs: leaseExpiresAt ?? Date.now() + 45_000, admittedRecorded: true },
+        dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
         recordAudit,
         releaseLease,
-      });
-    },
+      }),
   };
 }
 
-describe('runAdmittedQuery dispatch confirmation', () => {
-  it('maps a reconfirmDispatch unavailable answer to an audited 503 and never executes', async () => {
-    const harness = executorHarness('unavailable');
+describe('runAdmittedQuery outcome audit', () => {
+  it('holds the response until fallback outcome audit completes', async () => {
+    const auditStarted = Promise.withResolvers<AuditEvent>();
+    const finishAudit = Promise.withResolvers<void>();
+    const harness = executorHarness(async event => {
+      auditStarted.resolve(event);
+      await finishAudit.promise;
+    });
+    let responded = false;
+    const pending = harness.run().then(response => {
+      responded = true;
+      return response;
+    });
+    const event = await auditStarted.promise;
+    expect(responded).toBe(false);
+    expect(event).toMatchObject({
+      type: 'ai.kilo.internal_read_proxy.query.executed',
+      data: {
+        attributes: {
+          service: 'sentry',
+          operation: 'release.get',
+          tokenId: TOKEN_ID,
+          resultStatus: 'ok',
+          durationMs: 1,
+          bytesOut: new TextEncoder().encode(JSON.stringify(payload)).byteLength,
+        },
+      },
+    });
+    finishAudit.resolve();
+    const response = await pending;
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(JSON.stringify(payload));
+    expect(harness.releaseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('withholds the result when neither audit store accepts the outcome', async () => {
+    const harness = executorHarness(async () => {
+      throw new Error('audit unavailable');
+    });
     const response = await harness.run();
+    expect(harness.executor).toHaveBeenCalledTimes(1);
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
-    expect(harness.executor).not.toHaveBeenCalled();
     expect(harness.releaseLease).toHaveBeenCalledTimes(1);
-    expect(harness.recordAudit).toHaveBeenCalledTimes(2);
-    const [admitted, failed] = harness.recordAudit.mock.calls.map(call => call[0]);
-    expect(admitted?.type).toBe('ai.kilo.internal_read_proxy.query.admitted');
-    expect(failed?.type).toBe('ai.kilo.internal_read_proxy.query.failed');
-    expect(failed?.data.actor).toEqual({ kind: 'workload', id: 'kwf-janitor-sentry' });
-    expect(failed?.data.attributes).toMatchObject({
-      service: 'sentry',
-      operation: 'release.get',
-      tokenId: TOKEN_ID,
-      resultStatus: 'unavailable',
-      bytesOut: 0,
+  });
+
+  it('audits a timeout without dispatch when insufficient lease time remains', async () => {
+    const record = vi.fn(async (_event: AuditEvent) => undefined);
+    const harness = executorHarness(record, Date.now());
+    const response = await harness.run();
+    expect(response.status).toBe(408);
+    expect(await response.json()).toEqual({ status: 'timeout' });
+    expect(harness.executor).not.toHaveBeenCalled();
+    expect(record.mock.calls[0]?.[0]).toMatchObject({
+      type: 'ai.kilo.internal_read_proxy.query.failed',
+      data: { attributes: { resultStatus: 'timeout' } },
     });
-  });
-
-  it('still executes when the fallback reconfirmation answers ok', async () => {
-    const harness = executorHarness('ok');
-    const response = await harness.run();
-    expect(response.status).toBe(200);
-    expect(harness.executor).toHaveBeenCalledTimes(1);
     expect(harness.releaseLease).toHaveBeenCalledTimes(1);
-    const types = harness.recordAudit.mock.calls.map(call => call[0]?.type);
-    expect(types).toEqual([
-      'ai.kilo.internal_read_proxy.query.admitted',
-      'ai.kilo.internal_read_proxy.query.executed',
-    ]);
-  });
-
-  it('still refuses with 401 when the fallback reconfirmation answers revoked', async () => {
-    const harness = executorHarness('revoked');
-    const response = await harness.run();
-    expect(response.status).toBe(401);
-    expect(await response.json()).toEqual({ status: 'unauthorized' });
-    expect(harness.executor).not.toHaveBeenCalled();
-    const denied = harness.recordAudit.mock.calls.map(call => call[0])[1];
-    expect(denied?.type).toBe('ai.kilo.internal_read_proxy.query.denied');
-    expect(denied?.data.attributes).toMatchObject({ reason: 'revoked_before_dispatch' });
   });
 });

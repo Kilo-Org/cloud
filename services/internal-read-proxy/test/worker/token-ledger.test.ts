@@ -73,7 +73,20 @@ describe('TokenLedgerDO', () => {
       service: 'db',
       nowMs: now + 4000,
     });
-    expect(limited.status).toBe('rate_limited');
+    expect(limited).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: hash1,
+        service: 'db',
+        nowMs: now + 62_999,
+      })
+    ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+    const reset = await stub.authenticateAndConsumeRate({
+      tokenHash: hash1,
+      service: 'db',
+      nowMs: now + 63_000,
+    });
+    expect(reset.status).toBe('ok');
 
     // Another user cannot revoke user-a's token.
     expect(
@@ -81,7 +94,7 @@ describe('TokenLedgerDO', () => {
         subject: 'user-b',
         tokenId: m1.summary.tokenId,
         service: 'db',
-        nowMs: now + 5000,
+        nowMs: now + 64_000,
       })
     ).toEqual({ status: 'not_found' });
 
@@ -91,7 +104,7 @@ describe('TokenLedgerDO', () => {
         subject: 'user-a',
         tokenId: m1.summary.tokenId,
         service: 'db',
-        nowMs: now + 5000,
+        nowMs: now + 64_000,
       })
     ).toEqual({ status: 'revoked', revokedCount: 1 });
     expect(
@@ -191,13 +204,12 @@ describe('TokenLedgerDO', () => {
     });
     if (m1.status !== 'minted') throw new Error('expected minted');
     expect(
-      await stub.recordTokenFeedCheck({
-        tokenId: m1.summary.tokenId,
+      await stub.applyFeedSweepBatch({
         service: 'db',
-        verifiedAtMs: now + 5_000,
+        checks: [{ tokenId: m1.summary.tokenId, kind: 'ok', verifiedAtMs: now + 5_000 }],
         nowMs: now + 5_000,
       })
-    ).toEqual({ status: 'ok' });
+    ).toEqual({ revoked: 0 });
 
     // Watermark exists before management revocation and is removed on revoke.
     const beforeRevoke = await runInDurableObject(stub, (_inst, state) =>
@@ -229,13 +241,12 @@ describe('TokenLedgerDO', () => {
     });
     if (m2.status !== 'minted') throw new Error('expected minted');
     expect(
-      await stub.recordTokenFeedCheck({
-        tokenId: m2.summary.tokenId,
+      await stub.applyFeedSweepBatch({
         service: 'db',
-        verifiedAtMs: past + 10_000,
+        checks: [{ tokenId: m2.summary.tokenId, kind: 'ok', verifiedAtMs: past + 10_000 }],
         nowMs: past + 10_000,
       })
-    ).toEqual({ status: 'ok' });
+    ).toEqual({ revoked: 0 });
     // Already-expired token is not re-revoked or audited by revokeTokenFromFeed, and its watermark is cleared immediately.
     expect(
       await stub.revokeTokenFromFeed({
@@ -262,13 +273,12 @@ describe('TokenLedgerDO', () => {
     });
     if (m2Alarm.status !== 'minted') throw new Error('expected minted');
     expect(
-      await stub.recordTokenFeedCheck({
-        tokenId: m2Alarm.summary.tokenId,
+      await stub.applyFeedSweepBatch({
         service: 'db',
-        verifiedAtMs: past + 10_000,
+        checks: [{ tokenId: m2Alarm.summary.tokenId, kind: 'ok', verifiedAtMs: past + 10_000 }],
         nowMs: past + 10_000,
       })
-    ).toEqual({ status: 'ok' });
+    ).toEqual({ revoked: 0 });
     expect(
       await runInDurableObject(stub, (_inst, state) =>
         state.storage.kv.get<number>(`feed_verified:${m2Alarm.summary.tokenId}`)
@@ -291,10 +301,9 @@ describe('TokenLedgerDO', () => {
       nowMs: now,
     });
     if (m3.status !== 'minted') throw new Error('expected minted');
-    await stub.recordTokenFeedCheck({
-      tokenId: m3.summary.tokenId,
+    await stub.applyFeedSweepBatch({
       service: 'db',
-      verifiedAtMs: now + 1000,
+      checks: [{ tokenId: m3.summary.tokenId, kind: 'ok', verifiedAtMs: now + 1000 }],
       nowMs: now + 1000,
     });
     expect(
@@ -321,10 +330,9 @@ describe('TokenLedgerDO', () => {
       nowMs: now,
     });
     if (m4.status !== 'minted') throw new Error('expected minted');
-    await stub.recordTokenFeedCheck({
-      tokenId: m4.summary.tokenId,
+    await stub.applyFeedSweepBatch({
       service: 'db',
-      verifiedAtMs: now + 1000,
+      checks: [{ tokenId: m4.summary.tokenId, kind: 'ok', verifiedAtMs: now + 1000 }],
       nowMs: now + 1000,
     });
     expect(
@@ -492,8 +500,8 @@ describe('TokenLedgerDO', () => {
     ).toEqual({ status: 'unauthorized' });
   });
 
-  it('confirmDispatch commits the admitted event atomically and fails closed on an invalid event', async () => {
-    const stub = ledgerStub('test-ledger-confirm');
+  it('admitExecution commits the admitted event atomically and rolls back an invalid event', async () => {
+    const stub = ledgerStub('test-ledger-admission-audit');
     const now = Date.UTC(2026, 11, 10, 14, 0, 0);
     const admittedFor = (subject: string, tokenId: string, atMs: number): AuditEvent => ({
       specversion: '1.0',
@@ -542,50 +550,34 @@ describe('TokenLedgerDO', () => {
     });
     if (minted.status !== 'minted') throw new Error('expected minted');
     const tokenId = minted.summary.tokenId;
-    const admission = await stub.admitExecution({
-      tokenId,
-      subject: 'user-confirm',
-      service: 'db',
-      verifiedPermissionGeneration: 1,
-      verifiedAtMs: now + 1000,
-      nowMs: now + 1000,
-    });
-    if (admission.status !== 'acquired') throw new Error('expected acquired');
     const base = {
       tokenId,
       subject: 'user-confirm',
       service: 'db' as const,
-      leaseId: admission.leaseId,
-      permissionGeneration: 1,
+      verifiedPermissionGeneration: 1,
     };
-
-    // A valid admitted event commits with the confirmation and signals persistence.
-    expect(
-      await stub.confirmDispatch({
-        ...base,
-        nowMs: now + 2000,
-        admittedEvent: admittedFor('user-confirm', tokenId, now + 2000),
-      })
-    ).toEqual({ status: 'ok', admittedRecorded: true });
+    const admission = await stub.admitExecution({
+      ...base,
+      nowMs: now + 2000,
+      admittedEvent: admittedFor('user-confirm', tokenId, now + 2000),
+    });
+    expect(admission).toMatchObject({ status: 'acquired', admittedRecorded: true });
+    if (admission.status !== 'acquired') throw new Error('expected acquired');
     expect(await admittedRows(tokenId)).toHaveLength(1);
 
-    // Zero-downtime compatibility: no admitted event confirms without writing one.
-    expect(await stub.confirmDispatch({ ...base, nowMs: now + 2100 })).toEqual({ status: 'ok' });
-    expect(await admittedRows(tokenId)).toHaveLength(1);
-
-    // An invalid admitted event fails closed: the call rejects and nothing new is written.
     const invalid = admittedFor('user-confirm', tokenId, now + 2200);
     delete invalid.data.attributes.sqlSha256;
-    let invalidError: unknown;
-    try {
-      await stub.confirmDispatch({ ...base, nowMs: now + 2200, admittedEvent: invalid });
-    } catch (error) {
-      invalidError = error;
-    }
-    expect(invalidError).toBeInstanceOf(Error);
-    expect(String(invalidError)).toMatch(/audit event failed/);
+    await runInDurableObject(stub, async (instance, state) => {
+      await expect(
+        instance.admitExecution({ ...base, nowMs: now + 2200, admittedEvent: invalid })
+      ).rejects.toThrow(/audit event failed/);
+      expect(state.storage.kv.get('inflight:user-confirm')).toEqual({
+        [admission.leaseId]: admission.expiresAtMs,
+      });
+      expect(state.storage.kv.get(`feed_verified:${tokenId}`)).toBe(now + 2000);
+    });
     expect(await admittedRows(tokenId)).toHaveLength(1);
-    // The token itself is untouched by the failed confirmation.
+    // The token itself is untouched by the failed admission.
     expect(
       (
         await stub.authenticateAndConsumeRate({
@@ -596,7 +588,7 @@ describe('TokenLedgerDO', () => {
       ).status
     ).toBe('ok');
 
-    // A revoked token confirms unauthorized and writes no admitted event.
+    // A revoked token is refused before writing another admitted event.
     const minted2 = await stub.mint({
       subject: 'user-confirm-revoked',
       service: 'db',
@@ -606,15 +598,6 @@ describe('TokenLedgerDO', () => {
       nowMs: now,
     });
     if (minted2.status !== 'minted') throw new Error('expected minted');
-    const admission2 = await stub.admitExecution({
-      tokenId: minted2.summary.tokenId,
-      subject: 'user-confirm-revoked',
-      service: 'db',
-      verifiedPermissionGeneration: 1,
-      verifiedAtMs: now + 1000,
-      nowMs: now + 1000,
-    });
-    if (admission2.status !== 'acquired') throw new Error('expected acquired');
     await stub.revoke({
       subject: 'user-confirm-revoked',
       tokenId: minted2.summary.tokenId,
@@ -622,16 +605,66 @@ describe('TokenLedgerDO', () => {
       nowMs: now + 3000,
     });
     expect(
-      await stub.confirmDispatch({
+      await stub.admitExecution({
         tokenId: minted2.summary.tokenId,
         subject: 'user-confirm-revoked',
         service: 'db',
-        leaseId: admission2.leaseId,
-        permissionGeneration: 1,
+        verifiedPermissionGeneration: 1,
         nowMs: now + 3100,
         admittedEvent: admittedFor('user-confirm-revoked', minted2.summary.tokenId, now + 3100),
       })
     ).toEqual({ status: 'unauthorized' });
     expect(await admittedRows(minted2.summary.tokenId)).toEqual([]);
+  });
+
+  it('replays a rolled-back sweep batch without losing other tokens or double-auditing a revocation', async () => {
+    const stub = ledgerStub('test-sweep-rollback');
+    const now = Date.now();
+    const mint = async (subject: string) => {
+      const result = await stub.mint({
+        subject,
+        service: 'db',
+        name: 'Sweep test',
+        ttlDays: 1,
+        permissionGeneration: 1,
+        nowMs: now,
+      });
+      if (result.status !== 'minted') throw new Error('expected minted');
+      return result.summary.tokenId;
+    };
+    const revoked = await mint('sweep-revoke');
+    const failing = await mint('sweep-fail');
+    const covered = await mint('sweep-cover');
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`
+        CREATE TRIGGER reject_one_sweep BEFORE UPDATE OF revoked_at ON read_proxy_token
+        WHEN OLD.subject = 'sweep-fail'
+        BEGIN SELECT RAISE(ABORT, 'fixture rejects this revocation'); END
+      `);
+    });
+
+    const feedHeadAt = now + 500;
+    expect(
+      await stub.applyFeedSweepBatch({
+        service: 'db',
+        nowMs: now + 1000,
+        checks: [
+          { tokenId: revoked, kind: 'revoked_session' },
+          { tokenId: failing, kind: 'revoked_session' },
+          { tokenId: covered, kind: 'ok', verifiedAtMs: feedHeadAt },
+        ],
+      })
+    ).toEqual({ revoked: 1 });
+    const active = await stub.listActiveTokensForRevocationSweep({ nowMs: now + 1000 });
+    expect(new Set(active.map(token => token.tokenId))).toEqual(new Set([failing, covered]));
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get(`feed_verified:${covered}`)).toBe(feedHeadAt);
+      const events = state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event')
+        .toArray()
+        .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+        .filter(event => event.type === 'ai.kilo.internal_read_proxy.subject.revoked');
+      expect(events.map(event => event.data.attributes.operationId)).toEqual([revoked]);
+    });
   });
 });

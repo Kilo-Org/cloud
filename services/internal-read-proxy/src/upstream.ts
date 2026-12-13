@@ -69,6 +69,44 @@ export async function readRequiredProxySecret(
     : { ok: true, value };
 }
 
+export type RequiredProxySecretResult =
+  | { ok: true; value: string }
+  | { ok: false; refusal: InternalReadProxyServiceError };
+
+/**
+ * Resolves several required upstream credentials from ONE bundle version via `getMany`, in the
+ * requested order, with the same classification as {@link readRequiredProxySecret}: a present
+ * non-empty value is `ok`; missing, ungranted, and empty values are `not_configured`; a failed
+ * bundle read makes every result `UPSTREAM_UNAVAILABLE`.
+ */
+export async function readRequiredProxySecrets(
+  env: Env,
+  names: readonly InternalReadProxySecretName[],
+  ctx?: SecretsExecutionContext
+): Promise<RequiredProxySecretResult[]> {
+  if (env.STS === undefined) {
+    return names.map((): RequiredProxySecretResult => ({
+      ok: false,
+      refusal: { status: 'not_configured' },
+    }));
+  }
+  let values: Readonly<Partial<Record<string, string>>>;
+  try {
+    values = (await workerSecretsFor(env.STS).getMany(names, ctx)).values;
+  } catch {
+    return names.map((): RequiredProxySecretResult => ({
+      ok: false,
+      refusal: UPSTREAM_UNAVAILABLE,
+    }));
+  }
+  return names.map((name): RequiredProxySecretResult => {
+    const value = values[name];
+    return value === undefined || value === ''
+      ? { ok: false, refusal: { status: 'not_configured' } }
+      : { ok: true, value };
+  });
+}
+
 export type BoundedRead =
   | { ok: true; bytes: Uint8Array }
   | { ok: false; kind: 'too_large' | 'timeout' | 'failed' };
@@ -146,8 +184,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
-    guard: text =>
-      text.length >= 7 && (text.indexOf('b') !== -1 || text.indexOf('B') !== -1) && /\s/.test(text),
+    guard: text => text.length >= 7 && /(?:bearer|basic)\s/i.test(text),
     pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
     replacement: `$1 ${SECRET}`,
   },
@@ -164,12 +201,15 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: `$1$2$3$4${SECRET}`,
   },
   {
-    guard: text => text.indexOf('.') !== -1,
+    guard: text => text.indexOf('.') !== -1 && /\d/.test(text),
     pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
     replacement: IP,
   },
   {
-    guard: text => text.indexOf(':') !== -1,
+    guard: text => {
+      const firstColon = text.indexOf(':');
+      return firstColon !== -1 && text.indexOf(':', firstColon + 1) !== -1;
+    },
     pattern:
       /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,
     replacement: IP,

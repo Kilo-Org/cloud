@@ -15,7 +15,7 @@ import {
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, desc, eq, gt, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNull, lte } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../drizzle.token-ledger/migrations';
@@ -53,6 +53,16 @@ function feedVerifiedKey(tokenId: string): string {
 }
 type LedgerDb = DrizzleSqliteDODatabase<typeof schema>;
 type TokenRow = typeof schema.readProxyToken.$inferSelect;
+const sweepTokenColumns = {
+  tokenId: schema.readProxyToken.tokenId,
+  subject: schema.readProxyToken.subject,
+  permissionGeneration: schema.readProxyToken.permissionGeneration,
+  createdAt: schema.readProxyToken.createdAt,
+  expiresAt: schema.readProxyToken.expiresAt,
+  revokedAt: schema.readProxyToken.revokedAt,
+};
+type SweepTokenRow = Pick<TokenRow, keyof typeof sweepTokenColumns>;
+
 export type MintLedgerInput = {
   subject: string;
   service: InternalReadProxyKnownService;
@@ -103,12 +113,6 @@ export type AuthenticateAdmitOutcome =
     }
   | { status: 'unauthorized' }
   | { status: 'revoked_coverage_gap' }
-  | { status: 'rate_limited'; retryAfterSeconds: number };
-
-/** Workload (STS JWT) admission on the service ledger: expiry check, per-workload rate window, lease, and optional audit. */
-export type AdmitWorkloadExecutionOutcome =
-  | { status: 'acquired'; leaseId: string; expiresAtMs: number; admittedRecorded?: true }
-  | { status: 'expired' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
 
 /** Batched feed-sweep update for one service ledger. */
@@ -165,20 +169,36 @@ export class TokenLedgerDO extends DurableObject<Env> {
   readonly #config: ProxyConfig;
   readonly #db: LedgerDb;
   readonly #outbox: AuditOutbox;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.#config = readConfig(env);
     this.#db = drizzle(ctx.storage, { schema });
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
-    void ctx.blockConcurrencyWhile(async () => {
-      const migrationCount = migrations.journal.entries.length;
-      const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
-      if (typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount) {
-        return;
-      }
-      await migrate(this.#db, migrations);
-      ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
-    });
+    const migrationCount = migrations.journal.entries.length;
+    const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
+    if (!(typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount)) {
+      void ctx.blockConcurrencyWhile(async () => {
+        await migrate(this.#db, migrations);
+        ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
+      });
+    }
+  }
+
+  #transactionSync<T>(write: () => T): T {
+    try {
+      return this.ctx.storage.transactionSync(write);
+    } catch (error) {
+      this.#outbox.invalidateCaches();
+      throw error;
+    }
+  }
+
+  #scheduleRelay(now: number): void {
+    // All callers have already committed the audit rows. The 5-minute sweep re-arms on failure.
+    this.ctx.waitUntil(
+      this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now).catch(() => undefined)
+    );
   }
 
   async mint(input: MintLedgerInput): Promise<InternalReadProxyManageResult> {
@@ -218,7 +238,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       now
     );
 
-    const outcome = this.ctx.storage.transactionSync(
+    const outcome = this.#transactionSync(
       (): 'minted' | 'limit_reached' | 'stale_permission_generation' => {
         // Check revocation floor AND active count inside the synchronous SQLite transaction
         // so concurrent revocations or double-submits never race past either guard.
@@ -276,19 +296,14 @@ export class TokenLedgerDO extends DurableObject<Env> {
     );
 
     if (outcome === 'stale_permission_generation') {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
+      this.#scheduleRelay(now);
       return { status: 'forbidden', reason: 'stale_permission_generation' };
     }
     if (outcome === 'limit_reached') {
       return { status: 'limit_reached', maxActive: INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE };
     }
 
-    try {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    } catch {
-      // Token row and outbox audit entry are durably committed; returning the raw token avoids
-      // stranding a 2-token slot while the next call or alarm relays the pending audit row.
-    }
+    this.#scheduleRelay(now);
     return {
       status: 'minted',
       token: rawToken,
@@ -345,7 +360,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    const outcome = this.ctx.storage.transactionSync(
+    const outcome = this.#transactionSync(
       (): { kind: 'revoked' } | { kind: 'already' } | { kind: 'not_found' } => {
         // One UPDATE ... RETURNING decides the outcome atomically: a live row is revoked and
         // audited here; a miss falls back to an existence read inside the same transaction.
@@ -394,7 +409,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     );
     if (outcome.kind === 'not_found') return { status: 'not_found' };
     if (outcome.kind === 'already') return { status: 'revoked', revokedCount: 0 };
-    await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
+    this.#scheduleRelay(now);
     return { status: 'revoked', revokedCount: 1 };
   }
 
@@ -406,7 +421,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
 
     // Perform idempotency check, binding validation, floor raise, revocation, AND audit insert
     // atomically inside one synchronous SQLite transaction so state and audit never diverge.
-    const txOutcome = this.ctx.storage.transactionSync(
+    const txOutcome = this.#transactionSync(
       (): { kind: 'replay' } | { kind: 'conflict' } | { kind: 'applied'; revokedCount: number } => {
         this.#bindStream(service);
         const seen = this.#db
@@ -495,7 +510,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { status: 'revoked', revokedCount: 0 };
     }
 
-    await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
+    this.#scheduleRelay(now);
     return { status: 'revoked', revokedCount: txOutcome.revokedCount };
   }
 
@@ -510,10 +525,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<InternalReadProxyManageResult> {
     const now = input.nowMs ?? Date.now();
-    this.ctx.storage.transactionSync(() => {
+    this.#transactionSync(() => {
       this.#appendDeniedMintSync(input.subject, input.service, input.reason, now);
     });
-    await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
+    this.#scheduleRelay(now);
     return { status: 'forbidden', reason: input.reason };
   }
 
@@ -528,13 +543,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const now = input.nowMs ?? Date.now();
     // Recover any pending outbox rows whose initial post-commit alarm scheduling failed (including
     // on otherwise idle ledgers) on the 5-minute cron sweep.
-    if (this.#outbox.hasPending()) {
-      try {
-        await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-      } catch {
-        // Best-effort: next 5-minute sweep retries until the alarm is armed.
-      }
-    }
+    if (this.#outbox.hasPending()) this.#scheduleRelay(now);
     const rows = this.#db
       .select({
         tokenId: schema.readProxyToken.tokenId,
@@ -601,7 +610,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }): Promise<{ revoked: boolean; deniedRecorded?: true }> {
     const now = input.nowMs ?? Date.now();
     let deniedRecorded = false;
-    const revoked = this.ctx.storage.transactionSync((): boolean => {
+    const revoked = this.#transactionSync((): boolean => {
       this.#bindStream(input.service);
       const row = this.#db
         .select({
@@ -632,113 +641,128 @@ export class TokenLedgerDO extends DurableObject<Env> {
       }
       return didRevoke;
     });
-    if (revoked || deniedRecorded) {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    }
+    if (revoked || deniedRecorded) this.#scheduleRelay(now);
     return deniedRecorded ? { revoked, deniedRecorded: true } : { revoked };
   }
 
-  async recordTokenFeedCheck(input: {
-    tokenId: string;
-    service: InternalReadProxyKnownService;
-    verifiedAtMs?: number;
-    nowMs?: number;
-  }): Promise<{ status: 'ok' | 'revoked' | 'revoked_coverage_gap' }> {
-    const now = input.nowMs ?? Date.now();
-    const verifiedAt = input.verifiedAtMs ?? now;
-    const outcome = this.ctx.storage.transactionSync(
-      (): 'ok' | 'revoked' | 'revoked_coverage_gap' => {
-        this.#bindStream(input.service);
-        const row = this.#liveTokenSync(
-          { by: 'id', tokenId: input.tokenId, service: input.service },
-          {},
-          now
-        );
-        if (row === undefined) return 'revoked';
-        if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now)) {
-          this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
-          return 'revoked_coverage_gap';
-        }
-        return 'ok';
-      }
-    );
-    if (outcome === 'revoked_coverage_gap') {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    }
-    return { status: outcome };
-  }
-
-  /**
-   * Applies all feed-sweep outcomes for one service ledger in a single synchronous transaction
-   * and at most one alarm schedule, replacing N per-token DO RPCs with 1 RPC per active service.
-   */
+  /** Applies a service's feed checks together; isolates individual records only on rollback. */
   async applyFeedSweepBatch(input: {
     service: InternalReadProxyKnownService;
     checks: readonly FeedSweepCheckItem[];
     nowMs?: number;
   }): Promise<{ revoked: number }> {
     if (input.checks.length === 0) return { revoked: 0 };
+    const { service, checks } = input;
     const now = input.nowMs ?? Date.now();
-    // Validate stream binding once upfront, then isolate each token's SQLite transaction so a
-    // single exceptional record never rolls back coverage updates for other tokens on this ledger.
-    this.#bindStream(input.service);
+    this.#bindStream(service);
     let revoked = 0;
-    for (const item of input.checks) {
-      try {
-        const didRevoke = this.ctx.storage.transactionSync((): boolean => {
-          this.#bindStream(input.service);
-          if (item.kind === 'ok') {
-            const row = this.#liveTokenSync(
-              { by: 'id', tokenId: item.tokenId, service: input.service },
-              {},
-              now
-            );
-            if (row === undefined) return false;
-            const verifiedAt = item.verifiedAtMs ?? now;
-            if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now)) {
-              this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
-              return true;
-            }
-            return false;
-          }
-          const row = this.#db
-            .select({
-              tokenId: schema.readProxyToken.tokenId,
-              subject: schema.readProxyToken.subject,
-              permissionGeneration: schema.readProxyToken.permissionGeneration,
-              expiresAt: schema.readProxyToken.expiresAt,
-              revokedAt: schema.readProxyToken.revokedAt,
-            })
-            .from(schema.readProxyToken)
-            .where(
-              and(
-                eq(schema.readProxyToken.tokenId, item.tokenId),
-                eq(schema.readProxyToken.service, input.service)
+    try {
+      revoked = this.#transactionSync(() => {
+        const rows = this.#db
+          .select(sweepTokenColumns)
+          .from(schema.readProxyToken)
+          .where(
+            and(
+              eq(schema.readProxyToken.service, service),
+              inArray(
+                schema.readProxyToken.tokenId,
+                checks.map(item => item.tokenId)
               )
             )
-            .get();
-          if (!row || row.revokedAt !== null || row.expiresAt <= now) {
-            if (row) this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
-            return false;
+          )
+          .all();
+        const tokens = new Map(rows.map(row => [row.tokenId, row]));
+        const floors = new Map<string, number>();
+        if (rows.length > 0) {
+          const subjects = [...new Set(rows.map(row => row.subject))];
+          const floorRows = this.#db
+            .select({
+              subject: schema.subjectRevocationFloor.subject,
+              minGeneration: schema.subjectRevocationFloor.minGeneration,
+            })
+            .from(schema.subjectRevocationFloor)
+            .where(inArray(schema.subjectRevocationFloor.subject, subjects))
+            .all();
+          for (const floor of floorRows) floors.set(floor.subject, floor.minGeneration);
+        }
+        let count = 0;
+        for (const item of checks) {
+          const row = tokens.get(item.tokenId);
+          if (
+            row !== undefined &&
+            this.#applyFeedSweepCheckSync(item, row, floors.get(row.subject), service, now)
+          ) {
+            count += 1;
           }
-          this.#revokeTokenFromFeedSync(row, input.service, 'revoked_session', now);
-          return true;
-        });
-        if (didRevoke) revoked += 1;
-      } catch (tokenError) {
-        console.warn(
-          JSON.stringify({
-            event: 'internal_read_proxy.revocation_sweep_token_failed',
-            service: input.service,
-            error: tokenError instanceof Error ? tokenError.name : 'Error',
-          })
-        );
+        }
+        return count;
+      });
+    } catch {
+      // The batch rolled back, including watermarks and audit rows. Replay in the same order so
+      // an exceptional item cannot block updates for the rest of the ledger.
+      for (const item of checks) {
+        try {
+          const didRevoke = this.#transactionSync(() => {
+            const row = this.#db
+              .select(sweepTokenColumns)
+              .from(schema.readProxyToken)
+              .where(
+                and(
+                  eq(schema.readProxyToken.tokenId, item.tokenId),
+                  eq(schema.readProxyToken.service, service)
+                )
+              )
+              .get();
+            if (row === undefined) return false;
+            const floor =
+              item.kind === 'ok'
+                ? this.#db
+                    .select({ minGeneration: schema.subjectRevocationFloor.minGeneration })
+                    .from(schema.subjectRevocationFloor)
+                    .where(eq(schema.subjectRevocationFloor.subject, row.subject))
+                    .get()
+                : undefined;
+            return this.#applyFeedSweepCheckSync(item, row, floor?.minGeneration, service, now);
+          });
+          if (didRevoke) revoked += 1;
+        } catch (error) {
+          console.warn(
+            JSON.stringify({
+              event: 'internal_read_proxy.revocation_sweep_token_failed',
+              service,
+              error: error instanceof Error ? error.name : 'Error',
+            })
+          );
+        }
       }
     }
-    if (revoked > 0) {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    }
+    if (revoked > 0) this.#scheduleRelay(now);
     return { revoked };
+  }
+
+  #applyFeedSweepCheckSync(
+    item: FeedSweepCheckItem,
+    row: SweepTokenRow,
+    minGeneration: number | undefined,
+    service: InternalReadProxyKnownService,
+    now: number
+  ): boolean {
+    if (row.revokedAt !== null || row.expiresAt <= now) {
+      if (item.kind === 'revoked_session') this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
+      return false;
+    }
+    if (item.kind === 'ok') {
+      if (minGeneration !== undefined && row.permissionGeneration < minGeneration) return false;
+      if (this.#advanceFeedWatermarkSync(row, item.verifiedAtMs ?? now, now)) return false;
+    }
+    this.#revokeTokenFromFeedSync(
+      row,
+      service,
+      item.kind === 'ok' ? 'coverage_gap' : 'revoked_session',
+      now
+    );
+    row.revokedAt = now;
+    return true;
   }
 
   /**
@@ -758,7 +782,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const now = input.nowMs ?? Date.now();
     const verifiedAt = input.verifiedAtMs ?? now;
     let needsAlarm = false;
-    const outcome = this.ctx.storage.transactionSync((): AdmitExecutionOutcome => {
+    const outcome = this.#transactionSync((): AdmitExecutionOutcome => {
       this.#bindStream(input.service);
       const row = this.#liveTokenSync(
         { by: 'id', tokenId: input.tokenId, service: input.service },
@@ -780,13 +804,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       }
       return { status: 'acquired', ...lease };
     });
-    if (needsAlarm) {
-      try {
-        await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-      } catch {
-        // State and outbox row are already durably committed; the alarm/sweep flushes the outbox.
-      }
-    }
+    if (needsAlarm) this.#scheduleRelay(now);
     return outcome;
   }
 
@@ -810,7 +828,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     const now = input.nowMs ?? Date.now();
     const verifiedAt = input.verifiedAtMs ?? now;
     let needsAlarm = false;
-    const outcome = this.ctx.storage.transactionSync((): AuthenticateAdmitOutcome => {
+    const outcome = this.#transactionSync((): AuthenticateAdmitOutcome => {
       const row = this.#liveTokenSync(
         { by: 'hash', tokenHash: input.tokenHash, service: input.service },
         {
@@ -864,113 +882,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       }
       return { status: 'acquired', ...lease, token };
     });
-    if (needsAlarm) {
-      try {
-        await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-      } catch {
-        // State and outbox row are already durably committed; the alarm/sweep flushes the outbox.
-      }
-    }
-    return outcome;
-  }
-
-  /**
-   * Admits an STS workload execution (Sentry only) on this service's ledger: expiry check,
-   * per-workload rate window (`workload:<name>`), in-flight lease (`workload-inflight:<name>`),
-   * and optional `admittedEvent` outbox append in ONE synchronous transaction.
-   */
-  async admitWorkloadExecution(input: {
-    workload: string;
-    service: 'sentry';
-    notAfterMs?: number;
-    admittedEvent?: AuditEvent;
-    nowMs?: number;
-  }): Promise<AdmitWorkloadExecutionOutcome> {
-    const now = input.nowMs ?? Date.now();
-    let needsAlarm = false;
-    const outcome = this.ctx.storage.transactionSync((): AdmitWorkloadExecutionOutcome => {
-      if (input.notAfterMs !== undefined && now >= input.notAfterMs) {
-        return { status: 'expired' };
-      }
-      this.#bindStream(input.service);
-      const rateLimit = this.#consumeRateWindowSync(`workload:${input.workload}`, now);
-      if (rateLimit !== null) return rateLimit;
-      const lease = this.#acquireLeaseSync(`workload-inflight:${input.workload}`, now);
-      if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
-      if (input.admittedEvent !== undefined) {
-        this.#outbox.appendSync(input.admittedEvent);
-        needsAlarm = true;
-        return { status: 'acquired', ...lease, admittedRecorded: true };
-      }
-      return { status: 'acquired', ...lease };
-    });
-    if (needsAlarm) {
-      try {
-        await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-      } catch {
-        // State and outbox row are already durably committed; the alarm/sweep flushes the outbox.
-      }
-    }
-    return outcome;
-  }
-
-  async releaseWorkloadLease(input: {
-    workload: string;
-    leaseId: string;
-    service?: 'sentry';
-    outcomeEvent?: AuditEvent;
-    nowMs?: number;
-  }): Promise<{ outcomeRecorded: boolean }> {
-    return await this.#releaseLeaseWithAudit(
-      `workload-inflight:${input.workload}`,
-      input.leaseId,
-      input.service,
-      input.outcomeEvent,
-      input.nowMs
-    );
-  }
-
-  /**
-   * Re-checks token liveness, revocation floor, and active concurrency lease immediately before
-   * upstream query execution so a revocation committed while awaiting backend connect or admission
-   * audit aborts execution before touching the backend.
-   */
-  async confirmDispatch(input: {
-    tokenId: string;
-    subject: string;
-    service: InternalReadProxyKnownService;
-    leaseId: string;
-    permissionGeneration: number;
-    nowMs?: number;
-    /** Admission audit event committed atomically with a successful confirmation. */
-    admittedEvent?: AuditEvent;
-  }): Promise<{ status: 'ok'; admittedRecorded?: true } | { status: 'unauthorized' }> {
-    const now = input.nowMs ?? Date.now();
-    const outcome = this.ctx.storage.transactionSync(
-      (): { status: 'ok'; admittedRecorded?: true } | { status: 'unauthorized' } => {
-        const row = this.#liveTokenSync(
-          { by: 'id', tokenId: input.tokenId, service: input.service },
-          { subject: input.subject, permissionGeneration: input.permissionGeneration },
-          now
-        );
-        if (row === undefined) return { status: 'unauthorized' };
-        const leaseKey = `inflight:${input.subject}`;
-        const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey);
-        const leaseExpiry = stored?.[input.leaseId];
-        if (leaseExpiry === undefined || leaseExpiry <= now) {
-          return { status: 'unauthorized' };
-        }
-        if (input.admittedEvent !== undefined) {
-          this.#bindStream(input.service);
-          this.#outbox.appendSync(input.admittedEvent);
-          return { status: 'ok', admittedRecorded: true };
-        }
-        return { status: 'ok' };
-      }
-    );
-    if (outcome.status === 'ok' && outcome.admittedRecorded === true) {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    }
+    if (needsAlarm) this.#scheduleRelay(now);
     return outcome;
   }
 
@@ -981,7 +893,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }): Promise<AuthenticateTokenOutcome> {
     const now = input.nowMs ?? Date.now();
     let revokedForGap = false;
-    const outcome = this.ctx.storage.transactionSync((): AuthenticateTokenOutcome => {
+    const outcome = this.#transactionSync((): AuthenticateTokenOutcome => {
       const row = this.#liveTokenSync(
         { by: 'hash', tokenHash: input.tokenHash, service: input.service },
         {},
@@ -1019,9 +931,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
       };
     });
-    if (revokedForGap) {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    }
+    if (revokedForGap) this.#scheduleRelay(now);
     return outcome;
   }
 
@@ -1032,13 +942,25 @@ export class TokenLedgerDO extends DurableObject<Env> {
     outcomeEvent?: AuditEvent;
     nowMs?: number;
   }): Promise<{ outcomeRecorded: boolean }> {
-    return await this.#releaseLeaseWithAudit(
-      `inflight:${input.subject}`,
-      input.leaseId,
-      input.service,
-      input.outcomeEvent,
-      input.nowMs
-    );
+    const { service, outcomeEvent, leaseId } = input;
+    const kvKey = `inflight:${input.subject}`;
+    if (outcomeEvent === undefined || service === undefined) {
+      this.#deleteLeaseSync(kvKey, leaseId);
+      return { outcomeRecorded: false };
+    }
+    try {
+      this.#transactionSync(() => {
+        this.#deleteLeaseSync(kvKey, leaseId);
+        this.#bindStream(service);
+        this.#outbox.appendSync(outcomeEvent);
+      });
+    } catch {
+      // Never leak the concurrency lease if audit validation/append fails; caller fails closed.
+      this.#deleteLeaseSync(kvKey, leaseId);
+      return { outcomeRecorded: false };
+    }
+    this.#scheduleRelay(input.nowMs ?? Date.now());
+    return { outcomeRecorded: true };
   }
 
   /**
@@ -1051,15 +973,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
     nowMs?: number;
   }): Promise<{ ok: true }> {
     const now = input.nowMs ?? Date.now();
-    this.ctx.storage.transactionSync(() => {
+    this.#transactionSync(() => {
       this.#bindStream(input.service);
       this.#outbox.appendSync(input.event);
     });
-    try {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    } catch {
-      // Outbox row is durably committed; the alarm/sweep flushes it.
-    }
+    this.#scheduleRelay(now);
     return { ok: true };
   }
 
@@ -1149,7 +1067,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
     }
 
     const hasRemainingData =
-      this.#outbox.hasAnyRows() ||
+      this.#outbox.oldestCreatedAt() !== null ||
       this.#db
         .select({ tokenId: schema.readProxyToken.tokenId })
         .from(schema.readProxyToken)
@@ -1174,37 +1092,36 @@ export class TokenLedgerDO extends DurableObject<Env> {
     rateKey: string,
     now: number
   ): { status: 'rate_limited'; retryAfterSeconds: number } | null {
-    const rateRow = this.#db
-      .select()
-      .from(schema.tokenRateWindow)
-      .where(eq(schema.tokenRateWindow.tokenId, rateKey))
-      .get();
-    if (rateRow !== undefined && now - rateRow.windowStartMs < MINUTE_MS) {
-      if (rateRow.count >= INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE) {
-        return {
-          status: 'rate_limited',
-          retryAfterSeconds: Math.max(
-            1,
-            Math.ceil((rateRow.windowStartMs + MINUTE_MS - now) / 1000)
-          ),
-        };
-      }
-      this.#db
-        .update(schema.tokenRateWindow)
-        .set({ count: rateRow.count + 1 })
-        .where(eq(schema.tokenRateWindow.tokenId, rateKey))
-        .run();
-    } else {
-      this.#db
-        .insert(schema.tokenRateWindow)
-        .values({ tokenId: rateKey, windowStartMs: now, count: 1 })
-        .onConflictDoUpdate({
-          target: schema.tokenRateWindow.tokenId,
-          set: { windowStartMs: now, count: 1 },
-        })
-        .run();
-    }
-    return null;
+    const cutoff = now - MINUTE_MS;
+    const updated = this.ctx.storage.sql
+      .exec(
+        `INSERT INTO token_rate_window (token_id, window_start_ms, count) VALUES (?, ?, 1)
+         ON CONFLICT (token_id) DO UPDATE SET
+           window_start_ms = CASE WHEN window_start_ms <= ? THEN excluded.window_start_ms ELSE window_start_ms END,
+           count = CASE WHEN window_start_ms <= ? THEN 1 ELSE count + 1 END
+         WHERE window_start_ms <= ? OR count < ?
+         RETURNING token_id`,
+        rateKey,
+        now,
+        cutoff,
+        cutoff,
+        cutoff,
+        INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE
+      )
+      .toArray();
+    if (updated.length !== 0) return null;
+
+    // The limit was already reached. Read the original deadline without rewriting the window.
+    const { window_start_ms: windowStartMs } = this.ctx.storage.sql
+      .exec<{ window_start_ms: number }>(
+        'SELECT window_start_ms FROM token_rate_window WHERE token_id = ?',
+        rateKey
+      )
+      .one();
+    return {
+      status: 'rate_limited',
+      retryAfterSeconds: Math.max(1, Math.ceil((windowStartMs + MINUTE_MS - now) / 1000)),
+    };
   }
 
   #acquireLeaseSync(
@@ -1236,37 +1153,6 @@ export class TokenLedgerDO extends DurableObject<Env> {
     } else {
       this.ctx.storage.kv.put(kvKey, stored);
     }
-  }
-
-  async #releaseLeaseWithAudit(
-    kvKey: string,
-    leaseId: string,
-    service: InternalReadProxyKnownService | undefined,
-    outcomeEvent: AuditEvent | undefined,
-    nowMs: number | undefined
-  ): Promise<{ outcomeRecorded: boolean }> {
-    if (outcomeEvent === undefined || service === undefined) {
-      this.#deleteLeaseSync(kvKey, leaseId);
-      return { outcomeRecorded: false };
-    }
-    const now = nowMs ?? Date.now();
-    try {
-      this.ctx.storage.transactionSync(() => {
-        this.#deleteLeaseSync(kvKey, leaseId);
-        this.#bindStream(service);
-        this.#outbox.appendSync(outcomeEvent);
-      });
-    } catch {
-      // Never leak the concurrency lease if audit validation/append fails; caller fails closed.
-      this.#deleteLeaseSync(kvKey, leaseId);
-      return { outcomeRecorded: false };
-    }
-    try {
-      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
-    } catch {
-      // Lease release and outbox row are durably committed; the alarm/sweep flushes the outbox.
-    }
-    return { outcomeRecorded: true };
   }
 
   /** Appends a refused-mint audit event; the caller owns the surrounding transaction. */
@@ -1359,8 +1245,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
     ) {
       return false;
     }
-    if (write) {
-      this.ctx.storage.kv.put(kvKey, Math.max(lastVerifiedAt, verifiedAt));
+    if (write && verifiedAt > lastVerifiedAt) {
+      this.ctx.storage.kv.put(kvKey, verifiedAt);
     }
     return true;
   }

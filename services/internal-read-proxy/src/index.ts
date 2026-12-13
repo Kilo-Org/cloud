@@ -20,6 +20,7 @@ import {
   createProxyVerifier,
   extractBearer,
   fetchWebEligibility,
+  prefetchWebEligibilityToken,
   verifyManageRequest,
   verifyQueryAuthority,
   verifyStsWorkload,
@@ -28,18 +29,13 @@ import {
 } from './auth';
 import { AuditDO } from './audit-do';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
-import {
-  findRoute,
-  type AuthenticatedToken,
-  type RouteConnectionRefusal,
-  type RouteDeps,
-} from './routes';
+import { findRoute, type AuthenticatedToken, type RouteDeps } from './routes';
 import {
   buildQueryAuditEvent,
   jsonResponse,
   queryAuditShard,
   runAdmittedQuery,
-  type PreAdmittedDispatch,
+  type PreparedDispatch,
 } from './query-execution';
 import {
   TokenLedgerDO,
@@ -106,17 +102,6 @@ function evictTokenId(tokenId: string): void {
   for (const [key, entry] of tokenMetaCache) {
     if (entry.token.tokenId === tokenId) tokenMetaCache.delete(key);
   }
-}
-
-/** Recognizes workerd's rolling-deploy missing-RPC-method rejection for `method` specifically. */
-function isMissingRpcMethod(error: unknown, method: string): boolean {
-  return (
-    error instanceof Error &&
-    ((error.message.includes('does not implement the method') && error.message.includes(method)) ||
-      (error instanceof TypeError &&
-        error.message.includes('is not a function') &&
-        error.message.includes(method)))
-  );
 }
 
 /** The retryable 503 every ledger-admission failure answers; admission is never retried here. */
@@ -295,6 +280,9 @@ export async function handleRequest(
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
     }
+    if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint) {
+      prefetchWebEligibilityToken(env, waitUntil);
+    }
     const auth = await verifyManageRequest(request, authDeps.verifier, waitUntil);
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
@@ -420,7 +408,7 @@ export async function handleRequest(
     if (extractBearer(request, 'authorization') === null) {
       return manageResponse({ status: 'identity_rejected' });
     }
-    authDeps.verifier.warm({ waitUntil });
+    authDeps.verifier.warm({ waitUntil, issuers: 'sts' });
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
@@ -469,7 +457,7 @@ export async function handleRequest(
     ) {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
-    authDeps.verifier.warm({ waitUntil });
+    authDeps.verifier.warm({ waitUntil, issuers: 'uts' });
     // Read and validate the bounded request body BEFORE checking ledger/feed/eligibility so a
     // slow-dripped body cannot hold a stale authorization decision past revocation or demotion.
     const bodyRead = await readBoundedJson(request);
@@ -485,6 +473,8 @@ export async function handleRequest(
     const ledger = tokenLedgerStub(env, config, service);
     const nowMs = deps.nowMs?.();
     const effectiveNowMs = nowMs ?? Date.now();
+    const clock = nowMs === undefined ? {} : { nowMs };
+    const lookup = { tokenHash, service, ...clock };
 
     const handleAuthorityDenied = async (
       token: AuthenticatedToken,
@@ -498,8 +488,6 @@ export async function handleRequest(
         );
       }
       tokenMetaCache.delete(tokenHash);
-      const shard = queryAuditShard(token.tokenId);
-      const auditDo = auditShardStub(env, config, shard);
       const deniedEvent = buildQueryAuditEvent(
         config,
         'ai.kilo.internal_read_proxy.query.denied',
@@ -523,7 +511,7 @@ export async function handleRequest(
             service,
             reason: 'revoked_session',
             deniedEvent,
-            ...(nowMs === undefined ? {} : { nowMs }),
+            ...clock,
           })
         ).catch(() => undefined);
         deniedRecorded = rev?.deniedRecorded === true;
@@ -532,13 +520,16 @@ export async function handleRequest(
           ledger.recordQueryAudit({
             service,
             event: deniedEvent,
-            ...(nowMs === undefined ? {} : { nowMs }),
+            ...clock,
           })
         ).catch(() => undefined);
         deniedRecorded = rec?.ok === true;
       }
       if (!deniedRecorded) {
-        await plainRpcResult(auditDo.record(shard, deniedEvent)).catch(() => undefined);
+        const shard = queryAuditShard(token.tokenId);
+        await plainRpcResult(auditShardStub(env, config, shard).record(shard, deniedEvent)).catch(
+          () => undefined
+        );
       }
       const body =
         authority.kind === 'forbidden'
@@ -547,88 +538,106 @@ export async function handleRequest(
       return jsonResponse(body, authority.kind === 'forbidden' ? 403 : 401);
     };
 
-    let activeLedger = ledger;
     const runAdminQuery = async (
       authToken: AuthenticatedToken,
       lease: { leaseId: string; expiresAtMs: number; admittedRecorded?: true },
-      preAdmitted: PreAdmittedDispatch
-    ): Promise<Response> => {
-      const shard = queryAuditShard(authToken.tokenId);
-      const auditDo = auditShardStub(env, config, shard);
-      const confirmInput = {
-        tokenId: authToken.tokenId,
-        subject: authToken.subject,
-        service,
-        leaseId: lease.leaseId,
-        permissionGeneration: authToken.permissionGeneration,
-        ...(nowMs === undefined ? {} : { nowMs }),
-      };
-      return await runAdmittedQuery({
+      dispatch: PreparedDispatch
+    ): Promise<Response> =>
+      await runAdmittedQuery({
         config,
-        env,
-        deps,
-        waitUntil,
-        routeRequest,
         service,
         operation,
         actor: { kind: 'user', id: authToken.subject },
         auditTokenId: authToken.tokenId,
-        principal: { kind: 'admin-token', token: authToken },
         lease,
-        preAdmitted,
-        confirmDispatch: async admittedEvent => {
-          const dispatchCheck = await plainRpcResult(
-            activeLedger.confirmDispatch({ ...confirmInput, admittedEvent })
-          );
-          if (dispatchCheck.status !== 'ok') tokenMetaCache.delete(tokenHash);
-          return dispatchCheck.status === 'ok'
-            ? {
-                status: 'ok' as const,
-                ...(dispatchCheck.admittedRecorded === true
-                  ? { admittedRecorded: true as const }
-                  : {}),
-              }
-            : { status: 'revoked' as const };
-        },
-        reconfirmDispatch: async () => {
-          const dispatchCheck = await plainRpcResult(activeLedger.confirmDispatch(confirmInput));
-          if (dispatchCheck.status !== 'ok') tokenMetaCache.delete(tokenHash);
-          return dispatchCheck.status === 'ok'
-            ? { status: 'ok' as const }
-            : { status: 'revoked' as const };
-        },
+        dispatch,
         recordAudit: async event => {
-          disposeRpcResult(await auditDo.record(shard, event));
+          const shard = queryAuditShard(authToken.tokenId);
+          disposeRpcResult(await auditShardStub(env, config, shard).record(shard, event));
         },
         releaseLease: async outcomeEvent =>
           await plainRpcResult(
-            activeLedger.releaseConcurrencyLease({
+            ledger.releaseConcurrencyLease({
               subject: authToken.subject,
               leaseId: lease.leaseId,
-              ...(outcomeEvent === null
-                ? {}
-                : {
-                    service,
-                    outcomeEvent,
-                    ...(nowMs === undefined ? {} : { nowMs }),
-                  }),
+              ...(outcomeEvent === null ? {} : { service, outcomeEvent, ...clock }),
             })
           ),
       });
+
+    type QueryPreparation =
+      | { kind: 'denied'; authority: Extract<QueryAuthorityResult, { ok: false }> }
+      | {
+          kind: 'authorized';
+          authority: Extract<QueryAuthorityResult, { ok: true }>;
+          dispatch: PreparedDispatch;
+        };
+
+    const prepareQuery = async (token: AuthenticatedToken): Promise<QueryPreparation> => {
+      const authorityPromise = verifyQueryAuthority(
+        {
+          subject: token.subject,
+          tokenId: token.tokenId,
+          permissionGeneration: token.permissionGeneration,
+          createdAtMs: token.createdAt,
+        },
+        authDeps,
+        waitUntil
+      );
+      const connectPromise = routeRequest
+        .connect(env, deps, waitUntil, { kind: 'admin-token', token })
+        .catch(() => undefined);
+      const metadataPromise = routeRequest.buildAuditMetadata().catch(() => undefined);
+
+      // Denials do not wait for secret preparation or audit metadata that cannot be used.
+      const authority = await authorityPromise;
+      if (!authority.ok) return { kind: 'denied', authority };
+
+      const [connection, requestAttributes] = await Promise.all([connectPromise, metadataPromise]);
+      const dispatch: PreparedDispatch =
+        typeof connection === 'function' && requestAttributes !== undefined
+          ? { kind: 'ready', executor: connection, requestAttributes }
+          : {
+              kind: 'refused',
+              refusal:
+                connection === undefined || typeof connection === 'function'
+                  ? { status: 'unavailable', retryAfterSeconds: 30 }
+                  : connection,
+            };
+      return { kind: 'authorized', authority, dispatch };
     };
 
-    // Warm fast-path: immutable token metadata hit (strictly unexpired) lets us start live
-    // authority verification and local audit metadata immediately, then commit auth + rate +
-    // watermark + lease + admittedEvent in ONE atomic `authenticateAdmitAndConfirm` DO RPC.
-    const cachedMeta = tokenMetaCache.get(tokenHash);
-    if (
-      cachedMeta !== undefined &&
-      cachedMeta.token.expiresAt !== undefined &&
-      effectiveNowMs >= cachedMeta.token.expiresAt
-    ) {
+    const buildAdmittedEvent = (
+      token: AuthenticatedToken,
+      dispatch: Extract<PreparedDispatch, { kind: 'ready' }>
+    ) =>
+      buildQueryAuditEvent(
+        config,
+        'ai.kilo.internal_read_proxy.query.admitted',
+        'success',
+        { kind: 'user', id: token.subject },
+        { service, tokenId: token.tokenId, operation, ...dispatch.requestAttributes }
+      );
+
+    let liveCachedMeta = tokenMetaCache.get(tokenHash);
+    if (liveCachedMeta !== undefined && effectiveNowMs >= liveCachedMeta.token.expiresAt) {
       tokenMetaCache.delete(tokenHash);
+      liveCachedMeta = undefined;
     }
-    const liveCachedMeta = tokenMetaCache.get(tokenHash);
+    const rateLimited = (outcome: { status: 'rate_limited'; retryAfterSeconds: number }) => {
+      const entry = tokenMetaCache.get(tokenHash);
+      if (entry !== undefined) {
+        entry.rateLimitedUntilMs = effectiveNowMs + outcome.retryAfterSeconds * 1000;
+      }
+      return jsonResponse(outcome, 429, outcome.retryAfterSeconds);
+    };
+    const unauthorized = () => {
+      tokenMetaCache.delete(tokenHash);
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    };
+
+    // Warm path: only immutable token metadata is cached. Authority and ledger admission are live.
+    let preparation: QueryPreparation | undefined;
     if (
       liveCachedMeta !== undefined &&
       liveCachedMeta.token.service === service &&
@@ -636,298 +645,81 @@ export async function handleRequest(
         effectiveNowMs >= liveCachedMeta.rateLimitedUntilMs)
     ) {
       const hint = liveCachedMeta.token;
-      const [authority, connectOutcome, metadataOutcome] = await Promise.all([
-        verifyQueryAuthority(
-          {
-            subject: hint.subject,
-            tokenId: hint.tokenId,
-            permissionGeneration: hint.permissionGeneration,
-            createdAtMs: hint.createdAt,
-          },
-          authDeps,
-          waitUntil
-        ),
-        routeRequest
-          .connect(env, deps, waitUntil, { kind: 'admin-token', token: hint })
-          .catch((): RouteConnectionRefusal => ({ status: 'unavailable', retryAfterSeconds: 30 })),
-        routeRequest.buildAuditMetadata().catch(() => null),
-      ]);
-      if (!authority.ok) {
-        // Confirm the token is still live and consume its rate window in the ledger on every
-        // unsuccessful authority outcome (including 503 unavailable) so warm-path rate accounting
-        // and 401-on-revoked behavior match the cold path identically.
-        let liveCheck: AuthenticateTokenOutcome;
+      preparation = await prepareQuery(hint);
+      if (preparation.kind === 'authorized' && preparation.dispatch.kind === 'ready') {
+        const { authority, dispatch } = preparation;
+        let combined: AuthenticateAdmitOutcome;
         try {
-          liveCheck = await plainRpcResult(
-            activeLedger.authenticateAndConsumeRate({
-              tokenHash,
-              service,
-              ...(nowMs === undefined ? {} : { nowMs }),
+          combined = await plainRpcResult(
+            ledger.authenticateAdmitAndConfirm({
+              ...lookup,
+              expectedTokenId: hint.tokenId,
+              expectedSubject: hint.subject,
+              expectedPermissionGeneration: hint.permissionGeneration,
+              verifiedPermissionGeneration: authority.permissionGeneration,
+              admittedEvent: buildAdmittedEvent(hint, dispatch),
+              ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
             })
           );
         } catch {
           return unavailable503();
         }
-        if (liveCheck.status === 'unauthorized') {
-          tokenMetaCache.delete(tokenHash);
-          return jsonResponse({ status: 'unauthorized' }, 401);
-        }
-        if (liveCheck.status === 'rate_limited') {
-          liveCachedMeta.rateLimitedUntilMs = effectiveNowMs + liveCheck.retryAfterSeconds * 1000;
-          return jsonResponse(liveCheck, 429, liveCheck.retryAfterSeconds);
-        }
-        return await handleAuthorityDenied(liveCheck, authority);
+        if (combined.status === 'rate_limited') return rateLimited(combined);
+        if (combined.status !== 'acquired') return unauthorized();
+        return await runAdminQuery(combined.token, combined, dispatch);
       }
-
-      if (typeof connectOutcome === 'function' && metadataOutcome !== null) {
-        const admittedEvent = buildQueryAuditEvent(
-          config,
-          'ai.kilo.internal_read_proxy.query.admitted',
-          'success',
-          { kind: 'user', id: hint.subject },
-          { service, tokenId: hint.tokenId, operation, ...metadataOutcome }
-        );
-        let combined: AuthenticateAdmitOutcome | 'missing_rpc';
-        try {
-          combined = await plainRpcResult(
-            activeLedger.authenticateAdmitAndConfirm({
-              tokenHash,
-              service,
-              expectedTokenId: hint.tokenId,
-              expectedSubject: hint.subject,
-              expectedPermissionGeneration: hint.permissionGeneration,
-              verifiedPermissionGeneration: authority.permissionGeneration,
-              admittedEvent,
-              ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
-              ...(nowMs === undefined ? {} : { nowMs }),
-            })
-          );
-        } catch (err) {
-          // Mixed-version rolling deploy guard: match ONLY the named missing-method error and
-          // recreate the DO stub before calling older methods (Cloudflare DurableObjectStub rule).
-          if (isMissingRpcMethod(err, 'authenticateAdmitAndConfirm')) {
-            activeLedger = tokenLedgerStub(env, config, service);
-            combined = 'missing_rpc';
-          } else {
-            return unavailable503();
-          }
-        }
-        if (combined !== 'missing_rpc') {
-          if (combined.status === 'rate_limited') {
-            liveCachedMeta.rateLimitedUntilMs = effectiveNowMs + combined.retryAfterSeconds * 1000;
-            return jsonResponse(combined, 429, combined.retryAfterSeconds);
-          }
-          if (combined.status !== 'acquired') {
-            tokenMetaCache.delete(tokenHash);
-            return jsonResponse({ status: 'unauthorized' }, 401);
-          }
-          return await runAdminQuery(combined.token, combined, {
-            kind: 'ready',
-            executor: connectOutcome,
-            requestAttributes: metadataOutcome,
-            admittedRecorded: combined.admittedRecorded === true,
-          });
-        }
-      }
-
-      // Connect refusal or old-DO fallback: authenticate once and reuse the already-computed
-      // authority + connectOutcome without duplicating verifyQueryAuthority or routeRequest.connect.
-      let fallbackAuth: AuthenticateTokenOutcome;
-      try {
-        fallbackAuth = await plainRpcResult(
-          activeLedger.authenticateAndConsumeRate({
-            tokenHash,
-            service,
-            ...(nowMs === undefined ? {} : { nowMs }),
-          })
-        );
-      } catch {
-        return unavailable503();
-      }
-      if (fallbackAuth.status === 'unauthorized') {
-        tokenMetaCache.delete(tokenHash);
-        return jsonResponse({ status: 'unauthorized' }, 401);
-      }
-      if (fallbackAuth.status === 'rate_limited') {
-        liveCachedMeta.rateLimitedUntilMs = effectiveNowMs + fallbackAuth.retryAfterSeconds * 1000;
-        return jsonResponse(fallbackAuth, 429, fallbackAuth.retryAfterSeconds);
-      }
-      const fallbackReady =
-        typeof connectOutcome === 'function' && metadataOutcome !== null
-          ? { executor: connectOutcome, requestAttributes: metadataOutcome }
-          : undefined;
-      const fallbackAdmittedEvent =
-        fallbackReady === undefined
-          ? undefined
-          : buildQueryAuditEvent(
-              config,
-              'ai.kilo.internal_read_proxy.query.admitted',
-              'success',
-              { kind: 'user', id: fallbackAuth.subject },
-              {
-                service,
-                tokenId: fallbackAuth.tokenId,
-                operation,
-                ...fallbackReady.requestAttributes,
-              }
-            );
-      let fallbackAdmission: AdmitExecutionOutcome;
-      try {
-        fallbackAdmission = await plainRpcResult(
-          activeLedger.admitExecution({
-            tokenId: fallbackAuth.tokenId,
-            subject: fallbackAuth.subject,
-            service,
-            verifiedPermissionGeneration: authority.permissionGeneration,
-            ...(fallbackAdmittedEvent === undefined
-              ? {}
-              : { admittedEvent: fallbackAdmittedEvent }),
-            ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
-            ...(nowMs === undefined ? {} : { nowMs }),
-          })
-        );
-      } catch {
-        return unavailable503();
-      }
-      if (fallbackAdmission.status === 'rate_limited') {
-        liveCachedMeta.rateLimitedUntilMs =
-          effectiveNowMs + fallbackAdmission.retryAfterSeconds * 1000;
-        return jsonResponse(fallbackAdmission, 429, fallbackAdmission.retryAfterSeconds);
-      }
-      if (fallbackAdmission.status !== 'acquired') {
-        tokenMetaCache.delete(tokenHash);
-        return jsonResponse({ status: 'unauthorized' }, 401);
-      }
-      const fallbackPreAdmitted: PreAdmittedDispatch =
-        fallbackReady !== undefined
-          ? {
-              kind: 'ready',
-              executor: fallbackReady.executor,
-              requestAttributes: fallbackReady.requestAttributes,
-              admittedRecorded: fallbackAdmission.admittedRecorded === true,
-            }
-          : {
-              kind: 'refused',
-              refusal:
-                typeof connectOutcome === 'function'
-                  ? { status: 'unavailable', retryAfterSeconds: 30 }
-                  : connectOutcome,
-            };
-      return await runAdminQuery(fallbackAuth, fallbackAdmission, fallbackPreAdmitted);
     }
 
-    // Cold path (unknown token, cold isolate, or rate-limited token): authenticate in the ledger
-    // first so forged/revoked/rate-limited callers never touch UTS_FEED or Web eligibility.
+    // Cold token, rate-limited hint, or a refused warm preparation: validate token liveness
+    // and consume a rate slot before responding (including on authority denial or outage).
+    if (preparation === undefined && liveCachedMeta === undefined) {
+      prefetchWebEligibilityToken(env, waitUntil);
+    }
     let authToken: AuthenticateTokenOutcome;
     try {
-      authToken = await plainRpcResult(
-        activeLedger.authenticateAndConsumeRate({
-          tokenHash,
-          service,
-          ...(nowMs === undefined ? {} : { nowMs }),
-        })
-      );
+      authToken = await plainRpcResult(ledger.authenticateAndConsumeRate(lookup));
     } catch {
       return unavailable503();
     }
-    if (authToken.status === 'unauthorized') {
-      tokenMetaCache.delete(tokenHash);
-      return jsonResponse({ status: 'unauthorized' }, 401);
-    }
-    if (authToken.status === 'rate_limited') {
-      if (liveCachedMeta !== undefined) {
-        liveCachedMeta.rateLimitedUntilMs = effectiveNowMs + authToken.retryAfterSeconds * 1000;
-      }
-      return jsonResponse(authToken, 429, authToken.retryAfterSeconds);
-    }
-    rememberTokenMeta(tokenHash, authToken);
+    if (authToken.status === 'unauthorized') return unauthorized();
+    if (authToken.status === 'rate_limited') return rateLimited(authToken);
 
-    // Overlap local audit metadata and cached secret connect with live authority verification so
-    // `admittedEvent` commits atomically inside `admitExecution` (eliminating `confirmDispatch`).
-    const [authority, connectOutcome, metadataOutcome] = await Promise.all([
-      verifyQueryAuthority(
-        {
-          subject: authToken.subject,
-          tokenId: authToken.tokenId,
-          permissionGeneration: authToken.permissionGeneration,
-          createdAtMs: authToken.createdAt,
-        },
-        authDeps,
-        waitUntil
-      ),
-      routeRequest
-        .connect(env, deps, waitUntil, { kind: 'admin-token', token: authToken })
-        .catch((): RouteConnectionRefusal => ({ status: 'unavailable', retryAfterSeconds: 30 })),
-      routeRequest.buildAuditMetadata().catch(() => null),
-    ]);
-    if (!authority.ok) {
-      return await handleAuthorityDenied(authToken, authority);
+    if (preparation === undefined) {
+      rememberTokenMeta(tokenHash, authToken);
+      preparation = await prepareQuery(authToken);
     }
-    const prepared =
-      typeof connectOutcome === 'function' && metadataOutcome !== null
-        ? { executor: connectOutcome, requestAttributes: metadataOutcome }
-        : undefined;
-    const admittedEvent =
-      prepared === undefined
-        ? undefined
-        : buildQueryAuditEvent(
-            config,
-            'ai.kilo.internal_read_proxy.query.admitted',
-            'success',
-            { kind: 'user', id: authToken.subject },
-            { service, tokenId: authToken.tokenId, operation, ...prepared.requestAttributes }
-          );
+    if (preparation.kind === 'denied') {
+      return await handleAuthorityDenied(authToken, preparation.authority);
+    }
+    const { authority, dispatch } = preparation;
+
     let admission: AdmitExecutionOutcome;
     try {
       admission = await plainRpcResult(
-        activeLedger.admitExecution({
+        ledger.admitExecution({
           tokenId: authToken.tokenId,
           subject: authToken.subject,
           service,
           verifiedPermissionGeneration: authority.permissionGeneration,
-          ...(admittedEvent === undefined ? {} : { admittedEvent }),
+          ...(dispatch.kind === 'ready'
+            ? { admittedEvent: buildAdmittedEvent(authToken, dispatch) }
+            : {}),
           ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
-          ...(nowMs === undefined ? {} : { nowMs }),
+          ...clock,
         })
       );
     } catch {
       return unavailable503();
     }
-    if (admission.status === 'rate_limited') {
-      const entry = tokenMetaCache.get(tokenHash);
-      if (entry !== undefined) {
-        entry.rateLimitedUntilMs = effectiveNowMs + admission.retryAfterSeconds * 1000;
-      }
-      return jsonResponse(admission, 429, admission.retryAfterSeconds);
-    }
-    if (admission.status !== 'acquired') {
-      tokenMetaCache.delete(tokenHash);
-      return jsonResponse({ status: 'unauthorized' }, 401);
-    }
-    const preAdmitted: PreAdmittedDispatch =
-      prepared !== undefined
-        ? {
-            kind: 'ready',
-            executor: prepared.executor,
-            requestAttributes: prepared.requestAttributes,
-            admittedRecorded: admission.admittedRecorded === true,
-          }
-        : {
-            kind: 'refused',
-            refusal:
-              typeof connectOutcome === 'function'
-                ? { status: 'unavailable', retryAfterSeconds: 30 }
-                : connectOutcome,
-          };
-    return await runAdminQuery(authToken, admission, preAdmitted);
+    if (admission.status === 'rate_limited') return rateLimited(admission);
+    if (admission.status !== 'acquired') return unauthorized();
+    return await runAdminQuery(authToken, admission, dispatch);
   }
 
   return invalidRequest('not found', 404);
 }
 
-const SWEEP_CHECK_CONCURRENCY = 32;
 const SWEEP_BATCH_WRITE_SIZE = 64;
-const SWEEP_FALLBACK_CONCURRENCY = 8;
 
 type SweptToken = {
   tokenId: string;
@@ -944,6 +736,7 @@ export async function sweepActiveTokensAgainstUtsFeed(
   const config = readConfig(env);
   const authDeps = deps.authDeps ? deps.authDeps(env, config) : defaultAuthDeps(env, config);
   if (!authDeps) return { checked: 0, revoked: 0 };
+  authDeps.verifier.warm({ waitUntil, issuers: 'uts' });
   const nowMs = deps.nowMs?.();
 
   // 1. Fan out active-token listing across all 5 service ledgers in parallel (preserving per-service
@@ -993,135 +786,91 @@ export async function sweepActiveTokensAgainstUtsFeed(
   }
   if (allTokens.length === 0) return { checked: 0, revoked: 0 };
 
-  // 2. Check every active token individually in bounded parallel waves so all concurrent
-  // `feed: 'refresh'` calls coalesce onto ONE UTS_FEED refresh while preserving exact per-token
-  // `revokedSids`, `revokedBefore`, and `blockedAccounts` checks.
+  // One refresh for this sweep, then per-token checks of the held signed feed. A malformed
+  // record never touches the feed; in that case, the next record owns the refresh instead.
   let checked = 0;
+  let refresh: 'pending' | 'succeeded' | 'failed' = 'pending';
   const checksByService = new Map<InternalReadProxyKnownService, FeedSweepCheckItem[]>();
-  const pushCheck = (service: InternalReadProxyKnownService, check: FeedSweepCheckItem) => {
-    const arr = checksByService.get(service);
-    if (arr === undefined) {
-      checksByService.set(service, [check]);
-    } else {
-      arr.push(check);
-    }
-  };
 
-  for (let start = 0; start < allTokens.length; start += SWEEP_CHECK_CONCURRENCY) {
-    const wave = allTokens.slice(start, start + SWEEP_CHECK_CONCURRENCY);
-    await Promise.all(
-      wave.map(async token => {
-        try {
-          const feed = await authDeps.verifier.checkBrowserSession(
-            {
-              sub: token.subject,
-              sid: token.tokenId,
-              issuedAt: Math.floor(token.createdAt / 1000),
-            },
-            { waitUntil, feed: 'refresh' }
-          );
-          checked += 1;
-          if (feed.ok) {
-            pushCheck(token.service, {
-              tokenId: token.tokenId,
-              kind: 'ok',
-              ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
-            });
-          } else if (feed.reason === 'revoked_session') {
-            pushCheck(token.service, { tokenId: token.tokenId, kind: 'revoked_session' });
-          }
-          // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
-          // `feed_verified` nor permanently revoke.
-        } catch (tokenError) {
-          console.warn(
-            JSON.stringify({
-              event: 'internal_read_proxy.revocation_sweep_token_failed',
-              service: token.service,
-              error: tokenError instanceof Error ? tokenError.name : 'Error',
-            })
-          );
+  for (const token of allTokens) {
+    const record = {
+      sub: token.subject,
+      sid: token.tokenId,
+      issuedAt: Math.floor(token.createdAt / 1000),
+    };
+    const refreshing = refresh === 'pending';
+    try {
+      let feed = await authDeps.verifier.checkBrowserSession(
+        record,
+        refreshing
+          ? { waitUntil, feed: 'refresh', allowHeldDenialOnRefreshFailure: false }
+          : { waitUntil, feed: 'held-only' }
+      );
+      checked += 1;
+      if (refreshing) {
+        if (!feed.ok && feed.reason === 'invalid_session_record') continue;
+        refresh = !feed.ok && feed.status === 503 ? 'failed' : 'succeeded';
+        if (refresh === 'failed') {
+          // A cached denial remains authoritative during an outage, as on the per-query path.
+          // A held success never advances coverage unless this sweep refreshed successfully.
+          feed = await authDeps.verifier.checkBrowserSession(record, {
+            waitUntil,
+            feed: 'held-only',
+          });
         }
-      })
-    );
+      }
+
+      let check: FeedSweepCheckItem;
+      if (feed.ok && refresh === 'succeeded') {
+        check = {
+          tokenId: token.tokenId,
+          kind: 'ok',
+          ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
+        };
+      } else if (!feed.ok && feed.reason === 'revoked_session') {
+        check = { tokenId: token.tokenId, kind: 'revoked_session' };
+      } else {
+        // Unavailable feeds and account blocks neither advance coverage nor permanently revoke.
+        continue;
+      }
+      const checks = checksByService.get(token.service);
+      if (checks === undefined) checksByService.set(token.service, [check]);
+      else checks.push(check);
+    } catch (error) {
+      if (refreshing) refresh = 'failed';
+      console.warn(
+        JSON.stringify({
+          event: 'internal_read_proxy.revocation_sweep_token_failed',
+          service: token.service,
+          error: error instanceof Error ? error.name : 'Error',
+        })
+      );
+    }
   }
 
-  // 3. Apply feed-sweep outcomes in parallel via bounded batches (recreating the DO stub before
-  // per-token fallback if rolling over an older DO without `applyFeedSweepBatch`).
   let revoked = 0;
   await Promise.all(
     [...checksByService.entries()].map(async ([service, checks]) => {
       let ledger = ledgerByService.get(service);
-      if (ledger === undefined || checks.length === 0) return;
-      let useFallback = false;
+      if (ledger === undefined) return;
       for (let start = 0; start < checks.length; start += SWEEP_BATCH_WRITE_SIZE) {
-        const chunk = checks.slice(start, start + SWEEP_BATCH_WRITE_SIZE);
-        if (!useFallback) {
-          try {
-            const res = await plainRpcResult(
-              ledger.applyFeedSweepBatch({
-                service,
-                checks: chunk,
-                ...(nowMs === undefined ? {} : { nowMs }),
-              })
-            );
-            revoked += res.revoked;
-            continue;
-          } catch (batchErr) {
-            // Always obtain a fresh DO stub after any RPC exception before calling later chunks
-            // or fallback methods (Cloudflare DurableObjectStub exception contract).
-            ledger = tokenLedgerStub(env, config, service);
-            if (isMissingRpcMethod(batchErr, 'applyFeedSweepBatch')) {
-              useFallback = true;
-            } else {
-              console.warn(
-                JSON.stringify({
-                  event: 'internal_read_proxy.revocation_sweep_failed',
-                  service,
-                  error: batchErr instanceof Error ? batchErr.name : 'Error',
-                })
-              );
-              continue;
-            }
-          }
-        }
-        for (let fb = 0; fb < chunk.length; fb += SWEEP_FALLBACK_CONCURRENCY) {
-          const fbSlice = chunk.slice(fb, fb + SWEEP_FALLBACK_CONCURRENCY);
-          await Promise.all(
-            fbSlice.map(async item => {
-              const itemLedger = tokenLedgerStub(env, config, service);
-              try {
-                if (item.kind === 'ok') {
-                  const coverage = await plainRpcResult(
-                    itemLedger.recordTokenFeedCheck({
-                      tokenId: item.tokenId,
-                      service,
-                      ...(item.verifiedAtMs === undefined
-                        ? {}
-                        : { verifiedAtMs: item.verifiedAtMs }),
-                      ...(nowMs === undefined ? {} : { nowMs }),
-                    })
-                  );
-                  if (coverage.status === 'revoked_coverage_gap') revoked += 1;
-                } else {
-                  const res = await plainRpcResult(
-                    itemLedger.revokeTokenFromFeed({
-                      tokenId: item.tokenId,
-                      service,
-                      reason: 'revoked_session',
-                      ...(nowMs === undefined ? {} : { nowMs }),
-                    })
-                  );
-                  if (res.revoked) revoked += 1;
-                }
-              } catch (tokenError) {
-                console.warn(
-                  JSON.stringify({
-                    event: 'internal_read_proxy.revocation_sweep_token_failed',
-                    service,
-                    error: tokenError instanceof Error ? tokenError.name : 'Error',
-                  })
-                );
-              }
+        try {
+          const res = await plainRpcResult(
+            ledger.applyFeedSweepBatch({
+              service,
+              checks: checks.slice(start, start + SWEEP_BATCH_WRITE_SIZE),
+              ...(nowMs === undefined ? {} : { nowMs }),
+            })
+          );
+          revoked += res.revoked;
+        } catch (error) {
+          // After an RPC exception, later chunks require a fresh stub.
+          ledger = tokenLedgerStub(env, config, service);
+          console.warn(
+            JSON.stringify({
+              event: 'internal_read_proxy.revocation_sweep_failed',
+              service,
+              error: error instanceof Error ? error.name : 'Error',
             })
           );
         }

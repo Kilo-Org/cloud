@@ -12,6 +12,7 @@ import {
   InternalReadProxyServiceSchema,
   type InternalReadProxyR2Bucket,
   type InternalReadProxyService,
+  type InternalReadProxyTokenSummary,
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -52,6 +53,8 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+
+type TokenListData = { tokens: InternalReadProxyTokenSummary[] };
 
 type RevealedToken = {
   token: string;
@@ -110,10 +113,9 @@ export default function AdminReadProxyPage() {
     enabled: canUse,
     retry: false,
   });
+  const listTokensKey = trpc.admin.readProxy.listTokens.queryKey();
   const invalidate = () => {
-    void queryClient.invalidateQueries({
-      queryKey: trpc.admin.readProxy.listTokens.queryKey(),
-    });
+    void queryClient.invalidateQueries({ queryKey: listTokensKey });
   };
 
   const handleMutationError = (err: { message: string }) => {
@@ -131,7 +133,20 @@ export default function AdminReadProxyPage() {
     trpc.admin.readProxy.mintToken.mutationOptions({
       onSuccess: (result, variables) => {
         setMutationStepUpRequired(false);
-        invalidate();
+        // Merge only the authoritative token summary into the cached list; the bearer
+        // token (`result.token`) goes solely to the reveal dialog below, never the cache.
+        // Fall back to invalidation when no cached list exists to merge into.
+        const cached = queryClient.getQueryData<TokenListData>(listTokensKey);
+        if (cached === undefined) {
+          invalidate();
+        } else {
+          queryClient.setQueryData<TokenListData>(listTokensKey, {
+            tokens: [
+              ...cached.tokens.filter(token => token.tokenId !== result.summary.tokenId),
+              result.summary,
+            ],
+          });
+        }
         setMintOpen(false);
         setLabel('');
         setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
@@ -158,9 +173,26 @@ export default function AdminReadProxyPage() {
 
   const revokeMutation = useMutation(
     trpc.admin.readProxy.revokeToken.mutationOptions({
-      onSuccess: () => {
+      onSuccess: (_result, variables) => {
         setMutationStepUpRequired(false);
-        invalidate();
+        // Patch only the revoked token's `revokedAt` in the cached list; fall back to
+        // invalidation when the cache is absent or holds no active copy of this token.
+        const cached = queryClient.getQueryData<TokenListData>(listTokensKey);
+        if (
+          cached === undefined ||
+          !cached.tokens.some(
+            token => token.tokenId === variables.tokenId && token.revokedAt === null
+          )
+        ) {
+          invalidate();
+        } else {
+          const revokedAt = new Date().toISOString();
+          queryClient.setQueryData<TokenListData>(listTokensKey, {
+            tokens: cached.tokens.map(token =>
+              token.tokenId === variables.tokenId ? { ...token, revokedAt } : token
+            ),
+          });
+        }
         toast.success('Token revoked immediately.');
       },
       onError: handleMutationError,

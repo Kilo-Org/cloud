@@ -113,20 +113,39 @@ const INTERNAL_RESOURCE_METADATA_PATH = `/.well-known/oauth-protected-resource${
 
 export type WebStsDeployment = { environment: StsEnvironment; issuer: string; origin: string };
 
+let webStsDeploymentCache: { key: string; value: WebStsDeployment | null } | null = null;
+
 /**
  * This deployment's STS environment (`stsEnvironmentOfRuntime`), its issuer, which `STS_URL` must
  * name (its environment's, or the loopback `sts-local` issuer a local run serves), and the app's
  * canonical origin from `APP_URL`: the production app origin, or an `http:` or `https:`
  * loopback origin outside Vercel. Never the request's Host. Null: no STS token can be accepted
- * (503).
+ * (503). Memoized on the exact inputs it reads, so repeat calls skip the recomputation while
+ * any changed input computes fresh.
  */
 export async function webStsDeployment(): Promise<WebStsDeployment | null> {
+  // Memoize on the exact inputs this computation reads: the live `VERCEL*` runtime markers
+  // (so a test mutating `process.env.*` misses the cache immediately) plus the imported
+  // `STS_URL` and `APP_URL` values. `JSON.stringify` keeps an unset marker distinct from an
+  // empty one, which `isOutsideVercel` treats differently.
+  const cacheKey = JSON.stringify([
+    process.env.VERCEL ?? null,
+    process.env.VERCEL_ENV ?? null,
+    process.env.VERCEL_TARGET_ENV ?? null,
+    STS_URL,
+    APP_URL,
+  ]);
+  if (webStsDeploymentCache?.key === cacheKey) return webStsDeploymentCache.value;
+  const remember = (value: WebStsDeployment | null): WebStsDeployment | null => {
+    webStsDeploymentCache = { key: cacheKey, value };
+    return value;
+  };
   const environment = stsEnvironmentOfRuntime(process.env);
-  if (environment === null) return null;
+  if (environment === null) return remember(null);
   const issuer = stsIssuerOfDeployment(process.env, STS_URL);
-  if (issuer === null) return null;
+  if (issuer === null) return remember(null);
   // A bad local `PORT` leaves `APP_URL` unparsable: no STS deployment rather than a thrown request.
-  if (!URL.canParse(APP_URL)) return null;
+  if (!URL.canParse(APP_URL)) return remember(null);
   const app = new URL(APP_URL);
   // Outside Vercel is the local deployment: it accepts a loopback origin. A Vercel deployment must
   // serve the canonical production app origin, so a preview's own origin never accepts a token.
@@ -135,7 +154,7 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
     ? (app.protocol === 'http:' || app.protocol === 'https:') &&
       LOOPBACK_HOSTNAMES[app.hostname] === true
     : environment === 'production' && app.origin === resolveAppUrl({ nodeEnv: 'production' });
-  return canonical ? { environment, issuer, origin: app.origin } : null;
+  return remember(canonical ? { environment, issuer, origin: app.origin } : null);
 }
 
 export function internalMetadataUrl(origin: string): string {

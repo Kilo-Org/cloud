@@ -21,6 +21,7 @@ import {
   formatTable,
   main,
   parseCliArgs,
+  readQueryText,
   resolveToken,
   saveToken,
   tokenEnvVars,
@@ -585,4 +586,35 @@ test('main missing-token error suggests node scripts/kilo-read.mjs login', async
     }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('readQueryText accepts a query file at the 64 KiB limit and rejects a larger one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kilo-read-bound-'));
+  try {
+    const atLimit = join(dir, 'at-limit.sql');
+    writeFileSync(atLimit, `SELECT ${'x'.repeat(64 * 1024 - 'SELECT '.length)}`);
+    assert.equal(
+      (await readQueryText({ positional: [], file: atLimit }, 'usage')).length,
+      64 * 1024
+    );
+    const overLimit = join(dir, 'over-limit.sql');
+    writeFileSync(overLimit, 'x'.repeat(64 * 1024 + 1));
+    await assert.rejects(
+      readQueryText({ positional: [], file: overLimit }, 'usage'),
+      /Input file exceeds the 65536-byte limit/
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('main rejects piped stdin over the 64 KiB limit before any request', () => {
+  const script = fileURLToPath(new URL('./kilo-read.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, 'sql'], {
+    encoding: 'utf8',
+    env: { ...process.env, KILO_READ_TOKEN: tokenFor('db') },
+    input: 'x'.repeat(64 * 1024 + 1),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Input exceeds the 65536-byte limit/);
 });

@@ -9,6 +9,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
   unlinkSync,
   writeSync,
@@ -292,9 +293,13 @@ export function formatTable(columns, rows) {
         : sanitizeTerminalText(typeof v === 'object' ? JSON.stringify(v) : String(v))
     )
   );
-  const widths = names.map((name, i) =>
-    Math.min(64, Math.max(name.length, ...strRows.map(r => (r[i] ?? '').length)))
-  );
+  const widths = names.map(name => Math.min(64, name.length));
+  for (const row of strRows) {
+    for (let i = 0; i < widths.length; i++) {
+      const length = (row[i] ?? '').length;
+      if (length > widths[i]) widths[i] = Math.min(64, length);
+    }
+  }
   const pad = (val, w) => (val.length > w ? `${val.slice(0, Math.max(1, w - 1))}…` : val.padEnd(w));
   const sep = widths.map(w => '-'.repeat(w)).join('-+-');
   const lines = [
@@ -407,10 +412,43 @@ export function parseCliArgs(argv) {
   return { command, opts: baseOpts(origin, {}) };
 }
 
+// Largest input this CLI accepts from stdin or `--file`: the Worker's 64 KiB request-body
+// cap (`INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES`). Larger input can only be refused by
+// the Worker, so reject it here before reading unbounded input into memory.
+const MAX_INPUT_BYTES = 64 * 1024;
+
 async function readStdin() {
   const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
+  let totalBytes = 0;
+  for await (const chunk of process.stdin) {
+    const buffer = Buffer.from(chunk);
+    totalBytes += buffer.length;
+    if (totalBytes > MAX_INPUT_BYTES) {
+      throw new Error(`Input exceeds the ${MAX_INPUT_BYTES}-byte limit.`);
+    }
+    chunks.push(buffer);
+  }
   return Buffer.concat(chunks).toString('utf8');
+}
+
+/** Reads a query file, rejecting content over `MAX_INPUT_BYTES` without loading it whole. */
+function readBoundedFileText(filePath) {
+  const fd = openSync(filePath, constants.O_RDONLY);
+  try {
+    const buffer = Buffer.alloc(MAX_INPUT_BYTES + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      const bytesRead = readSync(fd, buffer, offset, buffer.length - offset, null);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset > MAX_INPUT_BYTES) {
+      throw new Error(`Input file exceeds the ${MAX_INPUT_BYTES}-byte limit: ${filePath}`);
+    }
+    return buffer.toString('utf8', 0, offset);
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function readHiddenTty(promptText) {
@@ -484,7 +522,7 @@ async function runLogin(opts) {
 export async function readQueryText(opts, usage) {
   let text = opts.positional.join(' ').trim();
   if (opts.file) {
-    text = readFileSync(opts.file, 'utf8').trim();
+    text = readBoundedFileText(opts.file).trim();
   } else if (!text && !process.stdin.isTTY) {
     text = (await readStdin()).trim();
   }

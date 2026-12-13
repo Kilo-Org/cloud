@@ -262,7 +262,8 @@ export type UtsTokenRecord = BrowserSessionRecord & { kid: string };
 
 /**
  * What a record check answers. `ok: true` only says the feed revokes nothing about the record; it
- * grants nothing. A required refresh also reports the verified signed head time in milliseconds.
+ * grants nothing. A required refresh or held-only browser session check also reports the signed
+ * head time in ms.
  */
 export type RecordCheckResult =
   | { ok: true; feedHeadAt?: number }
@@ -282,6 +283,8 @@ export type RecordCheckResult =
 export type BrowserSessionCheckContext = {
   waitUntil: WaitUntil;
   feed?: 'refresh' | 'held-only';
+  /** Set false to distinguish a failed refresh from a denial by the freshly read feed. */
+  allowHeldDenialOnRefreshFailure?: boolean;
 };
 
 export type Verifier<RequireAddress extends boolean = true> = {
@@ -297,11 +300,10 @@ export type Verifier<RequireAddress extends boolean = true> = {
     inspection?: BearerInspection
   ): Promise<VerifyResult>;
   /**
-   * Starts the cold-start fetches (the UTS bootstrap, or the UTS key set without one, and the STS
-   * key set) in parallel under `ctx.waitUntil`, without waiting for them. Call it at the start of a
-   * request, beside the secrets bundle call; a later `verify` joins the fetches in flight.
+   * Starts the selected issuer's cold-start fetches under `ctx.waitUntil`, without waiting for
+   * them. With no selection, warms both issuers in parallel. A later `verify` joins the fetches.
    */
-  warm(ctx: { waitUntil: WaitUntil }): void;
+  warm(ctx: { waitUntil: WaitUntil; issuers?: 'both' | 'sts' | 'uts' }): void;
   /**
    * Checks a browser session against the revocation feed. A caller can require a refresh or
    * inspect only the held verified list without touching the network.
@@ -1026,13 +1028,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
     if (ctx.feed === 'held-only') {
-      return checkRecordAgainstFeed(issuer.feed.held(), record, kid);
+      return checkRecordAgainstFeed(issuer.feed.held(), record, kid, kid === null);
     }
     const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
       const read = await recordFeed(issuer, scope, requireFresh);
-      if (read.status === 'unavailable') {
+      if (read.status === 'unavailable' && ctx.allowHeldDenialOnRefreshFailure !== false) {
         const held = checkRecordAgainstFeed(issuer.feed.held(), record, kid);
         if (!held.ok && held.status === 401) return held;
       }
@@ -1092,8 +1094,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     },
     warm(ctx) {
       const scope = newCallScope();
-      sts?.keySet.prefetch(scope);
-      if (uts !== null) {
+      if (ctx.issuers !== 'uts') sts?.keySet.prefetch(scope);
+      if (ctx.issuers !== 'sts' && uts !== null) {
         if (uts.bootstrap !== null) uts.bootstrap.prefetch(scope);
         else uts.keySet.prefetch(scope);
       }

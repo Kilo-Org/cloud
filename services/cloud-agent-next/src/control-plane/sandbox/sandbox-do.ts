@@ -915,9 +915,9 @@ function controlRequestFailure(
  * open. Each belongs to the socket it went out on: a request settles when that socket answers,
  * closes or is replaced, and an upload ends with its socket or with a newer connection. Replies
  * are settled on the socket message path, not the serial queue, so a queued request can await its
- * own reply.
+ * own reply. `timeoutMs` is read at each request: tests shorten it on a live instance.
  */
-function createPendingRequests() {
+function createPendingRequests(timeoutMs: () => number) {
   const requests = new Map<
     string,
     {
@@ -936,6 +936,8 @@ function createPendingRequests() {
     pending.resolve(result);
   };
   return {
+    /** How long a request waits for the wrapper's reply unless it names its own bound. */
+    timeoutMs,
     /** Control requests still waiting for a wrapper reply. */
     requests: () => requests.size,
     /** File uploads whose write window is open. */
@@ -958,10 +960,11 @@ function createPendingRequests() {
     },
     settle,
     /**
-     * Settles every request sent on `socket` at once, so a dropped wrapper does not leave callers
-     * waiting the full request timeout.
+     * Fails every request sent on `socket` as disconnected at once, so a dropped wrapper does not
+     * leave callers waiting the full request timeout.
      */
-    settleSocket(socket: WebSocket, result: ControlPlaneControlResult): void {
+    disconnect(socket: WebSocket): void {
+      const result = controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true);
       for (const [requestId, pending] of requests) {
         if (pending.socket === socket) settle(requestId, result);
       }
@@ -1062,6 +1065,269 @@ function terminalRequestFrame(
         payload: input.payload,
       };
   }
+}
+
+type PendingRequests = ReturnType<typeof createPendingRequests>;
+
+type ControlDatabase = ReturnType<typeof drizzle>;
+
+/** The owners a control request asks. Each answer is read when it is used. */
+type ControlOwners = {
+  allocation: { read(): Promise<AllocationState> };
+  wrapper: {
+    bound(state: AllocationState): WebSocket | null;
+    send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean;
+    attachment(socket: WebSocket): { worktreeGit?: true } | null;
+  };
+  pending: PendingRequests;
+  stop: { inFlight(): boolean };
+  /** Fences the workspace disk snapshot: the disk is about to change. */
+  snapshots: { fence(reason?: string, sessionId?: string): void };
+};
+
+/**
+ * Binds one request frame to the connected socket and registers it in the pending map; call it on
+ * the serial queue. The wrapper's reply is resolved on the raw socket path, so callers await the
+ * returned promise OUTSIDE the queue (spec §10: RPCs return at once). `timeoutMs` overrides the
+ * default request bound for operations with a longer bound (worktree deletion), and
+ * `validateDispatch` names a refusal once the bound socket is known.
+ */
+async function beginControlRequest(
+  db: ControlDatabase,
+  owners: ControlOwners,
+  frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
+  timeoutMs: number = owners.pending.timeoutMs(),
+  timeoutFailure?: ControlPlaneControlResult,
+  validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
+  onWrapperReply?: () => void
+): Promise<ControlRequestHandoff> {
+  const state = await owners.allocation.read();
+  const socket = owners.wrapper.bound(state);
+  if (socket === null) {
+    return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
+  }
+  if (
+    requiresSandboxV1(db) &&
+    (frame.type === 'worktree.git' || frame.type.startsWith('terminal.'))
+  ) {
+    if (!workspaceMutable(db) || owners.stop.inFlight())
+      return {
+        error: controlRequestFailure('not_ready', 'The workspace is not available', true),
+      };
+    owners.snapshots.fence('workspace_mutation');
+  }
+  const refusal = validateDispatch?.(state, socket);
+  if (refusal !== undefined)
+    return {
+      error: controlRequestFailure(refusal, 'The workspace request is no longer current', true),
+    };
+  if (frame.type === 'worktree.git' && owners.wrapper.attachment(socket)?.worktreeGit !== true) {
+    return {
+      error: controlRequestFailure(
+        'wrapper_upgrade_required',
+        'This sandbox must restart with an updated runtime before using Sync or Restack.',
+        false
+      ),
+    };
+  }
+  if (owners.pending.requests() >= MAX_PENDING_CONTROL_REQUESTS) {
+    return {
+      error: controlRequestFailure('busy', 'Too many outstanding control requests', true),
+    };
+  }
+  const promise = owners.pending.register(
+    frame.requestId,
+    socket,
+    timeoutMs,
+    timeoutFailure,
+    onWrapperReply
+  );
+  if (!owners.wrapper.send(socket, frame)) {
+    owners.pending.settle(
+      frame.requestId,
+      controlRequestFailure('not_ready', WRAPPER_WRITE_FAILED, true)
+    );
+    return { error: controlRequestFailure('not_ready', WRAPPER_WRITE_FAILED, true) };
+  }
+  return { promise };
+}
+
+/**
+ * Settles a pending control request from a wrapper result frame. Runs on the raw socket message
+ * path (before the serial queue) so a queued request that awaits its own result cannot deadlock
+ * the queue.
+ */
+function resolveControlReply(
+  pending: PendingRequests,
+  ws: WebSocket,
+  message: string | ArrayBuffer
+): void {
+  let parsed: unknown;
+  try {
+    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
+    parsed = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (!isCorrelatedResultFrame(parsed)) {
+    return;
+  }
+  const result = controlPlaneWrapperFrameSchema.safeParse(parsed);
+  if (!result.success || !isCorrelatedResultFrame(result.data)) {
+    return;
+  }
+  const frame = result.data;
+  pending.reply(
+    ws,
+    frame.requestId,
+    frame.ok ? { ok: true, result: frame.result } : { ok: false, error: frame.error }
+  );
+}
+
+/**
+ * Forwards one worktree-change request to the wrapper and returns its result. Only the bound
+ * socket, the pending entry and the write happen under the serial queue. The wrapper's reply is
+ * awaited OUTSIDE it, so a capture cannot stall `session.events`/`outcome`/`deliver`/the alarm for
+ * 30 s (spec §10: RPCs return at once).
+ */
+async function requestWorktreeCapture(
+  platform: Platform,
+  db: ControlDatabase,
+  owners: ControlOwners,
+  input: ControlPlaneWorktreeCaptureInput
+): Promise<ControlPlaneControlResult> {
+  const parsed = controlPlaneWorktreeCaptureInputSchema.parse(input);
+  const handoff = await platform.enqueue(async () => {
+    const requestId = crypto.randomUUID();
+    const frame: ControlPlaneWrapperFrame =
+      parsed.operation === 'snapshot'
+        ? { type: 'worktree.snapshot', requestId, session: parsed.session, payload: parsed.payload }
+        : { type: 'worktree.summary', requestId, session: parsed.session, payload: parsed.payload };
+    return beginControlRequest(db, owners, frame);
+  });
+  return 'error' in handoff ? handoff.error : handoff.promise;
+}
+
+/**
+ * Forwards one Sync/Restack request to the wrapper and returns its shared
+ * `worktreeBranchOperationResult`. The reply budget is the longer git-operation bound (fetch +
+ * rebase + push), not the 30s capture bound: these operations force-push with a lease, so a
+ * premature timeout would report failure for work that then completes.
+ */
+async function requestWorktreeGit(
+  platform: Platform,
+  db: ControlDatabase,
+  owners: ControlOwners,
+  input: ControlPlaneWorktreeGitInput
+): Promise<ControlPlaneControlResult> {
+  const parsed = controlPlaneWorktreeGitInputSchema.parse(input);
+  const handoff = await platform.enqueue(async () => {
+    const requestId = crypto.randomUUID();
+    const frame: ControlPlaneWrapperFrame = {
+      type: 'worktree.git',
+      requestId,
+      session: parsed.session,
+      payload: parsed.payload,
+    };
+    // A lost reply after a lease push leaves the outcome unknown, so a timeout must not invite a retry.
+    return beginControlRequest(
+      db,
+      owners,
+      frame,
+      CONTROL_PLANE_WORKTREE_GIT_TIMEOUT_MS,
+      controlRequestFailure(
+        'operation_outcome_unknown',
+        'The sandbox did not answer the branch operation in time; it may have completed',
+        false
+      )
+    );
+  });
+  return 'error' in handoff ? handoff.error : handoff.promise;
+}
+
+/**
+ * Forwards exactly one terminal create/resize/close/connect request to the wrapper and returns its
+ * result. Like worktree captures, only the bind/pending/write happen under the serial queue; the
+ * reply is awaited outside it.
+ */
+async function requestTerminal(
+  platform: Platform,
+  db: ControlDatabase,
+  owners: ControlOwners,
+  input: ControlPlaneTerminalInput
+): Promise<ControlPlaneControlResult> {
+  const parsed = controlPlaneTerminalInputSchema.parse(input);
+  const handoff = await platform.enqueue(async () => {
+    owners.snapshots.fence('terminal', parsed.session.sessionId);
+    return beginControlRequest(db, owners, terminalRequestFrame(crypto.randomUUID(), parsed));
+  });
+  return 'error' in handoff ? handoff.error : handoff.promise;
+}
+
+/**
+ * Forwards one allowlisted native Kilo read to the live wrapper. It never starts or wakes an
+ * allocation: only a bound wrapper socket answers, so a stopped session returns `not_ready`
+ * without any provider call. The socket binding is the allocation and connection fence, so a
+ * superseded wrapper cannot answer for its successor.
+ */
+async function requestKilo(
+  platform: Platform,
+  db: ControlDatabase,
+  owners: ControlOwners,
+  input: ControlPlaneKiloRequestInput
+): Promise<ControlPlaneControlResult> {
+  const parsed = controlPlaneKiloRequestInputSchema.parse(input);
+  const handoff = await platform.enqueue(async () => {
+    const frame: ControlPlaneWrapperFrame = {
+      type: 'kilo.request',
+      requestId: crypto.randomUUID(),
+      session: parsed.session,
+      operation: parsed.operation,
+    };
+    return beginControlRequest(db, owners, frame);
+  });
+  return 'error' in handoff ? handoff.error : handoff.promise;
+}
+
+/**
+ * Asks the bound wrapper to scan for preview services. Its reply is awaited outside the queue like
+ * every other control request; a request that never reached the wrapper reads as `not_ready`.
+ */
+async function scanPreviewServices(
+  platform: Platform,
+  db: ControlDatabase,
+  owners: ControlOwners
+): Promise<ListPreviewServicesOutput> {
+  const handoff = await platform.enqueue(async () =>
+    beginControlRequest(
+      db,
+      owners,
+      {
+        type: 'preview.list',
+        requestId: crypto.randomUUID(),
+      },
+      Math.min(owners.pending.timeoutMs(), PREVIEW_SERVICES_CONTROL_TIMEOUT_MS)
+    )
+  );
+  if ('error' in handoff) {
+    if (handoff.error.ok) throw new Error('Unexpected preview service scan result');
+    if (PRE_SEND_NOT_READY_MESSAGES.has(handoff.error.error.message)) {
+      return { services: [], status: 'not_ready' };
+    }
+    previewServicesFailure(handoff.error.error);
+  }
+  const result = await handoff.promise;
+  if (!result.ok) previewServicesFailure(result.error);
+  const parsed = PreviewServicesScanSchema.safeParse(result.result);
+  if (!parsed.success) throw new Error('Invalid preview service scan result');
+  return { services: parsed.data.services, status: 'running' };
+}
+
+function previewServicesFailure(error: ControlPlaneRequestError): never {
+  if (error.message === WRAPPER_REQUEST_TIMED_OUT) {
+    throw new Error('Preview service discovery timed out');
+  }
+  throw new Error(`Preview service scan failed (${error.code})`);
 }
 
 /** What a due grant renewal left behind: the route to keep using, or its end. */
@@ -1246,7 +1512,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       credentialHashEntry: (hash: string) => ({ [CREDENTIAL_HASH_KEY]: hash }),
       socketsOpen: () => this.ctx.getWebSockets().length > 0,
     },
-    pending: createPendingRequests(),
+    pending: createPendingRequests(
+      () => this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS
+    ),
     control: {
       begin: (
         frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
@@ -1255,7 +1523,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
         onWrapperReply?: () => void
       ) =>
-        this.beginWrapperControlRequest(
+        beginControlRequest(
+          this.db,
+          this.owners,
           frame,
           timeoutMs,
           timeoutFailure,
@@ -2032,114 +2302,30 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return { environmentId, parameters: networkSecretAwsParameters(this.db) };
   }
 
-  /**
-   * Session DO -> Sandbox DO (spec §10). Forwards one worktree-change request
-   * to the wrapper and returns its result.
-   */
+  /** Session DO -> Sandbox DO (spec §10); see `requestWorktreeCapture`. */
   async worktreeCapture(
     input: ControlPlaneWorktreeCaptureInput
   ): Promise<ControlPlaneControlResult> {
     await this.initialized;
-    const parsed = controlPlaneWorktreeCaptureInputSchema.parse(input);
-    // Only the bound socket, the pending entry and the write happen under the
-    // serial queue. The wrapper's reply is awaited OUTSIDE it, so a capture
-    // cannot stall `session.events`/`outcome`/`deliver`/the alarm for 30 s
-    // (spec §10: RPCs return at once).
-    const handoff = await this.enqueue(async () => this.beginWorktreeCapture(parsed));
-    return 'error' in handoff ? handoff.error : handoff.promise;
+    return requestWorktreeCapture(this.platform, this.db, this.owners, input);
   }
 
-  private async beginWorktreeCapture(
-    input: ControlPlaneWorktreeCaptureInput
-  ): Promise<ControlRequestHandoff> {
-    const requestId = crypto.randomUUID();
-    const frame: ControlPlaneWrapperFrame =
-      input.operation === 'snapshot'
-        ? { type: 'worktree.snapshot', requestId, session: input.session, payload: input.payload }
-        : { type: 'worktree.summary', requestId, session: input.session, payload: input.payload };
-    return this.beginWrapperControlRequest(frame);
-  }
-
-  /**
-   * Session DO -> Sandbox DO. Forwards one Sync/Restack request to the wrapper
-   * and returns its shared `worktreeBranchOperationResult`. The reply budget is
-   * the longer git-operation bound (fetch + rebase + push), not the 30s
-   * capture bound: these operations force-push with a lease, so a premature
-   * timeout would report failure for work that then completes.
-   */
+  /** Session DO -> Sandbox DO; see `requestWorktreeGit`. */
   async worktreeGit(input: ControlPlaneWorktreeGitInput): Promise<ControlPlaneControlResult> {
     await this.initialized;
-    const parsed = controlPlaneWorktreeGitInputSchema.parse(input);
-    const handoff = await this.enqueue(() => this.beginWorktreeGit(parsed));
-    return 'error' in handoff ? handoff.error : handoff.promise;
+    return requestWorktreeGit(this.platform, this.db, this.owners, input);
   }
 
-  private async beginWorktreeGit(
-    input: ControlPlaneWorktreeGitInput
-  ): Promise<ControlRequestHandoff> {
-    const requestId = crypto.randomUUID();
-    const frame: ControlPlaneWrapperFrame = {
-      type: 'worktree.git',
-      requestId,
-      session: input.session,
-      payload: input.payload,
-    };
-    // A lost reply after a lease push leaves the outcome unknown, so a timeout must not invite a retry.
-    return this.beginWrapperControlRequest(
-      frame,
-      CONTROL_PLANE_WORKTREE_GIT_TIMEOUT_MS,
-      controlRequestFailure(
-        'operation_outcome_unknown',
-        'The sandbox did not answer the branch operation in time; it may have completed',
-        false
-      )
-    );
-  }
-
-  /**
-   * Session DO -> Sandbox DO (spec §10). Forwards exactly one terminal
-   * create/resize/close/connect request to the wrapper and returns its result.
-   * Like worktree captures, only the bind/pending/write happen under the serial
-   * queue; the reply is awaited outside it.
-   */
+  /** Session DO -> Sandbox DO (spec §10); see `requestTerminal`. */
   async terminal(input: ControlPlaneTerminalInput): Promise<ControlPlaneControlResult> {
     await this.initialized;
-    const parsed = controlPlaneTerminalInputSchema.parse(input);
-    const handoff = await this.enqueue(() => this.beginTerminalRequest(parsed));
-    return 'error' in handoff ? handoff.error : handoff.promise;
+    return requestTerminal(this.platform, this.db, this.owners, input);
   }
 
-  private async beginTerminalRequest(
-    input: ControlPlaneTerminalInput
-  ): Promise<ControlRequestHandoff> {
-    this.owners.snapshots.fence('terminal', input.session.sessionId);
-    return this.beginWrapperControlRequest(terminalRequestFrame(crypto.randomUUID(), input));
-  }
-
-  /**
-   * Session DO -> Sandbox DO (spec §10). Forwards one allowlisted native Kilo
-   * read to the live wrapper. It never starts or wakes an allocation: only a
-   * bound wrapper socket answers, so a stopped session returns `not_ready`
-   * without any provider call. The socket binding is the allocation and
-   * connection fence, so a superseded wrapper cannot answer for its successor.
-   */
+  /** Session DO -> Sandbox DO (spec §10); see `requestKilo`. */
   async kiloRequest(input: ControlPlaneKiloRequestInput): Promise<ControlPlaneControlResult> {
     await this.initialized;
-    const parsed = controlPlaneKiloRequestInputSchema.parse(input);
-    const handoff = await this.enqueue(() => this.beginKiloRequest(parsed));
-    return 'error' in handoff ? handoff.error : handoff.promise;
-  }
-
-  private async beginKiloRequest(
-    input: ControlPlaneKiloRequestInput
-  ): Promise<ControlRequestHandoff> {
-    const frame: ControlPlaneWrapperFrame = {
-      type: 'kilo.request',
-      requestId: crypto.randomUUID(),
-      session: input.session,
-      operation: input.operation,
-    };
-    return this.beginWrapperControlRequest(frame);
+    return requestKilo(this.platform, this.db, this.owners, input);
   }
 
   /**
@@ -2217,136 +2403,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (target.status === 'not_ready') return { services: [], status: 'not_ready' };
     if (target.status === 'not_running') return { services: [], status: 'not_running' };
 
-    const handoff = await this.enqueue(() => this.beginPreviewServicesRequest());
-    if ('error' in handoff) {
-      if (handoff.error.ok) throw new Error('Unexpected preview service scan result');
-      return this.previewServicesHandoffFailure(handoff.error.error);
-    }
-    const result = await handoff.promise;
-    if (!result.ok) this.previewServicesFailure(result.error);
-    const parsed = PreviewServicesScanSchema.safeParse(result.result);
-    if (!parsed.success) throw new Error('Invalid preview service scan result');
-    return { services: parsed.data.services, status: 'running' };
-  }
-
-  private async beginPreviewServicesRequest(): Promise<ControlRequestHandoff> {
-    return this.beginWrapperControlRequest(
-      {
-        type: 'preview.list',
-        requestId: crypto.randomUUID(),
-      },
-      Math.min(this.controlRequestTimeoutMs(), PREVIEW_SERVICES_CONTROL_TIMEOUT_MS)
-    );
-  }
-
-  private previewServicesHandoffFailure(
-    error: ControlPlaneRequestError
-  ): ListPreviewServicesOutput {
-    if (PRE_SEND_NOT_READY_MESSAGES.has(error.message)) {
-      return { services: [], status: 'not_ready' };
-    }
-    return this.previewServicesFailure(error);
-  }
-
-  private previewServicesFailure(error: ControlPlaneRequestError): never {
-    if (error.message === WRAPPER_REQUEST_TIMED_OUT) {
-      throw new Error('Preview service discovery timed out');
-    }
-    throw new Error(`Preview service scan failed (${error.code})`);
-  }
-
-  /**
-   * Binds one request frame to the connected socket under the serial queue and
-   * registers it in the pending map. The wrapper's reply is resolved on the raw
-   * socket path, so callers await the returned promise OUTSIDE the queue (spec
-   * §10: RPCs return at once). Shared by worktree captures, terminals and the R2
-   * worktree-deletion frames. `timeoutMs` overrides the default request bound
-   * for operations with a longer legacy bound (worktree deletion).
-   */
-  private async beginWrapperControlRequest(
-    frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
-    timeoutMs: number = this.controlRequestTimeoutMs(),
-    timeoutFailure?: ControlPlaneControlResult,
-    validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
-    onWrapperReply?: () => void
-  ): Promise<ControlRequestHandoff> {
-    const state = await this.readAllocation();
-    const socket = this.boundWrapperSocket(state);
-    if (socket === null) {
-      return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
-    }
-    if (
-      requiresSandboxV1(this.db) &&
-      (frame.type === 'worktree.git' || frame.type.startsWith('terminal.'))
-    ) {
-      if (!workspaceMutable(this.db) || this.owners.stop.inFlight())
-        return {
-          error: controlRequestFailure('not_ready', 'The workspace is not available', true),
-        };
-      this.owners.snapshots.fence('workspace_mutation');
-    }
-    const refusal = validateDispatch?.(state, socket);
-    if (refusal !== undefined)
-      return {
-        error: controlRequestFailure(refusal, 'The workspace request is no longer current', true),
-      };
-    if (frame.type === 'worktree.git' && this.readAttachment(socket)?.worktreeGit !== true) {
-      return {
-        error: controlRequestFailure(
-          'wrapper_upgrade_required',
-          'This sandbox must restart with an updated runtime before using Sync or Restack.',
-          false
-        ),
-      };
-    }
-    if (this.owners.pending.requests() >= MAX_PENDING_CONTROL_REQUESTS) {
-      return {
-        error: controlRequestFailure('busy', 'Too many outstanding control requests', true),
-      };
-    }
-    const promise = this.owners.pending.register(
-      frame.requestId,
-      socket,
-      timeoutMs,
-      timeoutFailure,
-      onWrapperReply
-    );
-    if (!this.trySendFrame(socket, frame)) {
-      this.owners.pending.settle(
-        frame.requestId,
-        controlRequestFailure('not_ready', WRAPPER_WRITE_FAILED, true)
-      );
-      return { error: controlRequestFailure('not_ready', WRAPPER_WRITE_FAILED, true) };
-    }
-    return { promise };
-  }
-
-  /**
-   * Resolves a pending control request from a wrapper result frame. Runs on the
-   * raw socket message path (before the serial queue) so a queued request that
-   * awaits its own result cannot deadlock the queue.
-   */
-  private resolvePendingControlResult(ws: WebSocket, message: string | ArrayBuffer): void {
-    let parsed: unknown;
-    try {
-      const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-      parsed = JSON.parse(text);
-    } catch {
-      return;
-    }
-    if (!isCorrelatedResultFrame(parsed)) {
-      return;
-    }
-    const result = controlPlaneWrapperFrameSchema.safeParse(parsed);
-    if (!result.success || !isCorrelatedResultFrame(result.data)) {
-      return;
-    }
-    const frame = result.data;
-    this.owners.pending.reply(
-      ws,
-      frame.requestId,
-      frame.ok ? { ok: true, result: frame.result } : { ok: false, error: frame.error }
-    );
+    return scanPreviewServices(this.platform, this.db, this.owners);
   }
 
   /**
@@ -3316,7 +3373,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     // Resolve an outstanding control request before the serial queue so the
     // queued request that awaits it cannot block its own reply.
-    this.resolvePendingControlResult(ws, message);
+    resolveControlReply(this.owners.pending, ws, message);
     const admission = await this.enqueue(() => this.handleFrame(ws, message));
     if (!admission) return;
     try {
@@ -3338,10 +3395,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     // Fail every request bound to this socket at once; do not wait the timeout.
-    this.owners.pending.settleSocket(
-      ws,
-      controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
-    );
+    this.owners.pending.disconnect(ws);
     await this.enqueue(async () => {
       const attachment = this.readAttachment(ws);
       if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
@@ -8111,10 +8165,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         // A server-side close drops the wrapper without a `webSocketClose`, so
         // settle its outstanding control requests here instead of waiting out
         // the full request timeout.
-        this.owners.pending.settleSocket(
-          ws,
-          controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
-        );
+        this.owners.pending.disconnect(ws);
         ws.serializeAttachment({ credential: attachment.credential ?? null });
         try {
           ws.close(1000, 'heartbeat timeout');
@@ -8463,10 +8514,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ).catch(() => false);
       if (blocked) {
         await this.applyEvent({ type: 'stop-requested', at: now, reason: 'billing_blocked' });
-        this.owners.pending.settleSocket(
-          ws,
-          controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
-        );
+        this.owners.pending.disconnect(ws);
         ws.close(4402, 'Container billing blocked');
         return;
       }
@@ -8910,10 +8958,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         continue;
       // A replaced wrapper is about to be closed by `other.close`; settle its
       // outstanding control requests now (the close handler may not run).
-      this.owners.pending.settleSocket(
-        other,
-        controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
-      );
+      this.owners.pending.disconnect(other);
       // The attachment stays: the connectionId fence, not the cleared binding,
       // is what stops a replaced socket's late close from disconnecting.
       try {
@@ -9451,11 +9496,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.env as unknown as Record<string, string | undefined>
     ).sandbox;
     return this.timerOverrides === undefined ? resolved : { ...resolved, ...this.timerOverrides };
-  }
-
-  /** Bound on one wrapper reply. */
-  private controlRequestTimeoutMs(): number {
-    return this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS;
   }
 
   private workspaceSnapshotIdleMs(): number {

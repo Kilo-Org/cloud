@@ -1138,6 +1138,90 @@ function controlRequestFailure(
 }
 
 /**
+ * Requests sent to the wrapper that wait for its reply, and the uploads whose write window is
+ * open. Each belongs to the socket it went out on: a request settles when that socket answers,
+ * closes or is replaced, and an upload ends with its socket or with a newer connection. Replies
+ * are settled on the socket message path, not the serial queue, so a queued request can await its
+ * own reply.
+ */
+function createPendingRequests() {
+  const requests = new Map<
+    string,
+    {
+      socket: WebSocket;
+      resolve: (result: ControlPlaneControlResult) => void;
+      timer: ReturnType<typeof setTimeout>;
+      onWrapperReply?: () => void;
+    }
+  >();
+  const uploads = new Map<string, WebSocket>();
+  const settle = (requestId: string, result: ControlPlaneControlResult): void => {
+    const pending = requests.get(requestId);
+    if (pending === undefined) return;
+    clearTimeout(pending.timer);
+    requests.delete(requestId);
+    pending.resolve(result);
+  };
+  return {
+    /** Control requests still waiting for a wrapper reply. */
+    requests: () => requests.size,
+    /** File uploads whose write window is open. */
+    uploads: () => uploads.size,
+    /** The reply to a request sent on `socket`, or `timeoutFailure` after `timeoutMs`. */
+    register(
+      requestId: string,
+      socket: WebSocket,
+      timeoutMs: number,
+      timeoutFailure = controlRequestFailure('not_ready', WRAPPER_REQUEST_TIMED_OUT, true),
+      onWrapperReply?: () => void
+    ): Promise<ControlPlaneControlResult> {
+      return new Promise<ControlPlaneControlResult>(resolve => {
+        const timer = setTimeout(() => {
+          requests.delete(requestId);
+          resolve(timeoutFailure);
+        }, timeoutMs);
+        requests.set(requestId, { socket, resolve, timer, onWrapperReply });
+      });
+    },
+    settle,
+    /**
+     * Settles every request sent on `socket` at once, so a dropped wrapper does not leave callers
+     * waiting the full request timeout.
+     */
+    settleSocket(socket: WebSocket, result: ControlPlaneControlResult): void {
+      for (const [requestId, pending] of requests) {
+        if (pending.socket === socket) settle(requestId, result);
+      }
+    },
+    /** Settles a request with the wrapper's reply, if it came on the request's own socket. */
+    reply(socket: WebSocket, requestId: string, result: ControlPlaneControlResult): void {
+      const pending = requests.get(requestId);
+      if (pending?.socket !== socket) return;
+      pending.onWrapperReply?.();
+      settle(requestId, result);
+    },
+    uploadSocket: (requestId: string) => uploads.get(requestId),
+    trackUpload(requestId: string, socket: WebSocket): void {
+      uploads.set(requestId, socket);
+    },
+    dropUpload(requestId: string): void {
+      uploads.delete(requestId);
+    },
+    /** Ends the uploads of a closed socket. */
+    dropUploadsOn(socket: WebSocket): void {
+      for (const [requestId, upload] of uploads) if (upload === socket) uploads.delete(requestId);
+    },
+    /**
+     * Ends the uploads on every socket but a newly accepted one, also one of an older allocation
+     * that stays open: no chunk of them may go out after that hello.
+     */
+    keepUploadsOn(socket: WebSocket): void {
+      for (const [requestId, upload] of uploads) if (upload !== socket) uploads.delete(requestId);
+    },
+  };
+}
+
+/**
  * The wrapper result frames that answer a correlated control request. Kept as
  * one list so a new request kind cannot be registered without its reply being
  * resolvable (spec §10).
@@ -1273,22 +1357,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     handle => this.runtimeProxyHandleClaims(handle)
   );
   /**
-   * Outstanding worktree-change requests forwarded to the wrapper, keyed by
-   * request id (spec §10). The wrapper answers with one result frame; the reply
-   * is resolved on the socket message path, not the serial queue, so a queued
-   * request can await it without blocking the queue. The socket is kept so a
-   * close can fail every request it owned at once.
-   */
-  private readonly pendingControlRequests = new Map<
-    string,
-    {
-      socket: WebSocket;
-      resolve: (result: ControlPlaneControlResult) => void;
-      timer: ReturnType<typeof setTimeout>;
-      onWrapperReply?: () => void;
-    }
-  >();
-  /**
    * Shorter timers for tests, merged over the ones the env resolves. Unset in production, where
    * every timer is the resolved one.
    */
@@ -1308,7 +1376,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
   /** Assembled read frames and bounded write windows for the workspace file API. */
   private sandboxFileTransfersInstance: SandboxFileTransfers | null = null;
-  private readonly workspaceUploads = new Map<string, WebSocket>();
   /** The preparation attempt currently dispatching to the wrapper, if any. */
   private workspacePrepareFlight: {
     attempt: number;
@@ -1390,11 +1457,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
 
   /**
-   * The owners, by name. `stop` and `lease` are their owners' own state; the others are stand-ins
-   * for owners that still live in this class. A stand-in holds the questions its owner answers once
-   * it is a module, answered by today's private methods, and goes with the move that brings that
-   * owner. Every answer reads the fields when it is called: init, launch and tests replace the
-   * provider after construction.
+   * The owners, by name. `stop`, `lease` and `pending` are their owners' own state; the others are
+   * stand-ins for owners that still live in this class. A stand-in holds the questions its owner
+   * answers once it is a module, answered by today's private methods, and goes with the move that
+   * brings that owner. Every answer reads the fields when it is called: init, launch and tests
+   * replace the provider after construction.
    */
   private readonly owners = {
     allocation: {
@@ -1414,33 +1481,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       dispatch: (frame: ControlPlaneWrapperFrame, expectedAllocationId?: string) =>
         this.dispatchToWrapper(frame, expectedAllocationId),
     },
-    pending: {
-      /** Control requests still waiting for a wrapper reply. */
-      requests: () => this.pendingControlRequests.size,
-      /** File uploads whose write window is open. */
-      uploads: () => this.workspaceUploads.size,
-      begin: (
-        frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
-        timeoutMs?: number,
-        timeoutFailure?: ControlPlaneControlResult,
-        validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
-        onWrapperReply?: () => void
-      ) =>
-        this.beginWrapperControlRequest(
-          frame,
-          timeoutMs,
-          timeoutFailure,
-          validateDispatch,
-          onWrapperReply
-        ),
-      uploadSocket: (requestId: string) => this.workspaceUploads.get(requestId),
-      trackUpload: (requestId: string, socket: WebSocket) => {
-        this.workspaceUploads.set(requestId, socket);
-      },
-      dropUpload: (requestId: string) => {
-        this.workspaceUploads.delete(requestId);
-      },
-    },
+    pending: createPendingRequests(),
     provider: {
       adapter: () => this.provider,
       pin: () => this.providerPin,
@@ -1967,7 +2008,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             state,
             routes: await listRoutes(this.db),
             capable:
-              this.pendingControlRequests.size === 0 &&
+              this.owners.pending.requests() === 0 &&
               socket !== null &&
               this.workspaceCaptureCapable(socket),
           };
@@ -3089,12 +3130,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ),
       };
     }
-    if (this.pendingControlRequests.size >= MAX_PENDING_CONTROL_REQUESTS) {
+    if (this.owners.pending.requests() >= MAX_PENDING_CONTROL_REQUESTS) {
       return {
         error: controlRequestFailure('busy', 'Too many outstanding control requests', true),
       };
     }
-    const promise = this.registerPendingControlRequest(
+    const promise = this.owners.pending.register(
       frame.requestId,
       socket,
       timeoutMs,
@@ -3102,47 +3143,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       onWrapperReply
     );
     if (!this.trySendFrame(socket, frame)) {
-      this.settlePendingControlRequest(
+      this.owners.pending.settle(
         frame.requestId,
         controlRequestFailure('not_ready', WRAPPER_WRITE_FAILED, true)
       );
       return { error: controlRequestFailure('not_ready', WRAPPER_WRITE_FAILED, true) };
     }
     return { promise };
-  }
-
-  private registerPendingControlRequest(
-    requestId: string,
-    socket: WebSocket,
-    timeoutMs: number = this.controlRequestTimeoutMs(),
-    timeoutFailure = controlRequestFailure('not_ready', WRAPPER_REQUEST_TIMED_OUT, true),
-    onWrapperReply?: () => void
-  ): Promise<ControlPlaneControlResult> {
-    return new Promise<ControlPlaneControlResult>(resolve => {
-      const timer = setTimeout(() => {
-        this.pendingControlRequests.delete(requestId);
-        resolve(timeoutFailure);
-      }, timeoutMs);
-      this.pendingControlRequests.set(requestId, { socket, resolve, timer, onWrapperReply });
-    });
-  }
-
-  private settlePendingControlRequest(requestId: string, result: ControlPlaneControlResult): void {
-    const pending = this.pendingControlRequests.get(requestId);
-    if (pending === undefined) return;
-    clearTimeout(pending.timer);
-    this.pendingControlRequests.delete(requestId);
-    pending.resolve(result);
-  }
-
-  /**
-   * Resolves every request bound to a closed socket at once, so a dropped
-   * wrapper does not leave callers waiting the full request timeout.
-   */
-  private settlePendingForSocket(socket: WebSocket, result: ControlPlaneControlResult): void {
-    for (const [requestId, pending] of this.pendingControlRequests) {
-      if (pending.socket === socket) this.settlePendingControlRequest(requestId, result);
-    }
   }
 
   /**
@@ -3166,10 +3173,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     const frame = result.data;
-    const pending = this.pendingControlRequests.get(frame.requestId);
-    if (pending?.socket !== ws) return;
-    pending.onWrapperReply?.();
-    this.settlePendingControlRequest(
+    this.owners.pending.reply(
+      ws,
       frame.requestId,
       frame.ok ? { ok: true, result: frame.result } : { ok: false, error: frame.error }
     );
@@ -4198,14 +4203,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     await this.initialized;
-    for (const [id, socket] of this.workspaceUploads)
-      if (socket === ws) this.workspaceUploads.delete(id);
+    this.owners.pending.dropUploadsOn(ws);
     if (this.isStatusSocket(ws)) {
       ws.close();
       return;
     }
     // Fail every request bound to this socket at once; do not wait the timeout.
-    this.settlePendingForSocket(ws, controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true));
+    this.owners.pending.settleSocket(
+      ws,
+      controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
+    );
     await this.enqueue(async () => {
       const attachment = this.readAttachment(ws);
       if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
@@ -9314,7 +9321,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         // A server-side close drops the wrapper without a `webSocketClose`, so
         // settle its outstanding control requests here instead of waiting out
         // the full request timeout.
-        this.settlePendingForSocket(
+        this.owners.pending.settleSocket(
           ws,
           controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
         );
@@ -9493,10 +9500,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     });
-    // A new connection ends every upload on another socket, also one of an older allocation that
-    // `releaseBoundSockets` leaves open: no chunk of it may go out after this hello.
-    for (const [id, socket] of this.workspaceUploads)
-      if (socket !== ws) this.workspaceUploads.delete(id);
+    this.owners.pending.keepUploadsOn(ws);
     logControlDiagnostic('workspace_snapshot_capability', {
       sandboxId: this.sandboxId,
       workspaceId: disk?.owner.workspaceId,
@@ -9669,7 +9673,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ).catch(() => false);
       if (blocked) {
         await this.applyEvent({ type: 'stop-requested', at: now, reason: 'billing_blocked' });
-        this.settlePendingForSocket(
+        this.owners.pending.settleSocket(
           ws,
           controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
         );
@@ -10116,7 +10120,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         continue;
       // A replaced wrapper is about to be closed by `other.close`; settle its
       // outstanding control requests now (the close handler may not run).
-      this.settlePendingForSocket(
+      this.owners.pending.settleSocket(
         other,
         controlRequestFailure('not_ready', WRAPPER_DISCONNECTED, true)
       );
@@ -10716,7 +10720,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     let snapshotReason: string;
     if (!this.provider.workspaceSnapshots?.capture) snapshotReason = 'no_live_capture';
     else if (this.workspaceSnapshotCapturePending) snapshotReason = 'capture_pending';
-    else if (this.pendingControlRequests.size !== 0) snapshotReason = 'control_pending';
+    else if (this.owners.pending.requests() !== 0) snapshotReason = 'control_pending';
     else if (state.kind !== 'connected') snapshotReason = 'not_connected';
     else if (state.lastActivityAt === null) snapshotReason = 'no_activity';
     else if (disk === undefined) snapshotReason = 'untracked';
@@ -11051,26 +11055,26 @@ export class SandboxControlV2 extends DurableObject<Env> {
             this.fenceWorkspaceSnapshot('file_mutation');
           if (
             frame.type === 'sandbox.file.write.end' &&
-            this.workspaceUploads.get(frame.requestId) !== socket
+            this.owners.pending.uploadSocket(frame.requestId) !== socket
           )
             return 'connection_changed';
           if (frame.type === 'sandbox.file.write.begin')
-            this.workspaceUploads.set(frame.requestId, socket);
+            this.owners.pending.trackUpload(frame.requestId, socket);
         },
         onWrapperReply
       )
     );
     if ('error' in handoff) {
       if (frame.type === 'sandbox.file.write.end' || frame.type === 'sandbox.file.write.begin')
-        this.workspaceUploads.delete(frame.requestId);
+        this.owners.pending.dropUpload(frame.requestId);
       return handoff.error;
     }
     if (frame.type === 'sandbox.file.write.begin') {
       const reply = await handoff.promise;
-      if (!reply.ok) this.workspaceUploads.delete(frame.requestId);
+      if (!reply.ok) this.owners.pending.dropUpload(frame.requestId);
       return reply;
     }
-    if (frame.type === 'sandbox.file.write.end') this.workspaceUploads.delete(frame.requestId);
+    if (frame.type === 'sandbox.file.write.end') this.owners.pending.dropUpload(frame.requestId);
     const result = await handoff.promise;
     if (
       result.ok &&
@@ -11651,15 +11655,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (this.sandboxFileTransfersInstance !== null) return this.sandboxFileTransfersInstance;
     this.sandboxFileTransfersInstance = new SandboxFileTransfers({
       send: frame => {
-        const socket = this.workspaceUploads.get(frame.requestId);
+        const socket = this.owners.pending.uploadSocket(frame.requestId);
         if (socket === undefined || !this.workspaceMutable() || this.owners.stop.inFlight()) {
-          this.workspaceUploads.delete(frame.requestId);
+          this.owners.pending.dropUpload(frame.requestId);
           return false;
         }
         return this.trySendFrame(socket, frame);
       },
       request: (frame, timeoutMs) => this.requestSandbox(frame, timeoutMs),
-      finishWrite: requestId => this.workspaceUploads.delete(requestId),
+      finishWrite: requestId => this.owners.pending.dropUpload(requestId),
     });
     return this.sandboxFileTransfersInstance;
   }

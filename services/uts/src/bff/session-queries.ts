@@ -11,7 +11,7 @@ import {
   type SQL,
   type SQLWrapper,
 } from 'drizzle-orm';
-import { alias } from 'drizzle-orm/pg-core';
+import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
@@ -96,22 +96,31 @@ export type BrowserSessionState = {
   freshPasskey: boolean;
 };
 
+type ProjectionKey = keyof BrowserSessionProjection;
+
+/** The `BrowserSessionProjection` columns of `browser_sessions` or an alias of it. */
+export function browserSessionColumns<Table extends Record<ProjectionKey, AnyPgColumn>>(
+  table: Table
+): Pick<Table, ProjectionKey> {
+  return {
+    id: table.id,
+    accountId: table.accountId,
+    idleExpiresAt: table.idleExpiresAt,
+    expiresAt: table.expiresAt,
+    revokedAt: table.revokedAt,
+    revokeReason: table.revokeReason,
+    handleIssuedAt: table.handleIssuedAt,
+    handleAuthTime: table.handleAuthTime,
+    handleAmr: table.handleAmr,
+    ssoConnectionId: table.ssoConnectionId,
+    ssoOrganizationId: table.ssoOrganizationId,
+    handleStepUpPurpose: table.handleStepUpPurpose,
+  };
+}
+
 const sessionRow = alias(browserSessions, 'session_row');
 
-const sessionProjection = {
-  id: sessionRow.id,
-  accountId: sessionRow.accountId,
-  idleExpiresAt: sessionRow.idleExpiresAt,
-  expiresAt: sessionRow.expiresAt,
-  revokedAt: sessionRow.revokedAt,
-  revokeReason: sessionRow.revokeReason,
-  handleIssuedAt: sessionRow.handleIssuedAt,
-  handleAuthTime: sessionRow.handleAuthTime,
-  handleAmr: sessionRow.handleAmr,
-  ssoConnectionId: sessionRow.ssoConnectionId,
-  ssoOrganizationId: sessionRow.ssoOrganizationId,
-  handleStepUpPurpose: sessionRow.handleStepUpPurpose,
-};
+const sessionProjection = browserSessionColumns(sessionRow);
 
 /**
  * One statement's view of a browser session and its account. Every value comes from one SQL

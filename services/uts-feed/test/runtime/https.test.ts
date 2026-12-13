@@ -28,12 +28,14 @@ let listHash: string;
 let issuedAt: number;
 let head: string;
 
-/** Feed objects that answer one head and its list, counting each call. */
+/** Feed objects that answer one head and its list, counting each call and each head's options. */
 function feedReads() {
   const calls: string[] = [];
+  const headOptions: Array<{ list?: boolean } | undefined> = [];
   const binding: FeedReadsBinding = {
-    head: async feed => {
+    head: async (feed, options) => {
       calls.push(`head ${feed}`);
+      headOptions.push(options);
       return { status: 'ok', head, listHash, issuedAt };
     },
     list: async (feed, hash) => {
@@ -41,7 +43,7 @@ function feedReads() {
       return hash === listHash ? { status: 'ok', list: LIST } : { status: 'not_found' };
     },
   };
-  return { binding, calls };
+  return { binding, calls, headOptions };
 }
 
 const KID = `uts-token-00-${'A'.repeat(43)}`;
@@ -314,6 +316,27 @@ describe('the caller check', () => {
       expect(fetched).toEqual([`${TEST_STS_ISSUER}/.well-known/jwks.json`]);
     }
   );
+
+  it('answers a warm bootstrap head-only after a list read primes the isolate, with no combined list request', async () => {
+    await serveStsKeySet();
+    const reads = feedReads();
+    const env = envOf({}, reads.binding);
+    const headers = await bearer();
+    // A list read primes the isolate list cache; the head cache is still cold.
+    const listResponse = await get(`/revocation/list/${listHash}`, env, headers);
+    expect(listResponse.status).toBe(200);
+    expect(await listResponse.text()).toBe(LIST);
+    const bootstrap = await get('/revocation/bootstrap', env, headers);
+    expect(bootstrap.status).toBe(200);
+    const body: unknown = await bootstrap.json();
+    expect(UtsBootstrapWireSchema.parse(body)).toMatchObject({
+      head,
+      jwks: { keys: [...KEYS, ...FEED_KEYS] },
+    });
+    // Warm: the bootstrap head asked for no list, and the held list answered with no list call.
+    expect(reads.headOptions).toEqual([undefined]);
+    expect(reads.calls).toEqual(['list 0', 'head 0']);
+  });
 });
 
 describe('the production feed as deployed', () => {

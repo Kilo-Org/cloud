@@ -1,5 +1,5 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { fetchWithTimeout } from '../web-internal';
 import type { DirectTarget } from './postgres';
 
 const FETCH_TIMEOUT_MS = 10_000;

@@ -47,6 +47,7 @@ import {
   hasForgeGrantMetadataKey,
   migrateGitForgeGrant,
   revokeMigratedGitForgeGrant,
+  type GitForgeGrantCreation,
 } from '@/lib/integrations/platforms/git-forge-grants';
 import { GITHUB_USER_TOKEN_SCOPE } from '@/lib/integrations/platforms/github/forge-grant';
 import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
@@ -156,6 +157,13 @@ export type GitForgeMigrationIntentRead =
 
 /** How the durable `retire` transition answered. */
 export type GitForgeMigrationIntentRetirement = 'retiring' | 'missing' | 'mismatch' | 'unavailable';
+
+/**
+ * How one fenced retirement settled. `retired` is the only outcome that confirms this attempt's
+ * grant is gone (marked `retiring`, unbound, and revoked in UTS); `superseded` and `bound` name
+ * an attempt a newer tick or a live binding now owns, so neither may cool the connection down.
+ */
+type RetirementOutcome = 'retired' | 'superseded' | 'bound' | 'unconfirmed';
 
 /**
  * The deployment's pending-mint queue. The default is a Redis hash; a test replaces it. Every
@@ -951,26 +959,31 @@ async function retireIntentSafely(
   store: GitForgeMigrationIntentStore,
   intent: GitForgeMigrationIntent,
   options?: { minted?: boolean }
-): Promise<boolean> {
+): Promise<RetirementOutcome> {
   try {
     const marked = await store.markRetiring(intent.connectionKey, intent.idempotencyKey);
     // Cannot persist `retire`: revoking now could still race a binder, so leave it for a later tick.
-    if (marked === 'unavailable') return false;
-    // Gone, or superseded by a newer attempt. Nothing is queued for this attempt: without a mint
-    // in this very call there is nothing left to revoke, while a delayed mint may still have
-    // committed before the entry left, so its exact grant is checked and revoked below.
-    if ((marked === 'missing' || marked === 'mismatch') && options?.minted !== true) return true;
+    if (marked === 'unavailable') return 'unconfirmed';
+    // Gone, or superseded by a newer attempt (K2). Nothing is queued for this attempt: without a
+    // mint in this very call there is nothing left to revoke, and the entry's new owner carries
+    // the grant's lifecycle — so this attempt is superseded, never a confirmed retirement. A
+    // delayed mint may still have committed before the entry left, so a mint from this very
+    // call falls through to be checked and revoked below.
+    if ((marked === 'missing' || marked === 'mismatch') && options?.minted !== true)
+      return 'superseded';
     const bound = await db.transaction(async tx => {
       await lockMigrationGrant(tx, intent.grantId);
       return await isGrantCurrentlyBound(tx, intent);
     });
     if (bound) {
       await store.remove(intent.connectionKey, intent.idempotencyKey);
-      return true;
+      return 'bound';
     }
     if (await revokeMigrationIntent(intent)) {
       await store.remove(intent.connectionKey, intent.idempotencyKey);
-      return true;
+      // Only the attempt that still owned its entry and revoked unbound counts as retired; a
+      // minted grant whose entry was already gone or replaced was superseded, grant now gone too.
+      return marked === 'retiring' ? 'retired' : 'superseded';
     }
     // A retirement that lost its queued entry must not vanish with the failed call: the exact
     // grant is queued under its own key so reconciliation retries until UTS confirms it.
@@ -982,7 +995,7 @@ async function retireIntentSafely(
         grantId: intent.grantId,
       })
     );
-    return false;
+    return 'unconfirmed';
   } catch (error) {
     // One intent's bookkeeping failure never aborts the tick: it stays queued for the next one.
     console.error(
@@ -993,7 +1006,7 @@ async function retireIntentSafely(
         errorName: error instanceof Error ? error.name : 'unknown',
       })
     );
-    return false;
+    return 'unconfirmed';
   }
 }
 
@@ -1021,17 +1034,34 @@ async function queueOrphanRevocation(
 }
 
 /**
- * Retires a final refusal's intent through the fenced path. Even a first claim can have been
+ * Retires one final refusal through the fenced path and, only on a confirmed retirement of a
+ * `subject_not_found` refusal, records its bounded cooldown. Even a first claim can have been
  * reused by an overlapping tick when the run lock fails open, so no refusal drops its intent
- * without confirming the grant is absent or retired in UTS. Answers whether that retirement
- * succeeded: a `subject_not_found` cooldown may only be recorded after it has, because an
- * overlapping tick (or an earlier ambiguous mint) can still own a grant until then.
+ * without confirming the grant is absent or retired in UTS. A superseded, bound or unconfirmed
+ * outcome never records the cooldown: a newer attempt (K2), a live binding, or an unconfirmed
+ * revocation still owns the connection identity the next tick must retry. Retryable (`unavailable`)
+ * and created results mint or keep their intent, so they retire nothing here.
  */
-async function abandonRefusedIntent(
-  store: GitForgeMigrationIntentStore,
-  claimed: { intent: GitForgeMigrationIntent }
-): Promise<boolean> {
-  return await retireIntentSafely(store, claimed.intent);
+async function retireRefusal(input: {
+  intentStore: GitForgeMigrationIntentStore;
+  cooldownStore: GitForgeBackfillCooldownStore;
+  environment: UtsEnvironment;
+  intent: GitForgeMigrationIntent;
+  created: GitForgeGrantCreation;
+}): Promise<RetirementOutcome | null> {
+  if (input.created.kind !== 'denied' && input.created.kind !== 'subject_revoked') return null;
+  const outcome = await retireIntentSafely(input.intentStore, input.intent);
+  if (
+    outcome === 'retired' &&
+    input.created.kind === 'denied' &&
+    input.created.reason === 'subject_not_found'
+  ) {
+    await input.cooldownStore.record(
+      subjectNotFoundCooldownKey(input.environment, input.intent),
+      GIT_FORGE_SUBJECT_NOT_FOUND_COOLDOWN_TTL_SECONDS
+    );
+  }
+  return outcome;
 }
 
 /**
@@ -1052,39 +1082,6 @@ function subjectNotFoundCooldownKey(
     candidate.org ?? null,
     [...candidate.scopes].sort(),
   ]);
-}
-
-/** Whether this connection identity is cooling down. A store failure fails open (no cooldown). */
-async function isSubjectNotFoundCoolingDown(
-  store: GitForgeBackfillCooldownStore,
-  environment: UtsEnvironment,
-  candidate: Pick<GitForgeMigrationIntent, 'connectionKey' | 'userId' | 'scopes' | 'org'>
-): Promise<boolean> {
-  try {
-    return await store.isCoolingDown(subjectNotFoundCooldownKey(environment, candidate));
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Records the bounded `subject_not_found` cooldown for this exact intent identity. Callers run
- * this only after `abandonRefusedIntent` succeeded; a store failure is dropped the same way the
- * check fails open, so neither can halt the tick.
- */
-async function recordSubjectNotFoundCooldown(
-  store: GitForgeBackfillCooldownStore,
-  environment: UtsEnvironment,
-  intent: GitForgeMigrationIntent
-): Promise<void> {
-  try {
-    await store.record(
-      subjectNotFoundCooldownKey(environment, intent),
-      GIT_FORGE_SUBJECT_NOT_FOUND_COOLDOWN_TTL_SECONDS
-    );
-  } catch {
-    // The marker is an optimization; the next tick retries the mint and records it again.
-  }
 }
 
 function intentMatchesCandidate(
@@ -1127,7 +1124,11 @@ async function claimMigrationIntent(input: {
   // A `subject_not_found` refusal for this exact identity already ran its fenced retirement in an
   // earlier tick: skip before any intent is claimed, so no fresh idempotency key is minted and
   // UTS is never called for the cooled-down row.
-  if (await isSubjectNotFoundCoolingDown(input.cooldownStore, input.environment, input.base)) {
+  if (
+    await input.cooldownStore.isCoolingDown(
+      subjectNotFoundCooldownKey(input.environment, input.base)
+    )
+  ) {
     return { kind: 'deferred' };
   }
   for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -1152,8 +1153,10 @@ async function claimMigrationIntent(input: {
       return { kind: 'ready', intent: claimed.intent };
     }
     // The earlier attempt either lost its binding or belonged to a different subject/scope:
-    // retire it before minting under a fresh key for the current actor.
-    if (!(await retireIntentSafely(input.store, claimed.intent))) return { kind: 'deferred' };
+    // retire it before minting under a fresh key for the current actor. Every settled outcome
+    // except an unconfirmed retirement lets that fresh attempt proceed.
+    if ((await retireIntentSafely(input.store, claimed.intent)) === 'unconfirmed')
+      return { kind: 'deferred' };
   }
   return { kind: 'deferred' };
 }
@@ -1479,23 +1482,17 @@ async function runGithubBackfill(input: {
         authorizedAt,
         idempotencyKey: intent.idempotencyKey,
       });
-      if (created.kind === 'subject_revoked') {
-        counts.deferred += 1;
-        await abandonRefusedIntent(input.intentStore, claimed);
-        continue;
-      }
       if (created.kind !== 'created') {
-        counts.failed += 1;
-        // A final refusal minted nothing. An ambiguous timeout keeps the intent in flight so the
-        // next eligible pass replays the same key instead of revoking a grant it never saw.
-        if (created.kind === 'denied') {
-          // Retirement always runs first; only its success may record the cooldown, and only
-          // for a subject UTS does not know yet — generic refusals keep retrying next tick.
-          const retired = await abandonRefusedIntent(input.intentStore, claimed);
-          if (retired && created.reason === 'subject_not_found') {
-            await recordSubjectNotFoundCooldown(input.cooldownStore, environment, claimed.intent);
-          }
-        }
+        // `subject_revoked` counts deferred; every other refusal counts failed.
+        if (created.kind === 'subject_revoked') counts.deferred += 1;
+        else counts.failed += 1;
+        await retireRefusal({
+          intentStore: input.intentStore,
+          cooldownStore: input.cooldownStore,
+          environment,
+          intent: claimed.intent,
+          created,
+        });
         continue;
       }
       mintedGrantId = created.grantId;
@@ -1745,21 +1742,17 @@ async function runBitbucketWorkspaceBackfill(input: {
         authorizedAt,
         idempotencyKey: prepared.idempotencyKey,
       });
-      if (created.kind === 'subject_revoked') {
-        counts.deferred += 1;
-        await abandonRefusedIntent(input.intentStore, claimed);
-        continue;
-      }
       if (created.kind !== 'created') {
-        counts.failed += 1;
-        if (created.kind === 'denied') {
-          // Retirement always runs first; only its success may record the cooldown, and only
-          // for a subject UTS does not know yet — generic refusals keep retrying next tick.
-          const retired = await abandonRefusedIntent(input.intentStore, claimed);
-          if (retired && created.reason === 'subject_not_found') {
-            await recordSubjectNotFoundCooldown(input.cooldownStore, environment, claimed.intent);
-          }
-        }
+        // `subject_revoked` counts deferred; every other refusal counts failed.
+        if (created.kind === 'subject_revoked') counts.deferred += 1;
+        else counts.failed += 1;
+        await retireRefusal({
+          intentStore: input.intentStore,
+          cooldownStore: input.cooldownStore,
+          environment,
+          intent: claimed.intent,
+          created,
+        });
         continue;
       }
       mintedGrantId = created.grantId;
@@ -1989,21 +1982,17 @@ async function runBitbucketCodeReviewBackfill(input: {
         authorizedAt,
         idempotencyKey: prepared.idempotencyKey,
       });
-      if (created.kind === 'subject_revoked') {
-        counts.deferred += 1;
-        await abandonRefusedIntent(input.intentStore, claimed);
-        continue;
-      }
       if (created.kind !== 'created') {
-        counts.failed += 1;
-        if (created.kind === 'denied') {
-          // Retirement always runs first; only its success may record the cooldown, and only
-          // for a subject UTS does not know yet — generic refusals keep retrying next tick.
-          const retired = await abandonRefusedIntent(input.intentStore, claimed);
-          if (retired && created.reason === 'subject_not_found') {
-            await recordSubjectNotFoundCooldown(input.cooldownStore, environment, claimed.intent);
-          }
-        }
+        // `subject_revoked` counts deferred; every other refusal counts failed.
+        if (created.kind === 'subject_revoked') counts.deferred += 1;
+        else counts.failed += 1;
+        await retireRefusal({
+          intentStore: input.intentStore,
+          cooldownStore: input.cooldownStore,
+          environment,
+          intent: claimed.intent,
+          created,
+        });
         continue;
       }
       mintedGrantId = created.grantId;
@@ -2301,14 +2290,17 @@ async function runGitLabBackfill(input: {
           });
           if (created.kind === 'created') {
             claimState.mintedGrantId = created.grantId;
-          } else if (created.kind === 'denied' || created.kind === 'subject_revoked') {
+          } else {
             // A refused replay may have committed before the subject lost its consent: that
-            // grant is retired before the intent can leave. The cooldown follows a successful
+            // grant is retired before the intent can leave. The cooldown follows a confirmed
             // retirement only, and only for a subject UTS does not know yet.
-            const retired = await abandonRefusedIntent(input.intentStore, claimed);
-            if (retired && created.kind === 'denied' && created.reason === 'subject_not_found') {
-              await recordSubjectNotFoundCooldown(input.cooldownStore, environment, claimed.intent);
-            }
+            await retireRefusal({
+              intentStore: input.intentStore,
+              cooldownStore: input.cooldownStore,
+              environment,
+              intent: claimed.intent,
+              created,
+            });
           }
           return created;
         },

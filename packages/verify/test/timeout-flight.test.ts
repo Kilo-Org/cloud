@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BOOTSTRAP_FETCH_TIMEOUT_MS, createBootstrap } from '../src/bootstrap';
 import { POLL_MS, liveness, newCallScope, sleep, startOwned } from '../src/flight';
 import {
@@ -31,9 +31,19 @@ import {
 // Cancellable fetch timeouts and the flight owner's sleep: a settled dependency call must
 // leave no timer behind in a hibernatable isolate, and an owner must not poll its own call.
 
+beforeEach(() => {
+  vi.spyOn(AbortSignal, 'timeout');
+});
+
 afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
+  try {
+    // Every dependency call (key set, feed, bootstrap, PAT) takes a cancellable timer, never
+    // `AbortSignal.timeout`'s, which stays pinned for its whole bound after a fast answer.
+    expect(AbortSignal.timeout).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  }
 });
 
 /** Lets queued continuations (settles, `finally` blocks) run without moving the fake clock. */
@@ -243,12 +253,12 @@ describe('the revocation feed timeouts', () => {
     const feed = fakeFeed(signer);
     const head = (await feed.current()).head;
     fakeAllTimers();
-    const listStarted = Promise.withResolvers<void>();
+    let listStarted = false;
     const revocation = createRevocationFeed(
       {
         head: async () => head,
         list: (_hash, signal) => {
-          listStarted.resolve();
+          listStarted = true;
           return hanging(signal);
         },
       },
@@ -259,7 +269,9 @@ describe('the revocation feed timeouts', () => {
       settled = true;
       return result;
     });
-    await listStarted.promise;
+    // `interval: 0`: under fake timers each check advances the clock by its interval, which
+    // would eat into the list's window measured below.
+    await vi.waitFor(() => expect(listStarted).toBe(true), { interval: 0 });
     // The head answered and verified; its cleared timer must not shorten the list's own window.
     await vi.advanceTimersByTimeAsync(FEED_FETCH_TIMEOUT_MS - 1);
     expect(settled).toBe(false);

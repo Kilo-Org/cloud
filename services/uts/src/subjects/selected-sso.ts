@@ -62,19 +62,8 @@ export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<
 /**
  * The subject's own hold, under its shared advisory lock. Web's organization authority hold no
  * longer fences a live read: UTS reads Web's current answer, which is already applied or not.
- *
- * `subjectLocked` names a caller that already holds the subject's exclusive advisory lock in
- * this transaction (the revocable bot-token mint): re-acquiring the shared lock on the same
- * key would be a redundant round trip, and the exclusive lock already fences the prepared-hold
- * check the caller runs in its following statement. Every other caller keeps the shared
- * try-lock plus hold read here.
  */
-export async function lockSelectedOrgAuthority(
-  tx: UtsDb,
-  subject: string,
-  options?: { subjectLocked?: boolean }
-) {
-  if (options?.subjectLocked === true) return;
+export async function lockSelectedOrgAuthority(tx: UtsDb, subject: string) {
   if (await subjectAuthorityHeld(tx, subject)) orgAuthorityUnavailable();
 }
 

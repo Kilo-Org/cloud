@@ -1,4 +1,5 @@
 import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   base64url,
   createRemoteJWKSet,
@@ -16,7 +17,6 @@ import {
   GCP_OIDC_MAX_LIFETIME_SECONDS,
   PROVIDER_FETCH_TIMEOUT_MS,
 } from '../constants';
-import { withTimeoutSignal } from '../fetch-timeout';
 import {
   JobWorkflowRefSchema,
   VERCEL_ISSUER_PREFIX,

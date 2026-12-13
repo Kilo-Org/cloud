@@ -13,6 +13,7 @@ import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
 import { sessionCookie } from '../session';
 import type { SignInDeps } from '../deps';
+import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
 import {
   AuthenticationResponseSchema,
@@ -163,7 +164,18 @@ function descriptorsJson(passkeys: readonly PasskeyDescriptor[]) {
   }));
 }
 
-export async function handlePasskeyOptions(request: Request, deps: SignInDeps): Promise<Response> {
+/**
+ * What the options ceremony reads. The sign-in methods are read only for the device step-up's
+ * `no_passkey` recovery, so a caller can hand over a loader and skip building them otherwise.
+ */
+type PasskeyOptionsDeps = Pick<SignInDeps, 'config' | 'signIn'> & {
+  methods: SignInMethods | (() => Promise<SignInMethods>);
+};
+
+export async function handlePasskeyOptions(
+  request: Request,
+  deps: PasskeyOptionsDeps
+): Promise<Response> {
   const body = await readSameOriginJson(request, OptionsRequestSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
   const { rpId } = deps.config.relyingParty;
@@ -208,17 +220,18 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
     // refusal stays reason-only, and the address itself never leaves the Worker.
     if (created.outcome === 'no_passkey') {
       let ssoStartable = false;
-      const ssoStartAvailable = deps.methods.ssoStartAvailable;
+      const email = created.email;
       if (
         request.headers.get(STEP_UP_CONTEXT) === 'device' &&
         !created.recent &&
         created.sso &&
-        deps.methods.settings.sso.status === 'on' &&
-        ssoStartAvailable !== undefined &&
-        created.email !== null
+        email !== null
       ) {
         try {
-          ssoStartable = await ssoStartAvailable(ssoDomain(created.email));
+          const methods = typeof deps.methods === 'function' ? await deps.methods() : deps.methods;
+          if (methods.settings.sso.status === 'on' && methods.ssoStartAvailable !== undefined) {
+            ssoStartable = await methods.ssoStartAvailable(ssoDomain(email));
+          }
         } catch {
           ssoStartable = false;
         }

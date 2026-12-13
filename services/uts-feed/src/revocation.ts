@@ -227,6 +227,11 @@ function listL1Key(config: FeedConfig, hash: string): string {
   return `${config.environment}:${config.cacheSegment}:${hash}`;
 }
 
+/** Whether this isolate already holds a verified list in its L1 cache. */
+export function hasHeldList(): boolean {
+  return listL1.size > 0;
+}
+
 /** The isolate head while it is inside its cache life and still servable, else null. */
 function headL1Get(config: FeedConfig, now: number): HeadL1Entry | null {
   if (headL1 === null || headL1.key !== headL1Key(config)) return null;
@@ -357,7 +362,10 @@ async function coalesceRead<T extends HeadRead | ListRead>(
       slot.result = { value, until: Date.now() + HTTPS_RESULT_MS };
       if (
         (value.status !== 'ok' ||
-          ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
+          ('bytes' in value && value.bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES) ||
+          ('listBytes' in value &&
+            value.listBytes !== undefined &&
+            value.listBytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES)) &&
         slots.get(key) === slot
       ) {
         slots.delete(key);
@@ -401,10 +409,21 @@ async function headFromObjects(
       // list (the head still answers) and the caller reads the list separately.
       const { list: listText, ...headOnly } = answer;
       const bytes = encodeUtf8(listText);
-      if ((await feedListHash(bytes)) === answer.listHash) {
+      if (
+        bytes.byteLength <= HTTPS_MAX_HELD_LIST_BYTES &&
+        (await feedListHash(bytes)) === answer.listHash
+      ) {
         return { ...headOnly, listBytes: bytes };
       }
-      console.error(JSON.stringify({ event: 'uts_feed.head.list_hash_mismatch', feed }));
+      console.error(
+        JSON.stringify({
+          event:
+            bytes.byteLength > HTTPS_MAX_HELD_LIST_BYTES
+              ? 'uts_feed.head.list_too_large'
+              : 'uts_feed.head.list_hash_mismatch',
+          feed,
+        })
+      );
       return headOnly;
     }
     if (answer?.status === 'ok') {

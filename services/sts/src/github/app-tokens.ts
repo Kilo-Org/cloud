@@ -4,10 +4,9 @@ import {
   GITHUB_RELAY_UPSTREAM_HEADER,
   GITHUB_RELAY_UPSTREAM_VALUE,
 } from '@kilocode/sts-contracts';
-import { readBoundedBody } from '@kilocode/worker-utils';
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS, GITHUB_FETCH_TIMEOUT_MS } from '../constants';
-import { fetchWithTimeout } from '../fetch-timeout';
 
 /** https://docs.github.com/en/rest */
 export const GITHUB_API_BASE = 'https://api.github.com';

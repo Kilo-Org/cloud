@@ -1,5 +1,5 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
-import { fetchWithTimeout } from '../fetch-timeout';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset

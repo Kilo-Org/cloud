@@ -1,11 +1,11 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { describe, expect, it } from 'vitest';
 import { readBoundedJson } from '../../src/request-body';
-import { fetchWithTimeout } from '../../src/web-internal';
 
 /**
- * The clearable fetch/body deadlines (src/web-internal.ts, src/request-body.ts): a fast
- * answer never waits out its bound, an unread body cancels its source, and a stalled
- * peer still times out by the same bound `AbortSignal.timeout` enforced. The two stall
+ * The clearable fetch/body deadlines (`@kilocode/worker-utils`, src/request-body.ts) in
+ * workerd: a fast answer never waits out its bound, an unread body cancels its source, and a
+ * stalled peer still times out by the same bound `AbortSignal.timeout` enforced. The two stall
  * cases use short real deadlines (10–20 ms): deterministic fake timers cannot drive the
  * platform fetch/stream machinery these helpers wrap.
  */
@@ -57,6 +57,24 @@ describe('fetchWithTimeout', () => {
       },
       cancel() {
         cancelled = true;
+      },
+    });
+    const fetcher: typeof fetch = async () => new Response(source, { status: 200 });
+    const response = await fetchWithTimeout(fetcher, 'https://example.test/x', {}, 10_000);
+    await response.body?.cancel();
+    expect(cancelled).toBe(true);
+  });
+
+  it('cancelling never waits on a source whose own cancel never settles', async () => {
+    let cancelled = false;
+    const source = new ReadableStream<Uint8Array>({
+      pull() {
+        // Never yields.
+      },
+      cancel() {
+        cancelled = true;
+        // Stuck in its own cancel: awaiting it would hang this test until its timeout.
+        return Promise.withResolvers<void>().promise;
       },
     });
     const fetcher: typeof fetch = async () => new Response(source, { status: 200 });

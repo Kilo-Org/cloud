@@ -40,9 +40,12 @@ export const SIGNER_KEYS_COPY_MS = 5 * 1000;
  * How many of the 8 key-set shards a fresh isolate draws its initial shard from. Isolates
  * concentrate on this active cohort (shards 0 and 1) instead of spreading over all 8, so the
  * 16 signer objects and the 2 feed objects normally see at most 2 reads per 5 seconds. All 8
- * shards stay in service: a failed call still moves the isolate to a random one of the other 7
- * (`readThroughIsolateShard`), so a rollback to a release that spreads over all 8, or a cohort
- * failure, keeps every shard reachable and no shard's stored held keys go stale unread.
+ * shards stay in service: a failed call first moves the isolate to its cohort peer
+ * (`readThroughIsolateShard`), and only a peer failure spills to shards 2-7, so a rollback to a
+ * release that spreads over all 8, or a cohort failure, keeps every shard reachable. The hourly
+ * scheduled cron (`src/scheduled.ts`) refreshes one parked shard (2-7) per hour, so all 6 parked
+ * shards stay within a 6-hour persistence window, under the 24-hour fallback limit, and no
+ * shard's stored held keys go stale unread.
  */
 export const KEY_SET_ACTIVE_SHARD_COUNT = 2;
 
@@ -136,17 +139,28 @@ export type SignerAnswers = {
 export type ReadSigners = (startedAt: number) => Promise<SignerAnswers>;
 
 /**
+ * One kind's held entries as last stored, and when; a `baseline` mark is the persisted copy a
+ * restarted shard loaded.
+ */
+export type StoredKind = {
+  entries: ReadonlyArray<HeldSignerKeys | null>;
+  at: number;
+  baseline?: boolean;
+};
+
+/**
  * One key-set shard's state, plain data only: a request never awaits a promise another request
  * started (design 7); it polls `read` instead.
  */
 export type SignerKeysCache = {
   held: HeldKeys;
   /**
-   * The held keys as last stored, and when; null until this shard instance stores them. A
-   * `baseline` mark records the persisted keys a restarted shard loaded, with the earliest
-   * persisted read time as `at`, so identical unchanged records are not rewritten.
+   * Each kind's stored mark, tracked independently: writing one kind never advances the other
+   * kind's mark, so a signer-only write cannot defer a fresher feed `readAt` past the periodic
+   * store. A `baseline` mark records the persisted keys a restarted shard loaded, with the
+   * earliest persisted read time as `at`, so identical unchanged records are not rewritten.
    */
-  stored: { held: HeldKeys; at: number; baseline?: boolean } | null;
+  stored: { signers: StoredKind | null; feeds: StoredKind | null };
   copy: { answer: SignerKeysAnswer; readAt: number } | null;
   read: { status: 'idle' } | { status: 'reading'; startedAt: number };
 };
@@ -156,7 +170,7 @@ const noneHeld = (count: number) => Array.from({ length: count }, () => null);
 export function newSignerKeysCache(): SignerKeysCache {
   return {
     held: { signers: noneHeld(UTS_SIGNER_COUNT), feeds: noneHeld(UTS_FEED_COUNT) },
-    stored: null,
+    stored: { signers: null, feeds: null },
     copy: null,
     read: { status: 'idle' },
   };
@@ -166,56 +180,36 @@ const kidsOf = (entry: HeldSignerKeys | null | undefined) =>
   entry?.keys.map(key => key.kid).join(' ') ?? '';
 
 /**
- * The held keys a shard must store at `now`, or null when its stored copy still stands: no keys
- * are held, or a copy under 10 minutes old lists the same kids for every object.
+ * Whether one kind's held entries must be stored at `now`, apart from the other kind: a shard
+ * stores signer keys and feed keys under separate storage entries, and a read that changed
+ * only one kind must not rewrite the other kind's entry. An all-null array never writes, so
+ * persisted keys are never overwritten with no keys. With no stored mark, always; for a
+ * baseline mark (the keys a restarted shard loaded), when any entry's kids or `readAt`
+ * differ; otherwise when the kids differ, or the mark is at least `HELD_KEYS_STORE_MS` old
+ * and an entry's `readAt` advanced. An entry-identical copy is never rewritten for age alone.
  */
-export function heldKeysToStore(cache: SignerKeysCache, now: number): HeldKeys | null {
-  const { held, stored } = cache;
-  const entries = [...held.signers, ...held.feeds];
-  if (entries.every(entry => entry === null)) return null;
-  if (stored?.baseline === true) {
-    const earlier = [...stored.held.signers, ...stored.held.feeds];
-    const identical = entries.every(
-      (entry, index) =>
-        kidsOf(entry) === kidsOf(earlier[index]) &&
-        (entry?.readAt ?? null) === (earlier[index]?.readAt ?? null)
-    );
-    return identical ? null : held;
-  }
-  if (stored !== null && now - stored.at < HELD_KEYS_STORE_MS) {
-    const earlier = [...stored.held.signers, ...stored.held.feeds];
-    if (entries.every((entry, index) => kidsOf(entry) === kidsOf(earlier[index]))) return null;
-  }
-  return held;
-}
-
-/**
- * Whether one kind's held entries must be stored, apart from the other kind's: a shard stores
- * its signer keys and its feed keys under separate storage entries, and a read that changed
- * only the signers must not rewrite the feed entry (and the reverse). The comparison mirrors
- * `heldKeysToStore` for that kind alone: with no stored mark, always; for a baseline mark
- * (the keys a restarted shard loaded), when any entry's kids or `readAt` differ; for a fresh
- * mark, only when the kids differ (a newer `readAt` for the same kids waits for the periodic
- * store); for a mark at least `HELD_KEYS_STORE_MS` old, when kids or `readAt` differ, so an
- * entry-identical copy is never rewritten for age alone.
- */
-export function heldKindToStore(
-  stored: SignerKeysCache['stored'],
-  kind: 'signers' | 'feeds',
-  held: HeldKeys,
+export function heldKindEntriesToStore(
+  stored: StoredKind | null,
+  entries: ReadonlyArray<HeldSignerKeys | null>,
   now: number
 ): boolean {
+  if (entries.every(entry => entry === null)) return false;
   if (stored === null) return true;
-  const entries = held[kind];
-  const earlier = stored.held[kind];
+  const earlier = stored.entries;
   const sameKids = entries.every((entry, index) => kidsOf(entry) === kidsOf(earlier[index]));
-  if (sameKids && stored.baseline !== true && now - stored.at < HELD_KEYS_STORE_MS) return false;
-  if (sameKids) {
+  if (stored.baseline === true) {
     return entries.some(
-      (entry, index) => (entry?.readAt ?? null) !== (earlier[index]?.readAt ?? null)
+      (entry, index) =>
+        kidsOf(entry) !== kidsOf(earlier[index]) ||
+        (entry?.readAt ?? null) !== (earlier[index]?.readAt ?? null)
     );
   }
-  return true;
+  if (!sameKids) return true;
+  if (now - stored.at < HELD_KEYS_STORE_MS) return false;
+  return entries.some(
+    (entry, index) =>
+      entry !== null && (earlier[index] === null || entry.readAt > earlier[index].readAt)
+  );
 }
 
 /** One key object's entry before it is named as a signer or a feed object. */
@@ -439,14 +433,21 @@ function randomUint32(): number {
 }
 
 /**
+ * The cohort shard whose failure moved this isolate to its peer, until the peer also fails and
+ * the isolate spills outside the cohort.
+ */
+let isolateCohortFailure: number | null = null;
+
+/**
  * One read through this isolate's shard. A read still makes exactly one shard call. When that
- * call fails, the isolate moves to a shard drawn at random from the 7 others for its later reads
- * — the whole shard set, not only the active cohort — so a failing shard does not keep failing
- * the same isolates, its isolates spread over the rest, and a mixed-version rollout or rollback
- * (an older release spreads its isolates over all 8 shards) stays safe. 2^32 is not a multiple
- * of 7, so the draw favours some shards by less than one part in 600 million. Only the first
- * failure on a shard moves the isolate: a concurrent read that failed on the same shard, or one
- * that finishes after the isolate moved, changes nothing.
+ * call fails, the isolate first moves to the other active cohort shard (`shard ^ 1`); only when
+ * the peer also fails does it spill to a shard drawn at random from shards 2-7. A failure
+ * outside the cohort instead moves the isolate to a shard drawn at random from the 7 others, as
+ * before, so a mixed-version rollout or rollback (an older release spreads its isolates over
+ * all 8 shards) stays safe. 2^32 is not a multiple of 7 (or 6), so the draw favours some shards
+ * by less than one part in 600 million. Only the first failure on a shard moves the isolate: a
+ * concurrent read that failed on the same shard, or one that finishes after the isolate moved,
+ * changes nothing.
  */
 export async function readThroughIsolateShard(
   read: (shard: number) => Promise<SignerKeysRead>
@@ -457,8 +458,19 @@ export async function readThroughIsolateShard(
     return await read(shard);
   } catch (error) {
     if (isolateShard === shard) {
-      isolateShard =
-        (shard + 1 + (randomUint32() % (KEY_SET_SHARD_COUNT - 1))) % KEY_SET_SHARD_COUNT;
+      if (shard < KEY_SET_ACTIVE_SHARD_COUNT && isolateCohortFailure === null) {
+        isolateCohortFailure = shard;
+        isolateShard = shard ^ 1;
+      } else if (shard < KEY_SET_ACTIVE_SHARD_COUNT && isolateCohortFailure === (shard ^ 1)) {
+        isolateCohortFailure = null;
+        isolateShard =
+          KEY_SET_ACTIVE_SHARD_COUNT +
+          (randomUint32() % (KEY_SET_SHARD_COUNT - KEY_SET_ACTIVE_SHARD_COUNT));
+      } else {
+        isolateCohortFailure = null;
+        isolateShard =
+          (shard + 1 + (randomUint32() % (KEY_SET_SHARD_COUNT - 1))) % KEY_SET_SHARD_COUNT;
+      }
     }
     throw error;
   }

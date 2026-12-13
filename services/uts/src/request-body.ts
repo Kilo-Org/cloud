@@ -1,4 +1,4 @@
-import { readBoundedBody } from '@kilocode/worker-utils';
+import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 
 /** One decoder for the isolate: decoding is stateless without `{ stream: true }`. */
 const TEXT_DECODER = new TextDecoder();
@@ -26,39 +26,6 @@ export async function readBoundedText(
 /** How long a route waits for its whole body: a caller that stalls it gets no admission later. */
 export const BODY_DEADLINE_MS = 5000;
 
-function newTimeoutError(): Error {
-  const error = new Error('The operation was aborted due to timeout');
-  error.name = 'TimeoutError';
-  return error;
-}
-
-/**
- * Reads the bounded body under the request's own abort or the deadline, whichever comes
- * first. The deadline timer is a clearable `AbortController` timer (never
- * `AbortSignal.timeout`, whose timer stays pinned open for the full bound after a fast
- * read) and is always cleared and unwired in `finally`.
- */
-async function readBodyWithDeadline(
-  request: Request,
-  maxBytes: number,
-  deadlineMs: number
-): Promise<string | null> {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort(request.signal.reason);
-  if (request.signal.aborted) {
-    controller.abort(request.signal.reason);
-  } else {
-    request.signal.addEventListener('abort', onAbort, { once: true });
-  }
-  const timer = setTimeout(() => controller.abort(newTimeoutError()), deadlineMs);
-  try {
-    return await readBoundedText(request.body, maxBytes, controller.signal);
-  } finally {
-    clearTimeout(timer);
-    request.signal.removeEventListener('abort', onAbort);
-  }
-}
-
 export type MediaBodyRead =
   | { status: 'ok'; text: string }
   | { status: 'wrong_type' }
@@ -72,7 +39,13 @@ async function readBody(
 ): Promise<Exclude<MediaBodyRead, { status: 'wrong_type' }>> {
   if (Number(request.headers.get('Content-Length')) > maxBytes) return { status: 'too_large' };
   try {
-    const text = await readBodyWithDeadline(request, maxBytes, deadlineMs ?? BODY_DEADLINE_MS);
+    // The request's own abort or the deadline, whichever comes first, on a clearable timer
+    // (never `AbortSignal.timeout`, whose timer stays pinned open after a fast read).
+    const text = await withTimeoutSignal(
+      deadlineMs ?? BODY_DEADLINE_MS,
+      signal => readBoundedText(request.body, maxBytes, signal),
+      request.signal
+    );
     return text === null ? { status: 'too_large' } : { status: 'ok', text };
   } catch {
     return { status: 'unreadable' };

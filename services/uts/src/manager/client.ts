@@ -1,6 +1,6 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ManagerLoginJwtResult } from '../dos/UtsManagerAuthDO';
-import { fetchWithTimeout } from '../web-internal';
 import { IDENTITY_STORE_FOLDER, type ManagerConfig } from './config';
 
 /** One manager request; the rotation job retries on its next run, so a call never waits long. */

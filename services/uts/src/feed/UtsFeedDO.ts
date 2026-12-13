@@ -1,8 +1,9 @@
-import type {
-  FeedHeadOptions,
-  FeedPublicKeys,
-  FeedReadsHead,
-  FeedReadsList,
+import {
+  FEED_INLINE_LIST_MAX_CHARS,
+  type FeedHeadOptions,
+  type FeedPublicKeys,
+  type FeedReadsHead,
+  type FeedReadsList,
 } from '@kilocode/uts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
@@ -145,9 +146,11 @@ export class UtsFeedDO extends DurableObject<Env> {
 
   /**
    * The signed head, with the exact list it covers beside it only when the caller asks
-   * (`options.list === true`): the list is read from the ledger synchronously after the head
-   * is signed, under the claim that head just made, so it is the list `listHash` names. A
-   * caller that does not ask gets the head alone, in the exact shape every release sends.
+   * (`options.list === true`) and the list fits the inline cap
+   * (`FEED_INLINE_LIST_MAX_CHARS`): the list is read from the ledger synchronously after the
+   * head is signed, under the claim that head just made, so it is the list `listHash` names.
+   * Above the cap, or when the caller does not ask, it gets the head alone in the exact shape
+   * every release sends, so an oversized list never breaks the wire schema or the head.
    */
   async head(options?: FeedHeadOptions): Promise<FeedReadsHead> {
     const phase = this.#settled();
@@ -165,8 +168,10 @@ export class UtsFeedDO extends DurableObject<Env> {
       issuedAt: head.issuedAt,
     };
     if (options?.list !== true) return base;
-    const list = this.#ledger.list(head.listHash, Date.now());
-    return list === null ? base : { ...base, list: list.text };
+    const listed = this.#ledger.list(head.listHash, Date.now());
+    return listed !== null && listed.text.length <= FEED_INLINE_LIST_MAX_CHARS
+      ? { ...base, list: listed.text }
+      : base;
   }
 
   async list(listHash: unknown): Promise<FeedReadsList> {

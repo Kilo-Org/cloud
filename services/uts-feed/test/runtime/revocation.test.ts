@@ -24,6 +24,7 @@ import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
   feedCacheKey,
+  hasHeldList,
   resetFeedFailures,
   serveHead,
   serveList,
@@ -365,6 +366,65 @@ describe('combined head and list', () => {
     if (read.status !== 'ok') throw new Error(read.status);
     expect(new TextDecoder().decode(read.list)).toBe(LIST);
     expect(reads.calls).toEqual(['head 0', 'list 0']);
+  });
+
+  it('answers a warm bootstrap head-only and reuses the held list, with no combined list request', async () => {
+    // Prime the isolate list cache through a separate list read; the head cache stays cold.
+    const prime = feedReads([], [okList]);
+    expect(await list(prime.binding, listHash)).toMatchObject({ status: 'ok' });
+    expect(hasHeldList()).toBe(true);
+    const asked: Array<{ list?: boolean } | undefined> = [];
+    const recording: Answer = async options => {
+      asked.push(options);
+      return {
+        status: 'ok',
+        head: jws('head-0', nowSeconds()),
+        listHash,
+        issuedAt: nowSeconds(),
+        ...(options?.list === true ? { list: LIST } : {}),
+      };
+    };
+    const reads = feedReads([recording], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    // Warm: no `{ list: true }` reaches the feed object, and no list call is made at all.
+    expect(asked).toEqual([undefined]);
+    expect(reads.calls).toEqual(['head 0']);
+  });
+
+  it('drops an oversized combined list by bytes (not chars) and falls back to serveList without pinning it', async () => {
+    // 300,000 two-byte characters: under a 512 KiB char cap, over the 512 KiB byte cap.
+    const oversized = 'é'.repeat(300_000);
+    const oversizedHash = await feedListHash(new Uint8Array(new TextEncoder().encode(oversized)));
+    const previousHash = listHash;
+    listHash = oversizedHash;
+    try {
+      const bigHead: Answer = async options => ({
+        status: 'ok',
+        head: jws('head-0', nowSeconds()),
+        listHash: oversizedHash,
+        issuedAt: nowSeconds(),
+        ...(options?.list === true ? { list: oversized } : {}),
+      });
+      const bigList = async (hash: string) =>
+        hash === oversizedHash ? { status: 'ok', list: oversized } : { status: 'not_found' };
+      const reads = feedReads([bigHead], [bigList]);
+      const ctx = createExecutionContext();
+      const read = await serveHead(reads.binding, config, ctx, undefined, { list: true });
+      await waitOnExecutionContext(ctx);
+      if (read.status !== 'ok') throw new Error(read.status);
+      expect(read.listBytes).toBeUndefined();
+      const served = await list(reads.binding, oversizedHash);
+      if (served.status !== 'ok') throw new Error(served.status);
+      expect(served.bytes.byteLength).toBeGreaterThan(512 * 1024);
+      expect(new TextDecoder().decode(served.bytes)).toBe(oversized);
+      expect(reads.calls).toEqual(['head 0', 'list 0']);
+      // The oversized bytes were never pinned in the isolate list cache.
+      expect(hasHeldList()).toBe(false);
+    } finally {
+      listHash = previousHash;
+    }
   });
 });
 

@@ -16,6 +16,7 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
 import {
   acceptClientAssertion,
+  browserSessionColumns,
   byteaParameter,
   subjectNotRevoked,
   type BrowserSessionProjection,
@@ -180,20 +181,7 @@ export async function exchangeWebCode(
   // second `SELECT now()` is unnecessary.
   const [locked] = await tx
     .select({
-      session: {
-        id: browserSessions.id,
-        accountId: browserSessions.accountId,
-        idleExpiresAt: browserSessions.idleExpiresAt,
-        expiresAt: browserSessions.expiresAt,
-        revokedAt: browserSessions.revokedAt,
-        revokeReason: browserSessions.revokeReason,
-        handleIssuedAt: browserSessions.handleIssuedAt,
-        handleAuthTime: browserSessions.handleAuthTime,
-        handleAmr: browserSessions.handleAmr,
-        ssoConnectionId: browserSessions.ssoConnectionId,
-        ssoOrganizationId: browserSessions.ssoOrganizationId,
-        handleStepUpPurpose: browserSessions.handleStepUpPurpose,
-      },
+      session: browserSessionColumns(browserSessions),
       at: sql<string>`now()::text`,
       handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
     })
@@ -267,20 +255,7 @@ export async function exchangeWebCode(
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })
       .where(eq(browserSessions.id, session.id))
-      .returning({
-        id: browserSessions.id,
-        accountId: browserSessions.accountId,
-        idleExpiresAt: browserSessions.idleExpiresAt,
-        expiresAt: browserSessions.expiresAt,
-        revokedAt: browserSessions.revokedAt,
-        revokeReason: browserSessions.revokeReason,
-        handleIssuedAt: browserSessions.handleIssuedAt,
-        handleAuthTime: browserSessions.handleAuthTime,
-        handleAmr: browserSessions.handleAmr,
-        ssoConnectionId: browserSessions.ssoConnectionId,
-        ssoOrganizationId: browserSessions.ssoOrganizationId,
-        handleStepUpPurpose: browserSessions.handleStepUpPurpose,
-      });
+      .returning(browserSessionColumns(browserSessions));
     live = updated;
   }
   const { attributes, minted } = await tokenDetails(live, chosen.scopes, locked.at);

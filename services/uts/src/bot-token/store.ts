@@ -13,7 +13,7 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts } from '../db/schema';
+import { accounts, authorityHolds } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import { orgMembershipOf, type OrgsDirectory } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
@@ -72,17 +72,14 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
       // the revocation itself is read, under the subject lock that orders it against this mint.
       const revocable = ciBot || isEnsurableInternalBotAccount(input.accountId);
       return store.transaction<BotTokenResult>(async tx => {
-        if (revocable) await lockSubject(tx, input.accountId);
-        await lockSelectedOrgAuthority(tx, input.accountId, {
-          subjectLocked: revocable,
-        });
-        // The statement after the subject lock (never the lock's own snapshot) reads the
-        // account standing and, for a revocable bot, the prepared-hold existence in one
-        // round trip: the anchor keeps the row when the account is absent, so a prepared
-        // hold still answers the retryable refusal exactly as the shared-lock check did.
         let accountStatus: string | undefined | null;
         let revoked = false;
         if (revocable) {
+          // The exclusive subject lock fences the prepared-hold check as the shared one would.
+          // The statement after it (never the lock's own snapshot) reads the account standing
+          // and the prepared-hold existence in one round trip: the anchor keeps the row when
+          // the account is absent, so a prepared hold still answers the retryable refusal.
+          await lockSubject(tx, input.accountId);
           const { rows } = await tx.execute<{
             account_status: string | null;
             revoked: boolean;
@@ -91,16 +88,17 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
             SELECT a.status AS account_status,
               (${botAccountRevoked(tx, input.accountId)}) AS revoked,
               EXISTS (
-                SELECT 1 FROM uts.authority_holds AS h
+                SELECT 1 FROM ${authorityHolds} AS h
                 WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
               ) AS held
             FROM (SELECT 1) AS anchor
-            LEFT JOIN uts.accounts AS a ON a.id = ${input.accountId}`);
+            LEFT JOIN ${accounts} AS a ON a.id = ${input.accountId}`);
           const row = rows[0];
           if (row?.held === true) orgAuthorityUnavailable();
           accountStatus = row?.account_status;
           revoked = row?.revoked ?? false;
         } else {
+          await lockSelectedOrgAuthority(tx, input.accountId);
           const [row] = await tx
             .select({ accountStatus: accounts.status })
             .from(accounts)

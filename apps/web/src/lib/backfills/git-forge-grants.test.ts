@@ -657,17 +657,99 @@ describe('runGitForgeGrantsBackfill — subject_not_found cooldown', () => {
     expect(second.github.enrolled).toBe(1);
   });
 
+  it('sets no cooldown when a newer attempt supersedes the refused intent', async () => {
+    await insertGithubAuthorization();
+    const cooldown = testCooldownStore();
+    const { store, entries } = testIntentStore();
+    const dependencies = { ...testDependencies(cooldown.store), intentStore: store };
+    mockMigrateGitForgeGrant.mockImplementation(async () => {
+      // A newer tick claims K2 for this connection while this attempt's mint is refused.
+      const existing = [...entries.values()][0];
+      if (existing !== undefined) {
+        const idempotencyKey = `${existing.connectionKey}:k2`;
+        entries.set(existing.connectionKey, {
+          ...existing,
+          idempotencyKey,
+          grantId: await deriveMigratedGitForgeGrantId({
+            environment: 'production',
+            accountId: existing.userId,
+            org: existing.org ?? null,
+            scopes: existing.scopes,
+            idempotencyKey,
+          }),
+        });
+      }
+      return { kind: 'denied', reason: 'subject_not_found' };
+    });
+
+    const first = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+
+    // `markRetiring` answers `mismatch` for K1: superseded, so no cooldown may defer K2.
+    expect(first.github.failed).toBe(1);
+    expect(cooldown.records).toHaveLength(0);
+    expect(cooldown.entries.size).toBe(0);
+    expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
+    expect([...entries.values()][0]?.idempotencyKey).toContain(':k2');
+
+    mockMigrateGitForgeGrant.mockImplementation(derivedGrantId);
+    const second = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+
+    expect(second.github.enrolled).toBe(1);
+    expect(mockMigrateGitForgeGrant).toHaveBeenLastCalledWith(
+      expect.objectContaining({ idempotencyKey: expect.stringContaining(':k2') })
+    );
+  });
+
+  it('sets no cooldown when the refused grant is already bound', async () => {
+    const { row } = await insertGithubAuthorization();
+    const generation = randomUUID();
+    const cooldown = testCooldownStore();
+    const dependencies = testDependencies(cooldown.store);
+    mockMigrateGitForgeGrant.mockImplementation(async input => {
+      const created = await derivedGrantId(input);
+      // An overlapping tick binds this exact grant before the refusal retires.
+      await db
+        .update(user_github_app_tokens)
+        .set({ connection_generation: generation })
+        .where(eq(user_github_app_tokens.id, row.id));
+      await db.insert(user_github_forge_grants).values({
+        grant_id: created.grantId,
+        authorization_id: row.id,
+        connection_generation: generation,
+        environment: 'production',
+      });
+      return { kind: 'denied', reason: 'subject_not_found' };
+    });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+
+    // The retirement finds the grant bound: it is never revoked and never cools down.
+    expect(summary.github.failed).toBe(1);
+    expect(cooldown.records).toHaveLength(0);
+    expect(cooldown.entries.size).toBe(0);
+    expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
+  });
+
   it('fails open when the cooldown store is unavailable', async () => {
     await insertGithubAuthorization();
-    const broken: GitForgeBackfillCooldownStore = {
-      isCoolingDown: async () => {
-        throw new Error('redis down');
-      },
-      record: async () => {
-        throw new Error('redis down');
-      },
+    // The Redis store's unavailable contract: answer not cooling down and drop the marker.
+    const unavailable: GitForgeBackfillCooldownStore = {
+      isCoolingDown: async () => false,
+      record: async () => {},
     };
-    const dependencies = testDependencies(broken);
+    const dependencies = testDependencies(unavailable);
     mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'denied', reason: 'subject_not_found' });
 
     const first = await runGitForgeGrantsBackfill({

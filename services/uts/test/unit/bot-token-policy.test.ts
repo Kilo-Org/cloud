@@ -174,7 +174,7 @@ describe('bot-token policies', () => {
     expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
   });
 
-  it('memoizes by (raw, environment, scopes) without leaking across registries', () => {
+  it('memoizes the last (raw, environment, scopes) without leaking across registries', () => {
     const raw = JSON.stringify([policy]);
     const first = botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry);
     expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
@@ -196,7 +196,7 @@ describe('bot-token policies', () => {
     expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, emptyRegistry).status).toBe(
       'misconfigured'
     );
-    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
+    expect(botTokenPolicies({ BOT_TOKEN_POLICIES: raw }, utsScopeEntry)).toEqual(first);
   });
 
   it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {

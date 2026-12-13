@@ -10,6 +10,7 @@ export {
 } from './durable-object-failure.js';
 
 export { withTimeout } from './timeout.js';
+export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout.js';
 
 export { createR2Client } from './r2-client.js';
 export type { R2Client, R2ClientConfig } from './r2-client.js';

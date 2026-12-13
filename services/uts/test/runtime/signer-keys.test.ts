@@ -3,9 +3,14 @@ import { signerOfTokenKid, UTS_ENDPOINTS, UTS_SIGNER_COUNT } from '@kilocode/uts
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { UtsKeySetDO } from '../../src/dos/UtsKeySetDO';
-import { getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from '../../src/dos/stubs';
+import {
+  getFeedStub,
+  getKeySetShardStub,
+  getSignerStub,
+  KEY_SET_SHARD_COUNT,
+} from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
-import { SIGNER_KEYS_COPY_MS, signerKeysRead } from '../../src/signer-keys';
+import { SIGNER_KEYS_COPY_MS, signerKeysRead, StoredFeedKeysSchema } from '../../src/signer-keys';
 import {
   feedAnswer,
   keySet,
@@ -105,6 +110,79 @@ describe('SignerKeys entrypoint reads', () => {
         put.mockRestore();
       }
     });
+  });
+
+  it('keeps the feed stored mark at t=0 through a signer-only write at 5m, then stores feeds at 11m with the fresher feed read time', async () => {
+    const shard = getKeySetShardStub(env, config, 0);
+    const t0 = Date.now();
+    const fiveMinutes = 5 * 60 * 1000;
+    const elevenMinutes = 11 * 60 * 1000;
+    try {
+      // Signer 0 rotates at t=5m: `held-keys` is written, `held-feed-keys` is skipped even
+      // though the feed read times advanced with unchanged feed kids.
+      await runInDurableObject(shard, async (instance: UtsKeySetDO, state) => {
+        await instance.signerKeys();
+        const put = vi.spyOn(state.storage, 'put');
+        try {
+          await resetSigner(0);
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(t0 + fiveMinutes);
+          try {
+            await instance.signerKeys();
+          } finally {
+            clock.mockRestore();
+          }
+          expect(put.mock.calls.map(call => (typeof call[0] === 'string' ? call[0] : ''))).toEqual([
+            'held-keys',
+          ]);
+        } finally {
+          put.mockRestore();
+        }
+      });
+      // Feed 0 then fails to load, so its held keys (read at t=5m) stand in for it.
+      const corruptFeed0 = () =>
+        runInDurableObject(getFeedStub(env, config, 0), async (_instance, state) => {
+          await state.storage.deleteAll();
+          await state.storage.put('feed-key-state', 'invalid');
+        });
+      await corruptFeed0();
+      await runInDurableObject(getFeedStub(env, config, 0), (_instance, state) =>
+        state.abort('test break feed 0')
+      ).catch(() => undefined);
+      // At t=11m the feed stored mark is still t=0 (the signer-only write at 5m did not
+      // advance it), so `held-feed-keys` is written with feed 0's fresher t=5m read time;
+      // the signer mark from 5m is under 10m old with unchanged kids, so signers are skipped.
+      await runInDurableObject(shard, async (instance: UtsKeySetDO, state) => {
+        const put = vi.spyOn(state.storage, 'put');
+        try {
+          const clock = vi.spyOn(Date, 'now').mockReturnValue(t0 + elevenMinutes);
+          try {
+            await instance.signerKeys();
+          } finally {
+            clock.mockRestore();
+          }
+          expect(put.mock.calls.map(call => (typeof call[0] === 'string' ? call[0] : ''))).toEqual([
+            'held-feed-keys',
+          ]);
+          const feedPut = put.mock.calls.find(
+            call => typeof call[0] === 'string' && call[0] === 'held-feed-keys'
+          );
+          const storedFeeds = StoredFeedKeysSchema.parse(feedPut?.[1]);
+          expect(storedFeeds[0]?.readAt).toBe(t0 + fiveMinutes);
+          expect(storedFeeds[1]?.readAt).toBe(t0 + elevenMinutes);
+        } finally {
+          put.mockRestore();
+        }
+      });
+    } finally {
+      // Restore feed 0 with fresh keys for the tests that follow.
+      await runInDurableObject(getFeedStub(env, config, 0), (_instance, state) =>
+        state.storage.deleteAll()
+      ).catch(() => undefined);
+      await runInDurableObject(getFeedStub(env, config, 0), (_instance, state) =>
+        state.abort('test restore feed 0')
+      ).catch(() => undefined);
+      await getFeedStub(env, config, 0).publicKeys();
+    }
   });
 
   it('reads the signers at most once per shard per 2 seconds, however many explicit shard asks', async () => {

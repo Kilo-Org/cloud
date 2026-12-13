@@ -753,6 +753,36 @@ describe('the audited git-forge migration mint', () => {
     expect(await migrate(removed)).toEqual({ outcome: 'org_denied' });
   });
 
+  it('answers the retryable hold refusal under a prepared authority hold, then mints once it aborts', async () => {
+    const accountId = await member();
+    // A prepared hold masks the account as blocked; without the fence this answered
+    // `subject_not_found` and the web backfill recorded a false six-hour cooldown.
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('03', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), accountId]
+    );
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'blocked', blocked_at = now(), updated_at = now() WHERE id = $1",
+      [accountId]
+    );
+    await expect(migrate(accountId)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    // Aborting the hold restores the saved active standing, and the same mint succeeds.
+    await owner.query(
+      `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE subject = $1`,
+      [accountId]
+    );
+    await owner.query(
+      "UPDATE uts.accounts SET status = 'active', blocked_at = NULL, updated_at = now() WHERE id = $1",
+      [accountId]
+    );
+    expect(await migrate(accountId)).toMatchObject({ outcome: 'created' });
+  });
+
   it('refuses a scope set that names no single forge connection', async () => {
     const accountId = await member();
     const cases: [string[], string | null][] = [

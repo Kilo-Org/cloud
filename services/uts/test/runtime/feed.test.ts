@@ -3,7 +3,12 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
-import { FeedReadsHeadSchema, FeedReadsListSchema, feedOfFeedKid } from '@kilocode/uts-contracts';
+import {
+  FEED_INLINE_LIST_MAX_CHARS,
+  FeedReadsHeadSchema,
+  FeedReadsListSchema,
+  feedOfFeedKid,
+} from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import { FeedLedger } from '../../src/feed/ledger';
@@ -180,6 +185,41 @@ describe('feed objects', () => {
     expect(await stub().publicKeys()).toEqual({
       status: 'misconfigured',
       reason: "stored state names feed 1, but this is not that feed's development object",
+    });
+  });
+
+  it('head({ list: true }) omits an over-cap list and still answers the head alone', async () => {
+    const oversized = 'x'.repeat(FEED_INLINE_LIST_MAX_CHARS + 1);
+    await feedStub(0).publicKeys();
+    await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
+      const signed = vi.spyOn(FeedLedger.prototype, 'head').mockResolvedValue({
+        status: 'signed',
+        head: { compact: 'headcompact', listHash: 'A'.repeat(43), issuedAt: 123 },
+      });
+      const listed = vi
+        .spyOn(FeedLedger.prototype, 'list')
+        .mockReturnValue({ text: oversized, hash: 'A'.repeat(43) });
+      try {
+        const answer = await instance.head({ list: true });
+        expect(answer).toEqual({
+          status: 'ok',
+          head: 'headcompact',
+          listHash: 'A'.repeat(43),
+          issuedAt: 123,
+        });
+        expect(FeedReadsHeadSchema.parse(answer)).toEqual(answer);
+        // A list at the cap still rides beside the head in the same call.
+        listed.mockReturnValue({
+          text: 'x'.repeat(FEED_INLINE_LIST_MAX_CHARS),
+          hash: 'A'.repeat(43),
+        });
+        const atCap = await instance.head({ list: true });
+        if (atCap.status !== 'ok') throw new Error(`head answered ${atCap.status}`);
+        expect(atCap.list?.length).toBe(FEED_INLINE_LIST_MAX_CHARS);
+      } finally {
+        signed.mockRestore();
+        listed.mockRestore();
+      }
     });
   });
 

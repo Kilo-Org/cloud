@@ -14,6 +14,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
+import { memoizePolicy } from '../policy-cache';
 import type { ScopeRegistry } from '../scopes/policy';
 import {
   BUNDLED_PRODUCTION_POLICIES_SELECTOR,
@@ -116,43 +117,18 @@ export type BotTokenPolicies =
   | { status: 'misconfigured'; problems: string[] }
   | { status: 'on'; policies: readonly BotTokenPolicy[] };
 
+const cachedBotTokenPolicies = memoizePolicy<ScopeRegistry, BotTokenPolicies>();
+
 /**
- * Validated-policy cache by scope registry, then by `(raw, environment)`: a Worker re-reads
- * its env var on every request, so the same pair re-validates the same JSON each time. The
- * per-registry maps stay bounded (oldest entry evicted), and a different registry function —
- * a test fixture's own — never shares an entry, so no stale policy can leak across fixtures.
+ * Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`, once per registry, raw var
+ * and environment (src/policy-cache.ts).
  */
-const botTokenPolicyCache = new WeakMap<ScopeRegistry, Map<string, BotTokenPolicies>>();
-const BOT_TOKEN_POLICY_CACHE_MAX = 8;
-
-function cachedBotTokenPolicies(
-  key: string,
-  scopes: ScopeRegistry,
-  load: () => BotTokenPolicies
-): BotTokenPolicies {
-  let byKey = botTokenPolicyCache.get(scopes);
-  if (byKey === undefined) {
-    byKey = new Map();
-    botTokenPolicyCache.set(scopes, byKey);
-  }
-  const hit = byKey.get(key);
-  if (hit !== undefined) return hit;
-  const loaded = load();
-  byKey.set(key, loaded);
-  if (byKey.size > BOT_TOKEN_POLICY_CACHE_MAX) {
-    const oldest = byKey.keys().next().value;
-    if (oldest !== undefined) byKey.delete(oldest);
-  }
-  return loaded;
-}
-
-/** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
 export function botTokenPolicies(
   env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
   scopes: ScopeRegistry
 ): BotTokenPolicies {
   const cacheKey = `${env.BOT_TOKEN_POLICIES ?? ''}\u0000${env.UTS_ENVIRONMENT ?? ''}`;
-  return cachedBotTokenPolicies(cacheKey, scopes, () => loadBotTokenPolicies(env, scopes));
+  return cachedBotTokenPolicies(scopes, cacheKey, () => loadBotTokenPolicies(env, scopes));
 }
 
 function loadBotTokenPolicies(

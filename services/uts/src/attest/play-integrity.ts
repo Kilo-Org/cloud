@@ -1,7 +1,7 @@
 import { Buffer } from 'node:buffer';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { SignJWT, importPKCS8 } from 'jose';
 import { z } from 'zod';
-import { fetchWithTimeout } from '../web-internal';
 
 /**
  * Google Play Integrity (design 5.5): UTS sends the app's integrity token to Google's
@@ -81,15 +81,24 @@ export type PlayDecodeResult =
 
 export type PlayDecode = (integrityToken: string) => Promise<PlayDecodeResult>;
 
-type CachedToken =
-  | { state: 'ready'; token: string; refreshAt: number }
-  | { state: 'pending'; promise: Promise<string> };
+/**
+ * One request is exchanging. Plain data, never a promise: another request must not await this
+ * request's I/O, which a cancelled request leaves unsettled for good. The owner stamps `aliveAt`
+ * while it runs, so a waiter sees a cancelled owner go stale.
+ */
+type PendingToken = { state: 'pending'; aliveAt: number };
+type CachedToken = { state: 'ready'; token: string; refreshAt: number } | PendingToken;
 
 /**
  * Access tokens per isolate, by token endpoint and key id. Concurrent cold requests share one
  * exchange; a failed exchange leaves no entry, so the next request tries again.
  */
 const accessTokens = new Map<string, CachedToken>();
+/** How often a running owner stamps its entry, and how old a stamp counts as an abandoned owner. */
+const OWNER_HEARTBEAT_MS = 250;
+const OWNER_STALE_MS = 1_000;
+/** How often a waiter looks at the entry again. */
+const WAITER_POLL_MS = 5;
 
 async function exchangeAccessToken(
   key: ServiceAccountKey,
@@ -132,28 +141,45 @@ async function accessToken(
   key: ServiceAccountKey,
   endpoints: PlayIntegrityEndpoints,
   fetcher: typeof fetch,
-  nowMs: number
+  now: () => number
 ): Promise<string> {
   const cacheKey = `${endpoints.tokenUri} ${key.privateKeyId}`;
-  const cached = accessTokens.get(cacheKey);
-  if (cached?.state === 'ready' && cached.refreshAt > nowMs) return cached.token;
-  if (cached?.state === 'pending') return await cached.promise;
-  const promise = exchangeAccessToken(key, endpoints, fetcher, nowMs).then(
-    fresh => {
-      // A later exchange that replaced this one keeps its own result.
-      if (accessTokens.get(cacheKey) === entry) {
-        accessTokens.set(cacheKey, { state: 'ready', ...fresh });
-      }
-      return fresh.token;
-    },
-    (error: unknown) => {
-      if (accessTokens.get(cacheKey) === entry) accessTokens.delete(cacheKey);
-      throw error;
+  // A waiter polls a running owner's entry until it turns ready. It runs the exchange itself once
+  // the entry is gone (the owner failed), its owner went stale (cancelled), or its own deadline
+  // passed.
+  const deadline = now() + GOOGLE_CALL_TIMEOUT_MS;
+  for (;;) {
+    const nowMs = now();
+    const cached = accessTokens.get(cacheKey);
+    if (cached?.state === 'ready' && cached.refreshAt > nowMs) return cached.token;
+    if (
+      cached?.state !== 'pending' ||
+      nowMs - cached.aliveAt >= OWNER_STALE_MS ||
+      nowMs >= deadline
+    ) {
+      break;
     }
-  );
-  const entry: CachedToken = { state: 'pending', promise };
+    await scheduler.wait(WAITER_POLL_MS);
+  }
+  const startedAt = now();
+  const entry: PendingToken = { state: 'pending', aliveAt: startedAt };
   accessTokens.set(cacheKey, entry);
-  return await promise;
+  const heartbeat = setInterval(() => {
+    entry.aliveAt = now();
+  }, OWNER_HEARTBEAT_MS);
+  try {
+    const fresh = await exchangeAccessToken(key, endpoints, fetcher, startedAt);
+    // A waiter that took over keeps its own result.
+    if (accessTokens.get(cacheKey) === entry) {
+      accessTokens.set(cacheKey, { state: 'ready', ...fresh });
+    }
+    return fresh.token;
+  } catch (error) {
+    if (accessTokens.get(cacheKey) === entry) accessTokens.delete(cacheKey);
+    throw error;
+  } finally {
+    clearInterval(heartbeat);
+  }
 }
 
 /** Drops a cached token Google refused, unless a newer one replaced it already. */
@@ -194,7 +220,7 @@ export function playIntegrityDecoder(deps: {
     }
     let token: string;
     try {
-      token = await accessToken(deps.key, deps.endpoints, deps.fetcher, deps.now());
+      token = await accessToken(deps.key, deps.endpoints, deps.fetcher, deps.now);
     } catch (error) {
       console.error(
         JSON.stringify({

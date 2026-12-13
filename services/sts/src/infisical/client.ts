@@ -1,5 +1,4 @@
-import { readBoundedBody } from '@kilocode/worker-utils';
-import { fetchWithTimeout } from '../fetch-timeout';
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { isMintingFolder } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';

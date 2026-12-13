@@ -17,8 +17,6 @@
  * more often; the PAT resolver lets the poller start its own lookup, within the per-address limit.
  */
 
-export { withTimeoutSignal } from './timeout';
-
 export type WaitUntil = (promise: Promise<unknown>) => void;
 
 /** How often a request waiting on another request's call looks at the shared state again. */

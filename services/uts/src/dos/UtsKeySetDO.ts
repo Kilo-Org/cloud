@@ -2,8 +2,7 @@ import type { SignerKeysAnswer } from '@kilocode/uts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
-  heldKeysToStore,
-  heldKindToStore,
+  heldKindEntriesToStore,
   newSignerKeysCache,
   readSignerObjects,
   readStoredFeedKeys,
@@ -40,7 +39,8 @@ type Phase =
  * jurisdiction with the western-Europe hint. Each `SignerKeys` isolate asks one shard, drawn
  * from the active cohort of 2 (`KEY_SET_ACTIVE_SHARD_COUNT`), so the 16 signer objects and the
  * 2 feed objects normally see at most 2 reads per 5 seconds, whatever the number of feed
- * isolates (design 3); a failed call still moves an isolate to any of the other 7 shards. The
+ * isolates (design 3); a failed call first moves an isolate to the peer cohort shard, and only
+ * a peer failure spills it to shards 2-7, which the hourly cron keeps warm in rotation. The
  * shard keeps the 5-second combined copy in memory and every
  * object's held keys in memory and in its storage, the signers under `held-keys` and the feed
  * objects under `held-feed-keys`: a restarted shard, which a deploy or an eviction causes, still
@@ -71,10 +71,22 @@ export class UtsKeySetDO extends DurableObject<Env> {
           ctx.storage.get(HELD_KEYS_KEY),
           ctx.storage.get(HELD_FEED_KEYS_KEY),
         ]);
+        // Each kind loads and baselines independently, at its persisted keys' earliest read
+        // time, never now, so this instance does not rewrite identical unchanged records; a
+        // read that refreshes a read time still stores. One kind's invalid or absent blob
+        // never discards the other kind.
         if (storedSigners !== undefined) {
           const parsed = readStoredSignerKeys(storedSigners);
           if (parsed !== null) {
-            cache.held = { signers: parsed, feeds: cache.held.feeds };
+            cache.held.signers = parsed;
+            const persisted = parsed.flatMap(entry => (entry === null ? [] : [entry.readAt]));
+            if (persisted.length > 0) {
+              cache.stored.signers = {
+                entries: parsed,
+                at: Math.min(...persisted),
+                baseline: true,
+              };
+            }
           } else {
             // Only public keys a later store replaces; the shard starts without them.
             console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_keys_invalid' }));
@@ -83,18 +95,18 @@ export class UtsKeySetDO extends DurableObject<Env> {
         if (storedFeeds !== undefined) {
           const parsed = readStoredFeedKeys(storedFeeds);
           if (parsed !== null) {
-            cache.held = { signers: cache.held.signers, feeds: parsed };
+            cache.held.feeds = parsed;
+            const persisted = parsed.flatMap(entry => (entry === null ? [] : [entry.readAt]));
+            if (persisted.length > 0) {
+              cache.stored.feeds = {
+                entries: parsed,
+                at: Math.min(...persisted),
+                baseline: true,
+              };
+            }
           } else {
             console.error(JSON.stringify({ event: 'uts.key_set_shard.stored_feed_keys_invalid' }));
           }
-        }
-        // Baseline at the persisted keys' earliest read time, never now, so this instance does
-        // not rewrite identical unchanged records; a read that refreshes a read time still stores.
-        const persisted = [...cache.held.signers, ...cache.held.feeds].flatMap(entry =>
-          entry === null ? [] : [entry.readAt]
-        );
-        if (persisted.length > 0) {
-          cache.stored = { held: cache.held, at: Math.min(...persisted), baseline: true };
         }
       })
       .catch((error: unknown) => {
@@ -131,25 +143,31 @@ export class UtsKeySetDO extends DurableObject<Env> {
    */
   async #storeHeld(cache: SignerKeysCache): Promise<void> {
     const now = Date.now();
-    const held = heldKeysToStore(cache, now);
-    if (held === null) return;
-    const previous = cache.stored;
-    const mark = { held, at: now };
-    cache.stored = mark;
+    const signersToWrite = heldKindEntriesToStore(cache.stored.signers, cache.held.signers, now);
+    const feedsToWrite = heldKindEntriesToStore(cache.stored.feeds, cache.held.feeds, now);
+    if (!signersToWrite && !feedsToWrite) return;
+    const previousSigners = cache.stored.signers;
+    const previousFeeds = cache.stored.feeds;
+    const signersMark = signersToWrite ? { entries: cache.held.signers, at: now } : null;
+    const feedsMark = feedsToWrite ? { entries: cache.held.feeds, at: now } : null;
+    if (signersMark !== null) cache.stored.signers = signersMark;
+    if (feedsMark !== null) cache.stored.feeds = feedsMark;
     try {
-      // Each kind writes only when its own keys or read times changed since the stored copy:
-      // a signer rotation must not rewrite the feed entry, and a feed refresh must not rewrite
-      // the signer entry. Key names, value shapes and the signer-first write order are exact.
+      // Each kind writes only when its own keys or read times changed since its stored mark:
+      // a signer rotation must not rewrite the feed entry or advance its mark, and a feed
+      // refresh must not rewrite the signer entry. Key names, value shapes and the
+      // signer-first write order are exact.
       const writes: Promise<void>[] = [];
-      if (heldKindToStore(previous, 'signers', held, now)) {
-        writes.push(this.ctx.storage.put(HELD_KEYS_KEY, held.signers));
-      }
-      if (heldKindToStore(previous, 'feeds', held, now)) {
-        writes.push(this.ctx.storage.put(HELD_FEED_KEYS_KEY, held.feeds));
-      }
+      if (signersToWrite) writes.push(this.ctx.storage.put(HELD_KEYS_KEY, cache.held.signers));
+      if (feedsToWrite) writes.push(this.ctx.storage.put(HELD_FEED_KEYS_KEY, cache.held.feeds));
       await Promise.all(writes);
     } catch (error) {
-      if (cache.stored === mark) cache.stored = previous;
+      if (signersMark !== null && cache.stored.signers === signersMark) {
+        cache.stored.signers = previousSigners;
+      }
+      if (feedsMark !== null && cache.stored.feeds === feedsMark) {
+        cache.stored.feeds = previousFeeds;
+      }
       console.error(
         JSON.stringify({ event: 'uts.key_set_shard.store_failed', error: String(error) })
       );

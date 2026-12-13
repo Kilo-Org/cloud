@@ -265,19 +265,19 @@ function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, 
 }
 
 /**
- * The live authority ports for a route whose request never reaches the oauth service, which is
- * the case only while the identity store is unprovisioned; those routes answer 503 first. The
- * ports stay unmemoized here rather than growing a second per-request cache.
+ * The memoized authority ports of a route outside the OAuth service. The memo is per isolate
+ * (src/sso-authority/cache.ts), so these answer exactly as the OAuth service's own ports do,
+ * without building that service. A test entry's authority overrides (`mint`) apply as there.
  */
-function fallbackPorts(
+function memoizedAuthorityPorts(
   env: Env,
   ctx: ExecutionContext,
   config: UtsConfig,
-  mint: MintOptions
+  mint: MintOptions | null
 ): AuthorityPorts {
   return {
-    orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
-    sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+    orgs: memoizeOrgsDirectory(mint?.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)),
+    sso: memoizeSsoAuthority(mint?.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx)),
   };
 }
 
@@ -313,10 +313,7 @@ function browserSessionDeps(
 ): WebClientDeps {
   let ports: AuthorityPorts | null = null;
   const builtPorts = (): AuthorityPorts =>
-    (ports ??= {
-      orgs: memoizeOrgsDirectory(options?.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)),
-      sso: memoizeSsoAuthority(options?.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx)),
-    });
+    (ports ??= memoizedAuthorityPorts(env, ctx, config, options));
   const lazyPorts: AuthorityPorts = {
     orgs: input => builtPorts().orgs(input),
     sso: input => builtPorts().sso(input),
@@ -800,21 +797,12 @@ async function handleMintRequest(
       },
       secrets
     ));
-  // The oauth service's own memoized ports serve the remaining org-bound routes too: one answer
-  // per account and organization per isolate, whichever route asks.
-  const ports = (): AuthorityPorts | null => {
-    const service = oauthOf();
-    return service.kind === 'ready' ? service.deps.ports : null;
-  };
-  // The non-OAuth internal routes' ports: the same memoized authority wrappers the OAuth
-  // service builds, without constructing the OAuth service (and its secret deps) for a
-  // workflow, sandbox, runtime-handle, preview or work-grant request that never reaches it.
+  // The non-OAuth routes' ports: the same isolate-wide memo the OAuth service reads, without
+  // constructing the OAuth service (and its secret deps) for a Discord stream, selected-org
+  // current, workflow, sandbox, runtime-handle, preview or work-grant request.
   let light: AuthorityPorts | null = null;
   const lightPorts = (): AuthorityPorts =>
-    (light ??= {
-      orgs: memoizeOrgsDirectory(mintOf().orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)),
-      sso: memoizeSsoAuthority(mintOf().ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx)),
-    });
+    (light ??= memoizedAuthorityPorts(env, ctx, config, mintOf()));
 
   const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
     (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
@@ -830,7 +818,7 @@ async function handleMintRequest(
       ctx,
       mintOf().serviceTokens,
       botRuntimeLinkValidator(env.STS, config, ctx),
-      fallbackPorts(env, ctx, config, mintOf())
+      lightPorts()
     );
   }
   const exchangeRoute =
@@ -945,19 +933,11 @@ async function handleMintRequest(
       bulkRequested: config.accountImportBulkReceiver === true,
       selectedOrganizationMcpCurrent:
         mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
-          ? selectedOrganizationMcpCurrent(
-              env,
-              ctx,
-              ports() ?? fallbackPorts(env, ctx, config, mintOf())
-            )
+          ? selectedOrganizationMcpCurrent(env, ctx, lightPorts())
           : undefined,
       selectedOrganizationMobileCurrent:
         mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
-          ? selectedOrganizationMobileCurrent(
-              env,
-              ctx,
-              ports() ?? fallbackPorts(env, ctx, config, mintOf())
-            )
+          ? selectedOrganizationMobileCurrent(env, ctx, lightPorts())
           : undefined,
       bulk:
         pathname === UTS_ACCOUNT_IMPORT_PATH ||

@@ -1,7 +1,13 @@
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { errorFields, runMaintenance, step } from './audit/maintenance';
 import { AUDIT_SHARD_COUNT } from './audit/relay';
 import { withIdentityStore } from './db/client';
-import { getAuditRelayStub, getLoginRotationStub } from './dos/stubs';
+import {
+  getAuditRelayStub,
+  getKeySetShardStub,
+  getLoginRotationStub,
+  KEY_SET_SHARD_COUNT,
+} from './dos/stubs';
 import { readConfig, type Env, type UtsConfig } from './env';
 import { identityStoreBinding } from './grants/binding';
 import { retainNotices, sweepNotices } from './notices/dispatch';
@@ -9,6 +15,7 @@ import { type NoticesAccess, noticesAccess } from './notices/store';
 import { readUtsSecrets } from './secrets';
 import { noticeEmailTransport, platformFetch } from './signin/email/delivery';
 import { type MailSettings, logMisconfigured, mailSettingsFor } from './signin/providers/config';
+import { KEY_SET_ACTIVE_SHARD_COUNT } from './signer-keys';
 
 /** Arms each shard's relay object; logs `uts.audit_relay.not_started` for one that failed or refused. */
 export async function startRelays(env: Env, config: UtsConfig): Promise<void> {
@@ -68,6 +75,31 @@ export async function loginRotationStep(env: Env, config: UtsConfig): Promise<vo
 }
 
 /**
+ * The parked key-set shard the top of this hour refreshes, or null outside the top of an hour.
+ * Isolates concentrate on cohort shards 0-1 (`KEY_SET_ACTIVE_SHARD_COUNT`); this rotation gives
+ * each parked shard 2-7 one refresh per 6 hours, keeping every shard's stored held keys inside
+ * the 24-hour fallback window without steady-state reads.
+ */
+export function parkedKeySetShardForMinute(nowMs: number): number | null {
+  if (Math.floor(nowMs / 60_000) % 60 !== 0) return null;
+  return (
+    KEY_SET_ACTIVE_SHARD_COUNT +
+    (Math.floor(nowMs / 3_600_000) % (KEY_SET_SHARD_COUNT - KEY_SET_ACTIVE_SHARD_COUNT))
+  );
+}
+
+/** Refreshes the parked shard due this hour, if any; a no-op in every other minute. */
+export async function refreshParkedKeySetShard(
+  env: Env,
+  config: UtsConfig,
+  nowMs: number
+): Promise<void> {
+  const shard = parkedKeySetShardForMinute(nowMs);
+  if (shard === null) return;
+  await plainRpcResult(getKeySetShardStub(env, config, shard).signerKeys());
+}
+
+/**
  * The minute cron: keeps the 8 shard relays running; on one connection ends long transactions,
  * maintains audit partitions, OAuth rows and sign-in rows, and raises the relay-lag alert
  * (`src/audit/maintenance.ts`); then runs the notice step (`noticeStep`), whose claim and finish
@@ -96,4 +128,5 @@ export async function scheduled(
     )
   );
   await step('login_rotation', () => loginRotationStep(env, config));
+  await step('keyset_parked_shard', () => refreshParkedKeySetShard(env, config, Date.now()));
 }

@@ -455,6 +455,7 @@ import {
   routeView,
   writeRoute,
   type RouteContext,
+  type RouteDatabase,
   type RouteGrantIssue,
   type RoutePreparationProgress,
   type RouteRecord,
@@ -947,6 +948,443 @@ type SessionSyncIncarnation = {
   wrapperInstanceID: string;
   incarnationSeq: number;
 };
+
+/** What the session peers read besides storage. Each is read when it is used. */
+type SessionPeerReads = {
+  timers(): SandboxTimers;
+  allocation(): Promise<AllocationState>;
+  /** The chat's Session DO, or null when this Worker has no binding for it. */
+  peerFor(
+    ownerId: string,
+    sessionId: string,
+    options?: DurableObjectNamespaceGetDurableObjectOptions
+  ): ControlPlaneSessionPeer | null;
+};
+
+/**
+ * How this sandbox reaches its chats' Session DOs: the owner that names them, notifications and
+ * their retries, workspace stops replayed until a chat acknowledges them, and Session Sync lease
+ * binds for the connected runtime incarnation.
+ */
+function createSessionPeers(
+  ctx: Pick<DurableObjectState, 'storage' | 'waitUntil'>,
+  db: RouteDatabase,
+  sandboxId: string,
+  reads: SessionPeerReads
+) {
+  const storage = ctx.storage;
+
+  function pendingWorkspaceStopKey(sessionId: string): string {
+    return `${PENDING_WORKSPACE_STOP_PREFIX}${sessionId}`;
+  }
+
+  function workspaceStopRetryMs(): number {
+    return Math.max(1, reads.timers().sessionNotifyDeadlineMs);
+  }
+
+  function rememberPendingWorkspaceStop(
+    sessionId: string,
+    payload: ControlPlaneWorkspaceStoppedPayload
+  ): void {
+    storage.kv.put(pendingWorkspaceStopKey(sessionId), {
+      payload,
+      dueAt: Date.now() + workspaceStopRetryMs(),
+    } satisfies PendingWorkspaceStopRecord);
+  }
+
+  function ackPendingWorkspaceStop(
+    sessionId: string,
+    payload: ControlPlaneWorkspaceStoppedPayload
+  ): void {
+    const key = pendingWorkspaceStopKey(sessionId);
+    const stored = pendingWorkspaceStopRecordSchema.safeParse(storage.kv.get<unknown>(key));
+    if (!stored.success) return;
+    if (
+      stored.data.payload.stopEpoch !== payload.stopEpoch ||
+      stored.data.payload.attemptId !== payload.attemptId
+    ) {
+      return;
+    }
+    storage.kv.delete(key);
+  }
+
+  function pendingWorkspaceStops(): Array<{
+    key: string;
+    sessionId: string;
+    record: PendingWorkspaceStopRecord;
+  }> {
+    const entries: Array<{ key: string; sessionId: string; record: PendingWorkspaceStopRecord }> =
+      [];
+    const invalidKeys: string[] = [];
+    for (const [key, value] of storage.kv.list<unknown>({
+      prefix: PENDING_WORKSPACE_STOP_PREFIX,
+    })) {
+      const stored = pendingWorkspaceStopRecordSchema.safeParse(value);
+      if (!stored.success) {
+        invalidKeys.push(key);
+        continue;
+      }
+      entries.push({
+        key,
+        sessionId: key.slice(PENDING_WORKSPACE_STOP_PREFIX.length),
+        record: stored.data,
+      });
+    }
+    for (const key of invalidKeys) storage.kv.delete(key);
+    return entries;
+  }
+
+  function redispatchPendingWorkspaceStops(now = Date.now()): void {
+    for (const entry of pendingWorkspaceStops()) {
+      if (entry.record.dueAt > now) continue;
+      notifications.enqueue(entry.sessionId, {
+        kind: 'workspace_stopped',
+        payload: entry.record.payload,
+      });
+      storage.kv.put(entry.key, {
+        payload: entry.record.payload,
+        dueAt: now + workspaceStopRetryMs(),
+      } satisfies PendingWorkspaceStopRecord);
+    }
+  }
+
+  function earliestPendingWorkspaceStopAt(): number | null {
+    let earliest: number | null = null;
+    for (const entry of pendingWorkspaceStops()) {
+      if (earliest === null || entry.record.dueAt < earliest) earliest = entry.record.dueAt;
+    }
+    return earliest;
+  }
+
+  function forwardEvents(
+    frame: Extract<ControlPlaneWrapperFrame, { type: 'session.events' }>,
+    current: boolean
+  ): void {
+    if (!current) return;
+    for (const event of frame.events) {
+      if (event.type !== 'error' || event.properties.fatal !== false) continue;
+      const reason = gitLabReviewRecoveryWarningSchema.safeParse(
+        event.properties.gitLabReviewRecoveryWarning
+      );
+      if (reason.success) {
+        const provider = reviewPublicationRecoveryProviderSchema.safeParse(
+          event.properties.reviewPublicationRecoveryProvider
+        );
+        logger
+          .withFields({
+            event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
+            reason: reason.data,
+          })
+          .warn('Review publication recovery warning');
+      }
+    }
+    const events = frame.events.filter(event => {
+      if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
+      logReviewPublicationResult(frame.sessionId, event.properties);
+      return false;
+    });
+    if (events.length === 0) return;
+    notifications.enqueue(frame.sessionId, {
+      kind: 'events',
+      payload: { events },
+    });
+  }
+
+  /**
+   * Logs one GitHub code-review publication decision. The wrapper's event is
+   * telemetry only: it is dropped before forwarding, so a review session never
+   * shows it, and its strict schema keeps free text and identifiers out. A
+   * rejected payload logs its own stable event, never the payload or reason.
+   */
+  function logReviewPublicationResult(
+    sessionId: string,
+    properties: Record<string, unknown>
+  ): void {
+    const result = codeReviewPublicationResultSchema.safeParse(properties);
+    if (!result.success) {
+      logger
+        .withFields({
+          event: 'code_review_github_publication_result_invalid',
+          sessionId,
+        })
+        .warn('GitHub review publication result rejected');
+      return;
+    }
+    const fields = {
+      event: 'code_review_github_publication_result',
+      sessionId,
+      signal: result.data.signal,
+      recovery: result.data.recovery,
+      ...(result.data.errorCode === undefined ? {} : { errorCode: result.data.errorCode }),
+    };
+    if (result.data.signal === 'verified') {
+      logger.withFields(fields).info('GitHub review publication verified');
+    } else {
+      logger.withFields(fields).warn('GitHub review publication not verified');
+    }
+  }
+
+  function forwardOutcome(
+    frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
+    current: boolean
+  ): void {
+    if (!current) return;
+    const { type: _type, ...outcome } = frame;
+    notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
+  }
+
+  /**
+   * The ordered incarnation for the current allocation and wrapper. A new pair takes the next
+   * sequence and is persisted before any Session DO sees it; a reconnect of the same wrapper keeps
+   * the sequence, because it is the same runtime incarnation.
+   */
+  function sessionSyncIncarnation(state: AllocationState): SessionSyncIncarnation | null {
+    const { allocationId, wrapperId } = state;
+    if (allocationId === null || wrapperId === null) return null;
+    const stored = storage.kv.get<SessionSyncIncarnation>(SESSION_SYNC_INCARNATION_KEY);
+    if (
+      stored !== undefined &&
+      stored.allocationID === allocationId &&
+      stored.wrapperInstanceID === wrapperId
+    ) {
+      return stored;
+    }
+    const next: SessionSyncIncarnation = {
+      allocationID: allocationId,
+      wrapperInstanceID: wrapperId,
+      incarnationSeq: (stored?.incarnationSeq ?? 0) + 1,
+    };
+    storage.kv.put(SESSION_SYNC_INCARNATION_KEY, next);
+    return next;
+  }
+
+  /**
+   * Asks every chat in this sandbox to bind Session Sync's producer lease to the connected
+   * incarnation. A chat whose lease already matches answers without I/O; the first hello after a
+   * recreation or a wrapper restart commits the transition. A failed chat is recorded and does not
+   * stop the sandbox: its uploads stay fenced until a later route prepare or grant resolution
+   * retries through the same ordered bind.
+   */
+  async function ensureSessionSyncLeases(state: AllocationState): Promise<void> {
+    const incarnation = sessionSyncIncarnation(state);
+    if (incarnation === null) return;
+    const ownerId = await readStoredOwner(storage);
+    if (ownerId === null) return;
+    const routes = await listRoutes(db);
+    // One shared deadline for the whole hello: a multi-chat worktree binds its chats with
+    // bounded concurrency, and a slow Session Sync cannot delay readiness by one timeout per
+    // chat. A route not reached in time stays unbound and retries on its next upload.
+    const { skipped } = await bindWithinDeadline({
+      items: routes,
+      deadlineAt: Date.now() + SESSION_SYNC_LEASE_BIND_MS,
+      bind: (route, timeoutMs) =>
+        bindSessionLease(ownerId, route.sessionId, incarnation, timeoutMs),
+    });
+    if (skipped > 0) {
+      logger
+        .withFields({
+          logTag: 'session_sync_lease_bind_deadline',
+          allocationId: incarnation.allocationID,
+          skipped,
+          routeCount: routes.length,
+        })
+        .info('Session Sync lease binds left for later uploads after the hello deadline');
+    }
+  }
+
+  async function bindSessionLease(
+    ownerId: string,
+    sessionId: string,
+    incarnation: SessionSyncIncarnation,
+    timeoutMs = SESSION_SYNC_LEASE_BIND_MS
+  ): Promise<HostedLeaseDecision> {
+    const peer = reads.peerFor(ownerId, sessionId);
+    if (peer === null) return { kind: 'unavailable', code: 'peer_unavailable' };
+    try {
+      const decision = await withTimeout(
+        peer.ensureHostedLease(incarnation),
+        timeoutMs,
+        'Session Sync lease bind timed out'
+      );
+      if (decision.kind === 'unavailable') {
+        logger
+          .withFields({
+            logTag: 'session_sync_lease_advance_failed',
+            sessionId,
+            allocationId: incarnation.allocationID,
+            code: decision.code,
+          })
+          .warn('Session Sync lease bind failed; the next attempt retries');
+      }
+      return decision;
+    } catch (error) {
+      logger
+        .withFields({
+          logTag: 'session_sync_lease_advance_failed',
+          sessionId,
+          allocationId: incarnation.allocationID,
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+        .warn('Session Sync lease bind failed; the next attempt retries');
+      return { kind: 'unavailable', code: 'bind_failed' };
+    }
+  }
+
+  /**
+   * Binds one chat's lease with the Sandbox DO's OWN current incarnation. The upload
+   * authorization asks for this when no lease is bound yet, so a paused caller can never name the
+   * incarnation that gets committed.
+   */
+  async function ensureSessionSyncLeaseForSession(
+    sessionId: string
+  ): Promise<SessionSyncLeaseBindResult> {
+    if (!SESSION_SYNC_SESSION_ID.test(sessionId)) return { kind: 'unavailable' };
+    const ownerId = await readStoredOwner(storage);
+    if (ownerId === null) return { kind: 'unavailable' };
+    const incarnation = sessionSyncIncarnation(await reads.allocation());
+    if (incarnation === null) return { kind: 'unavailable' };
+    const decision = await bindSessionLease(ownerId, sessionId, incarnation);
+    if (decision.kind === 'unavailable') return { kind: 'unavailable' };
+    if (decision.kind === 'stale_incarnation') return { kind: 'stale_incarnation' };
+    if (decision.kind === 'not_hosted') {
+      return {
+        kind: 'not_hosted',
+        allocationID: incarnation.allocationID,
+        wrapperInstanceID: incarnation.wrapperInstanceID,
+      };
+    }
+    return {
+      kind: 'bound',
+      allocationID: incarnation.allocationID,
+      wrapperInstanceID: incarnation.wrapperInstanceID,
+      producerEpoch: decision.producerEpoch,
+    };
+  }
+
+  async function notifySession(
+    sessionId: string,
+    notification: SandboxNotification,
+    deadlineAt: number,
+    signal: AbortSignal
+  ): Promise<void> {
+    // One owner per sandbox (B3 review 5), stored on first prepare/registration.
+    // The Session DO name is `ownerId:sessionId`, so resolve that stored owner
+    // here rather than the bare session id.
+    const ownerId = await readStoredOwner(storage);
+    if (Date.now() >= deadlineAt || signal.aborted) throw new Error('Notification expired');
+    if (ownerId === null) throw new Error('Notification owner unavailable');
+    const peer = reads.peerFor(ownerId, sessionId);
+    if (peer === null) throw new Error('Notification peer unavailable');
+    // A transcript batch carries the delivery identity its dispatcher pinned on
+    // the first send, so a retry is deduplicated by the Session DO receipt.
+    await withCallScope({ deadlineAt, signal }, async () => {
+      const target =
+        reads.peerFor(ownerId, sessionId, {
+          retry: stubRetryForDeadline(deadlineAt),
+        }) ?? peer;
+      switch (notification.kind) {
+        case 'events':
+          return target.onEvents(notification.payload);
+        case 'route':
+          return target.onRoute(notification.payload);
+        case 'outcome': {
+          // The first RPC argument is the merge-base outcome, byte-for-byte.
+          // The bounded subtype travels as the optional second argument, which
+          // a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, ...outcome } = notification.payload;
+          return assistantUnknownSubtype === undefined
+            ? target.onOutcome(outcome)
+            : target.onOutcome(outcome, { assistantUnknownSubtype });
+        }
+        case 'workspace_stopped':
+          return target.onWorkspaceStopped(notification.payload);
+        case 'worktree_changes':
+          return target.onWorktreeChangesReady(notification.payload).then(subscribed => {
+            // A deleted or moved session leaves; a later read subscribes it again.
+            if (subscribed === false) {
+              storage.kv.delete(worktreeSubscriberKey(notification.payload.worktreeId, sessionId));
+            }
+          });
+        case 'workspace_artifacts':
+          return target.onWorkspaceArtifactsChanged(notification.payload);
+      }
+    });
+  }
+
+  const notifications = createSandboxNotificationDispatcher({
+    budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
+    send: async (sessionId, notification, deadlineAt, signal) => {
+      await notifySession(sessionId, notification, deadlineAt, signal);
+      if (notification.kind === 'workspace_stopped') {
+        ackPendingWorkspaceStop(sessionId, notification.payload);
+      }
+    },
+    waitUntil: work => ctx.waitUntil(work),
+    diagnostic: loss => logger.withFields({ sandboxId, ...loss }).warn('Sandbox notification loss'),
+    retry: sample =>
+      logger
+        .withFields({
+          sandboxId,
+          event: 'sandbox_notification_retry',
+          ...sample,
+        })
+        .warn('Sandbox notification retry'),
+  });
+
+  return {
+    /** Stores the sandbox owner on first use and rejects a different one. */
+    async claimOwner(userId: string): Promise<void> {
+      const normalized = userId.trim();
+      if (normalized.length === 0) throw new Error('Sandbox owner is required');
+      const stored = await readStoredOwner(storage);
+      if (stored !== null) {
+        if (stored !== normalized) throw new Error('Sandbox owner mismatch');
+        return;
+      }
+      await storage.put(OWNER_KEY, normalized);
+    },
+    /** The sandbox owner, the first half of every Session DO name; null before the first claim. */
+    owner: (): Promise<string | null> => readStoredOwner(storage),
+    notify: (sessionId: string, notification: SandboxNotification): void =>
+      notifications.enqueue(sessionId, notification),
+    /** Drops what is still queued for a chat that leaves this sandbox. */
+    retire: (sessionId: string): void => notifications.retire(sessionId),
+    /** Counts events the wrapper dropped before they reached this sandbox. */
+    wrapperDropped: (count: number): void => notifications.wrapperDropped(count),
+    forwardEvents,
+    forwardOutcome,
+    /**
+     * Keeps a chat's workspace stop until its Session DO acknowledges this epoch and attempt; call
+     * before the chat's route goes.
+     */
+    rememberStop: rememberPendingWorkspaceStop,
+    redispatchStops: redispatchPendingWorkspaceStops,
+    nextStopAt: earliestPendingWorkspaceStopAt,
+    bindLeases: ensureSessionSyncLeases,
+    /** Binds one chat that joined a live sandbox to the current incarnation. */
+    async bindLease(sessionId: string, state: AllocationState): Promise<void> {
+      const incarnation = sessionSyncIncarnation(state);
+      if (incarnation !== null) {
+        const ownerId = await readStoredOwner(storage);
+        if (ownerId !== null) await bindSessionLease(ownerId, sessionId, incarnation);
+      }
+    },
+    leaseFor: ensureSessionSyncLeaseForSession,
+  };
+}
+
+/** The chat's Session DO, named `ownerId:sessionId`, or null when this Worker has no binding. */
+function resolveSessionPeer(
+  env: Env,
+  ownerId: string,
+  sessionId: string,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
+): ControlPlaneSessionPeer | null {
+  const namespace = sandboxSessionPeerNamespace<ControlPlaneSessionPeer>(env);
+  return namespace === undefined
+    ? null
+    : namespace.getByName(sessionDoName(ownerId, sessionId), options);
+}
 type ReadyRuntimeRetryRoute = { sessionId: string; deadline: number };
 type ReadyRuntimeRetry = {
   connectionId: string;
@@ -1315,7 +1753,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     sessionId: string,
     options?: DurableObjectNamespaceGetDurableObjectOptions
   ) => ControlPlaneSessionPeer | null = (ownerId, sessionId, options) =>
-    this.resolveSessionPeer(ownerId, sessionId, options);
+    resolveSessionPeer(this.env, ownerId, sessionId, options);
   /**
    * Issues the workspace MCP credential through the workspace authority. The
    * default resolves the workspace Durable Object; tests inject a fake.
@@ -1447,11 +1885,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     worktreeChanges: {
       purge: (worktreeId: string) => this.worktreeChanges.purge(worktreeId),
     },
-    sessions: {
-      claimOwner: (userId: string) => this.initializeOwner(userId),
-      owner: () => this.requireOwner(),
-      retire: (sessionId: string) => this.notifications.retire(sessionId),
-    },
+    sessions: createSessionPeers(this.ctx, this.db, this.sandboxId, {
+      timers: () => this.sandboxTimers(),
+      allocation: () => this.readAllocation(),
+      peerFor: (ownerId, sessionId, options) => this.sessionPeerFor(ownerId, sessionId, options),
+    }),
     launch: {
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
     },
@@ -1469,27 +1907,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),
     },
   };
-
-  private readonly notifications = createSandboxNotificationDispatcher({
-    budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
-    send: async (sessionId, notification, deadlineAt, signal) => {
-      await this.notifySession(sessionId, notification, deadlineAt, signal);
-      if (notification.kind === 'workspace_stopped') {
-        this.ackPendingWorkspaceStop(sessionId, notification.payload);
-      }
-    },
-    waitUntil: work => this.ctx.waitUntil(work),
-    diagnostic: loss =>
-      logger.withFields({ sandboxId: this.sandboxId, ...loss }).warn('Sandbox notification loss'),
-    retry: sample =>
-      logger
-        .withFields({
-          sandboxId: this.sandboxId,
-          event: 'sandbox_notification_retry',
-          ...sample,
-        })
-        .warn('Sandbox notification retry'),
-  });
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -1518,7 +1935,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const billing = pin?.billing ? sentryIdentityFromBilling(pin.billing) : undefined;
     return {
       userId:
-        (await readStoredOwner(this.ctx.storage).catch(() => null)) ??
+        (await this.owners.sessions.owner().catch(() => null)) ??
         billing?.userId ??
         pin?.byoc?.userId,
       orgId:
@@ -1828,10 +2245,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
         };
         // Persist before the route disappears; the alarm replays until the
         // Session DO acknowledges this exact epoch/attempt.
-        this.rememberPendingWorkspaceStop(route.sessionId, payload);
-        this.notifications.retire(route.sessionId);
+        this.owners.sessions.rememberStop(route.sessionId, payload);
+        this.owners.sessions.retire(route.sessionId);
         await deleteRoute(this.db, this.ctx.storage.kv, route.sessionId);
-        this.notifications.enqueue(route.sessionId, {
+        this.owners.sessions.notify(route.sessionId, {
           kind: 'workspace_stopped',
           payload,
         });
@@ -1853,90 +2270,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     });
-  }
-
-  private pendingWorkspaceStopKey(sessionId: string): string {
-    return `${PENDING_WORKSPACE_STOP_PREFIX}${sessionId}`;
-  }
-
-  private workspaceStopRetryMs(): number {
-    return Math.max(1, this.sandboxTimers().sessionNotifyDeadlineMs);
-  }
-
-  private rememberPendingWorkspaceStop(
-    sessionId: string,
-    payload: ControlPlaneWorkspaceStoppedPayload
-  ): void {
-    this.ctx.storage.kv.put(this.pendingWorkspaceStopKey(sessionId), {
-      payload,
-      dueAt: Date.now() + this.workspaceStopRetryMs(),
-    } satisfies PendingWorkspaceStopRecord);
-  }
-
-  private ackPendingWorkspaceStop(
-    sessionId: string,
-    payload: ControlPlaneWorkspaceStoppedPayload
-  ): void {
-    const key = this.pendingWorkspaceStopKey(sessionId);
-    const stored = pendingWorkspaceStopRecordSchema.safeParse(
-      this.ctx.storage.kv.get<unknown>(key)
-    );
-    if (!stored.success) return;
-    if (
-      stored.data.payload.stopEpoch !== payload.stopEpoch ||
-      stored.data.payload.attemptId !== payload.attemptId
-    ) {
-      return;
-    }
-    this.ctx.storage.kv.delete(key);
-  }
-
-  private pendingWorkspaceStops(): Array<{
-    key: string;
-    sessionId: string;
-    record: PendingWorkspaceStopRecord;
-  }> {
-    const entries: Array<{ key: string; sessionId: string; record: PendingWorkspaceStopRecord }> =
-      [];
-    const invalidKeys: string[] = [];
-    for (const [key, value] of this.ctx.storage.kv.list<unknown>({
-      prefix: PENDING_WORKSPACE_STOP_PREFIX,
-    })) {
-      const stored = pendingWorkspaceStopRecordSchema.safeParse(value);
-      if (!stored.success) {
-        invalidKeys.push(key);
-        continue;
-      }
-      entries.push({
-        key,
-        sessionId: key.slice(PENDING_WORKSPACE_STOP_PREFIX.length),
-        record: stored.data,
-      });
-    }
-    for (const key of invalidKeys) this.ctx.storage.kv.delete(key);
-    return entries;
-  }
-
-  private redispatchPendingWorkspaceStops(now = Date.now()): void {
-    for (const entry of this.pendingWorkspaceStops()) {
-      if (entry.record.dueAt > now) continue;
-      this.notifications.enqueue(entry.sessionId, {
-        kind: 'workspace_stopped',
-        payload: entry.record.payload,
-      });
-      this.ctx.storage.kv.put(entry.key, {
-        payload: entry.record.payload,
-        dueAt: now + this.workspaceStopRetryMs(),
-      } satisfies PendingWorkspaceStopRecord);
-    }
-  }
-
-  private earliestPendingWorkspaceStopAt(): number | null {
-    let earliest: number | null = null;
-    for (const entry of this.pendingWorkspaceStops()) {
-      if (earliest === null || entry.record.dueAt < earliest) earliest = entry.record.dueAt;
-    }
-    return earliest;
   }
 
   async answer(payload: ControlPlaneAnswerPayload): Promise<ControlPlaneDispatchResult> {
@@ -1979,7 +2312,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * a proven organization revocation both run this.
    */
   private async retireRoute(sessionId: string): Promise<void> {
-    this.notifications.retire(sessionId);
+    this.owners.sessions.retire(sessionId);
     await forgetCommandFailureNote(this.ctx.storage, sessionId);
     this.owners.snapshots.fence('release', sessionId);
     const released = await readRoute(this.db, sessionId);
@@ -2164,7 +2497,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
     }
     for (const sessionId of sessionIds) {
-      this.notifications.enqueue(sessionId, {
+      this.owners.sessions.notify(sessionId, {
         kind: 'worktree_changes',
         payload: { worktreeId, revision },
       });
@@ -2173,7 +2506,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async notifyWorkspaceArtifactsChanged(revision: number): Promise<void> {
     for (const route of await listRoutes(this.db)) {
-      this.notifications.enqueue(route.sessionId, {
+      this.owners.sessions.notify(route.sessionId, {
         kind: 'workspace_artifacts',
         payload: { revision },
       });
@@ -2405,7 +2738,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async previewTarget(scope: PreviewSandboxScope): Promise<PreviewTargetResult> {
     await this.initialized;
-    if ((await this.requireOwner()) !== scope.ownerId) return { status: 'not_running' };
+    if ((await this.owners.sessions.owner()) !== scope.ownerId) return { status: 'not_running' };
     const workspace = readWorkspaceSpec(this.db);
     const workspaceOwned = workspace !== null && isSandboxV1Workspace(workspace);
     if (workspaceOwned) {
@@ -2853,7 +3186,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const allocation = await this.readAllocation();
     return {
       sandboxId: this.sandboxId,
-      ownerId: await this.requireOwner(),
+      ownerId: await this.owners.sessions.owner(),
       provider: this.currentProvider(),
       containmentEnabled: this.credentialContainmentEnabled(),
       allocation,
@@ -2923,7 +3256,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return null;
         }
         const fence = { ...currentFence, ...origin };
-        const owner = await this.requireOwner();
+        const owner = await this.owners.sessions.owner();
         if (owner === null || owner !== input.ownerId) return null;
         const route = await readRoute(this.db, input.sessionId);
         if (route?.state === 'failed') return null;
@@ -3044,7 +3377,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             storage: this.ctx.storage.kv,
             env: this.env,
             ctx: this.ctx,
-            owner: { userId: (await this.requireOwner()) ?? undefined },
+            owner: { userId: (await this.owners.sessions.owner()) ?? undefined },
             provider,
             allocationId: fence.allocationId,
             outboundId: this.outboundContainerIdFor(),
@@ -3179,7 +3512,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       throw new Error('Invalid runtime credential proxy handle');
     }
     return this.enqueue(async () => {
-      const owner = await this.requireOwner();
+      const owner = await this.owners.sessions.owner();
       if (owner === null || owner !== input.ownerId) {
         throw new Error('Sandbox owner mismatch');
       }
@@ -3279,7 +3612,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       : verifyRuntimeCredentialProxyHandleWithSecret(workerSecret, input.handle);
     if (!claims) return { type: 'denied' };
     const admittedIssuer = utsHandle ? 'uts' : 'legacy';
-    const owner = await this.requireOwner();
+    const owner = await this.owners.sessions.owner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
     const fence = this.runtimeProxyFenceFor(await this.readAllocation());
     if (fence === null || !runtimeProxyClaimsMatchFence(claims, fence)) return { type: 'denied' };
@@ -3411,7 +3744,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<void> {
     await this.initialized;
     await this.enqueue(async () => {
-      const owner = await this.requireOwner();
+      const owner = await this.owners.sessions.owner();
       if (owner === null || owner !== input.ownerId) {
         throw new Error('Sandbox owner mismatch');
       }
@@ -3643,7 +3976,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           );
           await this.runAlarmObligation(
             SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
-            async () => this.redispatchPendingWorkspaceStops()
+            async () => this.owners.sessions.redispatchStops()
           );
           let state = await this.readAllocation();
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.providerDeadline, async () => {
@@ -3876,7 +4209,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       for (const route of routes) {
         if (route.state === 'failed') continue;
-        this.notifications.enqueue(route.session_id, {
+        this.owners.sessions.notify(route.session_id, {
           kind: 'route',
           payload: {
             state: route.state === 'ready' ? 'lost' : 'failed',
@@ -4237,7 +4570,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (socket !== null) this.trySendFrame(socket, { type: 'session.release', sessionId });
       },
       notify: async (sessionId, update) => {
-        this.notifications.enqueue(sessionId, {
+        this.owners.sessions.notify(sessionId, {
           kind: 'route',
           payload:
             update.state === 'workspace-preparation-settled'
@@ -4298,7 +4631,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     // Sandbox owner admission (B3 review 5): the first prepare names the owner;
     // a later prepare for a different owner is rejected, not silently accepted.
-    await this.initializeOwner(source.userId);
+    await this.owners.sessions.claimOwner(source.userId);
     let state = await this.readAllocation();
     if (state.kind === 'connected' || state.kind === 'disconnected')
       this.owners.snapshots.fence('preparation', spec.sessionId);
@@ -4395,7 +4728,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       source.scopeId ?? spec.sessionId
     );
     if (deletionJournal !== undefined && !deletionJournal.completed) {
-      this.notifications.retire(spec.sessionId);
+      this.owners.sessions.retire(spec.sessionId);
       await deleteRoute(this.db, this.ctx.storage.kv, spec.sessionId);
       return {
         state: 'failed',
@@ -4513,11 +4846,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // A chat attached to an already live sandbox joins the current Session Sync incarnation
       // now; the `hello` hook only covers the routes that existed when the wrapper connected.
       if (state.kind === 'connected' || state.kind === 'disconnected') {
-        const incarnation = this.sessionSyncIncarnation(state);
-        if (incarnation !== null) {
-          const ownerId = await this.requireOwner();
-          if (ownerId !== null) await this.bindSessionLease(ownerId, route.sessionId, incarnation);
-        }
+        await this.owners.sessions.bindLease(route.sessionId, state);
       }
     }
     return this.withContainer(
@@ -4557,22 +4886,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         .warn('Sandbox runtime metadata could not be projected; the route is unaffected');
       return view;
     }
-  }
-
-  /** Stores the sandbox owner on first use and rejects a different one. */
-  private async initializeOwner(userId: string): Promise<void> {
-    const normalized = userId.trim();
-    if (normalized.length === 0) throw new Error('Sandbox owner is required');
-    const stored = await readStoredOwner(this.ctx.storage);
-    if (stored !== null) {
-      if (stored !== normalized) throw new Error('Sandbox owner mismatch');
-      return;
-    }
-    await this.ctx.storage.put(OWNER_KEY, normalized);
-  }
-
-  private requireOwner(): Promise<string | null> {
-    return readStoredOwner(this.ctx.storage);
   }
 
   private async issueRouteGrant(
@@ -5115,7 +5428,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       canonical.exp - now < this.sandboxTimers().credentialGrantReissueBelowMs;
     if (canonical !== null && !nearExpiry && !forceRotation) return { grant, adopted: true };
 
-    const ownerId = await this.requireOwner();
+    const ownerId = await this.owners.sessions.owner();
     if (ownerId === null) return { grant, adopted: true };
     const canonicalIssuerSessionId = canonical?.issuerSessionId ?? null;
     const routes = await listRoutes(this.db);
@@ -5612,7 +5925,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // Commit the Session Sync producer lease for this verified runtime incarnation before any
       // route reports ready, so the new wrapper's first upload already carries the new epoch and
       // writes admitted for the old wrapper are fenced.
-      await this.ensureSessionSyncLeases(next);
+      await this.owners.sessions.bindLeases(next);
       await onWrapperConnected(this.routeContext(next), restarted);
       if (
         this.env.RUNTIME_HANDLE_ISSUER === 'uts' &&
@@ -5716,80 +6029,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } else {
       await this.armAlarm(next);
     }
-  }
-
-  private forwardEvents(
-    frame: Extract<ControlPlaneWrapperFrame, { type: 'session.events' }>,
-    current: boolean
-  ): void {
-    if (!current) return;
-    for (const event of frame.events) {
-      if (event.type !== 'error' || event.properties.fatal !== false) continue;
-      const reason = gitLabReviewRecoveryWarningSchema.safeParse(
-        event.properties.gitLabReviewRecoveryWarning
-      );
-      if (reason.success) {
-        const provider = reviewPublicationRecoveryProviderSchema.safeParse(
-          event.properties.reviewPublicationRecoveryProvider
-        );
-        logger
-          .withFields({
-            event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
-            reason: reason.data,
-          })
-          .warn('Review publication recovery warning');
-      }
-    }
-    const events = frame.events.filter(event => {
-      if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
-      this.logReviewPublicationResult(frame.sessionId, event.properties);
-      return false;
-    });
-    if (events.length === 0) return;
-    this.notifications.enqueue(frame.sessionId, {
-      kind: 'events',
-      payload: { events },
-    });
-  }
-
-  /**
-   * Logs one GitHub code-review publication decision. The wrapper's event is
-   * telemetry only: it is dropped before forwarding, so a review session never
-   * shows it, and its strict schema keeps free text and identifiers out. A
-   * rejected payload logs its own stable event, never the payload or reason.
-   */
-  private logReviewPublicationResult(sessionId: string, properties: Record<string, unknown>): void {
-    const result = codeReviewPublicationResultSchema.safeParse(properties);
-    if (!result.success) {
-      logger
-        .withFields({
-          event: 'code_review_github_publication_result_invalid',
-          sessionId,
-        })
-        .warn('GitHub review publication result rejected');
-      return;
-    }
-    const fields = {
-      event: 'code_review_github_publication_result',
-      sessionId,
-      signal: result.data.signal,
-      recovery: result.data.recovery,
-      ...(result.data.errorCode === undefined ? {} : { errorCode: result.data.errorCode }),
-    };
-    if (result.data.signal === 'verified') {
-      logger.withFields(fields).info('GitHub review publication verified');
-    } else {
-      logger.withFields(fields).warn('GitHub review publication not verified');
-    }
-  }
-
-  private forwardOutcome(
-    frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
-    current: boolean
-  ): void {
-    if (!current) return;
-    const { type: _type, ...outcome } = frame;
-    this.notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
   }
 
   /**
@@ -6089,7 +6328,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (route.grant === null || route.grant.kilo.runtimeProxy === undefined) return;
       // One owner per sandbox (B3 review 5), stored on first prepare/registration;
       // the Session DO name is `ownerId:sessionId`.
-      const ownerId = await this.requireOwner();
+      const ownerId = await this.owners.sessions.owner();
       const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, sessionId);
       const fence = this.runtimeProxyFenceFor(await this.readAllocation());
 
@@ -6175,7 +6414,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<ReadyRuntimeRetryRoute[]> {
     const fence = this.runtimeProxyFenceFor(state);
     if (fence === null) return [];
-    const ownerId = await this.requireOwner();
+    const ownerId = await this.owners.sessions.owner();
     if (ownerId === null) return [];
     const nextRetry: ReadyRuntimeRetryRoute[] = [];
     const deadlines = retry && new Map(retry.map(route => [route.sessionId, route.deadline]));
@@ -6733,7 +6972,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const binding = this.workspaceMcpBinding(route);
     if (binding === null) return undefined;
     try {
-      const ownerId = await this.requireOwner();
+      const ownerId = await this.owners.sessions.owner();
       if (ownerId === null || ownerId !== binding.ownerId) return undefined;
       return await withTimeout(
         this.cloudAgentMcpGrantFor(ownerId, binding),
@@ -6808,7 +7047,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     stopEpoch: Promise<number>
   ): Promise<void> {
     try {
-      const ownerId = await this.requireOwner();
+      const ownerId = await this.owners.sessions.owner();
       const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, route.sessionId);
       if (peer === null) return;
       await withTimeout(
@@ -6889,7 +7128,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       env: this.env,
       ctx: this.ctx,
       owner: {
-        userId: (await this.requireOwner()) ?? undefined,
+        userId: (await this.owners.sessions.owner()) ?? undefined,
         orgId: payer?.type === 'org' ? payer.id : pin?.byoc?.organizationId,
       },
       provider: this.currentProvider(),
@@ -6928,193 +7167,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * The ordered incarnation for the current allocation and wrapper. A new pair takes the next
-   * sequence and is persisted before any Session DO sees it; a reconnect of the same wrapper keeps
-   * the sequence, because it is the same runtime incarnation.
-   */
-  private sessionSyncIncarnation(state: AllocationState): SessionSyncIncarnation | null {
-    const { allocationId, wrapperId } = state;
-    if (allocationId === null || wrapperId === null) return null;
-    const stored = this.ctx.storage.kv.get<SessionSyncIncarnation>(SESSION_SYNC_INCARNATION_KEY);
-    if (
-      stored !== undefined &&
-      stored.allocationID === allocationId &&
-      stored.wrapperInstanceID === wrapperId
-    ) {
-      return stored;
-    }
-    const next: SessionSyncIncarnation = {
-      allocationID: allocationId,
-      wrapperInstanceID: wrapperId,
-      incarnationSeq: (stored?.incarnationSeq ?? 0) + 1,
-    };
-    this.ctx.storage.kv.put(SESSION_SYNC_INCARNATION_KEY, next);
-    return next;
-  }
-
-  /**
-   * Asks every chat in this sandbox to bind Session Sync's producer lease to the connected
-   * incarnation. A chat whose lease already matches answers without I/O; the first hello after a
-   * recreation or a wrapper restart commits the transition. A failed chat is recorded and does not
-   * stop the sandbox: its uploads stay fenced until a later route prepare or grant resolution
-   * retries through the same ordered bind.
-   */
-  private async ensureSessionSyncLeases(state: AllocationState): Promise<void> {
-    const incarnation = this.sessionSyncIncarnation(state);
-    if (incarnation === null) return;
-    const ownerId = await this.requireOwner();
-    if (ownerId === null) return;
-    const routes = await listRoutes(this.db);
-    // One shared deadline for the whole hello: a multi-chat worktree binds its chats with
-    // bounded concurrency, and a slow Session Sync cannot delay readiness by one timeout per
-    // chat. A route not reached in time stays unbound and retries on its next upload.
-    const { skipped } = await bindWithinDeadline({
-      items: routes,
-      deadlineAt: Date.now() + SESSION_SYNC_LEASE_BIND_MS,
-      bind: (route, timeoutMs) =>
-        this.bindSessionLease(ownerId, route.sessionId, incarnation, timeoutMs),
-    });
-    if (skipped > 0) {
-      logger
-        .withFields({
-          logTag: 'session_sync_lease_bind_deadline',
-          allocationId: incarnation.allocationID,
-          skipped,
-          routeCount: routes.length,
-        })
-        .info('Session Sync lease binds left for later uploads after the hello deadline');
-    }
-  }
-
-  private async bindSessionLease(
-    ownerId: string,
-    sessionId: string,
-    incarnation: SessionSyncIncarnation,
-    timeoutMs = SESSION_SYNC_LEASE_BIND_MS
-  ): Promise<HostedLeaseDecision> {
-    const peer = this.sessionPeerFor(ownerId, sessionId);
-    if (peer === null) return { kind: 'unavailable', code: 'peer_unavailable' };
-    try {
-      const decision = await withTimeout(
-        peer.ensureHostedLease(incarnation),
-        timeoutMs,
-        'Session Sync lease bind timed out'
-      );
-      if (decision.kind === 'unavailable') {
-        logger
-          .withFields({
-            logTag: 'session_sync_lease_advance_failed',
-            sessionId,
-            allocationId: incarnation.allocationID,
-            code: decision.code,
-          })
-          .warn('Session Sync lease bind failed; the next attempt retries');
-      }
-      return decision;
-    } catch (error) {
-      logger
-        .withFields({
-          logTag: 'session_sync_lease_advance_failed',
-          sessionId,
-          allocationId: incarnation.allocationID,
-          errorClass: error instanceof Error ? error.name : typeof error,
-        })
-        .warn('Session Sync lease bind failed; the next attempt retries');
-      return { kind: 'unavailable', code: 'bind_failed' };
-    }
-  }
-
-  /**
    * Binds one chat's lease with the Sandbox DO's OWN current incarnation. The upload
    * authorization asks for this when no lease is bound yet, so a paused caller can never name the
    * incarnation that gets committed.
    */
   async ensureSessionSyncLeaseForSession(sessionId: string): Promise<SessionSyncLeaseBindResult> {
     await this.initialized;
-    if (!SESSION_SYNC_SESSION_ID.test(sessionId)) return { kind: 'unavailable' };
-    const ownerId = await this.requireOwner();
-    if (ownerId === null) return { kind: 'unavailable' };
-    const incarnation = this.sessionSyncIncarnation(await this.readAllocation());
-    if (incarnation === null) return { kind: 'unavailable' };
-    const decision = await this.bindSessionLease(ownerId, sessionId, incarnation);
-    if (decision.kind === 'unavailable') return { kind: 'unavailable' };
-    if (decision.kind === 'stale_incarnation') return { kind: 'stale_incarnation' };
-    if (decision.kind === 'not_hosted') {
-      return {
-        kind: 'not_hosted',
-        allocationID: incarnation.allocationID,
-        wrapperInstanceID: incarnation.wrapperInstanceID,
-      };
-    }
-    return {
-      kind: 'bound',
-      allocationID: incarnation.allocationID,
-      wrapperInstanceID: incarnation.wrapperInstanceID,
-      producerEpoch: decision.producerEpoch,
-    };
-  }
-
-  private async notifySession(
-    sessionId: string,
-    notification: SandboxNotification,
-    deadlineAt: number,
-    signal: AbortSignal
-  ): Promise<void> {
-    // One owner per sandbox (B3 review 5), stored on first prepare/registration.
-    // The Session DO name is `ownerId:sessionId`, so resolve that stored owner
-    // here rather than the bare session id.
-    const ownerId = await this.requireOwner();
-    if (Date.now() >= deadlineAt || signal.aborted) throw new Error('Notification expired');
-    if (ownerId === null) throw new Error('Notification owner unavailable');
-    const peer = this.sessionPeerFor(ownerId, sessionId);
-    if (peer === null) throw new Error('Notification peer unavailable');
-    // A transcript batch carries the delivery identity its dispatcher pinned on
-    // the first send, so a retry is deduplicated by the Session DO receipt.
-    await withCallScope({ deadlineAt, signal }, async () => {
-      const target =
-        this.sessionPeerFor(ownerId, sessionId, {
-          retry: stubRetryForDeadline(deadlineAt),
-        }) ?? peer;
-      switch (notification.kind) {
-        case 'events':
-          return target.onEvents(notification.payload);
-        case 'route':
-          return target.onRoute(notification.payload);
-        case 'outcome': {
-          // The first RPC argument is the merge-base outcome, byte-for-byte.
-          // The bounded subtype travels as the optional second argument, which
-          // a Session DO from the merge base ignores.
-          const { assistantUnknownSubtype, ...outcome } = notification.payload;
-          return assistantUnknownSubtype === undefined
-            ? target.onOutcome(outcome)
-            : target.onOutcome(outcome, { assistantUnknownSubtype });
-        }
-        case 'workspace_stopped':
-          return target.onWorkspaceStopped(notification.payload);
-        case 'worktree_changes':
-          return target.onWorktreeChangesReady(notification.payload).then(subscribed => {
-            // A deleted or moved session leaves; a later read subscribes it again.
-            if (subscribed === false) {
-              this.ctx.storage.kv.delete(
-                worktreeSubscriberKey(notification.payload.worktreeId, sessionId)
-              );
-            }
-          });
-        case 'workspace_artifacts':
-          return target.onWorkspaceArtifactsChanged(notification.payload);
-      }
-    });
-  }
-
-  private resolveSessionPeer(
-    ownerId: string,
-    sessionId: string,
-    options?: DurableObjectNamespaceGetDurableObjectOptions
-  ): ControlPlaneSessionPeer | null {
-    const namespace = sandboxSessionPeerNamespace<ControlPlaneSessionPeer>(this.env);
-    return namespace === undefined
-      ? null
-      : namespace.getByName(sessionDoName(ownerId, sessionId), options);
+    return this.owners.sessions.leaseFor(sessionId);
   }
 
   /**
@@ -9293,13 +9352,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         );
         return;
       case 'session.events':
-        this.forwardEvents(frame, current);
+        this.owners.sessions.forwardEvents(frame, current);
         return;
       case 'session.outcome':
-        this.forwardOutcome(frame, current);
+        this.owners.sessions.forwardOutcome(frame, current);
         return;
       case 'events_dropped':
-        if (current) this.notifications.wrapperDropped(frame.dropped);
+        if (current) this.owners.sessions.wrapperDropped(frame.dropped);
         return;
       case 'wakeup.request': {
         if (!current) return;
@@ -9409,7 +9468,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                   'Workspace history authorization timed out'
                 ),
               session: async sessionId => {
-                const owner = await this.requireOwner();
+                const owner = await this.owners.sessions.owner();
                 return owner === null ? null : this.sessionPeerFor(owner, sessionId);
               },
               send: result => this.trySendFrame(ws, result),
@@ -9899,7 +9958,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops],
-        at: this.earliestPendingWorkspaceStopAt(),
+        at: this.owners.sessions.nextStopAt(),
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceArtifactSweep],
@@ -10026,7 +10085,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<{ specRevision: number; spec: WorkspaceSpecPayload }> {
     await this.initialized;
     const parsed = workspaceSpecPayloadSchema.parse(input.spec);
-    await this.initializeOwner(parsed.owner.userId);
+    await this.owners.sessions.claimOwner(parsed.owner.userId);
     return this.enqueue(async () => {
       if (!workspaceMutable(this.db)) throw new Error('The workspace is deleted');
       if (

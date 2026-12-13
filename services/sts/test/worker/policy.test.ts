@@ -2396,6 +2396,8 @@ describe('Bouncer Watch credentials', () => {
       'ci-kilocode-landing-review-bot',
       'ci-kilocode-publish-version',
       'ci-kilocode-v2-port-tracker',
+      'kwf-fixer',
+      'kwf-publisher',
       'kwf-scanner',
     ];
     for (const environment of STS_ENVIRONMENTS) {
@@ -2407,6 +2409,43 @@ describe('Bouncer Watch credentials', () => {
       expect(holders).toEqual(environment === 'production' ? productionHolders : []);
     }
   });
+});
+
+describe('the shipped KWF security workload policies', () => {
+  const readOnlyGithubGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
+    repository => ({
+      grant: 'github-app-token',
+      installation: 'kilo-maintainer',
+      repositories: [repository],
+      permissions: { contents: 'read', pull_requests: 'read', checks: 'read' },
+      maxPerHour: 30,
+    })
+  );
+
+  it.each([
+    ['kwf-fixer', '102614159542622075779', ['uts:bot-token.mint'], readOnlyGithubGrants],
+    ['kwf-publisher', '105242345012212103847', ['uts:bot-token.mint'], []],
+    ['kwf-fixer-launcher', '100757197578204354553', [], readOnlyGithubGrants],
+  ])(
+    'limits %s to its own production identity and grants',
+    (workload, subject, scopes, dynamic) => {
+      expect(policyIndex.get('production', workload)).toEqual({
+        workload,
+        environments: ['production'],
+        identity: {
+          kind: 'gcp-oidc',
+          serviceAccountEmail: `${workload}@kilocode.iam.gserviceaccount.com`,
+          subject,
+        },
+        secrets: [],
+        audiences: scopes.length === 0 ? [] : ['uts'],
+        scopes,
+        dynamic,
+        environmentGrants: {},
+      });
+      expect(policyIndex.get('development', workload)).toBeNull();
+    }
+  );
 });
 
 describe('the shipped kilo-mcp policy', () => {

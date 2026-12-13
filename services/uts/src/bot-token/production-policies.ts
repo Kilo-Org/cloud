@@ -104,4 +104,18 @@ export const PRODUCTION_BOT_TOKEN_POLICIES = [
     scopes: ['kilo-gateway:inference'],
     lifetimeSeconds: 900,
   },
+  {
+    workload: 'kwf-fixer',
+    account: 'bot-internal-kwf-fixer',
+    org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+    scopes: ['kilo-gateway:inference'],
+    lifetimeSeconds: 900,
+  },
+  {
+    workload: 'kwf-publisher',
+    account: 'bot-internal-kwf-publisher',
+    org: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+    scopes: ['kilo-gateway:inference'],
+    lifetimeSeconds: 900,
+  },
 ] as const satisfies readonly unknown[];

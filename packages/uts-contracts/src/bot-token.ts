@@ -38,7 +38,7 @@ export const BOUNCER_WATCH_BOT = {
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
 
-export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner'] as const;
+export const KWF_INTERNAL_BOT_SLUGS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
 
 const fixedInternalBotSlugs = ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS] as const;
 export const FixedInternalBotInputSchema = z.strictObject({ bot: z.enum(fixedInternalBotSlugs) });
@@ -50,6 +50,18 @@ export const KWF_INFERENCE_GRANTS: readonly InternalBotGrant[] = [
     workload: 'kwf-scanner',
     organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
     subjects: ['bot-internal-kwf-scanner'],
+    maxLifetimeSeconds: 900,
+  },
+  {
+    workload: 'kwf-fixer',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-fixer'],
+    maxLifetimeSeconds: 900,
+  },
+  {
+    workload: 'kwf-publisher',
+    organizationId: INTERNAL_BOT_PAYER_ORGANIZATION_ID,
+    subjects: ['bot-internal-kwf-publisher'],
     maxLifetimeSeconds: 900,
   },
 ];

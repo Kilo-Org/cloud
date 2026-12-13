@@ -458,11 +458,12 @@ describe('admin internal bot users: provisionCiBots', () => {
   });
 
   it('admits only fixed bots to the independent ensure action', () => {
-    for (const bot of ['bouncer-watch', 'benchmark', 'kwf-scanner']) {
+    for (const bot of ['bouncer-watch', 'benchmark', 'kwf-scanner', 'kwf-fixer', 'kwf-publisher']) {
       expect(FixedInternalBotInputSchema.safeParse({ bot }).success).toBe(true);
     }
     for (const bot of [
       'kwf-factory-control',
+      'kwf-fixer-launcher',
       'kwf-unlisted',
       ...Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug),
     ]) {
@@ -527,32 +528,29 @@ describe('admin internal bot users: ensureInternalBot', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('auto-ensures a fixed bot in UTS when created via admin.internalBotUsers.create', async () => {
-    const create = adminInternalBotUsersRouter.create as unknown as (args: {
-      input: { slug: string; displayName: string; organizationId: string };
-    }) => Promise<unknown>;
-    ensureInternal.mockResolvedValueOnce({
-      user: { id: 'bot-internal-kwf-scanner' },
-      created: true,
-    });
-    await expect(
-      create({
-        input: {
-          slug: 'kwf-scanner',
-          displayName: 'KWF Security Scanner Bot',
-          organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-        },
-      })
-    ).resolves.toEqual({
-      id: 'bot-internal-kwf-scanner',
-      created: true,
-      utsAccountCreated: true,
-    });
-    expect(fetch).toHaveBeenCalledTimes(1);
-    const [url, request] = jest.mocked(fetch).mock.calls[0];
-    expect(new URL(String(url)).pathname).toBe(UTS_INTERNAL_BOT_ACCOUNT_PATH);
-    expect(request?.body).toBe(JSON.stringify({ bot: 'kwf-scanner' }));
-  });
+  it.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+    'auto-ensures %s in UTS when created via admin.internalBotUsers.create',
+    async slug => {
+      const create = adminInternalBotUsersRouter.create as unknown as (args: {
+        input: { slug: string; displayName: string; organizationId: string };
+      }) => Promise<unknown>;
+      const id = `bot-internal-${slug}`;
+      ensureInternal.mockResolvedValueOnce({ user: { id }, created: true });
+      await expect(
+        create({
+          input: {
+            slug,
+            displayName: 'KWF Bot',
+            organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          },
+        })
+      ).resolves.toEqual({ id, created: true, utsAccountCreated: true });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const [url, request] = jest.mocked(fetch).mock.calls[0];
+      expect(new URL(String(url)).pathname).toBe(UTS_INTERNAL_BOT_ACCOUNT_PATH);
+      expect(request?.body).toBe(JSON.stringify({ bot: slug }));
+    }
+  );
 
   it('skips UTS ensure when creating a non-fixed ad-hoc bot', async () => {
     const create = adminInternalBotUsersRouter.create as unknown as (args: {

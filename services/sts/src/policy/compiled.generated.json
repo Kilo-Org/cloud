@@ -2454,6 +2454,131 @@
       "LAUNCH_PARTNER_WEBHOOK_URL"
     ]
   },
+  "kwf-fixer-launcher.yaml": {
+    "workload": "kwf-fixer-launcher",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "gcp-oidc",
+      "serviceAccountEmail": "kwf-fixer-launcher@kilocode.iam.gserviceaccount.com",
+      "subject": "100757197578204354553"
+    },
+    "secrets": [],
+    "scopes": [],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/bouncer"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      }
+    ]
+  },
+  "kwf-fixer.yaml": {
+    "workload": "kwf-fixer",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "gcp-oidc",
+      "serviceAccountEmail": "kwf-fixer@kilocode.iam.gserviceaccount.com",
+      "subject": "102614159542622075779"
+    },
+    "secrets": [],
+    "scopes": [
+      "uts:bot-token.mint"
+    ],
+    "dynamic": [
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/bouncer"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/kilocode"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      }
+    ]
+  },
+  "kwf-publisher.yaml": {
+    "workload": "kwf-publisher",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "gcp-oidc",
+      "serviceAccountEmail": "kwf-publisher@kilocode.iam.gserviceaccount.com",
+      "subject": "105242345012212103847"
+    },
+    "secrets": [],
+    "scopes": [
+      "uts:bot-token.mint"
+    ]
+  },
   "kwf-scanner.yaml": {
     "workload": "kwf-scanner",
     "environments": [

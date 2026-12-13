@@ -30,13 +30,15 @@ import {
 } from '@/lib/bot-users/types';
 import { useStepUpActive } from '@/components/admin/step-up/StepUpProvider';
 
-const ensurableBotNames: Partial<Record<string, string>> = {
+const FIXED_BOT_SLUGS = FixedInternalBotInputSchema.shape.bot.options;
+
+const ensurableBotNames: Record<(typeof FIXED_BOT_SLUGS)[number], string> = {
   'bouncer-watch': 'Bouncer Watch',
   benchmark: 'Auto-routing benchmark',
   'kwf-scanner': 'KWF Security Scanner',
+  'kwf-fixer': 'KWF Security Fixer',
+  'kwf-publisher': 'KWF Isolated Publisher',
 };
-
-const FIXED_BOT_SLUGS = FixedInternalBotInputSchema.shape.bot.options;
 
 export function InternalBotUsers() {
   const stepUpActive = useStepUpActive();
@@ -90,9 +92,7 @@ export function InternalBotUsers() {
   const ensureMutation = useMutation(
     trpc.admin.internalBotUsers.ensureInternalBot.mutationOptions({
       onSuccess: ({ bot }) => {
-        toast.success(
-          `${ensurableBotNames[bot as keyof typeof ensurableBotNames] ?? bot} UTS membership verified`
-        );
+        toast.success(`${ensurableBotNames[bot]} UTS membership verified`);
       },
       onError: error => {
         toast.error(error.message);
@@ -207,7 +207,7 @@ export function InternalBotUsers() {
                 disabled={ensureMutation.isPending}
                 onClick={() => ensureMutation.mutate({ bot })}
               >
-                Ensure {ensurableBotNames[bot] ?? bot}
+                Ensure {ensurableBotNames[bot]}
               </Button>
             ))}
           </CardContent>

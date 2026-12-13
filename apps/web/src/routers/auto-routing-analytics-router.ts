@@ -42,6 +42,7 @@ import {
   type AutoRoutingSummaryOutput,
   type UsageSelection,
   type UsageSelectionBucket,
+  type UsageSelectionUserBucket,
 } from '@/routers/auto-routing-analytics-schemas';
 import {
   UsageAnalyticsFiltersSchema,
@@ -63,6 +64,10 @@ function selectionBucket(row: Record<string, unknown> | undefined): UsageSelecti
     costPerRequest: ratioSafe(costMicrodollars, requestCount),
     requestsWithoutErrors: Math.max(requestCount - errorCount, 0),
   };
+}
+
+function selectionUserBucket(row: Record<string, unknown> | undefined): UsageSelectionUserBucket {
+  return { ...selectionBucket(row), distinctUsers: toSafeNumber(row?.distinct_users) };
 }
 
 function isUsageSelection(value: unknown): value is UsageSelection {
@@ -120,9 +125,9 @@ function summaryFromRows(
     outputInputRatio: ratioSafe(outputTokens, inputTokens),
     effectiveGranularity: filters.granularity,
     usageSelection: {
-      auto: selectionBucket(bySelection.get('auto')),
-      manual: selectionBucket(bySelection.get('manual')),
-      unknown: selectionBucket(bySelection.get('unknown')),
+      auto: selectionUserBucket(bySelection.get('auto')),
+      manual: selectionUserBucket(bySelection.get('manual')),
+      unknown: selectionUserBucket(bySelection.get('unknown')),
       classifier: selectionBucket(bySelection.get('classifier')),
     },
   };
@@ -201,8 +206,10 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
    * (`USAGE_SELECTION_DESCRIPTION`). One statement returns the totals and one
    * row per selection. Each bucket carries cost, requests and errors, which add
    * up to the totals, and figures derived from them (`costPerRequest`,
-   * `requestsWithoutErrors`). Distinct users, tokens and latency are totals
-   * only. FIM and Edit requests are included and count as manual unless an
+   * `requestsWithoutErrors`). The Auto, manual and unknown buckets also carry
+   * their distinct users, which do not add up to the total: a user active in
+   * more than one bucket counts in each. Tokens and latency are totals only.
+   * FIM and Edit requests are included and count as manual unless an
    * Auto alias was saved. Custom-pool usage stays unknown until custom pools
    * are reported separately.
    */
@@ -217,16 +224,15 @@ export const autoRoutingAnalyticsRouter = createTRPCRouter({
 
       const rows = await queryTaskUsage(
         { ctx, filters: input, plan, route, queryLabel: 'summary' },
-        // Distinct users are read from the totals row only; the buckets carry
-        // no user count.
+        // Distinct users are counted per grouping set over the whole period, so
+        // a user active in several selections counts once in each of them and
+        // once in the totals.
         source => sql`
           SELECT
             GROUPING(u.selection) = 1 AS is_total,
             u.selection,
             ${measureSumsSql(input.costSource)},
-            CASE WHEN GROUPING(u.selection) = 1
-              THEN COUNT(DISTINCT u.user_numeric_id)
-            END AS distinct_users
+            COUNT(DISTINCT u.user_numeric_id) AS distinct_users
           FROM (SELECT u.*, ${usageSelectionSql()} AS selection FROM ${source.from}) u
           GROUP BY GROUPING SETS ((u.selection), ())
         `

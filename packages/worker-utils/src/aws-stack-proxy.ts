@@ -15,7 +15,10 @@ import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capab
  * and sends changes in order on that one socket, so the proxy applies them as a replica.
  */
 export const AWS_STACK_PROXY_MIN_PROTOCOL_VERSION = 1;
-export const AWS_STACK_PROXY_PROTOCOL_VERSION = 2;
+/** Protocol 3 adds the signing-only `git_sign` message pair. */
+export const AWS_STACK_PROXY_PROTOCOL_VERSION = 3;
+/** The first protocol that answers a `git_sign` request. Older proxies never advertise it. */
+export const AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION = 3;
 export const awsStackProxyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
@@ -24,8 +27,17 @@ export const AWS_STACK_PROXY_FRESHNESS_MS = 30_000;
 /** One sandbox subnet holds at most this many instances. */
 export const AWS_STACK_PROXY_MAX_GRANTS = 256;
 export const AWS_STACK_PROXY_NONCE_HEADER = 'x-kilo-proxy-nonce';
-/** Sandbox VMs reach the proxy's plain HTTP endpoints (`/ca.pem`, `/launch`, `/stopped`) on this port. */
+/** Sandbox VMs reach the proxy's plain HTTP endpoints (`/ca.pem`, `/launch`, `/stopped`, `/git-sign`) on this port. */
 export const AWS_STACK_PROXY_VM_PORT = 3129;
+/**
+ * The stack proxy's fixed sandbox-facing address. CloudFormation sets `KILO_PROXY_ADDRESS` to it
+ * and DHCP points sandbox DNS at it, so a sandbox can name the signature endpoint.
+ */
+export const AWS_STACK_PROXY_VM_ADDRESS = '10.84.0.10';
+/** Where a sandbox posts personal commit-signing bytes through its stack proxy. */
+export function awsStackProxyGitSignUrl(): string {
+  return `http://${AWS_STACK_PROXY_VM_ADDRESS}:${AWS_STACK_PROXY_VM_PORT}/git-sign`;
+}
 /** Request headers that can carry a managed SCM credential alias. Only these go to the Worker. */
 export const AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS = ['authorization', 'private-token'] as const;
 /**
@@ -36,6 +48,18 @@ export const AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES = MAX_GITHUB_LEGACY_GRAPHQL_
 /** Base64 turns three bytes into four characters, so the JSON wire form is bounded here. */
 export const AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS =
   Math.ceil(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES / 3) * 4;
+/** The largest raw commit object one signing request may carry. */
+export const AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES = 1_048_576;
+/** Base64 turns three bytes into four characters, so the JSON wire form is bounded here. */
+export const AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BASE64_CHARS =
+  Math.ceil(AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BYTES / 3) * 4;
+/** One SSHSIG armor for a commit object is far below this. */
+export const AWS_STACK_PROXY_MAX_GIT_SIGN_SIGNATURE_CHARS = 16_384;
+
+/** Whether a proxy at this protocol answers `git_sign`; older proxies fail closed. */
+export function awsStackProxySupportsGitSigning(protocolVersion: number): boolean {
+  return protocolVersion >= AWS_STACK_PROXY_GIT_SIGN_MIN_PROTOCOL_VERSION;
+}
 
 export const awsStackProxyInstallationIdSchema = z.uuid();
 
@@ -158,6 +182,33 @@ export const awsStackProxyWorkerMessageSchema = z.discriminatedUnion('type', [
       ]),
     })
     .strict(),
+  /** The SSHSIG armor for one admitted commit, or the status the sandbox shim reports. */
+  z
+    .object({
+      type: z.literal('git_sign_result'),
+      id: requestIdSchema,
+      result: z.discriminatedUnion('kind', [
+        z
+          .object({
+            kind: z.literal('signed'),
+            signature: z.string().min(1).max(AWS_STACK_PROXY_MAX_GIT_SIGN_SIGNATURE_CHARS),
+          })
+          .strict(),
+        z
+          .object({
+            kind: z.literal('deny'),
+            status: z.union([
+              z.literal(400),
+              z.literal(401),
+              z.literal(403),
+              z.literal(429),
+              z.literal(503),
+            ]),
+          })
+          .strict(),
+      ]),
+    })
+    .strict(),
 ]);
 export type AwsStackProxyWorkerMessage = z.infer<typeof awsStackProxyWorkerMessageSchema>;
 
@@ -232,6 +283,29 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       credential: z.string().regex(/^kcp\d+\.[A-Za-z0-9_-]{1,256}\.secret\.[0-9a-f]{64}$/),
       method: z.string().regex(/^[A-Z]{1,16}$/),
       url: z.url({ protocol: /^https$/ }).max(8192),
+    })
+    .strict(),
+  /**
+   * One personal commit-signing request from a sandbox. It carries the sandbox's runtime handle
+   * and the raw commit bytes; no key material crosses the link. The Worker answers with SSHSIG
+   * armor or a fixed refusal status.
+   */
+  z
+    .object({
+      type: z.literal('git_sign'),
+      id: requestIdSchema,
+      sandboxId: sandboxIdSchema,
+      allocationId: z.uuid(),
+      handle: z
+        .string()
+        .min(1)
+        .max(4096)
+        .refine(value => !/[\r\n\0]/.test(value)),
+      commit: z
+        .object({
+          base64: z.string().min(1).max(AWS_STACK_PROXY_MAX_GIT_SIGN_COMMIT_BASE64_CHARS),
+        })
+        .strict(),
     })
     .strict(),
 ]);

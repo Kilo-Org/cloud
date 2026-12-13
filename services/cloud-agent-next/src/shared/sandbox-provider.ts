@@ -39,6 +39,13 @@ export type CredentialTransport =
   | 'host-proxy';
 
 /**
+ * How a provider proves that a signing request left the sandbox it names. The runtime proxy
+ * origin header exists only on providers whose egress stamps it; an AWS EC2 sandbox instead posts
+ * through the stack proxy, whose grant row is the proof.
+ */
+export type CommitSigningProof = 'runtime-proxy-origin' | 'aws-stack-proxy';
+
+/**
  * Per-provider facts that are not product features. Feature support is in
  * `SANDBOX_PROVIDER_CAPABILITIES` (worker-utils); adapter construction is in
  * `control-plane/sandbox/provider-adapters.ts`.
@@ -60,7 +67,8 @@ export type ProviderDescriptor = {
   /** The provider keeps stopped names, so each allocation pins a unique physical name. */
   uniqueAllocationName: boolean;
   credentialTransport: CredentialTransport;
-  addsRuntimeProxyOriginProof: boolean;
+  /** Absent when the provider cannot prove personal-signing egress at all. */
+  commitSigningProof: CommitSigningProof | null;
   /** The runtime is retired and starts no new compute. */
   retired: boolean;
 };
@@ -73,7 +81,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'host-proxy',
-    addsRuntimeProxyOriginProof: false,
+    commitSigningProof: 'aws-stack-proxy',
     retired: false,
   },
   cloudflare: {
@@ -85,7 +93,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
-    addsRuntimeProxyOriginProof: false,
+    commitSigningProof: null,
     retired: true,
   },
   vercel: {
@@ -101,7 +109,7 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: true,
     uniqueAllocationName: true,
     credentialTransport: 'network-policy',
-    addsRuntimeProxyOriginProof: true,
+    commitSigningProof: 'runtime-proxy-origin',
     retired: false,
   },
   'cloudflare-containers': {
@@ -113,11 +121,16 @@ export const PROVIDER_DESCRIPTORS = {
     requiresCustomerCredential: false,
     uniqueAllocationName: false,
     credentialTransport: 'outbound-proxy',
-    addsRuntimeProxyOriginProof: true,
+    commitSigningProof: 'runtime-proxy-origin',
     retired: false,
   },
 } as const satisfies Readonly<Record<AgentSandboxProvider, ProviderDescriptor>>;
 
 export function providerUsesOutboundCredentialProxy(provider: AgentSandboxProvider): boolean {
   return PROVIDER_DESCRIPTORS[provider].credentialTransport === 'outbound-proxy';
+}
+
+/** Whether the runtime proxy's origin header is the provider's signing egress proof. */
+export function providerAddsRuntimeProxyOriginProof(provider: AgentSandboxProvider): boolean {
+  return PROVIDER_DESCRIPTORS[provider].commitSigningProof === 'runtime-proxy-origin';
 }

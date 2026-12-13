@@ -641,6 +641,121 @@ describe('stack proxy link', () => {
     await f.stop();
   });
 
+  it('sends one commit with its handle and returns the Worker signature armor', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      const message = JSON.parse(data) as AwsStackProxyMessage;
+      if (message.type === 'git_sign')
+        queueMicrotask(() =>
+          socket.receive({
+            type: 'git_sign_result',
+            id: message.id,
+            result: { kind: 'signed', signature: '-----BEGIN SSH SIGNATURE-----\narmor\n' },
+          })
+        );
+    };
+    const commit = new TextEncoder().encode('tree ' + 'a'.repeat(40) + '\n\nmessage\n');
+    const response = await f.stack.gitSign(
+      grant,
+      'handle-token',
+      commit,
+      new AbortController().signal
+    );
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain('BEGIN SSH SIGNATURE');
+    const sent = socket.sent.find(message => message.type === 'git_sign');
+    expect(sent).toMatchObject({
+      sandboxId: grant.sandboxId,
+      allocationId: grant.allocationId,
+      handle: 'handle-token',
+      commit: { base64: Buffer.from(commit).toString('base64') },
+    });
+    await f.stop();
+  });
+
+  it('returns the Worker signing denial status without retrying', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      const message = JSON.parse(data) as AwsStackProxyMessage;
+      if (message.type === 'git_sign')
+        queueMicrotask(() =>
+          socket.receive({
+            type: 'git_sign_result',
+            id: message.id,
+            result: { kind: 'deny', status: 429 },
+          })
+        );
+    };
+    const response = await f.stack.gitSign(
+      grant,
+      'handle-token',
+      new TextEncoder().encode('commit'),
+      new AbortController().signal
+    );
+    expect(response.status).toBe(429);
+    await f.stop();
+  });
+
+  it('refuses a signing request over the in-flight body limit and frees its slot', async () => {
+    const f = link();
+    const [socket] = f.sockets;
+    await handshake(socket);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const sent: Array<Extract<AwsStackProxyMessage, { type: 'git_sign' }>> = [];
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      send(data);
+      const message = JSON.parse(data) as AwsStackProxyMessage;
+      if (message.type === 'git_sign') sent.push(message);
+    };
+    const commit = new TextEncoder().encode('commit');
+    const held = Array.from({ length: MAX_BODY_CARRYING_DECISIONS }, () =>
+      f.stack.gitSign(grant, 'handle-token', commit, new AbortController().signal)
+    );
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS));
+    const refused = await f.stack.gitSign(
+      grant,
+      'handle-token',
+      commit,
+      new AbortController().signal
+    );
+    expect(refused.status).toBe(503);
+    expect(warn).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'aws_stack_proxy_git_sign_refused', reason: 'in_flight_limit' })
+    );
+    socket.receive({
+      type: 'git_sign_result',
+      id: sent[0].id,
+      result: { kind: 'deny', status: 403 },
+    });
+    expect((await held[0]).status).toBe(403);
+    const retried = f.stack.gitSign(grant, 'handle-token', commit, new AbortController().signal);
+    await vi.waitFor(() => expect(sent).toHaveLength(MAX_BODY_CARRYING_DECISIONS + 1));
+    socket.receive({
+      type: 'git_sign_result',
+      id: sent[MAX_BODY_CARRYING_DECISIONS].id,
+      result: { kind: 'signed', signature: 'armor' },
+    });
+    expect((await retried).status).toBe(200);
+    for (const message of sent.slice(1, MAX_BODY_CARRYING_DECISIONS)) {
+      socket.receive({
+        type: 'git_sign_result',
+        id: message.id,
+        result: { kind: 'deny', status: 403 },
+      });
+    }
+    await Promise.all(held.slice(1));
+    await f.stop();
+  });
+
   it('clears caller credentials on an exception-admitted public download', async () => {
     const f = link();
     const [socket] = f.sockets;

@@ -479,6 +479,29 @@ async function renameServiceBearer(scope = 'session-ingest:session-rename.notify
   )}`;
 }
 
+/**
+ * The KV surface `UserConnectionDO` uses. Storage `get` accepts one key or a
+ * batch of up to 128 keys and returns a Map for the batch form, so this fake
+ * answers both shapes; a batch of missing keys yields an empty Map.
+ */
+function renameStorage(stored: Map<string, unknown>) {
+  return {
+    put: async (key: string, value: unknown) => void stored.set(key, value),
+    get: async (key: string | string[]) => {
+      if (Array.isArray(key)) {
+        const found = new Map<string, unknown>();
+        for (const item of key) {
+          if (stored.has(item)) found.set(item, stored.get(item));
+        }
+        return found;
+      }
+      return stored.get(key);
+    },
+    delete: async (key: string) => void stored.delete(key),
+    kv: { get: () => undefined },
+  };
+}
+
 describe('Session Ingest personal rename relay', () => {
   it('advertises and admits the rename scope whenever STS can verify it', async () => {
     const scopesSupported = z.object({ scopes_supported: z.array(z.string()) });
@@ -749,12 +772,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -795,12 +813,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -829,12 +842,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -880,12 +888,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -913,12 +916,7 @@ describe('Session Ingest personal rename relay', () => {
     const replay = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -960,12 +958,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1009,12 +1002,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );
@@ -1060,12 +1048,7 @@ describe('Session Ingest personal rename relay', () => {
     const connection = new UserConnection(
       {
         getWebSockets: () => [socket],
-        storage: {
-          put: async (key: string, value: unknown) => void stored.set(key, value),
-          get: async (key: string) => stored.get(key),
-          delete: async (key: string) => void stored.delete(key),
-          kv: { get: () => undefined },
-        },
+        storage: renameStorage(stored),
       } as never,
       env
     );

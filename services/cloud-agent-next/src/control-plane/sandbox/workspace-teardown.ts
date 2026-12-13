@@ -136,10 +136,10 @@ type TeardownOwners = {
 };
 
 /**
- * Deletes the workspace through the durable deletion journal. The caller
- * proves ownership before this RPC; the DO proves the stored workspace
- * binding before any snapshot, secret or compute cleanup, fences later wake
- * and prepare, and reports whether the runtime cleanup already completed.
+ * Deletes the workspace through the durable deletion journal. It admits `kiloUserId` as the
+ * sandbox owner before the tombstone, which fences later wake and prepare; the deletion then proves
+ * the stored workspace binding before any snapshot, secret or compute cleanup. Reports whether the
+ * runtime cleanup already completed.
  */
 export async function deleteWorkspace(
   platform: Platform,
@@ -251,12 +251,11 @@ function deletionLocation(
 }
 
 /**
- * Worker -> Sandbox DO (spec §6 "Billing, credentials and deletion"). Port of
- * the legacy DO cleanup: when the provider stop or the shared runtime is
- * confirmed, the worktree's routes are removed; otherwise it throws
- * `WorktreeDeletionIncompleteError`, which the Worker reports as an
- * incomplete, retryable result. Exclusivity is V2-native: the sandbox is
- * destroyed only when the deleted worktree owns the last route.
+ * Deletes a worktree for the Worker's worktree deletion and for a workspace deletion (spec §6
+ * "Billing, credentials and deletion"). Port of the legacy DO cleanup: when the provider stop or
+ * the shared runtime is confirmed, the worktree's routes are removed; otherwise it throws
+ * `WorktreeDeletionIncompleteError`, an incomplete, retryable result. Exclusivity is V2-native:
+ * the sandbox is destroyed only when the deleted worktree owns the last route.
  *
  * The bounded provider call runs between two serial-queue phases, so a slow
  * provider cannot stall a sibling's hello/events/status (like worktreeCapture).

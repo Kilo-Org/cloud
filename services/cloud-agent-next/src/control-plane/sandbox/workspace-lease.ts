@@ -96,8 +96,9 @@ export function createWorkspaceLeaseState(
  */
 export function workspaceTick(facts: {
   state: AllocationState;
+  /** The instant the tick handles. */
   at: number;
-  /** Schedules the first check of a connected workspace that has none. */
+  /** The clock, which a connected workspace with no check time counts its first check from. */
   now: number;
   /** The provider keeps the workspace disk across a stop. */
   durable: boolean;

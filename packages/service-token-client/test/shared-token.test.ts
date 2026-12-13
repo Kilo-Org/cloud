@@ -934,6 +934,7 @@ describe('shared exchanged token (D10)', () => {
   describe('peek provenance race', () => {
     it('does not overwrite a freshly exchanged token provenance when a delayed peek completes', async () => {
       const inner = fakeCache(0);
+      const peekEntered = Promise.withResolvers<void>();
       const peekGate = Promise.withResolvers<void>();
       let gateFirstPeek = true;
       const refusedWrites: string[] = [];
@@ -941,6 +942,7 @@ describe('shared exchanged token (D10)', () => {
         async get(key) {
           if (gateFirstPeek && !key.endsWith(':refused') && !key.endsWith(':claim')) {
             gateFirstPeek = false;
+            peekEntered.resolve();
             await peekGate.promise;
           }
           return await inner.get(key);
@@ -956,16 +958,22 @@ describe('shared exchanged token (D10)', () => {
         settings: { jitterMs: 1, claim: false },
       });
 
-      // Start peek while the cache is cold; hold its cache read until acquire() finishes
-      // exchanging its own token and writing it to both memory (shared: false) and cache.
+      // Start peek while the cache is cold and wait until it enters cache.get() before
+      // starting acquire(), so acquire() finishes exchanging and writing to memory
+      // (shared: false) and cache while peek's read is held.
       const probing = instance.peek(BASE_TOKEN, AUDIENCE);
-      const acquired = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
-      expect(acquired).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
-      const ownToken = acquired.status === 'ok' ? acquired.token : '';
+      let ownToken = '';
+      try {
+        await peekEntered.promise;
+        const acquired = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+        expect(acquired).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+        ownToken = acquired.status === 'ok' ? acquired.token : '';
+      } finally {
+        peekGate.resolve();
+      }
 
       // Release the delayed peek: it reads ownToken back from cache, but must preserve
       // shared: false in memory so invalidate() still writes the deployment refusal marker.
-      peekGate.resolve();
       await expect(probing).resolves.toBe(true);
       await expect(instance.invalidate(ownToken)).resolves.toBe(false);
       expect(refusedWrites).toHaveLength(1);

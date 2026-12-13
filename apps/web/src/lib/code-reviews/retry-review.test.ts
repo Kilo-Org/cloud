@@ -64,6 +64,7 @@ import {
   AUTOMATIC_RETRY_ATTEMPT_LIMIT,
   isAutomaticallyRetryableFailure,
   isAutomaticallyRetryableReview,
+  isPullRequestClosedCancellation,
   retryFailedCodeReview,
 } from './retry-review';
 
@@ -198,6 +199,19 @@ describe('isAutomaticallyRetryableFailure', () => {
         terminal_reason: reason,
       } as Pick<CloudAgentCodeReview, 'status' | 'terminal_reason'>)
     ).toBe(expected);
+  });
+});
+
+describe('isPullRequestClosedCancellation', () => {
+  it.each([
+    ['cancelled', 'pull_request_closed', true],
+    ['cancelled', 'superseded', false],
+    ['failed', 'pull_request_closed', false],
+    ['pending', null, false],
+  ])('status %s with reason %s answers %s', (status, terminalReason, expected) => {
+    expect(isPullRequestClosedCancellation({ status, terminal_reason: terminalReason })).toBe(
+      expected
+    );
   });
 });
 

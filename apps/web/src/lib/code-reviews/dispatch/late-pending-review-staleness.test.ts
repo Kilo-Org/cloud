@@ -100,6 +100,24 @@ describe('readLateReviewHeadStatus', () => {
     });
   });
 
+  it('keeps the closed outcome when the head also moved', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'closed', sha: 'sha-2' });
+
+    await expect(readLateReviewHeadStatus(gitLabReview(), OWNER)).resolves.toEqual({
+      status: 'stale',
+      reason: 'pull-request-closed',
+    });
+  });
+
+  it('keeps the merged outcome when the head also moved', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'merged', sha: 'sha-2' });
+
+    await expect(readLateReviewHeadStatus(gitLabReview(), OWNER)).resolves.toEqual({
+      status: 'stale',
+      reason: 'merged',
+    });
+  });
+
   it('compares commits without regard to case or surrounding whitespace', async () => {
     mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'opened', sha: '  SHA-1 ' });
 

@@ -472,10 +472,12 @@ describe('handlePullRequest', () => {
   it('restarts a review cancelled when its pull request closed unmerged', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');
     mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
     mockFindExistingReview.mockResolvedValue({
       id: 'review-1',
       status: 'cancelled',
       terminal_reason: 'pull_request_closed',
+      review_type: 'standard',
       session_id: null,
     });
     mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'retried' });
@@ -496,6 +498,102 @@ describe('handlePullRequest', () => {
       retryReason: 'pull_request_reopened',
     });
     expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
+  });
+
+  it('does not restart a closed review for a non-reopen delivery', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'standard',
+      session_id: null,
+    });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'synchronize' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review already exists for this commit',
+      reviewId: 'review-1',
+      sessionId: null,
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
+  it('does not restart a closed review for an access-blocked organization', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockReadAutomatedReviewAdmission.mockResolvedValue('access_blocked');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'standard',
+      session_id: null,
+    });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: expect.stringContaining('Code review skipped.'),
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+    expect(mockLogAutomatedReviewAdmissionSkipped).toHaveBeenCalledWith('github');
+  });
+
+  it('does not restart a council review the organization no longer selects', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({
+      is_enabled: true,
+      config: {
+        council: {
+          enabled: true,
+          aggregation_strategy: 'unanimous',
+          specialists: [
+            {
+              id: 'security',
+              role: 'security',
+              name: 'Security',
+              enabled: true,
+              required: false,
+              lens: 'x',
+            },
+          ],
+        },
+        council_enabled_repository_ids: [123],
+      },
+    });
+    mockIsCouncilEntitledForOwner.mockResolvedValue(false);
+    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      review_type: 'council',
+      session_id: null,
+    });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review already exists for this commit',
+      reviewId: 'review-1',
+      sessionId: null,
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
   });
 
   it('answers a duplicate delivery with 200 and the existing review, without a check run', async () => {

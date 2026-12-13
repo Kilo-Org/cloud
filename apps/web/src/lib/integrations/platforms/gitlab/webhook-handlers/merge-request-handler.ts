@@ -485,9 +485,26 @@ export async function handleMergeRequestCodeReview(
 
     if (existingReview) {
       // A late review cancelled because the merge request closed unmerged can be
-      // restarted at the same commit when the merge request is reopened. The
-      // supported retry path recreates the status and dispatches.
-      if (isPullRequestClosedCancellation(existingReview)) {
+      // restarted at the same commit when the merge request is reopened. Only a
+      // reopen restarts it; a delayed delivery for another action must not.
+      if (mr.action === GITLAB_ACTION.REOPEN && isPullRequestClosedCancellation(existingReview)) {
+        // A restart starts a session, so it passes the same admission gate as a
+        // new delivery.
+        const admission = await readAutomatedReviewAdmission(owner, 'gitlab');
+        if (admission === 'access_blocked') {
+          logAutomatedReviewAdmissionSkipped('gitlab');
+          return NextResponse.json(
+            { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+            { status: 200 }
+          );
+        }
+        if (admission === 'check_failed') {
+          return NextResponse.json(
+            { message: 'Could not check code review admission' },
+            { status: 503 }
+          );
+        }
+
         const retry = await retryFailedCodeReview({
           review: existingReview,
           owner,

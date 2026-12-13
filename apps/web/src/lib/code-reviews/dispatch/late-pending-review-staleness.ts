@@ -106,17 +106,20 @@ function classifyReviewHead(params: {
   lifecycle: PullRequestLifecycle;
 }): LateReviewHeadStatus {
   if (params.lifecycle === 'inconclusive') return { status: 'unknown' };
-  const expectedHeadSha = normalizeHeadSha(params.expectedHeadSha);
-  const currentHeadSha = normalizeHeadSha(params.currentHeadSha);
-  if (expectedHeadSha === null || currentHeadSha === null) return { status: 'unknown' };
-  if (expectedHeadSha !== currentHeadSha) {
-    return { status: 'stale', reason: 'head-moved' };
-  }
+  // The pull request lifecycle decides the cancellation outcome even when the
+  // head also moved: a closed unmerged row must stay restartable, and a merged
+  // row must keep the merge copy.
   if (params.lifecycle === 'merged') {
     return { status: 'stale', reason: 'merged' };
   }
   if (params.lifecycle === 'closed') {
     return { status: 'stale', reason: 'pull-request-closed' };
+  }
+  const expectedHeadSha = normalizeHeadSha(params.expectedHeadSha);
+  const currentHeadSha = normalizeHeadSha(params.currentHeadSha);
+  if (expectedHeadSha === null || currentHeadSha === null) return { status: 'unknown' };
+  if (expectedHeadSha !== currentHeadSha) {
+    return { status: 'stale', reason: 'head-moved' };
   }
   return { status: 'current' };
 }

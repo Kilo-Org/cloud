@@ -30,6 +30,7 @@ import {
   WRAPPER_WRITE_FAILED,
 } from './wrapper-control-errors.js';
 import { requiresSandboxV1, workspaceMutable } from './workspace-spec.js';
+import type { WrapperLink } from './wrapper-link.js';
 
 /** Upper bound on concurrently outstanding wrapper control requests. */
 const MAX_PENDING_CONTROL_REQUESTS = 64;
@@ -219,11 +220,7 @@ type ControlDatabase = ReturnType<typeof drizzle>;
 /** The owners a control request asks. Each answer is read when it is used. */
 export type ControlOwners = {
   allocation: { read(): Promise<AllocationState> };
-  wrapper: {
-    bound(state: AllocationState): WebSocket | null;
-    send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean;
-    attachment(socket: WebSocket): { worktreeGit?: true } | null;
-  };
+  wrapper: Pick<WrapperLink, 'bound' | 'send' | 'attachment'>;
   pending: PendingRequests;
   stop: { inFlight(): boolean };
   /** Fences the workspace disk snapshot: the disk is about to change. */

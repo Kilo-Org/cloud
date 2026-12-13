@@ -128,20 +128,15 @@ type PrepareDatabase = ReturnType<typeof drizzle>;
 
 /**
  * The owners the v1 workspace preparation and wake ask, besides those the prepare request asks.
- * Each answer is read when it is used. Its own members come before the control owners because a
- * call to `wrapper.attachment`, declared in both, is typed by the first.
+ * Each answer is read when it is used.
  */
-type PrepareOwners = {
+type PrepareOwners = ControlOwners & {
   prepare: ReturnType<typeof createWorkspacePrepareState>;
   stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
   allocation: {
     read(): Promise<AllocationState>;
     /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
     touchWorkspace(allocationId: string | null): Promise<void>;
-  };
-  wrapper: {
-    bound(state: AllocationState): WebSocket | null;
-    attachment(socket: WebSocket): { allocationId?: string; connectionId?: string } | null;
   };
   /** Fences the workspace disk snapshot: the disk is about to change. */
   snapshots: { fence(reason?: string): void };
@@ -154,7 +149,7 @@ type PrepareOwners = {
   /** Starts compute from the stored pin, admitted, for the preparation in flight. */
   launch: { ensureCompute(input: EnsureAllocationInput): Promise<void> };
   workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
-} & ControlOwners;
+};
 
 const WORKSPACE_STOPPING: ControlPlaneRequestError = {
   code: 'workspace_stopping',

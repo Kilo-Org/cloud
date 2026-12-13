@@ -248,7 +248,7 @@ export function createWrapperLink(ctx: DurableObjectState) {
   };
 }
 
-type WrapperLink = ReturnType<typeof createWrapperLink>;
+export type WrapperLink = ReturnType<typeof createWrapperLink>;
 
 /** The owners hello admission asks. Each answer is read when it is used. */
 type WrapperOwners = {

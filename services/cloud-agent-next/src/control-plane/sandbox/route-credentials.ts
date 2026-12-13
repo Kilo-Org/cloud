@@ -223,7 +223,7 @@ export type RuntimeProxyHandleBinding = {
 };
 
 /** The seams tests replace. Each is read when it is called. */
-export type CredentialSeams = {
+type CredentialSeams = {
   /** A shorter grant issuance bound for tests; undefined in production. */
   grantIssueMs(): number | undefined;
   membership: OrganizationMembershipReader;

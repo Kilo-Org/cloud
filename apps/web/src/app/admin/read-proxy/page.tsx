@@ -108,7 +108,7 @@ export default function AdminReadProxyPage() {
 
   const canUse = permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
 
-  const { data, isLoading, isSuccess, isError, error, refetch, isFetching } = useQuery({
+  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
     ...trpc.admin.readProxy.listTokens.queryOptions(),
     enabled: canUse,
     retry: false,
@@ -249,7 +249,8 @@ export default function AdminReadProxyPage() {
   const isStepUpError =
     error?.message === 'uts_step_up_required' || mutationStepUpRequired || reauthRequired;
   const nowMs = Date.now();
-  const allTokens = isSuccess ? (data?.tokens ?? []) : [];
+  const hasTokens = data !== undefined;
+  const allTokens = data?.tokens ?? [];
   const activeTokens = allTokens.filter(
     t => t.revokedAt === null && new Date(t.expiresAt).getTime() > nowMs
   );
@@ -299,7 +300,7 @@ export default function AdminReadProxyPage() {
           <Button
             size="sm"
             onClick={openMintDialog}
-            disabled={!isSuccess || isStepUpError || everyServiceAtCap}
+            disabled={!hasTokens || isStepUpError || everyServiceAtCap}
           >
             <Plus className="h-4 w-4 mr-2" />
             Mint Token
@@ -358,11 +359,11 @@ export default function AdminReadProxyPage() {
             </div>
           ) : !permissions.isPermissionResolved || isLoading ? (
             <p className="text-sm text-muted-foreground py-6 text-center">Loading tokens…</p>
-          ) : isError ? (
+          ) : isError && !hasTokens ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
               Token list unavailable. Resolve the error above and retry.
             </p>
-          ) : isSuccess && allTokens.length === 0 ? (
+          ) : hasTokens && allTokens.length === 0 ? (
             <div className="py-8 text-center space-y-3">
               <p className="text-sm text-muted-foreground">
                 No tokens minted yet. Mint a 7-day token to start querying via{' '}

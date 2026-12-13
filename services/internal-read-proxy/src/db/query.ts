@@ -235,6 +235,7 @@ async function withReadOnlyClient<R>(options: {
   let wireLimit: WireByteLimitHandle | null = null;
   let inTransaction = false;
   let socketDestroyed = false;
+  let readTimeoutFired = false;
   const destroySocket = () => {
     socketDestroyed = true;
     if (!('connection' in client)) return;
@@ -264,6 +265,7 @@ async function withReadOnlyClient<R>(options: {
         work(),
         new Promise<never>((_, reject) => {
           readTimer = setTimeout(() => {
+            readTimeoutFired = true;
             destroySocket();
             reject(new Error('Query read timeout'));
           }, budget);
@@ -295,7 +297,7 @@ async function withReadOnlyClient<R>(options: {
     });
   } catch (error) {
     return pgErrorResult(error, {
-      hardDeadlineFired: hardDeadline.fired(),
+      hardDeadlineFired: hardDeadline.fired() || readTimeoutFired,
       wireTripped: wireLimit?.tripped() ?? false,
     });
   } finally {

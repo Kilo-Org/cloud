@@ -1089,6 +1089,10 @@ export const baseGetSessionNextOutputSchema = z.object({
   // Route readiness for terminal ownership. Mirrors cloud-agent-next/router/schemas.ts.
   routeReady: z.boolean().optional(),
 
+  // Session Sync refused hosted storage for this chat, so its history cannot be saved.
+  // Mirrors cloud-agent-next/router/schemas.ts.
+  hostedStorageLimit: z.boolean().optional(),
+
   // Callback configuration is intentionally NOT exposed: the stored target
   // may carry service-to-service auth headers (e.g. X-Internal-Secret used
   // by Worker callback ingresses), and `getSession` is reachable by the

@@ -41,6 +41,7 @@ import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
 import { SESSION_SYNC_LEASE_KEY } from '../../src/session-sync-hosted-lease.js';
+import { hostedLeaseTransitionId } from '../../src/session-sync-hosted-lifecycle.js';
 import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
 import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
@@ -52,6 +53,7 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { createTestStsDouble } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
 
 const { issueFaults } = vi.hoisted(() => ({
@@ -1605,5 +1607,246 @@ describe('hosted precreate recovery', () => {
         organizationId: ORG_ID,
       });
     }
+  });
+
+  async function hostedRootFixture() {
+    const scope = await createSharedScope(1);
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const auth = await sealedRuntimeAuthorization(sessionId);
+    const input = {
+      metadata: metadata({
+        sessionId,
+        kiloSessionIdValue: kiloId,
+        sandboxId: scope.sandboxId,
+        kiloToken: auth.token,
+        worktreeId: scope.worktreeId,
+      }),
+      runtimeAuthorizationSeal: auth.seal,
+      sandboxSelection: {
+        provider: 'vercel' as const,
+        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
+      },
+    };
+    return { kiloId, stub, input };
+  }
+
+  it('stops after one budget refusal, then probes without precreate and binds a backfilled row', async () => {
+    const { kiloId, stub, input } = await hostedRootFixture();
+    const calls: string[] = [];
+    const advanceBodies: unknown[] = [];
+    const expectedTransitionId = await hostedLeaseTransitionId('alloc-a', 'wrapper-1');
+    let hostedRow: { producerEpoch: number } | null = null;
+
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      instance.env.WORKER_URL = WORKER_URL;
+      instance.env.SESSION_SYNC = {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          calls.push(url.pathname);
+          if (url.pathname.endsWith('/precreate')) {
+            return Response.json(
+              {
+                error: {
+                  code: 'tenant_budget_exceeded',
+                  message: 'The tenant storage budget is exhausted',
+                },
+              },
+              { status: 413 }
+            );
+          }
+          if (url.pathname.endsWith('/advance-lease')) {
+            const body = (await request.json()) as {
+              expectedEpoch?: number;
+            };
+            advanceBodies.push(body);
+            if (hostedRow === null)
+              return Response.json(
+                { error: { code: 'session_not_found', message: 'missing' } },
+                { status: 404 }
+              );
+            // Model Session Sync's compare-and-set: the row is created at epoch 0, so the probe
+            // commits epoch 1 only when it names exactly the stored epoch.
+            if (body.expectedEpoch !== hostedRow.producerEpoch)
+              return Response.json(
+                { error: { code: 'epoch_conflict', message: 'moved' } },
+                { status: 409 }
+              );
+            hostedRow = { producerEpoch: hostedRow.producerEpoch + 1 };
+            return Response.json({
+              producerEpoch: hostedRow.producerEpoch,
+              allocationID: 'alloc-a',
+            });
+          }
+          return new Response('route not modeled', { status: 501 });
+        },
+      } as unknown as Fetcher;
+      instance.env.STS = createTestStsDouble();
+
+      state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
+      const registered = await instance.registerSessionFromMetadata(input);
+      const beforeRefusal = (await instance.getSessionMetadataSummary()).hostedStorageLimit;
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      await instance.alarm();
+      const afterRefusal = {
+        registered,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+        precreates: calls.filter(path => path.endsWith('/precreate')).length,
+        summary: (await instance.getSessionMetadataSummary()).hostedStorageLimit,
+      };
+
+      // The upload path probes an absent row and omits the producer; it never re-runs precreate.
+      const first = await instance.ensureHostedLease({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        incarnationSeq: 1,
+      });
+      const afterProbe = {
+        first,
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+        precreates: calls.filter(path => path.endsWith('/precreate')).length,
+      };
+
+      // A backfill creates the hosted row at epoch 0: the next upload binds it without another
+      // precreate.
+      hostedRow = { producerEpoch: 0 };
+      const second = await instance.ensureHostedLease({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        incarnationSeq: 1,
+      });
+      const read = await instance.readHostedProducer({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+      });
+      return {
+        beforeRefusal,
+        afterRefusal,
+        afterProbe,
+        second,
+        read,
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+        summary: (await instance.getSessionMetadataSummary()).hostedStorageLimit,
+        precreates: calls.filter(path => path.endsWith('/precreate')).length,
+      };
+    });
+
+    expect(outcome.beforeRefusal).toBe(false);
+    expect(outcome.afterRefusal.registered).toEqual({ success: true });
+    expect(outcome.afterRefusal.pending).toBeUndefined();
+    expect(outcome.afterRefusal.refusal).toBe('tenant_budget_exceeded');
+    expect(outcome.afterRefusal.precreates).toBe(1);
+    expect(outcome.afterRefusal.summary).toBe(true);
+    expect(calls[0]).toContain(`/internal/sessions/${kiloId}/precreate`);
+    expect(outcome.afterProbe.first).toEqual({ kind: 'not_hosted' });
+    expect(outcome.afterProbe.refusal).toBe('tenant_budget_exceeded');
+    expect(outcome.afterProbe.precreates).toBe(1);
+    expect(outcome.second).toEqual({ kind: 'bound', producerEpoch: 1 });
+    expect(outcome.read).toEqual({ kind: 'bound', producerEpoch: 1 });
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.summary).toBe(false);
+    expect(outcome.precreates).toBe(1);
+    expect(advanceBodies).toHaveLength(2);
+    for (const body of advanceBodies) {
+      expect(body).toMatchObject({
+        expectedEpoch: 0,
+        transitionId: expectedTransitionId,
+      });
+    }
+  });
+
+  it('makes one attempt when a lease bind overlaps the registration precreate', async () => {
+    const { stub, input } = await hostedRootFixture();
+    let releasePrecreate!: () => void;
+    const heldPrecreate = new Promise<void>(resolve => {
+      releasePrecreate = resolve;
+    });
+    let signalPrecreate!: () => void;
+    const precreateStarted = new Promise<void>(resolve => {
+      signalPrecreate = resolve;
+    });
+    let precreates = 0;
+
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      instance.env.WORKER_URL = WORKER_URL;
+      instance.env.SESSION_SYNC = {
+        fetch: async (request: RequestInfo | URL) => {
+          const url = new URL(request instanceof Request ? request.url : String(request));
+          if (url.pathname.endsWith('/precreate')) {
+            precreates += 1;
+            signalPrecreate();
+            await heldPrecreate;
+            return Response.json(
+              {
+                error: {
+                  code: 'tenant_budget_exceeded',
+                  message: 'The tenant storage budget is exhausted',
+                },
+              },
+              { status: 413 }
+            );
+          }
+          if (url.pathname.endsWith('/advance-lease')) {
+            return Response.json(
+              { error: { code: 'session_not_found', message: 'missing' } },
+              { status: 404 }
+            );
+          }
+          return new Response('route not modeled', { status: 501 });
+        },
+      } as unknown as Fetcher;
+      instance.env.STS = createTestStsDouble();
+
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      const registered = await instance.registerSessionFromMetadata(input);
+      await precreateStarted;
+      // The bind first announces a precreate recovery and then queues behind the in-flight
+      // creation. Signal on the second serialized call, which is the bind itself, so the release
+      // below cannot race the queue.
+      let signalBindQueued!: () => void;
+      const bindQueued = new Promise<void>(resolve => {
+        signalBindQueued = resolve;
+      });
+      const creationHost = instance as unknown as {
+        runHostedCreation: (work: () => Promise<unknown>) => Promise<unknown>;
+      };
+      const runHostedCreation = creationHost.runHostedCreation.bind(instance);
+      let creationCalls = 0;
+      creationHost.runHostedCreation = work => {
+        creationCalls += 1;
+        if (creationCalls === 2) signalBindQueued();
+        return runHostedCreation(work);
+      };
+      // The sandbox hello starts a bind while the registration's precreate is still in flight.
+      const binding = instance.ensureHostedLease({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        incarnationSeq: 1,
+      });
+      const settledBinding = binding.then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      );
+      await bindQueued;
+      releasePrecreate();
+      const settled = await settledBinding;
+      if (!settled.ok) throw settled.error;
+      const bind = settled.value;
+      return {
+        registered,
+        bind,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+      };
+    });
+
+    expect(outcome.registered).toEqual({ success: true });
+    expect(outcome.bind).toEqual({ kind: 'not_hosted' });
+    expect(outcome.pending).toBeUndefined();
+    expect(outcome.refusal).toBe('tenant_budget_exceeded');
+    expect(precreates).toBe(1);
   });
 });

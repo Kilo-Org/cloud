@@ -3504,6 +3504,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           isInitiated: Boolean(metadata.initiatedAt),
           isPreparingAsync: !metadata.preparedAt,
           ...(metadata.routeReady === undefined ? {} : { routeReady: metadata.routeReady }),
+          ...(metadata.hostedStorageLimit === true ? { hostedStorageLimit: true } : {}),
           prompt: metadata.prompt ?? null,
           initialMessageId: metadata.initialMessageId ?? null,
           ...(metadata.runtimeAgents ? { runtimeAgents: metadata.runtimeAgents } : {}),
@@ -3803,6 +3804,25 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         });
       },
       onEvent: event => {
+        if (event.type === 'cloud.hosted.status') {
+          // The background precreate can settle after the first metadata read. Apply the state to
+          // the session this event names, never to a chat opened after it.
+          if (currentSession !== getSession() || event.cloudSessionId !== store.get(sessionIdAtom))
+            return;
+          const current = store.get(fetchedSessionDataAtom);
+          if (current === null) return;
+          const next = event.hostedStorageLimit ? true : undefined;
+          if (current.hostedStorageLimit === next) return;
+          // `exactOptionalPropertyTypes` forbids writing undefined into an optional property, so
+          // the false state is represented by omitting the key.
+          const rest = { ...current };
+          delete rest.hostedStorageLimit;
+          store.set(
+            fetchedSessionDataAtom,
+            event.hostedStorageLimit ? { ...rest, hostedStorageLimit: true } : rest
+          );
+          return;
+        }
         if (event.type === 'workspace.preparation.settled') {
           if (currentSession !== getSession() || event.cloudSessionId !== store.get(sessionIdAtom))
             return;

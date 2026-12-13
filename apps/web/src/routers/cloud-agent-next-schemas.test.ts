@@ -255,6 +255,16 @@ describe('baseGetSessionNextOutputSchema', () => {
     expect(baseGetSessionNextOutputSchema.parse(response)).toEqual(response);
   });
 
+  it('preserves the hosted storage limit reason', () => {
+    expect(
+      baseGetSessionNextOutputSchema.parse({ ...baseSession, hostedStorageLimit: true })
+        .hostedStorageLimit
+    ).toBe(true);
+    expect(baseGetSessionNextOutputSchema.parse(baseSession)).not.toHaveProperty(
+      'hostedStorageLimit'
+    );
+  });
+
   it('preserves the assigned branch before runtime preparation', () => {
     const response = baseGetSessionNextOutputSchema.parse({
       ...baseSession,

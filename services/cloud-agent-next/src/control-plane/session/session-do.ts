@@ -121,13 +121,17 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import {
   advanceHostedLease,
   hostedLeaseTransitionId,
+  HOSTED_STORAGE_LIMIT_CODE,
   precreateHostedSession,
   updateHostedSessionMetadata,
 } from '../../session-sync-hosted-lifecycle.js';
 import {
+  clearHostedRefusal,
   createHostedLeaseCoordinator,
   HOSTED_LEASE_BIND_MS,
   HostedLeaseUnavailableError,
+  readHostedRefusal,
+  recordHostedRefusal,
   SESSION_SYNC_LEASE_KEY,
   uploadLeaseAction,
   uploadLeaseFromBind,
@@ -248,6 +252,7 @@ import {
   type PreparationOutcome,
 } from '../../session/preparation-history.js';
 import type {
+  CloudHostedStatusData,
   CloudStatusData,
   CommandsAvailableData,
   PreparationAttempt,
@@ -552,6 +557,8 @@ const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
 const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
+/** One replayable row for the chat's hosted storage state, latest value only. */
+const CLOUD_HOSTED_STATUS_ENTITY_ID = 'cloud-hosted-status';
 const SANDBOX_UNREACHABLE = 'sandbox_unreachable';
 const sandboxUnreachableStatusSchema = z.object({
   cloudStatus: z.object({ type: z.literal('error'), message: z.literal(SANDBOX_UNREACHABLE) }),
@@ -804,6 +811,11 @@ export type ControlPlaneSessionMetadataSummary = {
   metadata: SessionMetadata | null;
   snapshot: { type: 'session-not-found' } | FoundSessionSummary;
   currentMessage: { messageId: string; state: 'accepted' | 'queued' } | null;
+  /**
+   * Session Sync refused this session's hosted creation because its tenant storage budget is
+   * exhausted. The reading surface shows the user why this chat's history is not being saved.
+   */
+  hostedStorageLimit: boolean;
 };
 
 /** One session-level personal commit-signing decision for the facade route. */
@@ -1229,10 +1241,47 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     advance: async call => {
       const identity = this.hostedSessionIdentity();
       if (identity === null) return { ok: false, kind: 'unavailable', code: 'unregistered' };
-      const outcome = await advanceHostedLease(this.env, this.ctx, { ...identity, ...call });
-      return outcome.ok ? outcome : { ok: false, kind: outcome.kind, code: outcome.code };
+      return await this.runHostedCreation(async () => {
+        // A refusal recorded by either path makes this a probe instead of a create: a backfilled
+        // row is bound, and a missing one is reported without another refused precreate.
+        const refused = readHostedRefusal(this.ctx.storage.kv) !== undefined;
+        const outcome = await advanceHostedLease(this.env, this.ctx, {
+          ...identity,
+          ...call,
+          recoverMissing: !refused,
+        });
+        if (outcome.ok) {
+          if (refused && clearHostedRefusal(this.ctx.storage.kv)) {
+            this.emitHostedStorageLimit(false);
+          }
+          return outcome;
+        }
+        if (outcome.kind === 'refused') {
+          if (recordHostedRefusal(this.ctx.storage.kv, outcome.code)) {
+            this.emitHostedStorageLimit(true);
+          }
+          return { ok: false, kind: 'not_hosted', code: outcome.code };
+        }
+        return { ok: false, kind: outcome.kind, code: outcome.code };
+      });
     },
   });
+
+  /**
+   * Serializes the two hosted creation paths. The registration's background precreate and a lease
+   * bind started by the same sandbox hello would otherwise both pass the refusal check before
+   * either receives the tenant's decision and make two refused attempts.
+   */
+  private hostedCreationTail: Promise<unknown> = Promise.resolve();
+
+  private runHostedCreation<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.hostedCreationTail.then(work, work);
+    this.hostedCreationTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -3003,8 +3052,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * Runs the pending precreate. The flag is written atomically with the registration, so an
    * eviction between the registration write and this call still recovers. A failure keeps the
-   * flag and backs off; success, an existing hosted row, a tombstone or an unconfigured
-   * deployment clears it.
+   * flag and backs off; success, an existing hosted row, a tombstone, an exhausted tenant budget,
+   * or an unconfigured deployment clears it.
+   *
+   * The attempt shares {@link runHostedCreation} with the lease bind, so a sandbox hello that starts
+   * this recovery and then binds cannot make two refused attempts: whichever runs second re-reads
+   * the decision and stops.
    */
   private async retryHostedPrecreate(): Promise<void> {
     if (!this.hostedPrecreatePending()) return;
@@ -3013,24 +3066,48 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       this.clearHostedPrecreatePending();
       return;
     }
-    const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
-    if (typeof retryAt === 'number' && retryAt > Date.now()) return;
-    const result = await this.hostedPrecreate(this.env, this.ctx, {
-      ...identity,
-      createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
-    });
-    if (result === 'failed') {
-      const failures = (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_FAILURES_KEY) ?? 0) + 1;
-      const delay = Math.min(
-        HOSTED_PRECREATE_INITIAL_RETRY_MS * 2 ** (failures - 1),
-        HOSTED_PRECREATE_MAX_RETRY_MS
-      );
-      this.ctx.storage.kv.put(HOSTED_PRECREATE_FAILURES_KEY, failures);
-      this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, Date.now() + delay);
-      await this.armHostedPrecreateRecovery(Date.now() + delay);
+    if (readHostedRefusal(this.ctx.storage.kv) !== undefined) {
+      this.clearHostedPrecreatePending();
       return;
     }
-    this.clearHostedPrecreatePending();
+    const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
+    if (typeof retryAt === 'number' && retryAt > Date.now()) return;
+    await this.runHostedCreation(async () => {
+      // An overlapping attempt may have finished while this one waited for its turn.
+      if (!this.hostedPrecreatePending()) return;
+      if (readHostedRefusal(this.ctx.storage.kv) !== undefined) {
+        this.clearHostedPrecreatePending();
+        return;
+      }
+      const queuedRetryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
+      if (typeof queuedRetryAt === 'number' && queuedRetryAt > Date.now()) return;
+      const result = await this.hostedPrecreate(this.env, this.ctx, {
+        ...identity,
+        createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
+      });
+      if (result === 'hosted_storage_limit') {
+        // The one identifier-free warning is written where the refusal is first recorded. An open
+        // chat also receives the state change, so a metadata read that raced this outcome still
+        // shows the reason without a reload.
+        if (recordHostedRefusal(this.ctx.storage.kv, HOSTED_STORAGE_LIMIT_CODE)) {
+          this.emitHostedStorageLimit(true);
+        }
+        this.clearHostedPrecreatePending();
+        return;
+      }
+      if (result === 'failed') {
+        const failures = (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_FAILURES_KEY) ?? 0) + 1;
+        const delay = Math.min(
+          HOSTED_PRECREATE_INITIAL_RETRY_MS * 2 ** (failures - 1),
+          HOSTED_PRECREATE_MAX_RETRY_MS
+        );
+        this.ctx.storage.kv.put(HOSTED_PRECREATE_FAILURES_KEY, failures);
+        this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, Date.now() + delay);
+        await this.armHostedPrecreateRecovery(Date.now() + delay);
+        return;
+      }
+      this.clearHostedPrecreatePending();
+    });
   }
 
   private announceHostedSession(): void {
@@ -5353,6 +5430,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         message && (message.state === 'accepted' || message.state === 'queued')
           ? { messageId: message.messageId, state: message.state }
           : null,
+      hostedStorageLimit: readHostedRefusal(this.ctx.storage.kv) !== undefined,
     };
   }
 
@@ -6799,6 +6877,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
       deriveCloudStatus: async () => this.deriveCloudStatus(),
+      deriveHostedStorageLimit: () => readHostedRefusal(this.ctx.storage.kv) !== undefined,
       deriveQueuedMessages: async () => this.deriveQueuedMessages(),
       deriveSessionStatus: async () => this.deriveSessionStatus(),
       readPendingInteractions: () => this.readPendingInteractions(),
@@ -7920,6 +7999,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private emitCloudStatus(status: NonNullable<CloudStatusData['cloudStatus']>): void {
     this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
+  }
+
+  /** Pushes the hosted storage state to the open chat so a raced metadata read still updates. */
+  private emitHostedStorageLimit(hostedStorageLimit: boolean): void {
+    const data: CloudHostedStatusData = { cloudSessionId: this.sessionId, hostedStorageLimit };
+    this.emitSynthetic('cloud.hosted.status', data, CLOUD_HOSTED_STATUS_ENTITY_ID);
   }
 
   private emitSynthetic(

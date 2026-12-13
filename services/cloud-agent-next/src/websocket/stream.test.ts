@@ -887,6 +887,70 @@ describe('stream handler handleStreamRequest', () => {
     expect((parsed.data as Record<string, unknown>).commands).toEqual(DEFAULT_SLASH_COMMANDS);
   });
 
+  it('checks the eventTypes filter before deriving the hosted storage state', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const deriveHostedStorageLimit = vi.fn(async () => true);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveHostedStorageLimit,
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?eventTypes=output', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    expect(deriveHostedStorageLimit).not.toHaveBeenCalled();
+    expect(
+      parseSentMessages(serverWs).some(frame => frame.streamEventType === 'cloud.hosted.status')
+    ).toBe(false);
+  });
+
+  it('sends the hosted storage state before bootstrap.complete when the filter allows it', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const deriveHostedStorageLimit = vi.fn(async () => true);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveHostedStorageLimit,
+    });
+
+    await handler.handleStreamRequest(
+      new Request(
+        'https://example.com/stream?bootstrap=true&eventTypes=output,cloud.hosted.status',
+        {
+          headers: { Upgrade: 'websocket' },
+        }
+      )
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(deriveHostedStorageLimit).toHaveBeenCalledTimes(1);
+    const hosted = frames.find(frame => frame.streamEventType === 'cloud.hosted.status');
+    expect(hosted?.data).toEqual({ cloudSessionId: SESSION_ID, hostedStorageLimit: true });
+    expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
+  });
+
+  it('keeps bootstrap.complete when deriving the hosted storage state fails', async () => {
+    const serverWs = makeFakeWebSocket();
+    mockWebSocketPair(serverWs);
+    const handler = createStreamHandler(makeFakeState(), makeFakeEventQueries([]), SESSION_ID, {
+      deriveHostedStorageLimit: async () => {
+        throw new Error('hosted state unavailable');
+      },
+    });
+
+    await handler.handleStreamRequest(
+      new Request('https://example.com/stream?bootstrap=true', {
+        headers: { Upgrade: 'websocket' },
+      })
+    );
+
+    const frames = parseSentMessages(serverWs);
+    expect(frames.some(frame => frame.streamEventType === 'cloud.hosted.status')).toBe(false);
+    expect(frames.at(-1)?.streamEventType).toBe('bootstrap.complete');
+  });
+
   it('preserves legacy rebuild preparation over historical readiness on reconnect', async () => {
     const serverWs = makeFakeWebSocket();
     mockWebSocketPair(serverWs);

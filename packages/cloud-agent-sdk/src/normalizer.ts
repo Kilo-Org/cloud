@@ -51,6 +51,7 @@ import {
   autocommitStartedDataSchema,
   autocommitCompletedDataSchema,
   cloudStatusDataSchema,
+  cloudHostedStatusDataSchema,
   connectedDataSchema,
   commandsAvailableDataSchema,
   cloudMessageQueuedDataSchema,
@@ -229,6 +230,7 @@ export type ServiceEvent =
       timestamp?: string | undefined;
     }
   | { type: 'cloud.status'; cloudStatus: CloudStatus | null }
+  | { type: 'cloud.hosted.status'; cloudSessionId: string; hostedStorageLimit: boolean }
   | { type: 'bootstrap.complete' }
   | {
       type: 'connected';
@@ -647,6 +649,16 @@ function normalizeInnerEvent(eventType: string, data: unknown): NormalizedEvent 
       const r = cloudStatusDataSchema.safeParse(data);
       if (!r.success) return null;
       return { type: 'cloud.status', cloudStatus: r.data.cloudStatus };
+    }
+
+    case 'cloud.hosted.status': {
+      const r = cloudHostedStatusDataSchema.safeParse(data);
+      if (!r.success) return null;
+      return {
+        type: 'cloud.hosted.status',
+        cloudSessionId: r.data.cloudSessionId,
+        hostedStorageLimit: r.data.hostedStorageLimit,
+      };
     }
 
     case 'connected': {

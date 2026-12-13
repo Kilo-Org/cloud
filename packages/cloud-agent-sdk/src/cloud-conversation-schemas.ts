@@ -56,6 +56,8 @@ export const cloudSessionMetadataSchema = z.object({
   preparedAt: z.number().optional(),
   initiatedAt: z.number().optional(),
   routeReady: z.boolean().optional(),
+  /** Session Sync refused hosted storage for this chat, so its history cannot be saved. */
+  hostedStorageLimit: z.boolean().optional(),
   prompt: z.string().optional(),
   initialMessageId: z.string().optional(),
   associatedPr: z

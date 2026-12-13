@@ -2310,6 +2310,34 @@ describe('sandbox v1 lifecycle and eviction', () => {
     expect(frames).not.toContain('sandbox.prepare');
   });
 
+  it('refuses a preparation queued behind a deletion as a fault, while the one it overtook still answers', async () => {
+    const { stub, provider } = await adoptedStub();
+    await prepareToReady(stub, provider);
+    const answers = await runInDurableObject(stub, async instance => {
+      const release = await holdQueue(instance, provider.adapter);
+      const overtaken = answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const deleted = answerOf(
+        instance
+          .deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+          .then(() => ({}))
+      );
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // Checked before the queue against the live record, then again on the queue after the deletion.
+      const queued = answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation }));
+      await release();
+      return { overtaken: await overtaken, deleted: await deleted, queued: await queued };
+    });
+    expect(answers).toEqual({
+      overtaken: 'ok',
+      deleted: 'ok',
+      queued: 'fault: The workspace is deleted',
+    });
+    await expect(answerOf(stub.prepareV1WorkspaceSandbox({ spec: preparation }))).resolves.toBe(
+      'fault: The workspace is deleted'
+    );
+  });
+
   it('wakes an environment workspace from its verified disk without its current configuration', async () => {
     const environment = {
       environmentId: '99999999-9999-4999-8999-999999999999',

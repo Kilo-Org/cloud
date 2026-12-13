@@ -1934,6 +1934,40 @@ describe('idle workspace disk checkpoint', () => {
     test.wrappers.forEach(wrapper => wrapper.close());
   });
 
+  it.each([
+    { options: {}, hello: {}, missing: 'workspace snapshots' },
+    {
+      options: { confirmRestore: true },
+      hello: { workspaceSnapshots: true },
+      missing: 'the restore confirmation',
+    },
+  ])('rejects a restoring wrapper whose hello lacks $missing', async ({ options, hello }) => {
+    const test = await setup(options);
+    await test.checkpoint();
+    await test.cold();
+    await test.session.send(prompt('m2'));
+    await waitFor(() => expect(test.launchEnvs).toHaveLength(2));
+    const launched = test.launchEnvs[1];
+    const wrapper = await FakeWrapper.connect({
+      sandboxId: test.sandboxId,
+      credential: launched.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    test.wrappers.push(wrapper);
+    try {
+      expect(
+        await wrapper.hello({
+          wrapperId: 'unconfirmed-wrapper',
+          allocationId: launched.CONTROL_PLANE_ALLOCATION_ID,
+          ...hello,
+        })
+      ).toEqual({ type: 'shutdown', reason: 'hello_rejected' });
+      expect(await wrapper.waitForClose()).toBe(1008);
+      expect((await test.sandbox.getAllocationState()).kind).not.toBe('connected');
+    } finally {
+      test.wrappers.forEach(wrapper => wrapper.close());
+    }
+  });
+
   it('retries an unconfirmed restore when provider admission finds that the first task stopped', async () => {
     const test = await setup({ confirmRestore: true });
     await test.checkpoint();

@@ -90,8 +90,10 @@ export function createWrapperLink(ctx: DurableObjectState) {
     write(ws: WebSocket, value: WrapperSocketAttachment): void {
       ws.serializeAttachment(value);
     },
-    accept(ws: WebSocket): void {
+    /** Accepts a new wrapper socket with its first attachment, which it hibernates with. */
+    accept(ws: WebSocket, value: WrapperSocketAttachment): void {
       ctx.acceptWebSocket(ws);
+      ws.serializeAttachment(value);
     },
     /** The socket of the allocation's current connection, or null. */
     bound(state: AllocationState): WebSocket | null {
@@ -329,9 +331,8 @@ export async function acceptWrapperSocket(
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
   const pair = new WebSocketPair();
-  owners.wrapper.accept(pair[1]);
   const observedRuntime = readObservedRuntimeVersions(request.headers);
-  owners.wrapper.write(pair[1], {
+  owners.wrapper.accept(pair[1], {
     credential: launch.credential,
     allocationId: launch.allocationId,
     ...(request.headers.get(WORKTREE_RUNTIME_HEADER) === WORKTREE_RUNTIME_VERSION

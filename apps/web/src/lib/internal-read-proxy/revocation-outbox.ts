@@ -7,10 +7,7 @@ import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject 
 
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
-/**
- * Distinct subject queues a drain runs concurrently; each subject's rows coalesce into one
- * delivery.
- */
+/** Distinct subject queues a drain runs concurrently; per-subject order stays sequential. */
 export const DRAIN_CONCURRENCY = 8;
 
 /** Attempt threshold above which pending rows are reported in the `stalled` observability metric. */
@@ -168,7 +165,7 @@ export async function deliverReadProxyRevocationRow(
  * a failing row never starves newer revocations. Sends `maxGeneration = target_generation - 1`
  * so tokens issued at the new bumped generation remain valid.
  *
- * Rows are grouped by subject so rows for one subject coalesce into one delivery while
+ * Rows are grouped by subject so rows for one subject stay strictly ordered while
  * distinct subjects deliver concurrently (up to `DRAIN_CONCURRENCY` queues) through
  * the shared STS service-token client (which handles caching, mint coalescing,
  * renewal, and denial invalidation). Rows the proxy confirms are persisted with a
@@ -272,49 +269,32 @@ export async function drainPendingReadProxyRevocations(
       if (!queue) {
         return;
       }
-      // Coalesce the subject's whole queue into one delivery: the ledger floors a subject
-      // at `Math.max(existingFloor, maxGeneration + 1)`, so delivering the row with the
-      // highest `target_generation` (ties: the latest row wins) subsumes every lower row.
-      // `target_generation` is NOT NULL (no revoke-all sentinel), so the maximum always
-      // dominates. Row-level accounting is preserved: every covered row counts attempted,
-      // and on success all covered rows join the one batched delivered UPDATE; on failure
-      // every covered row joins the batched failed UPDATE, staying pending for a retry.
-      if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
-        return;
-      }
-      let representative = queue[0];
+      // One proxy delivery per row, in queue order: each row's `operationId` and `reason`
+      // reach the proxy so every row records its own audit event; rows never coalesce.
+      // A failed row records its failure and the queue continues (base behavior); only a
+      // deadline stops the queue, leaving the interrupted row and the rest pending.
       for (const row of queue) {
-        if (
-          representative === undefined ||
-          row.target_generation >= representative.target_generation
-        ) {
-          representative = row;
+        if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
+          return;
         }
-      }
-      if (representative === undefined) {
-        return;
-      }
-      const attempt = await attemptRevocation(
-        {
-          id: representative.id,
-          user_id: representative.user_id,
-          target_generation: representative.target_generation,
-          reason: representative.reason,
-        },
-        options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
-      );
-      if (attempt.outcome === 'deadline_exceeded') {
-        // Leave the interrupted queue pending for the next tick.
-        return;
-      }
-      attempted += queue.length;
-      if (attempt.outcome === 'delivered') {
-        for (const row of queue) {
+        const attempt = await attemptRevocation(
+          {
+            id: row.id,
+            user_id: row.user_id,
+            target_generation: row.target_generation,
+            reason: row.reason,
+          },
+          options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
+        );
+        if (attempt.outcome === 'deadline_exceeded') {
+          // Leave the interrupted row (and its queue) pending for the next tick.
+          return;
+        }
+        attempted += 1;
+        if (attempt.outcome === 'delivered') {
           deliveredIds.push(row.id);
-        }
-      } else {
-        failed += queue.length;
-        for (const row of queue) {
+        } else {
+          failed += 1;
           failedRows.push({ id: row.id, lastError: attempt.lastError });
         }
       }

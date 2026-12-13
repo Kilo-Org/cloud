@@ -193,24 +193,6 @@ function missReasonOf(error: unknown): BouncerTokenMissReason {
   return name === 'ServiceTokenError' && reason === 'denied' ? 'denied' : 'unavailable';
 }
 
-/** What a synchronous held-token read answers: a held token, nothing yet, or a refusal held at once. */
-export type BouncerHeldToken =
-  | { status: 'token'; token: string }
-  | { status: 'not_held' }
-  | { status: 'unavailable'; error: unknown };
-
-/**
- * The loaded transport, plus the synchronous held-token read when it offers one (the shipped
- * transport always does). The auth checks it before any timer race; a transport without it keeps
- * the read-and-race path.
- */
-export type BouncerTransportWithHeld = BouncerTransport & {
-  getHeld?: (
-    target: { audience: 'bouncer'; scope: BouncerScope },
-    ctx: { waitUntil(promise: Promise<unknown>): void }
-  ) => BouncerHeldToken;
-};
-
 export type BouncerAuthOptions = {
   caller: BouncerCaller;
   /** The Bouncer scopes the app's STS policy grants; no other scope is ever read. */
@@ -219,7 +201,7 @@ export type BouncerAuthOptions = {
    * Loads the transport once, with the hooks it reports mints through; a rejection marks a `load`
    * (or `config`) miss and is retried on the next call.
    */
-  loadTransport: (hooks: BouncerTransportHooks) => Promise<BouncerTransportWithHeld>;
+  loadTransport: (hooks: BouncerTransportHooks) => Promise<BouncerTransport>;
   waitUntil: (promise: Promise<unknown>) => void;
   /** Starts loading the transport now (no network call), so the first call does not import it. */
   preload?: boolean;
@@ -235,10 +217,10 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   const instance = crypto.randomUUID();
   const callerHeaders: BouncerAuthHeaders = { 'x-kilo-caller': options.caller };
   const ctx = { waitUntil: options.waitUntil };
-  let loading: Promise<BouncerTransportWithHeld> | null = null;
+  let loading: Promise<BouncerTransport> | null = null;
   /** The loaded transport, kept synchronously so a warm call can ask it for a held token at once. */
-  let resolved: BouncerTransportWithHeld | null = null;
-  /** Scopes this instance attached a token for; only they are warmed by another scope's traffic. */
+  let resolved: BouncerTransport | null = null;
+  /** Scopes this instance attached a token for; they are warmed by another scope's traffic. */
   const heldScopes = new Set<BouncerScope>();
   /** The pending read of each scope; every call for that scope reuses it until it settles. */
   const inflight = new Map<BouncerScope, Promise<string>>();
@@ -272,7 +254,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
     },
   };
 
-  function load(): Promise<BouncerTransportWithHeld> {
+  function load(): Promise<BouncerTransport> {
     loading ??= options
       .loadTransport(hooks)
       .then(transport => {
@@ -327,10 +309,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
    * The scope's pending read, or a new one. A new read is handed to `waitUntil` once, so a mint it
    * starts outlives the response; every call during that mint reuses it.
    */
-  function readScope(
-    transport: Promise<BouncerTransportWithHeld>,
-    scope: BouncerScope
-  ): Promise<string> {
+  function readScope(transport: Promise<BouncerTransport>, scope: BouncerScope): Promise<string> {
     const pending = inflight.get(scope);
     if (pending !== undefined) return pending;
     const reading = transport.then(t => t.read({ audience: 'bouncer', scope }, ctx));
@@ -344,18 +323,22 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
 
   /**
    * Warms the app's other granted scopes that this instance already holds, so a held scope past
-   * its renewal point renews on another scope's traffic. A scope never held is not cold-minted:
-   * warming it would spend an STS call on every instance for a route the instance may never serve
-   * (the signup scope on a non-signup instance). The synchronous probe starts the renewal inside
-   * the client; without one, the read below does the same through `get`.
+   * its renewal point renews on another scope's traffic. One exception: `bouncer:decide` also
+   * primes `bouncer:usage.write` on a cold instance, so the usage event sent on the 250 ms
+   * best-effort path after inference already finds its token held; when `getHeld` answers
+   * `not_held` there, the read below starts (or joins) that mint. Any other never-held scope is
+   * not cold-minted: warming it would spend an STS call on every instance for a route the
+   * instance may never serve (the signup scope on a non-signup instance).
    */
   function warmSiblings(scope: BouncerScope): void {
     for (const other of options.scopes) {
-      if (other === scope || !heldScopes.has(other) || inflight.has(other)) continue;
-      if (resolved?.getHeld !== undefined) {
-        resolved.getHeld({ audience: 'bouncer', scope: other }, ctx);
-      } else if (loading !== null) {
-        // `readScope` handles the read's rejection itself and hands it to `waitUntil`.
+      if (other === scope || inflight.has(other)) continue;
+      const primesUsage = scope === 'bouncer:decide' && other === 'bouncer:usage.write';
+      if (!heldScopes.has(other) && !primesUsage) continue;
+      if (resolved === null) continue;
+      const held = resolved.getHeld({ audience: 'bouncer', scope: other }, ctx);
+      // `readScope` handles the read's rejection itself and hands it to `waitUntil`.
+      if (primesUsage && held.status === 'not_held' && loading !== null) {
         void readScope(loading, other);
       }
     }
@@ -411,7 +394,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
       // race at all. A refusal it holds answers at once exactly as the read below would throw
       // it. On `not_held` the client has already started or joined the mint in the background,
       // and the wait below joins that same attempt.
-      if (resolved?.getHeld !== undefined && signal?.aborted !== true) {
+      if (resolved !== null && signal?.aborted !== true) {
         const heldNow = resolved.getHeld({ audience: 'bouncer', scope }, ctx);
         if (heldNow.status === 'token') {
           warmSiblings(scope);

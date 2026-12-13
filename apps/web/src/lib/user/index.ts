@@ -352,8 +352,6 @@ export type CreateOrUpdateUserOptions = {
    */
   resolveEmailProof?: () => Promise<boolean>;
   newAccountOnly?: true;
-  /** Only the UTS create route already checked the admission id, provider and email. */
-  skipPreBouncerExistenceCheck?: true;
   /**
    * The provider callback observation to store on the new method row, so the UTS mirror can
    * carry the mailbox the credential proved. The SSO signup proof takes precedence.
@@ -889,7 +887,7 @@ export async function createOrUpdateUser(
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
   let newAccountTurnstileExists = false;
-  if (options.newAccountOnly && !options.skipPreBouncerExistenceCheck) {
+  if (options.newAccountOnly) {
     // Coalesce the three pre-Bouncer existence checks (provider, email, turnstile_guid) into
     // one fresh primary SQL query so races across caller planning cannot spend Bouncer/Stripe
     // quota while removing 2-3 serial DB round-trips.

@@ -223,7 +223,7 @@ async function checkProviderIdentity(
   provider: 'apple' | 'google',
   verified: { sub: string; email: string },
   attempt: AuthAuditAttempt
-): Promise<StepResult<string[]>> {
+): Promise<StepResult<void>> {
   attempt.email = verified.email;
   // The domain eligibility and the linked-account lookup are independent
   // reads, so they run in parallel. The provider row and its user load in one
@@ -263,14 +263,10 @@ async function checkProviderIdentity(
   if (linkedResult.status === 'rejected') {
     throw linkedResult.reason;
   }
-  // When the generic check found a normalized match, it can have evaluated
-  // that account's domain rather than the presented one (Gmail/Googlemail).
-  // Only record the presented address when we know it was the policy subject.
   const presented = verified.email.toLowerCase();
-  const eligibleEmails = eligibilityResult.value.existingUser ? [] : [presented];
   const linked = linkedResult.value[0];
   if (!linked) {
-    return { ok: true, value: eligibleEmails };
+    return { ok: true, value: undefined };
   }
   const user = linked.user;
   if (!user) {
@@ -289,9 +285,8 @@ async function checkProviderIdentity(
     if (!accountEligibility.ok) {
       return { ok: false, response: eligibilityResponse(accountEligibility) };
     }
-    eligibleEmails.push(primary);
   }
-  return { ok: true, value: eligibleEmails };
+  return { ok: true, value: undefined };
 }
 
 /**
@@ -305,7 +300,6 @@ async function settleNativeSignIn(params: {
   request: Request;
   args: CreateOrUpdateUserArgs;
   autoLinkToExistingUser: boolean;
-  eligibleEmails?: string[];
   admission: VerifyAdmissionOk;
   attempt: AuthAuditAttempt;
 }): Promise<StepResult<SettledSignIn>> {
@@ -333,16 +327,15 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
 
-  // Settlement can resolve a different address. Only reuse eligibility for
-  // an exact address this request already checked, not for normalized aliases.
+  // Always re-check the resolved account against live DB state after settlement:
+  // its domain can become mandatory SSO between the pre-settlement check and
+  // the write, and settlement can resolve a different address than presented.
   const email = result.user.google_user_email;
-  if (!params.eligibleEmails?.includes(email.toLowerCase())) {
-    const resolvedEligibility = await checkDomainSignInEligibility(email, {
-      knownExistingUser: { google_user_email: email },
-    });
-    if (!resolvedEligibility.ok) {
-      return { ok: false, response: eligibilityResponse(resolvedEligibility) };
-    }
+  const resolvedEligibility = await checkDomainSignInEligibility(email, {
+    knownExistingUser: { google_user_email: email },
+  });
+  if (!resolvedEligibility.ok) {
+    return { ok: false, response: eligibilityResponse(resolvedEligibility) };
   }
 
   // A key bound to another account cannot sign this one in. Refused before
@@ -872,7 +865,6 @@ async function verifyProviderIdentity(
   StepResult<{
     args: CreateOrUpdateUserArgs;
     autoLinkToExistingUser: boolean;
-    eligibleEmails: string[];
   }>
 > {
   if (data.provider === 'apple') {
@@ -896,7 +888,6 @@ async function verifyProviderIdentity(
         },
         // Verified id token enforces email_verified, so the credential proves the email.
         autoLinkToExistingUser: true,
-        eligibleEmails: eligibility.value,
       },
     };
   }
@@ -940,7 +931,6 @@ async function verifyProviderIdentity(
         getDeliveredEmailAddress(identity.email),
         !!identity.hd
       ),
-      eligibleEmails: eligibility.value,
     },
   };
 }

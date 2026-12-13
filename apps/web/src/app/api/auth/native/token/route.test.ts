@@ -1404,7 +1404,7 @@ describe('POST /api/auth/native/token', () => {
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
   });
 
-  it('uses the request-local eligibility for the same address despite case differences', async () => {
+  it('refuses with SSO_ERROR when the domain becomes mandatory SSO during settlement', async () => {
     mockVerifyNativeGoogleIdToken.mockResolvedValueOnce({
       sub: 'google-sub-eligible',
       email: 'ELIGIBLE@example.com',
@@ -1414,11 +1414,29 @@ describe('POST /api/auth/native/token', () => {
       user: { ...fakeUser, google_user_email: 'eligible@example.com' },
       isNew: true,
     });
+    // The pre-settlement check passes; the fresh post-settlement check against
+    // live DB state finds the domain now requires SSO.
+    mockCheckDomainSignInEligibility
+      .mockResolvedValueOnce({ ok: true, existingUser: false })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        errorCode: 'SSO_ERROR',
+        ssoOrganizationId: 'workos-organization-id',
+      });
     const response = await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
-    expect(response.status).toBe(200);
-    expect(mockCheckDomainSignInEligibility).toHaveBeenCalledTimes(1);
-    expect(mockCheckDomainSignInEligibility).toHaveBeenCalledWith('ELIGIBLE@example.com');
-    expect(mockIsNativeTokenUserRateLimited).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'SSO_ERROR',
+      ssoOrganizationId: 'workos-organization-id',
+    });
+    expect(mockCheckDomainSignInEligibility).toHaveBeenCalledTimes(2);
+    expect(mockCheckDomainSignInEligibility).toHaveBeenLastCalledWith('eligible@example.com', {
+      knownExistingUser: { google_user_email: 'eligible@example.com' },
+    });
+    expect(mockIsNativeTokenUserRateLimited).not.toHaveBeenCalled();
+    expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
   });
 
   it('checks the resolved account email before minting a token', async () => {

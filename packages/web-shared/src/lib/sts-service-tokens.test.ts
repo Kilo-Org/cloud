@@ -100,14 +100,17 @@ describe('stsServiceTokenIfHeldFrom over the real token client', () => {
     await first.stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE);
     await settleBackground();
     expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(minted).toBe(1);
 
     // A second module copy (another bundle layer) must find the first copy's client on
     // `globalThis`: its held token answers with no second mint.
+    mockFetch.mockClear();
     const second = await freshModule(false);
     await expect(
       second.stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
     ).resolves.toEqual({ kind: 'token', token: 'held-token-1' });
-    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(minted).toBe(1);
   });
 
   test('a held token past its renewal point is returned while the renewal runs on', async () => {
@@ -179,6 +182,30 @@ describe('stsServiceTokenIfHeldFrom over the real token client', () => {
       errorName: 'ServiceTokenError',
       code: 'upstream_unavailable',
       reason: 'unavailable',
+    });
+  });
+
+  test('a ServiceTokenError from another module instance matches instanceof and keeps its fields', async () => {
+    const { stsTokenFailure } = await freshModule();
+    // Dynamic import inside `isolateModulesAsync`: the test must load a second copy of the
+    // module, which a static import cannot do.
+    const { ServiceTokenError } = await import('@kilocode/service-token-client');
+    let ForeignError: typeof ServiceTokenError | undefined;
+    await jest.isolateModulesAsync(async () => {
+      ({ ServiceTokenError: ForeignError } = await import('@kilocode/service-token-client'));
+    });
+    if (ForeignError === undefined) throw new Error('expected isolated ServiceTokenError');
+    const foreign = new ForeignError(
+      { reason: 'denied', deniedReason: 'scope_not_allowed' },
+      { audience: 'o11y', scope: 'o11y:api-metrics.write' }
+    );
+    expect(foreign.constructor).not.toBe(ServiceTokenError);
+    expect(foreign).toBeInstanceOf(ServiceTokenError);
+    expect(stsTokenFailure(foreign)).toEqual({
+      errorName: 'ServiceTokenError',
+      code: 'denied',
+      reason: 'denied',
+      deniedReason: 'scope_not_allowed',
     });
   });
 });

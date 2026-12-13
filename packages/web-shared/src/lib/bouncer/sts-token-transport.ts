@@ -1,33 +1,18 @@
 import 'server-only';
 import {
   createHttpServiceTokens,
-  type HeldServiceToken,
   type HeldServiceTokens,
   type IdentityTokenSource,
-  type ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BouncerStsConfigError,
-  type BouncerScope,
   type BouncerTransport,
   type BouncerTransportHooks,
 } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
-
-/**
- * The transport `sts-auth.ts` loads, plus the synchronous held-token read the auth checks first
- * on every call. `getHeld` answers from the token client's held tokens with no timer or I/O,
- * and starts the renewal in the background when a held token is past its renewal point.
- */
-export type BouncerTransportWithHeld = BouncerTransport & {
-  getHeld(
-    target: { audience: 'bouncer'; scope: BouncerScope },
-    ctx?: ServiceTokensExecutionContext
-  ): HeldServiceToken;
-};
 
 /**
  * The token client of the shared Bouncer client, loaded by `sts-auth.ts` at install (and on the
@@ -60,7 +45,7 @@ export function createBouncerTransportFor(options: {
   runtime: Readonly<Record<string, string | undefined>>;
   stsUrl: string;
   connect: (stsIssuer: string) => Connection;
-}): BouncerTransportWithHeld {
+}): BouncerTransport {
   const environment = stsEnvironmentOfRuntime(options.runtime);
   if (environment === null) {
     throw new BouncerStsConfigError('This deployment environment has no STS environment');
@@ -224,7 +209,7 @@ export function connectBouncerSts(options: {
  * admission call's jitter skip on their mints, and count their answers toward the Bouncer
  * breaker. What must be shared — the exchanged identity — is shared.
  */
-export function createBouncerTransport(hooks: BouncerTransportHooks): BouncerTransportWithHeld {
+export function createBouncerTransport(hooks: BouncerTransportHooks): BouncerTransport {
   return createBouncerTransportFor({
     runtime: process.env,
     stsUrl: STS_URL,

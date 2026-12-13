@@ -284,7 +284,6 @@ async function create(
       undefined,
       {
         newAccountOnly: true,
-        skipPreBouncerExistenceCheck: true,
         ...(plan.proof === null ? {} : { utsImportProof: plan.proof }),
         forbidSsoRequiredDomain: true,
       }

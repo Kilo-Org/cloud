@@ -456,7 +456,7 @@ async function verifyAppleAdmission(
   if (kind === 'attestation') {
     // Start the lazy query before crypto. An invalid attestation still answers
     // before an ownership lookup failure, and never needs the lookup result.
-    const existingKey = findAttestedKey(db, keyId, 'ios').then(key => key);
+    const existingKey = findAttestedKey(db, keyId, 'ios');
     void existingKey.catch(() => undefined);
     const result = await verifyAppleAttestation(payload, challenge, keyId);
 

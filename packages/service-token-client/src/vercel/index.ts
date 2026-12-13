@@ -1,8 +1,8 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 import type { IdentityTokenSource } from '@kilocode/sts-contracts';
+import { clearableTimeout } from '../http';
 import {
   SharedExchangedToken,
-  deploymentIdentityOf,
   type Exchange,
   type SharedCache,
   type SharedTokenSettings,
@@ -34,29 +34,6 @@ export type {
  */
 export const VERCEL_EXCHANGE_URL = 'https://oidc.vercel.com/~token';
 const EXCHANGE_TIMEOUT_MS = 10_000;
-
-/**
- * A deadline signal the caller can clear: the timer is released once the exchange settles
- * instead of living to the deadline, and the shared-token deadline signal is forwarded (its
- * listener is removed on clear).
- */
-function clearableTimeout(
-  ms: number,
-  forward: AbortSignal
-): { signal: AbortSignal; clear: () => void } {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(0, ms));
-  const onAbort = () => controller.abort(forward.reason);
-  if (forward.aborted) controller.abort(forward.reason);
-  else forward.addEventListener('abort', onAbort, { once: true });
-  return {
-    signal: controller.signal,
-    clear: () => {
-      clearTimeout(timer);
-      forward.removeEventListener('abort', onAbort);
-    },
-  };
-}
 
 /** The identity source `vercelIdentity` returns, with its read-only exchanged-token probe. */
 export type VercelIdentitySource = IdentityTokenSource & {
@@ -90,37 +67,39 @@ export type VercelIdentityOptions = {
  */
 export function vercelExchange(fetchFn: typeof fetch = fetch): Exchange {
   return async (baseToken, audience, signal) => {
-    let response: Response;
     const timeout = clearableTimeout(EXCHANGE_TIMEOUT_MS, signal);
     try {
-      response = await fetchFn(VERCEL_EXCHANGE_URL, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ token: baseToken, aud: audience }),
-        redirect: 'manual',
-        signal: timeout.signal,
-      });
-    } catch (error) {
-      const name = error instanceof Error ? error.name : 'Error';
-      return { kind: 'failed', detail: `the exchange request failed (${name})` };
+      let response: Response;
+      try {
+        response = await fetchFn(VERCEL_EXCHANGE_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ token: baseToken, aud: audience }),
+          redirect: 'manual',
+          signal: timeout.signal,
+        });
+      } catch (error) {
+        const name = error instanceof Error ? error.name : 'Error';
+        return { kind: 'failed', detail: `the exchange request failed (${name})` };
+      }
+      if (response.status === 429) {
+        await response.body?.cancel();
+        return { kind: 'rate_limited' };
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        return { kind: 'failed', detail: `the exchange answered ${response.status}` };
+      }
+      const body: unknown = await response.json().catch(() => null);
+      if (typeof body === 'object' && body !== null && 'token' in body) {
+        if (typeof body.token === 'string' && body.token !== '') {
+          return { kind: 'token', token: body.token };
+        }
+      }
+      return { kind: 'failed', detail: 'the exchange answered no token' };
     } finally {
       timeout.clear();
     }
-    if (response.status === 429) {
-      await response.body?.cancel();
-      return { kind: 'rate_limited' };
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return { kind: 'failed', detail: `the exchange answered ${response.status}` };
-    }
-    const body: unknown = await response.json().catch(() => null);
-    if (typeof body === 'object' && body !== null && 'token' in body) {
-      if (typeof body.token === 'string' && body.token !== '') {
-        return { kind: 'token', token: body.token };
-      }
-    }
-    return { kind: 'failed', detail: 'the exchange answered no token' };
   };
 }
 
@@ -143,14 +122,6 @@ export function vercelIdentity(options: VercelIdentityOptions): VercelIdentitySo
   const shared = new SharedExchangedToken(options.cache, { settings: options.settings });
   const exchange = options.exchange ?? vercelExchange();
   const getBaseToken = options.getBaseToken ?? (() => getVercelOidcToken());
-  /**
-   * The one cold acquisition in flight per deployment identity and audience on this source.
-   * Concurrent cold callers (a multi-scope priming, a cold wave within one instance) share one
-   * Runtime Cache read wave and exchange instead of racing identical ones; the entry clears when
-   * the acquisition settles and when `invalidate` refuses its identity. The shared token source
-   * coalesces again underneath, so a direct `SharedExchangedToken` caller shares too.
-   */
-  const pending = new Map<string, Promise<string>>();
   const fetchToken = async (baseToken: string): Promise<string> => {
     const result = await shared.get(baseToken, options.stsAudience, exchange);
     if (result.status === 'failed') {
@@ -158,19 +129,9 @@ export function vercelIdentity(options: VercelIdentityOptions): VercelIdentitySo
     }
     return result.token;
   };
-  const get = async (): Promise<string> => {
-    const baseToken = await getBaseToken();
-    const deployment = deploymentIdentityOf(baseToken);
-    if (deployment === null) return await fetchToken(baseToken);
-    const key = `${deployment}\n${options.stsAudience}`;
-    const running = pending.get(key);
-    if (running !== undefined) return await running;
-    const acquisition = fetchToken(baseToken).finally(() => {
-      if (pending.get(key) === acquisition) pending.delete(key);
-    });
-    pending.set(key, acquisition);
-    return await acquisition;
-  };
+  // `shared.get` coalesces on `${deployment}\n${audience}`, so concurrent cold callers share one
+  // acquisition without a second pending map here.
+  const get = async (): Promise<string> => await fetchToken(await getBaseToken());
   const isExchangedTokenHeld = async (): Promise<boolean> => {
     try {
       return await shared.peek(await getBaseToken(), options.stsAudience);
@@ -179,11 +140,7 @@ export function vercelIdentity(options: VercelIdentityOptions): VercelIdentitySo
     }
   };
   return Object.assign(get, {
-    invalidate: async (token: string): Promise<boolean> => {
-      const deployment = deploymentIdentityOf(token);
-      if (deployment !== null) pending.delete(`${deployment}\n${options.stsAudience}`);
-      return await shared.invalidate(token);
-    },
+    invalidate: async (token: string): Promise<boolean> => await shared.invalidate(token),
     isExchangedTokenHeld,
   });
 }

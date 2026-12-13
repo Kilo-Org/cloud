@@ -467,6 +467,69 @@ describe('vercelExchange', () => {
     }
   });
 
+  it('aborts a stalled exchange body at the exchange timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const fetchFn = (async (_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        const requestSignal = init?.signal;
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              if (requestSignal?.aborted) controller.error(requestSignal.reason);
+              else {
+                requestSignal?.addEventListener(
+                  'abort',
+                  () => controller.error(requestSignal?.reason),
+                  { once: true }
+                );
+              }
+            },
+          }),
+          { status: 200 }
+        );
+      }) as typeof fetch;
+      const attempt = vercelExchange(fetchFn)('base', STS, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(signal?.aborted).toBe(true);
+      expect(await attempt).toEqual({ kind: 'failed', detail: 'the exchange answered no token' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts a stalled exchange body when the shared-token deadline aborts its signal', async () => {
+    const deadline = new AbortController();
+    let signal: AbortSignal | undefined;
+    const fetchFn = (async (_url: string, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      const requestSignal = init?.signal;
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            if (requestSignal?.aborted) controller.error(requestSignal.reason);
+            else {
+              requestSignal?.addEventListener(
+                'abort',
+                () => controller.error(requestSignal?.reason),
+                { once: true }
+              );
+            }
+          },
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+    const attempt = vercelExchange(fetchFn)('base', STS, deadline.signal);
+    deadline.abort();
+    expect(signal?.aborted).toBe(true);
+    expect(await attempt).toEqual({ kind: 'failed', detail: 'the exchange answered no token' });
+  });
+
   it('aborts the exchange when the shared-token deadline aborts its signal', async () => {
     const deadline = new AbortController();
     const fetchFn = (async (_url: string, init?: RequestInit) => {

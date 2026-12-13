@@ -363,9 +363,10 @@ export class SharedExchangedToken {
     const deployment = deploymentOf(claims);
     const audience = claims?.aud;
     if (deployment === null || typeof audience !== 'string') return false;
-    const key = await cacheKey(deployment, audience);
-    // A caller after this refusal must not join an acquisition started before it.
+    // A caller after this refusal must not join an acquisition started before it: delete before
+    // the `cacheKey` await opens a microtask window for a concurrent `get`.
     this.pending.delete(`${deployment}\n${audience}`);
+    const key = await cacheKey(deployment, audience);
     const remembered = this.memory.get(key);
     if (remembered === undefined) {
       // Another request already dropped this token and is deleting its cache entry. Its caller

@@ -578,8 +578,10 @@ describe('Analytics Engine data plane', () => {
     const deadlineError = new DOMException('deadline', 'TimeoutError');
     const timeoutMs = 1_000;
     const timeout = vi.spyOn(AbortSignal, 'timeout');
+    let requestSignal: AbortSignal | null | undefined;
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       expect(url).toBe(AE_SQL_URL);
+      requestSignal = init?.signal;
       const signal = init?.signal;
       expect(signal).toBeInstanceOf(AbortSignal);
       return new Response(
@@ -599,6 +601,7 @@ describe('Analytics Engine data plane', () => {
       const result = await query({ sql: VALID_SQL, timeoutMs }, fetchImpl);
       // The clearable controller signal replaced the native timeout signal for this bound.
       expect(timeout).not.toHaveBeenCalledWith(timeoutMs);
+      expect(requestSignal?.aborted).toBe(true);
       expect(result.status).toBe(408);
       expect(result.body).toEqual({ status: 'timeout' });
     } finally {

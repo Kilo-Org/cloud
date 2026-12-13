@@ -109,6 +109,13 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     reason: string;
   }) => MirrorAnswer | null | Promise<MirrorAnswer | null>;
 }): Promise<MirrorAnswer | A> {
+  // The default load is read-only, so start it beside the owner query below and let the
+  // two overlap. A caller's custom load is only referenced here, never invoked until
+  // the owner and SSO checks pass, so its proof refresh still waits for them.
+  const mirror =
+    input.load ??
+    loadWebAccountMirror(input.subject, input.readContinuity, input.continuityRegistrations);
+  if (typeof mirror !== 'function') void mirror.catch(() => undefined);
   // One statement reads the owner and, when this caller answers SSO before the copy, the
   // live claims on its address's domain. The lateral is guarded to ASCII domains (PostgreSQL
   // `lower()` matches JavaScript `toLowerCase()` there) and skips `gmail.com`, which the
@@ -153,13 +160,6 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     WHERE ${users.id} = ${input.subject}
     LIMIT 1
   `);
-  // The default load is read-only. A caller's custom load can refresh proof,
-  // so only run it once the owner and SSO checks pass.
-  const mirror =
-    input.load ??
-    loadWebAccountMirror(input.subject, input.readContinuity, input.continuityRegistrations);
-  if (typeof mirror !== 'function') void mirror.catch(() => undefined);
-
   const owner = ownerRows[0];
   if (owner) {
     if (isGoneOrDeletingBlockedReason(owner.blocked_reason))

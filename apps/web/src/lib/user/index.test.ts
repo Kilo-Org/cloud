@@ -3349,7 +3349,7 @@ describe('User', () => {
       ).resolves.toEqual({ id: existing.id, google_user_email: email });
     });
 
-    it('keeps the transactional mailbox fence when a conflict appears after the route preflight', async () => {
+    it('refuses a conflicting signup at the fresh pre-Bouncer fence without creating a Stripe customer', async () => {
       const email = 'signup-conflict-after-preflight@example.com';
       const existing = await insertUserWithProviders(email, [{ provider: 'google', email }]);
       const result = await createOrUpdateUser(
@@ -3368,11 +3368,11 @@ describe('User', () => {
         undefined,
         undefined,
         undefined,
-        { newAccountOnly: true, skipPreBouncerExistenceCheck: true }
+        { newAccountOnly: true }
       );
       expect(result).toEqual({ success: false, error: 'EMAIL-ALREADY-USED' });
-      expect(createStripeCustomer).toHaveBeenCalledTimes(1);
-      expect(deleteStripeCustomer).toHaveBeenCalledTimes(1);
+      expect(createStripeCustomer).not.toHaveBeenCalled();
+      expect(deleteStripeCustomer).not.toHaveBeenCalled();
       await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
     });
 

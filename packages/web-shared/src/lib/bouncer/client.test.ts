@@ -1443,6 +1443,7 @@ describe('a decide whose STS mint hangs', () => {
       // The exchanged Vercel token is held, but the mint never answers.
       loadTransport: async () => ({
         read: async () => await Promise.withResolvers<string>().promise,
+        getHeld: () => ({ status: 'not_held' as const }),
         exchangeReady: async () => true,
         skipJitter: () => {},
       }),

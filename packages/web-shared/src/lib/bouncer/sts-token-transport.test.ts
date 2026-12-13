@@ -142,15 +142,18 @@ afterEach(async () => {
 });
 
 describe('the installed Bouncer auth with the real transport', () => {
-  it('mints the decide token alone with the Vercel identity, and authenticates with it', async () => {
+  it('mints the decide token with the Vercel identity, primes usage.write, and authenticates with it', async () => {
     await expect(
       decide({ requestId: 'r-1', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 })
     ).resolves.toEqual({ enforced: false, spendWatch: false, flags: [] });
 
-    // One STS call for the scope the call used: the gateway's other scope is never held on this
-    // instance, so decide traffic does not cold-mint it in the background.
+    // Cold decide primes usage.write in the background, so the best-effort usage event after
+    // inference finds its token held instead of cold-minting it then.
     await Promise.allSettled(jest.mocked(waitUntil).mock.calls.map(([promise]) => promise));
-    expect(stsCalls()).toEqual([{ tokens: [{ audience: 'bouncer', scope: 'bouncer:decide' }] }]);
+    expect(stsCalls()).toEqual([
+      { tokens: [{ audience: 'bouncer', scope: 'bouncer:decide' }] },
+      { tokens: [{ audience: 'bouncer', scope: 'bouncer:usage.write' }] },
+    ]);
     const stsInit = mockFetch.mock.calls.find(
       ([input]) => urlOf(input) === `${STS_ISSUERS.production}/v1/token`
     )?.[1];
@@ -163,10 +166,10 @@ describe('the installed Bouncer auth with the real transport', () => {
     expect(headers.get('x-internal-api-key')).toBeNull();
     expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
 
-    // Later decide calls read the held token: no second mint. The usage event mints its own
-    // scope on its first use, then sends with that token alone.
+    // Later decide calls read the held token: no second mint. The usage event finds the token
+    // decide primed, so it sends with that token alone and mints nothing.
     await decide({ requestId: 'r-2', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 });
-    expect(stsCalls()).toHaveLength(1);
+    expect(stsCalls()).toHaveLength(2);
     await deliverUsageEventWireBody({ requestId: 'r-2' });
     expect(stsCalls()).toHaveLength(2);
     expect(stsCalls()[1]).toEqual({

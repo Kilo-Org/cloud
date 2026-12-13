@@ -195,7 +195,7 @@ describe('createHttpServiceTokens', () => {
     expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
   });
 
-  it('clears the mint request timeout once the fetch settles', async () => {
+  it('clears the mint request timeout once the fetch and its body settle', async () => {
     let signal: AbortSignal | undefined;
     const tokens = createHttpServiceTokens({
       stsUrl: 'https://sts.test',
@@ -209,6 +209,7 @@ describe('createHttpServiceTokens', () => {
     expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
     expect(signal).toBeInstanceOf(AbortSignal);
     // Past the 10 s request timeout: a cleared timer never aborts the settled request's signal.
+    // The body read completed before `get` resolved, so this also proves it cleared after the body.
     await vi.advanceTimersByTimeAsync(11_000);
     expect(signal?.aborted).toBe(false);
   });
@@ -541,17 +542,22 @@ describe('failure codes', () => {
   });
 
   it('classifies a mint answer whose body the deadline aborts as a timeout', async () => {
-    const abort = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
+    let signal: AbortSignal | undefined;
     const tokens = http(
-      async () => stalledResponse(abort.signal),
+      async (_url, init) => {
+        signal = init?.signal ?? undefined;
+        if (signal === undefined) throw new Error('the request carried no signal');
+        return stalledResponse(signal);
+      },
       () => 'identity-token'
     );
 
     const reading = tokens.get(WEB).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
-    abort.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
     const error = await settle(reading, HTTP_ATTEMPT_TIMEOUT_MS);
+    expect(signal?.aborted).toBe(true);
 
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });

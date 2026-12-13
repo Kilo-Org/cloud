@@ -69,10 +69,10 @@ export type HttpMintOutcome =
 
 /**
  * A deadline signal the caller can clear: the timer is released in `clear()` once the fetch
- * settles, instead of living to the deadline as `AbortSignal.timeout` would, and an outer signal
- * aborts it (its listener is removed by `clear()`).
+ * and its body settle, instead of living to the deadline as `AbortSignal.timeout` would, and an
+ * outer signal aborts it (its listener is removed by `clear()`).
  */
-function clearableTimeout(
+export function clearableTimeout(
   ms: number,
   forward?: AbortSignal
 ): { signal: AbortSignal; clear: () => void } {
@@ -140,65 +140,67 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     deadline: number,
     report: (outcome: HttpMintOutcome) => void
   ): Promise<MintAnswer> {
-    let response: Response;
     const timeout = clearableTimeout(Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()));
     try {
-      response = await fetchFn(url, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(request),
-        // The request carries the identity token: a redirect is never followed, it fails the attempt.
-        redirect: 'manual',
-        signal: timeout.signal,
+      let response: Response;
+      try {
+        response = await fetchFn(url, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify(request),
+          // The request carries the identity token: a redirect is never followed, it fails the attempt.
+          redirect: 'manual',
+          signal: timeout.signal,
+        });
+      } catch (cause) {
+        throw new StsTransportError(
+          isDeadlineAbort(cause) ? 'timeout' : 'upstream_unavailable',
+          'the STS mint request failed',
+          { cause }
+        );
+      }
+      if (response.status >= 300 && response.status < 400) {
+        void response.body?.cancel().catch(() => undefined);
+        throw new StsTransportError(
+          'malformed_response',
+          `STS answered a redirect (${response.status})`,
+          { status: response.status }
+        );
+      }
+      // A contract answer explains itself; any other body is classified by the status it came with,
+      // so a 503 with a broken body stays an upstream failure instead of a contract breach.
+      let body: unknown;
+      try {
+        body = await response.json();
+      } catch (cause) {
+        throw bodyReadError(response, cause, 'mint');
+      }
+      const parsed = MintResultSchema.safeParse(body);
+      if (!parsed.success) {
+        throw classifyHttpFailure(
+          response,
+          'STS answered a mint body that does not match the contract'
+        );
+      }
+      const result = parsed.data;
+      // STS answers 413 with the invalid_request body for a body past its budget.
+      const expected = mintResultHttpStatus(result);
+      if (response.status !== expected && !(response.status === 413 && expected === 400)) {
+        throw classifyHttpFailure(
+          response,
+          `STS answered ${response.status} for a ${result.status} result`
+        );
+      }
+      report({
+        request,
+        result,
+        httpStatus: response.status,
+        issued: result.status === 'ok' && result.tokens.some(answer => answer.status === 'issued'),
       });
-    } catch (cause) {
-      throw new StsTransportError(
-        isDeadlineAbort(cause) ? 'timeout' : 'upstream_unavailable',
-        'the STS mint request failed',
-        { cause }
-      );
+      return { result, httpStatus: response.status };
     } finally {
       timeout.clear();
     }
-    if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel().catch(() => undefined);
-      throw new StsTransportError(
-        'malformed_response',
-        `STS answered a redirect (${response.status})`,
-        { status: response.status }
-      );
-    }
-    // A contract answer explains itself; any other body is classified by the status it came with,
-    // so a 503 with a broken body stays an upstream failure instead of a contract breach.
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch (cause) {
-      throw bodyReadError(response, cause, 'mint');
-    }
-    const parsed = MintResultSchema.safeParse(body);
-    if (!parsed.success) {
-      throw classifyHttpFailure(
-        response,
-        'STS answered a mint body that does not match the contract'
-      );
-    }
-    const result = parsed.data;
-    // STS answers 413 with the invalid_request body for a body past its budget.
-    const expected = mintResultHttpStatus(result);
-    if (response.status !== expected && !(response.status === 413 && expected === 400)) {
-      throw classifyHttpFailure(
-        response,
-        `STS answered ${response.status} for a ${result.status} result`
-      );
-    }
-    report({
-      request,
-      result,
-      httpStatus: response.status,
-      issued: result.status === 'ok' && result.tokens.some(answer => answer.status === 'issued'),
-    });
-    return { result, httpStatus: response.status };
   }
 
   return createServiceTokens(

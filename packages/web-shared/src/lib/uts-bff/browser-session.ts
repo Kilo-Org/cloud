@@ -281,17 +281,18 @@ type PendingSessionToken = {
   promise: Promise<MintFromRequestSessionOutcome>;
   controller?: AbortController;
   waiters: number;
+  /** Set only when this session handle is authoritatively invalidated mid-mint. */
+  invalidated: boolean;
 };
-type SessionTokenEntry =
-  | PendingSessionToken
-  | { kind: 'issued'; sessionKey: string; outcome: IssuedSessionToken; reuseUntil: number };
+type SessionTokenEntry = PendingSessionToken;
 
 const MAX_SESSION_TOKENS = 256;
-const TOKEN_EXPIRY_MARGIN_SECONDS = 30;
 
 // Opt in only ordinary polling and service access. New scopes, privileged actions,
 // account/staff credentials and one-time confirmations always mint against UTS.
-const REUSABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
+// Coalescing covers only an in-flight burst; every sequential call mints live against
+// UTS so prepared authority holds and live org-membership/SSO/role checks always run.
+const COALESCABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
   'kilo-chat:chat.use': true,
   'event-service:events.subscribe': true,
   'cloud-agent-next:sessions.read': true,
@@ -299,8 +300,6 @@ const REUSABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
   'cloud-agent-next:preview-options.read': true,
   'cloud-agent-next:message-result.read': true,
   'cloud-agent-next:session-history.hydrate': true,
-  'cloud-agent-next:allocation-offers.read': true,
-  'cloud-agent-next:org-message-result.read': true,
   'cloud-agent-next:environment-build.read': true,
   'session-ingest:sessions.read': true,
   'session-ingest:instances.read': true,
@@ -316,14 +315,21 @@ const REUSABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
   'git-token-service:bitbucket.repositories.read': true,
 };
 
-function canReuseSessionToken(target: AccountTokenTarget): boolean {
+function canCoalesceSessionToken(target: AccountTokenTarget): boolean {
   if (
     target.confirmationCode !== undefined ||
-    !Object.hasOwn(REUSABLE_SESSION_TOKEN_SCOPES, target.scope)
+    target.org !== undefined ||
+    !Object.hasOwn(COALESCABLE_SESSION_TOKEN_SCOPES, target.scope)
   )
     return false;
   const entry = utsScopeEntry(target.scope);
-  return entry !== null && !entry.stepUp && !entry.privileged && entry.subjects.kind !== 'staff';
+  return (
+    entry !== null &&
+    !entry.stepUp &&
+    !entry.privileged &&
+    entry.subjects.kind !== 'staff' &&
+    entry.subjects.kind !== 'org_member'
+  );
 }
 
 async function awaitSessionToken(
@@ -381,9 +387,8 @@ export async function mintFromRequestSession(
   if (input.signal?.aborted) {
     return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
   }
-  if (!canReuseSessionToken(input.target)) return mintSessionToken(setup, session, input);
+  if (!canCoalesceSessionToken(input.target)) return mintSessionToken(setup, session, input);
 
-  const epoch = browserSessionReadEpoch();
   const sessionKey = sessionReadKey(setup, session.handle);
   const target = input.target;
   const key = JSON.stringify([
@@ -397,39 +402,20 @@ export async function mintFromRequestSession(
     input.requireSessionDeadline === true,
     session.generation,
     session.expiresAt,
-    epoch,
   ]);
   const cached = sessionTokens.get(key);
-  if (cached?.kind === 'issued') {
-    if (Date.now() < cached.reuseUntil) return cached.outcome;
-    sessionTokens.delete(key);
-  }
-
   if (cached?.kind === 'pending') {
     const outcome = await awaitSessionToken(key, cached, input.signal);
-    if (outcome.kind !== 'issued') return outcome;
-    if (browserSessionReadEpoch() !== epoch) {
+    if (outcome.kind === 'issued' && cached.invalidated) {
       return { kind: 'retryable', retryAfterSeconds: null };
     }
-    const shared = sessionTokens.get(key);
-    if (shared?.kind === 'issued' && Date.now() < shared.reuseUntil) return shared.outcome;
-    // The first mint can deliver a token that cannot be reused. Ask UTS
-    // directly rather than handing that token to another request.
-    return mintSessionToken(setup, session, input);
+    return outcome;
   }
 
   if (sessionTokens.size >= MAX_SESSION_TOKENS) {
-    for (const [oldKey, entry] of sessionTokens) {
-      if (entry.kind === 'issued') {
-        sessionTokens.delete(oldKey);
-        break;
-      }
-    }
-    if (sessionTokens.size >= MAX_SESSION_TOKENS) return mintSessionToken(setup, session, input);
+    return mintSessionToken(setup, session, input);
   }
 
-  // Count from before the issuer call so a slow answer cannot extend the window.
-  const mintedAt = Date.now();
   // An individual caller's abort only ends its own wait. The shared mint
   // aborts when no callers are left, or at the client's own budget.
   const controller = input.signal === undefined ? undefined : new AbortController();
@@ -438,25 +424,14 @@ export async function mintFromRequestSession(
     sessionKey,
     controller,
     waiters: 0,
+    invalidated: false,
     promise: mintSessionToken(
       setup,
       session,
       input,
-      (outcome, sessionDeadline) => {
-        if (sessionTokens.get(key) !== pending || browserSessionReadEpoch() !== epoch) {
+      outcome => {
+        if (pending.invalidated) {
           return { kind: 'retryable', retryAfterSeconds: null };
-        }
-        // A rolled-back issuer remains usable, but its answer does not bound reuse.
-        if (sessionDeadline !== null) {
-          const reuseUntil = Math.min(
-            mintedAt + BROWSER_SESSION_READ_REUSE_MS,
-            (outcome.claims.exp - TOKEN_EXPIRY_MARGIN_SECONDS) * 1000,
-            session.expiresAt * 1000,
-            sessionDeadline * 1000
-          );
-          if (Date.now() < reuseUntil) {
-            sessionTokens.set(key, { kind: 'issued', sessionKey, outcome, reuseUntil });
-          }
         }
         return outcome;
       },
@@ -467,7 +442,7 @@ export async function mintFromRequestSession(
   };
   sessionTokens.set(key, pending);
   const outcome = await awaitSessionToken(key, pending, input.signal);
-  return outcome.kind === 'issued' && browserSessionReadEpoch() !== epoch
+  return outcome.kind === 'issued' && pending.invalidated
     ? { kind: 'retryable', retryAfterSeconds: null }
     : outcome;
 }
@@ -1363,11 +1338,10 @@ export function resetBrowserSessionReadCacheForTest(): void {
 /**
  * Drops only this handle's cached and in-flight reads without advancing the global authority epoch,
  * so a cache-only touch refresh never cascades evictions onto unrelated sessions' in-flight touches.
+ * In-flight token mints stay live here: only an authoritative invalidation of this handle
+ * (`invalidateSessionRead`) fences them.
  */
 function dropSessionReadCache(key: string): void {
-  for (const [tokenKey, token] of sessionTokens) {
-    if (token.sessionKey === key) sessionTokens.delete(tokenKey);
-  }
   sessionReadCache.delete(key);
   const pending = sessionReadLoads.get(key);
   if (pending !== undefined) {
@@ -1384,6 +1358,12 @@ function dropSessionReadCache(key: string): void {
 function invalidateSessionRead(key: string): void {
   bumpBrowserSessionReadEpoch();
   dropSessionReadCache(key);
+  for (const [tokenKey, token] of sessionTokens) {
+    if (token.sessionKey === key) {
+      token.invalidated = true;
+      sessionTokens.delete(tokenKey);
+    }
+  }
   const touches = activeTouchMarkers.get(key);
   if (touches !== undefined) {
     for (const marker of touches) marker.invalidated = true;

@@ -470,7 +470,7 @@ export async function handleRequest(
     }
 
     const tokenHash = await sha256Hex(rawToken);
-    const ledger = tokenLedgerStub(env, config, service);
+    let ledger = tokenLedgerStub(env, config, service);
     const nowMs = deps.nowMs?.();
     const effectiveNowMs = nowMs ?? Date.now();
     const clock = nowMs === undefined ? {} : { nowMs };
@@ -555,14 +555,21 @@ export async function handleRequest(
           const shard = queryAuditShard(authToken.tokenId);
           disposeRpcResult(await auditShardStub(env, config, shard).record(shard, event));
         },
-        releaseLease: async outcomeEvent =>
-          await plainRpcResult(
-            ledger.releaseConcurrencyLease({
-              subject: authToken.subject,
-              leaseId: lease.leaseId,
-              ...(outcomeEvent === null ? {} : { service, outcomeEvent, ...clock }),
-            })
-          ),
+        releaseLease: async outcomeEvent => {
+          try {
+            return await plainRpcResult(
+              ledger.releaseConcurrencyLease({
+                subject: authToken.subject,
+                leaseId: lease.leaseId,
+                ...(outcomeEvent === null ? {} : { service, outcomeEvent, ...clock }),
+              })
+            );
+          } catch (error) {
+            // After an RPC exception, replace the stub so any follow-up release call succeeds.
+            ledger = tokenLedgerStub(env, config, service);
+            throw error;
+          }
+        },
       });
 
     type QueryPreparation =
@@ -653,7 +660,7 @@ export async function handleRequest(
       preparation = await prepareQuery(hint);
       if (preparation.kind === 'authorized' && preparation.dispatch.kind === 'ready') {
         const { authority, dispatch } = preparation;
-        let combined: AuthenticateAdmitOutcome;
+        let combined: AuthenticateAdmitOutcome | undefined;
         try {
           combined = await plainRpcResult(
             ledger.authenticateAdmitAndConfirm({
@@ -666,12 +673,22 @@ export async function handleRequest(
               ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
             })
           );
-        } catch {
-          return unavailable503();
+        } catch (error) {
+          // Only a provably pre-commit missing-method error (mixed-version DO rollout) may fall
+          // back to the cold two-step path; ambiguous post-commit failures fail closed with 503.
+          if (
+            !(error instanceof Error && error.message.includes('does not implement the method'))
+          ) {
+            return unavailable503();
+          }
+          // After an RPC exception, replace the stub before falling through to cold admission.
+          ledger = tokenLedgerStub(env, config, service);
         }
-        if (combined.status === 'rate_limited') return rateLimited(combined);
-        if (combined.status !== 'acquired') return unauthorized();
-        return await runAdminQuery(combined.token, combined, dispatch);
+        if (combined !== undefined) {
+          if (combined.status === 'rate_limited') return rateLimited(combined);
+          if (combined.status !== 'acquired') return unauthorized();
+          return await runAdminQuery(combined.token, combined, dispatch);
+        }
       }
     }
 

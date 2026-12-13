@@ -116,10 +116,16 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     if (event === null) return true;
     try {
       await input.recordAudit(event);
-      return true;
     } catch {
       return false;
     }
+    // Release the concurrency slot only after the fallback outcome audit is durable.
+    try {
+      await input.releaseLease(null);
+    } catch {
+      // Bounded by lease TTL if the follow-up release RPC fails.
+    }
+    return true;
   };
 
   try {

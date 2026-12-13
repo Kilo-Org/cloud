@@ -16,6 +16,7 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
 import {
   formatOption,
@@ -412,40 +413,112 @@ export function parseCliArgs(argv) {
   return { command, opts: baseOpts(origin, {}) };
 }
 
-// Largest input this CLI accepts from stdin or `--file`: the Worker's 64 KiB request-body
-// cap (`INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES`). Larger input can only be refused by
-// the Worker, so reject it here before reading unbounded input into memory.
+// Local CLI memory bound on trimmed stdin/`--file` query text, matching the Worker's 64 KiB
+// request-body cap (`INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES`). Queries near this bound can
+// still exceed 64 KiB after JSON wrapping/escaping and be refused with 413 by the Worker.
 const MAX_INPUT_BYTES = 64 * 1024;
 
-async function readStdin() {
-  const chunks = [];
-  let totalBytes = 0;
-  for await (const chunk of process.stdin) {
-    const buffer = Buffer.from(chunk);
-    totalBytes += buffer.length;
-    if (totalBytes > MAX_INPUT_BYTES) {
-      throw new Error(`Input exceeds the ${MAX_INPUT_BYTES}-byte limit.`);
+/**
+ * Streaming whitespace-trimming byte limiter: discards leading/trailing whitespace without
+ * counting it against `maxBytes` and caps retained memory at O(`maxBytes`) even for arbitrarily
+ * large whitespace-padded inputs.
+ */
+function createTrimmedInputLimiter(maxBytes, errorMessage) {
+  const decoder = new StringDecoder('utf8');
+  const parts = [];
+  let started = false;
+  let committedBytes = 0;
+  let trailingWs = '';
+  let trailingWsBytes = 0;
+  let trailingOverflow = false;
+
+  const pushText = text => {
+    if (text.length === 0) return;
+    let slice = text;
+    if (!started) {
+      slice = slice.replace(/^\s+/, '');
+      if (slice.length === 0) return;
+      started = true;
     }
-    chunks.push(buffer);
-  }
-  return Buffer.concat(chunks).toString('utf8');
+    const wsMatch = /\s+$/.exec(slice);
+    if (wsMatch !== null && wsMatch.index === 0) {
+      if (!trailingOverflow) {
+        const len = Buffer.byteLength(slice, 'utf8');
+        if (committedBytes + trailingWsBytes + len > maxBytes) {
+          trailingOverflow = true;
+          trailingWs = '';
+          trailingWsBytes = 0;
+        } else {
+          trailingWs += slice;
+          trailingWsBytes += len;
+        }
+      }
+      return;
+    }
+    if (trailingOverflow) {
+      throw new Error(errorMessage);
+    }
+    const core = wsMatch === null ? slice : slice.slice(0, wsMatch.index);
+    const nextWs = wsMatch === null ? '' : wsMatch[0];
+    const addedBytes = trailingWsBytes + Buffer.byteLength(core, 'utf8');
+    if (committedBytes + addedBytes > maxBytes) {
+      throw new Error(errorMessage);
+    }
+    if (trailingWs.length > 0) {
+      parts.push(trailingWs);
+      trailingWs = '';
+      trailingWsBytes = 0;
+    }
+    parts.push(core);
+    committedBytes += addedBytes;
+    if (nextWs.length > 0) {
+      const nextWsBytes = Buffer.byteLength(nextWs, 'utf8');
+      if (committedBytes + nextWsBytes > maxBytes) {
+        trailingOverflow = true;
+      } else {
+        trailingWs = nextWs;
+        trailingWsBytes = nextWsBytes;
+      }
+    }
+  };
+
+  return {
+    push(chunk) {
+      pushText(typeof chunk === 'string' ? chunk : decoder.write(chunk));
+    },
+    finish() {
+      pushText(decoder.end());
+      return parts.join('');
+    },
+  };
 }
 
-/** Reads a query file, rejecting content over `MAX_INPUT_BYTES` without loading it whole. */
+async function readStdin() {
+  const limiter = createTrimmedInputLimiter(
+    MAX_INPUT_BYTES,
+    `Input exceeds the ${MAX_INPUT_BYTES}-byte limit.`
+  );
+  for await (const chunk of process.stdin) {
+    limiter.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return limiter.finish();
+}
+
+/** Reads a query file, enforcing `MAX_INPUT_BYTES` on the trimmed content without loading it whole. */
 function readBoundedFileText(filePath) {
   const fd = openSync(filePath, constants.O_RDONLY);
+  const limiter = createTrimmedInputLimiter(
+    MAX_INPUT_BYTES,
+    `Input file exceeds the ${MAX_INPUT_BYTES}-byte limit: ${filePath}`
+  );
   try {
-    const buffer = Buffer.alloc(MAX_INPUT_BYTES + 1);
-    let offset = 0;
-    while (offset < buffer.length) {
-      const bytesRead = readSync(fd, buffer, offset, buffer.length - offset, null);
+    const chunk = Buffer.alloc(16 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
       if (bytesRead === 0) break;
-      offset += bytesRead;
+      limiter.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
     }
-    if (offset > MAX_INPUT_BYTES) {
-      throw new Error(`Input file exceeds the ${MAX_INPUT_BYTES}-byte limit: ${filePath}`);
-    }
-    return buffer.toString('utf8', 0, offset);
+    return limiter.finish();
   } finally {
     closeSync(fd);
   }

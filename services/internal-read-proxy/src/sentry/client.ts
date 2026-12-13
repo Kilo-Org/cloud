@@ -194,11 +194,15 @@ export async function connectSentryArray<Payload>(
       if (!Array.isArray(value)) {
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
       }
-      const durationMs = Date.now() - startedAt;
       const cursor = nextCursor(response.headers.get('Link'));
-      const prefix = `{"status":"ok","durationMs":${durationMs},"nextCursor":${JSON.stringify(cursor)},"rowCount":`;
+      const prefixHead = '{"status":"ok","durationMs":';
+      const prefixTail = `,"nextCursor":${JSON.stringify(cursor)},"rowCount":`;
       const mid = `,"${key}":[`;
-      const baseBytes = utf8ByteLength(prefix) + utf8ByteLength(mid) + 2;
+      // Lower bound for the final envelope (at least 1 digit for `durationMs`) so oversized
+      // responses abort early without projecting later elements; final byte length is checked
+      // again once `durationMs` is measured after projection completes.
+      const minBaseBytes =
+        utf8ByteLength(prefixHead) + 1 + utf8ByteLength(prefixTail) + utf8ByteLength(mid) + 2;
       const elementStrs: string[] = [];
       let rowCount = 0;
       let arrayBytes = 0;
@@ -211,7 +215,7 @@ export async function connectSentryArray<Payload>(
           return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
         }
         const nextArrayBytes = arrayBytes + (rowCount === 0 ? 0 : 1) + utf8ByteLength(elementStr);
-        const envelopeBytes = baseBytes + String(rowCount + 1).length + nextArrayBytes;
+        const envelopeBytes = minBaseBytes + String(rowCount + 1).length + nextArrayBytes;
         if (envelopeBytes > SENTRY_MAX_BYTES) {
           return encodeRouteOutput({ status: 'response_too_large' }, SENTRY_MAX_BYTES);
         }
@@ -219,9 +223,19 @@ export async function connectSentryArray<Payload>(
         elementStrs.push(elementStr);
         arrayBytes = nextArrayBytes;
       }
+      const durationMs = Math.max(0, Date.now() - startedAt);
       const encodedBody = encoder.encode(
-        prefix + String(rowCount) + mid + elementStrs.join(',') + ']}'
+        prefixHead +
+          String(durationMs) +
+          prefixTail +
+          String(rowCount) +
+          mid +
+          elementStrs.join(',') +
+          ']}'
       );
+      if (encodedBody.byteLength > SENTRY_MAX_BYTES) {
+        return encodeRouteOutput({ status: 'response_too_large' }, SENTRY_MAX_BYTES);
+      }
       return compactRouteOutput({ status: 'ok', durationMs, rowCount }, encodedBody);
     }
   );

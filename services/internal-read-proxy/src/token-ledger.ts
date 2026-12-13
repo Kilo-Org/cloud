@@ -955,8 +955,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
         this.#outbox.appendSync(outcomeEvent);
       });
     } catch {
-      // Never leak the concurrency lease if audit validation/append fails; caller fails closed.
-      this.#deleteLeaseSync(kvKey, leaseId);
+      // Retain the concurrency lease until the caller writes the fallback outcome audit and
+      // issues a follow-up release (or until lease TTL expiry), preserving audit-before-release.
       return { outcomeRecorded: false };
     }
     this.#scheduleRelay(input.nowMs ?? Date.now());

@@ -597,6 +597,17 @@ test('readQueryText accepts a query file at the 64 KiB limit and rejects a large
       (await readQueryText({ positional: [], file: atLimit }, 'usage')).length,
       64 * 1024
     );
+    // Leading and trailing whitespace beyond 64 KiB must not reject a small trimmed query.
+    const padded = join(dir, 'padded.sql');
+    writeFileSync(padded, `${'\n'.repeat(70 * 1024)}SELECT 1${'\n'.repeat(70 * 1024)}`);
+    assert.equal(await readQueryText({ positional: [], file: padded }, 'usage'), 'SELECT 1');
+    // Internal whitespace exceeding 64 KiB between non-whitespace tokens must still be rejected.
+    const internalOver = join(dir, 'internal-over.sql');
+    writeFileSync(internalOver, `SELECT${' '.repeat(70 * 1024)}1`);
+    await assert.rejects(
+      readQueryText({ positional: [], file: internalOver }, 'usage'),
+      /Input file exceeds the 65536-byte limit/
+    );
     const overLimit = join(dir, 'over-limit.sql');
     writeFileSync(overLimit, 'x'.repeat(64 * 1024 + 1));
     await assert.rejects(

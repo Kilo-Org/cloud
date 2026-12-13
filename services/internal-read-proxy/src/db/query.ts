@@ -208,6 +208,7 @@ type ReadOnlyClientContext = {
   wireLimit: WireByteLimitHandle;
   remainingMs: () => number | null;
   destroySocket: () => void;
+  runWithReadTimeout: <T>(work: () => Promise<T>) => Promise<T>;
 };
 
 /**
@@ -252,18 +253,46 @@ async function withReadOnlyClient<R>(options: {
     const remaining = deadlineMs - Date.now();
     return remaining > 0 ? remaining : null;
   };
+  const runWithReadTimeout = async <T>(work: () => Promise<T>): Promise<T> => {
+    const budget = remainingMs();
+    if (budget === null) {
+      throw new Error('Query read timeout');
+    }
+    let readTimer: TimerHandle | undefined;
+    try {
+      return await Promise.race([
+        work(),
+        new Promise<never>((_, reject) => {
+          readTimer = setTimeout(() => {
+            destroySocket();
+            reject(new Error('Query read timeout'));
+          }, budget);
+        }),
+      ]);
+    } finally {
+      clearTimeout(readTimer);
+    }
+  };
   try {
     await client.connect();
     const afterConnectMs = remainingMs();
     if (afterConnectMs === null) return { status: 'timeout' };
     wireLimit = attachWireByteLimit(client, options.maxWireBytes);
     // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
-    await client.query(
-      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
+    await runWithReadTimeout(() =>
+      client.query(
+        `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
+      )
     );
     inTransaction = true;
     if (remainingMs() === null) return { status: 'timeout' };
-    return await options.run({ client, wireLimit, remainingMs, destroySocket });
+    return await options.run({
+      client,
+      wireLimit,
+      remainingMs,
+      destroySocket,
+      runWithReadTimeout,
+    });
   } catch (error) {
     return pgErrorResult(error, {
       hardDeadlineFired: hardDeadline.fired(),
@@ -682,12 +711,14 @@ export async function executeReadOnlyExplain(
     timeoutMs,
     hardBudgetMs,
     maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
-    run: async ({ client, remainingMs }) => {
-      const explained = await client.query<Record<string, unknown>>({
-        text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
-        values: [...(input.params ?? [])],
-        queryMode: 'extended',
-      });
+    run: async ({ client, remainingMs, runWithReadTimeout }) => {
+      const explained = await runWithReadTimeout(() =>
+        client.query<Record<string, unknown>>({
+          text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
+          values: [...(input.params ?? [])],
+          queryMode: 'extended',
+        })
+      );
       if (remainingMs() === null) return { status: 'timeout' };
       const firstRow = explained.rows[0];
       const plan: unknown = firstRow === undefined ? null : (firstRow['QUERY PLAN'] ?? null);

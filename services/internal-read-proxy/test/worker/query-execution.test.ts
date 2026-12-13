@@ -45,7 +45,7 @@ function executorHarness(
 }
 
 describe('runAdmittedQuery outcome audit', () => {
-  it('holds the response until fallback outcome audit completes', async () => {
+  it('holds the response and lease release until fallback outcome audit completes', async () => {
     const auditStarted = Promise.withResolvers<AuditEvent>();
     const finishAudit = Promise.withResolvers<void>();
     const harness = executorHarness(async event => {
@@ -59,6 +59,11 @@ describe('runAdmittedQuery outcome audit', () => {
     });
     const event = await auditStarted.promise;
     expect(responded).toBe(false);
+    // Lease must not be freed with `null` before the fallback audit completes.
+    expect(harness.releaseLease).toHaveBeenCalledTimes(1);
+    expect(harness.releaseLease.mock.calls[0]?.[0]).toMatchObject({
+      type: 'ai.kilo.internal_read_proxy.query.executed',
+    });
     expect(event).toMatchObject({
       type: 'ai.kilo.internal_read_proxy.query.executed',
       data: {
@@ -76,10 +81,11 @@ describe('runAdmittedQuery outcome audit', () => {
     const response = await pending;
     expect(response.status).toBe(200);
     expect(await response.text()).toBe(JSON.stringify(payload));
-    expect(harness.releaseLease).toHaveBeenCalledTimes(1);
+    expect(harness.releaseLease).toHaveBeenCalledTimes(2);
+    expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
   });
 
-  it('withholds the result when neither audit store accepts the outcome', async () => {
+  it('withholds the result and retains the lease when neither audit store accepts the outcome', async () => {
     const harness = executorHarness(async () => {
       throw new Error('audit unavailable');
     });
@@ -101,6 +107,7 @@ describe('runAdmittedQuery outcome audit', () => {
       type: 'ai.kilo.internal_read_proxy.query.failed',
       data: { attributes: { resultStatus: 'timeout' } },
     });
-    expect(harness.releaseLease).toHaveBeenCalledTimes(1);
+    expect(harness.releaseLease).toHaveBeenCalledTimes(2);
+    expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
   });
 });

@@ -153,10 +153,8 @@ export default function AdminReadProxyPage() {
       setMutationStepUpRequired(false);
       // Cancel any in-flight list refresh so an older response cannot overwrite this merge.
       await queryClient.cancelQueries({ queryKey: listTokensKey });
-      let merged = false;
       queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
         if (cached === undefined) return cached;
-        merged = true;
         return {
           // Prepend newest token first to match the server's `createdAt DESC` order.
           tokens: [
@@ -165,7 +163,8 @@ export default function AdminReadProxyPage() {
           ],
         };
       });
-      if (!merged) invalidate();
+      // Revalidate in the background so changes from another tab cannot leave a stale row count.
+      invalidate();
       setMintOpen(false);
       setLabel('');
       setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
@@ -189,7 +188,6 @@ export default function AdminReadProxyPage() {
         setMutationStepUpRequired(false);
         // Cancel any in-flight list refresh so an older response cannot restore an active row.
         await queryClient.cancelQueries({ queryKey: listTokensKey });
-        let patched = false;
         const revokedAt = new Date().toISOString();
         queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
           if (
@@ -200,14 +198,14 @@ export default function AdminReadProxyPage() {
           ) {
             return cached;
           }
-          patched = true;
           return {
             tokens: cached.tokens.map(token =>
               token.tokenId === variables.tokenId ? { ...token, revokedAt } : token
             ),
           };
         });
-        if (!patched) invalidate();
+        // Revalidate in the background so changes from another tab cannot leave a stale row count.
+        invalidate();
         toast.success('Token revoked immediately.');
       },
       onError: handleMutationError,

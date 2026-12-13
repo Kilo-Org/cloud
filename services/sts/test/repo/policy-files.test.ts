@@ -3,15 +3,10 @@ import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { IdentityVerifier } from '../../src/identity/verify';
+import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
-import {
-  issuerForPolicyIdentity,
-  loadPolicies,
-  loadPolicyDocuments,
-  parsePolicySources,
-} from '../../src/policy/load';
+import { loadPolicies, loadPolicyDocuments, parsePolicySources } from '../../src/policy/load';
 import { PolicySchema, PolicySnapshotSchema, policyFileProblems } from '../../src/policy/schema';
 import {
   policyFileNames,
@@ -298,6 +293,88 @@ describe('lazy policy index', () => {
       status: 'denied',
       reason: 'identity_rejected',
     });
+  });
+
+  it('enforces cross-file invariants eagerly at construction even in lazy mode', () => {
+    const documents = compiledPolicies as Record<string, Record<string, unknown>>;
+    // 1. Duplicate identity binding
+    const webDoc = documents['web.yaml'];
+    expect(webDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'dup-web.yaml': { ...webDoc, workload: 'dup-web' },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/declare the same identity/);
+
+    // 2. Non-dedicated workload claiming a dedicated script tag (sts)
+    const deployDoc = documents['ci-deploy-sts.yaml'];
+    expect(deployDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'rogue-deploy.yaml': {
+            ...deployDoc,
+            workload: 'rogue-deploy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the sts script tag; only ci-deploy-sts may/);
+
+    // 3. Duplicate Cloudflare script tag across two policies
+    const o11yDoc = documents['o11y.yaml'];
+    expect(o11yDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'dup-tag-a.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-a',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+          'dup-tag-b.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-b',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker-2': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/map the same Cloudflare script tag/);
+
+    // 4. Deploy-token account cap overflow
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'cap-overflow.yaml': {
+            ...o11yDoc,
+            workload: 'cap-overflow',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: 1000 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/above the environment's share/);
   });
 });
 

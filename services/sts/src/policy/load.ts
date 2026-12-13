@@ -21,7 +21,6 @@ import {
   policyFileProblems,
   type DynamicGrant,
   type Policy,
-  type PolicyIdentity,
 } from './schema';
 
 /**
@@ -270,24 +269,8 @@ export function loadPolicies(
   return loadPolicyDocuments(parsePolicySources(sources), options);
 }
 
-export const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
-export const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
-
-/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
-export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
-  switch (identity.kind) {
-    case 'worker-binding':
-      return null;
-    case 'fly-oidc':
-      return `${FLY_ISSUER_PREFIX}${identity.org}`;
-    case 'github-oidc':
-      return GITHUB_ISSUER;
-    case 'gcp-oidc':
-      return GCP_OIDC_ISSUER;
-    case 'vercel-oidc':
-      return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
-  }
-}
+const RAW_FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
+const RAW_GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 
 /**
  * The issuer a raw (unvalidated) policy document names, read from its identity fields
@@ -306,10 +289,10 @@ function rawIssuerForDocument(document: unknown): string | null {
       return null;
     case 'fly-oidc': {
       const org: unknown = Reflect.get(identity, 'org');
-      return typeof org === 'string' ? `${FLY_ISSUER_PREFIX}${org}` : null;
+      return typeof org === 'string' ? `${RAW_FLY_ISSUER_PREFIX}${org}` : null;
     }
     case 'github-oidc':
-      return GITHUB_ISSUER;
+      return RAW_GITHUB_ISSUER;
     case 'gcp-oidc':
       return GCP_OIDC_ISSUER;
     case 'vercel-oidc': {
@@ -319,6 +302,105 @@ function rawIssuerForDocument(document: unknown): string | null {
     default:
       return null;
   }
+}
+
+function rawString(record: object, key: string): string | null {
+  const value: unknown = Reflect.get(record, key);
+  return typeof value === 'string' ? value : null;
+}
+
+/**
+ * Extracts identity binding keys directly from a raw policy document without Zod parsing.
+ * Returns `null` when the identity block is structurally malformed so the caller falls back
+ * to full per-file schema parsing and fails closed.
+ */
+function rawBindingKeys(document: object): string[] | null {
+  const identity: unknown = Reflect.get(document, 'identity');
+  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
+  const kind = rawString(identity, 'kind');
+  switch (kind) {
+    case 'worker-binding':
+      return [];
+    case 'fly-oidc': {
+      const orgId = rawString(identity, 'orgId');
+      const appId = rawString(identity, 'appId');
+      return orgId !== null && appId !== null ? [`fly-oidc|${orgId}|${appId}`] : null;
+    }
+    case 'gcp-oidc': {
+      const subject = rawString(identity, 'subject');
+      return subject !== null ? [`gcp-oidc|${subject}`] : null;
+    }
+    case 'github-oidc': {
+      const ownerId = rawString(identity, 'repositoryOwnerId');
+      const repoId = rawString(identity, 'repositoryId');
+      const envRaw: unknown = Reflect.get(identity, 'environment');
+      const env = envRaw === undefined ? '' : typeof envRaw === 'string' ? envRaw : null;
+      const workflowsRaw: unknown = Reflect.get(identity, 'jobWorkflowRefs');
+      if (
+        ownerId === null ||
+        repoId === null ||
+        env === null ||
+        !Array.isArray(workflowsRaw) ||
+        !workflowsRaw.every((item): item is string => typeof item === 'string')
+      ) {
+        return null;
+      }
+      return workflowsRaw.map(workflow => `github-oidc|${ownerId}|${repoId}|${env}|${workflow}`);
+    }
+    case 'vercel-oidc': {
+      const teamId = rawString(identity, 'teamId');
+      const projectId = rawString(identity, 'projectId');
+      return teamId !== null && projectId !== null ? [`vercel-oidc|${teamId}|${projectId}`] : null;
+    }
+    default:
+      return null;
+  }
+}
+
+type RawCloudflareDeployGrant = {
+  maxActive: number;
+  maxPerRun?: number;
+  scriptTags?: Record<string, string>;
+};
+
+/**
+ * Reads a `cloudflare-deploy` dynamic grant from a raw policy document. Returns `undefined` when
+ * the policy has none, or `null` when `dynamic` is malformed (triggering fail-closed full parse).
+ */
+function rawCloudflareDeployGrant(document: object): RawCloudflareDeployGrant | undefined | null {
+  const dynamic: unknown = Reflect.get(document, 'dynamic');
+  if (dynamic === undefined) return undefined;
+  if (!Array.isArray(dynamic)) return null;
+  let found: RawCloudflareDeployGrant | undefined;
+  for (const entry of dynamic) {
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return null;
+    if (Reflect.get(entry, 'grant') !== 'cloudflare-deploy') continue;
+    if (found !== undefined) return null;
+    const maxActive: unknown = Reflect.get(entry, 'maxActive');
+    const maxPerRun: unknown = Reflect.get(entry, 'maxPerRun');
+    const scriptTagsRaw: unknown = Reflect.get(entry, 'scriptTags');
+    if (typeof maxActive !== 'number' || !Number.isFinite(maxActive)) return null;
+    if (maxPerRun !== undefined && (typeof maxPerRun !== 'number' || !Number.isFinite(maxPerRun))) {
+      return null;
+    }
+    let scriptTags: Record<string, string> | undefined;
+    if (scriptTagsRaw !== undefined) {
+      if (
+        typeof scriptTagsRaw !== 'object' ||
+        scriptTagsRaw === null ||
+        Array.isArray(scriptTagsRaw)
+      ) {
+        return null;
+      }
+      scriptTags = {};
+      for (const [script, tag] of Object.entries(scriptTagsRaw)) {
+        if (typeof tag !== 'string') return null;
+        scriptTags[script] = tag;
+      }
+    }
+    found = { maxActive, maxPerRun, scriptTags };
+  }
+  return found;
 }
 
 export function loadPolicyDocuments(
@@ -451,7 +533,110 @@ export function loadPolicyDocuments(
     allPolicies = policies;
     return policies;
   };
-  if (options.lazy !== true) ensureAll();
+  /**
+   * Enforces every cross-file invariant (unique workload & filename, unique identity bindings,
+   * deploy-token account cap, dedicated script/tag owners, and unique script tags) eagerly over
+   * the raw documents even in `lazy: true` mode — without Zod-parsing every file. Any document
+   * with malformed cross-file structure falls back to `policyForFile(file)` and fails closed.
+   */
+  const verifyRawCrossFileInvariants = (): void => {
+    const entries = Object.entries(documentsByFile).map(([file, document]) => {
+      if (typeof document !== 'object' || document === null || Array.isArray(document)) {
+        const parsed = policyForFile(file);
+        return {
+          workload: parsed.workload,
+          environments: parsed.environments as readonly string[],
+          keys: bindingKeys(parsed),
+          deployGrant: cloudflareDeployGrant(parsed),
+        };
+      }
+      const workload = rawString(document, 'workload');
+      const envsRaw: unknown = Reflect.get(document, 'environments');
+      const keys = rawBindingKeys(document);
+      const deployGrant = rawCloudflareDeployGrant(document);
+      if (
+        workload === null ||
+        file !== `${workload}.yaml` ||
+        !Array.isArray(envsRaw) ||
+        !envsRaw.every((item): item is string => typeof item === 'string') ||
+        keys === null ||
+        deployGrant === null
+      ) {
+        const parsed = policyForFile(file);
+        return {
+          workload: parsed.workload,
+          environments: parsed.environments as readonly string[],
+          keys: bindingKeys(parsed),
+          deployGrant: cloudflareDeployGrant(parsed),
+        };
+      }
+      return { workload, environments: envsRaw, keys, deployGrant };
+    });
+    entries.sort((left, right) => left.workload.localeCompare(right.workload));
+
+    const workloads = new Set<string>();
+    const bindings = new Map<string, string>();
+    for (const entry of entries) {
+      if (workloads.has(entry.workload)) {
+        throw new Error(`more than one policy file declares workload ${entry.workload}`);
+      }
+      workloads.add(entry.workload);
+      for (const key of entry.keys) {
+        const existing = bindings.get(key);
+        if (existing !== undefined) {
+          throw new Error(`workloads ${existing} and ${entry.workload} declare the same identity`);
+        }
+        bindings.set(key, entry.workload);
+      }
+    }
+
+    for (const environment of STS_ENVIRONMENTS) {
+      const most = entries
+        .filter(entry => entry.environments.includes(environment))
+        .reduce(
+          (sum, entry) =>
+            sum +
+            (entry.deployGrant === undefined
+              ? 0
+              : entry.deployGrant.maxActive * (entry.deployGrant.maxPerRun ?? 1)),
+          0
+        );
+      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
+        throw new Error(
+          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
+        );
+      }
+    }
+
+    const tagOwners = new Map<string, string>();
+    for (const entry of entries) {
+      const scriptTags = entry.deployGrant?.scriptTags;
+      if (scriptTags === undefined) continue;
+      for (const [script, tag] of Object.entries(scriptTags)) {
+        const dedicated = DEDICATED_SCRIPT_OWNERS[script];
+        if (dedicated !== undefined && entry.workload !== dedicated) {
+          throw new Error(
+            `workload ${entry.workload} maps the ${script} script tag; only ${dedicated} may`
+          );
+        }
+        const reserved = DEDICATED_TAG_OWNERS[tag];
+        if (reserved !== undefined && entry.workload !== reserved) {
+          throw new Error(
+            `workload ${entry.workload} maps a script tag value reserved for ${reserved}`
+          );
+        }
+        const existing = tagOwners.get(tag);
+        if (existing !== undefined && existing !== entry.workload) {
+          throw new Error(
+            `workloads ${existing} and ${entry.workload} map the same Cloudflare script tag`
+          );
+        }
+        tagOwners.set(tag, entry.workload);
+      }
+    }
+  };
+  if (options.lazy === true) verifyRawCrossFileInvariants();
+  else ensureAll();
 
   const snapshotEntry = (policy: Policy): PolicySnapshotEntry => ({
     workload: policy.workload,

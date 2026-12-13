@@ -47,7 +47,8 @@ export async function withTimeoutSignal<T>(
  * `fetch` bounded by a cancellable `timeoutMs` timer. The timer stays active across
  * both the fetch and consuming or cancelling the response body, and is cleared as
  * soon as the body is fully read, cancelled or errored (or at once when the response
- * has no body). `init.signal`, when present, acts as the outer signal.
+ * has no body). Every supplied abort signal (`outerSignal`, `init.signal`, and
+ * `input.signal` when `input` is a `Request`) is forwarded and unwired on settle.
  */
 export async function fetchWithTimeout(
   fetchImpl: typeof fetch,
@@ -56,15 +57,23 @@ export async function fetchWithTimeout(
   timeoutMs: number,
   outerSignal?: AbortSignal | null
 ): Promise<Response> {
-  const outer = outerSignal ?? init?.signal ?? null;
-  const controller = new AbortController();
-  const onOuterAbort = () => controller.abort(outer?.reason);
-  if (outer !== null) {
-    if (outer.aborted) {
-      controller.abort(outer.reason);
-    } else {
-      outer.addEventListener('abort', onOuterAbort, { once: true });
+  const requestSignal = input instanceof Request ? input.signal : undefined;
+  const externalSignals: AbortSignal[] = [];
+  for (const candidate of [outerSignal, init?.signal, requestSignal]) {
+    if (candidate !== undefined && candidate !== null && !externalSignals.includes(candidate)) {
+      externalSignals.push(candidate);
     }
+  }
+  const controller = new AbortController();
+  const listeners: Array<{ signal: AbortSignal; onAbort: () => void }> = [];
+  for (const signal of externalSignals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    const onAbort = () => controller.abort(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    listeners.push({ signal, onAbort });
   }
   const timer = setTimeout(() => controller.abort(newTimeoutError()), timeoutMs);
   let cleanedUp = false;
@@ -72,7 +81,9 @@ export async function fetchWithTimeout(
     if (cleanedUp) return;
     cleanedUp = true;
     clearTimeout(timer);
-    if (outer !== null) outer.removeEventListener('abort', onOuterAbort);
+    for (const { signal, onAbort } of listeners) {
+      signal.removeEventListener('abort', onAbort);
+    }
   };
   let response: Response;
   try {

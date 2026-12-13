@@ -191,4 +191,30 @@ describe('fetchWithTimeout', () => {
     outer.abort(new Error('caller gave up'));
     await expect(pending).rejects.toMatchObject({ message: 'caller gave up' });
   });
+
+  it('forwards Request.signal when input is a Request', async () => {
+    const reqAbort = new AbortController();
+    const request = new Request('https://example.invalid/req', { signal: reqAbort.signal });
+    const pending = fetchWithTimeout(abortRejectingFetch(), request, undefined, 1_000);
+    reqAbort.abort(new Error('request aborted'));
+    await expect(pending).rejects.toMatchObject({ message: 'request aborted' });
+  });
+
+  it('forwards both init.signal and outerSignal when both are supplied', async () => {
+    const initAbort = new AbortController();
+    const outerAbort = new AbortController();
+    const removeInit = vi.spyOn(initAbort.signal, 'removeEventListener');
+    const removeOuter = vi.spyOn(outerAbort.signal, 'removeEventListener');
+    const pending = fetchWithTimeout(
+      abortRejectingFetch(),
+      'https://example.invalid/dual',
+      { signal: initAbort.signal },
+      1_000,
+      outerAbort.signal
+    );
+    initAbort.abort(new Error('init aborted'));
+    await expect(pending).rejects.toMatchObject({ message: 'init aborted' });
+    expect(removeInit).toHaveBeenCalledTimes(1);
+    expect(removeOuter).toHaveBeenCalledTimes(1);
+  });
 });

@@ -17,7 +17,6 @@ import {
   PROVIDER_FETCH_TIMEOUT_MS,
 } from '../constants';
 import { withTimeoutSignal } from '../fetch-timeout';
-import { FLY_ISSUER_PREFIX, GITHUB_ISSUER, issuerForPolicyIdentity } from '../policy/load';
 import {
   JobWorkflowRefSchema,
   VERCEL_ISSUER_PREFIX,
@@ -25,8 +24,28 @@ import {
   githubSubject,
   type GithubIdentity,
   type Policy,
+  type PolicyIdentity,
   type VercelEnvironment,
 } from '../policy/schema';
+
+const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
+const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+
+/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
+export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
+  switch (identity.kind) {
+    case 'worker-binding':
+      return null;
+    case 'fly-oidc':
+      return `${FLY_ISSUER_PREFIX}${identity.org}`;
+    case 'github-oidc':
+      return GITHUB_ISSUER;
+    case 'gcp-oidc':
+      return GCP_OIDC_ISSUER;
+    case 'vercel-oidc':
+      return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
+  }
+}
 
 const DiscoverySchema = z.object({
   issuer: z.string().min(1),

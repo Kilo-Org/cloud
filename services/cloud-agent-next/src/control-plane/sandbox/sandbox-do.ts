@@ -1306,6 +1306,183 @@ const GIT_CREDENTIAL_REQUIRED: ControlPlaneRequestError = {
   message: 'The workspace needs a fresh Git credential to start',
   retryable: true,
 };
+/**
+ * The retryable refusal while the allocation's disk cannot be confirmed as recovered. A durable
+ * allocation that is still stopping and a provider whose retained-disk check answers `stopping`
+ * get the same answer.
+ */
+const DISK_RECOVERY_PENDING: ControlPlaneRequestError = {
+  code: 'disk_recovery_pending',
+  message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
+  retryable: true,
+};
+const WAKE_NOT_READY: ControlPlaneRequestError = {
+  code: 'not_ready',
+  message: 'The workspace needs a valid preparation before wake',
+  retryable: true,
+};
+
+/** The first check a preparation or wake fails, and the diagnostic its refusal logs, if any. */
+type Refusal = { diagnostic?: { event: string; reason: string } } & (
+  | { error: ControlPlaneRequestError }
+  /** A plain error the RPC throws: the route answers 500, not a coded refusal. */
+  | { fault: string }
+);
+
+/** Logs a refusal's diagnostic, then throws a fault or returns the coded refusal as the answer. */
+function answerRefusal(
+  platform: Platform,
+  workspace: WorkspaceSpecRecord,
+  refusal: Refusal
+): { error: ControlPlaneRequestError } {
+  if (refusal.diagnostic !== undefined)
+    logControlDiagnostic(refusal.diagnostic.event, {
+      sandboxId: platform.sandboxId,
+      workspaceId: workspace.workspaceId,
+      reason: refusal.diagnostic.reason,
+    });
+  if ('fault' in refusal) throw new Error(refusal.fault);
+  return { error: refusal.error };
+}
+
+/**
+ * Whether a valid preparation spec may start on the live workspace, before the provider is asked
+ * about its disk: the first check it fails, in order, or null. A spec that does not match the
+ * record is a fault, not a coded refusal.
+ */
+function prepareRefusal(facts: {
+  spec: SandboxPrepareSpec;
+  workspace: Pick<WorkspaceSpecRecord, 'workspaceId' | 'specRevision' | 'prepareSpecJson'> & {
+    spec: Pick<
+      WorkspaceSpecRecord['spec'],
+      'directory' | 'mode' | 'environmentSetupCommandCount' | 'repositories'
+    >;
+  };
+  allocation: Pick<AllocationState, 'kind' | 'unconfirmedProviderRef'>;
+  /** The workspace is on the sandbox-v1 contract, so an unconfirmed provider stop holds it. */
+  v1: boolean;
+}): Refusal | null {
+  const { spec, workspace, allocation } = facts;
+  if (spec.sessionId !== `workspace_${workspace.workspaceId.slice('worktree_'.length)}`)
+    return { fault: 'The preparation session does not match the workspace' };
+  if (workspace.workspaceId !== spec.workspaceId)
+    return { fault: 'The workspace spec names another workspace' };
+  if (spec.directory !== workspace.spec.directory)
+    return {
+      fault: 'The workspace directory does not match its record',
+      diagnostic: { event: 'sandbox_v1_prepare_refused', reason: 'directory_mismatch' },
+    };
+  if (
+    spec.mode !== workspace.spec.mode ||
+    spec.specRevision !== workspace.specRevision ||
+    (spec.environmentSetupCommandCount ?? 0) !== workspace.spec.environmentSetupCommandCount
+  )
+    return { fault: 'The preparation does not match the workspace spec' };
+  const previous =
+    workspace.prepareSpecJson === null
+      ? null
+      : parsePersistedPrepareSpec(workspace.prepareSpecJson);
+  if (
+    previous !== null &&
+    JSON.stringify(workspaceGitUrls(spec)) !== JSON.stringify(workspaceGitUrls(previous))
+  )
+    return { fault: 'The preparation repository does not match the workspace spec' };
+  if (workspace.spec.repositories.length) {
+    const names =
+      spec.roots?.map(root => root.repoFullName) ??
+      (spec.git === undefined
+        ? []
+        : [new URL(spec.git.url).pathname.slice(1).replace(/\.git$/, '')]);
+    if (
+      JSON.stringify(names) !==
+      JSON.stringify(workspace.spec.repositories.map(repo => repo.fullName))
+    )
+      return { fault: 'The preparation repository does not match the workspace spec' };
+  } else if (workspaceGitUrls(spec).length > 0) {
+    return { fault: 'The workspace has no admitted repository' };
+  }
+  if (allocation.kind === 'stopping' || (facts.v1 && allocation.unconfirmedProviderRef !== null))
+    return { error: WORKSPACE_STOPPING };
+  return null;
+}
+
+/**
+ * Whether the preparation's credentials may start it, once the disk question is settled and the
+ * placement read: the first check they fail, in order, or null.
+ */
+function prepareCredentialRefusal(facts: {
+  /** The provider the workspace starts on, which decides the network secrets it can carry. */
+  provider: Parameters<typeof networkSecretProviderError>[0];
+  credentials: SandboxPrepareCredentials | undefined;
+  sessionId: string;
+  now: number;
+}): Refusal | null {
+  const { credentials } = facts;
+  const secretError = networkSecretProviderError(facts.provider, credentials?.networkSecrets);
+  if (secretError !== null)
+    return { error: { code: 'invalid_network_secrets', message: secretError, retryable: false } };
+  if (credentials !== undefined && credentials.sessionId !== facts.sessionId)
+    return { fault: 'The preparation credential names another workspace identity' };
+  if (credentials?.expiresAt !== undefined && credentials.expiresAt <= facts.now)
+    return { error: PREPARE_CREDENTIAL_EXPIRED };
+  return null;
+}
+
+/**
+ * Whether wake may go on to the disk question, and with which preparation: the caller's rebuilt
+ * one, else the stored one if it still parses.
+ */
+function wakeDecision(facts: {
+  /** The provider keeps the workspace disk across a stop. */
+  durable: boolean;
+  allocation: Pick<AllocationState, 'kind' | 'unconfirmedProviderRef'>;
+  preparation: SandboxPrepareSpec | null;
+}): { error: ControlPlaneRequestError } | { prepare: SandboxPrepareSpec } {
+  const { allocation } = facts;
+  if (
+    facts.durable &&
+    (allocation.kind === 'disconnected' ||
+      allocation.kind === 'stopping' ||
+      allocation.unconfirmedProviderRef !== null)
+  )
+    return { error: DISK_RECOVERY_PENDING };
+  if (facts.preparation === null) return { error: WAKE_NOT_READY };
+  return { prepare: facts.preparation };
+}
+
+/**
+ * Whether wake may prepare once it knows whether the disk restores. A persisted preparation omits
+ * the environment and profile layers (their variables, decrypted secrets and every root's
+ * credential). A fresh disk cannot restore them, so a layered workspace refuses a caller that did
+ * not rebuild the preparation. This is the disk decision, not a credential check: a blank
+ * workspace needs no Git credential and would otherwise start commands without its profile
+ * values.
+ */
+function wakeDiskRefusal(facts: {
+  freshDisk: boolean;
+  /** A layered workspace whose caller sent no rebuilt preparation. */
+  needsRebuiltLayers: boolean;
+  cloneCredentialsAvailable: boolean;
+}): Refusal | null {
+  if (facts.freshDisk && facts.needsRebuiltLayers)
+    return {
+      error: {
+        code: 'layers_required',
+        message: 'The workspace needs its environment and profile layers to prepare a fresh disk',
+        retryable: true,
+      },
+      diagnostic: {
+        event: 'sandbox_v1_layers_required',
+        reason: 'fresh_disk_requires_rebuilt_preparation',
+      },
+    };
+  if (facts.freshDisk && !facts.cloneCredentialsAvailable)
+    return {
+      error: GIT_CREDENTIAL_REQUIRED,
+      diagnostic: { event: 'workspace_credential_expired', reason: 'wake_requires_credentials' },
+    };
+  return null;
+}
 
 /**
  * The two-phase workspace preparation. It adopts the placement, starts
@@ -1328,54 +1505,16 @@ async function startWorkspacePrepare(
   if (spec.workspaceSnapshot !== undefined || spec.retainedAllocationId !== undefined)
     throw new Error('The preparation spec must not carry disk provenance');
   const workspace = requireLiveWorkspace(owners.workspace.spec());
-  if (spec.sessionId !== `workspace_${workspace.workspaceId.slice('worktree_'.length)}`)
-    throw new Error('The preparation session does not match the workspace');
-  if (workspace.workspaceId !== spec.workspaceId)
-    throw new Error('The workspace spec names another workspace');
-  if (spec.directory !== workspace.spec.directory) {
-    logControlDiagnostic('sandbox_v1_prepare_refused', {
-      sandboxId: platform.sandboxId,
-      workspaceId: workspace.workspaceId,
-      reason: 'directory_mismatch',
-    });
-    throw new Error('The workspace directory does not match its record');
-  }
-  if (
-    spec.mode !== workspace.spec.mode ||
-    spec.specRevision !== workspace.specRevision ||
-    (spec.environmentSetupCommandCount ?? 0) !== workspace.spec.environmentSetupCommandCount
-  )
-    throw new Error('The preparation does not match the workspace spec');
-  const previous =
-    workspace.prepareSpecJson === null
-      ? null
-      : parsePersistedPrepareSpec(workspace.prepareSpecJson);
-  if (
-    previous !== null &&
-    JSON.stringify(workspaceGitUrls(spec)) !== JSON.stringify(workspaceGitUrls(previous))
-  ) {
-    throw new Error('The preparation repository does not match the workspace spec');
-  }
-  if (workspace.spec.repositories.length) {
-    const names =
-      spec.roots?.map(root => root.repoFullName) ??
-      (spec.git === undefined
-        ? []
-        : [new URL(spec.git.url).pathname.slice(1).replace(/\.git$/, '')]);
-    if (
-      JSON.stringify(names) !==
-      JSON.stringify(workspace.spec.repositories.map(repo => repo.fullName))
-    )
-      throw new Error('The preparation repository does not match the workspace spec');
-  } else if (workspaceGitUrls(spec).length > 0) {
-    throw new Error('The workspace has no admitted repository');
-  }
   const allocation = await owners.allocation.read();
-  if (
-    allocation.kind === 'stopping' ||
-    (isSandboxV1Workspace(owners.workspace.spec()) && allocation.unconfirmedProviderRef !== null)
-  )
-    return { error: WORKSPACE_STOPPING };
+  const refused = prepareRefusal({
+    spec,
+    workspace,
+    allocation,
+    v1: isSandboxV1Workspace(owners.workspace.spec()),
+  });
+  if (refused !== null) return answerRefusal(platform, workspace, refused);
+  // Only a stopped workspace without a Git credential to clone with asks the provider about its
+  // disk. Its refusal comes before the placement is read, which throws on a retired binding.
   if (
     allocation.kind === 'stopped' &&
     !workspaceCloneCredentialsAvailable(spec, credentials) &&
@@ -1383,18 +1522,15 @@ async function startWorkspacePrepare(
   )
     return { error: GIT_CREDENTIAL_REQUIRED };
   const ensure = mergeWorkspaceEnsure(owners.workspace.spec(), platform.sandboxId);
-  const secretError = networkSecretProviderError(
-    ensure.provider ?? owners.provider.kind(),
-    credentials?.networkSecrets
-  );
-  if (secretError !== null)
-    return { error: { code: 'invalid_network_secrets', message: secretError, retryable: false } };
+  const credentialRefused = prepareCredentialRefusal({
+    provider: ensure.provider ?? owners.provider.kind(),
+    credentials,
+    sessionId: spec.sessionId,
+    now: Date.now(),
+  });
+  if (credentialRefused !== null) return answerRefusal(platform, workspace, credentialRefused);
   const generation = crypto.randomUUID();
   const deadlineAt = Date.now() + platform.timers().routePreparationMs;
-  if (credentials !== undefined && credentials.sessionId !== spec.sessionId)
-    throw new Error('The preparation credential names another workspace identity');
-  if (credentials?.expiresAt !== undefined && credentials.expiresAt <= Date.now())
-    return { error: PREPARE_CREDENTIAL_EXPIRED };
   // The persisted input carries no env and no credentials: a wake re-prepare
   // uses the restored disk and the stamp, never a secret.
   const persisted = JSON.stringify({
@@ -1784,31 +1920,24 @@ async function wakeWorkspace(
   owners: PrepareOwners,
   input: { credentials?: SandboxPrepareCredentials; spec?: SandboxPrepareSpec }
 ): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
+  const refused = (error: ControlPlaneRequestError) => ({
+    generation: '',
+    preparing: false,
+    error,
+  });
   const workspace = requireLiveWorkspace(owners.workspace.spec());
   const allocation = await owners.allocation.read();
-  if (
-    owners.provider.durable() &&
-    (allocation.kind === 'disconnected' ||
-      allocation.kind === 'stopping' ||
-      allocation.unconfirmedProviderRef !== null)
-  )
-    return diskRecoveryPending();
-  const parsed =
-    input.spec ??
-    (workspace.prepareSpecJson === null
-      ? null
-      : parsePersistedPrepareSpec(workspace.prepareSpecJson));
-  if (parsed === null) {
-    return {
-      generation: '',
-      preparing: false,
-      error: {
-        code: 'not_ready',
-        message: 'The workspace needs a valid preparation before wake',
-        retryable: true,
-      },
-    };
-  }
+  const decision = wakeDecision({
+    durable: owners.provider.durable(),
+    allocation,
+    preparation:
+      input.spec ??
+      (workspace.prepareSpecJson === null
+        ? null
+        : parsePersistedPrepareSpec(workspace.prepareSpecJson)),
+  });
+  if ('error' in decision) return refused(decision.error);
+  const parsed = decision.prepare;
   // The disk source changes this wake only when its answer can change the
   // outcome: a layered workspace that did not rebuild its preparation, or a
   // wake without the Git credentials a fresh clone needs. A plain sandbox with
@@ -1825,68 +1954,19 @@ async function wakeWorkspace(
       // An inconclusive provider disk check is a retryable disk state, not a
       // wake failure: do not rebuild the layers and do not start compute.
       if (error instanceof ProviderCreationError && error.code === 'stopping')
-        return diskRecoveryPending();
+        return refused(DISK_RECOVERY_PENDING);
       throw error;
     }
   }
-  // A persisted preparation omits the environment and profile layers (their
-  // variables, decrypted secrets and every root's credential). A fresh disk
-  // cannot restore them, so a layered workspace refuses a caller that did not
-  // rebuild the preparation. This is the disk decision, not a credential
-  // check: a blank workspace needs no Git credential and would otherwise
-  // start commands without its profile values.
-  if (prepareFreshDisk && needsRebuiltLayers) {
-    logControlDiagnostic('sandbox_v1_layers_required', {
-      sandboxId: platform.sandboxId,
-      workspaceId: workspace.workspaceId,
-      reason: 'fresh_disk_requires_rebuilt_preparation',
-    });
-    return {
-      generation: '',
-      preparing: false,
-      error: {
-        code: 'layers_required',
-        message: 'The workspace needs its environment and profile layers to prepare a fresh disk',
-        retryable: true,
-      },
-    };
-  }
-  if (prepareFreshDisk && !cloneCredentialsAvailable) {
-    logControlDiagnostic('workspace_credential_expired', {
-      sandboxId: platform.sandboxId,
-      workspaceId: workspace.workspaceId,
-      reason: 'wake_requires_credentials',
-    });
-    return {
-      generation: '',
-      preparing: false,
-      error: GIT_CREDENTIAL_REQUIRED,
-    };
-  }
+  const diskRefused = wakeDiskRefusal({
+    freshDisk: prepareFreshDisk,
+    needsRebuiltLayers,
+    cloneCredentialsAvailable,
+  });
+  if (diskRefused !== null) return refused(answerRefusal(platform, workspace, diskRefused).error);
   const started = await startWorkspacePrepare(platform, db, owners, { ...input, spec: parsed });
-  if ('error' in started) return { generation: '', preparing: false, error: started.error };
+  if ('error' in started) return refused(started.error);
   return { generation: started.generation, preparing: true };
-}
-
-/**
- * The retryable refusal while the allocation's disk cannot be confirmed as
- * recovered. A durable allocation that is still stopping and a provider whose
- * retained-disk check answers `stopping` get the same answer.
- */
-function diskRecoveryPending(): {
-  generation: string;
-  preparing: false;
-  error: ControlPlaneRequestError;
-} {
-  return {
-    generation: '',
-    preparing: false,
-    error: {
-      code: 'disk_recovery_pending',
-      message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
-      retryable: true,
-    },
-  };
 }
 
 async function workspaceDiskCanRestore(

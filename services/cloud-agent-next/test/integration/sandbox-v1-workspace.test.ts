@@ -4104,6 +4104,17 @@ function bumpSpecRevision(state: DurableObjectState): void {
   sandboxDb(state).update(workspaceSpecTable).set({ spec_revision: 2 }).run();
 }
 
+/** Rewrites the stored provider binding to the retired Cloudflare one, which the placement refuses. */
+function retireProviderBinding(state: DurableObjectState): void {
+  const db = sandboxDb(state);
+  const row = db.select().from(workspaceSpecTable).get();
+  if (row === undefined) throw new Error('The sandbox has no workspace record');
+  const spec = JSON.parse(row.spec_json) as Record<string, unknown>;
+  db.update(workspaceSpecTable)
+    .set({ spec_json: JSON.stringify({ ...spec, providerBinding: { kind: 'cloudflare' } }) })
+    .run();
+}
+
 /**
  * Runs `call` with the serial queue held: its checks before the queue run at once, and its queued
  * checks run after `meanwhile` changed the state. Work `meanwhile` queues runs after the call's.
@@ -4351,6 +4362,16 @@ describe('sandbox v1 refusal order', () => {
           sessionId: preparationSession,
           networkSecrets: awsSecret('api.example.com'),
         });
+      },
+    },
+    {
+      first: 'credential_expired for a clone without credentials',
+      second: 'a placement read that throws on a retired provider binding',
+      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
+      run: async () => {
+        const { stub } = await adoptedStub(repositoryWorkspace);
+        await runInDurableObject(stub, (_instance, state) => retireProviderBinding(state));
+        return prepareAnswer(stub, repositoryPreparation);
       },
     },
     {

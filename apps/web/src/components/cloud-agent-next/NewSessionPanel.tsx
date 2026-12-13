@@ -2018,6 +2018,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
             (stackedTarget && !stackedSource && stackedSourceQuery.isError)) && (
             <p className="text-status-destructive text-xs" role="status">
               {stackIpAllowListMessage ??
+                stackedSourceQuery.refusalMessage ??
                 'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}

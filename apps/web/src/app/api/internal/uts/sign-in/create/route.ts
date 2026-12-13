@@ -272,9 +272,6 @@ async function create(
       undefined,
       {
         newAccountOnly: true,
-        // Sign-in/create already ran the exact provider, normalized-email and admission
-        // lookups above; createOrUpdateUser must not repeat them before Bouncer.
-        skipPreBouncerDuplicateChecks: true,
         ...(plan.proof === null ? {} : { utsImportProof: plan.proof }),
         forbidSsoRequiredDomain: true,
       }

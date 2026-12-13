@@ -352,15 +352,6 @@ export type CreateOrUpdateUserOptions = {
   resolveEmailProof?: () => Promise<boolean>;
   newAccountOnly?: true;
   /**
-   * Skips the pre-Bouncer duplicate lookups (provider identity, exact email owner, and the
-   * admission-id reuse check). Honoured only together with `newAccountOnly: true`, and set
-   * only by a caller that already ran those exact lookups in the same request — today only
-   * UTS sign-in/create, which overlapped the admission, exact-provider and normalized-email
-   * reads before planning. The in-transaction normalized-email uniqueness check, deletion
-   * fence and unique constraints still run, so a raced duplicate still refuses there.
-   */
-  skipPreBouncerDuplicateChecks?: boolean;
-  /**
    * The provider callback observation to store on the new method row, so the UTS mirror can
    * carry the mailbox the credential proved. The SSO signup proof takes precedence.
    */
@@ -881,14 +872,45 @@ export async function createOrUpdateUser(
   verifyNewAccountAdmission?: () => Promise<boolean>,
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
-  const skipPreBouncerDuplicateChecks =
-    options.newAccountOnly === true && options.skipPreBouncerDuplicateChecks === true;
-  if (
-    !skipPreBouncerDuplicateChecks &&
-    options.newAccountOnly &&
-    (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
-  ) {
-    return failureResult('EMAIL-ALREADY-USED');
+  let newAccountTurnstileExists = false;
+  if (options.newAccountOnly) {
+    // Coalesce the three pre-Bouncer existence checks (provider, email, turnstile_guid) into
+    // one fresh primary SQL query so races across caller planning cannot spend Bouncer/Stripe
+    // quota while removing 2-3 serial DB round-trips.
+    const deliveredEmail =
+      args.provider === 'workos' ? getDeliveredEmailAddress(args.google_user_email) : null;
+    const { rows } = await db.execute<{
+      provider_exists: boolean;
+      email_exists: boolean;
+      turnstile_exists: boolean;
+    }>(sql`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM ${user_auth_provider}
+          WHERE ${user_auth_provider.provider} = ${args.provider}
+            AND ${user_auth_provider.provider_account_id} = ${args.provider_account_id}
+        ) AS provider_exists,
+        EXISTS (
+          SELECT 1 FROM ${kilocode_users}
+          WHERE ${kilocode_users.google_user_email} = ${args.google_user_email}
+            ${
+              deliveredEmail !== null
+                ? sql`OR ${kilocode_users.google_user_email} = ${deliveredEmail}
+                      OR lower(${kilocode_users.google_user_email}) = ${deliveredEmail}`
+                : sql``
+            }
+        ) AS email_exists,
+        ${
+          turnstile_guid !== undefined
+            ? sql`EXISTS (SELECT 1 FROM ${kilocode_users} WHERE ${kilocode_users.id} = ${turnstile_guid})`
+            : sql`false`
+        } AS turnstile_exists
+    `);
+    const precheck = rows[0];
+    if (precheck?.provider_exists || precheck?.email_exists) {
+      return failureResult('EMAIL-ALREADY-USED');
+    }
+    newAccountTurnstileExists = Boolean(precheck?.turnstile_exists);
   }
   const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
@@ -926,7 +948,7 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email. An identity provider may
   // send a different casing than the stored address; missing the account here
   // would fall through to signup and be refused as EMAIL-ALREADY-USED.
-  const userByEmail = skipPreBouncerDuplicateChecks
+  const userByEmail = options.newAccountOnly
     ? undefined
     : ((await findUserByEmail(args.google_user_email)) ??
       (args.provider === 'workos'
@@ -1125,7 +1147,12 @@ export async function createOrUpdateUser(
     return failureResult(matchingUser ? 'EMAIL-ALREADY-USED' : 'EMAIL-SIGNUP-DISABLED');
   }
 
-  if (!skipPreBouncerDuplicateChecks && turnstile_guid && (await findUserById(turnstile_guid)))
+  if (
+    turnstile_guid &&
+    (options.newAccountOnly
+      ? newAccountTurnstileExists
+      : Boolean(await findUserById(turnstile_guid)))
+  )
     throw new Error('Abuser warning: turnstile guid reuse detected ' + turnstile_guid);
 
   const signupIp = getSignupIp(requestHeaders);

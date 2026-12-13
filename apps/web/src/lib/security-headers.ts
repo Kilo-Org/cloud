@@ -171,15 +171,14 @@ type CspHeader = Readonly<{ headerName: string; headerValue: string }>;
 let configuredHeader: { key: string; header: CspHeader | null } | undefined;
 
 export function getConfiguredContentSecurityPolicyHeader(): CspHeader | null {
-  const env = process.env;
-  const isDevelopment = env.NODE_ENV === 'development';
-  const mode = getContentSecurityPolicyMode(env);
+  const isDevelopment = process.env.NODE_ENV === 'development';
+  const mode = getContentSecurityPolicyMode(process.env);
   const headerName = getContentSecurityPolicyHeaderName(mode);
   if (!headerName) {
     configuredHeader = undefined;
     return null;
   }
-  const connectSrcUrls = getConfiguredConnectSrcOrigins(env);
+  const connectSrcUrls = getConfiguredConnectSrcOrigins(process.env);
   // Key directly on the derived inputs passed to `buildContentSecurityPolicy` so adding a new
   // env var to either helper can never serve a stale cached policy.
   const key = `${headerName}\0${isDevelopment ? '1' : '0'}\0${connectSrcUrls.join('\n')}`;

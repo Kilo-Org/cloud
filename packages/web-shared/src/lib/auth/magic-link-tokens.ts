@@ -202,8 +202,6 @@ export async function createSignInCode(
 
   await db.transaction(async tx => {
     await lockSignInCodeEmail(tx, codeEmail);
-    // Delete prior live codes strictly before inserting the new code so a colliding
-    // 6-digit code hash can never hit the primary-key constraint.
     await tx.delete(magic_link_tokens).where(signInCodeRowWhere({ codeEmail }));
     await tx.insert(magic_link_tokens).values({
       token_hash,

@@ -69,6 +69,7 @@ import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
+  failSql,
   installAwsEgressAdmission,
   installFakeProvider,
   restart,
@@ -3259,5 +3260,93 @@ describe('AWS personal commit signing through the stack proxy', () => {
     } finally {
       h.wrapper.close();
     }
+  });
+});
+
+type Receipt = Record<string, unknown>;
+
+function receipts(spy: { mock: { calls: unknown[][] } }): Receipt[] {
+  return spy.mock.calls
+    .map(call => String(call[0]))
+    .filter(line => line.includes('"event":"authority_receipt"'))
+    .map(line => JSON.parse(line) as Receipt);
+}
+
+/**
+ * The receipts the fence RPC writes: each test asserts the receipt and that the RPC's result or
+ * rejection is unchanged.
+ */
+describe('runtime proxy fence receipts', () => {
+  const fenceRequest = {
+    ownerId: USER_ID,
+    sessionId: 'session_1',
+    kiloSessionId: 'kilo_1',
+    directory: '/workspace/repo',
+  };
+
+  it('logs an invalid request as denied and publishes no session id', async () => {
+    const sandboxId = await generateSandboxId(newSessionId());
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    const result = await sandboxes
+      .getByName(sandboxId)
+      .getRuntimeCredentialProxyFence({ ...fenceRequest, ownerId: 42 as unknown as string });
+
+    expect(result).toBeNull();
+    expect(receipts(log)).toMatchObject([
+      {
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome: 'denied',
+        decision: 'invalid_request',
+        sandboxId,
+      },
+    ]);
+    expect(receipts(log)[0]).not.toHaveProperty('sessionId');
+  });
+
+  it('logs a fence denial after validation as denied and publishes no session id', async () => {
+    const sandboxId = await generateSandboxId(newSessionId());
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+
+    // A sandbox that never started has no allocation to fence a runtime proxy to.
+    const result = await sandboxes
+      .getByName(sandboxId)
+      .getRuntimeCredentialProxyFence(fenceRequest);
+
+    expect(result).toBeNull();
+    expect(receipts(log)).toMatchObject([
+      {
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome: 'denied',
+        decision: 'fence_denied',
+        sandboxId,
+      },
+    ]);
+    expect(receipts(log)[0]).not.toHaveProperty('sessionId');
+  });
+
+  it('logs a thrown dependency as error and rethrows the same failure unchanged', async () => {
+    const sandboxId = await generateSandboxId(newSessionId());
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failure = new Error('sandbox storage unavailable');
+
+    await runInDurableObject(sandboxes.getByName(sandboxId), async (instance, state) => {
+      await instance.getAllocationState();
+      const restore = failSql(state, failure);
+      try {
+        await expect(instance.getRuntimeCredentialProxyFence(fenceRequest)).rejects.toBe(failure);
+      } finally {
+        restore();
+      }
+    });
+    expect(receipts(error)).toMatchObject([
+      {
+        operation: 'getRuntimeCredentialProxyFence',
+        outcome: 'error',
+        decision: 'fence_error',
+        sandboxId,
+      },
+    ]);
+    expect(receipts(error)[0]).not.toHaveProperty('sessionId');
   });
 });

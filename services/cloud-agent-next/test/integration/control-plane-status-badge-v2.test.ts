@@ -45,6 +45,8 @@ import {
   expireAllocation,
   installFakeProvider,
   installUtsFixture,
+  maintenanceAlarmAt,
+  seedAllocation,
 } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
@@ -338,6 +340,63 @@ describe('sandbox status badge projection (B10)', () => {
       // A round trip through the DO lets any further frame arrive; none does.
       await sandbox.getAllocationState();
       expect(snapshots).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('rechecks an idle status socket on its alarm and re-arms without running maintenance', async () => {
+    const fixture = await createUtsFixture();
+    const { sandbox } = await startOwnedSandbox(createFakeProvider());
+    await runInDurableObject(sandbox, instance => installUtsFixture(instance, fixture));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      // One full pass at the launch's first maintenance leaves the first-connect deadline,
+      // minutes away, as the next.
+      const launchMaintenanceAt = await runInDurableObject(sandbox, (_instance, state) =>
+        maintenanceAlarmAt(state)
+      );
+      if (typeof launchMaintenanceAt !== 'number') throw new Error('Missing the maintenance time');
+      now = launchMaintenanceAt;
+      expect(await runDurableObjectAlarm(sandbox)).toBe(true);
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sub: USER_ID,
+        sid: crypto.randomUUID(),
+        issuedAt: Math.floor(now / 1000),
+      });
+      const response = await sandbox.fetch(
+        new Request(
+          `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+          { headers }
+        )
+      );
+      const socket = response.webSocket;
+      if (!socket) throw new Error('Missing sandbox status socket');
+      socket.accept();
+      now += UTS_SOCKET_RECHECK_INTERVAL_MS;
+      // The first-connect deadline passes, so a maintenance pass would stop the allocation, but
+      // the stored maintenance time, which the alarm goes by, is still ahead.
+      const maintenanceAt = await runInDurableObject(sandbox, async (instance, state) => {
+        const current = await instance.getAllocationState();
+        expect(current.kind).toBe('starting');
+        const { provider: _provider, configuration: _configuration, ...stored } = current;
+        seedAllocation(state, { ...stored, firstConnectDeadlineAt: now });
+        return maintenanceAlarmAt(state);
+      });
+      if (typeof maintenanceAt !== 'number') throw new Error('Missing the maintenance time');
+      expect(maintenanceAt).toBeGreaterThan(now + UTS_SOCKET_RECHECK_INTERVAL_MS);
+
+      expect(await runDurableObjectAlarm(sandbox)).toBe(true);
+      // The recheck moved the socket's next recheck a full interval on.
+      await runInDurableObject(sandbox, async (_instance, state) => {
+        expect(await state.storage.getAlarm()).toBe(
+          Math.min(maintenanceAt, now + UTS_SOCKET_RECHECK_INTERVAL_MS)
+        );
+      });
+      expect((await sandbox.getAllocationState()).kind).toBe('starting');
+      socket.close();
     } finally {
       clock.mockRestore();
     }

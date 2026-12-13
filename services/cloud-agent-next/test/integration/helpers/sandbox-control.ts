@@ -94,6 +94,20 @@ export function failSocketWrites(state: DurableObjectState): () => void {
 }
 
 /**
+ * Makes every SQL statement the DO runs throw `failure`, as a storage outage does, until the
+ * returned function restores them.
+ */
+export function failSql(state: DurableObjectState, failure: Error): () => void {
+  const sql = state.storage.sql;
+  sql.exec = () => {
+    throw failure;
+  };
+  return () => {
+    Reflect.deleteProperty(sql, 'exec');
+  };
+}
+
+/**
  * Holds the DO's serial queue until the returned function is called: a queued billing read waits
  * on `adapter`, the fake the DO uses. Queued work started meanwhile runs only after the release.
  * The DO needs a provider pin, which a started allocation has.

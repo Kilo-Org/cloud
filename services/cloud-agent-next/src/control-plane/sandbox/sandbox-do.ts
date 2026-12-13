@@ -694,10 +694,9 @@ import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-releas
 import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
-  readSnapshotValidatorRef,
-  snapshotValidatorAllocation,
-  snapshotValidatorInputSchema,
-  snapshotValidatorRefEntry,
+  confirmValidatorStopped,
+  initializeValidator,
+  validatorStatus,
   type SnapshotValidatorInput,
 } from './snapshot-validator.js';
 
@@ -1241,112 +1240,6 @@ type RouteRenewal =
   | { kind: 'ready'; route: RouteRecord }
   | { kind: 'released' }
   | { kind: 'failed' };
-
-type ValidatorDatabase = ReturnType<typeof drizzle>;
-
-/** The owners the snapshot validator asks. Each answer is read when it is used. */
-type ValidatorOwners = {
-  allocation: {
-    read(): Promise<AllocationState>;
-    /** Stores an adopted allocation as it is, without the event reducer. */
-    adopt(state: AllocationState): Promise<void>;
-  };
-  provider: {
-    pin(): StoredProviderPin | null;
-    /** Serves the sandbox from this pin's adapter; the caller has already stored the pin. */
-    use(pin: StoredProviderPin): void;
-  };
-  wrapper: {
-    /** The hash of the credential a wrapper hello must present. */
-    credentialHash(): Promise<string | undefined>;
-    /** That hash as a storage entry, so it is written in one put with other keys. */
-    credentialHashEntry(hash: string): Record<string, string>;
-    /** Whether any socket is open on this sandbox. */
-    socketsOpen(): boolean;
-  };
-  sessions: { owner(): Promise<string | null> };
-};
-
-/**
- * Adopts the external sandbox a snapshot build started, or, once adopted, admits a new wrapper
- * credential for it while no wrapper is connected.
- */
-async function initializeValidator(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  db: ValidatorDatabase,
-  owners: ValidatorOwners,
-  input: SnapshotValidatorInput
-): Promise<void> {
-  const parsed = snapshotValidatorInputSchema.parse(input);
-  await platform.enqueue(async () => {
-    const adopted = snapshotValidatorAllocation(platform.sandboxId, parsed, Date.now());
-    const registered = await readSnapshotValidatorRef(storage);
-    const state = await owners.allocation.read();
-    if (registered !== undefined) {
-      if (
-        registered !== parsed.allocation.providerRef ||
-        state.providerRef !== registered ||
-        JSON.stringify(owners.provider.pin()) !== JSON.stringify(adopted.pin)
-      ) {
-        throw new Error('Snapshot validator allocation changed');
-      }
-      if ((await owners.wrapper.credentialHash()) === parsed.credentialHash) return;
-      if (owners.wrapper.socketsOpen()) throw new Error('Snapshot validator already connected');
-      await storage.put(owners.wrapper.credentialHashEntry(parsed.credentialHash));
-      return;
-    }
-    if (
-      state.kind !== 'stopped' ||
-      state.unconfirmedProviderRef !== null ||
-      owners.provider.pin()?.byoc !== undefined ||
-      (await owners.sessions.owner()) !== null
-    ) {
-      throw new Error('Snapshot validator control is unavailable');
-    }
-    await storage.transaction(async () => {
-      await writeProviderPin(db, adopted.pin);
-      await owners.allocation.adopt(adopted.state);
-      await storage.put({
-        ...snapshotValidatorRefEntry(parsed.allocation.providerRef),
-        ...owners.wrapper.credentialHashEntry(parsed.credentialHash),
-      });
-    });
-    owners.provider.use(adopted.pin);
-    await platform.reschedule();
-  });
-}
-
-async function validatorStatus(
-  storage: DurableObjectStorage,
-  owners: Pick<ValidatorOwners, 'allocation'>
-): Promise<{ physical: string; connection: string }> {
-  if (!(await readSnapshotValidatorRef(storage)))
-    throw new Error('Snapshot validator is not registered');
-  const state = await owners.allocation.read();
-  return {
-    physical: state.kind === 'stopped' ? 'stopped' : 'running',
-    connection: state.kind === 'connected' ? 'ready' : 'connecting',
-  };
-}
-
-/** Releases the adopted sandbox once the build reports it stopped. */
-async function confirmValidatorStopped(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: Pick<ValidatorOwners, 'allocation'>,
-  providerRef: string
-): Promise<void> {
-  await platform.enqueue(async () => {
-    if (!/^ses-byoc-validator-[0-9a-f]{32}$/i.test(platform.sandboxId))
-      throw new Error('Snapshot validator identity mismatch');
-    const registered = await readSnapshotValidatorRef(storage);
-    const state = await owners.allocation.read();
-    if (registered === undefined && state.kind === 'stopped') return;
-    if (registered !== providerRef) throw new Error('Snapshot validator allocation changed');
-    await platform.dispatch({ type: 'provider-gone', at: Date.now() });
-  });
-}
 
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
 

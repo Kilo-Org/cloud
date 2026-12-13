@@ -41,7 +41,11 @@ import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
-import { expireAllocation, installFakeProvider } from './helpers/sandbox-control.js';
+import {
+  expireAllocation,
+  installFakeProvider,
+  installUtsFixture,
+} from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -278,6 +282,62 @@ describe('sandbox status badge projection (B10)', () => {
     try {
       expect(await runDurableObjectAlarm(sandbox)).toBe(true);
       await waitFor(() => expect(closeCode).toBe(1008));
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('resends the current status snapshot once a due UTS recheck finds the session live', async () => {
+    const fixture = await createUtsFixture();
+    const provider = createFakeProvider();
+    const { sandboxId, sandbox } = await startOwnedSandbox(provider);
+    const headers = new Headers({ Upgrade: 'websocket' });
+    const now = Date.now();
+    setUtsSocketHeaders(headers, {
+      sub: USER_ID,
+      sid: crypto.randomUUID(),
+      issuedAt: Math.floor(now / 1000),
+    });
+    await runInDurableObject(sandbox, instance => installUtsFixture(instance, fixture));
+    const response = await sandbox.fetch(
+      new Request(
+        `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+        { headers }
+      )
+    );
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing sandbox status socket');
+    const snapshots: Array<{ status: string }> = [];
+    socket.addEventListener('message', event => {
+      snapshots.push(SandboxStatusSnapshotSchema.parse(JSON.parse(String(event.data)).data));
+    });
+    socket.accept();
+    await waitFor(() => expect(snapshots).toHaveLength(1));
+    expect(snapshots[0]?.status).not.toBe('active');
+
+    // With the recheck due, the change the hello makes is held back until the recheck answers,
+    // and then the snapshot as it is after the recheck is sent.
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(now + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    try {
+      const launchEnv = provider.launchEnvs[0]!;
+      const wrapper = await FakeWrapper.connect({
+        sandboxId,
+        credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL!,
+      });
+      await wrapper.hello({
+        wrapperId: WRAPPER_ID,
+        allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID!,
+      });
+      await waitFor(async () =>
+        expect((await sandbox.getAllocationState()).kind).toBe('connected')
+      );
+      await waitFor(() => expect(snapshots).toHaveLength(2));
+      expect(snapshots[1]?.status).toBe('active');
+      // A round trip through the DO lets any further frame arrive; none does.
+      await sandbox.getAllocationState();
+      expect(snapshots).toHaveLength(2);
     } finally {
       clock.mockRestore();
     }

@@ -1,8 +1,10 @@
 import { env, runInDurableObject } from 'cloudflare:test';
+import type { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { expect, vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
 import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
+import { MAINTENANCE_ALARM_AT_KEY } from '../../../src/control-plane/socket-alarm.js';
 import type { StoredProviderPin } from '../../../src/control-plane/sandbox/provider-adapters.js';
 import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import type { createAwsSandboxEgress } from '../../../src/egress/aws-sandbox-context.js';
@@ -140,6 +142,22 @@ export function watchBackground(state: DurableObjectState): { settled(): Promise
       while (pending.size > 0) await Promise.all([...pending]);
     },
   };
+}
+
+/** Makes the DO check status socket sessions against `fixture`'s revocation feed. */
+export function installUtsFixture(
+  instance: SandboxControlV2,
+  fixture: Pick<Awaited<ReturnType<typeof createUtsFixture>>, 'environment' | 'feed'>
+): void {
+  Object.assign(instance['env'], { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+}
+
+/**
+ * When the stored alarm owes a full maintenance pass: an alarm that comes earlier only for status
+ * sockets rechecks them and skips the pass. `undefined` when none was ever saved.
+ */
+export function maintenanceAlarmAt(state: DurableObjectState): number | null | undefined {
+  return state.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
 }
 
 /**

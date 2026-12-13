@@ -11,7 +11,13 @@ import {
 } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { eq } from 'drizzle-orm';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { ALARM_FAILURE_BACKOFF_MS } from '../../src/control-plane/alarm-failure-backoff.js';
+import {
+  setUtsSocketHeaders,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+} from '../../src/uts-socket-revocation.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
 import { chatMetadata } from '../../src/v1/chats.js';
@@ -76,6 +82,8 @@ import {
   defaultTimers,
   holdQueue,
   installFakeProvider,
+  installUtsFixture,
+  maintenanceAlarmAt,
   sandboxDb,
   setComputeAdmission,
   setTimers,
@@ -2058,6 +2066,88 @@ describe('sandbox v1 lifecycle and eviction', () => {
         error: 'output_drain_timeout',
       });
     });
+  });
+
+  it('keeps a deletion retry that shares a status socket alarm out of the socket-only path', async () => {
+    const fixture = await createUtsFixture();
+    const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+    retainDisk(provider);
+    // Installed before the adoption, the fixture fails it with a cross-object I/O error.
+    await runInDurableObject(stub, instance => installUtsFixture(instance, fixture));
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const headers = new Headers({ Upgrade: 'websocket' });
+      setUtsSocketHeaders(headers, {
+        sub: USER_ID,
+        sid: crypto.randomUUID(),
+        issuedAt: Math.floor(now / 1000),
+      });
+      const response = await stub.fetch(
+        new Request(
+          `https://sandbox.internal/status-stream?ownerId=${USER_ID}&sessionId=workspace_status`,
+          { headers }
+        )
+      );
+      const socket = response.webSocket;
+      if (!socket) throw new Error('Missing sandbox status socket');
+      socket.accept();
+      // The socket's recheck is due when the deletion starts, and no maintenance is scheduled.
+      now += UTS_SOCKET_RECHECK_INTERVAL_MS;
+      const retryAt = now + ALARM_FAILURE_BACKOFF_MS;
+      const socketAlarm = await runInDurableObject(stub, async (_instance, state) => {
+        expect(maintenanceAlarmAt(state)).toBeNull();
+        return state.storage.getAlarm();
+      });
+      expect(socketAlarm).toBeLessThanOrEqual(now);
+
+      await runInDurableObject(stub, async (instance, state) => {
+        // The deletion waits on the provider after its tombstone, holding the serial queue.
+        const entered = Promise.withResolvers<void>();
+        const held = Promise.withResolvers<void>();
+        const retained = provider.adapter.retainedWorkspace!;
+        const generation = retained.generation;
+        retained.generation = async () => {
+          entered.resolve();
+          await held.promise;
+          return generation();
+        };
+        const deleted = instance.deleteWorkspaceSandbox({
+          workspaceId: WORKSPACE_ID,
+          kiloUserId: USER_ID,
+        });
+        await entered.promise;
+        try {
+          // The earlier socket alarm stays, and the full pass it now owes is recorded.
+          expect(await state.storage.getAlarm()).toBe(socketAlarm);
+          expect(maintenanceAlarmAt(state)).toBe(retryAt);
+
+          // At the retry the alarm takes the full pass, which waits for the queue, instead of
+          // only rechecking the socket and returning.
+          now = retryAt;
+          const alarm = instance.alarm();
+          const outcome = await Promise.race([
+            alarm.then(() => 'returned'),
+            new Promise(resolve => setTimeout(() => resolve('waiting'), 500)),
+          ]);
+          expect(outcome).toBe('waiting');
+          held.resolve();
+          await alarm;
+        } finally {
+          held.resolve();
+        }
+        await deleted;
+      });
+      await waitFor(async () => {
+        const journal = await runInDurableObject(stub, (_instance, state) =>
+          loadWorktreeDeletionJournal(state.storage, WORKSPACE_ID)
+        );
+        expect(journal).toMatchObject({ resourcesCleaned: true, destroyed: true });
+      });
+      socket.close();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each(['direct', 'alarm'])(

@@ -687,6 +687,106 @@ export function createAttemptAnnouncements() {
 export type AttemptAnnouncements = ReturnType<typeof createAttemptAnnouncements>;
 
 /**
+ * The routes owner: the route flows bound to one sandbox, for the owners this module imports and so
+ * cannot import it back. The route credentials call back through `context`, `retire`, `failAttempt`
+ * and `prepareFrame`. The platform and owners are read when a flow runs: they are built after this.
+ */
+export function createRoutes(
+  storage: DurableObjectStorage,
+  db: RouteDatabase,
+  wire: { platform(): Platform; owners(): RouteOwners }
+) {
+  return {
+    dispatch: (frame: ControlPlaneWrapperFrame, expectedAllocationId?: string) =>
+      dispatchToWrapper(wire.platform(), db, wire.owners(), frame, expectedAllocationId),
+    context: (state: AllocationState) =>
+      routeContext(wire.platform(), storage, db, wire.owners(), state),
+    /** Fails the routes of a create attempt and ends the attempt, from inside the queue. */
+    failCreationNow: (
+      allocationId: string,
+      retryable: boolean,
+      reason: ControlPlaneFailureReason
+    ) =>
+      failCreationRoutesNow(
+        wire.platform(),
+        storage,
+        db,
+        wire.owners(),
+        allocationId,
+        retryable,
+        reason
+      ),
+    /** Fails the routes of a create attempt and ends the attempt; enqueues itself. */
+    failCreation: (
+      allocationId: string,
+      retryable: boolean,
+      reason: ControlPlaneFailureReason,
+      subtype?: ControlPlaneWorkspaceFailureSubtype,
+      billingFailure?: CustomerBillingFailure
+    ) =>
+      failCreationRoutes(
+        wire.platform(),
+        storage,
+        db,
+        wire.owners(),
+        allocationId,
+        retryable,
+        reason,
+        subtype,
+        billingFailure
+      ),
+    sendPrepare: (state: AllocationState, route: RouteRecord) =>
+      sendSessionPrepare(wire.platform(), storage, db, wire.owners(), state, route),
+    failPreparing: (reason: ControlPlaneFailureReason, stage: string) =>
+      failPreparingRoutesNow(wire.platform(), storage, db, wire.owners(), reason, stage),
+    applyEffects: (
+      previous: AllocationState,
+      next: AllocationState,
+      event: AllocationEvent,
+      stopReason: ControlPlaneFailureReason | undefined
+    ) =>
+      applyRouteEffects(
+        wire.platform(),
+        storage,
+        db,
+        wire.owners(),
+        previous,
+        next,
+        event,
+        stopReason
+      ),
+    retire: (sessionId: string) =>
+      retireRoute(wire.platform(), storage, db, wire.owners(), sessionId),
+    failAttempt: (
+      sessionId: string,
+      attemptId: string,
+      stage?: string,
+      reason?: ControlPlaneFailureReason
+    ) =>
+      failPrepareAttempt(
+        wire.platform(),
+        storage,
+        db,
+        wire.owners(),
+        sessionId,
+        attemptId,
+        stage,
+        reason
+      ),
+    prepareFrame: (route: RouteRecord, socket: WebSocket, privateKey: string | undefined) =>
+      materializePrepareFrame(
+        wire.platform(),
+        storage,
+        db,
+        wire.owners(),
+        route,
+        socket,
+        privateKey
+      ),
+  };
+}
+
+/**
  * Fails every preparing route with one reason, from inside the serialized
  * queue: the create attempt budget is spent, so the session DO must learn
  * that now, not at the routes' attempt deadline. Same mechanism as
@@ -1910,107 +2010,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.owners.status.broadcast(state)
     ),
     wrapper: createWrapperLink(this.ctx),
-    routes: {
-      dispatch: (
-        frame: ControlPlaneWrapperFrame,
-        expectedAllocationId?: string
-      ): Promise<ControlPlaneDispatchResult> =>
-        dispatchToWrapper(this.platform, this.db, this.owners, frame, expectedAllocationId),
-      context: (state: AllocationState): RouteContext =>
-        routeContext(this.platform, this.ctx.storage, this.db, this.owners, state),
-      failCreationNow: (
-        allocationId: string,
-        retryable: boolean,
-        reason: ControlPlaneFailureReason
-      ): Promise<void> =>
-        failCreationRoutesNow(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.owners,
-          allocationId,
-          retryable,
-          reason
-        ),
-      failCreation: (
-        allocationId: string,
-        retryable: boolean,
-        reason: ControlPlaneFailureReason,
-        subtype?: ControlPlaneWorkspaceFailureSubtype,
-        billingFailure?: CustomerBillingFailure
-      ): Promise<void> =>
-        failCreationRoutes(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.owners,
-          allocationId,
-          retryable,
-          reason,
-          subtype,
-          billingFailure
-        ),
-      sendPrepare: (state: AllocationState, route: RouteRecord): void =>
-        sendSessionPrepare(this.platform, this.ctx.storage, this.db, this.owners, state, route),
-      failPreparing: (reason: ControlPlaneFailureReason, stage: string): Promise<void> =>
-        failPreparingRoutesNow(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.owners,
-          reason,
-          stage
-        ),
-      applyEffects: (
-        previous: AllocationState,
-        next: AllocationState,
-        event: AllocationEvent,
-        stopReason: ControlPlaneFailureReason | undefined
-      ): Promise<void> =>
-        applyRouteEffects(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.owners,
-          previous,
-          next,
-          event,
-          stopReason
-        ),
-      // The route credentials call back through the three members below and through `context`.
-      retire: (sessionId: string): Promise<void> =>
-        retireRoute(this.platform, this.ctx.storage, this.db, this.owners, sessionId),
-      failAttempt: (
-        sessionId: string,
-        attemptId: string,
-        stage?: string,
-        reason?: ControlPlaneFailureReason
-      ): Promise<void> =>
-        failPrepareAttempt(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.owners,
-          sessionId,
-          attemptId,
-          stage,
-          reason
-        ),
-      prepareFrame: (
-        route: RouteRecord,
-        socket: WebSocket,
-        privateKey: string | undefined
-      ): MaterializedPrepareFrame =>
-        materializePrepareFrame(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.owners,
-          route,
-          socket,
-          privateKey
-        ),
-    },
+    routes: createRoutes(this.ctx.storage, this.db, {
+      platform: () => this.platform,
+      owners: (): RouteOwners => this.owners,
+    }),
     attempts: createAttemptAnnouncements(),
     credentials: {
       issue: (

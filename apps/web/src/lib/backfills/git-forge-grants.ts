@@ -980,10 +980,11 @@ async function retireIntentSafely(
       return 'bound';
     }
     if (await revokeMigrationIntent(intent)) {
-      await store.remove(intent.connectionKey, intent.idempotencyKey);
-      // Only the attempt that still owned its entry and revoked unbound counts as retired; a
-      // minted grant whose entry was already gone or replaced was superseded, grant now gone too.
-      return marked === 'retiring' ? 'retired' : 'superseded';
+      const removed = await store.remove(intent.connectionKey, intent.idempotencyKey);
+      // Only the attempt that still owned its entry through conditional removal counts as retired;
+      // if another tick replaced the entry before removal, treat it as superseded so no stale
+      // cooldown defers the newer attempt.
+      return marked === 'retiring' && removed ? 'retired' : 'superseded';
     }
     // A retirement that lost its queued entry must not vanish with the failed call: the exact
     // grant is queued under its own key so reconciliation retries until UTS confirms it.
@@ -1121,13 +1122,16 @@ async function claimMigrationIntent(input: {
   environment: UtsEnvironment;
   base: Omit<GitForgeMigrationIntent, 'idempotencyKey' | 'state' | 'createdAt' | 'grantId'>;
 }): Promise<ClaimedMigrationIntent> {
-  // A `subject_not_found` refusal for this exact identity already ran its fenced retirement in an
-  // earlier tick: skip before any intent is claimed, so no fresh idempotency key is minted and
-  // UTS is never called for the cooled-down row.
+  // Prioritize any existing pending intent over a cooldown marker: if an overlapping tick already
+  // claimed K2 (or left a retiring intent to drain), replay/reconcile it instead of deferring it
+  // behind a stale K1 cooldown. Only when no intent exists does the cooldown skip fresh claims.
+  const existing = await input.store.read(input.base.connectionKey);
+  if (existing.kind === 'unavailable') return { kind: 'deferred' };
   if (
-    await input.cooldownStore.isCoolingDown(
+    existing.kind === 'missing' &&
+    (await input.cooldownStore.isCoolingDown(
       subjectNotFoundCooldownKey(input.environment, input.base)
-    )
+    ))
   ) {
     return { kind: 'deferred' };
   }

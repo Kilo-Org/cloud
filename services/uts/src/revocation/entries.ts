@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { RevocationListWire } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -171,8 +172,8 @@ const LIST_FIELD: Readonly<
   blocked_account: 'blocked_accounts',
 };
 
-/** The serialized list a head covers: its exact bytes and their base64url SHA-256. */
-export type SerializedList = { text: string; hash: string };
+/** The serialized list a head covers: its exact text, UTF-8 byte length, and base64url SHA-256. */
+export type SerializedList = { text: string; hash: string; bytes: number };
 
 /**
  * The list of `entries` in one canonical form: every id array sorted and free of repeats, the
@@ -207,5 +208,9 @@ export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
     `,"revoked_kids":${JSON.stringify(sorted(ids.revoked_kids))}` +
     `,"revoked_pat_ids":${JSON.stringify(sorted(ids.revoked_pat_ids))}` +
     `,"blocked_accounts":${JSON.stringify(sorted(ids.blocked_accounts))}}`;
-  return { text, hash: createHash('sha256').update(text, 'utf8').digest('base64url') };
+  return {
+    text,
+    hash: createHash('sha256').update(text, 'utf8').digest('base64url'),
+    bytes: Buffer.byteLength(text, 'utf8'),
+  };
 }

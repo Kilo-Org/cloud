@@ -742,6 +742,67 @@ describe('runGitForgeGrantsBackfill — subject_not_found cooldown', () => {
     expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
   });
 
+  it('sets no cooldown when conditional removal observes a superseding intent', async () => {
+    await insertGithubAuthorization();
+    const cooldown = testCooldownStore();
+    const { store } = testIntentStore();
+    const racingStore: GitForgeMigrationIntentStore = {
+      ...store,
+      remove: async () => false,
+    };
+    const dependencies = { ...testDependencies(cooldown.store), intentStore: racingStore };
+    mockMigrateGitForgeGrant.mockResolvedValue({ kind: 'denied', reason: 'subject_not_found' });
+
+    const summary = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+
+    expect(summary.github.failed).toBe(1);
+    expect(mockRevokeMigratedGitForgeGrant).toHaveBeenCalledTimes(1);
+    expect(cooldown.records).toHaveLength(0);
+    expect(cooldown.entries.size).toBe(0);
+  });
+
+  it('prioritizes an existing pending intent over a stale cooldown marker', async () => {
+    await insertGithubAuthorization();
+    const cooldown = testCooldownStore();
+    const { store, entries } = testIntentStore();
+    const dependencies = { ...testDependencies(cooldown.store), intentStore: store };
+    // Tick 1 claims an in_flight intent (K2) and leaves it pending on a retryable outage.
+    mockMigrateGitForgeGrant.mockResolvedValueOnce({ kind: 'unavailable' });
+    const first = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+    expect(first.github.failed).toBe(1);
+    const pending = [...entries.values()][0];
+    if (pending === undefined) throw new Error('expected pending intent');
+    // A stale cooldown marker lands for the same identity while K2 is still pending.
+    const staleKey = JSON.stringify([
+      'production',
+      pending.connectionKey,
+      pending.userId,
+      pending.org ?? null,
+      [...pending.scopes].sort(),
+    ]);
+    await cooldown.store.record(staleKey, 6 * 60 * 60);
+
+    mockMigrateGitForgeGrant.mockImplementation(derivedGrantId);
+    const second = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+
+    expect(second.github.enrolled).toBe(1);
+    expect(mockMigrateGitForgeGrant).toHaveBeenLastCalledWith(
+      expect.objectContaining({ idempotencyKey: pending.idempotencyKey })
+    );
+  });
+
   it('fails open when the cooldown store is unavailable', async () => {
     await insertGithubAuthorization();
     // The Redis store's unavailable contract: answer not cooling down and drop the marker.

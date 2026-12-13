@@ -196,9 +196,11 @@ describe('feed objects', () => {
         status: 'signed',
         head: { compact: 'headcompact', listHash: 'A'.repeat(43), issuedAt: 123 },
       });
-      const listed = vi
-        .spyOn(FeedLedger.prototype, 'list')
-        .mockReturnValue({ text: oversized, hash: 'A'.repeat(43) });
+      const listed = vi.spyOn(FeedLedger.prototype, 'list').mockReturnValue({
+        text: oversized,
+        hash: 'A'.repeat(43),
+        bytes: FEED_INLINE_LIST_MAX_CHARS + 1,
+      });
       try {
         const answer = await instance.head({ list: true });
         expect(answer).toEqual({
@@ -208,10 +210,23 @@ describe('feed objects', () => {
           issuedAt: 123,
         });
         expect(FeedReadsHeadSchema.parse(answer)).toEqual(answer);
-        // A list at the cap still rides beside the head in the same call.
+        // A multi-byte list under the character cap but over the UTF-8 byte cap is omitted too.
+        listed.mockReturnValue({
+          text: 'é'.repeat(300_000),
+          hash: 'A'.repeat(43),
+          bytes: 600_000,
+        });
+        expect(await instance.head({ list: true })).toEqual({
+          status: 'ok',
+          head: 'headcompact',
+          listHash: 'A'.repeat(43),
+          issuedAt: 123,
+        });
+        // A list at the UTF-8 byte cap still rides beside the head in the same call.
         listed.mockReturnValue({
           text: 'x'.repeat(FEED_INLINE_LIST_MAX_CHARS),
           hash: 'A'.repeat(43),
+          bytes: FEED_INLINE_LIST_MAX_CHARS,
         });
         const atCap = await instance.head({ list: true });
         if (atCap.status !== 'ok') throw new Error(`head answered ${atCap.status}`);

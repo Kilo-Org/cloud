@@ -125,8 +125,13 @@ describe('migrateGitForgeGrant', () => {
     ).resolves.toEqual({ kind: 'subject_revoked' });
   });
 
-  it('reports a subject UTS does not know yet apart from a final refusal', async () => {
-    fetchSpy.mockResolvedValue(Response.json({ error: 'subject_not_found' }, { status: 404 }));
+  it('reports a hold-fenced subject absence apart from a final refusal', async () => {
+    fetchSpy.mockResolvedValue(
+      Response.json(
+        { error: 'subject_not_found' },
+        { status: 404, headers: { 'X-Kilo-Subject-Absent': '1' } }
+      )
+    );
 
     await expect(
       migrateGitForgeGrant({
@@ -138,8 +143,26 @@ describe('migrateGitForgeGrant', () => {
     ).resolves.toEqual({ kind: 'denied', reason: 'subject_not_found' });
   });
 
+  it('treats a legacy 404 subject_not_found without the hold-fenced absence header as an ordinary denial', async () => {
+    fetchSpy.mockResolvedValue(Response.json({ error: 'subject_not_found' }, { status: 404 }));
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
+  });
+
   it('reports subject_not_found only on a 404', async () => {
-    fetchSpy.mockResolvedValue(Response.json({ error: 'subject_not_found' }, { status: 403 }));
+    fetchSpy.mockResolvedValue(
+      Response.json(
+        { error: 'subject_not_found' },
+        { status: 403, headers: { 'X-Kilo-Subject-Absent': '1' } }
+      )
+    );
 
     await expect(
       migrateGitForgeGrant({

@@ -164,9 +164,8 @@ export type OAuthDeps = {
   /**
    * The sign-in store alone, for the passkey-options route, which reads the secret-built
    * sign-in methods only for the device step-up's `no_passkey` answer and so loads them lazily.
-   * Absent in test deps, which keep the `secretDeps` path.
    */
-  signInStore?: SignInAccess;
+  signInStore: SignInAccess;
 };
 
 /** The OAuth endpoints are served only where the identity store is bound. */
@@ -490,7 +489,7 @@ export async function handleOAuthRequest(
   // A passkey-options request needs only the challenge store: its handler reads the sign-in
   // methods solely for a device step-up `no_passkey` recovery (src/signin/passkey/ceremonies.ts),
   // so the secret deps load only there.
-  if (pathname === UTS_PASSKEY_OPTIONS_PATH && deps.signInStore !== undefined) {
+  if (pathname === UTS_PASSKEY_OPTIONS_PATH) {
     return await handlePasskeyOptions(request, {
       config: deps.config,
       signIn: deps.signInStore,
@@ -519,8 +518,6 @@ export async function handleOAuthRequest(
       return await handleSignedInPage(request, signIn);
     case UTS_AUTHORIZE_PATH:
       return await handleAuthorize(request, { ...deps, ...secret });
-    case UTS_PASSKEY_OPTIONS_PATH:
-      return await handlePasskeyOptions(request, signIn);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

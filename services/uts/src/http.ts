@@ -265,9 +265,26 @@ function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, 
 }
 
 /**
+ * Live (unmemoized) authority ports for routes whose freshness contract requires a direct
+ * upstream read per request (such as Discord organization-bound streams), without constructing
+ * the OAuth service. A test entry's authority overrides (`mint`) apply as there.
+ */
+function liveAuthorityPorts(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  mint: MintOptions | null
+): AuthorityPorts {
+  return {
+    orgs: mint?.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
+    sso: mint?.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+  };
+}
+
+/**
  * The memoized authority ports of a route outside the OAuth service. The memo is per isolate
  * (src/sso-authority/cache.ts), so these answer exactly as the OAuth service's own ports do,
- * without building that service. A test entry's authority overrides (`mint`) apply as there.
+ * without building that service.
  */
 function memoizedAuthorityPorts(
   env: Env,
@@ -275,9 +292,10 @@ function memoizedAuthorityPorts(
   config: UtsConfig,
   mint: MintOptions | null
 ): AuthorityPorts {
+  const live = liveAuthorityPorts(env, ctx, config, mint);
   return {
-    orgs: memoizeOrgsDirectory(mint?.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)),
-    sso: memoizeSsoAuthority(mint?.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx)),
+    orgs: memoizeOrgsDirectory(live.orgs),
+    sso: memoizeSsoAuthority(live.sso),
   };
 }
 
@@ -818,7 +836,7 @@ async function handleMintRequest(
       ctx,
       mintOf().serviceTokens,
       botRuntimeLinkValidator(env.STS, config, ctx),
-      lightPorts()
+      liveAuthorityPorts(env, ctx, config, mintOf())
     );
   }
   const exchangeRoute =

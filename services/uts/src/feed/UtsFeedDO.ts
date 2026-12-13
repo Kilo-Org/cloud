@@ -169,7 +169,7 @@ export class UtsFeedDO extends DurableObject<Env> {
     };
     if (options?.list !== true) return base;
     const listed = this.#ledger.list(head.listHash, Date.now());
-    return listed !== null && listed.text.length <= FEED_INLINE_LIST_MAX_CHARS
+    return listed !== null && listed.bytes <= FEED_INLINE_LIST_MAX_CHARS
       ? { ...base, list: listed.text }
       : base;
   }

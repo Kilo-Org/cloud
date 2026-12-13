@@ -203,10 +203,15 @@ export async function migrateGitForgeGrant(input: {
       if (response.status === 403 && error === 'subject_revoked') {
         return { kind: 'subject_revoked' };
       }
-      // A 404 naming `subject_not_found` means UTS does not know the subject yet: keep it apart
-      // from a final refusal so the backfill can cool the row down instead of re-minting it
-      // (and re-retiring the fresh intent) on every tick.
-      if (response.status === 404 && error === 'subject_not_found') {
+      // A 404 naming `subject_not_found` with the hold-fenced absence header means UTS checked
+      // prepared authority holds and confirmed the subject is not active yet: keep it apart from
+      // a final refusal so the backfill can cool the row down instead of re-minting it on every
+      // tick. Legacy UTS responses without the header degrade to an ordinary denial.
+      if (
+        response.status === 404 &&
+        error === 'subject_not_found' &&
+        response.headers.get('x-kilo-subject-absent') === '1'
+      ) {
         return { kind: 'denied', reason: 'subject_not_found' };
       }
       return { kind: 'denied' };

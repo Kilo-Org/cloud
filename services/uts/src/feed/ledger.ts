@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { FeedListHashSchema } from '@kilocode/uts-contracts';
 import {
   dropExpired,
@@ -230,7 +229,7 @@ export class FeedLedger {
     const replaced: OldList = {
       list: this.#list,
       replacedAt: now,
-      bytes: Buffer.byteLength(this.#list.text, 'utf8'),
+      bytes: this.#list.bytes,
     };
     const kept = [replaced, ...this.#oldLists];
     let bytes = kept.reduce((total, old) => total + old.bytes, 0);

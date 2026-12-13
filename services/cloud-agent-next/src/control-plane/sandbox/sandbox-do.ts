@@ -714,11 +714,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /**
    * The owners, by name. A member built by a `create…` call is that owner's own state, from its
-   * module. An object literal is a stand-in for an owner that still lives in this class: it holds
-   * the questions that owner answers once it is a module, answered by today's private methods, and
-   * goes when that owner moves out. Every answer reads the fields when it is called: init, launch
-   * and tests replace the provider after construction. A callback that asks another owner names its
-   * return type, since this record's type is inferred from its own initializer.
+   * module. An object literal answers, through this class's private methods, the questions the
+   * other owners ask of logic that still lives here. Every callback reads the class's fields when
+   * it is called, since tests replace them (`providerFor`, `sessionPeerFor`, the timers) after
+   * construction. A callback that asks another owner names its return type, since this record's
+   * type is inferred from its own initializer.
    */
   private readonly owners = {
     allocation: createAllocation(this.db, this.ctx.storage.kv, (state): void =>

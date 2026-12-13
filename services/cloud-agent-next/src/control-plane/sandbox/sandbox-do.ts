@@ -412,6 +412,48 @@ type ReadyRuntimeRetry = {
   routes?: ReadyRuntimeRetryRoute[];
 };
 
+/**
+ * The ready runtime's pending handle refresh: the one owner of its key and of the refresh in
+ * flight. The key outlives an eviction; the flight does not, so an evicted refresh runs again.
+ */
+function createReadyRuntimeRetry(kv: DurableObjectStorage['kv']) {
+  let flight: string | null = null;
+  return {
+    /** Remembers that the ready runtime of `connectionId` needs its handles refreshed now. */
+    schedule(connectionId: string): void {
+      kv.put<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY, {
+        connectionId,
+        at: Date.now(),
+      });
+    },
+    read: (): ReadyRuntimeRetry | undefined => kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY),
+    /** Whether this object is refreshing the handles of `connectionId` now. */
+    running: (connectionId: string): boolean => flight === connectionId,
+    start(connectionId: string): void {
+      flight = connectionId;
+    },
+    finish(connectionId: string): void {
+      if (flight === connectionId) flight = null;
+    },
+    /** Keeps the routes a refresh of `connectionId` could not serve, or ends the retry. */
+    retain(connectionId: string, routes: ReadyRuntimeRetryRoute[]): void {
+      if (routes.length === 0) {
+        kv.delete(READY_RUNTIME_RETRY_KEY);
+      } else {
+        const at = routes.reduce(
+          (next, route) => Math.min(next, route.deadline),
+          Date.now() + READY_RUNTIME_RETRY_MS
+        );
+        kv.put<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY, {
+          connectionId,
+          at,
+          routes,
+        });
+      }
+    },
+  };
+}
+
 // A persisted, already-bound handle only supplies an upper bound; it confers no authority here.
 function persistedHandleDeadline(handle: string): number | null {
   const claims = jwt.decode(handle);
@@ -545,7 +587,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
   private readonly credentialRenewalRetryAt: CredentialRenewalRetries = new Map();
-  private readyRuntimeRetryFlight: string | null = null;
+  private readonly readyRuntimeRetry = createReadyRuntimeRetry(this.ctx.storage.kv);
   /**
    * Notification factory for the V2 Session DO. The default resolves the
    * `ownerId:sessionId` name through the shared binding accessor; tests inject a
@@ -642,12 +684,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.routeRuntimeProxyExpired(grant, sessionId),
       ensureCurrent: (sessionId: string, state: AllocationState) =>
         this.ensureRouteCredentialsCurrent(sessionId, state),
-      scheduleRetry: (connectionId: string): void => {
-        this.ctx.storage.kv.put<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY, {
-          connectionId,
-          at: Date.now(),
-        });
-      },
+      scheduleRetry: (connectionId: string) => this.readyRuntimeRetry.schedule(connectionId),
       renewDue: (state: AllocationState) => this.renewDueRouteGrants(state),
       nextRenewalAt: (routes: readonly RouteRecord[]) =>
         nextCredentialRenewalAt(
@@ -3437,10 +3474,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readyRuntimeRetryAt(state: AllocationState): number | null {
     const readyRetry =
       this.env.RUNTIME_HANDLE_ISSUER === 'uts' && state.kind === 'connected'
-        ? this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY)
+        ? this.readyRuntimeRetry.read()
         : undefined;
     return readyRetry !== undefined && readyRetry.connectionId === state.connectionId
-      ? this.readyRuntimeRetryFlight === readyRetry.connectionId
+      ? this.readyRuntimeRetry.running(readyRetry.connectionId)
         ? Math.max(readyRetry.at, Date.now() + READY_RUNTIME_RETRY_MS)
         : readyRetry.at
       : null;
@@ -3448,15 +3485,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private launchReadyRuntimeRefresh(state: AllocationState): void {
     if (this.env.RUNTIME_HANDLE_ISSUER !== 'uts' || state.kind !== 'connected') return;
-    const pending = this.ctx.storage.kv.get<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY);
+    const pending = this.readyRuntimeRetry.read();
     if (
       pending === undefined ||
       pending.connectionId !== state.connectionId ||
       pending.at > Date.now() ||
-      this.readyRuntimeRetryFlight === pending.connectionId
+      this.readyRuntimeRetry.running(pending.connectionId)
     )
       return;
-    this.readyRuntimeRetryFlight = pending.connectionId;
+    this.readyRuntimeRetry.start(pending.connectionId);
     this.ctx.waitUntil(
       (async () => {
         let routes = pending.routes ?? [];
@@ -3464,23 +3501,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
           routes = await this.refreshReadyRuntimeHandles(state, pending.routes);
         } finally {
           await this.enqueue(async () => {
-            if (this.readyRuntimeRetryFlight === pending.connectionId)
-              this.readyRuntimeRetryFlight = null;
+            this.readyRuntimeRetry.finish(pending.connectionId);
             const current = await this.owners.allocation.read();
             if (current.connectionId !== pending.connectionId) return;
-            if (routes.length === 0) {
-              this.ctx.storage.kv.delete(READY_RUNTIME_RETRY_KEY);
-            } else {
-              const at = routes.reduce(
-                (next, route) => Math.min(next, route.deadline),
-                Date.now() + READY_RUNTIME_RETRY_MS
-              );
-              this.ctx.storage.kv.put<ReadyRuntimeRetry>(READY_RUNTIME_RETRY_KEY, {
-                connectionId: pending.connectionId,
-                at,
-                routes,
-              });
-            }
+            this.readyRuntimeRetry.retain(pending.connectionId, routes);
             await this.platform.reschedule(current);
           });
         }

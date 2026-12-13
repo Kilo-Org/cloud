@@ -162,7 +162,10 @@ import {
   sandboxCredentialMatchesHash,
   verifySandboxLaunchCredential,
 } from '../../sandbox-control/credential.js';
-import { rejectSandboxWrapperUpgrade } from '../../sandbox-control/socket-admission.js';
+import {
+  rejectSandboxWrapperUpgrade,
+  type SandboxLaunch,
+} from '../../sandbox-control/socket-admission.js';
 import { DEADLINE_MS, leaseAtLeastMs } from '../../sandbox-control/deadlines.js';
 import { RetiredSandboxProviderError } from '../../sandbox-control/retired-cloudflare-provider.js';
 import {
@@ -658,10 +661,11 @@ import { readSentryIdentity, sentryIdentityFromBilling } from '../../sentry-iden
 
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
+const RUNTIME_HARNESS_KEY = 'runtime_harness';
+const WRAPPER_BILLING_CHECK_MS = 30_000;
 const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
 /** The newest wrapper connection and its ordinal, which counts up for the life of the sandbox. */
 const RUNTIME_PROXY_CONNECTION_KEY = 'runtime_proxy_connection';
-const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const wrapperSocketAttachmentSchema = z.object({
   credential: z.string().nullable(),
   helloDeadlineAt: z.number().finite().nonnegative().optional(),
@@ -691,10 +695,326 @@ const wrapperSocketAttachmentSchema = z.object({
 });
 type WrapperSocketAttachment = z.infer<typeof wrapperSocketAttachmentSchema>;
 
-const WRAPPER_BILLING_CHECK_MS = 30_000;
-
 function runtimeHarnessField(runtimeHarness: RuntimeHarness | undefined) {
   return runtimeHarness === undefined ? {} : { runtimeHarness };
+}
+
+/**
+ * The wrapper's sockets and what binds them. A socket's attachment is the only state that survives
+ * hibernation: it says which allocation and connection the socket serves, its hello deadline until
+ * the hello is admitted, and what the wrapper advertised. Every loop reads the attachment through
+ * the wrapper schema, which a status socket's attachment fails, so status sockets never count here.
+ * Also owns the credential hash a hello must present and the connection ordinal.
+ */
+function createWrapperLink(ctx: DurableObjectState) {
+  /** Sockets whose hello waits on provider validation, so a second hello is ignored meanwhile. */
+  const pendingHellos = new WeakSet<WebSocket>();
+  const attachment = (ws: WebSocket): WrapperSocketAttachment | null => {
+    const parsed = wrapperSocketAttachmentSchema.safeParse(ws.deserializeAttachment());
+    return parsed.success ? parsed.data : null;
+  };
+  return {
+    attachment,
+    /** Replaces a socket's attachment; a wrapper socket survives hibernation only through it. */
+    write(ws: WebSocket, value: WrapperSocketAttachment): void {
+      ws.serializeAttachment(value);
+    },
+    accept(ws: WebSocket): void {
+      ctx.acceptWebSocket(ws);
+    },
+    /** The socket of the allocation's current connection, or null. */
+    bound(state: AllocationState): WebSocket | null {
+      if (
+        state.kind !== 'connected' ||
+        state.allocationId === null ||
+        state.connectionId === null
+      ) {
+        return null;
+      }
+      for (const ws of ctx.getWebSockets()) {
+        const current = attachment(ws);
+        if (
+          current?.allocationId === state.allocationId &&
+          current.connectionId === state.connectionId
+        ) {
+          return ws;
+        }
+      }
+      return null;
+    },
+    send(ws: WebSocket, frame: ControlPlaneWrapperFrame): boolean {
+      try {
+        ws.send(JSON.stringify(frame));
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    capturesWorkspace: (ws: WebSocket) => attachment(ws)?.workspaceSnapshots === true,
+    /** Whether any socket is open on this sandbox, a status socket included. */
+    socketsOpen: () => ctx.getWebSockets().length > 0,
+    /** The hash of the credential a wrapper hello must present. */
+    expected: () => ctx.storage.get<string>(CREDENTIAL_HASH_KEY),
+    /**
+     * Makes a hello with the credential of this hash acceptable, as a storage entry, so it is
+     * written in one put with other keys.
+     */
+    expect: (hash: string) => ({ [CREDENTIAL_HASH_KEY]: hash }),
+    /** Whether a wrapper hello may present `credential`, or why not. */
+    async accepts(
+      credential: string
+    ): Promise<'accepted' | 'missing_credential_hash' | 'credential_mismatch'> {
+      const storedHash = await ctx.storage.get<string>(CREDENTIAL_HASH_KEY);
+      if (typeof storedHash !== 'string' || storedHash.length === 0)
+        return 'missing_credential_hash';
+      return (await sandboxCredentialMatchesHash(credential, storedHash))
+        ? 'accepted'
+        : 'credential_mismatch';
+    },
+    /** The ordinal of `connectionId` if it is the newest stamped connection, else 0. */
+    connectionOrdinal(connectionId: string): number {
+      const stamp = ctx.storage.kv.get<{ connectionId: string; ordinal: number }>(
+        RUNTIME_PROXY_CONNECTION_KEY
+      );
+      return stamp?.connectionId === connectionId ? stamp.ordinal : 0;
+    },
+    helloPending: (ws: WebSocket) => pendingHellos.has(ws),
+    holdHello(ws: WebSocket): void {
+      pendingHellos.add(ws);
+    },
+    releaseHello(ws: WebSocket): void {
+      pendingHellos.delete(ws);
+    },
+    /** Sockets of `allocationId` that are open and still waiting for their hello. */
+    handshakes(allocationId: string): number {
+      return ctx.getWebSockets().filter(ws => {
+        const current = attachment(ws);
+        return (
+          ws.readyState === WebSocket.OPEN &&
+          current?.helloDeadlineAt !== undefined &&
+          current.allocationId === allocationId
+        );
+      }).length;
+    },
+    earliestHelloDeadlineAt(): number | null {
+      let earliest: number | null = null;
+      for (const ws of ctx.getWebSockets()) {
+        const deadline = attachment(ws)?.helloDeadlineAt;
+        if (ws.readyState === WebSocket.OPEN && deadline !== undefined) {
+          earliest = Math.min(earliest ?? Infinity, deadline);
+        }
+      }
+      return earliest;
+    },
+    expireUnbound(now: number): void {
+      for (const ws of ctx.getWebSockets()) {
+        const deadline = attachment(ws)?.helloDeadlineAt;
+        if (deadline !== undefined && deadline <= now) {
+          ws.serializeAttachment({ credential: null });
+          ws.close(1008, 'Hello timeout');
+        }
+      }
+    },
+    /**
+     * Binds `ws` as its allocation's new connection: stamps the connection ordinal when asked,
+     * replaces the allocation's other connections and stores the binding. `disconnect` runs for
+     * each replaced socket before it is closed, since its close handler may not run. Returns the
+     * new connection id.
+     */
+    bind(
+      ws: WebSocket,
+      binding: Omit<WrapperSocketAttachment, 'connectionId'> & { allocationId: string },
+      stampOrdinal: boolean,
+      disconnect: (socket: WebSocket) => void
+    ): string {
+      const connectionId = crypto.randomUUID();
+      if (stampOrdinal) {
+        const previous = ctx.storage.kv.get<{ ordinal: number }>(RUNTIME_PROXY_CONNECTION_KEY);
+        ctx.storage.kv.put(RUNTIME_PROXY_CONNECTION_KEY, {
+          connectionId,
+          ordinal: (previous?.ordinal ?? 0) + 1,
+        });
+      }
+      for (const other of ctx.getWebSockets()) {
+        if (other === ws) continue;
+        const current = attachment(other);
+        if (current?.allocationId !== binding.allocationId || current.connectionId === undefined)
+          continue;
+        disconnect(other);
+        // The attachment stays: the connectionId fence, not the cleared binding,
+        // is what stops a replaced socket's late close from disconnecting.
+        try {
+          other.close(1000, 'replaced');
+        } catch {
+          // Socket already closed.
+        }
+      }
+      ws.serializeAttachment({ ...binding, connectionId } satisfies WrapperSocketAttachment);
+      return connectionId;
+    },
+    /**
+     * Closes the sockets of a connection whose heartbeat timed out, keeping only their credential.
+     * `disconnect` runs for each first.
+     */
+    closeTimedOut(
+      allocationId: string,
+      connectionId: string,
+      disconnect: (socket: WebSocket) => void
+    ): void {
+      for (const ws of ctx.getWebSockets()) {
+        const current = attachment(ws);
+        if (current?.allocationId === allocationId && current.connectionId === connectionId) {
+          disconnect(ws);
+          ws.serializeAttachment({ credential: current.credential ?? null });
+          try {
+            ws.close(1000, 'heartbeat timeout');
+          } catch {
+            // Socket already closed.
+          }
+        }
+      }
+    },
+  };
+}
+
+type WrapperLink = ReturnType<typeof createWrapperLink>;
+
+/** The owners hello admission asks. Each answer is read when it is used. */
+type WrapperOwners = {
+  wrapper: WrapperLink;
+  allocation: { read(): Promise<AllocationState> };
+  provider: { pin(): StoredProviderPin | null; kind(): AgentSandboxProvider };
+};
+
+/**
+ * Whether a wrapper of `allocationId` holding `credential` may connect now. Every refusal and the
+ * acceptance are logged under `diagnosticEvent`.
+ */
+async function validateAllocationCredential(
+  platform: Platform,
+  owners: WrapperOwners,
+  allocationId: string,
+  credential: string | null,
+  runtimeHarness?: RuntimeHarness,
+  diagnosticEvent = 'hello_admission'
+): Promise<boolean> {
+  const state = await owners.allocation.read();
+  const admission = {
+    allocationName: owners.provider.pin()?.allocationName ?? platform.sandboxId,
+    runtimeHarness,
+    allocationKind: state.kind,
+    expectedAllocationId: state.allocationId,
+    receivedAllocationId: allocationId,
+    credentialPresent: credential !== null,
+  };
+  const reject = (reason: string, extra: ControlDiagnosticFields = {}): boolean => {
+    logControlDiagnostic(diagnosticEvent, { ...admission, accepted: false, reason, ...extra });
+    return false;
+  };
+  if (
+    PROVIDER_DESCRIPTORS[owners.provider.kind()].requiresCustomerCredential &&
+    owners.provider.pin()?.byoc === undefined
+  )
+    return reject('byoc_credential_missing');
+  if (state.kind === 'stopped' || state.kind === 'stopping') {
+    return reject(`allocation_${state.kind}`);
+  }
+  if (state.allocationId === null || allocationId !== state.allocationId) {
+    return reject('allocation_mismatch');
+  }
+  if (credential === null) return reject('missing_credential');
+  const verdict = await owners.wrapper.accepts(credential);
+  if (verdict === 'missing_credential_hash')
+    return reject('missing_credential_hash', { credentialHashPresent: false });
+  if (verdict === 'credential_mismatch')
+    return reject('credential_mismatch', { credentialHashPresent: true });
+  logControlDiagnostic(diagnosticEvent, { ...admission, accepted: true, reason: 'accepted' });
+  return true;
+}
+
+/**
+ * Accepts a wrapper's WebSocket upgrade for a verified launch credential; call it on the serial
+ * queue. At most two sockets of one allocation may wait for their hello at once, and each records
+ * the capabilities its upgrade headers advertised and a hello deadline.
+ */
+async function acceptWrapperSocket(
+  platform: Platform,
+  owners: WrapperOwners,
+  request: Request,
+  launch: SandboxLaunch | null
+): Promise<Response> {
+  if (
+    launch === null ||
+    launch.sandboxId !== platform.sandboxId ||
+    !(await validateAllocationCredential(platform, owners, launch.allocationId, launch.credential))
+  ) {
+    return rejectSandboxWrapperUpgrade();
+  }
+  owners.wrapper.expireUnbound(Date.now());
+  if (owners.wrapper.handshakes(launch.allocationId) >= 2) {
+    const pair = new WebSocketPair();
+    pair[1].accept();
+    pair[1].close(1013, 'Handshake capacity');
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+  const pair = new WebSocketPair();
+  owners.wrapper.accept(pair[1]);
+  const observedRuntime = readObservedRuntimeVersions(request.headers);
+  owners.wrapper.write(pair[1], {
+    credential: launch.credential,
+    allocationId: launch.allocationId,
+    ...(request.headers.get(WORKTREE_RUNTIME_HEADER) === WORKTREE_RUNTIME_VERSION
+      ? { runtimeCapability: 'worktree' as const }
+      : {}),
+    ...(request.headers.get(WORKSPACE_CONFIGURATION_HEADER) === WORKSPACE_CONFIGURATION_VERSION
+      ? { workspaceConfiguration: true as const }
+      : {}),
+    ...(request.headers.get(RUNTIME_INSTRUCTIONS_HEADER) === RUNTIME_INSTRUCTIONS_VERSION
+      ? { runtimeInstructions: true as const }
+      : {}),
+    ...(request.headers.get(RUNTIME_WEB_SEARCH_HEADER) === RUNTIME_WEB_SEARCH_VERSION
+      ? { runtimeWebSearch: true as const }
+      : {}),
+    ...(request.headers.get(REVIEW_PUBLICATION_HEADER) === REVIEW_PUBLICATION_VERSION
+      ? { reviewPublication: true as const }
+      : {}),
+    ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
+      ? { cloudWakeups: true as const }
+      : {}),
+    ...runtimeHarnessField(parseRuntimeHarness(request.headers.get(RUNTIME_HARNESS_HEADER))),
+    ...(observedRuntime.kiloCliVersion === null
+      ? {}
+      : { kiloCliVersion: observedRuntime.kiloCliVersion }),
+    ...(observedRuntime.wrapperVersion === null
+      ? {}
+      : { wrapperVersion: observedRuntime.wrapperVersion }),
+    helloDeadlineAt: Date.now() + platform.timers().wrapperHelloMs,
+  });
+  await platform.reschedule();
+  return new Response(null, { status: 101, webSocket: pair[0] });
+}
+
+/**
+ * Ends a connection whose heartbeat timed out: the allocation learns first, then its sockets close.
+ * A server-side close drops the wrapper without a `webSocketClose`, so each socket's outstanding
+ * control requests are failed here instead of waiting out the full request timeout.
+ */
+async function closeWrapperConnection(
+  platform: Platform,
+  owners: { wrapper: WrapperLink; pending: { disconnect(socket: WebSocket): void } },
+  state: AllocationState
+): Promise<void> {
+  if (state.allocationId === null || state.connectionId === null) return;
+  await platform.dispatch({
+    type: 'socket-closed',
+    at: Date.now(),
+    allocationId: state.allocationId,
+    connectionId: state.connectionId,
+    origin: 'heartbeat_timeout',
+  });
+  owners.wrapper.closeTimedOut(state.allocationId, state.connectionId, socket =>
+    owners.pending.disconnect(socket)
+  );
 }
 
 /** Separates an old wrapper from a decrypt/parse failure; both fail the attempt. */
@@ -967,7 +1287,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     input: Parameters<typeof admitWorkspaceCompute>[0]
   ) => ReturnType<typeof admitWorkspaceCompute> = async input =>
     (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
-  private readonly pendingProviderHellos = new WeakSet<WebSocket>();
 
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
   private readonly credentialRenewalRetryAt: CredentialRenewalRetries = new Map();
@@ -1058,18 +1377,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
       touchWorkspace: (allocationId: string | null) => this.touchWorkspaceActivity(allocationId),
     },
-    wrapper: {
-      bound: (state: AllocationState) => this.boundWrapperSocket(state),
-      send: (socket: WebSocket, frame: ControlPlaneWrapperFrame) =>
-        this.trySendFrame(socket, frame),
-      attachment: (socket: WebSocket) => this.readAttachment(socket),
-      capturesWorkspace: (socket: WebSocket) => this.workspaceCaptureCapable(socket),
+    wrapper: createWrapperLink(this.ctx),
+    routes: {
       dispatch: (frame: ControlPlaneWrapperFrame, expectedAllocationId?: string) =>
         this.dispatchToWrapper(frame, expectedAllocationId),
-      expected: () => this.ctx.storage.get<string>(CREDENTIAL_HASH_KEY),
-      expect: (hash: string) => ({ [CREDENTIAL_HASH_KEY]: hash }),
-      accepts: (credential: string) => this.acceptsWrapperCredential(credential),
-      socketsOpen: () => this.ctx.getWebSockets().length > 0,
     },
     pending: createPendingRequests(
       () => this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS
@@ -1386,7 +1697,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return wakeupEligibility({
       env: this.env,
       sandboxId: this.sandboxId,
-      wrapper: this.readAttachment(socket),
+      wrapper: this.owners.wrapper.attachment(socket),
       provider: this.currentProvider(),
       route,
       snapshotEligible: () =>
@@ -1405,9 +1716,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.enqueue(async () => {
       this.wakeupPolicy().end(sessionId, id);
       const state = await this.readAllocation();
-      const socket = this.boundWrapperSocket(state);
-      if (socket && this.readAttachment(socket)?.cloudWakeups)
-        this.trySendFrame(socket, { type: 'wakeup.end', sessionId, id });
+      const socket = this.owners.wrapper.bound(state);
+      if (socket && this.owners.wrapper.attachment(socket)?.cloudWakeups)
+        this.owners.wrapper.send(socket, { type: 'wakeup.end', sessionId, id });
       await this.armAlarm(state);
     });
   }
@@ -1416,10 +1727,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.wakeupPolicy().read(Date.now()).earlyCapture
       ? Math.min(this.sandboxTimers().unattendedIdleMs, this.workspaceSnapshotIdleMs())
       : this.workspaceSnapshotIdleMs();
-  }
-
-  private workspaceCaptureCapable(socket: WebSocket): boolean {
-    return this.readAttachment(socket)?.workspaceSnapshots === true;
   }
 
   async abort(payload: ControlPlaneSessionRefPayload): Promise<ControlPlaneDispatchResult> {
@@ -1563,9 +1870,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     const state = await this.readAllocation();
     await this.armAlarm(state);
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket !== null) {
-      this.trySendFrame(socket, { type: 'session.release', sessionId });
+      this.owners.wrapper.send(socket, { type: 'session.release', sessionId });
     }
   }
 
@@ -1915,17 +2222,24 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const state = await this.readAllocation();
     if (state.allocationId !== allocationId) return 'not_ready';
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return 'not_ready';
-    if (this.readAttachment(socket)?.previewTunnel !== true) return 'outdated';
-    return this.trySendFrame(socket, { type: 'preview.tunnel' }) ? 'requested' : 'not_ready';
+    if (this.owners.wrapper.attachment(socket)?.previewTunnel !== true) return 'outdated';
+    return this.owners.wrapper.send(socket, { type: 'preview.tunnel' }) ? 'requested' : 'not_ready';
   }
 
   /** Worker tunnel route -> Sandbox DO. A read of the allocation, like the demand. */
   async admitPreviewTunnel(allocationId: string, credential: string): Promise<boolean> {
     await this.initialized;
     const event = 'preview_tunnel_admission';
-    return this.validateAllocationCredential(allocationId, credential, undefined, event);
+    return validateAllocationCredential(
+      this.platform,
+      this.owners,
+      allocationId,
+      credential,
+      undefined,
+      event
+    );
   }
 
   /**
@@ -2394,7 +2708,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           if (origin !== 'verified') return deny('origin_unverified');
         }
       }
-      const socket = this.boundWrapperSocket(state);
+      const socket = this.owners.wrapper.bound(state);
       if (socket === null || !this.wrapperSupportsGitSigning(socket)) {
         return deny('wrapper_unsupported');
       }
@@ -2790,7 +3104,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const state = await this.readAllocation();
       if (
         (state.kind !== 'creating' && state.kind !== 'starting') ||
-        !(await this.validateAllocationCredential(input.allocationId, input.credential))
+        !(await validateAllocationCredential(
+          this.platform,
+          this.owners,
+          input.allocationId,
+          input.credential
+        ))
       )
         return false;
       logControlDiagnostic('runtime_startup_failed', {
@@ -2839,65 +3158,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
     if (!secret) return new Response('Authentication unavailable', { status: 503 });
     const launch = verifySandboxLaunchCredential(token, secret);
-    return this.enqueue(async () => {
-      if (
-        launch === null ||
-        launch.sandboxId !== this.sandboxId ||
-        !(await this.validateAllocationCredential(launch.allocationId, launch.credential))
-      ) {
-        return rejectSandboxWrapperUpgrade();
-      }
-      this.expireUnboundSockets(Date.now());
-      const candidates = this.ctx.getWebSockets().filter(ws => {
-        const attachment = this.readAttachment(ws);
-        return (
-          ws.readyState === WebSocket.OPEN &&
-          attachment?.helloDeadlineAt !== undefined &&
-          attachment.allocationId === launch.allocationId
-        );
-      });
-      if (candidates.length >= 2) {
-        const pair = new WebSocketPair();
-        pair[1].accept();
-        pair[1].close(1013, 'Handshake capacity');
-        return new Response(null, { status: 101, webSocket: pair[0] });
-      }
-      const pair = new WebSocketPair();
-      this.ctx.acceptWebSocket(pair[1]);
-      const observedRuntime = readObservedRuntimeVersions(request.headers);
-      pair[1].serializeAttachment({
-        credential: launch.credential,
-        allocationId: launch.allocationId,
-        ...(request.headers.get(WORKTREE_RUNTIME_HEADER) === WORKTREE_RUNTIME_VERSION
-          ? { runtimeCapability: 'worktree' as const }
-          : {}),
-        ...(request.headers.get(WORKSPACE_CONFIGURATION_HEADER) === WORKSPACE_CONFIGURATION_VERSION
-          ? { workspaceConfiguration: true as const }
-          : {}),
-        ...(request.headers.get(RUNTIME_INSTRUCTIONS_HEADER) === RUNTIME_INSTRUCTIONS_VERSION
-          ? { runtimeInstructions: true as const }
-          : {}),
-        ...(request.headers.get(RUNTIME_WEB_SEARCH_HEADER) === RUNTIME_WEB_SEARCH_VERSION
-          ? { runtimeWebSearch: true as const }
-          : {}),
-        ...(request.headers.get(REVIEW_PUBLICATION_HEADER) === REVIEW_PUBLICATION_VERSION
-          ? { reviewPublication: true as const }
-          : {}),
-        ...(request.headers.get(CLOUD_WAKEUP_HEADER) === CLOUD_WAKEUP_CAPABILITY
-          ? { cloudWakeups: true as const }
-          : {}),
-        ...runtimeHarnessField(parseRuntimeHarness(request.headers.get(RUNTIME_HARNESS_HEADER))),
-        ...(observedRuntime.kiloCliVersion === null
-          ? {}
-          : { kiloCliVersion: observedRuntime.kiloCliVersion }),
-        ...(observedRuntime.wrapperVersion === null
-          ? {}
-          : { wrapperVersion: observedRuntime.wrapperVersion }),
-        helloDeadlineAt: Date.now() + this.sandboxTimers().wrapperHelloMs,
-      } satisfies WrapperSocketAttachment);
-      await this.armAlarm(await this.readAllocation());
-      return new Response(null, { status: 101, webSocket: pair[0] });
-    });
+    return this.enqueue(() => acceptWrapperSocket(this.platform, this.owners, request, launch));
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
@@ -2908,7 +3169,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // The bound socket is resolved from the durable allocation and attachment,
     // not an in-memory field that a hibernation clears.
     if (
-      this.boundWrapperSocket(await this.readAllocation()) === ws &&
+      this.owners.wrapper.bound(await this.readAllocation()) === ws &&
       this.handleSandboxDataFrame(ws, message)
     )
       return;
@@ -2924,7 +3185,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       );
       await this.enqueue(() => this.finishHello(ws, admission, decision));
     } finally {
-      this.pendingProviderHellos.delete(ws);
+      this.owners.wrapper.releaseHello(ws);
     }
   }
 
@@ -2938,9 +3199,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // Fail every request bound to this socket at once; do not wait the timeout.
     this.owners.pending.disconnect(ws);
     await this.enqueue(async () => {
-      const attachment = this.readAttachment(ws);
+      const attachment = this.owners.wrapper.attachment(ws);
       if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
-        ws.serializeAttachment({ credential: null });
+        this.owners.wrapper.write(ws, { credential: null });
         await this.armAlarm(await this.readAllocation());
         return;
       }
@@ -2977,7 +3238,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         try {
           await this.owners.status.recheck();
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets, async () =>
-            this.expireUnboundSockets(Date.now())
+            this.owners.wrapper.expireUnbound(Date.now())
           );
           await this.runAlarmObligation(
             SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops,
@@ -3571,8 +3832,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       routePreparationMs: this.sandboxTimers().routePreparationMs,
       sendPrepare: route => this.sendSessionPrepare(state, route),
       releasePreparation: sessionId => {
-        const socket = this.boundWrapperSocket(state);
-        if (socket !== null) this.trySendFrame(socket, { type: 'session.release', sessionId });
+        const socket = this.owners.wrapper.bound(state);
+        if (socket !== null)
+          this.owners.wrapper.send(socket, { type: 'session.release', sessionId });
       },
       notify: async (sessionId, update) => {
         this.owners.sessions.notify(sessionId, {
@@ -4148,7 +4410,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (payload.allocationId !== undefined && payload.allocationId !== state.allocationId) {
       return 'not_ready';
     }
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return 'not_ready';
     if (route.grant === null || !hasRuntimeCredentialProxy(route.grant)) {
       await onRouteFailed(
@@ -4217,9 +4479,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const withNote =
         pendingNote === null ? null : promptWithCommandFailureNote(message, pendingNote);
       const prompt = { ...(withNote ?? message) };
-      if (prompt.wakeup !== undefined && this.readAttachment(socket)?.cloudWakeups !== true)
+      if (
+        prompt.wakeup !== undefined &&
+        this.owners.wrapper.attachment(socket)?.cloudWakeups !== true
+      )
         delete prompt.wakeup;
-      const sent = this.trySendFrame(socket, {
+      const sent = this.owners.wrapper.send(socket, {
         type: 'session.prompt',
         sessionId: payload.sessionId,
         payload: prompt,
@@ -4339,7 +4604,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<'issued' | 'policy_failed' | 'skipped' | 'failed' | 'released'> {
     const source = route.credentialSource;
     if (source === null) return 'skipped';
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return 'skipped';
     let issued: RouteGrantIssue;
     try {
@@ -4377,7 +4642,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ),
       ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
     });
-    if (this.trySendFrame(socket, { type: 'session.credentials', ...payload })) {
+    if (this.owners.wrapper.send(socket, { type: 'session.credentials', ...payload })) {
       this.recordCloudAgentMcpSent(next, cloudAgentMcp);
       await this.markRouteCredentialsSent(route.sessionId, issued.grant);
     }
@@ -4607,7 +4872,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     state: AllocationState
   ): Promise<void> {
     if (grant.kilo.runtimeProxy === undefined) return;
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return;
     const gitSigning = this.gitSigningFor(socket, await this.workspaceGitSigning());
     const scopeKey = scopeGrantId(grant);
@@ -4619,7 +4884,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const digest = await digestRuntimeProxyHandle(handle);
       const lastSent = await readLastSentHandleDigest(this.ctx.storage, route.sessionId);
       if (lastSent !== null && constantTimeEqual(lastSent, digest)) continue;
-      const sent = this.trySendFrame(socket, {
+      const sent = this.owners.wrapper.send(socket, {
         type: 'session.credentials',
         ...sessionCredentialsPayloadFromGrant(grant, route.sessionId, gitSigning),
       });
@@ -4673,10 +4938,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const digest = await digestRuntimeProxyHandle(handle);
     const lastSent = await readLastSentHandleDigest(this.ctx.storage, sessionId);
     if (lastSent !== null && constantTimeEqual(lastSent, digest)) return;
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return;
     if (
-      this.trySendFrame(socket, {
+      this.owners.wrapper.send(socket, {
         type: 'session.credentials',
         ...sessionCredentialsPayloadFromGrant(
           grant,
@@ -4836,14 +5101,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const state = await this.readAllocation();
     if (expectedAllocationId !== undefined && state.allocationId !== expectedAllocationId)
       return 'not_connected';
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return 'not_connected';
     this.owners.snapshots.fence(
       frame.type === 'session.answer' ? 'answer' : 'abort',
       'sessionId' in frame ? frame.sessionId : undefined
     );
     if (frame.type === 'session.answer') await this.touchActivity(Date.now());
-    return this.trySendFrame(socket, frame) ? 'sent' : 'not_connected';
+    return this.owners.wrapper.send(socket, frame) ? 'sent' : 'not_connected';
   }
 
   /**
@@ -5072,7 +5337,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (snapshotRestorePending(this.db, state.allocationId)) return;
     if (state.allocationId !== null && this.launchInFlightAllocationId === state.allocationId)
       return;
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return;
     // A route without a grant never reaches `preparing` (issuance failure marks
     // it `failed`), so never send a spec that could carry raw issuer material.
@@ -5102,16 +5367,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /** Whether the bound wrapper advertised that it redacts named secret keys. */
   private wrapperRedactsNamedSecrets(socket: WebSocket): boolean {
-    return this.readAttachment(socket)?.redactsNamedSecrets === true;
+    return this.owners.wrapper.attachment(socket)?.redactsNamedSecrets === true;
   }
 
   private wrapperInstallsSkillsSh(socket: WebSocket): boolean {
-    return this.readAttachment(socket)?.installsSkillsSh === true;
+    return this.owners.wrapper.attachment(socket)?.installsSkillsSh === true;
   }
 
   /** Whether the bound wrapper builds the personal commit-signing Git environment. */
   private wrapperSupportsGitSigning(socket: WebSocket): boolean {
-    return this.readAttachment(socket)?.supportsGitSigning === true;
+    return this.owners.wrapper.attachment(socket)?.supportsGitSigning === true;
   }
 
   /**
@@ -5173,7 +5438,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private wrapperAcceptsWorkspaceConfiguration(socket: WebSocket): boolean {
-    return this.readAttachment(socket)?.workspaceConfiguration === true;
+    return this.owners.wrapper.attachment(socket)?.workspaceConfiguration === true;
   }
 
   /**
@@ -5191,7 +5456,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       throw new PrepareFrameMaterializationError('wrapper_skills_sh_unsupported');
     }
-    const attachment = this.readAttachment(socket);
+    const attachment = this.owners.wrapper.attachment(socket);
     const snapshotFrame = workspaceSnapshotFrame(this.db, route, attachment);
     const wireSpec: ControlPlaneRouteSpec = {
       ...runtimeSpecForContract(
@@ -5477,10 +5742,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
           deadline <= Date.now()
         )
           return true;
-        const socket = this.boundWrapperSocket(current);
+        const socket = this.owners.wrapper.bound(current);
         if (socket === null) return false;
         const gitSigning = this.gitSigningFor(socket, await this.workspaceGitSigning());
-        return this.trySendFrame(socket, {
+        return this.owners.wrapper.send(socket, {
           type: 'session.credentials',
           ...sessionCredentialsPayloadFromGrant(latest.grant, route.sessionId, gitSigning),
         });
@@ -5650,7 +5915,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     expectedFence: ControlRuntimeCredentialProxyFence | null
   ): Promise<void> {
     const state = await this.readAllocation();
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     if (socket === null) return;
     if (snapshotRestorePending(this.db, state.allocationId)) return;
     const latest = await readRoute(this.db, sessionId);
@@ -5701,7 +5966,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const dispatch = async () => {
       const gitSigning = await this.workspaceGitSigning();
       const sendState = await this.readAllocation();
-      if (this.boundWrapperSocket(sendState) !== socket) return null;
+      if (this.owners.wrapper.bound(sendState) !== socket) return null;
       const sendRoute = await readRoute(this.db, sessionId);
       if (!isCurrentPreparingAttempt(sendRoute, attemptId)) return null;
       if (sendRoute.grant === null || sendRoute.grant.kilo.runtimeProxy === undefined) return null;
@@ -5725,7 +5990,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ),
         ...(cloudAgentMcp ? { cloudAgentMcp } : {}),
       });
-      if (!this.trySendFrame(socket, { ...frame, credentials })) return null;
+      if (!this.owners.wrapper.send(socket, { ...frame, credentials })) return null;
       this.recordCloudAgentMcpSent(sendRoute, cloudAgentMcp);
       return sendRoute.grant;
     };
@@ -6026,7 +6291,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     const grant = await this.tryIssueCloudAgentMcpGrant(route);
     if (grant === undefined || (sent !== undefined && grant.expiresAt <= sent)) return;
-    const socket = this.boundWrapperSocket(state);
+    const socket = this.owners.wrapper.bound(state);
     const current = await readRoute(this.db, route.sessionId);
     if (socket === null || current?.state !== 'ready' || current.grant === null) return;
     const payload = controlPlaneSessionCredentialsPayloadSchema.parse({
@@ -6037,7 +6302,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ),
       cloudAgentMcp: grant,
     });
-    if (this.trySendFrame(socket, { type: 'session.credentials', ...payload })) {
+    if (this.owners.wrapper.send(socket, { type: 'session.credentials', ...payload })) {
       this.recordCloudAgentMcpSent(current, grant);
     }
   }
@@ -6104,20 +6369,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     ) {
       return null;
     }
-    const stamp =
+    const connectionOrdinal =
       this.env.RUNTIME_HANDLE_ISSUER === 'uts'
-        ? this.ctx.storage.kv.get<{ connectionId: string; ordinal: number }>(
-            RUNTIME_PROXY_CONNECTION_KEY
-          )
+        ? this.owners.wrapper.connectionOrdinal(connectionId)
         : undefined;
     return {
       plane: 'control',
       allocationId,
       providerInstanceId: providerRef,
       connectionId,
-      ...(this.env.RUNTIME_HANDLE_ISSUER === 'uts'
-        ? { connectionOrdinal: stamp?.connectionId === connectionId ? stamp.ordinal : 0 }
-        : {}),
+      ...(connectionOrdinal === undefined ? {} : { connectionOrdinal }),
       wrapperInstanceId: wrapperId,
     };
   }
@@ -6192,8 +6453,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async allocationRuntimeHarness(
     state: AllocationState
   ): Promise<RuntimeHarness | undefined> {
-    const socket = this.boundWrapperSocket(state);
-    const reported = socket === null ? undefined : this.readAttachment(socket)?.runtimeHarness;
+    const socket = this.owners.wrapper.bound(state);
+    const reported =
+      socket === null ? undefined : this.owners.wrapper.attachment(socket)?.runtimeHarness;
     return reported ?? (await this.storedRuntimeHarness());
   }
 
@@ -6202,31 +6464,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       .enum(RUNTIME_HARNESSES)
       .optional()
       .parse(await this.ctx.storage.get(RUNTIME_HARNESS_KEY));
-  }
-
-  private boundWrapperSocket(state: AllocationState): WebSocket | null {
-    if (state.kind !== 'connected' || state.allocationId === null || state.connectionId === null) {
-      return null;
-    }
-    for (const ws of this.ctx.getWebSockets()) {
-      const attachment = this.readAttachment(ws);
-      if (
-        attachment?.allocationId === state.allocationId &&
-        attachment.connectionId === state.connectionId
-      ) {
-        return ws;
-      }
-    }
-    return null;
-  }
-
-  private trySendFrame(ws: WebSocket, frame: ControlPlaneWrapperFrame): boolean {
-    try {
-      ws.send(JSON.stringify(frame));
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   private async runEffect(effect: AllocationEffect, state: AllocationState): Promise<void> {
@@ -6244,7 +6481,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.ctx.waitUntil(this.runLease());
         return;
       case 'close-socket':
-        await this.runCloseSocket(state);
+        await closeWrapperConnection(this.platform, this.owners, state);
         return;
     }
   }
@@ -7688,63 +7925,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  private async runCloseSocket(state: AllocationState): Promise<void> {
-    if (state.allocationId === null || state.connectionId === null) return;
-    await this.applyEvent({
-      type: 'socket-closed',
-      at: Date.now(),
-      allocationId: state.allocationId,
-      connectionId: state.connectionId,
-      origin: 'heartbeat_timeout',
-    });
-    for (const ws of this.ctx.getWebSockets()) {
-      const attachment = this.readAttachment(ws);
-      if (
-        attachment?.allocationId === state.allocationId &&
-        attachment.connectionId === state.connectionId
-      ) {
-        // A server-side close drops the wrapper without a `webSocketClose`, so
-        // settle its outstanding control requests here instead of waiting out
-        // the full request timeout.
-        this.owners.pending.disconnect(ws);
-        ws.serializeAttachment({ credential: attachment.credential ?? null });
-        try {
-          ws.close(1000, 'heartbeat timeout');
-        } catch {
-          // Socket already closed.
-        }
-      }
-    }
-  }
-
   private async dispatchResult(event: AllocationEvent): Promise<void> {
     await this.enqueue(() => this.applyEvent(event));
-  }
-
-  private readAttachment(ws: WebSocket): WrapperSocketAttachment | null {
-    const parsed = wrapperSocketAttachmentSchema.safeParse(ws.deserializeAttachment());
-    return parsed.success ? parsed.data : null;
-  }
-
-  private earliestHelloDeadlineAt(): number | null {
-    let earliest: number | null = null;
-    for (const ws of this.ctx.getWebSockets()) {
-      const deadline = this.readAttachment(ws)?.helloDeadlineAt;
-      if (ws.readyState === WebSocket.OPEN && deadline !== undefined) {
-        earliest = Math.min(earliest ?? Infinity, deadline);
-      }
-    }
-    return earliest;
-  }
-
-  private expireUnboundSockets(now: number): void {
-    for (const ws of this.ctx.getWebSockets()) {
-      const deadline = this.readAttachment(ws)?.helloDeadlineAt;
-      if (deadline !== undefined && deadline <= now) {
-        ws.serializeAttachment({ credential: null });
-        ws.close(1008, 'Hello timeout');
-      }
-    }
   }
 
   private async readWrapperBillingBlock(state: AllocationState): Promise<boolean> {
@@ -7757,10 +7939,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     decision: ProviderHelloDecision
   ): Promise<void> {
     const { frame, credential } = admission;
-    const attachment = this.readAttachment(ws);
+    const attachment = this.owners.wrapper.attachment(ws);
     if (ws.readyState !== WebSocket.OPEN || attachment?.connectionId !== undefined) return;
     if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
-      this.expireUnboundSockets(Date.now());
+      this.owners.wrapper.expireUnbound(Date.now());
       await this.armAlarm(await this.readAllocation());
       return;
     }
@@ -7771,7 +7953,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       admittedAllocation.connectionId !== admission.connectionId ||
       attachment?.credential !== credential ||
       attachment?.helloDeadlineAt !== admission.deadlineAt ||
-      !(await this.validateAllocationCredential(
+      !(await validateAllocationCredential(
+        this.platform,
+        this.owners,
         frame.allocationId,
         credential,
         attachment?.runtimeHarness
@@ -7811,7 +7995,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         accepted: false,
         reason: 'restore_requires_capability',
       });
-      this.sendFrame(ws, { type: 'shutdown', reason: 'hello_rejected' });
+      this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
       ws.close(1008, 'Workspace snapshot capability required');
       if (disk.restore.retryAfterStop) {
         await this.failPendingWorkspaceRestore(admittedAllocation, 'transient');
@@ -7829,7 +8013,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (
       !acceptRuntimeContract(this.ctx.storage.kv, frame.allocationId, attachment?.runtimeCapability)
     ) {
-      this.sendFrame(ws, { type: 'shutdown', reason: 'hello_rejected' });
+      this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
       ws.close(1008, 'Runtime contract mismatch');
       return;
     }
@@ -7851,37 +8035,34 @@ export class SandboxControlV2 extends DurableObject<Env> {
         reason: 'confirmed',
       });
     }
-    const connectionId = crypto.randomUUID();
-    if (this.env.RUNTIME_HANDLE_ISSUER === 'uts') {
-      const previous = this.ctx.storage.kv.get<{ ordinal: number }>(RUNTIME_PROXY_CONNECTION_KEY);
-      this.ctx.storage.kv.put(RUNTIME_PROXY_CONNECTION_KEY, {
-        connectionId,
-        ordinal: (previous?.ordinal ?? 0) + 1,
-      });
-    }
-    this.releaseBoundSockets(ws, frame.allocationId);
-    ws.serializeAttachment({
-      credential,
-      allocationId: frame.allocationId,
-      connectionId,
-      wrapperId: frame.wrapperId,
-      ...(attachment?.runtimeCapability ? { runtimeCapability: attachment.runtimeCapability } : {}),
-      ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
-      ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
-      ...(frame.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
-      ...(frame.installsSkillsSh ? { installsSkillsSh: true } : {}),
-      ...(frame.startCommands ? { startCommands: true } : {}),
-      ...(frame.worktreeGit ? { worktreeGit: true } : {}),
-      ...(frame.transferGrants ? { transferGrants: true } : {}),
-      ...(frame.previewTunnel ? { previewTunnel: true } : {}),
-      ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
-      ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
-      ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
-      ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
-      ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
-      ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
-      ...runtimeHarnessField(attachment?.runtimeHarness),
-    });
+    const connectionId = this.owners.wrapper.bind(
+      ws,
+      {
+        credential,
+        allocationId: frame.allocationId,
+        wrapperId: frame.wrapperId,
+        ...(attachment?.runtimeCapability
+          ? { runtimeCapability: attachment.runtimeCapability }
+          : {}),
+        ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
+        ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+        ...(frame.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
+        ...(frame.installsSkillsSh ? { installsSkillsSh: true } : {}),
+        ...(frame.startCommands ? { startCommands: true } : {}),
+        ...(frame.worktreeGit ? { worktreeGit: true } : {}),
+        ...(frame.transferGrants ? { transferGrants: true } : {}),
+        ...(frame.previewTunnel ? { previewTunnel: true } : {}),
+        ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
+        ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
+        ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
+        ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
+        ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
+        ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
+        ...runtimeHarnessField(attachment?.runtimeHarness),
+      },
+      this.env.RUNTIME_HANDLE_ISSUER === 'uts',
+      other => this.owners.pending.disconnect(other)
+    );
     this.owners.pending.keepUploadsOn(ws);
     logControlDiagnostic('workspace_snapshot_capability', {
       sandboxId: this.sandboxId,
@@ -7895,7 +8076,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
     // Welcome first, then route effects: a re-prepared route resends
     // `session.prepare`, which must not arrive before the welcome.
-    this.sendFrame(ws, {
+    this.owners.wrapper.send(ws, {
       type: 'welcome',
       protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
       ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
@@ -7961,9 +8142,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     message: string | ArrayBuffer
   ): Promise<ProviderHelloAdmission | void> {
     if (ws.readyState !== WebSocket.OPEN) return;
-    const deadline = this.readAttachment(ws)?.helloDeadlineAt;
+    const deadline = this.owners.wrapper.attachment(ws)?.helloDeadlineAt;
     if (deadline !== undefined && deadline <= Date.now()) {
-      this.expireUnboundSockets(Date.now());
+      this.owners.wrapper.expireUnbound(Date.now());
       await this.armAlarm(await this.readAllocation());
       return;
     }
@@ -7983,25 +8164,27 @@ export class SandboxControlV2 extends DurableObject<Env> {
       parsedMessage.type === 'hello' &&
       parsedMessage.protocolVersion !== CONTROL_PLANE_PROTOCOL_VERSION
     ) {
-      this.sendFrame(ws, { type: 'shutdown', reason: 'unsupported_protocol_version' });
+      this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'unsupported_protocol_version' });
       ws.close(1008, 'Unsupported protocol');
       return;
     }
     const result = controlPlaneWrapperFrameSchema.safeParse(parsedMessage);
     if (!result.success) return;
     const frame = result.data;
-    const attachment = this.readAttachment(ws);
+    const attachment = this.owners.wrapper.attachment(ws);
 
     if (frame.type === 'hello') {
-      if (attachment?.connectionId !== undefined || this.pendingProviderHellos.has(ws)) return;
+      if (attachment?.connectionId !== undefined || this.owners.wrapper.helloPending(ws)) return;
       const credential = typeof attachment?.credential === 'string' ? attachment.credential : null;
-      const accepted = await this.validateAllocationCredential(
+      const accepted = await validateAllocationCredential(
+        this.platform,
+        this.owners,
         frame.allocationId,
         credential,
         attachment?.runtimeHarness
       );
       if (!accepted) {
-        this.sendFrame(ws, { type: 'shutdown', reason: 'hello_rejected' });
+        this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
         ws.close(1008, 'shutdown');
         return;
       }
@@ -8013,12 +8196,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
           { sandboxId: this.sandboxId, wrapperId: frame.wrapperId, reason: 'capability_missing' },
           'warn'
         );
-        this.sendFrame(ws, { type: 'shutdown', reason: 'sandbox_runtime_outdated' });
+        this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'sandbox_runtime_outdated' });
         ws.close(1008, 'sandbox_runtime_outdated');
         return;
       }
       const admittedAllocation = await this.readAllocation();
-      this.pendingProviderHellos.add(ws);
+      this.owners.wrapper.holdHello(ws);
       return {
         frame,
         provider: this.provider,
@@ -8059,7 +8242,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ws.close(4402, 'Container billing blocked');
         return;
       }
-      ws.serializeAttachment({ ...attachment, billingCheckedAt: now });
+      this.owners.wrapper.write(ws, { ...attachment, billingCheckedAt: now });
     }
 
     if (frame.type === 'heartbeat') {
@@ -8134,9 +8317,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
           attachment.connectionId
         ) &&
         ws.readyState === WebSocket.OPEN &&
-        this.readAttachment(ws)?.connectionId === attachment.connectionId
+        this.owners.wrapper.attachment(ws)?.connectionId === attachment.connectionId
       ) {
-        this.sendFrame(ws, { type: 'heartbeat_ack' });
+        this.owners.wrapper.send(ws, { type: 'heartbeat_ack' });
       }
       return;
     }
@@ -8263,7 +8446,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       case 'workspace.capture':
         // Legacy template capture cannot create private session checkpoints.
         if (current) {
-          this.trySendFrame(ws, {
+          this.owners.wrapper.send(ws, {
             type: 'workspace.captured',
             sessionId: frame.sessionId,
             ok: false,
@@ -8367,7 +8550,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const owner = route?.credentialSource?.userId;
         const orgId = route?.credentialSource?.orgId;
         const reply = (result: CloudWakeupReply) =>
-          this.trySendFrame(ws, { type: 'wakeup.result', requestId: frame.requestId, result });
+          this.owners.wrapper.send(ws, {
+            type: 'wakeup.result',
+            requestId: frame.requestId,
+            result,
+          });
         if (
           !route ||
           route.state !== 'ready' ||
@@ -8429,7 +8616,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
               frame,
               readRoute: sessionId => readRoute(this.db, sessionId),
               readRecent: route => this.workspaceHistoryReader(ws).readRecent(route),
-              send: result => this.trySendFrame(ws, result),
+              send: result => this.owners.wrapper.send(ws, result),
             })
           );
         return;
@@ -8442,7 +8629,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 sandboxId: this.sandboxId,
                 state: currentState,
                 signingSecret,
-                send: result => this.trySendFrame(ws, result),
+                send: result => this.owners.wrapper.send(ws, result),
               }),
             () =>
               serveTransferGrant({
@@ -8450,7 +8637,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 sandboxId: this.sandboxId,
                 state: currentState,
                 signingSecret: null,
-                send: result => this.trySendFrame(ws, result),
+                send: result => this.owners.wrapper.send(ws, result),
               })
           );
         return;
@@ -8471,7 +8658,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 const owner = await this.owners.sessions.owner();
                 return owner === null ? null : this.sessionPeerFor(owner, sessionId);
               },
-              send: result => this.trySendFrame(ws, result),
+              send: result => this.owners.wrapper.send(ws, result),
             })
           );
         return;
@@ -8489,80 +8676,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.workspaceHistoryReaders.set(ws, reader);
     }
     return reader;
-  }
-
-  private releaseBoundSockets(ws: WebSocket, allocationId: string): void {
-    for (const other of this.ctx.getWebSockets()) {
-      if (other === ws) continue;
-      const attachment = this.readAttachment(other);
-      if (attachment?.allocationId !== allocationId || attachment.connectionId === undefined)
-        continue;
-      // A replaced wrapper is about to be closed by `other.close`; settle its
-      // outstanding control requests now (the close handler may not run).
-      this.owners.pending.disconnect(other);
-      // The attachment stays: the connectionId fence, not the cleared binding,
-      // is what stops a replaced socket's late close from disconnecting.
-      try {
-        other.close(1000, 'replaced');
-      } catch {
-        // Socket already closed.
-      }
-    }
-  }
-
-  private async validateAllocationCredential(
-    allocationId: string,
-    credential: string | null,
-    runtimeHarness?: RuntimeHarness,
-    diagnosticEvent = 'hello_admission'
-  ): Promise<boolean> {
-    const state = await this.readAllocation();
-    const admission = {
-      allocationName: this.providerPin?.allocationName ?? this.sandboxId,
-      runtimeHarness,
-      allocationKind: state.kind,
-      expectedAllocationId: state.allocationId,
-      receivedAllocationId: allocationId,
-      credentialPresent: credential !== null,
-    };
-    const reject = (reason: string, extra: ControlDiagnosticFields = {}): boolean => {
-      logControlDiagnostic(diagnosticEvent, { ...admission, accepted: false, reason, ...extra });
-      return false;
-    };
-    if (
-      PROVIDER_DESCRIPTORS[this.currentProvider()].requiresCustomerCredential &&
-      this.providerPin?.byoc === undefined
-    )
-      return reject('byoc_credential_missing');
-    if (state.kind === 'stopped' || state.kind === 'stopping') {
-      return reject(`allocation_${state.kind}`);
-    }
-    if (state.allocationId === null || allocationId !== state.allocationId) {
-      return reject('allocation_mismatch');
-    }
-    if (credential === null) return reject('missing_credential');
-    const verdict = await this.owners.wrapper.accepts(credential);
-    if (verdict === 'missing_credential_hash')
-      return reject('missing_credential_hash', { credentialHashPresent: false });
-    if (verdict === 'credential_mismatch')
-      return reject('credential_mismatch', { credentialHashPresent: true });
-    logControlDiagnostic(diagnosticEvent, { ...admission, accepted: true, reason: 'accepted' });
-    return true;
-  }
-
-  /** Whether a wrapper hello may present `credential`, or why not. */
-  private async acceptsWrapperCredential(
-    credential: string
-  ): Promise<'accepted' | 'missing_credential_hash' | 'credential_mismatch'> {
-    const storedHash = await this.ctx.storage.get<string>(CREDENTIAL_HASH_KEY);
-    if (typeof storedHash !== 'string' || storedHash.length === 0) return 'missing_credential_hash';
-    return (await sandboxCredentialMatchesHash(credential, storedHash))
-      ? 'accepted'
-      : 'credential_mismatch';
-  }
-
-  private sendFrame(ws: WebSocket, frame: ControlPlaneWrapperFrame): void {
-    this.trySendFrame(ws, frame);
   }
 
   private async wrapperLaunchEnv(
@@ -8854,7 +8967,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const disk = readWorkspaceSnapshotAllocation(this.db);
     const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(await listRoutes(this.db));
     const workspaceOwned = isSandboxV1Workspace(readWorkspaceSpec(this.db));
-    const snapshotSocket = this.boundWrapperSocket(state);
+    const snapshotSocket = this.owners.wrapper.bound(state);
     let snapshotAt: number | null = null;
     let snapshotReason: string;
     if (!this.provider.workspaceSnapshots?.capture) snapshotReason = 'no_live_capture';
@@ -8876,7 +8989,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     )
       snapshotReason = 'route_ineligible';
     else if (snapshotSocket === null) snapshotReason = 'no_socket';
-    else if (!this.workspaceCaptureCapable(snapshotSocket)) snapshotReason = 'not_capable';
+    else if (!this.owners.wrapper.capturesWorkspace(snapshotSocket)) snapshotReason = 'not_capable';
     else if (disk.attemptedIdleAt === workspaceSnapshotIdleAt(state, disk))
       snapshotReason = 'already_attempted';
     else {
@@ -8960,7 +9073,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       {
         // `expireUnboundSockets` consumes the wrapper hello deadlines.
         obligations: [SANDBOX_ALARM_OBLIGATIONS.expireUnboundSockets],
-        at: this.earliestHelloDeadlineAt(),
+        at: this.owners.wrapper.earliestHelloDeadlineAt(),
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.redispatchWorkspaceStops],

@@ -396,107 +396,112 @@ export class WorkspaceProcesses {
       settle: null as (() => void) | null,
     };
     this.execOutput.set(input.processId, collector);
-    const started = await this.start({
-      processId: input.processId,
-      argv: input.argv,
-      ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
-      ...(input.env === undefined ? {} : { env: input.env }),
-      ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
-      timeoutMs: input.timeoutMs ?? 5 * 60_000,
-      ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
-      ...(input.requestSha256 === undefined ? {} : { requestSha256: input.requestSha256 }),
-    });
-    if (!started.ok) {
-      this.execOutput.delete(input.processId);
-      return {
-        ok: false,
+    try {
+      const started = await this.start({
         processId: input.processId,
-        exitCode: null,
-        signal: null,
-        timedOut: false,
-        stdout: '',
-        stderr: '',
-        truncated: false,
-        droppedBytes: 0,
-        outputGaps: [],
-        error: started.error,
-      };
-    }
-    await this.sendCredit(started.processId, creditBytes);
-    const deadline = Date.now() + (input.timeoutMs ?? 5 * 60_000) + 5_000;
-    const exit = await new Promise<SandboxProcessRecord['status'] | null>(resolve => {
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      const finish = () => {
-        if (timer !== null) clearTimeout(timer);
-        collector.settle = null;
-        resolve(readSandboxProcess(this.ports.db, started.processId)?.status ?? null);
-      };
-      collector.settle = finish;
-      timer = setTimeout(finish, Math.max(1, deadline - Date.now()));
+        argv: input.argv,
+        ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+        ...(input.env === undefined ? {} : { env: input.env }),
+        ...(input.stdin === undefined ? {} : { stdin: input.stdin }),
+        timeoutMs: input.timeoutMs ?? 5 * 60_000,
+        ...(input.idempotencyKey === undefined ? {} : { idempotencyKey: input.idempotencyKey }),
+        ...(input.requestSha256 === undefined ? {} : { requestSha256: input.requestSha256 }),
+      });
+      if (!started.ok) {
+        return {
+          ok: false,
+          processId: input.processId,
+          exitCode: null,
+          signal: null,
+          timedOut: false,
+          stdout: '',
+          stderr: '',
+          truncated: false,
+          droppedBytes: 0,
+          outputGaps: [],
+          error: started.error,
+        };
+      }
+      await this.sendCredit(started.processId, creditBytes);
+      const deadline = Date.now() + (input.timeoutMs ?? 5 * 60_000) + 5_000;
+      const exit = await new Promise<SandboxProcessRecord['status'] | null>(resolve => {
+        let timer: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          if (timer !== null) clearTimeout(timer);
+          collector.settle = null;
+          resolve(readSandboxProcess(this.ports.db, started.processId)?.status ?? null);
+        };
+        collector.settle = finish;
+        timer = setTimeout(finish, Math.max(1, deadline - Date.now()));
+        const record = readSandboxProcess(this.ports.db, started.processId);
+        if (record !== null && (record.status === 'exited' || record.status === 'lost')) finish();
+      });
       const record = readSandboxProcess(this.ports.db, started.processId);
-      if (record !== null && (record.status === 'exited' || record.status === 'lost')) finish();
-    });
-    this.execOutput.delete(input.processId);
-    const record = readSandboxProcess(this.ports.db, started.processId);
-    const stdout = collector.stdout.join('');
-    const stderr = collector.stderr.join('');
-    // Output left in the ring behind an exhausted credit window is incomplete
-    // just like a dropped range, so the caller must see `truncated`.
-    const incomplete =
-      collector.truncated ||
-      collector.withheldBytes > 0 ||
-      collector.droppedBytes > 0 ||
-      record?.error === 'output_drain_timeout' ||
-      started.replayed;
-    logControlDiagnostic('sandbox_v1_exec_finished', {
-      sandboxId: this.ports.sandboxId,
-      processId: input.processId,
-      status: exit ?? 'unknown',
-      exitCode: record?.exitCode ?? null,
-      bytes: collector.bytes,
-      truncated: incomplete,
-      withheldBytes: collector.withheldBytes,
-      droppedBytes: collector.droppedBytes,
-    });
-    if (record === null || record.status !== 'exited') {
-      // No terminal frame arrived (disconnect or a lost process): the result is
-      // not a success, even if some output was collected.
-      logControlDiagnostic('sandbox_v1_exec_missing_terminal', {
+      const stdout = collector.stdout.join('');
+      const stderr = collector.stderr.join('');
+      // Output left in the ring behind an exhausted credit window is incomplete
+      // just like a dropped range, so the caller must see `truncated`.
+      const incomplete =
+        collector.truncated ||
+        collector.withheldBytes > 0 ||
+        collector.droppedBytes > 0 ||
+        record?.error === 'output_drain_timeout' ||
+        started.replayed;
+      logControlDiagnostic('sandbox_v1_exec_finished', {
         sandboxId: this.ports.sandboxId,
         processId: input.processId,
-        status: record?.status ?? 'missing',
+        status: exit ?? 'unknown',
+        exitCode: record?.exitCode ?? null,
+        bytes: collector.bytes,
+        truncated: incomplete,
+        withheldBytes: collector.withheldBytes,
+        droppedBytes: collector.droppedBytes,
       });
+      if (record === null || record.status !== 'exited') {
+        // No terminal frame arrived (disconnect or a lost process): the result is
+        // not a success, even if some output was collected.
+        logControlDiagnostic('sandbox_v1_exec_missing_terminal', {
+          sandboxId: this.ports.sandboxId,
+          processId: input.processId,
+          status: record?.status ?? 'missing',
+        });
+        return {
+          ok: false,
+          processId: input.processId,
+          exitCode: null,
+          signal: null,
+          timedOut: false,
+          stdout,
+          stderr,
+          truncated: incomplete,
+          droppedBytes: collector.droppedBytes,
+          outputGaps: collector.outputGaps,
+          error: {
+            code: 'terminal_result_missing',
+            message: 'The process did not report a terminal result',
+            retryable: true,
+          },
+        };
+      }
       return {
-        ok: false,
+        ok: true,
         processId: input.processId,
-        exitCode: null,
-        signal: null,
-        timedOut: false,
+        exitCode: record.exitCode,
+        signal: record.signal,
+        timedOut: record.timedOut,
         stdout,
         stderr,
         truncated: incomplete,
         droppedBytes: collector.droppedBytes,
         outputGaps: collector.outputGaps,
-        error: {
-          code: 'terminal_result_missing',
-          message: 'The process did not report a terminal result',
-          retryable: true,
-        },
+        ...(record.error === null ? {} : { exitError: record.error }),
       };
+    } finally {
+      // A start or credit that throws must not leave the collector behind; an exec that reused
+      // the process id since then owns the entry now.
+      if (this.execOutput.get(input.processId) === collector)
+        this.execOutput.delete(input.processId);
     }
-    return {
-      ok: true,
-      processId: input.processId,
-      exitCode: record.exitCode,
-      signal: record.signal,
-      timedOut: record.timedOut,
-      stdout,
-      stderr,
-      truncated: incomplete,
-      droppedBytes: collector.droppedBytes,
-      outputGaps: collector.outputGaps,
-      ...(record.error === null ? {} : { exitError: record.error }),
-    };
   }
 
   private async sendCredit(processId: string, bytes: number): Promise<void> {

@@ -135,7 +135,11 @@ describe('policy files', () => {
     ]);
     for (const workload of ['kwf-scanner', 'kwf-fixer', 'kwf-fixer-launcher']) {
       expect(secretsOf(workload)).toEqual(slackOnly);
-      for (const forbidden of ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_GITHUB_WEBHOOK_SECRET']) {
+      for (const forbidden of [
+        'KWF_GITHUB_PAT',
+        'KWF_GPG_SIGNING_KEY',
+        'KWF_GITHUB_WEBHOOK_SECRET',
+      ]) {
         expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
           forbidden
         );

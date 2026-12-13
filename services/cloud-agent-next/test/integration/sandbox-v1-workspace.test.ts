@@ -138,9 +138,35 @@ vi.mock(import('../../src/v1/sandbox-layers.js'), async importOriginal => ({
 /** Wrapper sockets this test opened; the reset closes them before storage. */
 const openWrappers = new Set<FakeWrapper>();
 
+/**
+ * A placed Sandbox DO a test opened outside `SANDBOX_ID`; the shared teardown
+ * quiesces it like the default object before the storage reset.
+ */
+let placedSandbox: DurableObjectStub<SandboxControlV2> | undefined;
+
 function trackWrapper(wrapper: FakeWrapper): FakeWrapper {
   openWrappers.add(wrapper);
   return wrapper;
+}
+
+/**
+ * Commits a Durable Object's pending disconnect and drains its serial queue, so
+ * the storage reset cannot abort an instance that is still handling work.
+ */
+async function quiesceSandbox(stub: DurableObjectStub<SandboxControlV2>, name: string) {
+  await step(
+    `teardown-${name}-disconnect`,
+    waitFor(async () => {
+      expect((await stub.getAllocationState()).kind).not.toBe('connected');
+    }),
+    5_000
+  );
+  await step(
+    `teardown-${name}-drain`,
+    // A read on the serial queue: it returns once the work queued before it has run.
+    stub.getWrapperId(),
+    5_000
+  );
 }
 
 function spec(overrides: Partial<WorkspaceSpecPayload> = {}): WorkspaceSpecPayload {
@@ -474,26 +500,21 @@ afterEach(async () => {
     // deletes the object with `deleteAllDurableObjects()`, which aborts an
     // instance that is still handling work with that exception. Vitest then
     // reports the abort as an unhandled rejection from this file. Close the
-    // test's sockets and let the Durable Object commit the disconnect and drain
-    // its serial queue before the storage reset.
+    // test's sockets and let each Durable Object commit the disconnect and
+    // drain its serial queue before the storage reset.
     for (const wrapper of openWrappers) wrapper.close();
     openWrappers.clear();
+    vi.mocked(resolveSandboxNetworkSecrets).mockReset();
+    // Bound each quiesce so a stuck socket cannot use the whole hook timeout
+    // and leave the next test with this test's storage.
     const stub = sandboxNamespace.getByName(SANDBOX_ID);
     // Bound the quiesce so a stuck socket cannot use the whole hook timeout
     // and leave the next test with this test's storage.
-    await step(
-      'teardown-disconnect',
-      waitFor(async () => {
-        expect((await stub.getAllocationState()).kind).not.toBe('connected');
-      }),
-      5_000
-    );
-    await step(
-      'teardown-drain',
-      // A read on the serial queue: it returns once the work queued before it has run.
-      stub.getWrapperId(),
-      5_000
-    );
+    await quiesceSandbox(stub, 'default');
+    // A placed object a test opened beside the default one holds its own queue.
+    const placed = placedSandbox;
+    placedSandbox = undefined;
+    if (placed !== undefined) await quiesceSandbox(placed, 'placed');
   } finally {
     // A failed quiesce stays visible, but it must not skip the storage reset:
     // every test reuses the same sandbox ID.
@@ -4818,6 +4839,7 @@ describe('sandbox v1 workspace credential grant', () => {
       `22222222-2222-4222-8222-2222222222${index.toString(16).padStart(2, '0')}`;
     const provider = fakeProvider();
     const stub = sandboxNamespace.getByName(placedId);
+    placedSandbox = stub;
     await installTestDoubles(stub, provider);
     await stub.adoptWorkspace({
       workspaceId: WORKSPACE_ID,
@@ -4991,6 +5013,112 @@ describe('sandbox v1 workspace credential grant', () => {
       };
       await internals.enqueue(async () => undefined);
     });
+  });
+
+  it('drops a renewal whose new host needs a workspace restart', async () => {
+    const placedId = `sbx-${'b'.repeat(48)}`;
+    const installation = '11111111-1111-4111-8111-111111111111';
+    const parameter = (index: number) =>
+      `/kilo/${installation}/secrets/33333333-3333-4333-8333-3333333333${index.toString(16).padStart(2, '0')}`;
+    const provider = fakeProvider();
+    const stub = sandboxNamespace.getByName(placedId);
+    placedSandbox = stub;
+    await installTestDoubles(stub, provider);
+    await stub.adoptWorkspace({
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: 'sandbox-v1',
+      spec: spec({
+        mode: 'blank',
+        provider: 'aws-ec2',
+        allocation: 'aws-ec2-8g',
+        providerBinding: {
+          kind: 'aws-ec2',
+          source: { kind: 'byoc', userId: USER_ID, credentialId: EC2_CREDENTIAL_ID },
+        },
+        placement: {
+          sandboxKind: 'isolated',
+          egressMode: 'allowlist',
+          egressAllowlist: ['base.example.com'],
+        },
+      }),
+    });
+    const renewal = (host: string, index: number) => ({
+      SERVICE_TOKEN: {
+        aws: { installation, parameter: parameter(index), version: 1 },
+        allowedHosts: [host],
+        locations: ['header'],
+      },
+    });
+
+    await stub.prepareWorkspaceSandbox({
+      ensure: {},
+      spec: prepareSpec,
+      credentials: {
+        sessionId: prepareSpec.sessionId,
+        networkSecrets: renewal('api.example.com', 1),
+      },
+    });
+    const { wrapper, allocationId } = await connect(provider, 0, placedId);
+    await wrapper.hello({ wrapperId: 'wr_restart_gate', allocationId, sandboxV1: true });
+    const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (prepare?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+    const alias = prepare.spec.env?.SERVICE_TOKEN;
+    if (alias === undefined) throw new Error('Expected a workspace network alias');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: prepare.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+    wrapper.close();
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
+
+    // A live allocation cannot take a host its pinned policy does not carry, so
+    // the renewal is dropped instead of failing every start with a restart error.
+    await expect(
+      stub.wakeWorkspaceSandbox({
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          networkSecrets: renewal('new.example.com', 2),
+        },
+        renewNetworkSecrets: true,
+      })
+    ).resolves.toMatchObject({ preparing: true });
+    const resumed = trackWrapper(
+      await FakeWrapper.connect({
+        sandboxId: placedId,
+        credential: provider.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL ?? '',
+      })
+    );
+    await resumed.hello({ wrapperId: 'wr_restart_gate_resume', allocationId, sandboxV1: true });
+    const restored = await resumed.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
+    // The frame keeps the alias of the pinned grant; the new host was not applied.
+    expect(restored.spec.env?.SERVICE_TOKEN).toBe(alias);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const grants = JSON.stringify(db.select().from(networkSecretSnapshotsTable).all());
+      expect(grants).toContain('api.example.com');
+      expect(grants).not.toContain('new.example.com');
+    });
+    resumed.send({
+      type: 'sandbox.result',
+      requestId: restored.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+    resumed.close();
   });
 
   it('pins EC2 proxy hosts and uses only the live workspace parameter version', async () => {

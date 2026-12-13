@@ -539,14 +539,13 @@ export async function startWorkspacePrepare(
                   ? []
                   : [...networkSecretInfrastructureUrls(platform.env()), ...workspaceGitUrls(spec)],
             });
-            const pinnedHosts =
-              owners.provider.kind() === 'aws-ec2'
-                ? (owners.provider.pin()?.networkSecretHosts ?? [])
-                : owners.provider.pin()?.egressAllowlist;
             if (
-              state.kind !== 'stopped' &&
-              pinnedHosts !== undefined &&
-              grants.some(grant => grant.allowedHosts.some(host => !pinnedHosts.includes(host)))
+              renewalRequiresHostRestart(
+                state,
+                owners.provider.kind(),
+                owners.provider.pin(),
+                grants.flatMap(grant => grant.allowedHosts)
+              )
             )
               throw startRefusal(
                 'restart_required',
@@ -934,6 +933,21 @@ export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatab
 }
 
 /**
+ * A live allocation may renew only the secret hosts its pinned policy already
+ * carries: a new host needs a restart, so a renewal must never install one.
+ */
+function renewalRequiresHostRestart(
+  state: AllocationState,
+  provider: AgentSandboxProvider,
+  pin: StoredProviderPin | null,
+  hosts: readonly string[]
+): boolean {
+  if (state.kind === 'stopped') return false;
+  const pinnedHosts = provider === 'aws-ec2' ? (pin?.networkSecretHosts ?? []) : pin?.egressAllowlist;
+  return pinnedHosts !== undefined && hosts.some(host => !pinnedHosts.includes(host));
+}
+
+/**
  * Whether the renewal references alone would install an AWS proxy allowlist the
  * proxy refuses. The pinned policy is already valid, so only the added secret
  * hosts can exceed the grant's host limit.
@@ -941,17 +955,12 @@ export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatab
 function renewalExceedsAwsProxyAllowlist(
   platform: Platform,
   ensure: EnsureAllocationInput,
-  secrets: unknown,
+  hosts: readonly string[],
   repositoryUrl: string | undefined
 ): boolean {
   const policy = egressPolicySchema.safeParse(ensure);
   if (!policy.success) throw new ProviderCreationError('invalid_configuration');
-  const allowlist = launchEgressAllowlist(
-    policy.data,
-    Object.values(networkSecretsSchema.parse(secrets)).flatMap(secret => secret.allowedHosts),
-    platform.env(),
-    repositoryUrl
-  );
+  const allowlist = launchEgressAllowlist(policy.data, hosts, platform.env(), repositoryUrl);
   return (
     allowlist !== undefined &&
     !awsStackProxyGrantSchema.shape.allowlist.safeParse(allowlist).success
@@ -962,32 +971,37 @@ function renewalExceedsAwsProxyAllowlist(
  * The renewal-only references a wake may use: the current network-secret
  * references the caller re-read from the workspace's environment and profile.
  * A reference that moved provider, names an excluded destination, cannot be
- * minted, or would push an AWS stack proxy past its grant host limit is
- * dropped before any write, so an unusable renewal never keeps the files on a
- * verified disk away. Every other wake failure is not a renewal refusal and
- * still fails the start.
+ * minted, needs a host the live allocation does not carry, or would push an AWS
+ * stack proxy past its grant host limit is dropped before any write, so an
+ * unusable renewal never keeps the files on a verified disk away. Every other
+ * wake failure is not a renewal refusal and still fails the start.
  */
-function renewableNetworkSecretCredentials(
+async function renewableNetworkSecretCredentials(
   platform: Platform,
   db: PrepareDatabase,
   owners: PrepareOwners,
   spec: SandboxPrepareSpec,
   credentials: SandboxPrepareCredentials | undefined
-): SandboxPrepareCredentials | undefined {
+): Promise<SandboxPrepareCredentials | undefined> {
   const secrets = credentials?.networkSecrets;
   if (credentials === undefined || Object.keys(secrets ?? {}).length === 0) return undefined;
   const ensure = workspacePlacementInput(readWorkspaceSpec(db), platform.sandboxId);
   const provider = ensure.provider ?? owners.provider.kind();
+  const state = await owners.allocation.read();
   let reason: string | null = null;
   try {
+    const parsed = networkSecretsSchema.parse(secrets);
+    const hosts = Object.values(parsed).flatMap(secret => secret.allowedHosts);
     if (networkSecretProviderError(provider, secrets) !== null) reason = 'provider_mismatch';
     else if (
       provider === 'aws-ec2' &&
-      renewalExceedsAwsProxyAllowlist(platform, ensure, secrets, spec.git?.url)
+      renewalExceedsAwsProxyAllowlist(platform, ensure, hosts, spec.git?.url)
     )
       reason = 'proxy_allowlist_too_large';
+    else if (renewalRequiresHostRestart(state, provider, owners.provider.pin(), hosts))
+      reason = 'hosts_require_restart';
     else
-      assertNetworkSecretDestinations(networkSecretsSchema.parse(secrets), [
+      assertNetworkSecretDestinations(parsed, [
         ...networkSecretInfrastructureUrls(platform.env()),
         ...workspaceGitUrls(spec),
       ]);
@@ -1075,7 +1089,7 @@ export async function wakeWorkspace(
   if (diskRefused !== null) return refused(answerRefusal(platform, workspace, diskRefused).error);
   const credentials =
     input.renewNetworkSecrets === true
-      ? renewableNetworkSecretCredentials(platform, db, owners, parsed, input.credentials)
+      ? await renewableNetworkSecretCredentials(platform, db, owners, parsed, input.credentials)
       : input.credentials;
   const started = await startWorkspacePrepare(platform, db, owners, {
     spec: parsed,

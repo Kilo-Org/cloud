@@ -54,6 +54,7 @@ import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
 import { waitFor } from './wait-for.js';
 import {
+  type Background,
   expireAllocation,
   failSocketWrites,
   sandboxDb,
@@ -1783,13 +1784,14 @@ describe('SandboxControlV2 routes and forwarding', () => {
       // Drive every remaining retry at the instant it was scheduled for. The
       // last one runs after the outage ended and creates once.
       const pauses = [firstPause];
-      const runPause = async (alarm: number) => {
+      const runPause = async (alarm: number, attempt: Background = 'some') => {
         // The paused create attempt has finished.
-        await restored.background.settled();
+        await restored.background.settled(attempt);
         vi.setSystemTime(alarm);
         await runAlarm(restored.stub);
       };
-      await runPause(firstPause);
+      // The restart left no create attempt running on the restored instance.
+      await runPause(firstPause, 'none');
       for (const retries of [2, 3, 4] as const) {
         const alarm = await waitForStoragePause(restored.stub, retries);
         pauses.push(alarm);

@@ -385,9 +385,13 @@ async function setup(
   const alarm = async (settle = true) => {
     await runInDurableObject(sandbox, async (instance, state) => {
       const background = watchBackground(state);
-      await state.storage.deleteAlarm();
-      await instance.alarm();
-      if (settle) await background.settled();
+      try {
+        await state.storage.deleteAlarm();
+        await instance.alarm();
+        if (settle) await background.settled();
+      } finally {
+        background.stop();
+      }
     });
   };
   /** The next create leaves only `ms` of its create window for the first launch attempt. */

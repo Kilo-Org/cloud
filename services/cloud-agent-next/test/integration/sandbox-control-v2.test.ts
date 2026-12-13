@@ -267,6 +267,7 @@ async function startAllocation(
   const stub = sandboxNamespace.getByName(sandboxId);
   await runInDurableObject(stub, async (instance, state) => {
     await instance.getAllocationState();
+    backgrounds.get(sandboxId)?.stop();
     backgrounds.set(sandboxId, watchBackground(state));
     if (options.provider === 'vercel') Object.assign(instance.env, VERCEL_RUNTIME_ENV);
     if (options.runtimeReleaseBucket !== undefined) {

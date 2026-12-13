@@ -147,17 +147,35 @@ export async function startQueued<T>(
   return { answer };
 }
 
+/** Whether a step is expected to start background work: a wait on none would prove nothing. */
+export type Background = 'some' | 'none';
+
 /**
  * Collects the work the DO starts in the background from now on, which is everything it hands to
  * `ctx.waitUntil`: a create or stop attempt, an idle capture, a sweep. `settled()` resolves once
  * all of it has finished, including background work started by that work, so a test waits on this
  * instead of reading the DO's in-flight fields. Install it before the call that starts the work.
+ *
+ * `settled()` fails when nothing was collected since the last call, since a check after it would
+ * then hold however long the work takes, as when moved code holds its own bound `waitUntil`. Pass
+ * `'none'` where starting nothing is the expected outcome; it fails if anything was collected.
+ * `stop()` puts back the `waitUntil` it wrapped, so watchers do not stack. A watcher stopped while
+ * a later one still wraps it stays in place and only passes work on, so it never removes the later
+ * one; a second `stop()` does nothing.
  */
-export function watchBackground(state: DurableObjectState): { settled(): Promise<void> } {
+export function watchBackground(state: DurableObjectState): {
+  settled(expected?: Background): Promise<void>;
+  stop(): void;
+} {
   const pending = new Set<Promise<void>>();
+  let collected = 0;
+  let stopped = false;
+  const wrapped = Object.getOwnPropertyDescriptor(state, 'waitUntil');
   const waitUntil = state.waitUntil.bind(state);
-  state.waitUntil = work => {
+  const watcher: DurableObjectState['waitUntil'] = work => {
     waitUntil(work);
+    if (stopped) return;
+    collected += 1;
     const done = Promise.resolve(work).then(
       () => undefined,
       () => undefined
@@ -165,9 +183,25 @@ export function watchBackground(state: DurableObjectState): { settled(): Promise
     pending.add(done);
     void done.then(() => pending.delete(done));
   };
+  state.waitUntil = watcher;
   return {
-    async settled() {
+    async settled(expected = 'some') {
       while (pending.size > 0) await Promise.all([...pending]);
+      const count = collected;
+      collected = 0;
+      if (expected === 'some' && count === 0)
+        throw new Error(
+          'watchBackground: no background work started, so there was none to wait for'
+        );
+      if (expected === 'none' && count > 0)
+        throw new Error(`watchBackground: expected no background work, but ${count} started`);
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (state.waitUntil !== watcher) return;
+      if (wrapped === undefined) Reflect.deleteProperty(state, 'waitUntil');
+      else Object.defineProperty(state, 'waitUntil', wrapped);
     },
   };
 }
@@ -190,21 +224,27 @@ export function maintenanceAlarmAt(state: DurableObjectState): number | null | u
 
 /**
  * Delivers the alarm as the runtime does (the stored alarm is cleared first), with the clock at
- * `at` when given, and waits for the background work the handler started.
+ * `at` when given, and waits for the background work the handler started. Pass `'none'` when the
+ * alarm is expected to start none.
  */
 export async function alarmAt(
   stub: DurableObjectStub<SandboxControlV2>,
-  at?: number
+  at?: number,
+  background: Background = 'some'
 ): Promise<void> {
   const fakeClock = at !== undefined && !vi.isFakeTimers();
   if (fakeClock) vi.useFakeTimers({ toFake: ['Date'] });
   if (at !== undefined) vi.setSystemTime(at);
   try {
     await runInDurableObject(stub, async (instance, state) => {
-      const background = watchBackground(state);
-      await state.storage.deleteAlarm();
-      await instance.alarm();
-      await background.settled();
+      const watch = watchBackground(state);
+      try {
+        await state.storage.deleteAlarm();
+        await instance.alarm();
+        await watch.settled(background);
+      } finally {
+        watch.stop();
+      }
     });
   } finally {
     if (fakeClock) vi.useRealTimers();

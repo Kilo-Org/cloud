@@ -1199,51 +1199,63 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
   });
 
-  it('retry-fresh rejects an invalid workflow token without dispatching', async () => {
-    const reviewId = crypto.randomUUID();
-    const failedAttemptId = crypto.randomUUID();
-    const retryAttemptId = crypto.randomUUID();
-    const failedStub = getReviewStub(`${reviewId}:${failedAttemptId}`);
-    const fetchMock = vi.fn(async () => new Response('unexpected fetch', { status: 500 }));
-    globalThis.fetch = fetchMock;
-    const warnMock = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  it.each([
+    ['an empty string', ''],
+    ['a number', 42],
+    ['null', null],
+  ])(
+    'retry-fresh rejects %s as an invalid workflow token without dispatching',
+    async (_label, invalidAuthToken) => {
+      const reviewId = crypto.randomUUID();
+      const failedAttemptId = crypto.randomUUID();
+      const retryAttemptId = crypto.randomUUID();
+      const failedStub = getReviewStub(`${reviewId}:${failedAttemptId}`);
+      const fetchMock = vi.fn(async () => new Response('unexpected fetch', { status: 500 }));
+      globalThis.fetch = fetchMock;
+      const warnMock = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    try {
-      await runInDurableObject(failedStub, async (_instance: CodeReviewOrchestrator, state) => {
-        await state.storage.put(
-          'state',
-          codeReview({ reviewId, attemptId: failedAttemptId, authToken: 'stored-token' })
+      try {
+        await runInDurableObject(failedStub, async (_instance: CodeReviewOrchestrator, state) => {
+          await state.storage.put(
+            'state',
+            codeReview({ reviewId, attemptId: failedAttemptId, authToken: 'stored-token' })
+          );
+        });
+
+        const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            sessionId: 'agent-old',
+            reason: 'Wrapper failed',
+            failedAttemptId,
+            retryAttemptId,
+            authToken: invalidAuthToken,
+          }),
+        });
+
+        expect(response.status).toBe(400);
+        await expect(response.json()).resolves.toEqual({ error: 'Invalid field: authToken' });
+        expect(warnMock).toHaveBeenCalledWith(
+          expect.stringContaining('invalid workflow token'),
+          expect.objectContaining({
+            event: 'retry_fresh_auth_token_invalid',
+            reviewId,
+          })
         );
-      });
-
-      const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          sessionId: 'agent-old',
-          reason: 'Wrapper failed',
-          failedAttemptId,
-          retryAttemptId,
-          authToken: '',
-        }),
-      });
-
-      expect(response.status).toBe(400);
-      await expect(response.json()).resolves.toEqual({ error: 'Invalid field: authToken' });
-      expect(warnMock).toHaveBeenCalledWith(
-        expect.stringContaining('invalid workflow token'),
-        expect.objectContaining({
-          event: 'retry_fresh_auth_token_invalid',
-          reviewId,
-        })
-      );
-      // The failed attempt is left untouched, and no retry attempt is started.
-      await expect(storedReview(failedStub)).resolves.toMatchObject({ authToken: 'stored-token' });
-      expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
-    } finally {
-      warnMock.mockRestore();
+        // No retry attempt was started: the retry object holds no state.
+        const retryStub = getReviewStub(`${reviewId}:${retryAttemptId}`);
+        await expect(storedReview(retryStub)).resolves.toBeUndefined();
+        // The failed attempt is left untouched.
+        await expect(storedReview(failedStub)).resolves.toMatchObject({
+          authToken: 'stored-token',
+        });
+        expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
+      } finally {
+        warnMock.mockRestore();
+      }
     }
-  });
+  );
 
   it('retry-fresh falls back to the stored token when an older caller sends none', async () => {
     const reviewId = crypto.randomUUID();

@@ -2128,6 +2128,9 @@ export async function POST(
                   return NextResponse.json({ success: true, retried: true });
                 }
 
+                // The retry did not start, so the review falls through to its own
+                // terminal update. Record a known reason when the callback had none.
+                terminalReason ??= 'sandbox_error';
                 await updateCodeReviewAttemptForCallback({
                   codeReviewId: reviewId,
                   attemptId: retryAttempt.id,
@@ -2138,6 +2141,9 @@ export async function POST(
                 });
               }
             } catch (retryError) {
+              // Same non-dispatch outcome as a declined retry: the review must not
+              // fall through with no terminal reason.
+              terminalReason ??= 'sandbox_error';
               await updateCodeReviewAttemptForCallback({
                 codeReviewId: reviewId,
                 attemptId: retryAttempt.id,

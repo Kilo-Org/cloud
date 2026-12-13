@@ -4447,6 +4447,66 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it.each([
+      {
+        outcome: 'declines the retry',
+        arrange: () =>
+          mockRetryReviewFresh.mockResolvedValue({ success: false, reviewId: REVIEW_ID }),
+      },
+      {
+        outcome: 'fails to start the retry',
+        arrange: () => mockRetryReviewFresh.mockRejectedValue(new Error('worker retry failed')),
+      },
+    ])(
+      'records sandbox_error on the review when the worker $outcome and the callback has no reason',
+      async ({ arrange }) => {
+        const retryFlow = mockCreatedInfraRetryFlow({
+          sessionId: 'agent-retry-no-start',
+          cliSessionId: 'ses_retry_no_start',
+        });
+        mockGetCodeReviewById.mockResolvedValue(
+          makeReview({ status: 'running', session_id: retryFlow.sessionId })
+        );
+        mockGetSessionUsageFromBilling.mockResolvedValue({
+          model: 'test/model',
+          totalTokensIn: 1_000,
+          totalTokensOut: 100,
+          tokensIn: 1_000,
+          tokensOut: 100,
+          cachedTokens: 0,
+          totalCostMusd: 0,
+        });
+        arrange();
+
+        const response = await POST(
+          makeRequest({
+            status: 'failed',
+            cloudAgentSessionId: retryFlow.sessionId,
+            kiloSessionId: retryFlow.cliSessionId,
+            errorMessage: 'Wrapper failed',
+          }),
+          makeParams(REVIEW_ID)
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockRetryReviewFresh).toHaveBeenCalled();
+        expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+          expect.objectContaining({
+            codeReviewId: REVIEW_ID,
+            attemptId: retryFlow.retryAttemptId,
+            status: 'failed',
+            terminalReason: 'sandbox_error',
+          })
+        );
+        // A retry that did not start must not leave the review with NULL.
+        expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+          REVIEW_ID,
+          'failed',
+          expect.objectContaining({ terminalReason: 'sandbox_error' })
+        );
+      }
+    );
+
     it('records the retry attempt terminal outcome on the parent review', async () => {
       const retryAttemptId = '00000000-0000-0000-0000-000000000513';
       const retryOfAttemptId = '00000000-0000-0000-0000-000000000512';

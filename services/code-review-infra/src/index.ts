@@ -224,6 +224,9 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
   // this field omits it entirely during a rollout; only that case falls back to the
   // stored token, so worker-first deployment does not drop retries that can still
   // run. An empty or non-string value is a malformed request, never a fallback.
+  // Invariant: the web caller mints this token for the stored review owner. The STS
+  // retryFresh scope and cloud-agent-next authorization checks are the trust boundary,
+  // so the worker forwards the token without re-parsing its claims.
   let freshAuthToken: string | undefined;
   const authToken: unknown = body.authToken;
   if (authToken !== undefined) {

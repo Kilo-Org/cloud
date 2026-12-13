@@ -4443,6 +4443,206 @@ describe('sandbox v1 workspace credential grant', () => {
     await expect(resolve(live)).resolves.toBeNull();
   });
 
+  /**
+   * A stopped blank workspace whose four-hour preparation grant expired while it
+   * slept: the alarm revoked the grant and dropped the aliases it minted, and the
+   * captured disk waits for the wake.
+   */
+  async function stoppedExpiredGrantWorkspace() {
+    const { publicKey, privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    const { stub, provider } = await adoptedStub({}, { AGENT_ENV_VARS_PRIVATE_KEY: privateKey });
+    Object.assign(provider.adapter, {
+      workspaceSnapshots: {
+        provider: 'cloudflare-containers',
+        compatibleBase: async () => ({ currentBaseImage: 'image-test' }),
+        capture: async () => ({
+          status: 'stored' as const,
+          snapshotId: 'grant-snapshot',
+          capturedAt: Date.now(),
+          baseImage: 'image-test',
+          durationMs: 1,
+        }),
+      },
+      stop: async () => 'terminal' as const,
+    });
+    const networkSecrets = {
+      SERVICE_TOKEN: {
+        envelope: encryptWithPublicKey('wake-fixture-value', publicKey),
+        allowedHosts: ['api.example.com'],
+        locations: ['header'],
+      },
+    };
+    const resolve = (credential: string) =>
+      stub.resolveCredential({
+        credential,
+        outboundContainerId: fakeOutboundContainerId(SANDBOX_ID),
+        method: 'GET',
+        url: 'https://api.example.com/data',
+      });
+
+    await stub.prepareWorkspaceSandbox({
+      ensure: {},
+      spec: prepareSpec,
+      credentials: { sessionId: prepareSpec.sessionId, networkSecrets },
+    });
+    const { wrapper, allocationId } = await connect(provider);
+    await wrapper.hello({
+      wrapperId: 'wr_grant_wake',
+      allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (prepare?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: prepare.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+    const alias = prepare.spec.env?.SERVICE_TOKEN;
+    if (alias === undefined) throw new Error('Expected a workspace network alias');
+    await expect(resolve(alias)).resolves.toMatchObject({
+      type: 'network',
+      value: 'wake-fixture-value',
+    });
+
+    wrapper.heartbeat(false, false, []);
+    await waitFor(async () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+        expect(disk).toMatchObject({ allocationId, prepared: true });
+      })
+    );
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    wrapper.close();
+
+    // Exactly what the grant-expiry alarm leaves behind: no grant and no aliases.
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      db.delete(workspacePrepareGrantTable).run();
+      db.delete(networkSecretSnapshotsTable).run();
+    });
+    await expect(resolve(alias)).resolves.toBeNull();
+
+    return { stub, provider, networkSecrets, alias, resolve, allocationId };
+  }
+
+  it('renews the network-secret grant when a stopped workspace wakes from its verified disk', async () => {
+    const { stub, provider, networkSecrets, alias, resolve, allocationId } =
+      await stoppedExpiredGrantWorkspace();
+
+    // The caller rebuilt the environment and profile references, so the wake
+    // renews the grant, restores the verified disk, and mints a fresh alias.
+    await expect(
+      stub.wakeWorkspaceSandbox({
+        credentials: { sessionId: prepareSpec.sessionId, networkSecrets },
+      })
+    ).resolves.toMatchObject({ preparing: true });
+    const next = await connect(provider, 1);
+    expect(provider.launchOptions[1]?.snapshot).toMatchObject({ snapshotId: 'grant-snapshot' });
+    await next.wrapper.hello({
+      wrapperId: 'wr_grant_wake_restore',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const restored = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
+    expect(restored.spec.workspaceSnapshot).toMatchObject({
+      workspaceId: WORKSPACE_ID,
+      directory: DIRECTORY,
+      sourceAllocationId: allocationId,
+    });
+    const renewed = restored.spec.env?.SERVICE_TOKEN;
+    if (renewed === undefined) throw new Error('Expected a renewed workspace alias');
+    expect(renewed).not.toBe(alias);
+    next.wrapper.send({
+      type: 'sandbox.result',
+      requestId: restored.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+
+    // A command started after the wake receives the renewed alias and resolves.
+    const started = stub.startWorkspaceProcess({
+      processId: 'p-renewed-egress',
+      argv: ['true'],
+      timeoutMs: 5000,
+    });
+    const start = await next.wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('Expected the process frame');
+    expect(start.env).toEqual({ SERVICE_TOKEN: renewed });
+    next.wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: start.processId },
+    });
+    next.wrapper.send({ type: 'sandbox.process.exit', processId: start.processId, exitCode: 0 });
+    await expect(started).resolves.toMatchObject({ ok: true });
+    await expect(resolve(renewed)).resolves.toMatchObject({
+      type: 'network',
+      value: 'wake-fixture-value',
+    });
+    next.wrapper.close();
+  });
+
+  it('restores the verified disk when a stopped workspace cannot renew its grant', async () => {
+    const { stub, provider, allocationId } = await stoppedExpiredGrantWorkspace();
+
+    // No renewal reference exists, so the wake keeps the files and loses only
+    // the aliases the expired grant no longer resolves.
+    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+    const next = await connect(provider, 1);
+    expect(provider.launchOptions[1]?.snapshot).toMatchObject({ snapshotId: 'grant-snapshot' });
+    await next.wrapper.hello({
+      wrapperId: 'wr_grant_wake_plain',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const restored = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
+    expect(restored.spec).toMatchObject({
+      workspaceSnapshot: {
+        workspaceId: WORKSPACE_ID,
+        directory: DIRECTORY,
+        sourceAllocationId: allocationId,
+      },
+    });
+    expect(restored.spec.env).toBeUndefined();
+    next.wrapper.send({
+      type: 'sandbox.result',
+      requestId: restored.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+    next.wrapper.close();
+  });
+
   it('pins EC2 proxy hosts and uses only the live workspace parameter version', async () => {
     const fixture = await awsEgressFixture();
     const awsWorkspace = fixture.context.workspace!;

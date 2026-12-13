@@ -19,7 +19,12 @@ import {
   WORKTREE_DELETION_PENDING,
 } from '../router/handlers/worktree-deletion.js';
 import { loadWorkspaceForOwner } from './admission.js';
-import { resolveSandboxLayers, type SandboxLayers } from './sandbox-layers.js';
+import {
+  resolveSandboxLayers,
+  resolveSandboxNetworkSecrets,
+  type SandboxLayers,
+} from './sandbox-layers.js';
+import { V1Failure } from './errors.js';
 
 vi.mock('../router/handlers/worktree-deletion.js', async importOriginal => ({
   ...(await importOriginal<typeof WorktreeDeletionModule>()),
@@ -34,6 +39,7 @@ vi.mock('./admission.js', async importOriginal => ({
 vi.mock('./sandbox-layers.js', async importOriginal => ({
   ...(await importOriginal<typeof SandboxLayersModule>()),
   resolveSandboxLayers: vi.fn(),
+  resolveSandboxNetworkSecrets: vi.fn(),
 }));
 
 const workspaceId = 'worktree_00000000-0000-4000-8000-000000000001';
@@ -316,9 +322,18 @@ describe('starting a pinned environment or profile workspace', () => {
 
   beforeEach(() => {
     vi.mocked(resolveSandboxLayers).mockReset();
+    vi.mocked(resolveSandboxNetworkSecrets).mockReset();
+    vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue(undefined);
   });
 
-  it('restores a layered workspace disk without reading the environment or profile', async () => {
+  it('restores a layered workspace disk without the current configuration', async () => {
+    vi.mocked(resolveSandboxNetworkSecrets).mockRejectedValue(
+      new V1Failure(
+        403,
+        'environment_access_denied',
+        'The environment is unavailable to this account'
+      )
+    );
     const wake = vi.fn(async () => ({ generation: 'generation-1', preparing: true }));
 
     await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
@@ -330,6 +345,55 @@ describe('starting a pinned environment or profile workspace', () => {
     // environment or a deleted profile cannot block access to its files.
     expect(resolveSandboxLayers).not.toHaveBeenCalled();
     expect(wake).toHaveBeenCalledExactlyOnceWith({});
+  });
+
+  it('renews the network-secret references from the pinned environment and profile', async () => {
+    const profileId = '22222222-2222-4222-8222-222222222222';
+    vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue({
+      SERVICE_TOKEN: { envelope: 'fixture-envelope' },
+    });
+    const wake = vi.fn(async () => ({ generation: 'generation-renewed', preparing: true }));
+
+    await expect(
+      startSandbox(managedEnv, auth, startHandle(pinnedSpec({ profileId }), wake))
+    ).resolves.toEqual({
+      generation: 'generation-renewed',
+      status: 'starting',
+    });
+
+    expect(resolveSandboxNetworkSecrets).toHaveBeenCalledWith(expect.anything(), {
+      environmentId,
+      profileId,
+    });
+    // Only the references travel: the disk keeps the preparation it recorded.
+    expect(wake).toHaveBeenCalledExactlyOnceWith({
+      credentials: {
+        sessionId: `workspace_${workspaceId.slice('worktree_'.length)}`,
+        networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
+      },
+    });
+  });
+
+  it('restores the disk when the Durable Object refuses the renewed references', async () => {
+    vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue({
+      SERVICE_TOKEN: { envelope: 'fixture-envelope' },
+    });
+    const wake = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('The network secret configuration is invalid'))
+      .mockResolvedValueOnce({ generation: 'generation-without-renewal', preparing: true });
+
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
+      generation: 'generation-without-renewal',
+      status: 'starting',
+    });
+
+    expect(wake).toHaveBeenNthCalledWith(1, {
+      credentials: expect.objectContaining({
+        networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
+      }),
+    });
+    expect(wake).toHaveBeenNthCalledWith(2, {});
   });
 
   it('rebuilds the preparation when the disk cannot restore', async () => {
@@ -490,6 +554,7 @@ describe('starting a pinned environment or profile workspace', () => {
 
     await startSandbox(managedEnv, auth, startHandle(plain, wake));
 
+    expect(resolveSandboxNetworkSecrets).not.toHaveBeenCalled();
     expect(resolveSandboxLayers).not.toHaveBeenCalled();
     expect(wake).toHaveBeenCalledWith({});
   });

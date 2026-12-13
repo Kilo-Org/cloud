@@ -318,7 +318,7 @@ type ResolvedProfile = MergeProfileConfigurationResult & {
 
 async function resolveProfile(
   deps: SandboxLayerDeps,
-  input: SandboxLayerInput,
+  input: Pick<SandboxLayerInput, 'profileId'>,
   environment: EnvironmentForSession | undefined
 ): Promise<ResolvedProfile | undefined> {
   if (environment === undefined && input.profileId === undefined) return undefined;
@@ -475,6 +475,38 @@ export async function loadChatEnvironment(
   return loaded;
 }
 
+/** The caller's environment, or the refusal a caller without access receives. */
+async function layerEnvironment(
+  deps: SandboxLayerDeps,
+  environmentId: string | undefined
+): Promise<SandboxEnvironment | undefined> {
+  if (environmentId === undefined) return undefined;
+  const environment = await deps.loadEnvironment(environmentId);
+  if (environment === null) {
+    throw forbidden('environment_access_denied', 'The environment is unavailable to this account');
+  }
+  return environment;
+}
+
+/**
+ * The network-secret references a sleeping sandbox renews its grants from: only
+ * the environment and the explicit profile that hold them. It resolves no
+ * repository and mints no Git credential, so a wake of a verified disk neither
+ * waits for a clone nor fails when a repository is unavailable.
+ */
+export async function resolveSandboxNetworkSecrets(
+  deps: SandboxLayerDeps,
+  input: { environmentId: string | undefined; profileId: string | undefined }
+): Promise<Record<string, unknown> | undefined> {
+  const environment = await layerEnvironment(deps, input.environmentId);
+  const profile = await resolveProfile(
+    deps,
+    { profileId: input.profileId },
+    environment?.environment
+  );
+  return profile?.networkSecrets;
+}
+
 /**
  * Resolves everything one `/v1` sandbox create records: the environment and
  * profile layers, the repositories and their branches, the placement and egress,
@@ -485,13 +517,7 @@ export async function resolveSandboxLayers(
   deps: SandboxLayerDeps,
   input: SandboxLayerInput
 ): Promise<SandboxLayers> {
-  const environment =
-    input.environmentId === undefined
-      ? undefined
-      : ((await deps.loadEnvironment(input.environmentId)) ?? undefined);
-  if (input.environmentId !== undefined && environment === undefined) {
-    throw forbidden('environment_access_denied', 'The environment is unavailable to this account');
-  }
+  const environment = await layerEnvironment(deps, input.environmentId);
   const sources =
     environment === undefined
       ? (input.repositories ?? []).map(repository => ({

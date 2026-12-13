@@ -6,7 +6,7 @@ import type { ProviderAdapter } from '../../sandbox-control/provider.js';
 import type { admitWorkspaceCompute } from '../../v1/admission.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
-import { startWorkspaceStop } from './workspace-stop.js';
+import { startWorkspaceStop, type StopOwners } from './workspace-stop.js';
 import { isSandboxV1Workspace } from './workspace-spec.js';
 
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
@@ -139,7 +139,7 @@ type WorkspaceLeaseState = ReturnType<typeof createWorkspaceLeaseState>;
 type LeaseDatabase = ReturnType<typeof drizzle>;
 
 /** The owners a lease check asks, besides those the stop it may start asks. */
-type LeaseOwners = Parameters<typeof startWorkspaceStop>[2] & {
+type LeaseOwners = StopOwners & {
   lease: WorkspaceLeaseState;
   provider: { adapter(): ProviderAdapter; leaseMs(): number };
 };

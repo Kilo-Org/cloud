@@ -11,7 +11,7 @@ import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import { SandboxFileTransfers } from './sandbox-files.js';
 import { readSandboxProcess, type SandboxProcessDatabase } from './sandbox-processes.js';
-import type { ControlRequestHandoff } from './wrapper-control-errors.js';
+import type { ControlRequests } from './wrapper-control-errors.js';
 import { isSandboxV1Workspace, type WorkspaceSpecRecord } from './workspace-spec.js';
 
 /** The owners Sandbox v1 workspace I/O asks. Each answer is read when it is used. */
@@ -28,19 +28,7 @@ type IoOwners = {
     trackUpload(requestId: string, socket: WebSocket): void;
     dropUpload(requestId: string): void;
   };
-  control: {
-    /**
-     * Sends a request on the bound socket under the serial queue, unless `validateDispatch` names
-     * a refusal, and hands back the reply to await outside the queue.
-     */
-    begin(
-      frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
-      timeoutMs?: number,
-      timeoutFailure?: ControlPlaneControlResult,
-      validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
-      onWrapperReply?: () => void
-    ): Promise<ControlRequestHandoff>;
-  };
+  control: ControlRequests;
   stop: { inFlight(): boolean };
   /** Whether the stored workspace is still ready on the allocation generation a request began on. */
   prepare: { ready(generation: string | null | undefined): boolean };

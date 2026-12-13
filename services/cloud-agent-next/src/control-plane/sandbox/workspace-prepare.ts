@@ -50,7 +50,6 @@ import {
   workspacePrepareDeadlineAt,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
-import type { WorkspaceIo } from './workspace-io.js';
 import {
   issueWorkspacePrepareGrant,
   readWorkspacePrepareGrant,
@@ -58,6 +57,7 @@ import {
   workspacePrepareGrantExpired,
 } from './workspace-grant.js';
 import type { StoredProviderPin } from './provider-adapters.js';
+import type { ControlRequests } from './wrapper-control-errors.js';
 
 /**
  * A start the caller can act on, such as a workspace that is still stopping or a preparation that
@@ -139,7 +139,7 @@ type PrepareOwners = {
     bound(state: AllocationState): WebSocket | null;
     attachment(socket: WebSocket): { allocationId?: string; connectionId?: string } | null;
   };
-  control: ConstructorParameters<typeof WorkspaceIo>[2]['control'];
+  control: ControlRequests;
   /** Fences the workspace disk snapshot: the disk is about to change. */
   snapshots: { fence(reason?: string): void };
   provider: {

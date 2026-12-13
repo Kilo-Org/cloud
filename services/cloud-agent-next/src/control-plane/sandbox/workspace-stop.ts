@@ -113,7 +113,7 @@ type WorkspaceStopState = ReturnType<typeof createWorkspaceStopState>;
 type StopDatabase = ReturnType<typeof drizzle>;
 
 /** The owners a workspace stop asks. Each answer is read when it is used. */
-type StopOwners = {
+export type StopOwners = {
   stop: WorkspaceStopState;
   allocation: {
     read(): Promise<AllocationState>;

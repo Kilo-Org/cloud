@@ -20,7 +20,6 @@ import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { Platform } from './platform.js';
 import { deleteRoute, listRoutes } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
-import type { WorkspaceIo } from './workspace-io.js';
 import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
 import { deleteWorkspaceSnapshot } from './workspace-snapshot.js';
 import {
@@ -39,6 +38,7 @@ import {
   type ControlPlaneWorktreeDeletionInput,
   type WorktreeDeletionPlan,
 } from './worktree-deletion.js';
+import type { ControlRequests } from './wrapper-control-errors.js';
 
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
@@ -111,7 +111,7 @@ type TeardownOwners = {
   teardown: WorkspaceTeardownState;
   allocation: { read(): Promise<AllocationState> };
   wrapper: { bound(state: AllocationState): WebSocket | null };
-  control: ConstructorParameters<typeof WorkspaceIo>[2]['control'];
+  control: ControlRequests;
   provider: {
     adapter(): ProviderAdapter;
     kind(): AgentSandboxProvider;

@@ -720,6 +720,57 @@ const retainedWorkspaceDeletionSchema = z.object({
   allocationId: z.string().nullable(),
   retryAt: z.number(),
 });
+
+/**
+ * The workspace teardown: the one deletion in flight, when a deletion that has not finished is
+ * retried, and the retained provider disk that is still to be destroyed.
+ */
+function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
+  let flight: Promise<'complete' | 'pending'> | null = null;
+  const scheduleRetry = (): void => {
+    kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, Date.now() + ALARM_FAILURE_BACKOFF_MS);
+  };
+  return {
+    /**
+     * Returns the deletion in flight or starts `run`. The flight ends when `run` calls `settle`,
+     * which it does before it rearms the alarm.
+     */
+    join(
+      run: (settle: () => void) => Promise<'complete' | 'pending'>
+    ): Promise<'complete' | 'pending'> {
+      if (flight !== null) return flight;
+      const started = run(() => {
+        flight = null;
+      });
+      flight = started;
+      return started;
+    },
+    /** When an unfinished deletion is retried; unset before one starts and once it completes. */
+    retryAt: (): number | undefined => kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY),
+    /** Retries the deletion one backoff from now unless it completes first. */
+    scheduleRetry,
+    clearRetry(): void {
+      kv.delete(WORKSPACE_DELETION_RETRY_AT_KEY);
+    },
+    /**
+     * Moves a due retry one backoff out. The alarm calls this before it rearms and only then starts
+     * the deletion, so a due instant would fire again at once.
+     */
+    postponeDueRetry(): void {
+      const retryAt = kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
+      if (retryAt !== undefined && retryAt <= Date.now()) scheduleRetry();
+    },
+    /** The retained disk still to destroy. */
+    retained: () =>
+      retainedWorkspaceDeletionSchema.optional().parse(kv.get(RETAINED_WORKSPACE_DELETION_KEY)),
+    retain(deletion: z.infer<typeof retainedWorkspaceDeletionSchema>): void {
+      kv.put(RETAINED_WORKSPACE_DELETION_KEY, deletion);
+    },
+    forgetRetained(): void {
+      kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
+    },
+  };
+}
 const PENDING_WORKSPACE_STOP_PREFIX = 'control_plane_pending_workspace_stop/';
 
 const pendingWorkspaceStopRecordSchema = z.object({
@@ -1336,7 +1387,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
   private workspaceSnapshotCapturePending: AbortController | null = null;
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
-  private workspaceDeletionFlight: Promise<'complete' | 'pending'> | null = null;
 
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
   private readonly credentialRenewalRetryAt: CredentialRenewalRetries = new Map();
@@ -1411,11 +1461,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
 
   /**
-   * The owners, by name. `stop`, `lease`, `prepare` and `pending` are their owners' own state; the
-   * others are stand-ins for owners that still live in this class. A stand-in holds the questions
-   * its owner answers once it is a module, answered by today's private methods, and goes with the
-   * move that brings that owner. Every answer reads the fields when it is called: init, launch and
-   * tests replace the provider after construction.
+   * The owners, by name. `stop`, `lease`, `prepare`, `teardown` and `pending` are their owners' own
+   * state; the others are stand-ins for owners that still live in this class. A stand-in holds the
+   * questions its owner answers once it is a module, answered by today's private methods, and goes
+   * with the move that brings that owner. Every answer reads the fields when it is called: init,
+   * launch and tests replace the provider after construction.
    */
   private readonly owners = {
     allocation: {
@@ -1482,6 +1532,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     stop: createWorkspaceStopState(this.ctx.storage),
     prepare: createWorkspacePrepareState(this.db),
     lease: createWorkspaceLeaseState(this.ctx.storage.kv, input => this.computeAdmissionFor(input)),
+    teardown: createWorkspaceTeardownState(this.ctx.storage.kv),
     workspace: {
       spec: () => this.workspaceSpec(),
       mutable: () => this.workspaceMutable(),
@@ -2275,17 +2326,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  private retainedWorkspaceDeletion() {
-    return retainedWorkspaceDeletionSchema
-      .optional()
-      .parse(this.ctx.storage.kv.get(RETAINED_WORKSPACE_DELETION_KEY));
-  }
-
   private async scheduleRetainedWorkspaceDeletion(state: AllocationState) {
-    if (this.retainedWorkspaceDeletion()) return;
+    if (this.owners.teardown.retained()) return;
     const generation = await this.provider.retainedWorkspace?.generation();
     if (generation) {
-      this.ctx.storage.kv.put(RETAINED_WORKSPACE_DELETION_KEY, {
+      this.owners.teardown.retain({
         generation,
         allocationId: state.allocationId,
         retryAt: Date.now(),
@@ -2294,18 +2339,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async reconcileRetainedWorkspaceDeletion() {
-    const deletion = this.retainedWorkspaceDeletion();
+    const deletion = this.owners.teardown.retained();
     if (!deletion || deletion.retryAt > Date.now()) return;
     const provider = this.provider.retainedWorkspace;
     if (!provider) throw new Error('Retained workspace provider is unavailable');
-    this.ctx.storage.kv.put(RETAINED_WORKSPACE_DELETION_KEY, {
-      ...deletion,
-      retryAt: Date.now() + 15_000,
-    });
+    this.owners.teardown.retain({ ...deletion, retryAt: Date.now() + 15_000 });
     if ((await provider.destroy(deletion.generation)) !== 'terminal') return;
     await this.enqueue(async () => {
-      if (this.retainedWorkspaceDeletion()?.generation !== deletion.generation) return;
-      this.ctx.storage.kv.delete(RETAINED_WORKSPACE_DELETION_KEY);
+      if (this.owners.teardown.retained()?.generation !== deletion.generation) return;
+      this.owners.teardown.forgetRetained();
       const current = await this.readAllocation();
       if (current.kind !== 'stopped' && current.allocationId === deletion.allocationId) {
         await this.applyEvent({ type: 'provider-gone', at: Date.now() });
@@ -4342,13 +4384,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             expireWorkspacePrepareGrant(this.platform, this.db)
           );
         } finally {
-          const retryAt = this.ctx.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
-          if (retryAt !== undefined && retryAt <= Date.now()) {
-            this.ctx.storage.kv.put(
-              WORKSPACE_DELETION_RETRY_AT_KEY,
-              Date.now() + ALARM_FAILURE_BACKOFF_MS
-            );
-          }
+          this.owners.teardown.postponeDueRetry();
           await this.armAlarm(await this.readAllocation());
         }
       });
@@ -4366,7 +4402,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const workspace = this.workspaceSpec();
       if (workspace?.desiredState === 'deleted' && (await this.workspaceDeletionPending(workspace)))
         this.ctx.waitUntil(this.finishWorkspaceDeletion(workspace));
-      if (this.retainedWorkspaceDeletion()) {
+      if (this.owners.teardown.retained()) {
         this.ctx.waitUntil(
           this.reconcileRetainedWorkspaceDeletion()
             .catch(error => {
@@ -7869,7 +7905,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await this.assertV1ComputeAdmission();
         const retainedWorkspace = this.provider.retainedWorkspace;
         let restoringRetainedDisk = false;
-        if (retainedWorkspace && this.retainedWorkspaceDeletion()) {
+        if (retainedWorkspace && this.owners.teardown.retained()) {
           throw new ProviderCreationError('stopping');
         }
         const verifiedDisk =
@@ -10785,14 +10821,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
-        at: (await this.workspaceDeletionPending(this.workspaceSpec()))
-          ? (this.ctx.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY) ??
-            Date.now() + ALARM_FAILURE_BACKOFF_MS)
-          : null,
+        at: await this.workspaceDeletionRetryAt(),
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
-        at: this.retainedWorkspaceDeletion()?.retryAt ?? null,
+        at: this.owners.teardown.retained()?.retryAt ?? null,
       },
       {
         // `expireUnboundSockets` consumes the wrapper hello deadlines.
@@ -11188,11 +11221,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initializeOwner(input.kiloUserId);
     await this.enqueue(async () => {
       if (this.workspaceSpec()?.desiredState === 'deleted') return;
-      // The tombstone is also the durable cleanup intent. Arm recovery before
-      // publishing it so interruption before the provider journal is retryable.
-      const retryAt = await this.armWorkspaceDeletionRecovery();
+      // The tombstone is also the durable cleanup intent, and its retry is an alarm deadline from
+      // the same write, so a deletion interrupted before its provider journal is retried.
       this.ctx.storage.transactionSync(() => {
-        this.ctx.storage.kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, retryAt);
+        this.owners.teardown.scheduleRetry();
         markWorkspaceDeleted(this.db);
         abandonSandboxProcesses(this.db);
         revokeWorkspacePrepareGrant(this.db);
@@ -11203,20 +11235,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         sandboxId: this.sandboxId,
         workspaceId: workspace.workspaceId,
       });
+      await this.platform.reschedule();
     });
     return { deleted: true, cleanup: await this.finishWorkspaceDeletion(workspace) };
-  }
-
-  private async armWorkspaceDeletionRecovery(): Promise<number> {
-    const alarm = await this.ctx.storage.getAlarm();
-    const retryAt = Date.now() + ALARM_FAILURE_BACKOFF_MS;
-    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
-    saveMaintenanceAlarmAt(
-      this.ctx.storage,
-      firstAlarmAt(previous === undefined ? alarm : previous, retryAt)
-    );
-    if (alarm === null || alarm > retryAt) await this.ctx.storage.setAlarm(retryAt);
-    return retryAt;
   }
 
   private async workspaceDeletionPending(workspace: WorkspaceSpecRecord | null): Promise<boolean> {
@@ -11225,41 +11246,47 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return journal?.resourcesCleaned !== true || !journal.destroyed;
   }
 
+  /** When the alarm retries a deletion that has not finished; null while none is pending. */
+  private async workspaceDeletionRetryAt(): Promise<number | null> {
+    return (await this.workspaceDeletionPending(this.workspaceSpec()))
+      ? (this.owners.teardown.retryAt() ?? Date.now() + ALARM_FAILURE_BACKOFF_MS)
+      : null;
+  }
+
   private finishWorkspaceDeletion(workspace: WorkspaceSpecRecord): Promise<'complete' | 'pending'> {
-    if (this.workspaceDeletionFlight !== null) return this.workspaceDeletionFlight;
-    const flight = this.deleteWorktreeResources({
-      worktreeId: workspace.workspaceId as ControlPlaneWorktreeDeletionInput['worktreeId'],
-      kiloUserId: workspace.spec.owner.userId,
-      ...(workspace.spec.owner.orgId === null
-        ? {}
-        : { organizationId: workspace.spec.owner.orgId }),
-      location: { sandboxId: this.sandboxId, provider: this.providerForLocation() },
-      sessionIds: [],
-    })
-      .then(
-        () => {
-          this.ctx.storage.kv.delete(WORKSPACE_DELETION_RETRY_AT_KEY);
-          return 'complete' as const;
-        },
-        error => {
-          logControlDiagnostic(
-            'sandbox_v1_workspace_delete_pending',
-            {
-              sandboxId: this.sandboxId,
-              workspaceId: workspace.workspaceId,
-              reason: error instanceof Error ? error.name : 'unknown',
-            },
-            'warn'
-          );
-          return 'pending' as const;
-        }
-      )
-      .finally(async () => {
-        this.workspaceDeletionFlight = null;
-        await this.enqueue(async () => this.armAlarm(await this.readAllocation()));
-      });
-    this.workspaceDeletionFlight = flight;
-    return flight;
+    return this.owners.teardown.join(settle =>
+      this.deleteWorktreeResources({
+        worktreeId: workspace.workspaceId as ControlPlaneWorktreeDeletionInput['worktreeId'],
+        kiloUserId: workspace.spec.owner.userId,
+        ...(workspace.spec.owner.orgId === null
+          ? {}
+          : { organizationId: workspace.spec.owner.orgId }),
+        location: { sandboxId: this.sandboxId, provider: this.providerForLocation() },
+        sessionIds: [],
+      })
+        .then(
+          () => {
+            this.owners.teardown.clearRetry();
+            return 'complete' as const;
+          },
+          error => {
+            logControlDiagnostic(
+              'sandbox_v1_workspace_delete_pending',
+              {
+                sandboxId: this.sandboxId,
+                workspaceId: workspace.workspaceId,
+                reason: error instanceof Error ? error.name : 'unknown',
+              },
+              'warn'
+            );
+            return 'pending' as const;
+          }
+        )
+        .finally(async () => {
+          settle();
+          await this.enqueue(async () => this.armAlarm(await this.readAllocation()));
+        })
+    );
   }
 
   async getV1WorkspaceSummary() {

@@ -32,8 +32,8 @@ type SessionCredentialPair = { token: string; refreshToken: string; expiresIn: n
  */
 const LOST_ROTATION_GRACE_MS = 24 * 60 * 60 * 1000;
 
-function isWithinLostRotationGrace(consumedAt: string): boolean {
-  return Date.now() - new Date(consumedAt).getTime() < LOST_ROTATION_GRACE_MS;
+function isWithinLostRotationGrace(consumedAt: string, atMs = Date.now()): boolean {
+  return atMs - new Date(consumedAt).getTime() < LOST_ROTATION_GRACE_MS;
 }
 
 async function revokeForReuse(deviceSessionId: string, revokedAt: string): Promise<void> {
@@ -427,6 +427,9 @@ export async function rotateRefreshToken(
     return { ok: false, error: 'USER_BLOCKED' };
   }
 
+  // Anchor the lost-rotation grace check before waiting on STS secret revalidation so a slow
+  // prefetch right at the 24-hour boundary never turns an eligible retry into reuse revocation.
+  const graceCheckAtMs = Date.now();
   // Prefetch the signing secret outside the row-locked transaction so STS revalidation never
   // stalls under the session lock, while deferring any read error until Step 7 so non-minting
   // outcomes (`reuse_detected` revocation, `session_revoked`, `invalid_token`, `stale_request`)
@@ -502,7 +505,7 @@ export async function rotateRefreshToken(
         )
         .limit(1);
 
-      if (matchingConsume || !isWithinLostRotationGrace(consumedAt)) {
+      if (matchingConsume || !isWithinLostRotationGrace(consumedAt, graceCheckAtMs)) {
         return { kind: 'reuse_detected' } as const;
       }
 

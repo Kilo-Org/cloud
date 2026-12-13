@@ -203,6 +203,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
   let body: {
     sessionId?: string;
     reason?: string;
+    authToken?: string;
     failedAttemptId?: string;
     retryAttemptId?: string;
   };
@@ -217,6 +218,14 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
     return c.json({ error: 'Missing required field: reason' }, 400);
   }
 
+  // The caller mints a fresh workflow token for every retry: the token minted for
+  // the original dispatch expires one hour after that dispatch, so a retry that
+  // starts later would fail at prepareSession with 401.
+  const authToken = body.authToken;
+  if (!authToken) {
+    return c.json({ error: 'Missing required field: authToken' }, 400);
+  }
+
   console.log('[POST /reviews/:reviewId/retry-fresh] Retrying review with fresh session', {
     reviewId,
     reason,
@@ -229,6 +238,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
   const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(failedId).retryFreshAfterInfraFailure({
     sessionId: body.sessionId,
     reason,
+    authToken,
     retryAttemptId: body.retryAttemptId,
   });
 

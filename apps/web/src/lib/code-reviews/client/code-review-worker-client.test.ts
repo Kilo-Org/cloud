@@ -115,7 +115,10 @@ const ACTIONS = {
     url: `${WORKER_URL}/reviews/${REVIEW_ID}/retry-fresh`,
     response: { success: true, reviewId: REVIEW_ID },
     call: (client: typeof WorkerClientModule) =>
-      client.codeReviewWorkerClient.retryReviewFresh(REVIEW_ID, { reason: 'sandbox_error' }),
+      client.codeReviewWorkerClient.retryReviewFresh(REVIEW_ID, {
+        reason: 'sandbox_error',
+        authToken: 'retry-workflow-token',
+      }),
   },
 } as const;
 

@@ -128,6 +128,8 @@ const mockBuildReviewSummaryFooter = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockRetryReviewFresh = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
+const mockMintRetryWorkflowToken = jest.fn<any>();
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDisableCodeReviewForActionRequiredFailure = jest.fn<any>();
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const mockDisableCodeReviewForRepeatedCloneTimeoutsToday = jest.fn<any>();
@@ -209,6 +211,10 @@ jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
   codeReviewWorkerClient: {
     retryReviewFresh: mockRetryReviewFresh,
   },
+}));
+
+jest.mock('@/lib/code-reviews/workflow-token', () => ({
+  mintRetryWorkflowToken: mockMintRetryWorkflowToken,
 }));
 
 jest.mock('@/lib/integrations/db/platform-integrations', () => ({
@@ -565,6 +571,7 @@ beforeEach(async () => {
     }),
   });
   mockRetryReviewFresh.mockResolvedValue({ success: true, reviewId: REVIEW_ID });
+  mockMintRetryWorkflowToken.mockResolvedValue('retry-workflow-token');
   mockTryDispatchPendingReviews.mockResolvedValue(undefined);
   mockGetBotUserId.mockResolvedValue(null);
   mockGetIntegrationById.mockResolvedValue(makeIntegration());
@@ -1789,6 +1796,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
             reason: errorMessage,
             failedAttemptId: retryFlow.failedAttemptId,
             retryAttemptId: retryFlow.retryAttemptId,
+            authToken: 'retry-workflow-token',
           });
           expect(mockUpdateCheckRun).not.toHaveBeenCalled();
         }
@@ -2295,6 +2303,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Container shutdown: SIGTERM',
         failedAttemptId: '00000000-0000-0000-0000-000000000201',
         retryAttemptId: '00000000-0000-0000-0000-000000000202',
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -2354,6 +2363,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: errorMessage,
         failedAttemptId: '00000000-0000-0000-0000-000000000203',
         retryAttemptId: '00000000-0000-0000-0000-000000000204',
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -2391,6 +2401,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Unexpected backend failure while publishing results',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -2514,6 +2525,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           reason: errorMessage,
           failedAttemptId: retryFlow.failedAttemptId,
           retryAttemptId: retryFlow.retryAttemptId,
+          authToken: 'retry-workflow-token',
         });
       }
     );
@@ -2589,6 +2601,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: errorMessage,
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -2734,6 +2747,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Assistant request was rate limited',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
@@ -2781,6 +2795,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Could not connect to the sandbox',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockUpdateCheckRun).not.toHaveBeenCalled();
@@ -2829,6 +2844,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Workspace setup failed',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       expect(mockTryDispatchPendingReviews).not.toHaveBeenCalled();
@@ -2887,6 +2903,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           reason: message,
           failedAttemptId: retryFlow.failedAttemptId,
           retryAttemptId: retryFlow.retryAttemptId,
+          authToken: 'retry-workflow-token',
         });
         expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
       }
@@ -3152,6 +3169,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Unexpected backend failure after a bounded run',
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
@@ -3236,6 +3254,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: 'Assistant request failed',
         failedAttemptId: '00000000-0000-0000-0000-000000000601',
         retryAttemptId: '00000000-0000-0000-0000-000000000602',
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
@@ -3631,6 +3650,7 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         reason: errorMessage,
         failedAttemptId: retryFlow.failedAttemptId,
         retryAttemptId: retryFlow.retryAttemptId,
+        authToken: 'retry-workflow-token',
       });
       expect(mockUpdateCodeReviewStatusIfNonTerminal).not.toHaveBeenCalled();
     });
@@ -4273,6 +4293,94 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
           attemptId: '00000000-0000-0000-0000-000000000502',
           status: 'failed',
         })
+      );
+    });
+
+    it('mints a fresh workflow token for the retry owner and passes it to the worker', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-token-refresh',
+        cliSessionId: 'ses_token_refresh',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, retried: true });
+      expect(mockMintRetryWorkflowToken).toHaveBeenCalledWith(REVIEW_ID, {
+        type: 'user',
+        id: 'user-1',
+        userId: 'user-1',
+      });
+      expect(mockRetryReviewFresh).toHaveBeenCalledWith(
+        REVIEW_ID,
+        expect.objectContaining({ authToken: 'retry-workflow-token' })
+      );
+    });
+
+    it('skips the retry and records a known reason when the workflow token cannot be minted', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-token-unavailable',
+        cliSessionId: 'ses_token_unavailable',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: retryFlow.sessionId })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      mockMintRetryWorkflowToken.mockResolvedValue(null);
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: retryFlow.retryAttemptId,
+          status: 'failed',
+          terminalReason: 'sandbox_error',
+        })
+      );
+      // The callback carried no terminal reason; the review must not end with NULL.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'sandbox_error' })
       );
     });
   });

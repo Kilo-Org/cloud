@@ -153,6 +153,7 @@ import {
 } from '@/lib/code-reviews/manual-config';
 import { resolveConfirmedReviewThreads } from '@/lib/code-reviews/thread-resolution/completion';
 import { AUTOMATIC_RETRY_ATTEMPT_LIMIT } from '@/lib/code-reviews/retry-review';
+import { mintRetryWorkflowToken } from '@/lib/code-reviews/workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 
@@ -2067,31 +2068,63 @@ export async function POST(
                 return NextResponse.json({ success: true, retried: false, skipped: 'superseded' });
               }
 
-              const retryResult = await codeReviewWorkerClient.retryReviewFresh(reviewId, {
-                sessionId,
-                reason: errorMessage ?? terminalReason ?? 'retryable infra failure',
-                failedAttemptId: attempt.id,
-                retryAttemptId: retryAttempt.id,
-              });
+              const retryOwner = await getTerminalOwnerResolution();
+              const retryAuthToken =
+                retryOwner?.canDispatch === true
+                  ? await mintRetryWorkflowToken(reviewId, retryOwner.owner)
+                  : null;
 
-              if (retryResult.success) {
-                logExceptInTest('[code-review-status] Scheduled fresh retry after infra failure', {
+              if (!retryAuthToken) {
+                // A retry started with the original dispatch token fails at
+                // prepareSession once that token is older than its one-hour
+                // lifetime. Skip the dispatch and record a known reason instead
+                // of leaving the review with no terminal reason.
+                terminalReason ??= 'sandbox_error';
+                await updateCodeReviewAttemptForCallback({
+                  codeReviewId: reviewId,
+                  attemptId: retryAttempt.id,
+                  status: 'failed',
+                  errorMessage: 'Fresh retry workflow token unavailable',
+                  terminalReason: 'sandbox_error',
+                  completedAt: new Date(),
+                });
+                logExceptInTest('[code-review-status] Fresh retry skipped: no workflow token', {
                   reviewId,
                   failedAttemptId: attempt.id,
                   retryAttemptId: retryAttempt.id,
-                  sessionId,
+                  ownerResolved: retryOwner?.canDispatch === true,
                 });
-                return NextResponse.json({ success: true, retried: true });
-              }
+              } else {
+                const retryResult = await codeReviewWorkerClient.retryReviewFresh(reviewId, {
+                  sessionId,
+                  reason: errorMessage ?? terminalReason ?? 'retryable infra failure',
+                  failedAttemptId: attempt.id,
+                  retryAttemptId: retryAttempt.id,
+                  authToken: retryAuthToken,
+                });
 
-              await updateCodeReviewAttemptForCallback({
-                codeReviewId: reviewId,
-                attemptId: retryAttempt.id,
-                status: 'failed',
-                errorMessage: 'Worker declined fresh retry after infra failure',
-                terminalReason: 'sandbox_error',
-                completedAt: new Date(),
-              });
+                if (retryResult.success) {
+                  logExceptInTest(
+                    '[code-review-status] Scheduled fresh retry after infra failure',
+                    {
+                      reviewId,
+                      failedAttemptId: attempt.id,
+                      retryAttemptId: retryAttempt.id,
+                      sessionId,
+                    }
+                  );
+                  return NextResponse.json({ success: true, retried: true });
+                }
+
+                await updateCodeReviewAttemptForCallback({
+                  codeReviewId: reviewId,
+                  attemptId: retryAttempt.id,
+                  status: 'failed',
+                  errorMessage: 'Worker declined fresh retry after infra failure',
+                  terminalReason: 'sandbox_error',
+                  completedAt: new Date(),
+                });
+              }
             } catch (retryError) {
               await updateCodeReviewAttemptForCallback({
                 codeReviewId: reviewId,

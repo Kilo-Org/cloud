@@ -1107,6 +1107,12 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   async retryFreshAfterInfraFailure(params: {
     sessionId?: string;
     reason: string;
+    /**
+     * Fresh workflow token minted by the caller for this retry. The token the
+     * original dispatch stored expires one hour after that dispatch, so the
+     * retry must carry its own.
+     */
+    authToken: string;
     retryAttemptId?: string;
   }): Promise<boolean> {
     await this.loadState();
@@ -1149,7 +1155,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     const started = await retryStub.start({
       reviewId: retryState.reviewId,
       attemptId: params.retryAttemptId,
-      authToken: retryState.authToken,
+      authToken: params.authToken,
       sessionInput: retryState.sessionInput,
       owner: retryState.owner,
       skipBalanceCheck: retryState.skipBalanceCheck,

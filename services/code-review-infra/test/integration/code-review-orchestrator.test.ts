@@ -100,6 +100,42 @@ function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
 
 let signer: TestSigner;
 
+/**
+ * The workflow token a retry request mints for itself. The token persisted with the
+ * original dispatch is not reused: it expires one hour after that dispatch.
+ */
+const FRESH_RETRY_TOKEN = 'fresh-retry-workflow-token';
+
+function base64UrlJson(value: unknown): string {
+  return btoa(JSON.stringify(value)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+}
+
+/** A JWT-shaped workflow token. The retry test reads only its expiry claim. */
+function workflowTokenExpiringAt(expiresAtSeconds: number): string {
+  return [
+    base64UrlJson({ alg: 'HS256', typ: 'JWT' }),
+    base64UrlJson({ kiloUserId: 'user-id', aud: 'cloud-agent-next', exp: expiresAtSeconds }),
+    'test-signature',
+  ].join('.');
+}
+
+/**
+ * Stands in for cloud-agent-next's token check: a token past its one-hour lifetime is
+ * rejected exactly as `validate-kilo-token` rejects it.
+ */
+function isExpiredWorkflowToken(authorization: string | null): boolean {
+  const encodedClaims = authorization?.replace(/^Bearer /, '').split('.')[1];
+  if (!encodedClaims) return true;
+  try {
+    const claims = JSON.parse(atob(encodedClaims.replaceAll('-', '+').replaceAll('_', '/'))) as {
+      exp?: unknown;
+    };
+    return typeof claims.exp !== 'number' || claims.exp <= Math.floor(Date.now() / 1000);
+  } catch {
+    return true;
+  }
+}
+
 beforeAll(async () => {
   signer = await testSigner();
 });
@@ -951,7 +987,11 @@ describe('CodeReviewOrchestrator recovery', () => {
     const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'agent-old', reason: 'Container shutdown: SIGTERM' }),
+      body: JSON.stringify({
+        sessionId: 'agent-old',
+        reason: 'Container shutdown: SIGTERM',
+        authToken: FRESH_RETRY_TOKEN,
+      }),
     });
 
     expect(response.status).toBe(200);
@@ -1015,6 +1055,7 @@ describe('CodeReviewOrchestrator recovery', () => {
         reason: 'Container shutdown: SIGTERM',
         failedAttemptId,
         retryAttemptId,
+        authToken: FRESH_RETRY_TOKEN,
       }),
     });
 
@@ -1032,6 +1073,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       status: 'queued',
     });
     await expect(storedReview(retryStub)).resolves.toMatchObject({
+      authToken: FRESH_RETRY_TOKEN,
       repositorySize: '100 MB',
       reviewAgents: {
         reviewType: 'standard',
@@ -1054,6 +1096,133 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
   });
 
+  it('retry-fresh dispatches with the fresh token after the stored dispatch token expired', async () => {
+    const reviewId = crypto.randomUUID();
+    const failedAttemptId = crypto.randomUUID();
+    const retryAttemptId = crypto.randomUUID();
+    const failedStub = getReviewStub(`${reviewId}:${failedAttemptId}`);
+    // The token persisted with the original dispatch is older than its one-hour
+    // lifetime by the time an automatic retry starts. The prepareSession mock below
+    // rejects it the way cloud-agent-next does, so the retry succeeds only with the
+    // token the retry request carries.
+    const expiredDispatchToken = workflowTokenExpiringAt(Math.floor(Date.now() / 1000) - 3600);
+    const freshRetryToken = workflowTokenExpiringAt(Math.floor(Date.now() / 1000) + 3600);
+    const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        const authorization = new Headers(init?.headers).get('Authorization');
+        if (isExpiredWorkflowToken(authorization)) {
+          return Response.json(
+            {
+              error: {
+                message: 'Invalid or expired token',
+                code: -32600,
+                data: { code: 'UNAUTHORIZED', httpStatus: 401, path: 'prepareSession' },
+              },
+            },
+            { status: 401 }
+          );
+        }
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent-retry-fresh',
+          kiloSessionId: 'ses_retry_fresh',
+        });
+      }
+      if (url.includes('/trpc/initiateFromKilocodeSessionV2')) {
+        return trpcSuccess({ executionId: 'exec-retry-fresh', status: 'running' });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(failedStub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          reviewId,
+          attemptId: failedAttemptId,
+          authToken: expiredDispatchToken,
+          status: 'failed',
+          terminalReason: 'wrapper_failed',
+          sessionId: 'agent-old',
+        })
+      );
+    });
+
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'agent-old',
+        reason: 'Wrapper failed',
+        failedAttemptId,
+        retryAttemptId,
+        authToken: freshRetryToken,
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ success: true, reviewId });
+
+    const retryStub = getReviewStub(`${reviewId}:${retryAttemptId}`);
+    // The retry keeps the owner of the original dispatch and takes the new token.
+    await expect(storedReview(retryStub)).resolves.toMatchObject({
+      authToken: freshRetryToken,
+      owner: { type: 'user', id: 'user-id', userId: 'user-id' },
+    });
+
+    const ranRetry = await runDurableObjectAlarm(retryStub);
+    expect(ranRetry).toBe(true);
+
+    const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
+    expect(new Headers(prepareCall?.[1]?.headers).get('Authorization')).toBe(
+      `Bearer ${freshRetryToken}`
+    );
+    await expect(retryStub.status()).resolves.toMatchObject({
+      reviewId,
+      attemptId: retryAttemptId,
+      status: 'running',
+      sessionId: 'agent-retry-fresh',
+      cliSessionId: 'ses_retry_fresh',
+    });
+  });
+
+  it('retry-fresh refuses a retry request with no workflow token', async () => {
+    const reviewId = crypto.randomUUID();
+    const failedAttemptId = crypto.randomUUID();
+    const retryAttemptId = crypto.randomUUID();
+    const failedStub = getReviewStub(`${reviewId}:${failedAttemptId}`);
+    const fetchMock = vi.fn(async () => new Response('unexpected fetch', { status: 500 }));
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(failedStub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({ reviewId, attemptId: failedAttemptId, authToken: 'expired-token' })
+      );
+    });
+
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: 'agent-old',
+        reason: 'Wrapper failed',
+        failedAttemptId,
+        retryAttemptId,
+      }),
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'Missing required field: authToken' });
+    // The failed attempt is left untouched, and no retry attempt is started.
+    await expect(storedReview(failedStub)).resolves.toMatchObject({ authToken: 'expired-token' });
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
+  });
+
   it('retry-fresh ignores mismatched sessions', async () => {
     const reviewId = crypto.randomUUID();
     const stub = getReviewStub(reviewId);
@@ -1072,7 +1241,11 @@ describe('CodeReviewOrchestrator recovery', () => {
     const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'agent-old', reason: 'Container shutdown: SIGTERM' }),
+      body: JSON.stringify({
+        sessionId: 'agent-old',
+        reason: 'Container shutdown: SIGTERM',
+        authToken: FRESH_RETRY_TOKEN,
+      }),
     });
 
     expect(response.status).toBe(200);
@@ -1102,7 +1275,11 @@ describe('CodeReviewOrchestrator recovery', () => {
     const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId: 'agent-current', reason: 'Container shutdown: SIGTERM' }),
+      body: JSON.stringify({
+        sessionId: 'agent-current',
+        reason: 'Container shutdown: SIGTERM',
+        authToken: FRESH_RETRY_TOKEN,
+      }),
     });
 
     expect(response.status).toBe(200);

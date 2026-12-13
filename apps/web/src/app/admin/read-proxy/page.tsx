@@ -248,8 +248,14 @@ export default function AdminReadProxyPage() {
 
   const isStepUpError =
     error?.message === 'uts_step_up_required' || mutationStepUpRequired || reauthRequired;
-  const isAuthError =
-    isStepUpError || error?.data?.code === 'UNAUTHORIZED' || error?.data?.code === 'FORBIDDEN';
+  const isRetryableListError =
+    isError &&
+    !isStepUpError &&
+    (error?.data?.code === undefined ||
+      error?.data?.code === 'SERVICE_UNAVAILABLE' ||
+      error?.data?.code === 'TOO_MANY_REQUESTS' ||
+      error?.data?.code === 'TIMEOUT');
+  const hideCachedTokens = isStepUpError || (isError && !isRetryableListError);
   const nowMs = Date.now();
   const hasTokens = data !== undefined;
   const allTokens = data?.tokens ?? [];
@@ -302,7 +308,7 @@ export default function AdminReadProxyPage() {
           <Button
             size="sm"
             onClick={openMintDialog}
-            disabled={!hasTokens || isAuthError || everyServiceAtCap}
+            disabled={!hasTokens || hideCachedTokens || everyServiceAtCap}
           >
             <Plus className="h-4 w-4 mr-2" />
             Mint Token
@@ -361,7 +367,7 @@ export default function AdminReadProxyPage() {
             </div>
           ) : !permissions.isPermissionResolved || isLoading ? (
             <p className="text-sm text-muted-foreground py-6 text-center">Loading tokens…</p>
-          ) : isAuthError || (isError && !hasTokens) ? (
+          ) : hideCachedTokens || (isError && !hasTokens) ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
               Token list unavailable. Resolve the error above and retry.
             </p>
@@ -430,7 +436,7 @@ export default function AdminReadProxyPage() {
                           <Button
                             variant="destructive"
                             size="sm"
-                            disabled={revokeMutation.isPending || isAuthError}
+                            disabled={revokeMutation.isPending || hideCachedTokens}
                             onClick={() =>
                               revokeMutation.mutate({
                                 tokenId: token.tokenId,

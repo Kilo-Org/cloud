@@ -207,6 +207,7 @@ type ReadOnlyClientContext = {
   client: pg.Client;
   wireLimit: WireByteLimitHandle;
   remainingMs: () => number | null;
+  destroySocket: () => void;
 };
 
 /**
@@ -231,6 +232,20 @@ async function withReadOnlyClient<R>(options: {
     connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, options.hardBudgetMs),
   });
   let wireLimit: WireByteLimitHandle | null = null;
+  let inTransaction = false;
+  let socketDestroyed = false;
+  const destroySocket = () => {
+    socketDestroyed = true;
+    if (!('connection' in client)) return;
+    const conn: unknown = client.connection;
+    if (conn === null || typeof conn !== 'object' || !('stream' in conn)) return;
+    const stream = conn.stream as PgStreamLike | undefined;
+    try {
+      stream?.destroy?.();
+    } catch {
+      // Ignore teardown errors; `client.end()` closes the client in `finally`.
+    }
+  };
   const hardDeadline = armHardTransportDeadline(client, options.hardBudgetMs);
   const deadlineMs = options.startedAt + options.timeoutMs;
   const remainingMs = (): number | null => {
@@ -246,17 +261,44 @@ async function withReadOnlyClient<R>(options: {
     await client.query(
       `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
     );
+    inTransaction = true;
     if (remainingMs() === null) return { status: 'timeout' };
-    return await options.run({ client, wireLimit, remainingMs });
+    return await options.run({ client, wireLimit, remainingMs, destroySocket });
   } catch (error) {
     return pgErrorResult(error, {
       hardDeadlineFired: hardDeadline.fired(),
       wireTripped: wireLimit?.tripped() ?? false,
     });
   } finally {
-    // Skip ROLLBACK round-trip if past query timeout; closing the socket aborts the RO tx immediately.
-    if (!hardDeadline.fired() && Date.now() - options.startedAt < options.timeoutMs) {
-      await client.query('ROLLBACK').catch(() => undefined);
+    // Only issue ROLLBACK when the transaction actually opened and the transport is still
+    // usable and within budget; bound it with a short timer so cleanup can never hang.
+    const rollbackBudgetMs = remainingMs();
+    if (
+      inTransaction &&
+      !socketDestroyed &&
+      !hardDeadline.fired() &&
+      !(wireLimit?.tripped() ?? false) &&
+      rollbackBudgetMs !== null
+    ) {
+      let rollbackTimer: TimerHandle | undefined;
+      try {
+        await Promise.race([
+          client.query('ROLLBACK'),
+          new Promise<void>(resolve => {
+            rollbackTimer = setTimeout(
+              () => {
+                destroySocket();
+                resolve();
+              },
+              Math.min(rollbackBudgetMs, 1_000)
+            );
+          }),
+        ]);
+      } catch {
+        // Closing the socket below aborts the read-only transaction immediately.
+      } finally {
+        clearTimeout(rollbackTimer);
+      }
     }
     await client.end().catch(() => undefined);
     hardDeadline.disarm();
@@ -339,7 +381,11 @@ async function executeReadOnlyQueryInternal(
     timeoutMs,
     hardBudgetMs,
     maxWireBytes: MAX_QUERY_WIRE_BYTES_IN,
-    run: async ({ client, remainingMs }) => {
+    run: async ({ client, remainingMs, destroySocket }) => {
+      const deadlineBudgetMs = remainingMs();
+      if (deadlineBudgetMs === null) {
+        return { result: { status: 'timeout' } };
+      }
       // Single-shot byte-budgeted SELECT using streaming WindowAgg (`ROWS UNBOUNDED PRECEDING`)
       // plus 1-row `LEAD(1) OVER ()` lookahead over unnamed Extended Query protocol: replaces up
       // to 251 sequential `FETCH 4` round-trips with 1 query while preserving the 256 KiB
@@ -383,7 +429,7 @@ async function executeReadOnlyQueryInternal(
       // Stream rows via an event-only `pg.Query` `'row'` listener so `pg` never accumulates an
       // intermediate raw-row array (`_accumulateRows = false`), wide `>256`-column projections
       // abort on the first RowDescription before buffering rows or tripping the socket cap, and
-      // the socket is destroyed the moment the 2 MB JSON cap trips instead of draining rows.
+      // rows beyond the 2 MB JSON cap are discarded without suppressing later SQL errors.
       let userFieldCount = 0;
       let columns: Array<{ name: string; dataTypeId: number }> | null = null;
       let columnsJson = '[]';
@@ -394,7 +440,6 @@ async function executeReadOnlyQueryInternal(
       let truncated = false;
       let lastRowHasMore = false;
       let hitCap = false;
-      let destroyedForCap = false;
       let earlyOutcome: ExecutedDbQueryInternal | null = null;
 
       const initColumns = (fields: readonly pg.FieldDef[]): boolean => {
@@ -421,22 +466,9 @@ async function executeReadOnlyQueryInternal(
         return true;
       };
 
-      const destroySocket = () => {
-        if (!('connection' in client)) return;
-        const conn: unknown = client.connection;
-        if (conn === null || typeof conn !== 'object' || !('stream' in conn)) return;
-        const stream = conn.stream as PgStreamLike | undefined;
-        try {
-          stream?.destroy?.();
-        } catch {
-          // Ignore teardown errors; `withReadOnlyClient` closes the client in `finally`.
-        }
-      };
-
       const done = Promise.withResolvers<void>();
       let settled = false;
       let queryDeadlineFired = false;
-      let queryDeadlineTimer: TimerHandle | undefined;
       const finishOk = () => {
         if (settled) return;
         settled = true;
@@ -453,23 +485,18 @@ async function executeReadOnlyQueryInternal(
       // `statement_timeout` from the preamble is the backstop): destroy the socket and
       // settle as a timeout instead of pg's `query_timeout`, whose callback wrap would
       // force raw-row accumulation.
-      const deadlineBudgetMs = remainingMs();
-      if (deadlineBudgetMs !== null) {
-        queryDeadlineTimer = setTimeout(() => {
-          queryDeadlineFired = true;
-          destroySocket();
-          finishErr(new Error('Query read timeout'));
-        }, deadlineBudgetMs);
-      }
-      // Stop reading wasted wire rows the moment the JSON cap trips: destroy the socket
-      // and finish as a truncated success instead of draining the server-side wire budget.
-      // The expected socket-close `'error'` is handled exactly like `earlyOutcome` below.
+      const queryDeadlineTimer: TimerHandle = setTimeout(() => {
+        queryDeadlineFired = true;
+        destroySocket();
+        finishErr(new Error('Query read timeout'));
+      }, deadlineBudgetMs);
+      // Mark the response truncated once the JSON cap trips, then drain the already
+      // wire-budgeted statement without retaining further rows (`_accumulateRows` is false)
+      // so any genuine PostgreSQL error or `statement_timeout` arriving later still wins
+      // over truncation rather than reporting a false success.
       const tripCap = () => {
         truncated = true;
         hitCap = true;
-        destroyedForCap = true;
-        destroySocket();
-        finishOk();
       };
       const queryConfig: pg.QueryArrayConfig<unknown[]> = {
         text: boundedSql,
@@ -484,7 +511,7 @@ async function executeReadOnlyQueryInternal(
       // preserving the former callback's error/truncation precedence exactly.
       const queryObj = new pg.Query<unknown[]>(queryConfig);
       queryObj.on('error', err => {
-        if (earlyOutcome !== null || destroyedForCap) {
+        if (earlyOutcome !== null) {
           finishOk();
           return;
         }

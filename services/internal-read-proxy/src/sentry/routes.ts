@@ -21,7 +21,7 @@ import {
   SENTRY_ORG,
   type SentryResponseMetadata,
 } from './client';
-import { createSentryProjections, type Issue as SentryIssueSchema } from './project';
+import { createSentryProjections, type SentryIssueProjection } from './project';
 
 const ORGANIZATION = ['organizations', SENTRY_ORG];
 // Sentry project slugs also require a leading alphanumeric so `_foo`/`-foo` fall back to `org`.
@@ -108,7 +108,7 @@ export function sentryRoutes(
     });
 
   const issueResult = (
-    issue: z.infer<typeof SentryIssueSchema>,
+    issue: SentryIssueProjection,
     { status, durationMs }: SentryResponseMetadata
   ): Extract<InternalReadProxySentryResult, { status: 'ok'; issue: unknown }> => ({
     status,

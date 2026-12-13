@@ -589,9 +589,14 @@ export async function handleRequest(
         .catch(() => undefined);
       const metadataPromise = routeRequest.buildAuditMetadata().catch(() => undefined);
 
-      // Denials do not wait for secret preparation or audit metadata that cannot be used.
+      // Denials return immediately without waiting for unused secret preparation or metadata,
+      // while extending their lifetime via `waitUntil` so a cold `secrets-client` bundle read
+      // owned by this request finishes cleanly instead of stalling subsequent requests.
       const authority = await authorityPromise;
-      if (!authority.ok) return { kind: 'denied', authority };
+      if (!authority.ok) {
+        waitUntil(Promise.all([connectPromise, metadataPromise]));
+        return { kind: 'denied', authority };
+      }
 
       const [connection, requestAttributes] = await Promise.all([connectPromise, metadataPromise]);
       const dispatch: PreparedDispatch =

@@ -24,6 +24,7 @@ import { r2Routes } from './r2/routes';
 import { sentryRoutes } from './sentry/routes';
 import type { AuthenticateTokenOutcome } from './token-ledger';
 import { sha256Hex } from './token-ledger';
+import { utf8ByteLength } from './upstream';
 
 /** Request metadata every `query.*` audit event of a route carries after `operation`. */
 export type RouteAuditMetadata = AuditEvent['data']['attributes'];
@@ -198,7 +199,7 @@ function dbRoute<Body extends { sql: string }>(
         async buildAuditMetadata() {
           return {
             sqlSha256: await sha256Hex(body.sql),
-            sqlLength: ENCODER.encode(body.sql).byteLength,
+            sqlLength: utf8ByteLength(body.sql),
             sqlPreview: getAnalyzed().preview,
           };
         },

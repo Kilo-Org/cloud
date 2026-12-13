@@ -129,70 +129,85 @@ export default function AdminReadProxyPage() {
     toast.error(err.message);
   };
 
-  const mintMutation = useMutation(
-    trpc.admin.readProxy.mintToken.mutationOptions({
-      onSuccess: (result, variables) => {
-        setMutationStepUpRequired(false);
-        // Merge only the authoritative token summary into the cached list; the bearer
-        // token (`result.token`) goes solely to the reveal dialog below, never the cache.
-        // Fall back to invalidation when no cached list exists to merge into.
-        const cached = queryClient.getQueryData<TokenListData>(listTokensKey);
-        if (cached === undefined) {
-          invalidate();
-        } else {
-          queryClient.setQueryData<TokenListData>(listTokensKey, {
-            tokens: [
-              ...cached.tokens.filter(token => token.tokenId !== result.summary.tokenId),
-              result.summary,
-            ],
-          });
-        }
+  const { mutationKey: mintMutationKey, mutationFn: rawMintToken } =
+    trpc.admin.readProxy.mintToken.mutationOptions();
+  type MintVariables = Parameters<NonNullable<typeof rawMintToken>>[0];
+  const mintMutation = useMutation({
+    mutationKey: mintMutationKey,
+    // Keep the one-time bearer token strictly in ephemeral React state: strip `token` before
+    // returning so TanStack Query's mutation cache only ever retains the token summary.
+    mutationFn: async (variables: MintVariables, context) => {
+      if (!rawMintToken) {
+        throw new Error('Mint mutation is unavailable.');
+      }
+      const result = await rawMintToken(variables, context);
+      const [firstBucket] = result.summary.allowedBuckets ?? [];
+      setRevealed({
+        token: result.token,
+        service: variables.service ?? 'db',
+        ...(firstBucket === undefined ? {} : { firstBucket }),
+      });
+      return { summary: result.summary };
+    },
+    onSuccess: async result => {
+      setMutationStepUpRequired(false);
+      // Cancel any in-flight list refresh so an older response cannot overwrite this merge.
+      await queryClient.cancelQueries({ queryKey: listTokensKey });
+      let merged = false;
+      queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
+        if (cached === undefined) return cached;
+        merged = true;
+        return {
+          // Prepend newest token first to match the server's `createdAt DESC` order.
+          tokens: [
+            result.summary,
+            ...cached.tokens.filter(token => token.tokenId !== result.summary.tokenId),
+          ],
+        };
+      });
+      if (!merged) invalidate();
+      setMintOpen(false);
+      setLabel('');
+      setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
+      setAllowedBuckets([]);
+      setCopiedToken(false);
+      setCopiedCmd(false);
+      setClipboardError(null);
+      toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
+    },
+    onError: err => {
+      if (err.message === 'uts_step_up_required') {
         setMintOpen(false);
-        setLabel('');
-        setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
-        setAllowedBuckets([]);
-        const [firstBucket] = result.summary.allowedBuckets ?? [];
-        setRevealed({
-          token: result.token,
-          service: variables.service ?? 'db',
-          ...(firstBucket === undefined ? {} : { firstBucket }),
-        });
-        setCopiedToken(false);
-        setCopiedCmd(false);
-        setClipboardError(null);
-        toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
-      },
-      onError: err => {
-        if (err.message === 'uts_step_up_required') {
-          setMintOpen(false);
-        }
-        handleMutationError(err);
-      },
-    })
-  );
+      }
+      handleMutationError(err);
+    },
+  });
 
   const revokeMutation = useMutation(
     trpc.admin.readProxy.revokeToken.mutationOptions({
-      onSuccess: (_result, variables) => {
+      onSuccess: async (_result, variables) => {
         setMutationStepUpRequired(false);
-        // Patch only the revoked token's `revokedAt` in the cached list; fall back to
-        // invalidation when the cache is absent or holds no active copy of this token.
-        const cached = queryClient.getQueryData<TokenListData>(listTokensKey);
-        if (
-          cached === undefined ||
-          !cached.tokens.some(
-            token => token.tokenId === variables.tokenId && token.revokedAt === null
-          )
-        ) {
-          invalidate();
-        } else {
-          const revokedAt = new Date().toISOString();
-          queryClient.setQueryData<TokenListData>(listTokensKey, {
+        // Cancel any in-flight list refresh so an older response cannot restore an active row.
+        await queryClient.cancelQueries({ queryKey: listTokensKey });
+        let patched = false;
+        const revokedAt = new Date().toISOString();
+        queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
+          if (
+            cached === undefined ||
+            !cached.tokens.some(
+              token => token.tokenId === variables.tokenId && token.revokedAt === null
+            )
+          ) {
+            return cached;
+          }
+          patched = true;
+          return {
             tokens: cached.tokens.map(token =>
               token.tokenId === variables.tokenId ? { ...token, revokedAt } : token
             ),
-          });
-        }
+          };
+        });
+        if (!patched) invalidate();
         toast.success('Token revoked immediately.');
       },
       onError: handleMutationError,

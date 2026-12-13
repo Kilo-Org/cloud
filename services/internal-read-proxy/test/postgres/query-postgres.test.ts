@@ -406,6 +406,18 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         );
       }
 
+      // Error precedence after JSON-cap hit: a genuine PostgreSQL error raised on a later
+      // row after crossing the 2 MiB cap must still fail as `query_error`, never return a
+      // false-success truncated result.
+      const lateError = await executeReadOnlyQueryEncoded(connStr, {
+        sql: "SELECT g, repeat('a', 180000) AS payload, 1 / CASE WHEN g = 20 THEN 0 ELSE 1 END AS guard FROM generate_series(1, 20) AS g",
+        maxRows: 20,
+      });
+      expect(lateError.result.status).toBe('query_error');
+      if (lateError.result.status === 'query_error') {
+        expect(lateError.result.code).toBe('22012');
+      }
+
       // Round-trip proof: a 1,000-row query uses exactly 3 client.query exchanges (preamble,
       // single WindowAgg SELECT, ROLLBACK) instead of 254 cursor FETCH exchanges.
       const origQuery = pg.Client.prototype.query;

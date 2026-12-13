@@ -14,10 +14,11 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { Event } from '../../src/sentry/project';
+import { createSentryProjections } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
+const Event = createSentryProjections().Event;
 const CONFIG = readConfig(env);
 const TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
 const UPSTREAM_TOKEN = ['sntrys', 'synthetic-only'].join('_');
@@ -1184,7 +1185,8 @@ describe('Sentry internal read proxy', () => {
     });
     expect(JSON.stringify(parsed)).not.toContain('private-fixture');
 
-    const bare = Event.parse({ eventID: EVENT_ID });
+    const eventProjection = createSentryProjections().Event;
+    const bare = eventProjection.parse({ eventID: EVENT_ID });
     expect(bare).toMatchObject({ eventID: EVENT_ID });
     expect(bare.tags).toBeUndefined();
     expect(bare.message).toBeUndefined();
@@ -1193,7 +1195,7 @@ describe('Sentry internal read proxy', () => {
     expect(bare.stacktrace).toBeUndefined();
     expect(bare.threads).toBeUndefined();
 
-    const requestOnly = Event.parse({
+    const requestOnly = eventProjection.parse({
       eventID: EVENT_ID,
       entries: [{ type: 'request', data: { cookies: 'private-fixture' } }],
     });
@@ -1202,6 +1204,18 @@ describe('Sentry internal read proxy', () => {
     expect(requestOnly.stacktrace).toBeUndefined();
     expect(requestOnly.threads).toBeUndefined();
     expect(JSON.stringify(requestOnly)).not.toContain('private-fixture');
+
+    // Release redaction must run the conditional second credential pass even when SECRET_HINT
+    // does not match (e.g. `code` or a Bearer token glued immediately after a DSN).
+    const releaseProjection = createSentryProjections().Release;
+    expect(releaseProjection.parse({ version: 'v?code="abc"tail' }).version).toBe(
+      'v?code=[secret]'
+    );
+    expect(
+      releaseProjection.parse({
+        version: 'https://deadbeef@o1.ingest.sentry.io/12345Bearer myval',
+      }).version
+    ).toBe('[secret]Bearer [secret]');
   });
 
   it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {

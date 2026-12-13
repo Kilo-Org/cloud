@@ -1109,10 +1109,12 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     reason: string;
     /**
      * Fresh workflow token minted by the caller for this retry. The token the
-     * original dispatch stored expires one hour after that dispatch, so the
-     * retry must carry its own.
+     * original dispatch stored expires one hour after that dispatch, so a retry
+     * must carry its own. Absent only for a web release that predates the field:
+     * the stored token is used then, so a rollout keeps retries that can still run.
+     * Remove the fallback after every web deployment sends the field.
      */
-    authToken: string;
+    authToken?: string;
     retryAttemptId?: string;
   }): Promise<boolean> {
     await this.loadState();
@@ -1155,7 +1157,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
     const started = await retryStub.start({
       reviewId: retryState.reviewId,
       attemptId: params.retryAttemptId,
-      authToken: params.authToken,
+      authToken: params.authToken ?? retryState.authToken,
       sessionInput: retryState.sessionInput,
       owner: retryState.owner,
       skipBalanceCheck: retryState.skipBalanceCheck,

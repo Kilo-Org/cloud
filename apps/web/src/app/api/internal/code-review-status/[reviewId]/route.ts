@@ -2068,7 +2068,18 @@ export async function POST(
                 return NextResponse.json({ success: true, retried: false, skipped: 'superseded' });
               }
 
-              const retryOwner = await getTerminalOwnerResolution();
+              // A thrown owner lookup must take the same no-token path as a missing
+              // owner or a failed mint: no dispatch, and a known reason on the review.
+              const retryOwner = await getTerminalOwnerResolution().catch((error: unknown) => {
+                warnExceptInTest(
+                  '[code-review-status] Retry owner lookup failed; retry not dispatched',
+                  {
+                    reviewId,
+                    error: error instanceof Error ? error.message : String(error),
+                  }
+                );
+                return undefined;
+              });
               const retryAuthToken =
                 retryOwner?.canDispatch === true
                   ? await mintRetryWorkflowToken(reviewId, retryOwner.owner)

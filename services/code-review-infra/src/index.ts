@@ -220,16 +220,39 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
 
   // The caller mints a fresh workflow token for every retry: the token minted for
   // the original dispatch expires one hour after that dispatch, so a retry that
-  // starts later would fail at prepareSession with 401.
-  const authToken = body.authToken;
-  if (!authToken) {
-    return c.json({ error: 'Missing required field: authToken' }, 400);
+  // starts later would fail at prepareSession with 401. A web release that predates
+  // this field omits it entirely during a rollout; only that case falls back to the
+  // stored token, so worker-first deployment does not drop retries that can still
+  // run. An empty or non-string value is a malformed request, never a fallback.
+  let freshAuthToken: string | undefined;
+  const authToken: unknown = body.authToken;
+  if (authToken !== undefined) {
+    if (typeof authToken !== 'string' || authToken.length === 0) {
+      console.warn(
+        '[POST /reviews/:reviewId/retry-fresh] Rejected retry with an invalid workflow token',
+        {
+          event: 'retry_fresh_auth_token_invalid',
+          reviewId,
+        }
+      );
+      return c.json({ error: 'Invalid field: authToken' }, 400);
+    }
+    freshAuthToken = authToken;
+  } else {
+    console.warn(
+      '[POST /reviews/:reviewId/retry-fresh] Retry has no workflow token; using the stored token',
+      {
+        event: 'retry_fresh_auth_token_missing_fallback',
+        reviewId,
+      }
+    );
   }
 
   console.log('[POST /reviews/:reviewId/retry-fresh] Retrying review with fresh session', {
     reviewId,
     reason,
     sessionId: body.sessionId,
+    authTokenSource: freshAuthToken === undefined ? 'stored' : 'request',
   });
 
   const failedId = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(
@@ -238,7 +261,7 @@ app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
   const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(failedId).retryFreshAfterInfraFailure({
     sessionId: body.sessionId,
     reason,
-    authToken,
+    authToken: freshAuthToken,
     retryAttemptId: body.retryAttemptId,
   });
 

@@ -4383,6 +4383,112 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
         expect.objectContaining({ terminalReason: 'sandbox_error' })
       );
     });
+
+    it('skips the retry and records a known reason when the owner lookup throws', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-owner-lookup',
+        cliSessionId: 'ses_owner_lookup',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          status: 'running',
+          session_id: retryFlow.sessionId,
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      // The organisation bot lookup fails once; the later dispatch check reads it again.
+      mockGetBotUserId
+        .mockRejectedValueOnce(new Error('bot lookup unavailable'))
+        .mockResolvedValue(null);
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockMintRetryWorkflowToken).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: retryFlow.retryAttemptId,
+          status: 'failed',
+          terminalReason: 'sandbox_error',
+        })
+      );
+      // The callback carried no terminal reason; the review must not end with NULL.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'sandbox_error' })
+      );
+    });
+
+    it('records the retry attempt terminal outcome on the parent review', async () => {
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({ status: 'running', session_id: 'agent-retry-outcome' })
+      );
+      mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
+        makeAttempt({
+          id: '00000000-0000-0000-0000-000000000513',
+          status: 'failed',
+          session_id: 'agent-retry-outcome',
+          cli_session_id: 'ses_retry_outcome',
+          retry_reason: 'infra_failure',
+          retry_of_attempt_id: '00000000-0000-0000-0000-000000000512',
+        })
+      );
+      mockGetLatestCodeReviewAttempt.mockResolvedValue(
+        makeAttempt({
+          id: '00000000-0000-0000-0000-000000000513',
+          status: 'failed',
+          session_id: 'agent-retry-outcome',
+          cli_session_id: 'ses_retry_outcome',
+          retry_reason: 'infra_failure',
+          retry_of_attempt_id: '00000000-0000-0000-0000-000000000512',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: 'agent-retry-outcome',
+          kiloSessionId: 'ses_retry_outcome',
+          errorMessage: 'Model request timed out',
+          terminalReason: 'timeout',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
+      expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      // The review keeps the reason the retry attempt actually ended with.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({
+          errorMessage: 'Model request timed out',
+          terminalReason: 'timeout',
+        })
+      );
+    });
   });
 
   describe('best-effort terminal gate publication', () => {

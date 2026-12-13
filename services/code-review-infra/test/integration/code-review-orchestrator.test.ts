@@ -1096,7 +1096,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
   });
 
-  it('retry-fresh dispatches with the fresh token after the stored dispatch token expired', async () => {
+  it('retry-fresh dispatches with the fresh token after the stored token expired and reports the retry outcome', async () => {
     const reviewId = crypto.randomUUID();
     const failedAttemptId = crypto.randomUUID();
     const retryAttemptId = crypto.randomUUID();
@@ -1132,7 +1132,9 @@ describe('CodeReviewOrchestrator recovery', () => {
         });
       }
       if (url.includes('/trpc/initiateFromKilocodeSessionV2')) {
-        return trpcSuccess({ executionId: 'exec-retry-fresh', status: 'running' });
+        // The retry starts, then its session fails terminally. A plain error is not
+        // retried again, and it maps to the known `timeout` terminal reason.
+        throw new Error('Model request timed out');
       }
       return new Response('unexpected fetch', { status: 500 });
     });
@@ -1181,46 +1183,151 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(new Headers(prepareCall?.[1]?.headers).get('Authorization')).toBe(
       `Bearer ${freshRetryToken}`
     );
+
+    // The retry's own outcome is reported for the retry attempt, which is the row the
+    // status receiver uses to record the result on the parent review.
     await expect(retryStub.status()).resolves.toMatchObject({
       reviewId,
       attemptId: retryAttemptId,
-      status: 'running',
+      status: 'failed',
+      terminalReason: 'timeout',
       sessionId: 'agent-retry-fresh',
       cliSessionId: 'ses_retry_fresh',
     });
+    const statusCalls = fetchMock.mock.calls
+      .filter(([request]) => String(request).includes('/api/internal/code-review-status/'))
+      .map(([request, init]) => ({
+        url: String(request),
+        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
+      }));
+    const terminalCall = statusCalls.find(call => call.body.status === 'failed');
+    expect(terminalCall?.url).toContain(`attemptId=${retryAttemptId}`);
+    expect(terminalCall?.body).toMatchObject({
+      status: 'failed',
+      terminalReason: 'timeout',
+    });
   });
 
-  it('retry-fresh refuses a retry request with no workflow token', async () => {
+  it('retry-fresh rejects an invalid workflow token without dispatching', async () => {
     const reviewId = crypto.randomUUID();
     const failedAttemptId = crypto.randomUUID();
     const retryAttemptId = crypto.randomUUID();
     const failedStub = getReviewStub(`${reviewId}:${failedAttemptId}`);
     const fetchMock = vi.fn(async () => new Response('unexpected fetch', { status: 500 }));
     globalThis.fetch = fetchMock;
+    const warnMock = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await runInDurableObject(failedStub, async (_instance: CodeReviewOrchestrator, state) => {
-      await state.storage.put(
-        'state',
-        codeReview({ reviewId, attemptId: failedAttemptId, authToken: 'expired-token' })
+    try {
+      await runInDurableObject(failedStub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put(
+          'state',
+          codeReview({ reviewId, attemptId: failedAttemptId, authToken: 'stored-token' })
+        );
+      });
+
+      const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: 'agent-old',
+          reason: 'Wrapper failed',
+          failedAttemptId,
+          retryAttemptId,
+          authToken: '',
+        }),
+      });
+
+      expect(response.status).toBe(400);
+      await expect(response.json()).resolves.toEqual({ error: 'Invalid field: authToken' });
+      expect(warnMock).toHaveBeenCalledWith(
+        expect.stringContaining('invalid workflow token'),
+        expect.objectContaining({
+          event: 'retry_fresh_auth_token_invalid',
+          reviewId,
+        })
       );
-    });
+      // The failed attempt is left untouched, and no retry attempt is started.
+      await expect(storedReview(failedStub)).resolves.toMatchObject({ authToken: 'stored-token' });
+      expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
+    } finally {
+      warnMock.mockRestore();
+    }
+  });
 
-    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        sessionId: 'agent-old',
-        reason: 'Wrapper failed',
-        failedAttemptId,
-        retryAttemptId,
-      }),
+  it('retry-fresh falls back to the stored token when an older caller sends none', async () => {
+    const reviewId = crypto.randomUUID();
+    const failedAttemptId = crypto.randomUUID();
+    const retryAttemptId = crypto.randomUUID();
+    const failedStub = getReviewStub(`${reviewId}:${failedAttemptId}`);
+    // A web release that predates the authToken field omits it. The stored token is
+    // used so a worker-first rollout does not drop a retry that can still run.
+    const storedToken = workflowTokenExpiringAt(Math.floor(Date.now() / 1000) + 600);
+    const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent-retry-fallback',
+          kiloSessionId: 'ses_retry_fallback',
+        });
+      }
+      if (url.includes('/trpc/initiateFromKilocodeSessionV2')) {
+        return trpcSuccess({ executionId: 'exec-retry-fallback', status: 'running' });
+      }
+      return new Response('unexpected fetch', { status: 500 });
     });
+    globalThis.fetch = fetchMock;
+    const warnMock = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toEqual({ error: 'Missing required field: authToken' });
-    // The failed attempt is left untouched, and no retry attempt is started.
-    await expect(storedReview(failedStub)).resolves.toMatchObject({ authToken: 'expired-token' });
-    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
+    try {
+      await runInDurableObject(failedStub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put(
+          'state',
+          codeReview({
+            reviewId,
+            attemptId: failedAttemptId,
+            authToken: storedToken,
+            status: 'failed',
+            terminalReason: 'wrapper_failed',
+          })
+        );
+      });
+
+      const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: 'agent-old',
+          reason: 'Wrapper failed',
+          failedAttemptId,
+          retryAttemptId,
+        }),
+      });
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toMatchObject({ success: true, reviewId });
+      expect(warnMock).toHaveBeenCalledWith(
+        expect.stringContaining('using the stored token'),
+        expect.objectContaining({
+          event: 'retry_fresh_auth_token_missing_fallback',
+          reviewId,
+        })
+      );
+
+      const retryStub = getReviewStub(`${reviewId}:${retryAttemptId}`);
+      await expect(storedReview(retryStub)).resolves.toMatchObject({ authToken: storedToken });
+
+      const ranRetry = await runDurableObjectAlarm(retryStub);
+      expect(ranRetry).toBe(true);
+      const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
+      expect(new Headers(prepareCall?.[1]?.headers).get('Authorization')).toBe(
+        `Bearer ${storedToken}`
+      );
+    } finally {
+      warnMock.mockRestore();
+    }
   });
 
   it('retry-fresh ignores mismatched sessions', async () => {

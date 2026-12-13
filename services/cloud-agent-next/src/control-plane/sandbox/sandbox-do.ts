@@ -757,6 +757,70 @@ const workspaceStopSchema = z.object({
 });
 
 type WorkspaceStop = z.infer<typeof workspaceStopSchema>;
+
+/**
+ * The v1 workspace stop: the one stop in flight, the stored stop record and the reconnect retry
+ * of a disconnected allocation. A bumped epoch tells a late result of an older stop from the
+ * current one.
+ */
+function createWorkspaceStopState(storage: DurableObjectStorage) {
+  let flight: Promise<boolean> | null = null;
+  const read = async (): Promise<WorkspaceStop> => {
+    const parsed = workspaceStopSchema.safeParse(await storage.get<unknown>(WORKSPACE_STOP_KEY));
+    return parsed.success ? parsed.data : { epoch: 0, at: 0 };
+  };
+  return {
+    /** True from the start of a stop until its tail has run on the queue. */
+    inFlight: () => flight !== null,
+    read,
+    /**
+     * Starts a new stop epoch at `at`. The retained disk stays unless the stop retained another.
+     */
+    async bumpEpoch(
+      at: number,
+      retainedDisk?: WorkspaceStop['retainedDisk']
+    ): Promise<WorkspaceStop> {
+      const previous = await read();
+      const stop = {
+        ...previous,
+        epoch: previous.epoch + 1,
+        at,
+        ...(retainedDisk === undefined ? {} : { retainedDisk }),
+      };
+      await storage.put(WORKSPACE_STOP_KEY, stop);
+      return stop;
+    },
+    /**
+     * Returns the stop in flight, whatever the caller asked for, or starts `run`. The flight ends
+     * when `run` calls `settle`, which it does on the queue before rearming the alarm, since the
+     * alarm time depends on it. A run that never settles keeps the flight.
+     */
+    join(run: (settle: () => void) => Promise<boolean>): Promise<boolean> {
+      if (flight !== null) return flight;
+      const started = run(() => {
+        flight = null;
+      });
+      flight = started;
+      return started;
+    },
+    /** The retry of an expired reconnect window, if it is for this exact disconnection. */
+    reconnectRetry(state: AllocationState): WorkspaceReconnectRetry | undefined {
+      const retry = storage.kv.get<WorkspaceReconnectRetry>(WORKSPACE_RECONNECT_RETRY_KEY);
+      if (
+        retry?.allocationId === state.allocationId &&
+        retry.connectionId === state.connectionId &&
+        retry.providerRef === state.providerRef &&
+        retry.lastFrameAt === state.lastFrameAt
+      )
+        return retry;
+      return undefined;
+    },
+    setReconnectRetry(retry: WorkspaceReconnectRetry | null): void {
+      if (retry === null) storage.kv.delete(WORKSPACE_RECONNECT_RETRY_KEY);
+      else storage.kv.put<WorkspaceReconnectRetry>(WORKSPACE_RECONNECT_RETRY_KEY, retry);
+    },
+  };
+}
 const COMMAND_FAILURE_NOTE_KEY_PREFIX = 'command_failure_note:';
 
 type PendingCommandFailureNote = { attemptId: string; note: string };
@@ -1336,7 +1400,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     generation: string;
     cloneAuthorizedUntil: number;
   } | null = null;
-  private workspaceStopFlight: Promise<boolean> | null = null;
   private workspaceLeaseFlight: {
     allocationId: string;
     renew: boolean;
@@ -1417,10 +1480,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
 
   /**
-   * Stand-ins for the owners that still live in this class. Each holds the questions its owner
-   * answers once it is a module, answered by today's private methods, and goes with the move that
-   * brings that owner. Every answer reads the fields when it is called: init, launch and tests
-   * replace the provider after construction.
+   * The owners, by name. `stop` is the stop owner's own state; the others are stand-ins for owners
+   * that still live in this class. A stand-in holds the questions its owner answers once it is a
+   * module, answered by today's private methods, and goes with the move that brings that owner.
+   * Every answer reads the fields when it is called: init, launch and tests replace the provider
+   * after construction.
    */
   private readonly owners = {
     allocation: {
@@ -1490,9 +1554,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     launch: {
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
     },
-    // The process API also asks these three; the stop state (step 9), the io move and the
-    // workspace-spec functions replace them.
-    stop: { inFlight: () => this.workspaceStopFlight !== null },
+    stop: createWorkspaceStopState(this.ctx.storage),
+    // The process API also asks these two; each goes when its owner becomes a module.
     io: {
       request: (
         frame: ControlPlaneSandboxRequestFrame,
@@ -1623,7 +1686,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             this.workspacePrepareFlight?.generation !== workspace.allocationGeneration)
         )
           throw new Error('The workspace has no active preparation');
-        if (this.workspaceStopFlight !== null) throw new Error('The workspace is stopping');
+        if (this.owners.stop.inFlight()) throw new Error('The workspace is stopping');
       }
       if (state.kind === 'stopped') {
         const workspace = this.workspaceSpec();
@@ -1956,7 +2019,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async captureIdleWorkspaceSnapshot(): Promise<void> {
     const provider = this.provider.workspaceSnapshots;
-    if (!provider?.capture || this.workspaceSnapshotCapturePending || this.workspaceStopFlight)
+    if (!provider?.capture || this.workspaceSnapshotCapturePending || this.owners.stop.inFlight())
       return;
     const capture = new AbortController();
     this.workspaceSnapshotCapturePending = capture;
@@ -2031,20 +2094,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const stopped = await this.stopWorkspaceSandbox();
       if (!stopped.stopRequested)
         throw new Error(stopped.error?.message ?? 'The workspace could not stop');
-      const stop = await this.readWorkspaceStop();
+      const stop = await this.owners.stop.read();
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     }
     return this.enqueue(async () => {
-      const previous = await this.readWorkspaceStop();
+      const previous = await this.owners.stop.read();
       // A retried Stop reuses its epoch; it must not cancel newer work.
       const alreadyStopped = previous.epoch > 0 && parsed.requestedAt <= previous.at;
-      const stop: WorkspaceStop = alreadyStopped
+      const stop = alreadyStopped
         ? previous
-        : {
-            epoch: previous.epoch + 1,
-            at: Math.max(previous.at, parsed.requestedAt, Date.now()),
-          };
-      if (!alreadyStopped) await this.writeWorkspaceStop(stop);
+        : await this.owners.stop.bumpEpoch(Math.max(previous.at, parsed.requestedAt, Date.now()));
       const startedBeforeStop = (route: RouteRecord) =>
         route.state === 'failed' ||
         (route.attemptDeadlineAt > 0 &&
@@ -2085,16 +2144,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     });
-  }
-
-  private async readWorkspaceStop(): Promise<WorkspaceStop> {
-    const stored = await this.ctx.storage.get<unknown>(WORKSPACE_STOP_KEY);
-    const parsed = workspaceStopSchema.safeParse(stored);
-    return parsed.success ? parsed.data : { epoch: 0, at: 0 };
-  }
-
-  private async writeWorkspaceStop(stop: WorkspaceStop): Promise<void> {
-    await this.ctx.storage.put(WORKSPACE_STOP_KEY, stop);
   }
 
   private pendingWorkspaceStopKey(sessionId: string): string {
@@ -2380,7 +2429,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const state = await this.readAllocation();
       const route = await readRoute(this.db, parsed.sessionId);
       const routes = await listRoutes(this.db);
-      const stop = await this.readWorkspaceStop();
+      const stop = await this.owners.stop.read();
       return {
         sessionId: parsed.sessionId,
         view: await this.withContainer(
@@ -3107,7 +3156,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.requiresSandboxV1() &&
       (frame.type === 'worktree.git' || frame.type.startsWith('terminal.'))
     ) {
-      if (!this.workspaceMutable() || this.workspaceStopFlight !== null)
+      if (!this.workspaceMutable() || this.owners.stop.inFlight())
         return {
           error: controlRequestFailure('not_ready', 'The workspace is not available', true),
         };
@@ -4682,7 +4731,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
               COMPUTE_ADMISSION_CHECK_KEY,
               event.at + COMPUTE_ADMISSION_RETRY_MS
             );
-            if (this.workspaceStopFlight === null)
+            if (!this.owners.stop.inFlight())
               this.ctx.waitUntil(this.recheckWorkspaceLease(previous));
           }
           if (this.workspaceIdleDue(previous, event.at))
@@ -4922,7 +4971,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       publishGrant: route => this.publishRouteGrant(route),
       announceRestart: (route, lostAttemptId) => {
         // The stop epoch as of publishing the attempt: the read starts before any later Stop.
-        const stopEpoch = this.readWorkspaceStop().then(stop => stop.epoch);
+        const stopEpoch = this.owners.stop.read().then(stop => stop.epoch);
         const announcement = this.announceRestartedAttempt(
           route,
           lostAttemptId,
@@ -4943,8 +4992,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     intent?: { stopEpoch?: number; intentAt?: number; profileId?: string }
   ): Promise<ControlPlaneRouteView> {
     // Stale preparation (work created before the Stop) must not revive the sandbox.
-    const stop = await this.readWorkspaceStop();
-    if (!this.workspaceMutable() || this.workspaceStopFlight !== null)
+    const stop = await this.owners.stop.read();
+    if (!this.workspaceMutable() || this.owners.stop.inFlight())
       return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
     if (
       stop.epoch > 0 &&
@@ -5505,7 +5554,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async runDeliver(
     payload: ControlPlaneDeliverPayload
   ): Promise<ControlPlaneDeliverResult> {
-    if (!this.workspaceMutable() || this.workspaceStopFlight !== null) return 'not_ready';
+    if (!this.workspaceMutable() || this.owners.stop.inFlight()) return 'not_ready';
     const state = await this.readAllocation();
     if (state.kind !== 'connected') return 'not_ready';
     if (this.requiresSandboxV1()) {
@@ -6193,10 +6242,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     frame: ControlPlaneWrapperFrame,
     expectedAllocationId?: string
   ): Promise<ControlPlaneDispatchResult> {
-    if (
-      !this.workspaceMutable() ||
-      (this.workspaceStopFlight !== null && frame.type !== 'session.abort')
-    )
+    if (!this.workspaceMutable() || (this.owners.stop.inFlight() && frame.type !== 'session.abort'))
       return 'not_connected';
     const state = await this.readAllocation();
     if (expectedAllocationId !== undefined && state.allocationId !== expectedAllocationId)
@@ -7157,7 +7203,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (
         workspaceOwned &&
         (this.workspaceSpec()?.desiredState !== 'ready' ||
-          this.workspaceStopFlight !== null ||
+          this.owners.stop.inFlight() ||
           sendRoute.attemptDeadlineAt <= Date.now())
       )
         return null;
@@ -7929,7 +7975,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
         const verifiedDisk =
           retainedWorkspace && this.requiresSandboxV1()
-            ? (await this.readWorkspaceStop()).retainedDisk
+            ? (await this.owners.stop.read()).retainedDisk
             : undefined;
         const retainedAvailable =
           retainedWorkspace &&
@@ -7978,7 +8024,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           const afterPreflight = await this.readAllocation();
           if (
             !this.workspaceMutable() ||
-            this.workspaceStopFlight !== null ||
+            this.owners.stop.inFlight() ||
             afterPreflight.kind !== 'creating' ||
             afterPreflight.allocationId !== allocationId
           )
@@ -8405,7 +8451,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         clearWorkspaceSnapshotAllocation(this.db);
         return;
       }
-      const stop = this.requiresSandboxV1() ? await this.readWorkspaceStop() : undefined;
+      const stop = this.requiresSandboxV1() ? await this.owners.stop.read() : undefined;
       const previous = readWorkspaceSnapshotAllocation(this.db);
       const retainedAllocationId = stop?.retainedDisk?.allocationId;
       const restore = retainedWorkspaceRestore(previous, owner, retainedAllocationId);
@@ -8853,7 +8899,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         timers: () => this.sandboxTimers(),
         enqueue: task => this.enqueue(task),
         readAllocation: () => this.readAllocation(),
-        workspaceAcceptsLaunch: () => this.workspaceMutable() && this.workspaceStopFlight === null,
+        workspaceAcceptsLaunch: () => this.workspaceMutable() && !this.owners.stop.inFlight(),
         stopRef: (ref, allocationId) => this.stopRef(ref, allocationId),
         startSnapshotRetry: (allocationId, createDeadlineAt, step) =>
           this.startSnapshotRetry(allocationId, createDeadlineAt, step),
@@ -9192,7 +9238,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     let confirmed = false;
     let verifiedStopEpoch: number | undefined;
     try {
-      const stop = await this.readWorkspaceStop();
+      const stop = await this.owners.stop.read();
       const retained = this.provider.retainedWorkspace;
       const verifiedDisk = stop.retainedDisk;
       const verified =
@@ -9222,7 +9268,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.enqueue(async () => {
       if (
         verifiedStopEpoch !== undefined &&
-        (await this.readWorkspaceStop()).epoch !== verifiedStopEpoch
+        (await this.owners.stop.read()).epoch !== verifiedStopEpoch
       )
         return;
       await this.applyEvent({
@@ -10690,7 +10736,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const workspaceOwned = this.requiresSandboxV1() && this.workspaceMutable();
     if (workspaceOwned && this.workspaceComputeIsDurable() && state.kind === 'disconnected') {
       const reconnectAt = this.workspaceReconnectAt(state);
-      return reconnectAt !== null && this.workspaceStopFlight !== null
+      return reconnectAt !== null && this.owners.stop.inFlight()
         ? Date.now() + this.sandboxTimers().providerStopAttemptMs
         : reconnectAt;
     }
@@ -10701,7 +10747,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ? Infinity
           : state.lastFrameAt + this.sandboxTimers().heartbeatMs;
       const idleAt =
-        state.lastActivityAt === null || this.workspaceStopFlight !== null
+        state.lastActivityAt === null || this.owners.stop.inFlight()
           ? Infinity
           : state.lastActivityAt + idleMs > Date.now()
             ? state.lastActivityAt + idleMs
@@ -11070,7 +11116,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             state.connectionId !== expected.connectionId
           )
             return 'connection_changed';
-          if (this.workspaceStopFlight !== null) return 'workspace_stopping';
+          if (this.owners.stop.inFlight()) return 'workspace_stopping';
           if (frame.type === 'sandbox.process.start') {
             const record = readSandboxProcess(this.db, frame.processId);
             if (record?.status !== 'starting' || record.allocationGeneration !== state.allocationId)
@@ -11238,7 +11284,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const current = this.requireLiveWorkspace();
       const state = await this.readAllocation();
       if (
-        this.workspaceStopFlight !== null ||
+        this.owners.stop.inFlight() ||
         state.kind === 'stopping' ||
         (this.requiresSandboxV1() && state.unconfirmedProviderRef !== null)
       )
@@ -11459,7 +11505,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             current.specRevision !== input.spec.specRevision ||
             current.prepareAttempt !== input.attempt ||
             current.allocationGeneration !== input.generation ||
-            this.workspaceStopFlight !== null
+            this.owners.stop.inFlight()
           )
             return 'prepare_superseded';
           if (Date.now() >= input.deadlineAt) return 'prepare_timeout';
@@ -11576,7 +11622,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * this, so an eviction cannot leave a stop request undelivered.
    */
   private reconcileWorkspaceProcessSignals(state: AllocationState): void {
-    if (!this.workspaceMutable() || this.workspaceStopFlight !== null) return;
+    if (!this.workspaceMutable() || this.owners.stop.inFlight()) return;
     const socket = this.boundWrapperSocket(state);
     const now = Date.now();
     for (const record of pendingSandboxProcessSignals(this.db)) {
@@ -11639,13 +11685,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async commitWorkspaceStop(retainedDisk?: WorkspaceStop['retainedDisk']): Promise<void> {
     abandonSandboxProcesses(this.db);
     markWorkspaceStopped(this.db);
-    const stop = await this.readWorkspaceStop();
-    await this.writeWorkspaceStop({
-      ...stop,
-      epoch: stop.epoch + 1,
-      at: Date.now(),
-      ...(retainedDisk === undefined ? {} : { retainedDisk }),
-    });
+    await this.owners.stop.bumpEpoch(Date.now(), retainedDisk);
     await this.applyEvent({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' });
   }
 
@@ -11724,8 +11764,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           !this.provider.retainedWorkspace?.stopVerified
         )
           return { kind: 'refused' as const };
-        const stop = await this.readWorkspaceStop();
-        const disk = stop.retainedDisk;
+        const disk = (await this.owners.stop.read()).retainedDisk;
         const current = readWorkspaceSnapshotAllocation(this.db);
         if (
           state.kind !== 'stopped' ||
@@ -11737,7 +11776,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return { kind: 'refused' as const };
         const at = Date.now();
         // A late result from the old stop ladder must not settle this retry.
-        await this.writeWorkspaceStop({ ...stop, epoch: stop.epoch + 1, at });
+        await this.owners.stop.bumpEpoch(at);
         await this.applyEvent({ type: 'resume-verified-stop', at, ...disk });
         return { kind: 'stopped' as const };
       }
@@ -11866,23 +11905,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
-  private workspaceReconnectRetry(state: AllocationState): WorkspaceReconnectRetry | undefined {
-    const retry = this.ctx.storage.kv.get<WorkspaceReconnectRetry>(WORKSPACE_RECONNECT_RETRY_KEY);
-    if (
-      retry?.allocationId === state.allocationId &&
-      retry.connectionId === state.connectionId &&
-      retry.providerRef === state.providerRef &&
-      retry.lastFrameAt === state.lastFrameAt
-    )
-      return retry;
-    return undefined;
-  }
-
   private workspaceReconnectAt(state: AllocationState): number | null {
     if (state.lastFrameAt === null) return null;
     return Math.max(
       state.lastFrameAt + this.sandboxTimers().reconnectMs,
-      this.workspaceReconnectRetry(state)?.nextAt ?? 0
+      this.owners.stop.reconnectRetry(state)?.nextAt ?? 0
     );
   }
 
@@ -11980,61 +12007,60 @@ export class SandboxControlV2 extends DurableObject<Env> {
     expiredReconnect?: AllocationState,
     leaseStopAllocationId?: string
   ): Promise<boolean> {
-    if (this.workspaceStopFlight !== null) return this.workspaceStopFlight;
-    const flight = this.captureAndStopWorkspace(idle, expiredReconnect, leaseStopAllocationId)
-      .catch(error => {
-        logControlDiagnostic(
-          'sandbox_v1_stop_capture_failed',
-          {
-            sandboxId: this.sandboxId,
-            error: error instanceof Error ? error.name : 'unknown',
-          },
-          'warn'
-        );
-        return false;
-      })
-      .then(async stopped => {
-        await this.enqueue(async () => {
-          const state = await this.readAllocation();
-          if (
-            stopped !== true &&
-            expiredReconnect !== undefined &&
-            this.sameDisconnectedWorkspace(state, expiredReconnect) &&
-            this.workspaceMutable() &&
-            state.lastFrameAt !== null
-          ) {
-            const retries = this.workspaceReconnectRetry(state)?.retries ?? 0;
-            const pause = this.sandboxTimers().providerStopLadderMs[retries];
-            if (stopped === 'retry-verification' && pause !== undefined) {
-              this.ctx.storage.kv.put<WorkspaceReconnectRetry>(WORKSPACE_RECONNECT_RETRY_KEY, {
-                allocationId: state.allocationId,
-                providerRef: state.providerRef,
-                connectionId: state.connectionId,
-                lastFrameAt: state.lastFrameAt,
-                retries: retries + 1,
-                nextAt: Date.now() + pause,
-              });
-            } else {
-              // Consume this reconnect deadline. An authenticated hello starts a new window.
-              this.ctx.storage.kv.delete(WORKSPACE_RECONNECT_RETRY_KEY);
-              await this.writeAllocation({ ...state, lastFrameAt: null }, state);
-              logControlDiagnostic(
-                'sandbox_v1_reconnect_disk_unverified',
-                {
-                  sandboxId: this.sandboxId,
+    return this.owners.stop.join(settle =>
+      this.captureAndStopWorkspace(idle, expiredReconnect, leaseStopAllocationId)
+        .catch(error => {
+          logControlDiagnostic(
+            'sandbox_v1_stop_capture_failed',
+            {
+              sandboxId: this.sandboxId,
+              error: error instanceof Error ? error.name : 'unknown',
+            },
+            'warn'
+          );
+          return false;
+        })
+        .then(async stopped => {
+          await this.enqueue(async () => {
+            const state = await this.readAllocation();
+            if (
+              stopped !== true &&
+              expiredReconnect !== undefined &&
+              this.sameDisconnectedWorkspace(state, expiredReconnect) &&
+              this.workspaceMutable() &&
+              state.lastFrameAt !== null
+            ) {
+              const retries = this.owners.stop.reconnectRetry(state)?.retries ?? 0;
+              const pause = this.sandboxTimers().providerStopLadderMs[retries];
+              if (stopped === 'retry-verification' && pause !== undefined) {
+                this.owners.stop.setReconnectRetry({
                   allocationId: state.allocationId,
-                },
-                'warn'
-              );
+                  providerRef: state.providerRef,
+                  connectionId: state.connectionId,
+                  lastFrameAt: state.lastFrameAt,
+                  retries: retries + 1,
+                  nextAt: Date.now() + pause,
+                });
+              } else {
+                // Consume this reconnect deadline. An authenticated hello starts a new window.
+                this.owners.stop.setReconnectRetry(null);
+                await this.writeAllocation({ ...state, lastFrameAt: null }, state);
+                logControlDiagnostic(
+                  'sandbox_v1_reconnect_disk_unverified',
+                  {
+                    sandboxId: this.sandboxId,
+                    allocationId: state.allocationId,
+                  },
+                  'warn'
+                );
+              }
             }
-          }
-          this.workspaceStopFlight = null;
-          await this.armAlarm(await this.readAllocation());
-        });
-        return stopped === true;
-      });
-    this.workspaceStopFlight = flight;
-    return flight;
+            settle();
+            await this.armAlarm(await this.readAllocation());
+          });
+          return stopped === true;
+        })
+    );
   }
 
   private workspaceIdleDue(state: AllocationState, at: number): boolean {
@@ -12102,7 +12128,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           socket === undefined ||
           socket !== this.sandboxWrapperSocket ||
           !this.workspaceMutable() ||
-          this.workspaceStopFlight !== null
+          this.owners.stop.inFlight()
         ) {
           this.workspaceUploads.delete(frame.requestId);
           return false;
@@ -12369,7 +12395,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async workspaceDiskCanRestore(workspace: WorkspaceSpecRecord): Promise<boolean> {
-    const stop = this.requiresSandboxV1() ? await this.readWorkspaceStop() : undefined;
+    const stop = this.requiresSandboxV1() ? await this.owners.stop.read() : undefined;
     const snapshot = readWorkspaceSnapshot(this.db, workspace.workspaceId);
     if (
       stop?.retainedDisk === undefined &&
@@ -12554,11 +12580,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private recheckWorkspaceLease(state: AllocationState, renew = false): Promise<void> {
-    if (
-      state.allocationId === null ||
-      state.providerRef === null ||
-      this.workspaceStopFlight !== null
-    )
+    if (state.allocationId === null || state.providerRef === null || this.owners.stop.inFlight())
       return Promise.resolve();
     const { allocationId, providerRef } = state;
     const inFlight = this.workspaceLeaseFlight;
@@ -12621,7 +12643,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       current.kind !== 'connected' ||
       current.allocationId !== allocationId ||
       current.providerRef !== providerRef ||
-      this.workspaceStopFlight !== null
+      this.owners.stop.inFlight()
     )
       return;
     if (

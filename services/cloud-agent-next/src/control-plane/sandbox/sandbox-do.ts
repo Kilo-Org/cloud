@@ -1511,6 +1511,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       enqueue: task => this.enqueue(task),
       dispatch: event => this.applyEvent(event),
       reschedule: async () => this.armAlarm(await this.readAllocation()),
+      armBy: at => this.armAlarmBy(at),
     };
     this.io = new WorkspaceIo(this.platform, this.db, this.owners);
     this.processes = new WorkspaceProcesses(this.platform, this.db, {
@@ -10529,6 +10530,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
       alarmAt: at,
       replacedAt: existing,
     });
+  }
+
+  /**
+   * Brings the alarm and the maintenance pass it owes forward to `at` unless they already come
+   * first; the pass is recorded too, so the alarm at `at` runs a full pass, not a socket-only one.
+   * It never moves the alarm later, so it cannot cancel a due delivery.
+   */
+  private async armAlarmBy(at: number): Promise<void> {
+    const existing = await this.ctx.storage.getAlarm();
+    const previous = this.ctx.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
+    saveMaintenanceAlarmAt(
+      this.ctx.storage,
+      firstAlarmAt(previous === undefined ? existing : previous, at)
+    );
+    if (existing === null || existing > at) await this.ctx.storage.setAlarm(at);
   }
 
   private sandboxTimers(): SandboxTimers {

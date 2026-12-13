@@ -54,9 +54,7 @@ const retainedWorkspaceDeletionSchema = z.object({
  */
 export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
   let flight: Promise<'complete' | 'pending'> | null = null;
-  const scheduleRetry = (): void => {
-    kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, Date.now() + ALARM_FAILURE_BACKOFF_MS);
-  };
+  const nextRetryAt = (): number => Date.now() + ALARM_FAILURE_BACKOFF_MS;
   return {
     /**
      * Returns the deletion in flight or starts `run`. The flight ends when `run` calls `settle`,
@@ -74,8 +72,12 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
     },
     /** When an unfinished deletion is retried; unset before one starts and once it completes. */
     retryAt: (): number | undefined => kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY),
-    /** Retries the deletion one backoff from now unless it completes first. */
-    scheduleRetry,
+    /** When a deletion that has not finished by now is retried: one backoff out. */
+    nextRetryAt,
+    /** Retries the deletion at `at` unless it completes first. */
+    scheduleRetry(at: number): void {
+      kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, at);
+    },
     clearRetry(): void {
       kv.delete(WORKSPACE_DELETION_RETRY_AT_KEY);
     },
@@ -85,7 +87,8 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
      */
     postponeDueRetry(): void {
       const retryAt = kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
-      if (retryAt !== undefined && retryAt <= Date.now()) scheduleRetry();
+      if (retryAt !== undefined && retryAt <= Date.now())
+        kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, nextRetryAt());
     },
     /** The retained disk still to destroy. */
     retained: () =>
@@ -154,10 +157,13 @@ export async function deleteWorkspace(
   await owners.sessions.claimOwner(input.kiloUserId);
   await platform.enqueue(async () => {
     if (owners.workspace.spec()?.desiredState === 'deleted') return;
-    // The tombstone is also the durable cleanup intent, and its retry is an alarm deadline from
-    // the same write, so a deletion interrupted before its provider journal is retried.
+    // The tombstone is also the durable cleanup intent, and its retry is an alarm deadline. The
+    // alarm is armed for that retry before the tombstone is written: once it is, a deletion that
+    // fails or is evicted anywhere after it, even before its provider journal, is retried.
+    const retryAt = owners.teardown.nextRetryAt();
+    await platform.armBy(retryAt);
     storage.transactionSync(() => {
-      owners.teardown.scheduleRetry();
+      owners.teardown.scheduleRetry(retryAt);
       markWorkspaceDeleted(db);
       abandonSandboxProcesses(db);
       dropWorkspacePrepareGrants(db, workspace.workspaceId);
@@ -190,7 +196,7 @@ export async function workspaceDeletionRetryAt(
   owners: TeardownOwners
 ): Promise<number | null> {
   return (await workspaceDeletionPending(storage, owners.workspace.spec()))
-    ? (owners.teardown.retryAt() ?? Date.now() + ALARM_FAILURE_BACKOFF_MS)
+    ? (owners.teardown.retryAt() ?? owners.teardown.nextRetryAt())
     : null;
 }
 

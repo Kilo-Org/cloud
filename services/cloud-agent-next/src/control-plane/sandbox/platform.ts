@@ -21,4 +21,10 @@ export type Platform = {
    * allocation first. Does not enqueue, so a queued task may call it.
    */
   reschedule(): Promise<void>;
+  /**
+   * "I am about to store a deadline at `at`." Makes the alarm fire no later than `at` before that
+   * write, so the deadline is kept even when the caller fails or the object is evicted before its
+   * `reschedule`. Does not enqueue.
+   */
+  armBy(at: number): Promise<void>;
 };

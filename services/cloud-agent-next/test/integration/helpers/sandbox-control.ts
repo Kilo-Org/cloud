@@ -78,6 +78,35 @@ export function failSql(state: DurableObjectState, failure: Error): () => void {
 }
 
 /**
+ * Makes the `call`th `getAlarm` or `setAlarm` the DO makes from now on throw `failure`, as a
+ * storage outage does; every other call reaches storage. `fired()` says whether it has thrown, so a
+ * test can tell the failure hit the step it meant.
+ */
+export function failAlarmCall(
+  state: DurableObjectState,
+  method: 'getAlarm' | 'setAlarm',
+  call: number,
+  failure: Error
+): { fired(): boolean } {
+  const storage = state.storage;
+  const original = storage[method];
+  let calls = 0;
+  let fired = false;
+  Object.assign(storage, {
+    [method]: (...args: unknown[]) => {
+      calls++;
+      if (calls !== call) return Reflect.apply(original, storage, args) as Promise<unknown>;
+      fired = true;
+      return Promise.reject(failure);
+    },
+  });
+  onTestFinished(() => {
+    Object.assign(storage, { [method]: original });
+  });
+  return { fired: () => fired };
+}
+
+/**
  * Holds the DO's serial queue until the returned function is called: a queued billing read waits
  * on `adapter`, the fake the DO uses. Queued work started meanwhile runs only after the release.
  * The DO needs a provider pin, which a started allocation has. It fails if the hold does not

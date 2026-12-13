@@ -80,6 +80,7 @@ import type {
 import {
   alarmAt,
   defaultTimers,
+  failAlarmCall,
   holdQueue,
   installUtsFixture,
   maintenanceAlarmAt,
@@ -2303,6 +2304,43 @@ describe('sandbox v1 lifecycle and eviction', () => {
             await deleted.catch(() => undefined);
           }
           await deleted;
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
+  // The tombstone is the deletion's only durable intent, and with no other wake only its retry
+  // alarm brings the deletion back: a failed delete leaves either no tombstone, or the tombstone
+  // with that alarm armed.
+  it.each([
+    { method: 'getAlarm', call: 1, expected: { deleted: false, alarm: 'none' } },
+    { method: 'setAlarm', call: 1, expected: { deleted: false, alarm: 'none' } },
+    { method: 'getAlarm', call: 2, expected: { deleted: true, alarm: 'retry' } },
+  ] as const)(
+    'leaves a tombstone only with its retry armed when $method call $call fails',
+    async ({ method, call, expected }) => {
+      const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+      retainDisk(provider);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        await runInDurableObject(stub, async (instance, state) => {
+          await seedAlarm(state, null, undefined);
+          const failure = failAlarmCall(state, method, call, new Error('storage outage'));
+          await expect(
+            instance.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+          ).rejects.toThrow('storage outage');
+          expect(failure.fired()).toBe(true);
+          const status = await instance.getWorkspaceSandboxStatus();
+          expect({
+            deleted: status.workspace?.desiredState === 'deleted',
+            alarm: await state.storage.getAlarm(),
+          }).toEqual({
+            deleted: expected.deleted,
+            alarm: expected.alarm === 'none' ? null : now + ALARM_FAILURE_BACKOFF_MS,
+          });
         });
       } finally {
         clock.mockRestore();

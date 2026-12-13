@@ -8,7 +8,7 @@ import {
   reportDbFailureOnce,
 } from '../util/db-failure';
 import type { SessionDeleteTransaction } from './session-delete-serialization';
-import { lockSessionRetirement } from './session-row';
+import { lockSessionRetirement, lockWriterRetirementFence } from './session-row';
 
 export type SessionRetirement = { kind: 'retired' } | { kind: 'available' };
 
@@ -24,7 +24,13 @@ export async function sessionRetirementForCreation(
   const { kiloUserId, sessionId, parentSessionId } = identity;
   const ids =
     !parentSessionId || parentSessionId === sessionId ? [sessionId] : [sessionId, parentSessionId];
-  await lockSessionRetirement(tx, kiloUserId, ids);
+  // The target session stays exclusive so a create and a metadata projection
+  // for one session serialize before any row lock: a Cloud Agent adoption locks
+  // the root row before the existing child row, and a shared target would let a
+  // projection hold that child row while it waits for the root's foreign-key
+  // lock. The parent is shared so sibling writers under one parent do not
+  // serialize. Deletion keeps every key exclusive, in the same sorted order.
+  await lockWriterRetirementFence(tx, kiloUserId, sessionId, parentSessionId);
   for (const id of ids) {
     if (await isSessionRetired(tx, kiloUserId, id)) return { kind: 'retired' };
   }

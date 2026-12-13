@@ -436,12 +436,12 @@ function createTrimmedInputLimiter(maxBytes, errorMessage) {
     if (text.length === 0) return;
     let slice = text;
     if (!started) {
-      slice = slice.replace(/^\s+/, '');
+      slice = slice.trimStart();
       if (slice.length === 0) return;
       started = true;
     }
-    const wsMatch = /\s+$/.exec(slice);
-    if (wsMatch !== null && wsMatch.index === 0) {
+    const trimmedEndLen = slice.trimEnd().length;
+    if (trimmedEndLen === 0) {
       if (!trailingOverflow) {
         const len = Buffer.byteLength(slice, 'utf8');
         if (committedBytes + trailingWsBytes + len > maxBytes) {
@@ -458,8 +458,8 @@ function createTrimmedInputLimiter(maxBytes, errorMessage) {
     if (trailingOverflow) {
       throw new Error(errorMessage);
     }
-    const core = wsMatch === null ? slice : slice.slice(0, wsMatch.index);
-    const nextWs = wsMatch === null ? '' : wsMatch[0];
+    const core = trimmedEndLen === slice.length ? slice : slice.slice(0, trimmedEndLen);
+    const nextWs = trimmedEndLen === slice.length ? '' : slice.slice(trimmedEndLen);
     const addedBytes = trailingWsBytes + Buffer.byteLength(core, 'utf8');
     if (committedBytes + addedBytes > maxBytes) {
       throw new Error(errorMessage);

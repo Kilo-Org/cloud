@@ -660,7 +660,10 @@ export async function handleRequest(
       preparation = await prepareQuery(hint);
       if (preparation.kind === 'authorized' && preparation.dispatch.kind === 'ready') {
         const { authority, dispatch } = preparation;
-        let combined: AuthenticateAdmitOutcome | undefined;
+        // Protocol floor: production ledgers have run >= efe4492645 (`authenticateAdmitAndConfirm`
+        // + `admitExecution.admittedEvent`) since workflow run 48990092086, so any RPC throw here
+        // fails closed with 503 rather than falling back to a legacy multi-RPC protocol.
+        let combined: AuthenticateAdmitOutcome;
         try {
           combined = await plainRpcResult(
             ledger.authenticateAdmitAndConfirm({
@@ -673,22 +676,12 @@ export async function handleRequest(
               ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
             })
           );
-        } catch (error) {
-          // Only a provably pre-commit missing-method error (mixed-version DO rollout) may fall
-          // back to the cold two-step path; ambiguous post-commit failures fail closed with 503.
-          if (
-            !(error instanceof Error && error.message.includes('does not implement the method'))
-          ) {
-            return unavailable503();
-          }
-          // After an RPC exception, replace the stub before falling through to cold admission.
-          ledger = tokenLedgerStub(env, config, service);
+        } catch {
+          return unavailable503();
         }
-        if (combined !== undefined) {
-          if (combined.status === 'rate_limited') return rateLimited(combined);
-          if (combined.status !== 'acquired') return unauthorized();
-          return await runAdminQuery(combined.token, combined, dispatch);
-        }
+        if (combined.status === 'rate_limited') return rateLimited(combined);
+        if (combined.status !== 'acquired') return unauthorized();
+        return await runAdminQuery(combined.token, combined, dispatch);
       }
     }
 

@@ -357,7 +357,8 @@ export type BrowserAuthorityWithUserRead =
  */
 function ssoAuthorityForUser(
   user: User | null,
-  claims: readonly SsoAuthorityRow[] | null
+  claims: readonly SsoAuthorityRow[] | null,
+  sqlDomain: string | null
 ): SsoDomainAuthority | undefined {
   if (user === null) return undefined;
   const domain = getLowerDomainFromEmail(user.google_user_email);
@@ -369,7 +370,11 @@ function ssoAuthorityForUser(
       domain: domain.trim().toLowerCase(),
       reason: 'invalid_domain',
     };
-  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain)) return undefined;
+  // Verify PostgreSQL's own `lower(substring(...))` matched the exact JS-normalized ASCII
+  // domain (catches Unicode characters such as U+212A Kelvin `K` that JS lowercases to ASCII
+  // `k` while PostgreSQL C collation leaves unchanged).
+  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain) || sqlDomain !== normalized)
+    return undefined;
   return domainAuthorityFromClaims(
     normalized,
     (claims ?? []).filter(claim => claim.matchedDomain === normalized)
@@ -498,6 +503,9 @@ export async function readBrowserAuthorityWithUser(
         authority: web_browser_authorities,
         user: kilocode_users,
         ssoClaims: ssoClaims.claims,
+        ssoDomain: sql<
+          string | null
+        >`lower(substring(${kilocode_users.google_user_email} from '[^@]*$'))`,
       })
       .from(web_browser_authorities)
       .leftJoin(
@@ -517,7 +525,11 @@ export async function readBrowserAuthorityWithUser(
       authority: classified.chosen.authority,
       credential: classified.credential,
       user: classified.chosen.user,
-      ssoAuthority: ssoAuthorityForUser(classified.chosen.user, classified.chosen.ssoClaims),
+      ssoAuthority: ssoAuthorityForUser(
+        classified.chosen.user,
+        classified.chosen.ssoClaims,
+        classified.chosen.ssoDomain
+      ),
     };
   } catch {
     return { kind: 'unavailable' };

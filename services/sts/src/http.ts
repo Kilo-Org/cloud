@@ -38,7 +38,7 @@ import {
   DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
   DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
   GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
-  JWKS_SNAPSHOT_CACHE_MS,
+  JWKS_SNAPSHOT_HTTP_CACHE_MS,
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
@@ -351,7 +351,7 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
       version: keyVersion,
       revokedKids,
       jws,
-      expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_CACHE_MS),
+      expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_HTTP_CACHE_MS),
     };
   }
   return snapshotResponse(jws);

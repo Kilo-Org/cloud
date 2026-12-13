@@ -191,34 +191,39 @@ export async function drainPendingReadProxyRevocations(
 ): Promise<DrainReadProxyRevocationsSummary> {
   const totalStartedAt = Date.now();
   const selectStartedAt = Date.now();
-  const [pending, stalledRows] = await Promise.all([
-    db
-      .select()
-      .from(internal_read_proxy_revocations)
-      .where(isNull(internal_read_proxy_revocations.delivered_at))
-      .orderBy(
-        asc(internal_read_proxy_revocations.attempt_count),
-        asc(internal_read_proxy_revocations.created_at)
+  // Start stalled-row observability count beside the bounded pending query, but never let
+  // telemetry failure or latency gate revocation dispatch: only `pending` is awaited before
+  // delivery starts, and the telemetry promise settles fail-soft at summary time.
+  const stalledPromise: Promise<number | null> = db
+    .select({ value: sql<number>`count(*)` })
+    .from(internal_read_proxy_revocations)
+    .where(
+      and(
+        isNull(internal_read_proxy_revocations.delivered_at),
+        gte(internal_read_proxy_revocations.attempt_count, STALLED_REVOCATION_ATTEMPTS)
       )
-      .limit(limit),
-    db
-      .select({ value: sql<number>`count(*)` })
-      .from(internal_read_proxy_revocations)
-      .where(
-        and(
-          isNull(internal_read_proxy_revocations.delivered_at),
-          gte(internal_read_proxy_revocations.attempt_count, STALLED_REVOCATION_ATTEMPTS)
-        )
-      ),
-  ]);
-  const stalled = Number(stalledRows[0]?.value ?? 0);
-  const selectMs = Date.now() - selectStartedAt;
-  if (stalled > 0) {
-    console.warn(
-      JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
+    )
+    .then(
+      rows => Number(rows[0]?.value ?? 0),
+      () => null
     );
-  }
+  const pending = await db
+    .select()
+    .from(internal_read_proxy_revocations)
+    .where(isNull(internal_read_proxy_revocations.delivered_at))
+    .orderBy(
+      asc(internal_read_proxy_revocations.attempt_count),
+      asc(internal_read_proxy_revocations.created_at)
+    )
+    .limit(limit);
+  const selectMs = Date.now() - selectStartedAt;
   if (pending.length === 0) {
+    const stalled = (await stalledPromise) ?? 0;
+    if (stalled > 0) {
+      console.warn(
+        JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
+      );
+    }
     return {
       attempted: 0,
       delivered: 0,
@@ -317,13 +322,20 @@ export async function drainPendingReadProxyRevocations(
       }
     }
   }
+  const deliverMs = Date.now() - deliverStartedAt;
+  const stalled = (await stalledPromise) ?? 0;
+  if (stalled > 0) {
+    console.warn(
+      JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
+    );
+  }
   return {
     attempted,
     delivered,
     failed,
     stalled,
     selectMs,
-    deliverMs: Date.now() - deliverStartedAt,
+    deliverMs,
     totalMs: Date.now() - totalStartedAt,
   };
 }

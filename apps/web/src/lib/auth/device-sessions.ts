@@ -427,9 +427,15 @@ export async function rotateRefreshToken(
     return { ok: false, error: 'USER_BLOCKED' };
   }
 
-  // Read the signing secret before opening the rotation transaction; its STS revalidation
-  // must not stall inside it.
-  const secret = await readNextAuthSecret();
+  // Prefetch the signing secret outside the row-locked transaction so STS revalidation never
+  // stalls under the session lock, while deferring any read error until Step 7 so non-minting
+  // outcomes (`reuse_detected` revocation, `session_revoked`, `invalid_token`, `stale_request`)
+  // still execute even during a secret outage.
+  const prefetchedSecret: { ok: true; value: string } | { ok: false; error: unknown } =
+    await readNextAuthSecret().then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
 
   // Steps 4-7:
   const outcome = await db.transaction(async tx => {
@@ -541,7 +547,10 @@ export async function rotateRefreshToken(
       .where(eq(device_sessions.id, lockedSession.id));
 
     // Step 7: Issue the replacement pair in the same transaction.
-    const pair = await mintSessionCredentials(tx, user, lockedSession.id, secret);
+    if (!prefetchedSecret.ok) {
+      throw prefetchedSecret.error;
+    }
+    const pair = await mintSessionCredentials(tx, user, lockedSession.id, prefetchedSecret.value);
 
     return { kind: 'ok', pair } as const;
   });
@@ -651,7 +660,13 @@ export async function createDeviceSessionWithCredentials(
   // throw; the catch returns before the locals are read.
   let credentials!: SessionCredentialPair & { sessionId: string };
   let evictedSessionIds!: string[];
-  const secret = await readNextAuthSecret();
+  // Prefetch outside the transaction so STS revalidation never holds row locks, while deferring
+  // any error until after `runSessionClaim` so a lost claim still returns `null` (401).
+  const prefetchedSecret: { ok: true; value: string } | { ok: false; error: unknown } =
+    await readNextAuthSecret().then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
   try {
     ({ credentials, evictedSessionIds } = await db.transaction(async tx => {
       const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {
@@ -662,9 +677,12 @@ export async function createDeviceSessionWithCredentials(
 
       await runSessionClaim(tx, params.claim);
 
+      if (!prefetchedSecret.ok) {
+        throw prefetchedSecret.error;
+      }
       return {
         credentials: {
-          ...(await mintSessionCredentials(tx, params.user, sessionId, secret)),
+          ...(await mintSessionCredentials(tx, params.user, sessionId, prefetchedSecret.value)),
           sessionId,
         },
         evictedSessionIds,

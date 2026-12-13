@@ -28,3 +28,8 @@ export function deploymentStsIdentity(issuer: string): IdentityTokenSource {
   identityByIssuer.set(issuer, identity);
   return identity;
 }
+
+/** Test-only: forget memoized deployment identities so a test starts from a clean issuer cache. */
+export function resetDeploymentStsIdentityCacheForTest(): void {
+  identityByIssuer.clear();
+}

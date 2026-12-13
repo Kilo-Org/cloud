@@ -13,10 +13,12 @@ import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import {
   classifySandboxProcessStart,
+  clearSandboxProcessSignal,
   deleteSandboxProcess,
   listSandboxProcesses,
   liveSandboxProcesses,
   markSandboxProcessRunning,
+  pendingSandboxProcessSignals,
   readSandboxProcess,
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
@@ -558,6 +560,70 @@ export class WorkspaceProcesses {
         processId: data.processId,
         bytes,
       });
+    }
+  }
+
+  nextWorkspaceProcessSignalAt(): number | null {
+    const pending = liveSandboxProcesses(this.db).filter(
+      record => record.pendingSignal !== null && record.status === 'running'
+    );
+    if (pending.length === 0) return null;
+    const expiries = pending
+      .map(record => record.pendingSignalExpiresAt)
+      .filter((value): value is number => value !== null);
+    return expiries.length === 0 ? Date.now() + 10_000 : Math.min(...expiries);
+  }
+
+  /**
+   * Delivers a signal whose first dispatch may have been interrupted, and
+   * clears one whose delivery window expired. A reconnect or heartbeat calls
+   * this, so an eviction cannot leave a stop request undelivered.
+   */
+  reconcileWorkspaceProcessSignals(state: AllocationState): void {
+    if (!this.owners.workspace.mutable() || this.owners.stop.inFlight()) return;
+    const socket = this.owners.wrapper.bound(state);
+    const now = Date.now();
+    for (const record of pendingSandboxProcessSignals(this.db)) {
+      if (record.pendingSignal === null) continue;
+      if (
+        (record.status !== 'running' && record.status !== 'starting') ||
+        (record.allocationGeneration !== null && record.allocationGeneration !== state.allocationId)
+      ) {
+        clearSandboxProcessSignal(this.db, record.pid);
+        continue;
+      }
+      if (record.pendingSignalExpiresAt !== null && record.pendingSignalExpiresAt <= now) {
+        clearSandboxProcessSignal(this.db, record.pid);
+        logControlDiagnostic('sandbox_v1_signal_expired', {
+          sandboxId: this.platform.sandboxId,
+          processId: record.pid,
+          signal: record.pendingSignal,
+        });
+        continue;
+      }
+      if (socket !== null && socket.readyState === WebSocket.OPEN && state.allocationId !== null) {
+        const requestId = record.pendingSignalRequestId ?? crypto.randomUUID();
+        if (record.pendingSignalRequestId === null) {
+          recordSandboxProcessSignal(this.db, {
+            pid: record.pid,
+            signal: record.pendingSignal,
+            expiresAt: record.pendingSignalExpiresAt ?? now + 30_000,
+            allocationId: state.allocationId,
+            requestId,
+          });
+        }
+        this.owners.wrapper.send(socket, {
+          type: 'sandbox.process.signal',
+          requestId,
+          processId: record.pid,
+          signal: record.pendingSignal as 'TERM' | 'KILL' | 'INT',
+        });
+        logControlDiagnostic('sandbox_v1_signal_redelivered', {
+          sandboxId: this.platform.sandboxId,
+          processId: record.pid,
+          signal: record.pendingSignal,
+        });
+      }
     }
   }
 }

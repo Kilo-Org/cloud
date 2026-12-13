@@ -56,10 +56,10 @@ import { waitFor } from './wait-for.js';
 import {
   expireAllocation,
   failSocketWrites,
-  installFakeProvider,
   sandboxDb,
   watchBackground,
 } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__control_v2_routes';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';

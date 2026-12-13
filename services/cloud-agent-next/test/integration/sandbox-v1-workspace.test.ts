@@ -81,14 +81,12 @@ import {
   alarmAt,
   defaultTimers,
   holdQueue,
-  installFakeProvider,
   installUtsFixture,
   maintenanceAlarmAt,
   sandboxDb,
-  setComputeAdmission,
-  setTimers,
   seedAllocation,
 } from './helpers/sandbox-control.js';
+import { installFakeProvider, setComputeAdmission, setTimers } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__sandbox_v1_spec';
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';

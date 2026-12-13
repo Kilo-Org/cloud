@@ -71,11 +71,10 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
   failSql,
   installAwsEgressAdmission,
-  installFakeProvider,
   restart,
-  setTimers,
   seedAllocation,
 } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;

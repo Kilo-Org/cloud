@@ -55,7 +55,8 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createTestStsDouble } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
-import { expireAllocation, installFakeProvider } from './helpers/sandbox-control.js';
+import { expireAllocation } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const { issueFaults } = vi.hoisted(() => ({
   issueFaults: new Map<string, { status: 'denied' | 'unavailable'; attempts: number }>(),

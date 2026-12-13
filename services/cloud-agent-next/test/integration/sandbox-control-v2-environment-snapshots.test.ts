@@ -40,7 +40,8 @@ import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
-import { installFakeProvider, seedAllocation, setTimers } from './helpers/sandbox-control.js';
+import { seedAllocation } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
 const KILO_SESSION = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';

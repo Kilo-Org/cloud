@@ -30,12 +30,8 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
-import {
-  alarmAt,
-  defaultTimers,
-  installFakeProvider,
-  seedAllocation,
-} from './helpers/sandbox-control.js';
+import { alarmAt, defaultTimers, seedAllocation } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;

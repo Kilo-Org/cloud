@@ -61,7 +61,8 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider, setTimers, watchBackground } from './helpers/sandbox-control.js';
+import { watchBackground } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';

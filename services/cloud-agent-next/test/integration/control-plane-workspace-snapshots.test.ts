@@ -66,8 +66,6 @@ import {
   type SandboxStatusSnapshot,
 } from '../../src/shared/sandbox-status.js';
 import {
-  installFakeProvider,
-  setTimers,
   sandboxDb,
   seedAllocation,
   restart,
@@ -75,6 +73,7 @@ import {
   rearm,
   failSocketWrites,
 } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;

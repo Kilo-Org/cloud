@@ -21,7 +21,7 @@ import {
   createRuntimeProxyMintingPeer,
   FakeSessionPeer,
 } from '../integration/helpers/fake-session-peer.js';
-import { installFakeProvider } from '../integration/helpers/sandbox-control.js';
+import { installFakeProvider } from '../integration/helpers/sandbox-seams.js';
 
 type QaLaunchEnv = Record<string, string>;
 

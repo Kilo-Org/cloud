@@ -19,7 +19,7 @@ import {
 } from './fake-credentials.js';
 import { installFakeRuntimeProxyPeer } from './fake-session-peer.js';
 import { FakeWrapper } from './fake-wrapper.js';
-import { installFakeProvider } from './sandbox-control.js';
+import { installFakeProvider } from './sandbox-seams.js';
 
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;

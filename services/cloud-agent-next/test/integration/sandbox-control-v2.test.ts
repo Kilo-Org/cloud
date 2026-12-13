@@ -58,8 +58,6 @@ import {
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { initialAllocationState } from '../../src/control-plane/sandbox/allocation.js';
 import {
-  installFakeProvider,
-  setTimers,
   seedAllocation,
   restart,
   sandboxDb,
@@ -69,6 +67,7 @@ import {
   rearm,
   expireAllocation,
 } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
 const CUTOVER_SANDBOX_ID = 'sbx__control_v2_cutover';

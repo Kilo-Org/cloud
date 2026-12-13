@@ -56,7 +56,7 @@ import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { waitFor } from './wait-for.js';
 import { router } from '../../src/router/auth.js';
 import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider } from './helpers/sandbox-seams.js';
 
 const stopTestAccess = vi.hoisted(() => new Map<string, string>());
 vi.mock(import('../../src/session-access.js'), async importOriginal => {

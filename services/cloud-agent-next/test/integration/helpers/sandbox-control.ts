@@ -5,7 +5,6 @@ import { expect, vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
 import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../../../src/control-plane/socket-alarm.js';
-import type { StoredProviderPin } from '../../../src/control-plane/sandbox/provider-adapters.js';
 import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import type { createAwsSandboxEgress } from '../../../src/egress/aws-sandbox-context.js';
 import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
@@ -16,35 +15,6 @@ import { waitFor } from '../wait-for.js';
  * What a test knows about the inside of the Sandbox DO lives in this file, so moving code out of
  * the DO changes this file and no test body.
  */
-
-/**
- * Makes the DO use `adapter` from now on. The constructor already built the default pin's adapter,
- * so it is replaced as well as the factory. Pass `forPin` when each pin needs its own adapter.
- */
-export function installFakeProvider(
-  instance: SandboxControlV2,
-  adapter: ProviderAdapter,
-  forPin: (pin: StoredProviderPin) => ProviderAdapter = () => adapter
-): void {
-  instance.providerFor = forPin;
-  (instance as unknown as { provider: ProviderAdapter }).provider = adapter;
-}
-
-/** Shortens timers for this instance; later calls add to earlier ones. */
-export function setTimers(
-  instance: SandboxControlV2,
-  overrides: NonNullable<SandboxControlV2['timerOverrides']>
-): void {
-  instance.timerOverrides = { ...instance.timerOverrides, ...overrides };
-}
-
-/** Answers the v1 compute admission check with `admit` instead of billing. */
-export function setComputeAdmission(
-  instance: SandboxControlV2,
-  admit: () => ReturnType<SandboxControlV2['computeAdmissionFor']>
-): void {
-  instance.computeAdmissionFor = admit;
-}
 
 /** Replaces the DO's AWS egress admission, so a test controls the instance proof it checks. */
 export function installAwsEgressAdmission(

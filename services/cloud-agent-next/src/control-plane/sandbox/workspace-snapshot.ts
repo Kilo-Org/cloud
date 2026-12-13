@@ -23,6 +23,11 @@ import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 import { listRoutes, type RouteDatabase, type RouteRecord } from './routes.js';
 import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema.js';
+import {
+  readWorkspaceSpec,
+  type WorkspaceSpecDatabase,
+  type WorkspaceSpecRecord,
+} from './workspace-spec.js';
 
 export const WORKSPACE_SNAPSHOT_IDLE_MS = 60_000;
 /** A captured workspace is restorable for 30 days. After that the descriptor is kept but unusable. */
@@ -487,6 +492,40 @@ export function workspaceSnapshotOwner(
   const route = liveWorkspaceRoutes(routes).find(candidate => candidate.credentialSource !== null);
   if (route === undefined || route.credentialSource === null) return null;
   return workspaceSnapshotIdentity(sandboxId, route.spec.directory, route.credentialSource);
+}
+
+/**
+ * The workspace snapshot identity. A zero-chat workspace has no route, so the
+ * persisted workspace spec owns the identity; routes remain the fallback for a
+ * legacy workspace written before the spec table existed.
+ */
+export function snapshotOwner(
+  db: WorkspaceSpecDatabase,
+  sandboxId: string,
+  routes: RouteRecord[]
+): WorkspaceSnapshotIdentity | null {
+  return (
+    workspaceSpecSnapshotOwner(sandboxId, readWorkspaceSpec(db)) ??
+    workspaceSnapshotOwner(sandboxId, routes)
+  );
+}
+
+/**
+ * The snapshot owner a zero-chat workspace already has. Snapshot capture and
+ * restore must not wait for `routes`: the workspace spec carries the identity.
+ */
+function workspaceSpecSnapshotOwner(
+  sandboxId: string,
+  record: WorkspaceSpecRecord | null
+): WorkspaceSnapshotIdentity | null {
+  if (record === null) return null;
+  return {
+    sandboxId,
+    directory: record.spec.directory,
+    workspaceId: record.workspaceId as WorkspaceSnapshotIdentity['workspaceId'],
+    userId: record.spec.owner.userId,
+    ...(record.spec.owner.orgId === null ? {} : { orgId: record.spec.owner.orgId }),
+  };
 }
 
 /**

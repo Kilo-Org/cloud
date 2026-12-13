@@ -4,8 +4,6 @@ import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
 import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
-import type { RouteRecord } from './routes.js';
-import { workspaceSnapshotOwner, type WorkspaceSnapshotIdentity } from './workspace-snapshot.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
 
 export type WorkspaceSpecDatabase = ReturnType<typeof drizzle>;
@@ -389,38 +387,4 @@ export function requireLiveWorkspace(record: WorkspaceSpecRecord | null): Worksp
   if (record === null) throw new Error('The workspace has no persisted spec');
   if (record.desiredState === 'deleted') throw new Error('The workspace is deleted');
   return record;
-}
-
-/**
- * The workspace snapshot identity. A zero-chat workspace has no route, so the
- * persisted workspace spec owns the identity; routes remain the fallback for a
- * legacy workspace written before the spec table existed.
- */
-export function snapshotOwner(
-  db: WorkspaceSpecDatabase,
-  sandboxId: string,
-  routes: RouteRecord[]
-): WorkspaceSnapshotIdentity | null {
-  return (
-    workspaceSpecSnapshotOwner(sandboxId, readWorkspaceSpec(db)) ??
-    workspaceSnapshotOwner(sandboxId, routes)
-  );
-}
-
-/**
- * The snapshot owner a zero-chat workspace already has. Snapshot capture and
- * restore must not wait for `routes`: the workspace spec carries the identity.
- */
-function workspaceSpecSnapshotOwner(
-  sandboxId: string,
-  record: WorkspaceSpecRecord | null
-): WorkspaceSnapshotIdentity | null {
-  if (record === null) return null;
-  return {
-    sandboxId,
-    directory: record.spec.directory,
-    workspaceId: record.workspaceId as WorkspaceSnapshotIdentity['workspaceId'],
-    userId: record.spec.owner.userId,
-    ...(record.spec.owner.orgId === null ? {} : { orgId: record.spec.owner.orgId }),
-  };
 }

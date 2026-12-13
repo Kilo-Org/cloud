@@ -370,6 +370,13 @@ export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolea
   return record?.contract === 'sandbox_v1';
 }
 
+/** The workspace record, or a fault when there is none or it is being deleted. */
+export function requireLiveWorkspace(record: WorkspaceSpecRecord | null): WorkspaceSpecRecord {
+  if (record === null) throw new Error('The workspace has no persisted spec');
+  if (record.desiredState === 'deleted') throw new Error('The workspace is deleted');
+  return record;
+}
+
 /**
  * The snapshot owner a zero-chat workspace already has. Snapshot capture and
  * restore must not wait for `routes`: the workspace spec carries the identity.

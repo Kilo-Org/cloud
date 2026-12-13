@@ -642,6 +642,7 @@ import {
   markWorkspacePrepareFailed,
   readWorkspaceSpec,
   recordWorkspacePrepareSpec,
+  requireLiveWorkspace,
   workspaceIdleTimeoutMs,
   workspacePrepareDeadlineAt,
   workspaceSpecSnapshotOwner,
@@ -1252,6 +1253,647 @@ function createWorkspacePrepareState(db: ReturnType<typeof drizzle>) {
   };
 }
 
+type PrepareDatabase = ReturnType<typeof drizzle>;
+
+/** The owners the v1 workspace preparation and wake ask. Each answer is read when it is used. */
+type PrepareOwners = {
+  prepare: ReturnType<typeof createWorkspacePrepareState>;
+  stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
+  allocation: {
+    read(): Promise<AllocationState>;
+    /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
+    touchWorkspace(allocationId: string | null): Promise<void>;
+  };
+  wrapper: {
+    bound(state: AllocationState): WebSocket | null;
+    attachment(socket: WebSocket): { allocationId?: string; connectionId?: string } | null;
+  };
+  control: ConstructorParameters<typeof WorkspaceIo>[2]['control'];
+  /** Fences the workspace disk snapshot: the disk is about to change. */
+  snapshots: { fence(reason?: string): void };
+  provider: {
+    adapter(): ProviderAdapter;
+    kind(): AgentSandboxProvider;
+    pin(): StoredProviderPin | null;
+    durable(): boolean;
+  };
+  /** Starts compute from the stored pin, admitted, for the preparation in flight. */
+  launch: { ensureCompute(input: EnsureAllocationInput): Promise<void> };
+  workspace: {
+    spec(): WorkspaceSpecRecord | null;
+    networkSecretGrants(): readonly NetworkSecretGrant[] | undefined;
+  };
+};
+
+/**
+ * The two-phase workspace preparation. It adopts the placement, starts
+ * compute, journals the attempt, and dispatches `sandbox.prepare` when the
+ * wrapper binds. It returns at once with the generation; the caller polls the
+ * workspace record for `ready` or `failed`, matching the public `202`.
+ */
+async function startWorkspacePrepare(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  input: { spec: SandboxPrepareSpec; credentials?: SandboxPrepareCredentials }
+): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
+  const spec = sandboxPrepareSpecSchema.parse(input.spec);
+  const credentials = sandboxPrepareCredentialsSchema.optional().parse(input.credentials);
+  validateWorkspaceGitUrls(spec);
+  if (spec.workspaceSnapshot !== undefined || spec.retainedAllocationId !== undefined)
+    throw new Error('The preparation spec must not carry disk provenance');
+  const workspace = requireLiveWorkspace(owners.workspace.spec());
+  if (spec.sessionId !== `workspace_${workspace.workspaceId.slice('worktree_'.length)}`)
+    throw new Error('The preparation session does not match the workspace');
+  if (workspace.workspaceId !== spec.workspaceId)
+    throw new Error('The workspace spec names another workspace');
+  if (spec.directory !== workspace.spec.directory) {
+    logControlDiagnostic('sandbox_v1_prepare_refused', {
+      sandboxId: platform.sandboxId,
+      workspaceId: workspace.workspaceId,
+      reason: 'directory_mismatch',
+    });
+    throw new Error('The workspace directory does not match its record');
+  }
+  if (
+    spec.mode !== workspace.spec.mode ||
+    spec.specRevision !== workspace.specRevision ||
+    (spec.environmentSetupCommandCount ?? 0) !== workspace.spec.environmentSetupCommandCount
+  )
+    throw new Error('The preparation does not match the workspace spec');
+  const previous =
+    workspace.prepareSpecJson === null
+      ? null
+      : parsePersistedPrepareSpec(workspace.prepareSpecJson);
+  if (
+    previous !== null &&
+    JSON.stringify(workspaceGitUrls(spec)) !== JSON.stringify(workspaceGitUrls(previous))
+  ) {
+    throw new Error('The preparation repository does not match the workspace spec');
+  }
+  if (workspace.spec.repositories.length) {
+    const names =
+      spec.roots?.map(root => root.repoFullName) ??
+      (spec.git === undefined
+        ? []
+        : [new URL(spec.git.url).pathname.slice(1).replace(/\.git$/, '')]);
+    if (
+      JSON.stringify(names) !==
+      JSON.stringify(workspace.spec.repositories.map(repo => repo.fullName))
+    )
+      throw new Error('The preparation repository does not match the workspace spec');
+  } else if (workspaceGitUrls(spec).length > 0) {
+    throw new Error('The workspace has no admitted repository');
+  }
+  const allocation = await owners.allocation.read();
+  if (
+    allocation.kind === 'stopping' ||
+    (isSandboxV1Workspace(owners.workspace.spec()) && allocation.unconfirmedProviderRef !== null)
+  )
+    throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
+  if (
+    allocation.kind === 'stopped' &&
+    !workspaceCloneCredentialsAvailable(spec, credentials) &&
+    !(await workspaceDiskCanRestore(platform, db, owners, workspace))
+  )
+    throw startRefusal(
+      'credential_expired',
+      'The workspace needs a fresh Git credential to start',
+      true
+    );
+  const ensure = mergeWorkspaceEnsure(owners.workspace.spec(), platform.sandboxId);
+  const secretError = networkSecretProviderError(
+    ensure.provider ?? owners.provider.kind(),
+    credentials?.networkSecrets
+  );
+  if (secretError !== null) throw startRefusal('invalid_network_secrets', secretError, false);
+  const generation = crypto.randomUUID();
+  const deadlineAt = Date.now() + platform.timers().routePreparationMs;
+  if (credentials !== undefined && credentials.sessionId !== spec.sessionId)
+    throw new Error('The preparation credential names another workspace identity');
+  if (credentials?.expiresAt !== undefined && credentials.expiresAt <= Date.now())
+    throw startRefusal('credential_expired', 'The preparation credential has expired', true);
+  // The persisted input carries no env and no credentials: a wake re-prepare
+  // uses the restored disk and the stamp, never a secret.
+  const persisted = JSON.stringify({
+    ...spec,
+    env: undefined,
+    ...(spec.git === undefined ? {} : { git: { ...spec.git, token: undefined } }),
+    workspaceSnapshot: undefined,
+  });
+  const attempt = await platform.enqueue(async () => {
+    const current = requireLiveWorkspace(owners.workspace.spec());
+    const state = await owners.allocation.read();
+    if (
+      owners.stop.inFlight() ||
+      state.kind === 'stopping' ||
+      (isSandboxV1Workspace(owners.workspace.spec()) && state.unconfirmedProviderRef !== null)
+    )
+      throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
+    if (
+      current.specRevision !== spec.specRevision ||
+      (current.prepareSpecJson !== workspace.prepareSpecJson &&
+        current.prepareSpecJson !== persisted)
+    )
+      throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
+    owners.snapshots.fence('preparation');
+    if (credentials !== undefined) {
+      const now = Date.now();
+      const expiresAt = Math.min(
+        credentials.expiresAt ?? Infinity,
+        now + platform.timers().credentialGrantMs
+      );
+      if (expiresAt <= now)
+        throw startRefusal('credential_expired', 'The preparation credential has expired', true);
+      db.transaction(() => {
+        const grants = replaceWorkspaceNetworkSecretGrants(db, {
+          workspaceId: workspace.workspaceId,
+          sandboxId: platform.sandboxId,
+          secrets: credentials.networkSecrets,
+          excludedUrls:
+            Object.keys(credentials.networkSecrets ?? {}).length === 0
+              ? []
+              : [...networkSecretInfrastructureUrls(platform.env()), ...workspaceGitUrls(spec)],
+        });
+        const pinnedHosts =
+          owners.provider.kind() === 'aws-ec2'
+            ? (owners.provider.pin()?.networkSecretHosts ?? [])
+            : owners.provider.pin()?.egressAllowlist;
+        if (
+          state.kind !== 'stopped' &&
+          pinnedHosts !== undefined &&
+          grants.some(grant => grant.allowedHosts.some(host => !pinnedHosts.includes(host)))
+        )
+          throw startRefusal(
+            'restart_required',
+            'The new network secret hosts require a workspace restart',
+            false
+          );
+        issueWorkspacePrepareGrant(db, {
+          workspaceId: workspace.workspaceId,
+          gitHost: safeGitHost(spec.git?.url),
+          networkSecretNames: Object.keys(credentials.networkSecrets ?? {}),
+          issuedAt: now,
+          expiresAt,
+        });
+      });
+    }
+    recordWorkspacePrepareSpec(db, persisted);
+    const record = beginWorkspacePrepare(db, {
+      allocationGeneration: generation,
+      deadlineAt,
+    });
+    logControlDiagnostic('sandbox_v1_prepare_started', {
+      sandboxId: platform.sandboxId,
+      workspaceId: workspace.workspaceId,
+      mode: workspace.spec.mode,
+      attempt: record?.prepareAttempt ?? 0,
+      specRevision: workspace.specRevision,
+    });
+    if (record === null)
+      throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
+    owners.prepare.begin(
+      record.prepareAttempt,
+      generation,
+      workspaceCloneCredentialsAvailable(spec, credentials)
+        ? Math.min(
+            credentials?.expiresAt ?? Infinity,
+            Date.now() + platform.timers().credentialGrantMs
+          )
+        : 0
+    );
+    await platform.reschedule();
+    return record.prepareAttempt;
+  });
+  if ((await owners.allocation.read()).kind === 'stopped') {
+    try {
+      await owners.launch.ensureCompute(ensure);
+    } catch (error) {
+      owners.prepare.abandon(generation);
+      await platform.enqueue(async () => {
+        failWorkspacePrepare(db, {
+          attempt,
+          allocationGeneration: generation,
+          error:
+            error instanceof WorkspaceStartRefusal
+              ? error.refusal.code
+              : 'provider_admission_failed',
+        });
+        await platform.reschedule();
+      });
+      throw error;
+    }
+  }
+  startSandboxPrepare(platform, db, owners, {
+    spec,
+    credentials,
+    generation,
+    attempt,
+    deadlineAt,
+    workspaceId: workspace.workspaceId,
+  });
+  return { state: 'preparing', generation, specRevision: workspace.specRevision };
+}
+
+/** Starts the background preparation and records the in-flight fence. */
+function startSandboxPrepare(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  input: {
+    spec: SandboxPrepareSpec;
+    credentials?: SandboxPrepareCredentials;
+    generation: string;
+    attempt: number;
+    deadlineAt: number;
+    workspaceId: string;
+  }
+): void {
+  platform.waitUntil(
+    runSandboxPrepare(platform, db, owners, input).finally(() =>
+      owners.prepare.finish(input.attempt)
+    )
+  );
+}
+
+/**
+ * The preparation frame a workspace-owned launch receives: the granted
+ * network-secret aliases (names only) and the provider-confirmed snapshot
+ * provenance of the disk this allocation started from.
+ */
+async function workspacePrepareSpecWithProvenance(
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  spec: SandboxPrepareSpec,
+  workspaceId: string
+): Promise<SandboxPrepareSpec> {
+  const grants = owners.workspace.networkSecretGrants() ?? [];
+  const env =
+    grants.length === 0 ? spec.env : { ...(spec.env ?? {}), ...networkSecretEnvironment(grants) };
+  const disk = readWorkspaceSnapshotAllocation(db);
+  const state = await owners.allocation.read();
+  const currentDisk =
+    disk?.allocationId === state.allocationId &&
+    disk?.owner.workspaceId === workspaceId &&
+    disk.owner.directory === spec.directory
+      ? disk
+      : undefined;
+  const provenance =
+    currentDisk?.restore?.confirmed === true
+      ? {
+          sourceAllocationId: currentDisk.restore.sourceAllocationId,
+          workspaceId: currentDisk.owner.workspaceId,
+          directory: spec.directory,
+        }
+      : undefined;
+  return {
+    ...spec,
+    ...(env === undefined ? {} : { env }),
+    ...(provenance === undefined ? {} : { workspaceSnapshot: provenance }),
+    ...(provenance === undefined && currentDisk?.retainedAllocationId !== undefined
+      ? { retainedAllocationId: currentDisk.retainedAllocationId }
+      : {}),
+  };
+}
+
+async function runSandboxPrepare(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  input: {
+    spec: SandboxPrepareSpec;
+    credentials?: SandboxPrepareCredentials;
+    generation: string;
+    attempt: number;
+    deadlineAt: number;
+    workspaceId: string;
+  }
+): Promise<void> {
+  const fail = async (reason: string, error?: ControlPlaneRequestError) => {
+    await platform.enqueue(async () =>
+      failWorkspacePrepare(db, {
+        attempt: input.attempt,
+        allocationGeneration: input.generation,
+        error: reason,
+      })
+    );
+    logControlDiagnostic(
+      'sandbox_v1_prepare_failed',
+      { sandboxId: platform.sandboxId, workspaceId: input.workspaceId, reason },
+      'warn'
+    );
+    if (error !== undefined) {
+      logControlDiagnostic('sandbox_v1_prepare_error', {
+        sandboxId: platform.sandboxId,
+        workspaceId: input.workspaceId,
+        code: error.code,
+        retryable: error.retryable,
+      });
+    }
+  };
+  const socket = await waitForWrapperSocket(owners, input.deadlineAt);
+  if (socket === null) {
+    await fail('sandbox_start_timeout');
+    return;
+  }
+  const attachment = owners.wrapper.attachment(socket);
+  const prepared = await workspacePrepareSpecWithProvenance(
+    db,
+    owners,
+    input.spec,
+    input.workspaceId
+  );
+  const handoff = await platform.enqueue(() =>
+    owners.control.begin(
+      {
+        type: 'sandbox.prepare',
+        requestId: crypto.randomUUID(),
+        spec: prepared,
+        ...(input.credentials === undefined ? {} : { credentials: input.credentials }),
+      },
+      Math.max(1, input.deadlineAt - Date.now()),
+      undefined,
+      (state, currentSocket) => {
+        const current = owners.workspace.spec();
+        if (
+          current?.desiredState !== 'preparing' ||
+          current.workspaceId !== input.workspaceId ||
+          current.specRevision !== input.spec.specRevision ||
+          current.prepareAttempt !== input.attempt ||
+          current.allocationGeneration !== input.generation ||
+          owners.stop.inFlight()
+        )
+          return 'prepare_superseded';
+        if (Date.now() >= input.deadlineAt) return 'prepare_timeout';
+        if (
+          attachment?.allocationId !== state.allocationId ||
+          attachment?.connectionId !== state.connectionId ||
+          currentSocket !== socket
+        )
+          return 'connection_changed';
+        const grant = readWorkspacePrepareGrant(db);
+        if (input.credentials !== undefined && workspacePrepareGrantExpired(grant, Date.now()))
+          return 'credential_expired';
+        owners.snapshots.fence('preparation');
+      }
+    )
+  );
+  const result = 'error' in handoff ? handoff.error : await handoff.promise;
+  if (!result.ok) {
+    await fail(result.error.code, result.error);
+    return;
+  }
+  const parsed = sandboxPrepareResultSchema.safeParse(result.result);
+  if (!parsed.success) {
+    await fail('invalid_prepare_result');
+    return;
+  }
+  const record = await platform.enqueue(async () => {
+    const state = await owners.allocation.read();
+    if (
+      owners.wrapper.bound(state) !== socket ||
+      state.connectionId !== attachment?.connectionId ||
+      state.allocationId !== attachment?.allocationId ||
+      Date.now() >= input.deadlineAt
+    )
+      return null;
+    const completed = completeWorkspacePrepare(db, {
+      attempt: input.attempt,
+      allocationGeneration: input.generation,
+      setupExecuted: parsed.data.setupExecuted,
+    });
+    const disk = readWorkspaceSnapshotAllocation(db);
+    if (
+      completed !== null &&
+      disk?.allocationId === state.allocationId &&
+      disk.owner.workspaceId === completed.workspaceId
+    )
+      writeWorkspaceSnapshotAllocation(db, { ...disk, prepared: true });
+    if (completed !== null) await owners.allocation.touchWorkspace(state.allocationId);
+    return completed;
+  });
+  if (record === null) {
+    await fail('prepare_superseded');
+    return;
+  }
+  logControlDiagnostic('sandbox_v1_prepare_finished', {
+    sandboxId: platform.sandboxId,
+    workspaceId: input.workspaceId,
+    outcome: parsed.data.outcome,
+    setupExecuted: parsed.data.setupExecuted,
+    attempt: input.attempt,
+    specRevision: record?.specRevision ?? input.spec.specRevision,
+  });
+}
+
+async function waitForWrapperSocket(
+  owners: PrepareOwners,
+  deadlineAt: number
+): Promise<WebSocket | null> {
+  for (;;) {
+    const socket = owners.wrapper.bound(await owners.allocation.read());
+    if (socket !== null) return socket;
+    if (Date.now() >= deadlineAt) return null;
+    await new Promise(resolve => setTimeout(resolve, 250));
+  }
+}
+
+function reconcileWorkspacePrepareDeadline(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: Pick<PrepareOwners, 'prepare' | 'workspace'>
+): void {
+  const workspace = owners.workspace.spec();
+  const deadline = workspacePrepareDeadlineAt(workspace);
+  if (deadline === null || workspace === null || Date.now() < deadline) return;
+  if (owners.prepare.dispatching(workspace.prepareAttempt)) return;
+  failWorkspacePrepare(db, {
+    attempt: workspace.prepareAttempt,
+    allocationGeneration: workspace.allocationGeneration ?? '',
+    error: 'prepare_timeout',
+  });
+  logControlDiagnostic(
+    'sandbox_v1_prepare_failed',
+    {
+      sandboxId: platform.sandboxId,
+      workspaceId: workspace.workspaceId,
+      reason: 'prepare_timeout',
+    },
+    'warn'
+  );
+}
+
+function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatabase): void {
+  const grant = readWorkspacePrepareGrant(db);
+  if (grant === null || !workspacePrepareGrantExpired(grant, Date.now())) return;
+  revokeWorkspacePrepareGrant(db);
+  deleteWorkspaceNetworkSecretGrants(db, grant.workspaceId);
+  logControlDiagnostic('workspace_credential_expired', {
+    sandboxId: platform.sandboxId,
+    workspaceId: grant.workspaceId,
+    reason: 'credential_grant_expired',
+  });
+}
+
+/**
+ * Starts or resumes compute for an adopted workspace and re-establishes the
+ * workspace preparation. A fresh wrapper refuses exec and files until it
+ * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
+ * that cannot serve the workspace.
+ *
+ * A caller that holds configuration the persisted preparation deliberately
+ * omits (environment and profile variables, decrypted secrets, every root's
+ * credential) passes the rebuilt `spec`; it is validated against the stored
+ * record exactly like a first preparation. A layered workspace that must
+ * prepare a fresh disk and names no rebuilt `spec` is refused with
+ * `layers_required` before compute starts, so its setup commands never run
+ * without those values.
+ */
+async function wakeWorkspace(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  input: { credentials?: SandboxPrepareCredentials; spec?: SandboxPrepareSpec }
+): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
+  const workspace = requireLiveWorkspace(owners.workspace.spec());
+  const allocation = await owners.allocation.read();
+  if (
+    owners.provider.durable() &&
+    (allocation.kind === 'disconnected' ||
+      allocation.kind === 'stopping' ||
+      allocation.unconfirmedProviderRef !== null)
+  )
+    return diskRecoveryPending();
+  const parsed =
+    input.spec ??
+    (workspace.prepareSpecJson === null
+      ? null
+      : parsePersistedPrepareSpec(workspace.prepareSpecJson));
+  if (parsed === null) {
+    return {
+      generation: '',
+      preparing: false,
+      error: {
+        code: 'not_ready',
+        message: 'The workspace needs a valid preparation before wake',
+        retryable: true,
+      },
+    };
+  }
+  // The disk source changes this wake only when its answer can change the
+  // outcome: a layered workspace that did not rebuild its preparation, or a
+  // wake without the Git credentials a fresh clone needs. A plain sandbox with
+  // sufficient credentials takes the base path, and its background launch
+  // keeps the provider's own disk check and retry.
+  const allocationStopped = (await owners.allocation.read()).kind === 'stopped';
+  const needsRebuiltLayers = hasWorkspaceLayers(workspace.spec) && input.spec === undefined;
+  const cloneCredentialsAvailable = workspaceCloneCredentialsAvailable(parsed, input.credentials);
+  let prepareFreshDisk = false;
+  if (allocationStopped && (needsRebuiltLayers || !cloneCredentialsAvailable)) {
+    try {
+      prepareFreshDisk = !(await workspaceDiskCanRestore(platform, db, owners, workspace));
+    } catch (error) {
+      // An inconclusive provider disk check is a retryable disk state, not a
+      // wake failure: do not rebuild the layers and do not start compute.
+      if (error instanceof ProviderCreationError && error.code === 'stopping')
+        return diskRecoveryPending();
+      throw error;
+    }
+  }
+  // A persisted preparation omits the environment and profile layers (their
+  // variables, decrypted secrets and every root's credential). A fresh disk
+  // cannot restore them, so a layered workspace refuses a caller that did not
+  // rebuild the preparation. This is the disk decision, not a credential
+  // check: a blank workspace needs no Git credential and would otherwise
+  // start commands without its profile values.
+  if (prepareFreshDisk && needsRebuiltLayers) {
+    logControlDiagnostic('sandbox_v1_layers_required', {
+      sandboxId: platform.sandboxId,
+      workspaceId: workspace.workspaceId,
+      reason: 'fresh_disk_requires_rebuilt_preparation',
+    });
+    return {
+      generation: '',
+      preparing: false,
+      error: {
+        code: 'layers_required',
+        message: 'The workspace needs its environment and profile layers to prepare a fresh disk',
+        retryable: true,
+      },
+    };
+  }
+  if (prepareFreshDisk && !cloneCredentialsAvailable) {
+    logControlDiagnostic('workspace_credential_expired', {
+      sandboxId: platform.sandboxId,
+      workspaceId: workspace.workspaceId,
+      reason: 'wake_requires_credentials',
+    });
+    return {
+      generation: '',
+      preparing: false,
+      error: {
+        code: 'credential_expired',
+        message: 'The workspace needs a fresh Git credential to start',
+        retryable: true,
+      },
+    };
+  }
+  try {
+    const result = await startWorkspacePrepare(platform, db, owners, { ...input, spec: parsed });
+    return { generation: result.generation, preparing: true };
+  } catch (error) {
+    return { generation: '', preparing: false, error: refusalOf(error) };
+  }
+}
+
+/**
+ * The retryable refusal while the allocation's disk cannot be confirmed as
+ * recovered. A durable allocation that is still stopping and a provider whose
+ * retained-disk check answers `stopping` get the same answer.
+ */
+function diskRecoveryPending(): {
+  generation: string;
+  preparing: false;
+  error: ControlPlaneRequestError;
+} {
+  return {
+    generation: '',
+    preparing: false,
+    error: {
+      code: 'disk_recovery_pending',
+      message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
+      retryable: true,
+    },
+  };
+}
+
+async function workspaceDiskCanRestore(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  workspace: WorkspaceSpecRecord
+): Promise<boolean> {
+  const stop = isSandboxV1Workspace(owners.workspace.spec()) ? await owners.stop.read() : undefined;
+  const snapshot = readWorkspaceSnapshot(db, workspace.workspaceId);
+  if (
+    stop?.retainedDisk === undefined &&
+    snapshot !== null &&
+    snapshot.provider === owners.provider.adapter().workspaceSnapshots?.provider &&
+    snapshot.directory === workspace.spec.directory &&
+    snapshot.sandboxId === platform.sandboxId
+  )
+    return true;
+  const disk = readWorkspaceSnapshotAllocation(db);
+  return (
+    disk?.owner.workspaceId === workspace.workspaceId &&
+    disk.owner.directory === workspace.spec.directory &&
+    retainedWorkspaceRestore(disk, disk.owner, stop?.retainedDisk?.allocationId) !== undefined &&
+    (await owners.provider
+      .adapter()
+      .retainedWorkspace?.available(stop?.retainedDisk?.providerRef)) === true
+  );
+}
+
 /**
  * The wrapper result frames that answer a correlated control request. Kept as
  * one list so a new request kind cannot be registered without its reply being
@@ -1672,7 +2314,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const state = await this.readAllocation();
       if (this.requiresSandboxV1()) {
         await this.assertV1ComputeAdmission();
-        const workspace = this.requireLiveWorkspace();
+        const workspace = requireLiveWorkspace(this.workspaceSpec());
         if (
           state.kind === 'stopped' &&
           (workspace.desiredState !== 'preparing' ||
@@ -4222,7 +4864,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // file transfer must not delay a heartbeat, a grant renewal or a prepare.
     // The bound socket is resolved from the durable allocation and attachment,
     // not an in-memory field that a hibernation clears.
-    if ((await this.boundSandboxSocket()) === ws && this.handleSandboxDataFrame(ws, message))
+    if (
+      this.boundWrapperSocket(await this.readAllocation()) === ws &&
+      this.handleSandboxDataFrame(ws, message)
+    )
       return;
     // Resolve an outstanding control request before the serial queue so the
     // queued request that awaits it cannot block its own reply.
@@ -4399,14 +5044,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
           });
           await this.runAlarmObligation(
             SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline,
-            async () => this.reconcileWorkspacePrepareDeadline()
+            async () => reconcileWorkspacePrepareDeadline(this.platform, this.db, this.owners)
           );
           await this.runAlarmObligation(
             SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals,
             async () => this.reconcileWorkspaceProcessSignals(await this.readAllocation())
           );
           await this.runAlarmObligation(SANDBOX_ALARM_OBLIGATIONS.workspacePrepareGrant, async () =>
-            this.expireWorkspacePrepareGrant()
+            expireWorkspacePrepareGrant(this.platform, this.db)
           );
         } finally {
           const retryAt = this.ctx.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
@@ -8020,7 +8665,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
               throw new Error('Native billing admission deadline reached');
             }
           }
-          const workspace = this.requiresSandboxV1() ? this.requireLiveWorkspace() : null;
+          const workspace = this.requiresSandboxV1()
+            ? requireLiveWorkspace(this.workspaceSpec())
+            : null;
           if (
             workspace !== null &&
             workspace.spec.repositories.length > 0 &&
@@ -10639,7 +11286,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<string> {
     await this.initialized;
     return this.enqueue(async () => {
-      const workspace = this.requireLiveWorkspace();
+      const workspace = requireLiveWorkspace(this.workspaceSpec());
       if (
         !isSandboxV1Workspace(workspace) ||
         workspace.workspaceId !== input.worktreeId ||
@@ -11043,434 +11690,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  private async boundSandboxSocket(): Promise<WebSocket | null> {
-    const state = await this.readAllocation();
-    return this.boundWrapperSocket(state);
-  }
-
   private workspaceMutable(): boolean {
     return this.workspaceSpec()?.desiredState !== 'deleted';
   }
 
-  private requireLiveWorkspace(): WorkspaceSpecRecord {
-    const workspace = this.workspaceSpec();
-    if (workspace === null) throw new Error('The workspace has no persisted spec');
-    if (workspace.desiredState === 'deleted') throw new Error('The workspace is deleted');
-    return workspace;
-  }
-
-  /**
-   * The two-phase workspace preparation. It adopts the placement, starts
-   * compute, journals the attempt, and dispatches `sandbox.prepare` when the
-   * wrapper binds. It returns at once with the generation; the caller polls the
-   * workspace record for `ready` or `failed`, matching the public `202`.
-   */
-  async prepareWorkspaceSandbox(input: {
-    spec: SandboxPrepareSpec;
-    credentials?: SandboxPrepareCredentials;
-  }): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
-    await this.initialized;
-    const spec = sandboxPrepareSpecSchema.parse(input.spec);
-    const credentials = sandboxPrepareCredentialsSchema.optional().parse(input.credentials);
-    validateWorkspaceGitUrls(spec);
-    if (spec.workspaceSnapshot !== undefined || spec.retainedAllocationId !== undefined)
-      throw new Error('The preparation spec must not carry disk provenance');
-    const workspace = this.requireLiveWorkspace();
-    if (spec.sessionId !== `workspace_${workspace.workspaceId.slice('worktree_'.length)}`)
-      throw new Error('The preparation session does not match the workspace');
-    if (workspace.workspaceId !== spec.workspaceId)
-      throw new Error('The workspace spec names another workspace');
-    if (spec.directory !== workspace.spec.directory) {
-      logControlDiagnostic('sandbox_v1_prepare_refused', {
-        sandboxId: this.sandboxId,
-        workspaceId: workspace.workspaceId,
-        reason: 'directory_mismatch',
-      });
-      throw new Error('The workspace directory does not match its record');
-    }
-    if (
-      spec.mode !== workspace.spec.mode ||
-      spec.specRevision !== workspace.specRevision ||
-      (spec.environmentSetupCommandCount ?? 0) !== workspace.spec.environmentSetupCommandCount
-    )
-      throw new Error('The preparation does not match the workspace spec');
-    const previous =
-      workspace.prepareSpecJson === null
-        ? null
-        : parsePersistedPrepareSpec(workspace.prepareSpecJson);
-    if (
-      previous !== null &&
-      JSON.stringify(workspaceGitUrls(spec)) !== JSON.stringify(workspaceGitUrls(previous))
-    ) {
-      throw new Error('The preparation repository does not match the workspace spec');
-    }
-    if (workspace.spec.repositories.length) {
-      const names =
-        spec.roots?.map(root => root.repoFullName) ??
-        (spec.git === undefined
-          ? []
-          : [new URL(spec.git.url).pathname.slice(1).replace(/\.git$/, '')]);
-      if (
-        JSON.stringify(names) !==
-        JSON.stringify(workspace.spec.repositories.map(repo => repo.fullName))
-      )
-        throw new Error('The preparation repository does not match the workspace spec');
-    } else if (workspaceGitUrls(spec).length > 0) {
-      throw new Error('The workspace has no admitted repository');
-    }
-    const allocation = await this.readAllocation();
-    if (
-      allocation.kind === 'stopping' ||
-      (this.requiresSandboxV1() && allocation.unconfirmedProviderRef !== null)
-    )
-      throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
-    if (
-      allocation.kind === 'stopped' &&
-      !workspaceCloneCredentialsAvailable(spec, credentials) &&
-      !(await this.workspaceDiskCanRestore(workspace))
-    )
-      throw startRefusal(
-        'credential_expired',
-        'The workspace needs a fresh Git credential to start',
-        true
-      );
-    const ensure = mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId);
-    const secretError = networkSecretProviderError(
-      ensure.provider ?? this.currentProvider(),
-      credentials?.networkSecrets
-    );
-    if (secretError !== null) throw startRefusal('invalid_network_secrets', secretError, false);
-    const generation = crypto.randomUUID();
-    const deadlineAt = Date.now() + this.sandboxTimers().routePreparationMs;
-    if (credentials !== undefined && credentials.sessionId !== spec.sessionId)
-      throw new Error('The preparation credential names another workspace identity');
-    if (credentials?.expiresAt !== undefined && credentials.expiresAt <= Date.now())
-      throw startRefusal('credential_expired', 'The preparation credential has expired', true);
-    // The persisted input carries no env and no credentials: a wake re-prepare
-    // uses the restored disk and the stamp, never a secret.
-    const persisted = JSON.stringify({
-      ...spec,
-      env: undefined,
-      ...(spec.git === undefined ? {} : { git: { ...spec.git, token: undefined } }),
-      workspaceSnapshot: undefined,
-    });
-    const attempt = await this.enqueue(async () => {
-      const current = this.requireLiveWorkspace();
-      const state = await this.readAllocation();
-      if (
-        this.owners.stop.inFlight() ||
-        state.kind === 'stopping' ||
-        (this.requiresSandboxV1() && state.unconfirmedProviderRef !== null)
-      )
-        throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
-      if (
-        current.specRevision !== spec.specRevision ||
-        (current.prepareSpecJson !== workspace.prepareSpecJson &&
-          current.prepareSpecJson !== persisted)
-      )
-        throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
-      this.fenceWorkspaceSnapshot('preparation');
-      if (credentials !== undefined) {
-        const now = Date.now();
-        const expiresAt = Math.min(
-          credentials.expiresAt ?? Infinity,
-          now + this.sandboxTimers().credentialGrantMs
-        );
-        if (expiresAt <= now)
-          throw startRefusal('credential_expired', 'The preparation credential has expired', true);
-        this.ctx.storage.transactionSync(() => {
-          const grants = replaceWorkspaceNetworkSecretGrants(this.db, {
-            workspaceId: workspace.workspaceId,
-            sandboxId: this.sandboxId,
-            secrets: credentials.networkSecrets,
-            excludedUrls:
-              Object.keys(credentials.networkSecrets ?? {}).length === 0
-                ? []
-                : [...networkSecretInfrastructureUrls(this.env), ...workspaceGitUrls(spec)],
-          });
-          const pinnedHosts =
-            this.currentProvider() === 'aws-ec2'
-              ? (this.providerPin?.networkSecretHosts ?? [])
-              : this.providerPin?.egressAllowlist;
-          if (
-            state.kind !== 'stopped' &&
-            pinnedHosts !== undefined &&
-            grants.some(grant => grant.allowedHosts.some(host => !pinnedHosts.includes(host)))
-          )
-            throw startRefusal(
-              'restart_required',
-              'The new network secret hosts require a workspace restart',
-              false
-            );
-          issueWorkspacePrepareGrant(this.db, {
-            workspaceId: workspace.workspaceId,
-            gitHost: safeGitHost(spec.git?.url),
-            networkSecretNames: Object.keys(credentials.networkSecrets ?? {}),
-            issuedAt: now,
-            expiresAt,
-          });
-        });
-      }
-      recordWorkspacePrepareSpec(this.db, persisted);
-      const record = beginWorkspacePrepare(this.db, {
-        allocationGeneration: generation,
-        deadlineAt,
-      });
-      logControlDiagnostic('sandbox_v1_prepare_started', {
-        sandboxId: this.sandboxId,
-        workspaceId: workspace.workspaceId,
-        mode: workspace.spec.mode,
-        attempt: record?.prepareAttempt ?? 0,
-        specRevision: workspace.specRevision,
-      });
-      if (record === null)
-        throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
-      this.owners.prepare.begin(
-        record.prepareAttempt,
-        generation,
-        workspaceCloneCredentialsAvailable(spec, credentials)
-          ? Math.min(
-              credentials?.expiresAt ?? Infinity,
-              Date.now() + this.sandboxTimers().credentialGrantMs
-            )
-          : 0
-      );
-      await this.armAlarm(state);
-      return record.prepareAttempt;
-    });
-    if ((await this.readAllocation()).kind === 'stopped') {
-      try {
-        await this.ensureAllocation(ensure);
-      } catch (error) {
-        this.owners.prepare.abandon(generation);
-        await this.enqueue(async () => {
-          failWorkspacePrepare(this.db, {
-            attempt,
-            allocationGeneration: generation,
-            error:
-              error instanceof WorkspaceStartRefusal
-                ? error.refusal.code
-                : 'provider_admission_failed',
-          });
-          await this.armAlarm(await this.readAllocation());
-        });
-        throw error;
-      }
-    }
-    this.startSandboxPrepare({
-      spec,
-      credentials,
-      generation,
-      attempt,
-      deadlineAt,
-      workspaceId: workspace.workspaceId,
-    });
-    return { state: 'preparing', generation, specRevision: workspace.specRevision };
-  }
-
   /** Starts the background preparation and records the in-flight fence. */
-  private startSandboxPrepare(input: {
-    spec: SandboxPrepareSpec;
-    credentials?: SandboxPrepareCredentials;
-    generation: string;
-    attempt: number;
-    deadlineAt: number;
-    workspaceId: string;
-  }): void {
-    this.ctx.waitUntil(
-      this.runSandboxPrepare(input).finally(() => this.owners.prepare.finish(input.attempt))
-    );
-  }
-
-  /**
-   * The preparation frame a workspace-owned launch receives: the granted
-   * network-secret aliases (names only) and the provider-confirmed snapshot
-   * provenance of the disk this allocation started from.
-   */
-  private async workspacePrepareSpecWithProvenance(
-    spec: SandboxPrepareSpec,
-    workspaceId: string
-  ): Promise<SandboxPrepareSpec> {
-    const grants = this.workspaceNetworkSecretAuthority()?.grants ?? [];
-    const env =
-      grants.length === 0 ? spec.env : { ...(spec.env ?? {}), ...networkSecretEnvironment(grants) };
-    const disk = readWorkspaceSnapshotAllocation(this.db);
-    const state = await this.readAllocation();
-    const currentDisk =
-      disk?.allocationId === state.allocationId &&
-      disk?.owner.workspaceId === workspaceId &&
-      disk.owner.directory === spec.directory
-        ? disk
-        : undefined;
-    const provenance =
-      currentDisk?.restore?.confirmed === true
-        ? {
-            sourceAllocationId: currentDisk.restore.sourceAllocationId,
-            workspaceId: currentDisk.owner.workspaceId,
-            directory: spec.directory,
-          }
-        : undefined;
-    return {
-      ...spec,
-      ...(env === undefined ? {} : { env }),
-      ...(provenance === undefined ? {} : { workspaceSnapshot: provenance }),
-      ...(provenance === undefined && currentDisk?.retainedAllocationId !== undefined
-        ? { retainedAllocationId: currentDisk.retainedAllocationId }
-        : {}),
-    };
-  }
-
-  private async runSandboxPrepare(input: {
-    spec: SandboxPrepareSpec;
-    credentials?: SandboxPrepareCredentials;
-    generation: string;
-    attempt: number;
-    deadlineAt: number;
-    workspaceId: string;
-  }): Promise<void> {
-    const fail = async (reason: string, error?: ControlPlaneRequestError) => {
-      await this.enqueue(async () =>
-        failWorkspacePrepare(this.db, {
-          attempt: input.attempt,
-          allocationGeneration: input.generation,
-          error: reason,
-        })
-      );
-      logControlDiagnostic(
-        'sandbox_v1_prepare_failed',
-        { sandboxId: this.sandboxId, workspaceId: input.workspaceId, reason },
-        'warn'
-      );
-      if (error !== undefined) {
-        logControlDiagnostic('sandbox_v1_prepare_error', {
-          sandboxId: this.sandboxId,
-          workspaceId: input.workspaceId,
-          code: error.code,
-          retryable: error.retryable,
-        });
-      }
-    };
-    const socket = await this.waitForWrapperSocket(input.deadlineAt);
-    if (socket === null) {
-      await fail('sandbox_start_timeout');
-      return;
-    }
-    const attachment = this.readAttachment(socket);
-    const prepared = await this.workspacePrepareSpecWithProvenance(input.spec, input.workspaceId);
-    const handoff = await this.enqueue(() =>
-      this.beginWrapperControlRequest(
-        {
-          type: 'sandbox.prepare',
-          requestId: crypto.randomUUID(),
-          spec: prepared,
-          ...(input.credentials === undefined ? {} : { credentials: input.credentials }),
-        },
-        Math.max(1, input.deadlineAt - Date.now()),
-        undefined,
-        (state, currentSocket) => {
-          const current = this.workspaceSpec();
-          if (
-            current?.desiredState !== 'preparing' ||
-            current.workspaceId !== input.workspaceId ||
-            current.specRevision !== input.spec.specRevision ||
-            current.prepareAttempt !== input.attempt ||
-            current.allocationGeneration !== input.generation ||
-            this.owners.stop.inFlight()
-          )
-            return 'prepare_superseded';
-          if (Date.now() >= input.deadlineAt) return 'prepare_timeout';
-          if (
-            attachment?.allocationId !== state.allocationId ||
-            attachment?.connectionId !== state.connectionId ||
-            currentSocket !== socket
-          )
-            return 'connection_changed';
-          const grant = readWorkspacePrepareGrant(this.db);
-          if (input.credentials !== undefined && workspacePrepareGrantExpired(grant, Date.now()))
-            return 'credential_expired';
-          this.fenceWorkspaceSnapshot('preparation');
-        }
-      )
-    );
-    const result = 'error' in handoff ? handoff.error : await handoff.promise;
-    if (!result.ok) {
-      await fail(result.error.code, result.error);
-      return;
-    }
-    const parsed = sandboxPrepareResultSchema.safeParse(result.result);
-    if (!parsed.success) {
-      await fail('invalid_prepare_result');
-      return;
-    }
-    const record = await this.enqueue(async () => {
-      const state = await this.readAllocation();
-      if (
-        this.boundWrapperSocket(state) !== socket ||
-        state.connectionId !== attachment?.connectionId ||
-        state.allocationId !== attachment?.allocationId ||
-        Date.now() >= input.deadlineAt
-      )
-        return null;
-      const completed = completeWorkspacePrepare(this.db, {
-        attempt: input.attempt,
-        allocationGeneration: input.generation,
-        setupExecuted: parsed.data.setupExecuted,
-      });
-      const disk = readWorkspaceSnapshotAllocation(this.db);
-      if (
-        completed !== null &&
-        disk?.allocationId === state.allocationId &&
-        disk.owner.workspaceId === completed.workspaceId
-      )
-        writeWorkspaceSnapshotAllocation(this.db, { ...disk, prepared: true });
-      if (completed !== null) await this.touchWorkspaceActivity(state.allocationId);
-      return completed;
-    });
-    if (record === null) {
-      await fail('prepare_superseded');
-      return;
-    }
-    logControlDiagnostic('sandbox_v1_prepare_finished', {
-      sandboxId: this.sandboxId,
-      workspaceId: input.workspaceId,
-      outcome: parsed.data.outcome,
-      setupExecuted: parsed.data.setupExecuted,
-      attempt: input.attempt,
-      specRevision: record?.specRevision ?? input.spec.specRevision,
-    });
-  }
-
   /** Marks an expired preparation failed, unless its dispatch is still running. */
-  private reconcileWorkspacePrepareDeadline(): void {
-    const workspace = this.workspaceSpec();
-    const deadline = workspacePrepareDeadlineAt(workspace);
-    if (deadline === null || workspace === null || Date.now() < deadline) return;
-    if (this.owners.prepare.dispatching(workspace.prepareAttempt)) return;
-    failWorkspacePrepare(this.db, {
-      attempt: workspace.prepareAttempt,
-      allocationGeneration: workspace.allocationGeneration ?? '',
-      error: 'prepare_timeout',
-    });
-    logControlDiagnostic(
-      'sandbox_v1_prepare_failed',
-      { sandboxId: this.sandboxId, workspaceId: workspace.workspaceId, reason: 'prepare_timeout' },
-      'warn'
-    );
-  }
-
   /** Drops an expired setup/Git grant and records why a retry needs new input. */
-  private expireWorkspacePrepareGrant(): void {
-    const grant = readWorkspacePrepareGrant(this.db);
-    if (grant === null || !workspacePrepareGrantExpired(grant, Date.now())) return;
-    revokeWorkspacePrepareGrant(this.db);
-    deleteWorkspaceNetworkSecretGrants(this.db, grant.workspaceId);
-    logControlDiagnostic('workspace_credential_expired', {
-      sandboxId: this.sandboxId,
-      workspaceId: grant.workspaceId,
-      reason: 'credential_grant_expired',
-    });
-  }
-
   private nextWorkspaceProcessSignalAt(): number | null {
     const pending = liveSandboxProcesses(this.db).filter(
       record => record.pendingSignal !== null && record.status === 'running'
@@ -11548,15 +11774,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
-  private async waitForWrapperSocket(deadlineAt: number): Promise<WebSocket | null> {
-    for (;;) {
-      const socket = await this.boundSandboxSocket();
-      if (socket !== null) return socket;
-      if (Date.now() >= deadlineAt) return null;
-      await new Promise(resolve => setTimeout(resolve, 250));
-    }
-  }
-
   /** Starts one durable process; nothing streams until the caller credits it. */
   async startWorkspaceProcess(
     input: Parameters<WorkspaceProcesses['start']>[0]
@@ -11627,134 +11844,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * Starts or resumes compute for an adopted workspace and re-establishes the
-   * workspace preparation. A fresh wrapper refuses exec and files until it
-   * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
-   * that cannot serve the workspace.
-   *
-   * A caller that holds configuration the persisted preparation deliberately
-   * omits (environment and profile variables, decrypted secrets, every root's
-   * credential) passes the rebuilt `spec`; it is validated against the stored
-   * record exactly like a first preparation. A layered workspace that must
-   * prepare a fresh disk and names no rebuilt `spec` is refused with
-   * `layers_required` before compute starts, so its setup commands never run
-   * without those values.
+   * The two-phase workspace preparation. It adopts the placement, starts
+   * compute, journals the attempt, and dispatches `sandbox.prepare` when the
+   * wrapper binds. It returns at once with the generation; the caller polls the
+   * workspace record for `ready` or `failed`, matching the public `202`.
    */
-  async wakeWorkspaceSandbox(input: {
+  async prepareWorkspaceSandbox(input: {
+    spec: SandboxPrepareSpec;
     credentials?: SandboxPrepareCredentials;
-    spec?: SandboxPrepareSpec;
-  }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
+  }): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
     await this.initialized;
-    const workspace = this.requireLiveWorkspace();
-    const allocation = await this.readAllocation();
-    if (
-      this.workspaceComputeIsDurable() &&
-      (allocation.kind === 'disconnected' ||
-        allocation.kind === 'stopping' ||
-        allocation.unconfirmedProviderRef !== null)
-    )
-      return this.diskRecoveryPending();
-    const parsed =
-      input.spec ??
-      (workspace.prepareSpecJson === null
-        ? null
-        : parsePersistedPrepareSpec(workspace.prepareSpecJson));
-    if (parsed === null) {
-      return {
-        generation: '',
-        preparing: false,
-        error: {
-          code: 'not_ready',
-          message: 'The workspace needs a valid preparation before wake',
-          retryable: true,
-        },
-      };
-    }
-    // The disk source changes this wake only when its answer can change the
-    // outcome: a layered workspace that did not rebuild its preparation, or a
-    // wake without the Git credentials a fresh clone needs. A plain sandbox with
-    // sufficient credentials takes the base path, and its background launch
-    // keeps the provider's own disk check and retry.
-    const allocationStopped = (await this.readAllocation()).kind === 'stopped';
-    const needsRebuiltLayers = hasWorkspaceLayers(workspace.spec) && input.spec === undefined;
-    const cloneCredentialsAvailable = workspaceCloneCredentialsAvailable(parsed, input.credentials);
-    let prepareFreshDisk = false;
-    if (allocationStopped && (needsRebuiltLayers || !cloneCredentialsAvailable)) {
-      try {
-        prepareFreshDisk = !(await this.workspaceDiskCanRestore(workspace));
-      } catch (error) {
-        // An inconclusive provider disk check is a retryable disk state, not a
-        // wake failure: do not rebuild the layers and do not start compute.
-        if (error instanceof ProviderCreationError && error.code === 'stopping')
-          return this.diskRecoveryPending();
-        throw error;
-      }
-    }
-    // A persisted preparation omits the environment and profile layers (their
-    // variables, decrypted secrets and every root's credential). A fresh disk
-    // cannot restore them, so a layered workspace refuses a caller that did not
-    // rebuild the preparation. This is the disk decision, not a credential
-    // check: a blank workspace needs no Git credential and would otherwise
-    // start commands without its profile values.
-    if (prepareFreshDisk && needsRebuiltLayers) {
-      logControlDiagnostic('sandbox_v1_layers_required', {
-        sandboxId: this.sandboxId,
-        workspaceId: workspace.workspaceId,
-        reason: 'fresh_disk_requires_rebuilt_preparation',
-      });
-      return {
-        generation: '',
-        preparing: false,
-        error: {
-          code: 'layers_required',
-          message: 'The workspace needs its environment and profile layers to prepare a fresh disk',
-          retryable: true,
-        },
-      };
-    }
-    if (prepareFreshDisk && !cloneCredentialsAvailable) {
-      logControlDiagnostic('workspace_credential_expired', {
-        sandboxId: this.sandboxId,
-        workspaceId: workspace.workspaceId,
-        reason: 'wake_requires_credentials',
-      });
-      return {
-        generation: '',
-        preparing: false,
-        error: {
-          code: 'credential_expired',
-          message: 'The workspace needs a fresh Git credential to start',
-          retryable: true,
-        },
-      };
-    }
-    try {
-      const result = await this.prepareWorkspaceSandbox({ ...input, spec: parsed });
-      return { generation: result.generation, preparing: true };
-    } catch (error) {
-      return { generation: '', preparing: false, error: refusalOf(error) };
-    }
-  }
-
-  /**
-   * The retryable refusal while the allocation's disk cannot be confirmed as
-   * recovered. A durable allocation that is still stopping and a provider whose
-   * retained-disk check answers `stopping` get the same answer.
-   */
-  private diskRecoveryPending(): {
-    generation: string;
-    preparing: false;
-    error: ControlPlaneRequestError;
-  } {
-    return {
-      generation: '',
-      preparing: false,
-      error: {
-        code: 'disk_recovery_pending',
-        message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
-        retryable: true,
-      },
-    };
+    return startWorkspacePrepare(this.platform, this.db, this.owners, input);
   }
 
   async prepareV1WorkspaceSandbox(input: {
@@ -11769,24 +11869,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   }
 
-  private async workspaceDiskCanRestore(workspace: WorkspaceSpecRecord): Promise<boolean> {
-    const stop = this.requiresSandboxV1() ? await this.owners.stop.read() : undefined;
-    const snapshot = readWorkspaceSnapshot(this.db, workspace.workspaceId);
-    if (
-      stop?.retainedDisk === undefined &&
-      snapshot !== null &&
-      snapshot.provider === this.provider.workspaceSnapshots?.provider &&
-      snapshot.directory === workspace.spec.directory &&
-      snapshot.sandboxId === this.sandboxId
-    )
-      return true;
-    const disk = readWorkspaceSnapshotAllocation(this.db);
-    return (
-      disk?.owner.workspaceId === workspace.workspaceId &&
-      disk.owner.directory === workspace.spec.directory &&
-      retainedWorkspaceRestore(disk, disk.owner, stop?.retainedDisk?.allocationId) !== undefined &&
-      (await this.provider.retainedWorkspace?.available(stop?.retainedDisk?.providerRef)) === true
-    );
+  /**
+   * Starts or resumes compute for an adopted workspace and re-establishes the
+   * workspace preparation; see `wakeWorkspace`.
+   */
+  async wakeWorkspaceSandbox(input: {
+    credentials?: SandboxPrepareCredentials;
+    spec?: SandboxPrepareSpec;
+  }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
+    await this.initialized;
+    return wakeWorkspace(this.platform, this.db, this.owners, input);
   }
 
   /**

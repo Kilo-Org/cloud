@@ -1276,7 +1276,8 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
   resolves every path segment by segment from a pinned workspace `dirfd` with
   `openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)`, and runs the leaf read/write/mkdir/rename/unlink
   relative to the pinned parent with `O_NOFOLLOW|O_NONBLOCK` plus a regular-file `fstat`. Writes
-  publish through a temp file and `renameat` in the same parent. Symlinks, special files and root
+  publish through a temp file and `renameat` in the same parent; a write creates missing parent
+  directories with `mkdirat` on the way, as `mkdir -p` would. Symlinks, special files and root
   deletion are refused; listing is paginated and recursive delete is bounded. Decoded content is
   capped at `10 MiB` per file and `16 MiB` in flight per DO.
 - Workload environment: processes inherit a minimal base plus the caller's non-reserved names.

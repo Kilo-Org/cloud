@@ -331,10 +331,10 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       try {
         const { user, created } = await ensureInternalBotUser(input);
         setAdminAuditTarget(userActionTarget(user.id));
+        addAdminAuditMetadata({ created });
         if (shouldEnsureInUts && fixed.success) {
           const uts = await ensureUtsBotAccount(fixed.data.bot);
           addAdminAuditMetadata({
-            created,
             utsAccountCreated: uts.accountCreated,
             utsMembershipCreated: uts.membershipCreated,
           });
@@ -344,7 +344,6 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
             utsAccountCreated: uts.accountCreated,
           };
         }
-        addAdminAuditMetadata({ created });
         return { id: user.id, created };
       } catch (error) {
         if (error instanceof InternalBotUnusableError) {

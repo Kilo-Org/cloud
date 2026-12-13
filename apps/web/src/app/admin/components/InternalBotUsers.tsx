@@ -74,13 +74,15 @@ export function InternalBotUsers() {
   const createMutation = useMutation(
     trpc.admin.internalBotUsers.create.mutationOptions({
       onSuccess: result => {
-        void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
         toast.success(result.created ? `Created ${result.id}` : `${result.id} already exists`);
         setSlug('');
         setDisplayName('');
       },
       onError: error => {
         toast.error(error.message || 'Failed to create internal bot user');
+      },
+      onSettled: () => {
+        void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
       },
     })
   );

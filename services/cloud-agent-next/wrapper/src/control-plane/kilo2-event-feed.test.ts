@@ -861,6 +861,23 @@ it.each([
     'model_catalog_unavailable',
   ],
   [catalogFailure('HTTP 503'), 'provider_unavailable'],
+  [catalogFailure('HTTP 500'), 'model_catalog_unavailable'],
+  [catalogFailure('HTTP 408'), 'model_catalog_unavailable'],
+  [catalogFailure('schema'), 'model_catalog_unavailable'],
+  [
+    `SessionRunnerModel.ModelUnavailableError: ${catalogFailure('schema')}`,
+    'model_catalog_unavailable',
+  ],
+  [
+    `SessionRunnerModel.ModelNotSelectedError: ${catalogFailure('schema')}`,
+    'model_catalog_unavailable',
+  ],
+  [
+    'Cannot initialize kilo/example: Failed to load the Kilo model catalog (schema). Check your connection and credentials.',
+    'unknown',
+  ],
+  [`Request failed: ${catalogFailure('schema')}`, 'unknown'],
+  [catalogFailure('unauthorized'), 'provider_authentication'],
   ['Model unavailable: kilo/nvidia/nemotron-3-ultra-550b-a55b:free', 'model_unavailable'],
   [
     'SessionRunnerModel.ModelUnavailableError: Model unavailable: kilo/example',

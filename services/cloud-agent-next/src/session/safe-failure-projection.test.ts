@@ -29,6 +29,8 @@ import {
 } from './safe-failure-projection.js';
 
 const NESTED_PROVIDER_TIMEOUT_BODY = '{"type":"error","error":{"type":"timeout","code":504}}';
+const catalogFailure = (detail: string) =>
+  `Failed to load the Kilo model catalog (${detail}). Check your connection and credentials.`;
 
 describe('native v2 failure attribution', () => {
   it.each([
@@ -126,6 +128,44 @@ describe('native v2 failure attribution', () => {
       'rate_limited',
     ],
     [{ type: 'tool.execution', message: 'failed' }, 'unknown', 'unknown', 'assistant_unknown'],
+    [
+      // The runtime's catalog-load sentence with a detail no earlier rule owns.
+      // These are the native provider.no-route events that settled as unknown.
+      { type: 'provider.no-route', message: catalogFailure('schema') },
+      'model_catalog_unavailable',
+      'platform',
+      'model_catalog_unavailable',
+    ],
+    [
+      { type: 'provider.no-route', message: catalogFailure('HTTP 500') },
+      'model_catalog_unavailable',
+      'platform',
+      'model_catalog_unavailable',
+    ],
+    [
+      // A catalog status with its own cause keeps it.
+      { type: 'provider.no-route', message: catalogFailure('HTTP 503') },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
+      { type: 'provider.no-route', message: catalogFailure('HTTP 401') },
+      'provider_authentication',
+      'platform',
+      'managed_provider_authentication',
+    ],
+    [
+      // A construction error that quotes the catalog sentence keeps its own
+      // unknown cause; only the whole runtime sentence is a catalog load.
+      {
+        type: 'provider.no-route',
+        message: `Cannot initialize kilo/example: ${catalogFailure('schema')}`,
+      },
+      'unknown',
+      'unknown',
+      'assistant_unknown',
+    ],
     [
       { type: 'provider.rate-limit', message: 'timeout', status: 503 },
       'provider_unavailable',

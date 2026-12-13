@@ -20,6 +20,10 @@ import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { Platform } from './platform.js';
 import { deleteRoute, listRoutes } from './routes.js';
 import { abandonSandboxProcesses } from './sandbox-processes.js';
+import {
+  clearWorkspaceArtifactsForDeletion,
+  type WorkspaceArtifactIndex,
+} from './workspace-artifacts.js';
 import { dropWorkspacePrepareGrants } from './workspace-prepare.js';
 import { deleteWorkspaceSnapshot } from './workspace-snapshot.js';
 import {
@@ -129,8 +133,7 @@ type TeardownOwners = {
   };
   /** Sends the status snapshot to every status socket that may receive it. */
   status: { broadcast(state: AllocationState): void };
-  /** Clears the workspace artifact index; for a deleted workspace also its processes. */
-  artifacts: { clearForDeletion(): Promise<void> };
+  artifacts: WorkspaceArtifactIndex;
   /** Drops the cached worktree changes of a deleted worktree. */
   worktreeChanges: { purge(worktreeId: string): void };
 };
@@ -344,7 +347,9 @@ export async function deleteWorktree(
 
   if (handoff.plan.action === 'replay') {
     if (handoff.plan.exclusive) {
-      await platform.enqueue(() => owners.artifacts.clearForDeletion());
+      await platform.enqueue(() =>
+        clearWorkspaceArtifactsForDeletion(platform, storage, db, owners)
+      );
     }
     return { deleted: true, sessionIds: handoff.plan.journal.sessionIds };
   }
@@ -368,7 +373,8 @@ export async function deleteWorktree(
       }
       await revokeWorktreeRoutes(storage, db, owners, handoff.targetSessionIds);
       owners.worktreeChanges.purge(parsed.worktreeId);
-      if (handoff.plan.exclusive) await owners.artifacts.clearForDeletion();
+      if (handoff.plan.exclusive)
+        await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
       const journal = await finishWorktreeDeletion(
         storage,
         parsed.worktreeId,
@@ -397,7 +403,8 @@ export async function deleteWorktree(
     // failed route cannot keep the sandbox looking shared forever.
     await revokeWorktreeRoutes(storage, db, owners, handoff.targetSessionIds);
     owners.worktreeChanges.purge(parsed.worktreeId);
-    if (handoff.plan.exclusive) await owners.artifacts.clearForDeletion();
+    if (handoff.plan.exclusive)
+      await clearWorkspaceArtifactsForDeletion(platform, storage, db, owners);
     if (handoff.plan.action === 'stop' || handoff.plan.action === 'destroy') {
       // Fence by allocation identity: a sibling prepare may have created a new
       // allocation while the provider stop ran off-queue.

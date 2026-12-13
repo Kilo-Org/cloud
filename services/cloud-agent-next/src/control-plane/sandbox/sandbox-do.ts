@@ -587,13 +587,18 @@ import {
   type WorkspaceArtifactsChanged,
 } from './notifications.js';
 import {
+  clearWorkspaceArtifactsForDeletion,
+  commitArtifact,
   createWorkspaceArtifactIndex,
-  type WorkspaceArtifactDatabase,
-  type WorkspaceArtifactIndex,
+  deleteArtifact,
+  deleteArtifactForUser,
+  nextWorkspaceArtifactOrphanSweepAt,
+  queueReplayArtifactExpiry,
+  releaseArtifactReservation,
+  reserveArtifactUpload,
+  sweepWorkspaceArtifactOrphans,
 } from './workspace-artifacts.js';
 import {
-  workspaceArtifactIdentitySchema,
-  WORKSPACE_ARTIFACT_RESERVATION_TTL_MS,
   type CommitWorkspaceArtifactResult,
   type DeleteWorkspaceArtifactForUserResult,
   type DeleteWorkspaceArtifactResult,
@@ -601,7 +606,6 @@ import {
   type WorkspaceArtifactCommitInput,
   type WorkspaceArtifactDeleteInput,
   type WorkspaceArtifactEntryLookup,
-  type WorkspaceArtifactIdentity,
   type WorkspaceArtifactList,
   type WorkspaceArtifactReserveInput,
 } from '../../shared/workspace-artifacts.js';
@@ -628,7 +632,6 @@ import {
 } from './workspace-spec.js';
 import {
   acknowledgeSandboxProcessSignal,
-  deleteSandboxProcesses,
   listSandboxProcesses,
   liveSandboxProcesses,
   markSandboxProcessRunning,
@@ -1239,226 +1242,6 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
-const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_DELAY_MS = 60_000;
-const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH = 100;
-
-/** The owners the workspace artifact flows ask. Each answer is read when it is used. */
-type ArtifactOwners = {
-  artifacts: WorkspaceArtifactIndex;
-  allocation: { read(): Promise<AllocationState> };
-};
-
-/** Whether an artifact request still speaks for the connected wrapper it names. */
-function workspaceArtifactFence(
-  sandboxId: string,
-  state: AllocationState,
-  identity: WorkspaceArtifactIdentity
-): 'ok' | 'stale' | 'not_connected' {
-  if (
-    identity.sandboxId !== sandboxId ||
-    state.allocationId !== identity.allocationId ||
-    state.wrapperId !== identity.wrapperInstanceId
-  ) {
-    return 'stale';
-  }
-  if (state.kind === 'connected') return 'ok';
-  // A socket close keeps the allocation and wrapper identity, so a reconnect
-  // with the same identity is transient rather than a replacement.
-  if (state.kind === 'disconnected') return 'not_connected';
-  return 'stale';
-}
-
-/** When the orphan sweep is due; null without a bucket or with nothing queued. */
-function nextWorkspaceArtifactOrphanSweepAt(
-  platform: Platform,
-  owners: Pick<ArtifactOwners, 'artifacts'>
-): number | null {
-  if (platform.env().WORKSPACE_ARTIFACTS_BUCKET === undefined) return null;
-  const earliest = owners.artifacts.earliestOrphanAt();
-  if (earliest === null) return null;
-  return Math.max(
-    Date.now() + WORKSPACE_ARTIFACT_ORPHAN_SWEEP_DELAY_MS,
-    earliest + WORKSPACE_ARTIFACT_RESERVATION_TTL_MS
-  );
-}
-
-async function scheduleWorkspaceArtifactOrphanSweepIfNeeded(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: Pick<ArtifactOwners, 'artifacts'>
-): Promise<void> {
-  if (nextWorkspaceArtifactOrphanSweepAt(platform, owners) !== null) {
-    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
-  }
-}
-
-async function scheduleWorkspaceArtifactOrphanSweep(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: Pick<ArtifactOwners, 'artifacts'>
-): Promise<void> {
-  // An upload must not push an earlier pending sweep alarm later.
-  const sweepAt = nextWorkspaceArtifactOrphanSweepAt(platform, owners);
-  const existing = await storage.getAlarm();
-  if (sweepAt !== null && existing !== null && existing <= sweepAt) return;
-  await platform.reschedule();
-}
-
-function reserveArtifactUpload(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: ArtifactOwners,
-  identity: unknown,
-  input: WorkspaceArtifactReserveInput
-): Promise<ReserveWorkspaceArtifactUploadResult> {
-  return platform.enqueue(async () => {
-    const parsed = workspaceArtifactIdentitySchema.safeParse(identity);
-    if (!parsed.success) return { status: 'stale' };
-    const state = await owners.allocation.read();
-    const fence = workspaceArtifactFence(platform.sandboxId, state, parsed.data);
-    if (fence !== 'ok') return { status: fence };
-    const result = owners.artifacts.reserve(input);
-    if (result.status === 'ok')
-      await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
-    return result;
-  });
-}
-
-function releaseArtifactReservation(
-  platform: Platform,
-  owners: ArtifactOwners,
-  identity: unknown,
-  objectKey: string
-): Promise<void> {
-  return platform.enqueue(async () => {
-    const parsed = workspaceArtifactIdentitySchema.safeParse(identity);
-    if (!parsed.success) return;
-    const state = await owners.allocation.read();
-    if (workspaceArtifactFence(platform.sandboxId, state, parsed.data) !== 'ok') return;
-    owners.artifacts.release(objectKey);
-  });
-}
-
-function commitArtifact(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: ArtifactOwners,
-  identity: unknown,
-  input: WorkspaceArtifactCommitInput
-): Promise<CommitWorkspaceArtifactResult> {
-  return platform.enqueue(async () => {
-    const parsed = workspaceArtifactIdentitySchema.safeParse(identity);
-    if (!parsed.success) return { status: 'stale' };
-    const state = await owners.allocation.read();
-    const fence = workspaceArtifactFence(platform.sandboxId, state, parsed.data);
-    if (fence !== 'ok') return { status: fence };
-    const result = owners.artifacts.commit(input);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
-    return result;
-  });
-}
-
-function deleteArtifact(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: ArtifactOwners,
-  identity: unknown,
-  input: WorkspaceArtifactDeleteInput
-): Promise<DeleteWorkspaceArtifactResult> {
-  return platform.enqueue(async () => {
-    const parsed = workspaceArtifactIdentitySchema.safeParse(identity);
-    if (!parsed.success) return { status: 'stale' };
-    const state = await owners.allocation.read();
-    const fence = workspaceArtifactFence(platform.sandboxId, state, parsed.data);
-    if (fence !== 'ok') return { status: fence };
-    const result = owners.artifacts.deleteForUser(input);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
-    return result;
-  });
-}
-
-function deleteArtifactForUser(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: Pick<ArtifactOwners, 'artifacts'>,
-  input: WorkspaceArtifactDeleteInput
-): Promise<DeleteWorkspaceArtifactForUserResult> {
-  return platform.enqueue(async () => {
-    const result = owners.artifacts.deleteForUser(input);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
-    return result;
-  });
-}
-
-/** Queues a spilled exec replay receipt for the sweep once it expires, and returns its key. */
-function queueReplayArtifactExpiry(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  db: WorkspaceArtifactDatabase,
-  owners: Pick<ArtifactOwners, 'artifacts'>,
-  input: { worktreeId: string; rowId: string; claimToken: string; expiresAt: number }
-): Promise<string> {
-  return platform.enqueue(async () => {
-    const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
-    if (
-      !isSandboxV1Workspace(workspace) ||
-      workspace.workspaceId !== input.worktreeId ||
-      !z.uuid().safeParse(input.rowId).success ||
-      !z.uuid().safeParse(input.claimToken).success ||
-      !Number.isFinite(input.expiresAt)
-    ) {
-      throw new Error('Invalid sandbox replay artifact');
-    }
-    const key = `v1-idempotency/${input.worktreeId}/${input.rowId}/${input.claimToken}.json`;
-    owners.artifacts.queueReplayArtifact(key, input.expiresAt);
-    await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
-    return key;
-  });
-}
-
-/**
- * Empties the artifact index and queues its objects for the sweep. For a deleted workspace it
- * also drops the process rows and lets the workspace's replay receipts expire now.
- */
-async function clearWorkspaceArtifactsForDeletion(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  db: WorkspaceArtifactDatabase,
-  owners: Pick<ArtifactOwners, 'artifacts'>
-): Promise<void> {
-  const workspace = readWorkspaceSpec(db);
-  if (workspace?.desiredState === 'deleted') {
-    deleteSandboxProcesses(db);
-    if (isSandboxV1Workspace(workspace)) {
-      owners.artifacts.expireReplayArtifacts(`v1-idempotency/${workspace.workspaceId}/`);
-    }
-  }
-  owners.artifacts.clear();
-  await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
-}
-
-/** Deletes one batch of due orphans from the bucket; a failed delete leaves them for a later sweep. */
-async function sweepWorkspaceArtifactOrphans(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  owners: Pick<ArtifactOwners, 'artifacts'>
-): Promise<void> {
-  const bucket = platform.env().WORKSPACE_ARTIFACTS_BUCKET;
-  if (bucket === undefined) return;
-  const keys = await platform.enqueue(async () =>
-    owners.artifacts.claimOrphans(WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH, Date.now())
-  );
-  if (keys.length === 0) return;
-  try {
-    await bucket.delete(keys);
-  } catch {
-    await scheduleWorkspaceArtifactOrphanSweep(platform, storage, owners);
-    return;
-  }
-  await platform.enqueue(async () => owners.artifacts.removeOrphans(keys));
-  await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
-}
-
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
 
 export class SandboxControlV2 extends DurableObject<Env> {
@@ -1669,18 +1452,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     status: {
       broadcast: (state: AllocationState) => this.broadcastStatusSnapshots(state),
     },
-    artifacts: {
-      ...createWorkspaceArtifactIndex({
-        db: this.db,
-        storage: this.ctx.storage,
-        sandboxId: this.sandboxId,
-        onChanged: revision => {
-          this.ctx.waitUntil(this.notifyWorkspaceArtifactsChanged(revision));
-        },
-      }),
-      clearForDeletion: (): Promise<void> =>
-        clearWorkspaceArtifactsForDeletion(this.platform, this.ctx.storage, this.db, this.owners),
-    },
+    artifacts: createWorkspaceArtifactIndex({
+      db: this.db,
+      storage: this.ctx.storage,
+      sandboxId: this.sandboxId,
+      onChanged: revision => {
+        this.ctx.waitUntil(this.notifyWorkspaceArtifactsChanged(revision));
+      },
+    }),
     worktreeChanges: {
       purge: (worktreeId: string) => this.worktreeChanges.purge(worktreeId),
     },

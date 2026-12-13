@@ -402,6 +402,8 @@ const UPLOAD_IDLE_MS = 60_000;
 const STAGING_MODE = 0o600;
 const MAX_LIST_LIMIT = 1000;
 const MAX_TREE_ENTRIES = 10_000;
+/** Linux and macOS refuse a longer path segment with ENAMETOOLONG. */
+const NAME_MAX = 255;
 
 /**
  * The workspace file service. Every operation resolves its parent directory by
@@ -498,31 +500,49 @@ export class SandboxFiles {
    */
   private openOrCreateDirAt(dirfd: number, name: string): number {
     if (this.entryTypeAt(dirfd, name) !== null) return this.openDirAt(dirfd, name);
+    return this.createDirAt(dirfd, name) ?? this.openDirAt(dirfd, name);
+  }
+
+  /**
+   * Creates `name` beneath a pinned parent and gives it to the workload through the directory's
+   * own descriptor: a path-based change could follow an entry the workload swapped in. Returns the
+   * open directory, or null when something already has the name. A directory this call made but
+   * could not give away is removed again, so a retry creates and owns it afresh.
+   */
+  private createDirAt(dirfd: number, name: string): number | null {
     if (this.libc().mkdirat(dirfd, cstring(name), 0o755) !== 0) {
-      // A concurrent create is fine; anything else (no space, read-only, a name too long) is not
-      // a missing parent.
-      if (this.entryTypeAt(dirfd, name) === null)
-        throw new SandboxFileError('EACCES', 'The directory was not created');
-      return this.openDirAt(dirfd, name);
+      if (this.entryTypeAt(dirfd, name) !== null) return null;
+      throw this.mkdirFailure(name);
     }
     const fd = this.openDirAt(dirfd, name);
-    try {
-      this.ownCreatedDirectory(fd);
-    } catch (error) {
+    const owner = this.options.owner;
+    if (
+      owner !== undefined &&
+      owner !== null &&
+      this.libc().fchown(fd, owner.uid, owner.gid) !== 0
+    ) {
       fs.closeSync(fd);
-      throw error;
+      this.libc().unlinkat(dirfd, cstring(name), this.flags.AT_REMOVEDIR);
+      throw new SandboxFileError('EACCES', 'The directory owner could not be set');
     }
     return fd;
   }
 
   /**
-   * Gives a directory this service created to the workload, through the directory's own
-   * descriptor: a path-based change could follow an entry the workload swapped in.
+   * Names the likely cause of a failed `mkdirat`. Bun's FFI returns no errno, so a name too long
+   * and a full disk are read from what can be observed; anything else is a refusal.
    */
-  private ownCreatedDirectory(fd: number): void {
-    const owner = this.options.owner;
-    if (owner !== undefined && owner !== null && this.libc().fchown(fd, owner.uid, owner.gid) !== 0)
-      throw new SandboxFileError('EACCES', 'The directory owner could not be set');
+  private mkdirFailure(name: string): SandboxFileError {
+    if (Buffer.byteLength(name) > NAME_MAX)
+      return new SandboxFileError('ENAMETOOLONG', 'The directory name is too long');
+    try {
+      const disk = fs.statfsSync(path.resolve(this.options.root));
+      if (disk.bavail === 0 || (disk.files > 0 && disk.ffree === 0))
+        return new SandboxFileError('ENOSPC', 'The workspace disk is full');
+    } catch {
+      // An unreadable filesystem says nothing about the cause.
+    }
+    return new SandboxFileError('EACCES', 'The directory was not created');
   }
 
   /**
@@ -826,17 +846,9 @@ export class SandboxFiles {
     try {
       await this.waitHook(resolved);
       const leaf = resolved.segments.at(-1) as string;
-      const existed = this.entryTypeAt(pin.parentFd, leaf) !== null;
-      if (this.libc().mkdirat(pin.parentFd, cstring(leaf), 0o755) !== 0)
-        throw new SandboxFileError(existed ? 'EEXIST' : 'EACCES', 'The directory was not created');
-      if (this.options.owner !== undefined && this.options.owner !== null) {
-        const createdFd = this.openDirAt(pin.parentFd, leaf);
-        try {
-          this.ownCreatedDirectory(createdFd);
-        } finally {
-          fs.closeSync(createdFd);
-        }
-      }
+      const createdFd = this.createDirAt(pin.parentFd, leaf);
+      if (createdFd === null) throw new SandboxFileError('EEXIST', 'The directory already exists');
+      fs.closeSync(createdFd);
       return ok(requestId, null);
     } catch (error) {
       return refuse(requestId, sandboxFileError(error));

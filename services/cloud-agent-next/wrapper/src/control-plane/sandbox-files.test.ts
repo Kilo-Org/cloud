@@ -398,6 +398,34 @@ describe('files', () => {
     expect(fsSync.existsSync(path.join(workspace, 'absent'))).toBe(false);
   });
 
+  it('refuses a parent name too long to create as an invalid path, not a permission', () => {
+    const files = service();
+    const begin = files.beginWrite({
+      type: 'sandbox.file.write.begin',
+      requestId: 'w-long',
+      path: `${'n'.repeat(256)}/file.txt`,
+      size: 1,
+    });
+    expect(begin).toMatchObject({ ok: false, error: { code: 'invalid_path', retryable: false } });
+  });
+
+  // Root may give a directory to any owner, so only an unprivileged run can see the refusal.
+  it.skipIf(process.getuid?.() === 0)(
+    'removes a parent it created but could not give to the workload',
+    () => {
+      const files = service({ owner: { uid: 0, gid: 0 } });
+      const begin = files.beginWrite({
+        type: 'sandbox.file.write.begin',
+        requestId: 'w-owner',
+        path: 'unowned/file.txt',
+        size: 1,
+      });
+      expect(begin.ok).toBe(false);
+      // A retry must create the directory again, so it can give it away then.
+      expect(fsSync.existsSync(path.join(workspace, 'unowned'))).toBe(false);
+    }
+  );
+
   it('never creates a parent through a symlink or over a file', async () => {
     await fs.symlink(outside, path.join(workspace, 'escape'));
     await fs.writeFile(path.join(workspace, 'plain'), 'file');

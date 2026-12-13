@@ -715,7 +715,6 @@ const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH = 100;
 const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const OWNER_KEY = 'control_plane_owner';
-/** Durable workspace Stop epoch/at, shared by every route on this sandbox. */
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
 const COMPUTE_ADMISSION_TIMEOUT_MS = 3_000;
@@ -728,6 +727,63 @@ type WorkspaceProviderLease = {
   expiresAt?: number;
   retryUntil?: number;
 };
+
+/**
+ * The v1 workspace lease: when compute admission is next checked, the provider lease last
+ * confirmed for an allocation with its retry window, and the one check in flight.
+ */
+function createWorkspaceLeaseState(kv: DurableObjectStorage['kv']) {
+  let flight: { allocationId: string; renew: boolean; promise: Promise<void> } | null = null;
+  const scheduleCheck = (at: number): void => {
+    kv.put(COMPUTE_ADMISSION_CHECK_KEY, at);
+  };
+  return {
+    /** When compute admission is next checked; undefined until a check is scheduled. */
+    nextCheckAt: (): number | undefined => kv.get<number>(COMPUTE_ADMISSION_CHECK_KEY),
+    scheduleCheck,
+    /**
+     * Schedules the first check one interval after `from` and returns its time. A new allocation
+     * schedules it when it starts; a connected workspace found without one schedules it when it
+     * ticks or arms its alarm, so its check comes an interval later instead of never.
+     */
+    scheduleFirstCheck(from: number): number {
+      const at = from + COMPUTE_ADMISSION_INTERVAL_MS;
+      scheduleCheck(at);
+      return at;
+    },
+    /** The stored lease, if it is `allocationId`'s. */
+    read(allocationId: string | null): WorkspaceProviderLease | undefined {
+      const stored = kv.get<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY);
+      return stored?.allocationId === allocationId ? stored : undefined;
+    },
+    write(lease: WorkspaceProviderLease): void {
+      kv.put<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY, lease);
+    },
+    /**
+     * Returns the check in flight for `allocationId`, asking it to renew as well if `renew`, or
+     * starts `run`, which reads `request.renew` only once it has the admission answer. A check for
+     * another allocation keeps running but is no longer the one in flight.
+     */
+    join(
+      allocationId: string,
+      renew: boolean,
+      run: (request: { readonly renew: boolean }) => Promise<void>
+    ): Promise<void> {
+      if (flight?.allocationId === allocationId) {
+        flight.renew ||= renew;
+        return flight.promise;
+      }
+      const started = { allocationId, renew, promise: Promise.resolve() };
+      started.promise = Promise.resolve()
+        .then(() => run(started))
+        .finally(() => {
+          if (flight === started) flight = null;
+        });
+      flight = started;
+      return started.promise;
+    },
+  };
+}
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
 const retainedWorkspaceDeletionSchema = z.object({
@@ -1323,11 +1379,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     generation: string;
     cloneAuthorizedUntil: number;
   } | null = null;
-  private workspaceLeaseFlight: {
-    allocationId: string;
-    renew: boolean;
-    promise: Promise<void>;
-  } | null = null;
   private workspaceDeletionFlight: Promise<'complete' | 'pending'> | null = null;
 
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
@@ -1403,11 +1454,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
 
   /**
-   * The owners, by name. `stop` is the stop owner's own state; the others are stand-ins for owners
-   * that still live in this class. A stand-in holds the questions its owner answers once it is a
-   * module, answered by today's private methods, and goes with the move that brings that owner.
-   * Every answer reads the fields when it is called: init, launch and tests replace the provider
-   * after construction.
+   * The owners, by name. `stop` and `lease` are their owners' own state; the others are stand-ins
+   * for owners that still live in this class. A stand-in holds the questions its owner answers once
+   * it is a module, answered by today's private methods, and goes with the move that brings that
+   * owner. Every answer reads the fields when it is called: init, launch and tests replace the
+   * provider after construction.
    */
   private readonly owners = {
     allocation: {
@@ -1480,6 +1531,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
     },
     stop: createWorkspaceStopState(this.ctx.storage),
+    lease: createWorkspaceLeaseState(this.ctx.storage.kv),
     io: {
       request: (
         frame: ControlPlaneSandboxRequestFrame,
@@ -4656,11 +4708,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return previous;
         }
         if (previous.kind === 'connected') {
-          if (event.at >= this.workspaceAdmissionCheckAt()) {
-            this.ctx.storage.kv.put(
-              COMPUTE_ADMISSION_CHECK_KEY,
-              event.at + COMPUTE_ADMISSION_RETRY_MS
-            );
+          const checkAt =
+            this.owners.lease.nextCheckAt() ?? this.owners.lease.scheduleFirstCheck(Date.now());
+          if (event.at >= checkAt) {
+            this.owners.lease.scheduleCheck(event.at + COMPUTE_ADMISSION_RETRY_MS);
             if (!this.owners.stop.inFlight())
               this.ctx.waitUntil(this.recheckWorkspaceLease(previous));
           }
@@ -4704,12 +4755,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
     }
     const { state, effects, stopReason, routeFailure } = reduceAllocation(previous, event, timers);
-    if (this.requiresSandboxV1() && previous.kind === 'stopped' && state.kind === 'creating') {
-      this.ctx.storage.kv.put(
-        COMPUTE_ADMISSION_CHECK_KEY,
-        event.at + COMPUTE_ADMISSION_INTERVAL_MS
-      );
-    }
+    if (this.requiresSandboxV1() && previous.kind === 'stopped' && state.kind === 'creating')
+      this.owners.lease.scheduleFirstCheck(event.at);
     if (state.kind !== 'connected' || state.connectionId !== previous.connectionId)
       this.workspaceSnapshotCapturePending?.abort();
     if (
@@ -9276,11 +9323,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     )
       return;
     if (this.requiresSandboxV1()) {
-      const lease = this.ctx.storage.kv.get<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY);
+      // While a retry window is open, the scheduled check renews, not activity. The check stores
+      // the window and its time together.
       if (
-        lease?.allocationId === state.allocationId &&
-        lease.retryUntil !== undefined &&
-        Date.now() < this.workspaceAdmissionCheckAt()
+        this.owners.lease.read(state.allocationId)?.retryUntil !== undefined &&
+        Date.now() < (this.owners.lease.nextCheckAt() ?? Infinity)
       )
         return;
       await this.recheckWorkspaceLease(state, true);
@@ -10688,7 +10735,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
             ? state.lastActivityAt + idleMs
             : Date.now() + ALARM_FAILURE_BACKOFF_MS;
       // Wrapper heartbeats can keep postponing the liveness deadline.
-      const next = Math.min(heartbeatAt, idleAt, this.workspaceAdmissionCheckAt());
+      const checkAt =
+        this.owners.lease.nextCheckAt() ?? this.owners.lease.scheduleFirstCheck(Date.now());
+      const next = Math.min(heartbeatAt, idleAt, checkAt);
       return Number.isFinite(next) ? next : null;
     }
     const at = nextAllocationAlarmAt(state, { ...this.sandboxTimers(), idleMs });
@@ -12088,56 +12137,34 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return (await this.v1ComputeAdmission()).ok;
   }
 
-  private workspaceAdmissionCheckAt(): number {
-    const scheduled = this.ctx.storage.kv.get<number>(COMPUTE_ADMISSION_CHECK_KEY);
-    if (scheduled !== undefined) return scheduled;
-    const next = Date.now() + COMPUTE_ADMISSION_INTERVAL_MS;
-    this.ctx.storage.kv.put(COMPUTE_ADMISSION_CHECK_KEY, next);
-    return next;
-  }
-
   private recheckWorkspaceLease(state: AllocationState, renew = false): Promise<void> {
     if (state.allocationId === null || state.providerRef === null || this.owners.stop.inFlight())
       return Promise.resolve();
     const { allocationId, providerRef } = state;
-    const inFlight = this.workspaceLeaseFlight;
-    if (inFlight?.allocationId === allocationId) {
-      inFlight.renew ||= renew;
-      return inFlight.promise;
-    }
-    const flight = {
-      allocationId,
-      renew,
-      promise: Promise.resolve().then(async () => {
-        try {
-          await this.checkWorkspaceLease(flight, providerRef);
-        } catch (error) {
-          logControlDiagnostic(
-            'lease_renewal_failed',
-            {
-              allocationId,
-              reason: 'admission_check_failed',
-              errorName: error instanceof Error ? error.name : 'unknown',
-            },
-            'warn'
-          );
-        } finally {
-          if (this.workspaceLeaseFlight === flight) this.workspaceLeaseFlight = null;
-        }
-      }),
-    };
-    this.workspaceLeaseFlight = flight;
-    return flight.promise;
+    return this.owners.lease.join(allocationId, renew, async request => {
+      try {
+        await this.checkWorkspaceLease(allocationId, request, providerRef);
+      } catch (error) {
+        logControlDiagnostic(
+          'lease_renewal_failed',
+          {
+            allocationId,
+            reason: 'admission_check_failed',
+            errorName: error instanceof Error ? error.name : 'unknown',
+          },
+          'warn'
+        );
+      }
+    });
   }
 
   private async checkWorkspaceLease(
-    request: { allocationId: string; renew: boolean },
+    allocationId: string,
+    request: { readonly renew: boolean },
     providerRef: string
   ): Promise<void> {
-    const { allocationId } = request;
     const startedAt = Date.now();
-    const persisted = this.ctx.storage.kv.get<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY);
-    const lease = persisted?.allocationId === allocationId ? persisted : { allocationId };
+    const lease = this.owners.lease.read(allocationId) ?? { allocationId };
     // Keep time for the normal disk capture and stop after the last confirmed lease.
     const stopBy =
       lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
@@ -12204,11 +12231,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const retryUntil = unavailable
         ? (lease.retryUntil ?? Math.min(startedAt + COMPUTE_ADMISSION_RETRY_WINDOW_MS, stopBy))
         : undefined;
-      this.ctx.storage.kv.put<WorkspaceProviderLease>(WORKSPACE_PROVIDER_LEASE_KEY, {
-        allocationId,
-        expiresAt,
-        retryUntil,
-      });
+      this.owners.lease.write({ allocationId, expiresAt, retryUntil });
       const stop =
         (!admission.ok && !admission.retryable) || (retryUntil !== undefined && now >= retryUntil);
       const checkAt = stop
@@ -12219,7 +12242,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
               (expiresAt ?? Infinity) - DEADLINE_MS.idleStopLeaseMargin
             )
           : Math.min(now + COMPUTE_ADMISSION_RETRY_MS, retryUntil);
-      this.ctx.storage.kv.put(COMPUTE_ADMISSION_CHECK_KEY, checkAt);
+      this.owners.lease.scheduleCheck(checkAt);
       if (stop) {
         logControlDiagnostic('sandbox_v1_compute_stop_requested', {
           allocationId,

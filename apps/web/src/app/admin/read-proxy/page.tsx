@@ -117,6 +117,9 @@ export default function AdminReadProxyPage() {
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: listTokensKey });
   };
+  // Only merge optimistic rows when the list query is currently in `success` state; calling
+  // `setQueryData` on an errored query clears its error and could re-expose hidden rows.
+  const canMergeListCache = () => queryClient.getQueryState(listTokensKey)?.status === 'success';
 
   const handleMutationError = (err: { message: string }) => {
     if (err.message === 'uts_step_up_required') {
@@ -153,16 +156,18 @@ export default function AdminReadProxyPage() {
       setMutationStepUpRequired(false);
       // Cancel any in-flight list refresh so an older response cannot overwrite this merge.
       await queryClient.cancelQueries({ queryKey: listTokensKey });
-      queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
-        if (cached === undefined) return cached;
-        return {
-          // Prepend newest token first to match the server's `createdAt DESC` order.
-          tokens: [
-            result.summary,
-            ...cached.tokens.filter(token => token.tokenId !== result.summary.tokenId),
-          ],
-        };
-      });
+      if (canMergeListCache()) {
+        queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
+          if (cached === undefined) return cached;
+          return {
+            // Prepend newest token first to match the server's `createdAt DESC` order.
+            tokens: [
+              result.summary,
+              ...cached.tokens.filter(token => token.tokenId !== result.summary.tokenId),
+            ],
+          };
+        });
+      }
       // Revalidate in the background so changes from another tab cannot leave a stale row count.
       invalidate();
       setMintOpen(false);
@@ -188,22 +193,24 @@ export default function AdminReadProxyPage() {
         setMutationStepUpRequired(false);
         // Cancel any in-flight list refresh so an older response cannot restore an active row.
         await queryClient.cancelQueries({ queryKey: listTokensKey });
-        const revokedAt = new Date().toISOString();
-        queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
-          if (
-            cached === undefined ||
-            !cached.tokens.some(
-              token => token.tokenId === variables.tokenId && token.revokedAt === null
-            )
-          ) {
-            return cached;
-          }
-          return {
-            tokens: cached.tokens.map(token =>
-              token.tokenId === variables.tokenId ? { ...token, revokedAt } : token
-            ),
-          };
-        });
+        if (canMergeListCache()) {
+          const revokedAt = new Date().toISOString();
+          queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
+            if (
+              cached === undefined ||
+              !cached.tokens.some(
+                token => token.tokenId === variables.tokenId && token.revokedAt === null
+              )
+            ) {
+              return cached;
+            }
+            return {
+              tokens: cached.tokens.map(token =>
+                token.tokenId === variables.tokenId ? { ...token, revokedAt } : token
+              ),
+            };
+          });
+        }
         // Revalidate in the background so changes from another tab cannot leave a stale row count.
         invalidate();
         toast.success('Token revoked immediately.');

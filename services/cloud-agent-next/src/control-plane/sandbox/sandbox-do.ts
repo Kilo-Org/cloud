@@ -746,6 +746,39 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+/**
+ * The create attempt in flight: from the start of a create or of a launch reconciliation until it
+ * settles, and within it whether its provider launch has returned. In memory: an eviction ends it,
+ * and reconciliation then resumes an issued launch.
+ */
+function createLaunchState() {
+  let flight: { allocationId: string; launching: boolean } | null = null;
+  return {
+    /** Whether a create attempt is in flight; it owns the create deadline and dispatches its result. */
+    busy: (): boolean => flight !== null,
+    /**
+     * Whether the provider launch of `allocationId` has not returned yet. A wrapper may connect
+     * before the launch reports how the container started; it receives no preparation until then,
+     * so a requested snapshot that did not start is never prepared as a fresh workspace.
+     */
+    launching: (allocationId: string | null): boolean =>
+      flight?.launching === true && flight.allocationId === allocationId,
+    begin(allocationId: string): void {
+      flight = { allocationId, launching: false };
+    },
+    launchStarted(allocationId: string): void {
+      flight = { allocationId, launching: true };
+    },
+    /** The provider launch of `allocationId` returned, however it went. */
+    launchReturned(allocationId: string): void {
+      if (flight?.allocationId === allocationId) flight = { allocationId, launching: false };
+    },
+    end(): void {
+      flight = null;
+    },
+  };
+}
+
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -774,14 +807,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private readonly egressIdentities = createEgressIdentityCache();
-  private createInFlight = false;
-  /**
-   * The allocation whose provider launch has not returned yet. A wrapper may
-   * connect before the launch reports how the container started; it receives
-   * no preparation until then, so a requested snapshot that did not start is
-   * never prepared as a fresh workspace.
-   */
-  private launchInFlightAllocationId: string | null = null;
   /** Restarted attempts whose Session DO announcement is still in flight, by attempt id. */
   private readonly attemptAnnouncements = new Map<string, Promise<void>>();
   private readonly worktreeChanges = createSharedWorktreeChanges({
@@ -951,7 +976,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       peerFor: (ownerId, sessionId, options) => this.sessionPeerFor(ownerId, sessionId, options),
     }),
     launch: {
-      busy: () => this.createInFlight,
+      ...createLaunchState(),
       reconcile: () => this.reconcileProviderLaunch(),
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
       failPendingRestore: (state: AllocationState, reason: SnapshotStartFailureReason) =>
@@ -4462,7 +4487,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       otherRoutes: routes.filter(route => route.state !== 'preparing' && route.state !== 'ready')
         .length,
     });
-    if (retry && !this.createInFlight) {
+    if (retry && !this.owners.launch.busy()) {
       await this.applyEvent({ type: 'ensure', at: ctx.now(), allocationId: crypto.randomUUID() });
     } else {
       await this.platform.reschedule(next);
@@ -4502,8 +4527,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private sendSessionPrepare(state: AllocationState, route: RouteRecord): void {
     if (snapshotRestorePending(this.db, state.allocationId)) return;
-    if (state.allocationId !== null && this.launchInFlightAllocationId === state.allocationId)
-      return;
+    if (this.owners.launch.launching(state.allocationId)) return;
     const socket = this.owners.wrapper.bound(state);
     if (socket === null) return;
     // A route without a grant never reaches `preparing` (issuance failure marks
@@ -5642,7 +5666,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async runEffect(effect: AllocationEffect, state: AllocationState): Promise<void> {
     switch (effect.type) {
       case 'create':
-        if (this.createInFlight) return;
+        if (this.owners.launch.busy()) return;
         // The provider call runs off the serialized queue; its result
         // re-enters through applyEvent fenced on allocationId.
         this.ctx.waitUntil(this.runCreate(effect.allocationId));
@@ -5660,7 +5684,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async runCreate(allocationId: string): Promise<void> {
-    this.createInFlight = true;
+    this.owners.launch.begin(allocationId);
     try {
       const state = await this.readAllocation();
       if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
@@ -5935,7 +5959,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           nativeImage: selection.image,
           ...(requiresSandboxV1(this.db) ? { leaseAtLeastMs: this.owners.provider.leaseMs() } : {}),
         };
-        this.launchInFlightAllocationId = allocationId;
+        this.owners.launch.launchStarted(allocationId);
         let launched: { result: ProviderLaunchResult; owned: boolean };
         try {
           launched = await this.launchWithSnapshotRetry({
@@ -5949,8 +5973,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             launchOptions,
           });
         } finally {
-          if (this.launchInFlightAllocationId === allocationId)
-            this.launchInFlightAllocationId = null;
+          this.owners.launch.launchReturned(allocationId);
         }
         const snapshotMissed =
           launch.selection !== null &&
@@ -6147,7 +6170,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         logSnapshotCreateFailure?.(willRetrySnapshotCreate);
       }
     } finally {
-      this.createInFlight = false;
+      this.owners.launch.end();
       await this.resumePreparationAfterStop();
     }
   }
@@ -7073,11 +7096,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async reconcileProviderLaunch(): Promise<void> {
     const adapter = this.owners.provider.adapter();
     const reconcile = adapter.reconcileLaunch?.bind(adapter);
-    if (this.createInFlight || !reconcile) return;
+    if (this.owners.launch.busy() || !reconcile) return;
     const state = await this.readAllocation();
     // Re-check after the await: the constructor and alarm paths can both reach this point.
     if (
-      this.createInFlight ||
+      this.owners.launch.busy() ||
       state.providerRef === null ||
       state.allocationId === null ||
       state.kind === 'stopped' ||
@@ -7085,7 +7108,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     )
       return;
     const providerRef = state.providerRef;
-    this.createInFlight = true;
+    this.owners.launch.begin(state.allocationId);
     try {
       const decision = await reconcileProviderLaunch(
         () => reconcile(providerRef),
@@ -7146,7 +7169,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await this.dispatchCreateFailed(state.allocationId);
       }
     } finally {
-      this.createInFlight = false;
+      this.owners.launch.end();
       await this.resumePreparationAfterStop();
     }
   }

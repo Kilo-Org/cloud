@@ -1317,7 +1317,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     workspace: {
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
-      v1: () => requiresSandboxV1(this.db),
     },
     wakeup: {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
@@ -1586,7 +1585,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       wrapper: this.readAttachment(socket),
       provider: this.currentProvider(),
       route,
-      snapshotEligible: () => workspaceSnapshotRouteEligible(this.platform, this.owners, route),
+      snapshotEligible: () =>
+        workspaceSnapshotRouteEligible(this.platform, this.db, this.owners, route),
     });
   }
 
@@ -3796,7 +3796,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         owner === null || specOwned
           ? 'missing_descriptor'
           : workspaceSnapshotRestoreSkip(this.db, owner, routes, route =>
-              workspaceSnapshotRouteEligible(this.platform, this.owners, route)
+              workspaceSnapshotRouteEligible(this.platform, this.db, this.owners, route)
             );
       const workspaceTail =
         owner !== null &&
@@ -7232,7 +7232,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         reason,
       });
     const eligible = (route: RouteRecord) =>
-      workspaceSnapshotRouteEligible(this.platform, this.owners, route);
+      workspaceSnapshotRouteEligible(this.platform, this.db, this.owners, route);
     const candidate = await this.enqueue(async () => {
       const current = await this.readAllocation();
       const routes = await listRoutes(this.db);
@@ -9282,7 +9282,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       snapshotReason = 'route_not_ready';
     else if (
       !workspaceSnapshotRoutesEligible(snapshotRoutes, route =>
-        workspaceSnapshotRouteEligible(this.platform, this.owners, route)
+        workspaceSnapshotRouteEligible(this.platform, this.db, this.owners, route)
       )
     )
       snapshotReason = 'route_ineligible';

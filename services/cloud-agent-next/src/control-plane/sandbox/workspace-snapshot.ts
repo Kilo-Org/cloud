@@ -25,6 +25,7 @@ import { listRoutes, type RouteDatabase, type RouteRecord } from './routes.js';
 import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema.js';
 import {
   readWorkspaceSpec,
+  requiresSandboxV1,
   type WorkspaceSpecDatabase,
   type WorkspaceSpecRecord,
 } from './workspace-spec.js';
@@ -787,8 +788,6 @@ type CaptureOwners = {
   pending: { requests(): number };
   stop: { inFlight(): boolean };
   provider: { adapter(): ProviderAdapter; pin(): StoredProviderPin | null };
-  /** Whether the stored workspace is a sandbox v1 workspace. */
-  workspace: { v1(): boolean };
   wakeup: {
     /** Whether a cloud wakeup asks for the disk to be captured before the usual idle time. */
     earlyCapture(): boolean;
@@ -802,7 +801,8 @@ type CaptureOwners = {
 /** Whether this route's sessions may use the workspace disk snapshot; logs why not. */
 export function workspaceSnapshotRouteEligible(
   platform: Platform,
-  owners: Pick<CaptureOwners, 'provider' | 'workspace'>,
+  db: WorkspaceSpecDatabase,
+  owners: Pick<CaptureOwners, 'provider'>,
   route: RouteRecord
 ): boolean {
   const result = (reason: string) => {
@@ -826,7 +826,7 @@ export function workspaceSnapshotRouteEligible(
     return result('unsupported_provider');
   // A sandbox_v1 workspace owns its snapshot identity through its persisted
   // spec, so eligibility does not depend on a chat route's credentials.
-  if (owners.workspace.v1()) return result('eligible');
+  if (requiresSandboxV1(db)) return result('eligible');
   if (route.credentialSource === null) return result('missing_credentials');
   if (!workspaceSnapshotsEnabled(platform.env(), route.credentialSource))
     return result('not_allowlisted');
@@ -876,10 +876,10 @@ export async function runIdleSnapshotCapture(
           await platform.reschedule();
           return result;
         }),
-      eligible: route => workspaceSnapshotRouteEligible(platform, owners, route),
-      allowNoRoutes: owners.workspace.v1(),
+      eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
+      allowNoRoutes: requiresSandboxV1(db),
       stored: async () => {
-        if (owners.wakeup.earlyCapture() && !owners.workspace.v1()) {
+        if (owners.wakeup.earlyCapture() && !requiresSandboxV1(db)) {
           await platform.dispatch({
             type: 'stop-requested',
             at: Date.now(),

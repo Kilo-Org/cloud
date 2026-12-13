@@ -140,11 +140,7 @@ export type StopOwners = {
   pending: { requests(): number; uploads(): number };
   provider: { adapter(): ProviderAdapter; durable(): boolean; pin(): StoredProviderPin | null };
   snapshots: { abortCapture(): void };
-  workspace: {
-    idleTimeoutMs(state: AllocationState): number;
-    /** Whether the stored workspace is a sandbox v1 workspace. */
-    v1(): boolean;
-  };
+  workspace: { idleTimeoutMs(state: AllocationState): number };
 };
 
 /** Why compute is being released; each reason has its own checks in the stop gate. */
@@ -546,7 +542,7 @@ async function captureAndStopWorkspace(
         stopCapture: true,
         allowNoRoutes: true,
         enqueue: operation => platform.enqueue(operation),
-        eligible: route => workspaceSnapshotRouteEligible(platform, owners, route),
+        eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
         stored: () => commitWorkspaceStop(platform, db, owners),
         read: current,
       })) === 'stored'

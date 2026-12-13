@@ -12,7 +12,8 @@ export const nativeErrorSchema = z.object({
   message: z.string(),
   status: z.number().int().optional(),
   // The pinned runtime's `providerError` puts the provider or gateway HTTP body
-  // here. It is the only place a rate-limit type keeps the quota evidence.
+  // here. It is the only place a rate-limit type keeps the quota evidence, and
+  // where the gateway tags a BYOK refusal.
   response: z
     .object({ body: z.string() })
     .optional()
@@ -55,6 +56,13 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
       ? (NATIVE_ERROR_NAMES.get(error.type) ?? error.name ?? 'UnknownError')
       : 'APIError';
   const data = status === undefined ? {} : { statusCode: status };
+  // A gateway refusal marks BYOK ownership only in its body's fixed `error_type`.
+  // The shared classifier reads that token from the v1 `responseBody` field, so
+  // the body is carried as evidence, never as text.
+  const evidence = {
+    ...data,
+    ...(error.response === undefined ? {} : { responseBody: error.response.body }),
+  };
   const message = classifyAssistantFailure({ type: error.type, message: error.message });
   const byokPrefix = message.providerOwnership === 'byok' ? '[BYOK] ' : '';
   // The ChatGPT limit belongs to the user's ChatGPT account. Kilo v2 types only
@@ -86,10 +94,12 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
     };
   }
   // Generic request rejections omit the native context-overflow classification.
+  // The body evidence is already part of the translated error, so a gateway
+  // refusal that marks BYOK ownership only in its fixed `error_type` keeps it.
   const structured = classifyAssistantFailure({
     name,
     data: {
-      ...data,
+      ...evidence,
       ...(error.type === 'provider.invalid-request' &&
       (error.status === undefined || error.status === 400 || error.status === 413) &&
       (message.reason === 'context_limit' || message.reason === 'output_limit')
@@ -106,7 +116,7 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   return {
     name,
     data: {
-      ...data,
+      ...evidence,
       message:
         structured.reason === 'unknown' ? error.message : `${byokPrefix}${structured.safeMessage}`,
       ...(nativeType === undefined ? {} : { nativeType }),

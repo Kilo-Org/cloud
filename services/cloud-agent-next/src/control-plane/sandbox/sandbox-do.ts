@@ -1285,6 +1285,28 @@ type PrepareOwners = {
   };
 };
 
+const WORKSPACE_STOPPING: ControlPlaneRequestError = {
+  code: 'workspace_stopping',
+  message: 'The workspace is stopping',
+  retryable: true,
+};
+const PREPARE_SUPERSEDED: ControlPlaneRequestError = {
+  code: 'prepare_superseded',
+  message: 'The preparation was superseded',
+  retryable: true,
+};
+const PREPARE_CREDENTIAL_EXPIRED: ControlPlaneRequestError = {
+  code: 'credential_expired',
+  message: 'The preparation credential has expired',
+  retryable: true,
+};
+/** A stopped workspace with no disk to restore clones its repositories again. */
+const GIT_CREDENTIAL_REQUIRED: ControlPlaneRequestError = {
+  code: 'credential_expired',
+  message: 'The workspace needs a fresh Git credential to start',
+  retryable: true,
+};
+
 /**
  * The two-phase workspace preparation. It adopts the placement, starts
  * compute, journals the attempt, and dispatches `sandbox.prepare` when the
@@ -1296,7 +1318,10 @@ async function startWorkspacePrepare(
   db: PrepareDatabase,
   owners: PrepareOwners,
   input: { spec: SandboxPrepareSpec; credentials?: SandboxPrepareCredentials }
-): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
+): Promise<
+  | { state: 'preparing'; generation: string; specRevision: number }
+  | { error: ControlPlaneRequestError }
+> {
   const spec = sandboxPrepareSpecSchema.parse(input.spec);
   const credentials = sandboxPrepareCredentialsSchema.optional().parse(input.credentials);
   validateWorkspaceGitUrls(spec);
@@ -1350,29 +1375,26 @@ async function startWorkspacePrepare(
     allocation.kind === 'stopping' ||
     (isSandboxV1Workspace(owners.workspace.spec()) && allocation.unconfirmedProviderRef !== null)
   )
-    throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
+    return { error: WORKSPACE_STOPPING };
   if (
     allocation.kind === 'stopped' &&
     !workspaceCloneCredentialsAvailable(spec, credentials) &&
     !(await workspaceDiskCanRestore(platform, db, owners, workspace))
   )
-    throw startRefusal(
-      'credential_expired',
-      'The workspace needs a fresh Git credential to start',
-      true
-    );
+    return { error: GIT_CREDENTIAL_REQUIRED };
   const ensure = mergeWorkspaceEnsure(owners.workspace.spec(), platform.sandboxId);
   const secretError = networkSecretProviderError(
     ensure.provider ?? owners.provider.kind(),
     credentials?.networkSecrets
   );
-  if (secretError !== null) throw startRefusal('invalid_network_secrets', secretError, false);
+  if (secretError !== null)
+    return { error: { code: 'invalid_network_secrets', message: secretError, retryable: false } };
   const generation = crypto.randomUUID();
   const deadlineAt = Date.now() + platform.timers().routePreparationMs;
   if (credentials !== undefined && credentials.sessionId !== spec.sessionId)
     throw new Error('The preparation credential names another workspace identity');
   if (credentials?.expiresAt !== undefined && credentials.expiresAt <= Date.now())
-    throw startRefusal('credential_expired', 'The preparation credential has expired', true);
+    return { error: PREPARE_CREDENTIAL_EXPIRED };
   // The persisted input carries no env and no credentials: a wake re-prepare
   // uses the restored disk and the stamp, never a secret.
   const persisted = JSON.stringify({
@@ -1381,90 +1403,97 @@ async function startWorkspacePrepare(
     ...(spec.git === undefined ? {} : { git: { ...spec.git, token: undefined } }),
     workspaceSnapshot: undefined,
   });
-  const attempt = await platform.enqueue(async () => {
-    const current = requireLiveWorkspace(owners.workspace.spec());
-    const state = await owners.allocation.read();
-    if (
-      owners.stop.inFlight() ||
-      state.kind === 'stopping' ||
-      (isSandboxV1Workspace(owners.workspace.spec()) && state.unconfirmedProviderRef !== null)
-    )
-      throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
-    if (
-      current.specRevision !== spec.specRevision ||
-      (current.prepareSpecJson !== workspace.prepareSpecJson &&
-        current.prepareSpecJson !== persisted)
-    )
-      throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
-    owners.snapshots.fence('preparation');
-    if (credentials !== undefined) {
-      const now = Date.now();
-      const expiresAt = Math.min(
-        credentials.expiresAt ?? Infinity,
-        now + platform.timers().credentialGrantMs
-      );
-      if (expiresAt <= now)
-        throw startRefusal('credential_expired', 'The preparation credential has expired', true);
-      db.transaction(() => {
-        const grants = replaceWorkspaceNetworkSecretGrants(db, {
-          workspaceId: workspace.workspaceId,
-          sandboxId: platform.sandboxId,
-          secrets: credentials.networkSecrets,
-          excludedUrls:
-            Object.keys(credentials.networkSecrets ?? {}).length === 0
-              ? []
-              : [...networkSecretInfrastructureUrls(platform.env()), ...workspaceGitUrls(spec)],
-        });
-        const pinnedHosts =
-          owners.provider.kind() === 'aws-ec2'
-            ? (owners.provider.pin()?.networkSecretHosts ?? [])
-            : owners.provider.pin()?.egressAllowlist;
-        if (
-          state.kind !== 'stopped' &&
-          pinnedHosts !== undefined &&
-          grants.some(grant => grant.allowedHosts.some(host => !pinnedHosts.includes(host)))
-        )
-          throw startRefusal(
-            'restart_required',
-            'The new network secret hosts require a workspace restart',
-            false
-          );
-        issueWorkspacePrepareGrant(db, {
-          workspaceId: workspace.workspaceId,
-          gitHost: safeGitHost(spec.git?.url),
-          networkSecretNames: Object.keys(credentials.networkSecrets ?? {}),
-          issuedAt: now,
-          expiresAt,
-        });
+  const queued = await platform.enqueue(
+    async (): Promise<{ attempt: number } | { error: ControlPlaneRequestError }> => {
+      const current = requireLiveWorkspace(owners.workspace.spec());
+      const state = await owners.allocation.read();
+      if (
+        owners.stop.inFlight() ||
+        state.kind === 'stopping' ||
+        (isSandboxV1Workspace(owners.workspace.spec()) && state.unconfirmedProviderRef !== null)
+      )
+        return { error: WORKSPACE_STOPPING };
+      if (
+        current.specRevision !== spec.specRevision ||
+        (current.prepareSpecJson !== workspace.prepareSpecJson &&
+          current.prepareSpecJson !== persisted)
+      )
+        return { error: PREPARE_SUPERSEDED };
+      owners.snapshots.fence('preparation');
+      if (credentials !== undefined) {
+        const now = Date.now();
+        const expiresAt = Math.min(
+          credentials.expiresAt ?? Infinity,
+          now + platform.timers().credentialGrantMs
+        );
+        if (expiresAt <= now) return { error: PREPARE_CREDENTIAL_EXPIRED };
+        // restart_required is thrown inside the transaction, so the new grants roll back.
+        try {
+          db.transaction(() => {
+            const grants = replaceWorkspaceNetworkSecretGrants(db, {
+              workspaceId: workspace.workspaceId,
+              sandboxId: platform.sandboxId,
+              secrets: credentials.networkSecrets,
+              excludedUrls:
+                Object.keys(credentials.networkSecrets ?? {}).length === 0
+                  ? []
+                  : [...networkSecretInfrastructureUrls(platform.env()), ...workspaceGitUrls(spec)],
+            });
+            const pinnedHosts =
+              owners.provider.kind() === 'aws-ec2'
+                ? (owners.provider.pin()?.networkSecretHosts ?? [])
+                : owners.provider.pin()?.egressAllowlist;
+            if (
+              state.kind !== 'stopped' &&
+              pinnedHosts !== undefined &&
+              grants.some(grant => grant.allowedHosts.some(host => !pinnedHosts.includes(host)))
+            )
+              throw startRefusal(
+                'restart_required',
+                'The new network secret hosts require a workspace restart',
+                false
+              );
+            issueWorkspacePrepareGrant(db, {
+              workspaceId: workspace.workspaceId,
+              gitHost: safeGitHost(spec.git?.url),
+              networkSecretNames: Object.keys(credentials.networkSecrets ?? {}),
+              issuedAt: now,
+              expiresAt,
+            });
+          });
+        } catch (error) {
+          return { error: refusalOf(error) };
+        }
+      }
+      recordWorkspacePrepareSpec(db, persisted);
+      const record = beginWorkspacePrepare(db, {
+        allocationGeneration: generation,
+        deadlineAt,
       });
+      logControlDiagnostic('sandbox_v1_prepare_started', {
+        sandboxId: platform.sandboxId,
+        workspaceId: workspace.workspaceId,
+        mode: workspace.spec.mode,
+        attempt: record?.prepareAttempt ?? 0,
+        specRevision: workspace.specRevision,
+      });
+      if (record === null) return { error: PREPARE_SUPERSEDED };
+      owners.prepare.begin(
+        record.prepareAttempt,
+        generation,
+        workspaceCloneCredentialsAvailable(spec, credentials)
+          ? Math.min(
+              credentials?.expiresAt ?? Infinity,
+              Date.now() + platform.timers().credentialGrantMs
+            )
+          : 0
+      );
+      await platform.reschedule();
+      return { attempt: record.prepareAttempt };
     }
-    recordWorkspacePrepareSpec(db, persisted);
-    const record = beginWorkspacePrepare(db, {
-      allocationGeneration: generation,
-      deadlineAt,
-    });
-    logControlDiagnostic('sandbox_v1_prepare_started', {
-      sandboxId: platform.sandboxId,
-      workspaceId: workspace.workspaceId,
-      mode: workspace.spec.mode,
-      attempt: record?.prepareAttempt ?? 0,
-      specRevision: workspace.specRevision,
-    });
-    if (record === null)
-      throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
-    owners.prepare.begin(
-      record.prepareAttempt,
-      generation,
-      workspaceCloneCredentialsAvailable(spec, credentials)
-        ? Math.min(
-            credentials?.expiresAt ?? Infinity,
-            Date.now() + platform.timers().credentialGrantMs
-          )
-        : 0
-    );
-    await platform.reschedule();
-    return record.prepareAttempt;
-  });
+  );
+  if ('error' in queued) return queued;
+  const { attempt } = queued;
   if ((await owners.allocation.read()).kind === 'stopped') {
     try {
       await owners.launch.ensureCompute(ensure);
@@ -1481,7 +1510,7 @@ async function startWorkspacePrepare(
         });
         await platform.reschedule();
       });
-      throw error;
+      return { error: refusalOf(error) };
     }
   }
   startSandboxPrepare(platform, db, owners, {
@@ -1831,19 +1860,12 @@ async function wakeWorkspace(
     return {
       generation: '',
       preparing: false,
-      error: {
-        code: 'credential_expired',
-        message: 'The workspace needs a fresh Git credential to start',
-        retryable: true,
-      },
+      error: GIT_CREDENTIAL_REQUIRED,
     };
   }
-  try {
-    const result = await startWorkspacePrepare(platform, db, owners, { ...input, spec: parsed });
-    return { generation: result.generation, preparing: true };
-  } catch (error) {
-    return { generation: '', preparing: false, error: refusalOf(error) };
-  }
+  const started = await startWorkspacePrepare(platform, db, owners, { ...input, spec: parsed });
+  if ('error' in started) return { generation: '', preparing: false, error: started.error };
+  return { generation: started.generation, preparing: true };
 }
 
 /**
@@ -11854,19 +11876,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     credentials?: SandboxPrepareCredentials;
   }): Promise<{ state: 'preparing'; generation: string; specRevision: number }> {
     await this.initialized;
-    return startWorkspacePrepare(this.platform, this.db, this.owners, input);
+    const started = await startWorkspacePrepare(this.platform, this.db, this.owners, input);
+    if ('error' in started) throw new WorkspaceStartRefusal(started.error);
+    return started;
   }
 
   async prepareV1WorkspaceSandbox(input: {
     spec: SandboxPrepareSpec;
     credentials?: SandboxPrepareCredentials;
   }): Promise<{ error?: ControlPlaneRequestError }> {
-    try {
-      await this.prepareWorkspaceSandbox(input);
-      return {};
-    } catch (error) {
-      return { error: refusalOf(error) };
-    }
+    await this.initialized;
+    const started = await startWorkspacePrepare(this.platform, this.db, this.owners, input);
+    return 'error' in started ? { error: started.error } : {};
   }
 
   /**

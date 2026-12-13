@@ -498,7 +498,9 @@ describe('relay batches', () => {
       },
       { timeout: 30_000, interval: 100 }
     );
-    expect(rows.every(row => row.shard === 3)).toBe(true);
+    // The narrowed relay projection carries only the columns the relay consumes.
+    expect(rows.every(row => row.id > 0n && row.txid > 0n)).toBe(true);
+    expect(rows.every((row, index) => index === 0 || row.id > rows[index - 1].id)).toBe(true);
 
     const read = rows.map(row => row.event);
     const messages = await encodeWithSplits(read);

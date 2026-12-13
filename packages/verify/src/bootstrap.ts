@@ -22,6 +22,7 @@ import {
   verifyFeedHead,
   type RevocationFeed,
 } from './revocation';
+import { withTimeoutSignal } from './timeout';
 
 /** A bootstrap call that has not answered by then counts as a failure. */
 export const BOOTSTRAP_FETCH_TIMEOUT_MS = 5_000;
@@ -98,7 +99,9 @@ export function createBootstrap(
     attempt = started;
     startOwned(scope, started, BOOTSTRAP_FETCH_TIMEOUT_MS, async answered => {
       try {
-        const answer = await source(AbortSignal.timeout(BOOTSTRAP_FETCH_TIMEOUT_MS));
+        const answer = await withTimeoutSignal(BOOTSTRAP_FETCH_TIMEOUT_MS, signal =>
+          source(signal)
+        );
         const keyAges = parseKeySetAges(answer.keyAges);
         if (keyAges === null) throw new Error('bootstrap answer without valid key ages');
         // Decode the head once: its unverified payload names the candidate list hash, which lets

@@ -1,6 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { SignJWT, importPKCS8 } from 'jose';
 import { z } from 'zod';
+import { fetchWithTimeout } from '../web-internal';
 
 /**
  * Google Play Integrity (design 5.5): UTS sends the app's integrity token to Google's
@@ -103,16 +104,23 @@ async function exchangeAccessToken(
     .setIssuedAt(Math.floor(nowMs / 1000))
     .setExpirationTime(Math.floor(nowMs / 1000) + 3600)
     .sign(await importPKCS8(key.privateKeyPem, 'RS256'));
-  const response = await fetcher(endpoints.tokenUri, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }),
-    signal: AbortSignal.timeout(GOOGLE_CALL_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`token endpoint answered ${response.status}`);
+  const response = await fetchWithTimeout(
+    fetcher,
+    endpoints.tokenUri,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }),
+    },
+    GOOGLE_CALL_TIMEOUT_MS
+  );
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`token endpoint answered ${response.status}`);
+  }
   const body = AccessTokenResponseSchema.parse(await response.json());
   return {
     token: body.access_token,
@@ -198,12 +206,16 @@ export function playIntegrityDecoder(deps: {
     }
     let response: Response;
     try {
-      response = await deps.fetcher(url, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ integrityToken }),
-        signal: AbortSignal.timeout(GOOGLE_CALL_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        deps.fetcher,
+        url,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ integrityToken }),
+        },
+        GOOGLE_CALL_TIMEOUT_MS
+      );
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -213,8 +225,14 @@ export function playIntegrityDecoder(deps: {
       );
       return { status: 'unavailable', reason: 'upstream' };
     }
-    if (response.status === 400) return { status: 'invalid_token' };
+    // Every non-200 answer is decided by its status alone: cancel the unread body before
+    // returning so the call timeout clears instead of pinning for the full bound.
+    if (response.status === 400) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: 'invalid_token' };
+    }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       console.error(
         JSON.stringify({ event: 'uts.attestation.play_decode_status', status: response.status })
       );

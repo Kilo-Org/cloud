@@ -45,13 +45,13 @@ export const AuditEventRowSchema = z.strictObject({
 function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {
   return sql`
   WITH watermark AS (
-    SELECT * FROM ${auditRelayWatermarks} WHERE shard = ${shard}
+    SELECT shard, last_txid, last_id, last_seq FROM ${auditRelayWatermarks} WHERE shard = ${shard}
   ),
   eligible AS (
-    SELECT event.*
+    SELECT event.id, event.txid, event.event
     FROM watermark
     CROSS JOIN LATERAL (
-      SELECT candidate.*
+      SELECT candidate.id, candidate.txid, candidate.event
       FROM ${auditEvents} AS candidate
       WHERE candidate.shard = watermark.shard
         AND (candidate.txid, candidate.id) > (watermark.last_txid, watermark.last_id)
@@ -60,7 +60,7 @@ function relayReadWithWaiting(shard: number | SQL, limit: number | SQL) {
       LIMIT ${limit}
     ) AS event
   )
-  SELECT watermark.last_seq AS watermark_seq, event.*,
+  SELECT watermark.last_seq AS watermark_seq, event.id, event.txid, event.event,
     CASE WHEN event.id IS NOT NULL THEN false
     ELSE (
       SELECT waiting_candidate.id
@@ -82,7 +82,15 @@ export const RELAY_READ = new PgDialect().sqlToQuery(
 
 const CombinedWaitingSchema = z.looseObject({ waiting_behind_horizon: z.boolean() });
 
-export const RelayReadRowSchema = AuditEventRowSchema.extend({
+/**
+ * One relay-read row: only the columns the relay consumes (`id`, `txid`, the validated
+ * `event` envelope, the watermark it was read against, and the waiting probe). The full
+ * table row remains `AuditEventRowSchema` above for `SELECT *` readers and the drift test.
+ */
+export const RelayReadRowSchema = z.strictObject({
+  id: z.bigint(),
+  txid: z.bigint(),
+  event: AuditEventSchema,
   watermark_seq: z.bigint(),
   waiting_behind_horizon: z.boolean(),
 });
@@ -95,7 +103,6 @@ const DrizzleRelayReadRowSchema = RelayReadRowSchema.extend({
   id: DecimalBigint,
   txid: DecimalBigint,
   watermark_seq: DecimalBigint,
-  created_at: z.string(),
 });
 
 function invalidWatermark() {

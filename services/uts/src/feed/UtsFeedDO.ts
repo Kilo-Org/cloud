@@ -1,4 +1,9 @@
-import type { FeedPublicKeys, FeedReadsHead, FeedReadsList } from '@kilocode/uts-contracts';
+import type {
+  FeedHeadOptions,
+  FeedPublicKeys,
+  FeedReadsHead,
+  FeedReadsList,
+} from '@kilocode/uts-contracts';
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { withIdentityStore } from '../db/client';
@@ -138,7 +143,13 @@ export class UtsFeedDO extends DurableObject<Env> {
     return { status: 'ok', feed: phase.feed, keys: publishedKeys(phase.state) };
   }
 
-  async head(): Promise<FeedReadsHead> {
+  /**
+   * The signed head, with the exact list it covers beside it only when the caller asks
+   * (`options.list === true`): the list is read from the ledger synchronously after the head
+   * is signed, under the claim that head just made, so it is the list `listHash` names. A
+   * caller that does not ask gets the head alone, in the exact shape every release sends.
+   */
+  async head(options?: FeedHeadOptions): Promise<FeedReadsHead> {
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
     const answer = await this.#ledger.head(
@@ -147,7 +158,15 @@ export class UtsFeedDO extends DurableObject<Env> {
     );
     if (answer.status === 'refused') return { status: 'unavailable' };
     const { head } = answer;
-    return { status: 'ok', head: head.compact, listHash: head.listHash, issuedAt: head.issuedAt };
+    const base = {
+      status: 'ok' as const,
+      head: head.compact,
+      listHash: head.listHash,
+      issuedAt: head.issuedAt,
+    };
+    if (options?.list !== true) return base;
+    const list = this.#ledger.list(head.listHash, Date.now());
+    return list === null ? base : { ...base, list: list.text };
   }
 
   async list(listHash: unknown): Promise<FeedReadsList> {
@@ -213,9 +232,17 @@ export class UtsFeedDO extends DurableObject<Env> {
       this.#ledger.endBackfill(now, entries, Date.now())
     );
     this.ctx.waitUntil(run);
-    const deadline = scheduler.wait(FEED_BACKFILL_DEADLINE_MS).then(() => 'timed_out' as const);
-    if ((await Promise.race([run, deadline])) === 'timed_out') {
-      console.error(JSON.stringify({ event: 'uts.feed.backfill_timed_out', read: read.kind }));
+    // A clearable timer, not `scheduler.wait`: when the read lands first the timer is
+    // cancelled in `finally` instead of lingering uncancelled until it fires. The late
+    // result still merges through the `waitUntil(run)` above.
+    const { promise: deadline, resolve } = Promise.withResolvers<'timed_out'>();
+    const timer = setTimeout(() => resolve('timed_out'), FEED_BACKFILL_DEADLINE_MS);
+    try {
+      if ((await Promise.race([run, deadline])) === 'timed_out') {
+        console.error(JSON.stringify({ event: 'uts.feed.backfill_timed_out', read: read.kind }));
+      }
+    } finally {
+      clearTimeout(timer);
     }
   }
 

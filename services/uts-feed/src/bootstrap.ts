@@ -32,13 +32,20 @@ export async function serveBootstrap(
 ): Promise<BootstrapRead> {
   const keySetPromise = serveKeySet(env.UTS_MINT, config.environment, ctx);
   keySetPromise.catch(() => undefined);
-  const head = await serveHead(env.UTS_FEED_READS, config, ctx, https);
+  // On a head cache miss, ask for the list beside the head in the same call: when the mint
+  // Worker sends it, `serveHead` has verified it against the head's hash and cached it, and
+  // this bootstrap needs no second list round trip. A head cache hit, an older mint Worker
+  // that sends no list, or a list whose hash did not match all fall back to `serveList` below.
+  const head = await serveHead(env.UTS_FEED_READS, config, ctx, https, { list: true });
   // The list needs only the head's hash: fetch it in parallel with the key-set read instead of
-  // waiting serially behind slow signer objects on a cold start.
+  // waiting serially behind slow signer objects on a cold start. A verified list that arrived
+  // with the head stands in for that fetch.
   const listPromise =
-    head.status === 'ok'
-      ? serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https)
-      : Promise.resolve(null);
+    head.status === 'ok' && head.listBytes !== undefined
+      ? Promise.resolve({ status: 'ok' as const, bytes: head.listBytes })
+      : head.status === 'ok'
+        ? serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https)
+        : Promise.resolve(null);
   listPromise.catch(() => undefined);
   const keySet = await keySetPromise;
   if (keySet.status === 'misconfigured' || head.status === 'misconfigured') {

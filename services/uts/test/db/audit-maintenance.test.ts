@@ -176,14 +176,14 @@ describe('audit reads at volume', () => {
     // the read may wait up to 30 seconds.
     await vi.waitFor(
       async () => {
-        const read = await owner.query<{ shard: number; created_at: Date }>(RELAY_READ, [
+        const read = await owner.query<{ id: string; txid: string; event: unknown }>(RELAY_READ, [
           3,
           AUDIT_BATCH_MAX_EVENTS,
         ]);
         expect(read.rows).toHaveLength(AUDIT_BATCH_MAX_EVENTS);
         for (const row of read.rows) {
-          expect(row.shard).toBe(3);
-          expect(row.created_at.getTime()).toBeGreaterThan(now.getTime() - DAY_MS);
+          expect(Number(row.id)).toBeGreaterThan(0);
+          expect(row.event).toBeTypeOf('object');
         }
       },
       { timeout: 30_000, interval: 100 }

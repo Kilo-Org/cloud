@@ -58,7 +58,19 @@ export type HttpsReadOptions = {
 };
 
 export type HeadRead =
-  | { status: 'ok'; head: string; listHash: string; issuedAt: number }
+  | {
+      status: 'ok';
+      head: string;
+      listHash: string;
+      issuedAt: number;
+      /**
+       * The list the head covers, beside it in the same read, only when the caller asked for
+       * it (`serveHead(..., { list: true })`) on a cache miss and the object sent it: verified
+       * against `listHash` exactly as `serveList` verifies, and already cached. Absent on
+       * cache hits and whenever an older mint Worker sent no list.
+       */
+      listBytes?: Uint8Array<ArrayBuffer>;
+    }
   | FeedUnavailable
   | { status: 'misconfigured' };
 
@@ -106,6 +118,17 @@ function servable(issuedAt: number, now: number): boolean {
  * signature is the verifier's check.
  */
 const headDecoder = new TextDecoder();
+const encoder = new TextEncoder();
+
+/** Encodes UTF-8 into an `ArrayBuffer`-backed `Uint8Array` without copying. */
+function encodeUtf8(text: string): Uint8Array<ArrayBuffer> {
+  const bytes = encoder.encode(text);
+  // `TextEncoder.encode` always allocates a non-shared `ArrayBuffer` (WHATWG Encoding); the guard
+  // avoids an unchecked cast while copying only if a non-standard runtime ever backed it with SAB.
+  return bytes.buffer instanceof ArrayBuffer
+    ? (bytes as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(bytes);
+}
 
 function headClaims(head: string): { issuedAt: number; listHash: string } | null {
   const parts = head.split('.');
@@ -350,7 +373,8 @@ async function coalesceRead<T extends HeadRead | ListRead>(
 async function headFromObjects(
   reads: FeedReadsBinding,
   config: FeedConfig,
-  deadline?: number
+  deadline?: number,
+  withList = false
 ): Promise<HeadRead> {
   const state = failuresFor(config.environment);
   let misconfigured = 0;
@@ -358,8 +382,11 @@ async function headFromObjects(
   for (const feed of order) {
     if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
       return UNAVAILABLE;
+    // Only a caller that asked for the list passes `{ list: true }`: an older mint Worker
+    // ignores the extra argument and answers head-only, and a newer one then sends the list
+    // its head covers. Either way the caller falls back to `serveList` when no list arrived.
     const timed = await timedRpcCall(
-      () => reads.head(feed),
+      () => reads.head(feed, withList ? { list: true } : undefined),
       FeedReadsHeadSchema,
       FEED_OBJECT_TIMEOUT_MS,
       'uts_feed.head'
@@ -368,7 +395,17 @@ async function headFromObjects(
     const now = Date.now();
     if (answer?.status === 'ok' && servable(answer.issuedAt, now)) {
       state.failedAt[feed] = null;
-      return answer;
+      if (answer.list === undefined) return answer;
+      // The same integrity check `serveList` runs on a list read: the bytes must hash to the
+      // head's `list_hash` before they are trusted, cached or served. A mismatch drops the
+      // list (the head still answers) and the caller reads the list separately.
+      const { list: listText, ...headOnly } = answer;
+      const bytes = encodeUtf8(listText);
+      if ((await feedListHash(bytes)) === answer.listHash) {
+        return { ...headOnly, listBytes: bytes };
+      }
+      console.error(JSON.stringify({ event: 'uts_feed.head.list_hash_mismatch', feed }));
+      return headOnly;
     }
     if (answer?.status === 'ok') {
       console.error(
@@ -392,9 +429,23 @@ async function fillHead(
   config: FeedConfig,
   ctx: ExecutionContext,
   https: HttpsReadOptions | undefined,
-  deadline?: number
+  deadline?: number,
+  withList = false
 ): Promise<HeadRead> {
-  const result = await headFromObjects(reads, config, deadline);
+  const result = await headFromObjects(reads, config, deadline, withList);
+  if (result.status === 'ok' && result.listBytes !== undefined) {
+    // The verified list beside the head: cache it exactly as a `serveList` fill does, so the
+    // next list read for this hash answers from cache without another object call.
+    listL1Put(listL1Key(config, result.listHash), result.listBytes);
+    ctx.waitUntil(
+      caches.default.put(
+        feedCacheKey(config, `list/${result.listHash}`),
+        new Response(result.listBytes, {
+          headers: { 'Cache-Control': `max-age=${FEED_LIST_CACHE_SECONDS}` },
+        })
+      )
+    );
+  }
   if (result.status === 'ok') {
     const putAt = Date.now();
     rememberHead(config, {
@@ -422,13 +473,17 @@ async function fillHead(
  * The current head: the isolate's copy while inside its 5-second cache life, then the data
  * center's cached copy while it is servable, otherwise a read of the feed objects, cached for
  * 5 seconds. A cached entry's time and list hash are read from its payload, and its put time
- * from the header this deployment wrote with it.
+ * from the header this deployment wrote with it. With `options.list === true` a cache miss
+ * also asks the object for the list beside the head (one round trip for a cold bootstrap);
+ * cache hits answer head-only, and the caller reads the list separately, exactly as a caller
+ * against an older mint Worker does.
  */
 export async function serveHead(
   reads: FeedReadsBinding,
   config: FeedConfig,
   ctx: ExecutionContext,
-  https?: HttpsReadOptions
+  https?: HttpsReadOptions,
+  options?: { list?: boolean }
 ): Promise<HeadRead> {
   const now = Date.now();
   const held = headL1Get(config, now);
@@ -454,7 +509,8 @@ export async function serveHead(
       return { status: 'ok', head, ...claims };
     }
   }
-  const read = (deadline?: number) => fillHead(reads, config, ctx, https, deadline);
+  const read = (deadline?: number) =>
+    fillHead(reads, config, ctx, https, deadline, options?.list === true);
   const result =
     https === undefined
       ? await coalesceRead(rpcStateFor(config).head, 'head', 1, ctx, async () => true, read)
@@ -468,8 +524,6 @@ export async function serveHead(
         );
   return result.status === 'ok' && !servable(result.issuedAt, Date.now()) ? UNAVAILABLE : result;
 }
-
-const encoder = new TextEncoder();
 
 /**
  * The list with hash `listHash`: the data center's cached bytes when they still match the hash,
@@ -488,13 +542,15 @@ export async function serveList(
   if (!hash.success) return { status: 'not_found' };
   const l1Key = listL1Key(config, hash.data);
   const held = listL1Get(l1Key);
-  if (held !== null) return { status: 'ok', bytes: held.slice() };
+  if (held !== null) return { status: 'ok', bytes: held };
   const key = feedCacheKey(config, `list/${hash.data}`);
   const cached = await caches.default.match(key);
   if (cached !== undefined) {
     const bytes = new Uint8Array(await cached.arrayBuffer());
     if ((await feedListHash(bytes)) === hash.data) {
-      listL1Put(l1Key, bytes.slice());
+      // The same bytes are cached in the isolate and served: their hash is verified above,
+      // and no caller mutates a verified list, so no copy is made for either store.
+      listL1Put(l1Key, bytes);
       return { status: 'ok', bytes };
     }
   }
@@ -542,10 +598,11 @@ async function listFromObjects(
     );
     const answer = timed.status === 'ok' ? timed.data : null;
     if (answer?.status === 'ok') {
-      // The copy gives the bytes their own ArrayBuffer, the type the verifier's port takes.
-      const bytes = new Uint8Array(encoder.encode(answer.list));
+      // `encodeUtf8` narrows the TextEncoder output's ArrayBuffer without copying;
+      // the same bytes are cached in the isolate and served, with no copy for either.
+      const bytes = encodeUtf8(answer.list);
       if ((await feedListHash(bytes)) === hash) {
-        listL1Put(listL1Key(config, hash), bytes.slice());
+        listL1Put(listL1Key(config, hash), bytes);
         ctx.waitUntil(
           caches.default.put(
             key,

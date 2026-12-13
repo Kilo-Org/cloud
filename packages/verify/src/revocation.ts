@@ -14,6 +14,7 @@ import {
 } from './flight';
 import { UTS_FEED_KID_PREFIX } from './jwks';
 import { decodeJws, hasJwsExtension, verifyEd25519, type DecodedJws } from './jws';
+import { withTimeoutSignal } from './timeout';
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
 export const FEED_REFRESH_AFTER_MS = 10_000;
@@ -230,7 +231,7 @@ export function createRevocationFeed(
     startOwned(scope, started, FEED_FETCH_TIMEOUT_MS * 2, async answered => {
       try {
         const head = await verifyFeedHead(
-          await source.head(AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS)),
+          await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, signal => source.head(signal)),
           kid => feedKey(kid, Date.now())
         );
         const held = copy;
@@ -243,7 +244,9 @@ export function createRevocationFeed(
           started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;
           list = await parseRevocationList(
             head.listHash,
-            await source.list(head.listHash, AbortSignal.timeout(FEED_FETCH_TIMEOUT_MS))
+            await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, signal =>
+              source.list(head.listHash, signal)
+            )
           );
         }
         if (!adopt({ head, list }, Date.now())) {

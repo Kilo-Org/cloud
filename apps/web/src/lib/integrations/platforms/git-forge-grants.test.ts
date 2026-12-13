@@ -125,6 +125,49 @@ describe('migrateGitForgeGrant', () => {
     ).resolves.toEqual({ kind: 'subject_revoked' });
   });
 
+  it('reports a subject UTS does not know yet apart from a final refusal', async () => {
+    fetchSpy.mockResolvedValue(Response.json({ error: 'subject_not_found' }, { status: 404 }));
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied', reason: 'subject_not_found' });
+  });
+
+  it('reports subject_not_found only on a 404', async () => {
+    fetchSpy.mockResolvedValue(Response.json({ error: 'subject_not_found' }, { status: 403 }));
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
+  });
+
+  it.each([
+    ['a non-JSON body', () => new Response('not json', { status: 404 })],
+    ['a non-string error code', () => Response.json({ error: 404 }, { status: 404 })],
+    ['an array body', () => Response.json(['subject_not_found'], { status: 404 })],
+  ])('treats a 404 with %s as a plain final refusal', async (_label, body) => {
+    fetchSpy.mockResolvedValue(body());
+
+    await expect(
+      migrateGitForgeGrant({
+        userId: USER,
+        scopes: [SCOPE],
+        authorizedAt: AUTHORIZED_AT,
+        idempotencyKey: IDEMPOTENCY_KEY,
+      })
+    ).resolves.toEqual({ kind: 'denied' });
+  });
+
   it.each([500, 503])('treats %i as retryable', async status => {
     fetchSpy.mockResolvedValue(Response.json({ error: 'unavailable' }, { status }));
 

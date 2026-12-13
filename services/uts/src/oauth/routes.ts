@@ -39,6 +39,8 @@ import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SignInDeps } from '../signin/deps';
+import type { SignInAccess } from '../signin/store';
+import type { SignInMethods } from '../signin/flows';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
 import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
@@ -160,7 +162,35 @@ export type OAuthDeps = {
    * introspection, ticket and browser-session routes never wait for STS.
    */
   secretDeps: () => Promise<SecretDeps>;
+  /**
+   * The sign-in store alone, for the passkey-options route's common sign-in/autofill path,
+   * which never reads the secret-built sign-in methods (only the device step-up's `no_passkey`
+   * answer does). Absent in test deps, which keep the `secretDeps` path.
+   */
+  signInStore?: SignInAccess;
 };
+
+/**
+ * The lazy sign-in methods of the passkey-options shortcut: `ssoStartAvailable` loads the
+ * secret deps only if the device step-up recovery ever asks, and every other read throws —
+ * the handler reaches the methods only inside that recovery, which the shortcut excludes by
+ * the step-up-context header. The cast is the extreme case the type rules reserve: a
+ * `SignInMethods` value whose unread members must not be built to satisfy the shape.
+ */
+function lazyPasskeyMethods(deps: OAuthDeps): SignInMethods {
+  return new Proxy({} as SignInMethods, {
+    get(_target, prop) {
+      if (typeof prop !== 'string') return undefined;
+      if (prop === 'then') return undefined;
+      if (prop === 'config') return deps.config;
+      if (prop === 'ssoStartAvailable') {
+        return async (domain: string) =>
+          (await (await deps.secretDeps()).signIn.methods.ssoStartAvailable?.(domain)) ?? false;
+      }
+      throw new Error('sign-in methods are not read on the passkey sign-in options path');
+    },
+  });
+}
 
 /** The OAuth endpoints are served only where the identity store is bound. */
 export type OAuthService = { kind: 'unprovisioned' } | { kind: 'ready'; deps: OAuthDeps };
@@ -378,6 +408,7 @@ export function oauthService(
         secretDeps ??= buildSecretDeps();
         return secretDeps;
       },
+      signInStore,
     },
   };
   if (options.recordMintCompletion !== undefined) {
@@ -478,6 +509,21 @@ export async function handleOAuthRequest(
   }
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);
+  }
+  // The common passkey sign-in/autofill options request needs only the challenge store:
+  // its handler reads the sign-in methods solely for a device step-up `no_passkey` recovery,
+  // named by the `x-uts-step-up-context` header (src/signin/passkey/ceremonies.ts). Every
+  // other passkey-options request keeps the secret-deps path below.
+  if (
+    pathname === UTS_PASSKEY_OPTIONS_PATH &&
+    deps.signInStore !== undefined &&
+    request.headers.get('x-uts-step-up-context') !== 'device'
+  ) {
+    return await handlePasskeyOptions(request, {
+      config: deps.config,
+      signIn: deps.signInStore,
+      methods: lazyPasskeyMethods(deps),
+    });
   }
   const secret = await deps.secretDeps();
   const { signIn } = secret;

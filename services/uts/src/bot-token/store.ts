@@ -73,15 +73,41 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
       const revocable = ciBot || isEnsurableInternalBotAccount(input.accountId);
       return store.transaction<BotTokenResult>(async tx => {
         if (revocable) await lockSubject(tx, input.accountId);
-        await lockSelectedOrgAuthority(tx, input.accountId);
-        const [state] = await tx
-          .select({
-            accountStatus: accounts.status,
-            revoked: revocable ? botAccountRevoked(tx, input.accountId) : sql<boolean>`false`,
-          })
-          .from(accounts)
-          .where(eq(accounts.id, input.accountId));
-        const active = state?.accountStatus === 'active' && !state.revoked;
+        await lockSelectedOrgAuthority(tx, input.accountId, {
+          subjectLocked: revocable,
+        });
+        // The statement after the subject lock (never the lock's own snapshot) reads the
+        // account standing and, for a revocable bot, the prepared-hold existence in one
+        // round trip: the anchor keeps the row when the account is absent, so a prepared
+        // hold still answers the retryable refusal exactly as the shared-lock check did.
+        let accountStatus: string | undefined | null;
+        let revoked = false;
+        if (revocable) {
+          const { rows } = await tx.execute<{
+            account_status: string | null;
+            revoked: boolean;
+            held: boolean;
+          }>(sql`
+            SELECT a.status AS account_status,
+              (${botAccountRevoked(tx, input.accountId)}) AS revoked,
+              EXISTS (
+                SELECT 1 FROM uts.authority_holds AS h
+                WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
+              ) AS held
+            FROM (SELECT 1) AS anchor
+            LEFT JOIN uts.accounts AS a ON a.id = ${input.accountId}`);
+          const row = rows[0];
+          if (row?.held === true) orgAuthorityUnavailable();
+          accountStatus = row?.account_status;
+          revoked = row?.revoked ?? false;
+        } else {
+          const [row] = await tx
+            .select({ accountStatus: accounts.status })
+            .from(accounts)
+            .where(eq(accounts.id, input.accountId));
+          accountStatus = row?.accountStatus;
+        }
+        const active = accountStatus === 'active' && !revoked;
         if (active && membership?.kind === 'unavailable') orgAuthorityUnavailable();
         const membershipRole = membership?.kind === 'ok' ? membership.organization.role : null;
         const role = active ? (ciMember ? 'member' : membershipRole) : null;

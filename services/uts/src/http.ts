@@ -501,6 +501,19 @@ function workflowTokenDeps(
   };
 }
 
+/** The migration routes' grant store, shared by the mint and its policy-free revoke route. */
+function workflowMigrationGrants(
+  env: Env,
+  ctx: ExecutionContext,
+  mint: MintOptions,
+  ports: AuthorityPorts | null
+): WorkflowGrantMigrationDeps['grants'] {
+  const binding = identityStoreBinding(env);
+  return binding.kind === 'ready' && ports !== null
+    ? workflowGrantAccess(binding.connectionString, ctx, ports)
+    : null;
+}
+
 /**
  * The audited `git-forge` migration mint (src/workflow-grants/): the same policies gate it, and
  * the STS admission of its one scope narrows it to the Web workload in production.
@@ -512,15 +525,11 @@ function workflowGrantMigrationDeps(
   mint: MintOptions,
   ports: AuthorityPorts | null
 ): WorkflowGrantMigrationDeps {
-  const binding = identityStoreBinding(env);
   return {
     config,
     callers: mint.serviceTokens,
     scopes: mint.scopes,
-    grants:
-      binding.kind === 'ready' && ports !== null
-        ? workflowGrantAccess(binding.connectionString, ctx, ports)
-        : null,
+    grants: workflowMigrationGrants(env, ctx, mint, ports),
     policies: workflowTokenPolicies(env, mint.scopes),
   };
 }
@@ -797,6 +806,15 @@ async function handleMintRequest(
     const service = oauthOf();
     return service.kind === 'ready' ? service.deps.ports : null;
   };
+  // The non-OAuth internal routes' ports: the same memoized authority wrappers the OAuth
+  // service builds, without constructing the OAuth service (and its secret deps) for a
+  // workflow, sandbox, runtime-handle, preview or work-grant request that never reaches it.
+  let light: AuthorityPorts | null = null;
+  const lightPorts = (): AuthorityPorts =>
+    (light ??= {
+      orgs: memoizeOrgsDirectory(mintOf().orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)),
+      sso: memoizeSsoAuthority(mintOf().ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx)),
+    });
 
   const discordStreamPath = Object.keys(DISCORD_RUN_STREAM_PATHS).find(
     (path): path is keyof typeof DISCORD_RUN_STREAM_PATHS => path === pathname
@@ -1003,7 +1021,7 @@ async function handleMintRequest(
     const sandbox = await handleSandboxRequest(
       request,
       pathname,
-      sandboxRouteDeps(env, ctx, config, mintOf(), ports())
+      sandboxRouteDeps(env, ctx, config, mintOf(), lightPorts())
     );
     if (sandbox !== null) return sandbox;
   }
@@ -1014,7 +1032,7 @@ async function handleMintRequest(
       context: ctx,
       callers: mintOf().serviceTokens,
       connectionString: binding.kind === 'ready' ? binding.connectionString : null,
-      ports: ports() ?? fallbackPorts(env, ctx, config, mintOf()),
+      ports: lightPorts(),
     });
   }
   if (pathname === UTS_PREVIEW_SESSION_PATH || pathname === UTS_PREVIEW_SESSION_VERIFY_PATH) {
@@ -1024,37 +1042,41 @@ async function handleMintRequest(
       context: ctx,
       callers: mintOf().serviceTokens,
       connectionString: binding.kind === 'ready' ? binding.connectionString : null,
-      ports: ports() ?? fallbackPorts(env, ctx, config, mintOf()),
+      ports: lightPorts(),
     });
   }
   if (pathname === SESSION_INGEST_RUNTIME_TOKEN_PATH) {
     return await handleRuntimeTokenRequest(
       request,
-      runtimeTokenDeps(env, ctx, config, mintOf(), ports())
+      runtimeTokenDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANTS_PATH) {
     return await handleWorkflowGrantRequest(
       request,
       pathname,
-      workflowGrantDeps(env, ctx, config, mintOf(), ports())
+      workflowGrantDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_TOKENS_PATH) {
     return await handleWorkflowTokenRequest(
       request,
-      workflowTokenDeps(env, ctx, config, mintOf(), ports())
+      workflowTokenDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH) {
     return await handleWorkflowGrantMigrateGitForgeRequest(
       request,
-      workflowGrantMigrationDeps(env, ctx, config, mintOf(), ports())
+      workflowGrantMigrationDeps(env, ctx, config, mintOf(), lightPorts())
     );
   }
   if (pathname === UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH) {
+    // The revoke handler never reads scopes or policies: build only the deps it names, so
+    // this route constructs no unused workflow policies.
     return await handleWorkflowGrantMigrateGitForgeRevokeRequest(request, {
-      ...workflowGrantMigrationDeps(env, ctx, config, mintOf(), ports()),
+      config,
+      callers: mintOf().serviceTokens,
+      grants: workflowMigrationGrants(env, ctx, mintOf(), lightPorts()),
       publish: feedPublisher(env, config, ctx),
     });
   }
@@ -1063,7 +1085,7 @@ async function handleMintRequest(
     return await handleBitbucketGrantRevoke(
       request,
       {
-        ...workflowTokenDeps(env, ctx, config, mintOf(), ports()),
+        ...workflowTokenDeps(env, ctx, config, mintOf(), lightPorts()),
         publish: feedPublisher(env, config, ctx),
       },
       bitbucketRevoke
@@ -1075,11 +1097,7 @@ async function handleMintRequest(
     return await handleWorkSourceDerive(request, {
       config,
       callers: mintOf().serviceTokens,
-      store: workSources(
-        connectionString,
-        ctx,
-        ports() ?? fallbackPorts(env, ctx, config, mintOf())
-      ),
+      store: workSources(connectionString, ctx, lightPorts()),
       validateLink: workGrantLinkValidator(env.STS, config, ctx),
     });
   }
@@ -1160,11 +1178,7 @@ async function handleMintRequest(
     return await handleWorkSourceRevoke(request, {
       config,
       callers: mintOf().serviceTokens,
-      store: workSources(
-        connectionString,
-        ctx,
-        ports() ?? fallbackPorts(env, ctx, config, mintOf())
-      ),
+      store: workSources(connectionString, ctx, lightPorts()),
       publish: feedPublisher(env, config, ctx),
       validateWebRevocation: workGrantLinkValidator(env.STS, config, ctx),
       revokeGitForgeGrant: (grantId: string, scope: string) =>

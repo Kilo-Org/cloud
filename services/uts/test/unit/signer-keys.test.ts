@@ -14,6 +14,8 @@ import {
   combineSignerKeys,
   HELD_KEYS_STORE_MS,
   heldKeysToStore,
+  heldKindToStore,
+  KEY_SET_ACTIVE_SHARD_COUNT,
   newSignerKeysCache,
   readThroughIsolateShard,
   readStoredFeedKeys,
@@ -374,6 +376,51 @@ describe('heldKeysToStore', () => {
   });
 });
 
+describe('heldKindToStore', () => {
+  const heldAll = (readAt = T0, generation = 0) => ({
+    signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => ({
+      keys: keysOf(signer, generation),
+      readAt,
+    })),
+    feeds: Array.from({ length: UTS_FEED_COUNT }, (_, feed) => ({
+      keys: feedKeysOf(feed, generation),
+      readAt,
+    })),
+  });
+
+  it('stores a kind with no stored mark, and neither kind when a fresh copy lists the same kids', () => {
+    expect(heldKindToStore(null, 'signers', heldAll(), T0)).toBe(true);
+    expect(heldKindToStore(null, 'feeds', heldAll(), T0)).toBe(true);
+    const stored = { held: heldAll(), at: T0 };
+    // A newer read time for the same kids is not yet a store for either kind.
+    expect(heldKindToStore(stored, 'signers', heldAll(T0 + 5_000), T0 + 5_000)).toBe(false);
+    expect(heldKindToStore(stored, 'feeds', heldAll(T0 + 5_000), T0 + 5_000)).toBe(false);
+  });
+
+  it('stores only the kind whose kids changed, never the unchanged kind beside it', () => {
+    const stored = { held: heldAll(), at: T0 };
+    const signerChanged = heldAll(T0 + 5_000);
+    signerChanged.signers[0] = { keys: keysOf(0, 1), readAt: T0 + 5_000 };
+    expect(heldKindToStore(stored, 'signers', signerChanged, T0 + 5_000)).toBe(true);
+    expect(heldKindToStore(stored, 'feeds', signerChanged, T0 + 5_000)).toBe(false);
+    const feedChanged = heldAll(T0 + 5_000);
+    feedChanged.feeds[1] = { keys: feedKeysOf(1, 1), readAt: T0 + 5_000 };
+    expect(heldKindToStore(stored, 'signers', feedChanged, T0 + 5_000)).toBe(false);
+    expect(heldKindToStore(stored, 'feeds', feedChanged, T0 + 5_000)).toBe(true);
+  });
+
+  it('stores a kind whose read time changed under a baseline or aged mark, and an identical copy never', () => {
+    const baseline = { held: heldAll(), at: T0, baseline: true };
+    expect(heldKindToStore(baseline, 'feeds', heldAll(), T0)).toBe(false);
+    expect(heldKindToStore(baseline, 'feeds', heldAll(T0 + 5_000), T0 + 5_000)).toBe(true);
+    const aged = { held: heldAll(), at: T0 };
+    expect(heldKindToStore(aged, 'signers', heldAll(), T0 + HELD_KEYS_STORE_MS)).toBe(false);
+    expect(
+      heldKindToStore(aged, 'signers', heldAll(T0 + HELD_KEYS_STORE_MS), T0 + HELD_KEYS_STORE_MS)
+    ).toBe(true);
+  });
+});
+
 describe('readThroughIsolateShard', () => {
   const refusedRead = { status: 'refused' } as const;
 
@@ -395,8 +442,12 @@ describe('readThroughIsolateShard', () => {
       })
     ).rejects.toThrow('overloaded');
 
-  it('keeps a shard while it answers, and moves to another shard after a failed call', async () => {
+  it('draws its initial shard from the active cohort, keeps it while it answers, and moves to another shard after a failed call', async () => {
     const first = await currentShard();
+    // The first draw in this isolate comes from the active cohort (shards 0 and 1), not all 8.
+    expect(KEY_SET_ACTIVE_SHARD_COUNT).toBe(2);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(KEY_SET_ACTIVE_SHARD_COUNT);
     expect(await currentShard()).toBe(first);
     await failOnce();
     const next = await currentShard();

@@ -40,6 +40,18 @@ describe('workflow-token policies', () => {
     expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
   });
 
+  it('memoizes by (raw, scopes) without leaking across registries', () => {
+    const raw = JSON.stringify([policy]);
+    const first = workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, utsScopeEntry);
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
+    const emptyRegistry = () => null;
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, emptyRegistry).status).toBe(
+      'misconfigured'
+    );
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: raw }, utsScopeEntry)).toBe(first);
+    expect(workflowTokenPolicies({ WORKFLOW_TOKEN_POLICIES: '[]' }, utsScopeEntry)).not.toBe(first);
+  });
+
   it('stay off and name the rule for a value that is not JSON or breaks the schema', () => {
     expect(load('{')).toEqual({
       status: 'misconfigured',

@@ -37,6 +37,16 @@ import type { FeedPublicKeysResult } from './feed/UtsFeedDO';
 export const SIGNER_KEYS_COPY_MS = 5 * 1000;
 
 /**
+ * How many of the 8 key-set shards a fresh isolate draws its initial shard from. Isolates
+ * concentrate on this active cohort (shards 0 and 1) instead of spreading over all 8, so the
+ * 16 signer objects and the 2 feed objects normally see at most 2 reads per 5 seconds. All 8
+ * shards stay in service: a failed call still moves the isolate to a random one of the other 7
+ * (`readThroughIsolateShard`), so a rollback to a release that spreads over all 8, or a cohort
+ * failure, keeps every shard reachable and no shard's stored held keys go stale unread.
+ */
+export const KEY_SET_ACTIVE_SHARD_COUNT = 2;
+
+/**
  * Every signer and feed object call of one read, retries included, ends by this deadline, so a
  * read settles within it even when an object hangs. It is shorter than the shard call deadline,
  * so the feed Worker still receives the answer built from the held keys.
@@ -177,6 +187,35 @@ export function heldKeysToStore(cache: SignerKeysCache, now: number): HeldKeys |
     if (entries.every((entry, index) => kidsOf(entry) === kidsOf(earlier[index]))) return null;
   }
   return held;
+}
+
+/**
+ * Whether one kind's held entries must be stored, apart from the other kind's: a shard stores
+ * its signer keys and its feed keys under separate storage entries, and a read that changed
+ * only the signers must not rewrite the feed entry (and the reverse). The comparison mirrors
+ * `heldKeysToStore` for that kind alone: with no stored mark, always; for a baseline mark
+ * (the keys a restarted shard loaded), when any entry's kids or `readAt` differ; for a fresh
+ * mark, only when the kids differ (a newer `readAt` for the same kids waits for the periodic
+ * store); for a mark at least `HELD_KEYS_STORE_MS` old, when kids or `readAt` differ, so an
+ * entry-identical copy is never rewritten for age alone.
+ */
+export function heldKindToStore(
+  stored: SignerKeysCache['stored'],
+  kind: 'signers' | 'feeds',
+  held: HeldKeys,
+  now: number
+): boolean {
+  if (stored === null) return true;
+  const entries = held[kind];
+  const earlier = stored.held[kind];
+  const sameKids = entries.every((entry, index) => kidsOf(entry) === kidsOf(earlier[index]));
+  if (sameKids && stored.baseline !== true && now - stored.at < HELD_KEYS_STORE_MS) return false;
+  if (sameKids) {
+    return entries.some(
+      (entry, index) => (entry?.readAt ?? null) !== (earlier[index]?.readAt ?? null)
+    );
+  }
+  return true;
 }
 
 /** One key object's entry before it is named as a signer or a feed object. */
@@ -387,9 +426,11 @@ export async function readSignerObjects(
 }
 
 /**
- * The key-set shard this isolate asks, chosen at random once per isolate, so feed isolates
- * spread evenly over the 8 shards. 2^32 is a multiple of 8, so each shard gets the same share.
- * It is drawn at the first call, because a Worker cannot draw random values at startup.
+ * The key-set shard this isolate asks, chosen at random once per isolate from the active cohort
+ * (`KEY_SET_ACTIVE_SHARD_COUNT` shards), so feed isolates concentrate on shards 0 and 1 and the
+ * signer objects see at most 2 reads per 5 seconds. 2^32 is a multiple of 2, so each cohort
+ * shard gets the same share. It is drawn at the first call, because a Worker cannot draw
+ * random values at startup.
  */
 let isolateShard: number | null = null;
 
@@ -399,16 +440,18 @@ function randomUint32(): number {
 
 /**
  * One read through this isolate's shard. A read still makes exactly one shard call. When that
- * call fails, the isolate moves to a shard drawn at random from the 7 others for its later reads,
- * so a failing shard does not keep failing the same isolates and its isolates spread over the
- * rest. 2^32 is not a multiple of 7, so the draw favours some shards by less than one part in 600
- * million. Only the first failure on a shard moves the isolate: a concurrent read that failed on
- * the same shard, or one that finishes after the isolate moved, changes nothing.
+ * call fails, the isolate moves to a shard drawn at random from the 7 others for its later reads
+ * — the whole shard set, not only the active cohort — so a failing shard does not keep failing
+ * the same isolates, its isolates spread over the rest, and a mixed-version rollout or rollback
+ * (an older release spreads its isolates over all 8 shards) stays safe. 2^32 is not a multiple
+ * of 7, so the draw favours some shards by less than one part in 600 million. Only the first
+ * failure on a shard moves the isolate: a concurrent read that failed on the same shard, or one
+ * that finishes after the isolate moved, changes nothing.
  */
 export async function readThroughIsolateShard(
   read: (shard: number) => Promise<SignerKeysRead>
 ): Promise<SignerKeysRead> {
-  isolateShard ??= randomUint32() % KEY_SET_SHARD_COUNT;
+  isolateShard ??= randomUint32() % KEY_SET_ACTIVE_SHARD_COUNT;
   const shard = isolateShard;
   try {
     return await read(shard);

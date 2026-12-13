@@ -143,7 +143,9 @@ async function errorOf(response: Response): Promise<unknown> {
 
 function stubActiveBotDatabase() {
   const tx = {
-    execute: async () => ({ rows: [{ locked: true }] }),
+    execute: async () => ({
+      rows: [{ locked: true, account_status: 'active', revoked: false, held: false }],
+    }),
     select: () => ({
       from: () => ({
         where: () =>

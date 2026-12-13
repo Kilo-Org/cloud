@@ -59,8 +59,30 @@ export function subjectNotRevoked(db: UtsDb, subject: SQLWrapper, issued: SQLWra
   );
 }
 
+/**
+ * The only browser-session columns a snapshot's consumers read: the read/ticket/mint paths and
+ * the session-end/workflow authorization checks name exactly these. Every other column
+ * (`token_hash`, `user_agent`, `client_ip`, geo fields, audit stamps, ...) stays in the table
+ * and in the statement's predicates, but is never projected into the Worker.
+ */
+export type BrowserSessionProjection = Pick<
+  typeof browserSessions.$inferSelect,
+  | 'id'
+  | 'accountId'
+  | 'idleExpiresAt'
+  | 'expiresAt'
+  | 'revokedAt'
+  | 'revokeReason'
+  | 'handleIssuedAt'
+  | 'handleAuthTime'
+  | 'handleAmr'
+  | 'ssoConnectionId'
+  | 'ssoOrganizationId'
+  | 'handleStepUpPurpose'
+>;
+
 export type BrowserSessionState = {
-  session: typeof browserSessions.$inferSelect;
+  session: BrowserSessionProjection;
   /** The session row and its device revocation fence are current, whatever the account says. */
   sessionLive: boolean;
   accountActive: boolean;
@@ -75,6 +97,21 @@ export type BrowserSessionState = {
 };
 
 const sessionRow = alias(browserSessions, 'session_row');
+
+const sessionProjection = {
+  id: sessionRow.id,
+  accountId: sessionRow.accountId,
+  idleExpiresAt: sessionRow.idleExpiresAt,
+  expiresAt: sessionRow.expiresAt,
+  revokedAt: sessionRow.revokedAt,
+  revokeReason: sessionRow.revokeReason,
+  handleIssuedAt: sessionRow.handleIssuedAt,
+  handleAuthTime: sessionRow.handleAuthTime,
+  handleAmr: sessionRow.handleAmr,
+  ssoConnectionId: sessionRow.ssoConnectionId,
+  ssoOrganizationId: sessionRow.ssoOrganizationId,
+  handleStepUpPurpose: sessionRow.handleStepUpPurpose,
+};
 
 /**
  * One statement's view of a browser session and its account. Every value comes from one SQL
@@ -109,7 +146,7 @@ export async function webSessionState(
   );
   const query = db
     .select({
-      session: sessionRow,
+      session: sessionProjection,
       sessionLive: sql<boolean>`${sessionLive}`,
       accountActive: sql<boolean>`${accounts.status} = 'active'`,
       accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
@@ -137,42 +174,24 @@ export type WebSessionStateWithProof = {
   proofAccepted: boolean;
 };
 
-type BrowserSessionRow = typeof browserSessions.$inferSelect;
-
 /**
- * One raw `sessionStateWithAssertion` row. Every session column carries its schema type (so a
- * schema column addition or type change is a compile error at the mapping below, not a silent
- * cast), widened with null only where the LEFT JOIN anchor can produce it.
+ * One raw `sessionStateWithAssertion` row: only the projected session columns (see
+ * `BrowserSessionProjection`), each carrying its schema type so a type change is a compile
+ * error at the mapping below, widened with null only where the LEFT JOIN anchor can produce it.
  */
 type SessionStateRow = {
   id: string | null;
-  account_id: BrowserSessionRow['accountId'] | null;
-  token_hash: BrowserSessionRow['tokenHash'];
-  auth_time: BrowserSessionRow['authTime'] | null;
-  amr: BrowserSessionRow['amr'] | null;
-  created_at: BrowserSessionRow['createdAt'] | null;
-  last_seen_at: BrowserSessionRow['lastSeenAt'] | null;
-  idle_expires_at: BrowserSessionRow['idleExpiresAt'] | null;
-  expires_at: BrowserSessionRow['expiresAt'] | null;
-  user_agent: BrowserSessionRow['userAgent'];
-  client_ip: BrowserSessionRow['clientIp'];
-  asn: BrowserSessionRow['asn'];
-  country: BrowserSessionRow['country'];
-  city: BrowserSessionRow['city'];
-  status: BrowserSessionRow['status'] | null;
-  revoked_at: BrowserSessionRow['revokedAt'];
-  revoke_reason: BrowserSessionRow['revokeReason'];
-  denied_audited_at: BrowserSessionRow['deniedAuditedAt'];
-  cleanup_kept_at: BrowserSessionRow['cleanupKeptAt'];
-  device_key_hash: BrowserSessionRow['deviceKeyHash'];
-  handle_hash: BrowserSessionRow['handleHash'];
-  handle_issued_at: BrowserSessionRow['handleIssuedAt'];
-  handle_auth_time: BrowserSessionRow['handleAuthTime'];
-  handle_amr: BrowserSessionRow['handleAmr'];
-  sso_connection_id: BrowserSessionRow['ssoConnectionId'];
-  sso_organization_id: BrowserSessionRow['ssoOrganizationId'];
-  selected_sso_activation: BrowserSessionRow['selectedSsoActivation'];
-  handle_step_up_purpose: BrowserSessionRow['handleStepUpPurpose'];
+  account_id: BrowserSessionProjection['accountId'] | null;
+  idle_expires_at: BrowserSessionProjection['idleExpiresAt'] | null;
+  expires_at: BrowserSessionProjection['expiresAt'] | null;
+  revoked_at: BrowserSessionProjection['revokedAt'];
+  revoke_reason: BrowserSessionProjection['revokeReason'];
+  handle_issued_at: BrowserSessionProjection['handleIssuedAt'];
+  handle_auth_time: BrowserSessionProjection['handleAuthTime'];
+  handle_amr: BrowserSessionProjection['handleAmr'];
+  sso_connection_id: BrowserSessionProjection['ssoConnectionId'];
+  sso_organization_id: BrowserSessionProjection['ssoOrganizationId'];
+  handle_step_up_purpose: BrowserSessionProjection['handleStepUpPurpose'];
   session_live: boolean | null;
   account_active: boolean | null;
   account_held: boolean | null;
@@ -198,16 +217,12 @@ async function sessionStateWithAssertion(
   const { rows } = await db.execute<SessionStateRow>(sql`
     WITH state AS (
       SELECT
-        bs.id, bs.account_id, bs.token_hash, bs.auth_time::text AS auth_time, bs.amr::text[] AS amr,
-        bs.created_at::text AS created_at, bs.last_seen_at::text AS last_seen_at,
+        bs.id, bs.account_id,
         bs.idle_expires_at::text AS idle_expires_at, bs.expires_at::text AS expires_at,
-        bs.user_agent, bs.client_ip, bs.asn, bs.country, bs.city, bs.status,
         bs.revoked_at::text AS revoked_at, bs.revoke_reason,
-        bs.denied_audited_at::text AS denied_audited_at,
-        bs.cleanup_kept_at::text AS cleanup_kept_at, bs.device_key_hash, bs.handle_hash,
         bs.handle_issued_at::text AS handle_issued_at,
         bs.handle_auth_time::text AS handle_auth_time, bs.handle_amr::text[] AS handle_amr,
-        bs.sso_connection_id, bs.sso_organization_id, bs.selected_sso_activation,
+        bs.sso_connection_id, bs.sso_organization_id,
         bs.handle_step_up_purpose,
         (bs.status = 'active'
           AND bs.idle_expires_at > now()
@@ -253,44 +268,23 @@ async function sessionStateWithAssertion(
     row === undefined ||
     row.id === null ||
     row.account_id === null ||
-    row.auth_time === null ||
-    row.amr === null ||
-    row.created_at === null ||
-    row.last_seen_at === null ||
     row.idle_expires_at === null ||
-    row.expires_at === null ||
-    row.status === null
+    row.expires_at === null
   ) {
     return { state: undefined, proofAccepted: row?.proof_accepted ?? false };
   }
-  const session: BrowserSessionRow = {
+  const session: BrowserSessionProjection = {
     id: row.id,
     accountId: row.account_id,
-    tokenHash: row.token_hash,
-    authTime: row.auth_time,
-    amr: row.amr,
-    createdAt: row.created_at,
-    lastSeenAt: row.last_seen_at,
     idleExpiresAt: row.idle_expires_at,
     expiresAt: row.expires_at,
-    userAgent: row.user_agent,
-    clientIp: row.client_ip,
-    asn: row.asn,
-    country: row.country,
-    city: row.city,
-    status: row.status,
     revokedAt: row.revoked_at,
     revokeReason: row.revoke_reason,
-    deniedAuditedAt: row.denied_audited_at,
-    cleanupKeptAt: row.cleanup_kept_at,
-    deviceKeyHash: row.device_key_hash,
-    handleHash: row.handle_hash,
     handleIssuedAt: row.handle_issued_at,
     handleAuthTime: row.handle_auth_time,
     handleAmr: row.handle_amr,
     ssoConnectionId: row.sso_connection_id,
     ssoOrganizationId: row.sso_organization_id,
-    selectedSsoActivation: row.selected_sso_activation,
     handleStepUpPurpose: row.handle_step_up_purpose,
   };
   return {

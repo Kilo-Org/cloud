@@ -19,11 +19,17 @@ const ID_KINDS = revocationKind.enumValues.filter((kind): kind is IdKind => kind
 const EntryShape = {
   // PostgreSQL `varchar(255)` counts Unicode code points, so a non-BMP id can take 510 UTF-16
   // code units; counting code units only would refuse SQL-valid rows and stop every backfill.
+  // The count short-circuits at 255 UTF-16 code units: code-point count never exceeds the
+  // code-unit count, so an id of at most 255 code units has at most 255 code points and needs
+  // no `[...value]` scan at all.
   id: z
     .string()
     .min(1)
     .max(510)
-    .refine(value => Array.from(value).length <= 255, 'id exceeds 255 code points'),
+    .refine(
+      value => value.length <= 255 || Array.from(value).length <= 255,
+      'id exceeds 255 code points'
+    ),
   revokedAt: EpochMs,
   expiresAt: EpochMs,
 };
@@ -110,23 +116,27 @@ function mergeSame(entries: FeedEntries, entry: FeedEntry): boolean {
     entries.set(key, entry);
     return true;
   }
-  const times = {
-    revokedAt: Math.max(held.revokedAt, entry.revokedAt),
-    expiresAt: Math.max(held.expiresAt, entry.expiresAt),
-  };
-  // The key includes the kind, so both are subject entries or neither is.
-  const merged: FeedEntry =
-    held.kind === 'subject' && entry.kind === 'subject'
-      ? { ...held, ...times, revokedBefore: Math.max(held.revokedBefore, entry.revokedBefore) }
-      : { ...held, ...times };
-  if (
-    merged.revokedBefore === held.revokedBefore &&
-    merged.revokedAt === held.revokedAt &&
-    merged.expiresAt === held.expiresAt
-  ) {
+  // Compare before allocating: when neither copy raises a held time, the held entry already
+  // is the merge, so return it directly and leave the map untouched. The key includes the
+  // kind, so both are subject entries or neither is.
+  const revokedAt = Math.max(held.revokedAt, entry.revokedAt);
+  const expiresAt = Math.max(held.expiresAt, entry.expiresAt);
+  if (held.kind === 'subject' && entry.kind === 'subject') {
+    const revokedBefore = Math.max(held.revokedBefore, entry.revokedBefore);
+    if (
+      revokedBefore === held.revokedBefore &&
+      revokedAt === held.revokedAt &&
+      expiresAt === held.expiresAt
+    ) {
+      return false;
+    }
+    entries.set(key, { ...held, revokedAt, expiresAt, revokedBefore });
+    return true;
+  }
+  if (revokedAt === held.revokedAt && expiresAt === held.expiresAt) {
     return false;
   }
-  entries.set(key, merged);
+  entries.set(key, { ...held, revokedAt, expiresAt });
   return true;
 }
 

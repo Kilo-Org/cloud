@@ -9,6 +9,7 @@ import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import { FeedLedger } from '../../src/feed/ledger';
 import {
   FEED_ALARM_INTERVAL_MS,
+  FEED_BACKFILL_DEADLINE_MS,
   FEED_UNBOUND_ALARM_INTERVAL_MS,
   feedAlarmIntervalMs,
   type UtsFeedDO,
@@ -100,6 +101,23 @@ describe('feed objects', () => {
     expect(await stub.head()).toEqual({ status: 'unavailable' });
     expect(await stub.list('A'.repeat(43))).toEqual({ status: 'not_found' });
     expect(await stub.list('not a hash')).toEqual({ status: 'not_found' });
+  });
+
+  it('arms the backfill deadline with a clearable timer and clears it when the read lands', async () => {
+    await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
+      const armed = vi.spyOn(globalThis, 'setTimeout');
+      const cleared = vi.spyOn(globalThis, 'clearTimeout');
+      try {
+        await instance.alarm();
+        // The pool's identity store is unreachable, so the read fails and lands well before
+        // the deadline: the 10-second timer was still armed and is cancelled, not left to fire.
+        expect(armed.mock.calls.some(call => call[1] === FEED_BACKFILL_DEADLINE_MS)).toBe(true);
+        expect(cleared).toHaveBeenCalled();
+      } finally {
+        armed.mockRestore();
+        cleared.mockRestore();
+      }
+    });
   });
 
   it('repairs an expedited backfill alarm when a published batch is replayed', async () => {
@@ -208,6 +226,14 @@ describe('feed publisher', () => {
 });
 
 describe('FeedReads entrypoint', () => {
+  it('answers a head asked for with its list in the old shape alone while it cannot sign', async () => {
+    // No good backfill in the pool, so no head is signed: asking for the list changes nothing
+    // and no `list` field rides an unavailable answer, in the exact old shape.
+    expect(await feedStub(0).head({ list: true })).toEqual({ status: 'unavailable' });
+    expect(await env.FEED_READS.head(0, { list: true })).toEqual({ status: 'unavailable' });
+    expect(await env.FEED_READS.head(0)).toEqual({ status: 'unavailable' });
+  });
+
   it('answers the feed Worker with each object, and refuses a feed index outside the two', async () => {
     expect(FeedReadsHeadSchema.parse(await env.FEED_READS.head(0))).toEqual({
       status: 'unavailable',

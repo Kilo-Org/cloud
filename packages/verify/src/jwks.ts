@@ -10,6 +10,7 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
+import { withTimeoutSignal } from './timeout';
 
 /**
  * A key set lives 5 minutes (design 7): the UTS key set's `max-age=300`. STS answers its key set
@@ -500,9 +501,8 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
     };
     startOwned(scope, started, JWKS_FETCH_TIMEOUT_MS, async answer => {
       try {
-        const { body, age, oldestAge, oldestReadAtSeconds, incompleteSigners } = await source(
-          AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS)
-        );
+        const { body, age, oldestAge, oldestReadAtSeconds, incompleteSigners } =
+          await withTimeoutSignal(JWKS_FETCH_TIMEOUT_MS, signal => source(signal));
         // Importing reuses the keys of the held set: an unchanged key keeps its `CryptoKey`.
         const keys = await importKeySet(body, kind, set?.reuse);
         // STS sends no `Age`, but a proxy in between may add one; it never sends the oldest age.

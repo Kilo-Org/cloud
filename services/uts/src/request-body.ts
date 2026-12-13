@@ -1,5 +1,8 @@
 import { readBoundedBody } from '@kilocode/worker-utils';
 
+/** One decoder for the isolate: decoding is stateless without `{ stream: true }`. */
+const TEXT_DECODER = new TextDecoder();
+
 /**
  * The body as UTF-8 text, read to its byte cap by `readBoundedBody`: null as soon as the
  * count passes `max`, after the rest of the stream is cancelled, so a body without a
@@ -14,7 +17,7 @@ export async function readBoundedText(
   if (body === null) return '';
   signal?.throwIfAborted();
   const result = await readBoundedBody(body, max, { signal });
-  if (result.ok) return new TextDecoder().decode(result.bytes);
+  if (result.ok) return TEXT_DECODER.decode(result.bytes);
   if (result.reason === 'too_large') return null;
   if (result.reason === 'aborted') signal?.throwIfAborted();
   throw new Error('failed to read body');
@@ -23,9 +26,37 @@ export async function readBoundedText(
 /** How long a route waits for its whole body: a caller that stalls it gets no admission later. */
 export const BODY_DEADLINE_MS = 5000;
 
-/** The request's own abort, or the body deadline, whichever comes first. */
-export function deadlineSignal(request: Request, deadlineMs = BODY_DEADLINE_MS): AbortSignal {
-  return AbortSignal.any([request.signal, AbortSignal.timeout(deadlineMs)]);
+function newTimeoutError(): Error {
+  const error = new Error('The operation was aborted due to timeout');
+  error.name = 'TimeoutError';
+  return error;
+}
+
+/**
+ * Reads the bounded body under the request's own abort or the deadline, whichever comes
+ * first. The deadline timer is a clearable `AbortController` timer (never
+ * `AbortSignal.timeout`, whose timer stays pinned open for the full bound after a fast
+ * read) and is always cleared and unwired in `finally`.
+ */
+async function readBodyWithDeadline(
+  request: Request,
+  maxBytes: number,
+  deadlineMs: number
+): Promise<string | null> {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(request.signal.reason);
+  if (request.signal.aborted) {
+    controller.abort(request.signal.reason);
+  } else {
+    request.signal.addEventListener('abort', onAbort, { once: true });
+  }
+  const timer = setTimeout(() => controller.abort(newTimeoutError()), deadlineMs);
+  try {
+    return await readBoundedText(request.body, maxBytes, controller.signal);
+  } finally {
+    clearTimeout(timer);
+    request.signal.removeEventListener('abort', onAbort);
+  }
 }
 
 export type MediaBodyRead =
@@ -41,7 +72,7 @@ async function readBody(
 ): Promise<Exclude<MediaBodyRead, { status: 'wrong_type' }>> {
   if (Number(request.headers.get('Content-Length')) > maxBytes) return { status: 'too_large' };
   try {
-    const text = await readBoundedText(request.body, maxBytes, deadlineSignal(request, deadlineMs));
+    const text = await readBodyWithDeadline(request, maxBytes, deadlineMs ?? BODY_DEADLINE_MS);
     return text === null ? { status: 'too_large' } : { status: 'ok', text };
   } catch {
     return { status: 'unreadable' };

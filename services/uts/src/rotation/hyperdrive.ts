@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchWithTimeout } from '../web-internal';
 import type { DirectTarget } from './postgres';
 
 const FETCH_TIMEOUT_MS = 10_000;
@@ -127,11 +128,15 @@ export class HyperdriveClient {
     const url = `${this.options.baseUrl}/client/v4/accounts/${this.options.accountId}/hyperdrive/configs/${encodeURIComponent(configId)}`;
     let response: Response;
     try {
-      response = await this.fetcher(url, {
-        ...init,
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        this.fetcher,
+        url,
+        {
+          ...init,
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        },
+        FETCH_TIMEOUT_MS
+      );
     } catch {
       return { status: 'unreachable', detail: 'cloudflare request failed' };
     }

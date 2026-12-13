@@ -14,6 +14,7 @@ import {
   type SignerKeysBinding,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serveBootstrap } from '../../src/bootstrap';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { resetFeedVerifier } from '../../src/https-auth';
@@ -47,17 +48,17 @@ function feedKeysOf(feed: number) {
   });
 }
 
-type Answer = () => Promise<unknown>;
+type Answer = (options?: { list?: boolean }) => Promise<unknown>;
 
 /** A FeedReads binding whose objects answer as `heads` and `lists` say, counting each call. */
 function feedReads(heads: Answer[], lists: Array<(hash: string) => Promise<unknown>> = []) {
   const calls: string[] = [];
   const binding: FeedReadsBinding = {
-    head: async feed => {
+    head: async (feed, options) => {
       calls.push(`head ${feed}`);
       const answer = heads[feed];
       if (answer === undefined) throw new Error(`no feed ${feed}`);
-      return await answer();
+      return await answer(options);
     },
     list: async (feed, hash) => {
       calls.push(`list ${feed}`);
@@ -96,6 +97,16 @@ const unavailable: Answer = async () => ({ status: 'unavailable' });
 const misconfigured: Answer = async () => ({ status: 'misconfigured' });
 const okList = async (hash: string) =>
   hash === listHash ? { status: 'ok', list: LIST } : { status: 'not_found' };
+/** A head that sends the list it covers only when the caller asks for it (`{ list: true }`). */
+const okHeadWithList =
+  (name = 'headoffeed', issuedAt = nowSeconds(), list: string = LIST): Answer =>
+  async options => ({
+    status: 'ok',
+    head: jws(name, issuedAt),
+    listHash,
+    issuedAt,
+    ...(options?.list === true ? { list } : {}),
+  });
 
 const VERSION = { id: 'test-version-0001', tag: '', timestamp: '' };
 const config = readConfig({
@@ -218,6 +229,30 @@ describe('list', () => {
     expect(reads.calls).toEqual(['list 0']);
   });
 
+  it('serves and keeps the same bytes object, with no copy between the isolate cache and the caller', async () => {
+    const reads = feedReads([], [okList, okList]);
+    const first = await list(reads.binding, listHash);
+    if (first.status !== 'ok') throw new Error(first.status);
+    const second = await list(reads.binding, listHash);
+    if (second.status !== 'ok') throw new Error(second.status);
+    expect(second.bytes).toBe(first.bytes);
+    expect(reads.calls).toEqual(['list 0']);
+    // The Cache API path keeps the same object too: bytes read from the cache are stored in
+    // the isolate cache and served as-is, so a second read returns the identical bytes.
+    resetFeedFailures();
+    await caches.default.put(
+      feedCacheKey(config, `list/${listHash}`),
+      new Response(LIST, { headers: { 'Cache-Control': 'max-age=60' } })
+    );
+    const cached = feedReads([], [okList, okList]);
+    const fromCache = await list(cached.binding, listHash);
+    if (fromCache.status !== 'ok') throw new Error(fromCache.status);
+    const again = await list(cached.binding, listHash);
+    if (again.status !== 'ok') throw new Error(again.status);
+    expect(again.bytes).toBe(fromCache.bytes);
+    expect(cached.calls).toEqual([]);
+  });
+
   it('refuses bytes that do not match the hash and reads the other object', async () => {
     const wrong = async () => ({ status: 'ok', list: '{"other":true}' });
     const reads = feedReads([], [wrong, okList]);
@@ -229,7 +264,7 @@ describe('list', () => {
     const reads = feedReads([], [okList, okList]);
     expect(await list(reads.binding, 'B'.repeat(43))).toEqual({ status: 'not_found' });
     expect(await list(reads.binding, 'not-a-hash')).toEqual({ status: 'not_found' });
-    const broken = feedReads([], [failing, okList]);
+    const broken = feedReads([], [async () => failing(), okList]);
     expect(await list(broken.binding, 'B'.repeat(43))).toEqual({ status: 'unavailable' });
   });
 
@@ -243,6 +278,93 @@ describe('list', () => {
     const reads = feedReads([], [okList, notOnFeed1]);
     expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
     expect(reads.calls).toEqual(['list 1', 'list 0']);
+  });
+});
+
+describe('combined head and list', () => {
+  it('asks for the list beside the head on a miss, verifies it, and caches it for serveList', async () => {
+    const reads = feedReads([okHeadWithList('head-0')], [okList]);
+    const ctx = createExecutionContext();
+    const read = await serveHead(reads.binding, config, ctx, undefined, { list: true });
+    await waitOnExecutionContext(ctx);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.listHash).toBe(listHash);
+    if (read.listBytes === undefined) throw new Error('no combined list');
+    expect(new TextDecoder().decode(read.listBytes)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0']);
+    // The verified list was cached in the isolate: reading it by hash needs no list call.
+    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    expect(reads.calls).toEqual(['head 0']);
+  });
+
+  it('drops a combined list whose bytes do not hash to the head, and reads the list separately', async () => {
+    const reads = feedReads([okHeadWithList('head-0', nowSeconds(), '{"other":true}')], [okList]);
+    const ctx = createExecutionContext();
+    const read = await serveHead(reads.binding, config, ctx, undefined, { list: true });
+    await waitOnExecutionContext(ctx);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.listBytes).toBeUndefined();
+    const served = await list(reads.binding, listHash);
+    if (served.status !== 'ok') throw new Error(served.status);
+    expect(new TextDecoder().decode(served.bytes)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
+  });
+
+  /** A key-set answer with signer 0 and feed 0 read now, as the bootstrap route tests build. */
+  function keySetAnswer() {
+    const kid = `uts-token-00-${'A'.repeat(43)}`;
+    const keys = [{ kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43), kid, alg: 'EdDSA', use: 'sig' }];
+    return {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: 16 }, (_, index) =>
+          index === 0
+            ? { signer: 0, status: 'ok', readAt: Date.now(), keys }
+            : { signer: index, status: 'unavailable' }
+        ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: Date.now(), keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
+      },
+    };
+  }
+
+  async function bootstrap(reads: FeedReadsBinding) {
+    const ctx = createExecutionContext();
+    const env: Env = {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => keySetAnswer() },
+      UTS_FEED_READS: reads,
+      CF_VERSION_METADATA: VERSION,
+    };
+    const read = await serveBootstrap(env, config, ctx);
+    await waitOnExecutionContext(ctx);
+    return read;
+  }
+
+  it('answers a cold bootstrap from the combined head and list, with no list round trip', async () => {
+    const reads = feedReads([okHeadWithList('head-0')], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0']);
+  });
+
+  it('falls back to a separate list read when the head carries no list (an older mint Worker)', async () => {
+    const reads = feedReads([okHead('head-0')], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
+  });
+
+  it('falls back to a separate list read when the combined list does not match the head hash', async () => {
+    const reads = feedReads([okHeadWithList('head-0', nowSeconds(), '{"other":true}')], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
   });
 });
 

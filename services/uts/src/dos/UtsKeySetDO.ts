@@ -3,6 +3,7 @@ import { DurableObject } from 'cloudflare:workers';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import {
   heldKeysToStore,
+  heldKindToStore,
   newSignerKeysCache,
   readSignerObjects,
   readStoredFeedKeys,
@@ -36,9 +37,11 @@ type Phase =
 
 /**
  * One of the 8 key-set shards (design 5.7), named `<environment>:keyset:<0-7>`, in the `eu`
- * jurisdiction with the western-Europe hint. Each `SignerKeys` isolate asks one shard, so the 16
- * signer objects and the 2 feed objects see at most 8 reads per 5 seconds, whatever the number of
- * feed isolates (design 3). The shard keeps the 5-second combined copy in memory and every
+ * jurisdiction with the western-Europe hint. Each `SignerKeys` isolate asks one shard, drawn
+ * from the active cohort of 2 (`KEY_SET_ACTIVE_SHARD_COUNT`), so the 16 signer objects and the
+ * 2 feed objects normally see at most 2 reads per 5 seconds, whatever the number of feed
+ * isolates (design 3); a failed call still moves an isolate to any of the other 7 shards. The
+ * shard keeps the 5-second combined copy in memory and every
  * object's held keys in memory and in its storage, the signers under `held-keys` and the feed
  * objects under `held-feed-keys`: a restarted shard, which a deploy or an eviction causes, still
  * answers a failing object's last good keys until 24 hours after the read they came from, so a
@@ -134,10 +137,17 @@ export class UtsKeySetDO extends DurableObject<Env> {
     const mark = { held, at: now };
     cache.stored = mark;
     try {
-      await Promise.all([
-        this.ctx.storage.put(HELD_KEYS_KEY, held.signers),
-        this.ctx.storage.put(HELD_FEED_KEYS_KEY, held.feeds),
-      ]);
+      // Each kind writes only when its own keys or read times changed since the stored copy:
+      // a signer rotation must not rewrite the feed entry, and a feed refresh must not rewrite
+      // the signer entry. Key names, value shapes and the signer-first write order are exact.
+      const writes: Promise<void>[] = [];
+      if (heldKindToStore(previous, 'signers', held, now)) {
+        writes.push(this.ctx.storage.put(HELD_KEYS_KEY, held.signers));
+      }
+      if (heldKindToStore(previous, 'feeds', held, now)) {
+        writes.push(this.ctx.storage.put(HELD_FEED_KEYS_KEY, held.feeds));
+      }
+      await Promise.all(writes);
     } catch (error) {
       if (cache.stored === mark) cache.stored = previous;
       console.error(

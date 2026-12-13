@@ -2,7 +2,8 @@ import { createExecutionContext, runInDurableObject } from 'cloudflare:test';
 import { signerOfTokenKid, UTS_ENDPOINTS, UTS_SIGNER_COUNT } from '@kilocode/uts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { getSignerStub, KEY_SET_SHARD_COUNT } from '../../src/dos/stubs';
+import type { UtsKeySetDO } from '../../src/dos/UtsKeySetDO';
+import { getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from '../../src/dos/stubs';
 import { handleRequest } from '../../src/http';
 import { SIGNER_KEYS_COPY_MS, signerKeysRead } from '../../src/signer-keys';
 import {
@@ -82,8 +83,33 @@ describe('SignerKeys entrypoint reads', () => {
     expect(next.signers[1]).toMatchObject({ status: 'ok', readAt: t0 + SIGNER_KEYS_COPY_MS });
   });
 
-  it('reads the signers at most once per shard per 2 seconds, however many isolates ask', async () => {
-    // 200 feed isolates, each on the shard its own isolate drew, all asking at once.
+  it('rewrites only held-keys when a signer rotates, not the unchanged held-feed-keys entry', async () => {
+    const shard = getKeySetShardStub(env, config, 0);
+    await runInDurableObject(shard, async (instance: UtsKeySetDO, state) => {
+      await instance.signerKeys();
+      const put = vi.spyOn(state.storage, 'put');
+      try {
+        await resetSigner(0);
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + SIGNER_KEYS_COPY_MS + 1);
+        try {
+          await instance.signerKeys();
+        } finally {
+          clock.mockRestore();
+        }
+        // Signer 0's kids changed, so `held-keys` is rewritten; the feed keys and their read
+        // times for this store are unchanged in kind, so `held-feed-keys` is not rewritten.
+        expect(put.mock.calls.map(call => (typeof call[0] === 'string' ? call[0] : ''))).toEqual([
+          'held-keys',
+        ]);
+      } finally {
+        put.mockRestore();
+      }
+    });
+  });
+
+  it('reads the signers at most once per shard per 2 seconds, however many explicit shard asks', async () => {
+    // 200 asks spread explicitly over the shards (an isolate's own draw now concentrates on
+    // the active cohort of 2; see the unit tests for `readThroughIsolateShard`), all at once.
     const started = Date.now();
     const reads = await Promise.all(
       Array.from({ length: 200 }, async (_, isolate) => ({

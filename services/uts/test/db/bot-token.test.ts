@@ -252,6 +252,30 @@ describe('uts.mint_bot_token', () => {
     expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
   });
 
+  it('answers the retryable hold refusal for a revocable bot under a prepared hold, account present or absent', async () => {
+    const present = await insertBot(ensurableInternalBotAccount('kwf-scanner').userId);
+    authorityFixture.member(present, ORG);
+    const absent = ensurableInternalBotAccount('kwf-fixer').userId;
+    for (const accountId of [present, absent]) {
+      await owner.query(
+        `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+           batch_digest, state, saved_status)
+         VALUES ($1, $2, 0, 1, decode(repeat('03', 32), 'hex'), 'prepared', 'active')`,
+        [crypto.randomUUID(), accountId]
+      );
+      await expect(store.mint(input(accountId))).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '40001',
+      });
+    }
+    // Once the hold aborts, the present account mints again through the same combined read.
+    await owner.query(
+      `UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE subject = $1`,
+      [present]
+    );
+    expect((await store.mint(input(present))).outcome).toBe('issued');
+  });
+
   it('refuses an ensurable internal bot whose subject revocation leaves its status active', async () => {
     const accountId = await insertBot(ensurableInternalBotAccount('benchmark').userId);
     authorityFixture.member(accountId, ORG);

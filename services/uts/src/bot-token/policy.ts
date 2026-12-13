@@ -116,8 +116,46 @@ export type BotTokenPolicies =
   | { status: 'misconfigured'; problems: string[] }
   | { status: 'on'; policies: readonly BotTokenPolicy[] };
 
+/**
+ * Validated-policy cache by scope registry, then by `(raw, environment)`: a Worker re-reads
+ * its env var on every request, so the same pair re-validates the same JSON each time. The
+ * per-registry maps stay bounded (oldest entry evicted), and a different registry function —
+ * a test fixture's own — never shares an entry, so no stale policy can leak across fixtures.
+ */
+const botTokenPolicyCache = new WeakMap<ScopeRegistry, Map<string, BotTokenPolicies>>();
+const BOT_TOKEN_POLICY_CACHE_MAX = 8;
+
+function cachedBotTokenPolicies(
+  key: string,
+  scopes: ScopeRegistry,
+  load: () => BotTokenPolicies
+): BotTokenPolicies {
+  let byKey = botTokenPolicyCache.get(scopes);
+  if (byKey === undefined) {
+    byKey = new Map();
+    botTokenPolicyCache.set(scopes, byKey);
+  }
+  const hit = byKey.get(key);
+  if (hit !== undefined) return hit;
+  const loaded = load();
+  byKey.set(key, loaded);
+  if (byKey.size > BOT_TOKEN_POLICY_CACHE_MAX) {
+    const oldest = byKey.keys().next().value;
+    if (oldest !== undefined) byKey.delete(oldest);
+  }
+  return loaded;
+}
+
 /** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
 export function botTokenPolicies(
+  env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
+  scopes: ScopeRegistry
+): BotTokenPolicies {
+  const cacheKey = `${env.BOT_TOKEN_POLICIES ?? ''}\u0000${env.UTS_ENVIRONMENT ?? ''}`;
+  return cachedBotTokenPolicies(cacheKey, scopes, () => loadBotTokenPolicies(env, scopes));
+}
+
+function loadBotTokenPolicies(
   env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
   scopes: ScopeRegistry
 ): BotTokenPolicies {

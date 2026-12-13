@@ -116,12 +116,15 @@ failed after its retries). The feed Worker takes every signer that has keys.
 The entrypoint does not read the signer objects itself. It asks one of 8 key-set shards,
 `UtsKeySetDO` (`src/dos/UtsKeySetDO.ts`), named `<environment>:keyset:<0-7>` and created in the
 `eu` jurisdiction with the `weur` hint, like the signer objects; a shard under another name or
-outside its jurisdiction answers `misconfigured`. Each isolate draws its shard at random once, so
-feed isolates spread evenly over the 8 shards. Each shard holds:
+outside its jurisdiction answers `misconfigured`. Each isolate draws its initial shard at random
+once from the active cohort of 2 shards (0 and 1, `KEY_SET_ACTIVE_SHARD_COUNT`), so feed isolates
+concentrate on those two shards. When a shard call fails, the isolate moves to a shard drawn at
+random from the other 7, so all 8 shards remain in service for failover and a mixed-version
+rollout or rollback keeps every shard reachable. Each shard holds:
 
 - a copy of its last combined answer, in memory, served for 5 seconds, with one read in flight; a
-  request that needs that read polls for it. The 16 signer objects therefore see at most 8 reads
-  per 5 seconds, however many feed isolates ask;
+  request that needs that read polls for it. The 16 signer objects therefore normally see at most
+  2 reads per 5 seconds (one per cohort shard), however many feed isolates ask;
 - every signer's last good keys, in memory and in its KV storage (public keys only). A signer whose
   call fails, or whose object refuses to load, answers those keys with their own `readAt` while
   they are under 24 hours old, and its failure after that; each failure is logged with the read

@@ -73,8 +73,47 @@ export type WorkflowTokenPolicies =
   | { status: 'misconfigured'; problems: string[] }
   | { status: 'on'; policies: readonly WorkflowTokenPolicy[] };
 
+/**
+ * Validated-policy cache by scope registry, then by raw var: a Worker re-reads its env var on
+ * every request, so the same value re-validates the same JSON each time. The per-registry
+ * maps stay bounded (oldest entry evicted), and a different registry function — a test
+ * fixture's own — never shares an entry, so no stale policy can leak across fixtures.
+ */
+const workflowTokenPolicyCache = new WeakMap<ScopeRegistry, Map<string, WorkflowTokenPolicies>>();
+const WORKFLOW_TOKEN_POLICY_CACHE_MAX = 8;
+
+function cachedWorkflowTokenPolicies(
+  key: string,
+  scopes: ScopeRegistry,
+  load: () => WorkflowTokenPolicies
+): WorkflowTokenPolicies {
+  let byKey = workflowTokenPolicyCache.get(scopes);
+  if (byKey === undefined) {
+    byKey = new Map();
+    workflowTokenPolicyCache.set(scopes, byKey);
+  }
+  const hit = byKey.get(key);
+  if (hit !== undefined) return hit;
+  const loaded = load();
+  byKey.set(key, loaded);
+  if (byKey.size > WORKFLOW_TOKEN_POLICY_CACHE_MAX) {
+    const oldest = byKey.keys().next().value;
+    if (oldest !== undefined) byKey.delete(oldest);
+  }
+  return loaded;
+}
+
 /** Validates `WORKFLOW_TOKEN_POLICIES` against the scope registry `scopes`. */
 export function workflowTokenPolicies(
+  env: Pick<Env, 'WORKFLOW_TOKEN_POLICIES'>,
+  scopes: ScopeRegistry
+): WorkflowTokenPolicies {
+  return cachedWorkflowTokenPolicies(env.WORKFLOW_TOKEN_POLICIES ?? '', scopes, () =>
+    loadWorkflowTokenPolicies(env, scopes)
+  );
+}
+
+function loadWorkflowTokenPolicies(
   env: Pick<Env, 'WORKFLOW_TOKEN_POLICIES'>,
   scopes: ScopeRegistry
 ): WorkflowTokenPolicies {

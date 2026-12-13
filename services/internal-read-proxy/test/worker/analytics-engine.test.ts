@@ -601,9 +601,9 @@ describe('Analytics Engine data plane', () => {
       const result = await query({ sql: VALID_SQL, timeoutMs }, fetchImpl);
       // The clearable controller signal replaced the native timeout signal for this bound.
       expect(timeout).not.toHaveBeenCalledWith(timeoutMs);
-      expect(requestSignal?.aborted).toBe(true);
       expect(result.status).toBe(408);
       expect(result.body).toEqual({ status: 'timeout' });
+      await vi.waitFor(() => expect(requestSignal?.aborted).toBe(true));
     } finally {
       timeout.mockRestore();
     }

@@ -223,7 +223,7 @@ async function checkProviderIdentity(
   provider: 'apple' | 'google',
   verified: { sub: string; email: string },
   attempt: AuthAuditAttempt
-): Promise<StepResult<void>> {
+): Promise<Response | undefined> {
   attempt.email = verified.email;
   // The domain eligibility and the linked-account lookup are independent
   // reads, so they run in parallel. The provider row and its user load in one
@@ -258,7 +258,7 @@ async function checkProviderIdentity(
     throw eligibilityResult.reason;
   }
   if (!eligibilityResult.value.ok) {
-    return { ok: false, response: eligibilityResponse(eligibilityResult.value) };
+    return eligibilityResponse(eligibilityResult.value);
   }
   if (linkedResult.status === 'rejected') {
     throw linkedResult.reason;
@@ -266,7 +266,7 @@ async function checkProviderIdentity(
   const presented = verified.email.toLowerCase();
   const linked = linkedResult.value[0];
   if (!linked) {
-    return { ok: true, value: undefined };
+    return undefined;
   }
   const user = linked.user;
   if (!user) {
@@ -275,7 +275,7 @@ async function checkProviderIdentity(
   attempt.userId = user.id;
   attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
-    return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
+    return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
   const primary = user.google_user_email.toLowerCase();
   if (primary !== presented) {
@@ -283,10 +283,10 @@ async function checkProviderIdentity(
       knownExistingUser: { google_user_email: user.google_user_email },
     });
     if (!accountEligibility.ok) {
-      return { ok: false, response: eligibilityResponse(accountEligibility) };
+      return eligibilityResponse(accountEligibility);
     }
   }
-  return { ok: true, value: undefined };
+  return undefined;
 }
 
 /**
@@ -872,8 +872,8 @@ async function verifyProviderIdentity(
     const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
     if (!verified.ok) return verified;
     const identity = verified.value;
-    const eligibility = await checkProviderIdentity('apple', identity, attempt);
-    if (!eligibility.ok) return eligibility;
+    const refusal = await checkProviderIdentity('apple', identity, attempt);
+    if (refusal) return { ok: false, response: refusal };
     return {
       ok: true,
       value: {
@@ -911,8 +911,8 @@ async function verifyProviderIdentity(
   });
   if (!verified.ok) return verified;
   const identity = verified.value;
-  const eligibility = await checkProviderIdentity('google', identity, attempt);
-  if (!eligibility.ok) return eligibility;
+  const refusal = await checkProviderIdentity('google', identity, attempt);
+  if (refusal) return { ok: false, response: refusal };
   return {
     ok: true,
     value: {

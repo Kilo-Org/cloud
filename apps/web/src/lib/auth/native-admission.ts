@@ -412,12 +412,14 @@ type AttestedKeyExecutor = typeof db | DrizzleTransaction;
  * Ownership is not implied: the row may belong to another account, and each
  * caller applies its own ownership predicate.
  */
-function findAttestedKey(
+async function findAttestedKey(
   executor: AttestedKeyExecutor,
   keyId: string,
   platform: AdmissionPlatform
 ) {
-  return executor.query.native_attested_keys.findFirst({
+  // Materialize a single native Promise: Drizzle's QueryPromise invokes execute() on every
+  // .then()/.catch(), so returning it directly would run the query twice when overlapped.
+  return await executor.query.native_attested_keys.findFirst({
     where: and(eq(native_attested_keys.key_id, keyId), eq(native_attested_keys.platform, platform)),
   });
 }

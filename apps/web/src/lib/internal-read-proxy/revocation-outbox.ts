@@ -269,10 +269,6 @@ export async function drainPendingReadProxyRevocations(
       if (!queue) {
         return;
       }
-      // One proxy delivery per row, in queue order: each row's `operationId` and `reason`
-      // reach the proxy so every row records its own audit event; rows never coalesce.
-      // A failed row records its failure and the queue continues (base behavior); only a
-      // deadline stops the queue, leaving the interrupted row and the rest pending.
       for (const row of queue) {
         if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
           return;

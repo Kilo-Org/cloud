@@ -741,18 +741,38 @@ describe('verifyAdmissionAsync', () => {
       return verification.promise;
     });
 
-    // KeyId already exists for a different user
-    const lookup = jest.mocked(db.query.native_attested_keys.findFirst);
-    lookup.mockResolvedValueOnce({
+    // KeyId already exists for a different user. Mimic Drizzle's lazy QueryPromise
+    // (whose .then/.catch execute the query on every call) so we prove the query executes
+    // once before attestation finishes rather than twice across .catch() and await.
+    const row = {
       key_id: 'key1',
       kilo_user_id: 'existingUser',
-      platform: 'ios',
+      platform: 'ios' as const,
       public_key: 'base64pubkey',
       sign_count: 0,
       attested_at: '2026-01-01T00:00:00.000Z',
       created_at: '2026-01-01T00:00:00.000Z',
       last_used_at: null,
-    });
+    };
+    let executions = 0;
+    const lazyQuery = {
+      then<TResult1 = typeof row, TResult2 = never>(
+        onfulfilled?: ((value: typeof row) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ) {
+        executions += 1;
+        return Promise.resolve(row).then(onfulfilled, onrejected);
+      },
+      catch<TResult = never>(
+        onrejected?: ((reason: unknown) => TResult | PromiseLike<TResult>) | null
+      ) {
+        return this.then(undefined, onrejected);
+      },
+    };
+    const lookup = jest.mocked(db.query.native_attested_keys.findFirst);
+    lookup.mockImplementationOnce(
+      () => lazyQuery as unknown as ReturnType<typeof db.query.native_attested_keys.findFirst>
+    );
 
     const admission: AdmissionPayload = {
       platform: 'ios',
@@ -765,6 +785,7 @@ describe('verifyAdmissionAsync', () => {
     await started.promise;
     try {
       expect(lookup).toHaveBeenCalledTimes(1);
+      expect(executions).toBe(1);
     } finally {
       verification.resolve({
         ok: true,
@@ -773,6 +794,7 @@ describe('verifyAdmissionAsync', () => {
       });
     }
     const result = await pending;
+    expect(executions).toBe(1);
     expect(result).toEqual({
       ok: true,
       platform: 'ios',

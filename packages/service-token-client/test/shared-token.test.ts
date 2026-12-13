@@ -930,4 +930,45 @@ describe('shared exchanged token (D10)', () => {
       expect(calls.length).toBeGreaterThan(0);
     });
   });
+
+  describe('peek provenance race', () => {
+    it('does not overwrite a freshly exchanged token provenance when a delayed peek completes', async () => {
+      const inner = fakeCache(0);
+      const peekGate = Promise.withResolvers<void>();
+      let gateFirstPeek = true;
+      const refusedWrites: string[] = [];
+      const cache: SharedCache = {
+        async get(key) {
+          if (gateFirstPeek && !key.endsWith(':refused') && !key.endsWith(':claim')) {
+            gateFirstPeek = false;
+            await peekGate.promise;
+          }
+          return await inner.get(key);
+        },
+        async set(key, value, options) {
+          if (key.endsWith(':refused')) refusedWrites.push(key);
+          await inner.set(key, value, options);
+        },
+        delete: async key => await inner.delete(key),
+      };
+      const { exchange } = fakeExchange({ budget: 100 });
+      const instance = new SharedExchangedToken(cache, {
+        settings: { jitterMs: 1, claim: false },
+      });
+
+      // Start peek while the cache is cold; hold its cache read until acquire() finishes
+      // exchanging its own token and writing it to both memory (shared: false) and cache.
+      const probing = instance.peek(BASE_TOKEN, AUDIENCE);
+      const acquired = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+      expect(acquired).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });
+      const ownToken = acquired.status === 'ok' ? acquired.token : '';
+
+      // Release the delayed peek: it reads ownToken back from cache, but must preserve
+      // shared: false in memory so invalidate() still writes the deployment refusal marker.
+      peekGate.resolve();
+      await expect(probing).resolves.toBe(true);
+      await expect(instance.invalidate(ownToken)).resolves.toBe(false);
+      expect(refusedWrites).toHaveLength(1);
+    });
+  });
 });

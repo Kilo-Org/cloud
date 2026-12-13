@@ -472,6 +472,17 @@ export class SharedExchangedToken {
     if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(key)?.token) {
       return false;
     }
+    // A concurrent acquire() may have installed its own freshly exchanged token (`shared: false`)
+    // while this probe read the cache: keep that provenance intact.
+    const current = this.memory.get(key);
+    if (
+      current !== undefined &&
+      current.untilMs > this.clock.now() &&
+      !this.refusedTokens.has(current.token) &&
+      this.dropped.get(key)?.token !== current.token
+    ) {
+      return true;
+    }
     this.remember(key, entry, true);
     return true;
   }

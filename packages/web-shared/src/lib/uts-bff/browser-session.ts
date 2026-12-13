@@ -134,7 +134,7 @@ type BrowserSessionCaches = {
   sessionReadCache: Map<string, SessionReadCacheEntry>;
   sessionReadLoads: Map<string, PendingSessionRead>;
   activeTouchMarkers: Map<string, Set<ActiveTouchMarker>>;
-  sessionTokens: Map<string, SessionTokenEntry>;
+  sessionTokens: Map<string, PendingSessionToken>;
 };
 
 declare global {
@@ -150,7 +150,7 @@ function getBrowserSessionCaches(): BrowserSessionCaches {
     sessionReadCache: new Map<string, SessionReadCacheEntry>(),
     sessionReadLoads: new Map<string, PendingSessionRead>(),
     activeTouchMarkers: new Map<string, Set<ActiveTouchMarker>>(),
-    sessionTokens: new Map<string, SessionTokenEntry>(),
+    sessionTokens: new Map<string, PendingSessionToken>(),
   };
   return globalThis.__kiloBrowserSessionCaches;
 }
@@ -276,7 +276,6 @@ export type MintFromRequestSessionOutcome =
 
 type IssuedSessionToken = Extract<MintFromRequestSessionOutcome, { kind: 'issued' }>;
 type PendingSessionToken = {
-  kind: 'pending';
   sessionKey: string;
   promise: Promise<MintFromRequestSessionOutcome>;
   controller?: AbortController;
@@ -284,7 +283,6 @@ type PendingSessionToken = {
   /** Set only when this session handle is authoritatively invalidated mid-mint. */
   invalidated: boolean;
 };
-type SessionTokenEntry = PendingSessionToken;
 
 const MAX_SESSION_TOKENS = 256;
 
@@ -389,6 +387,10 @@ export async function mintFromRequestSession(
   }
   if (!canCoalesceSessionToken(input.target)) return mintSessionToken(setup, session, input);
 
+  // Include the authority epoch in the coalescing key so a caller arriving after an
+  // authority hold or write never joins a mint that started before it, while pre-bump
+  // callers still receive their issued token unless their own handle was invalidated.
+  const epoch = browserSessionReadEpoch();
   const sessionKey = sessionReadKey(setup, session.handle);
   const target = input.target;
   const key = JSON.stringify([
@@ -402,14 +404,11 @@ export async function mintFromRequestSession(
     input.requireSessionDeadline === true,
     session.generation,
     session.expiresAt,
+    epoch,
   ]);
   const cached = sessionTokens.get(key);
-  if (cached?.kind === 'pending') {
-    const outcome = await awaitSessionToken(key, cached, input.signal);
-    if (outcome.kind === 'issued' && cached.invalidated) {
-      return { kind: 'retryable', retryAfterSeconds: null };
-    }
-    return outcome;
+  if (cached !== undefined) {
+    return await awaitSessionToken(key, cached, input.signal);
   }
 
   if (sessionTokens.size >= MAX_SESSION_TOKENS) {
@@ -420,41 +419,28 @@ export async function mintFromRequestSession(
   // aborts when no callers are left, or at the client's own budget.
   const controller = input.signal === undefined ? undefined : new AbortController();
   const pending: PendingSessionToken = {
-    kind: 'pending',
     sessionKey,
     controller,
     waiters: 0,
     invalidated: false,
-    promise: mintSessionToken(
-      setup,
-      session,
-      input,
-      outcome => {
-        if (pending.invalidated) {
-          return { kind: 'retryable', retryAfterSeconds: null };
-        }
-        return outcome;
-      },
-      controller?.signal
-    ).finally(() => {
-      if (sessionTokens.get(key) === pending) sessionTokens.delete(key);
-    }),
+    promise: mintSessionToken(setup, session, input, controller?.signal)
+      .then((outcome): MintFromRequestSessionOutcome =>
+        outcome.kind === 'issued' && pending.invalidated
+          ? { kind: 'retryable', retryAfterSeconds: null }
+          : outcome
+      )
+      .finally(() => {
+        if (sessionTokens.get(key) === pending) sessionTokens.delete(key);
+      }),
   };
   sessionTokens.set(key, pending);
-  const outcome = await awaitSessionToken(key, pending, input.signal);
-  return outcome.kind === 'issued' && pending.invalidated
-    ? { kind: 'retryable', retryAfterSeconds: null }
-    : outcome;
+  return await awaitSessionToken(key, pending, input.signal);
 }
 
 async function mintSessionToken(
   setup: BrowserSessionSetup,
   session: RequestSessionMintSession,
   input: MintFromRequestSessionInput,
-  onIssued?: (
-    outcome: IssuedSessionToken,
-    sessionDeadline: number | null
-  ) => MintFromRequestSessionOutcome,
   signal = input.signal
 ): Promise<MintFromRequestSessionOutcome> {
   const minted = await setup.client.mintAccountTokenWithDeadline(
@@ -523,7 +509,7 @@ async function mintSessionToken(
     expiresAt: new Date(claims.exp * 1000).toISOString(),
     claims,
   };
-  return onIssued ? onIssued(outcome, sessionDeadline) : outcome;
+  return outcome;
 }
 
 /** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */

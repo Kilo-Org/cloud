@@ -2074,6 +2074,7 @@ export async function POST(
                 warnExceptInTest(
                   '[code-review-status] Retry owner lookup failed; retry not dispatched',
                   {
+                    event: 'code_review.retry_owner_lookup_failed',
                     reviewId,
                     error: error instanceof Error ? error.message : String(error),
                   }

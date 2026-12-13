@@ -4424,6 +4424,13 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       expect(response.status).toBe(200);
       expect(mockMintRetryWorkflowToken).not.toHaveBeenCalled();
       expect(mockRetryReviewFresh).not.toHaveBeenCalled();
+      expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Retry owner lookup failed; retry not dispatched',
+        expect.objectContaining({
+          event: 'code_review.retry_owner_lookup_failed',
+          reviewId: REVIEW_ID,
+        })
+      );
       expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
         expect.objectContaining({
           codeReviewId: REVIEW_ID,
@@ -4441,42 +4448,61 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
     });
 
     it('records the retry attempt terminal outcome on the parent review', async () => {
+      const retryAttemptId = '00000000-0000-0000-0000-000000000513';
+      const retryOfAttemptId = '00000000-0000-0000-0000-000000000512';
       mockGetCodeReviewById.mockResolvedValue(
         makeReview({ status: 'running', session_id: 'agent-retry-outcome' })
       );
       mockUpdateCodeReviewAttemptForCallback.mockResolvedValue(
         makeAttempt({
-          id: '00000000-0000-0000-0000-000000000513',
+          id: retryAttemptId,
           status: 'failed',
           session_id: 'agent-retry-outcome',
           cli_session_id: 'ses_retry_outcome',
           retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000512',
+          retry_of_attempt_id: retryOfAttemptId,
         })
       );
       mockGetLatestCodeReviewAttempt.mockResolvedValue(
         makeAttempt({
-          id: '00000000-0000-0000-0000-000000000513',
+          id: retryAttemptId,
           status: 'failed',
           session_id: 'agent-retry-outcome',
           cli_session_id: 'ses_retry_outcome',
           retry_reason: 'infra_failure',
-          retry_of_attempt_id: '00000000-0000-0000-0000-000000000512',
+          retry_of_attempt_id: retryOfAttemptId,
         })
       );
+      // The callback arrives for the retry attempt, with the credential scoped to it.
+      const callbackToken = await deriveCallbackToken({
+        secret: CALLBACK_SECRET,
+        scope: 'code-review-status-callback',
+        resourceParts: [REVIEW_ID, retryAttemptId],
+      });
 
       const response = await POST(
-        makeRequest({
-          status: 'failed',
-          cloudAgentSessionId: 'agent-retry-outcome',
-          kiloSessionId: 'ses_retry_outcome',
-          errorMessage: 'Model request timed out',
-          terminalReason: 'timeout',
-        }),
+        makeRequest(
+          {
+            status: 'failed',
+            cloudAgentSessionId: 'agent-retry-outcome',
+            kiloSessionId: 'ses_retry_outcome',
+            errorMessage: 'Model request timed out',
+            terminalReason: 'timeout',
+          },
+          { attemptId: retryAttemptId, callbackToken }
+        ),
         makeParams(REVIEW_ID)
       );
 
       expect(response.status).toBe(200);
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          codeReviewId: REVIEW_ID,
+          attemptId: retryAttemptId,
+          status: 'failed',
+          terminalReason: 'timeout',
+        })
+      );
       expect(mockCreateInfraRetryAttemptIfMissing).not.toHaveBeenCalled();
       expect(mockRetryReviewFresh).not.toHaveBeenCalled();
       // The review keeps the reason the retry attempt actually ended with.

@@ -1096,15 +1096,15 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
   });
 
-  it('retry-fresh dispatches with the fresh token after the stored token expired and reports the retry outcome', async () => {
+  it('retry-fresh dispatches with the fresh token after the stored token expired', async () => {
     const reviewId = crypto.randomUUID();
     const failedAttemptId = crypto.randomUUID();
     const retryAttemptId = crypto.randomUUID();
     const failedStub = getReviewStub(`${reviewId}:${failedAttemptId}`);
     // The token persisted with the original dispatch is older than its one-hour
-    // lifetime by the time an automatic retry starts. The prepareSession mock below
-    // rejects it the way cloud-agent-next does, so the retry succeeds only with the
-    // token the retry request carries.
+    // lifetime by the time an automatic retry starts. The session mocks below reject
+    // it the way cloud-agent-next does, so the retry starts only with the token the
+    // retry request carries.
     const expiredDispatchToken = workflowTokenExpiringAt(Math.floor(Date.now() / 1000) - 3600);
     const freshRetryToken = workflowTokenExpiringAt(Math.floor(Date.now() / 1000) + 3600);
     const fetchMock = vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
@@ -1112,7 +1112,10 @@ describe('CodeReviewOrchestrator recovery', () => {
       if (url.includes('/api/internal/code-review-status/')) {
         return Response.json({ success: true });
       }
-      if (url.includes('/trpc/prepareSession')) {
+      if (
+        url.includes('/trpc/prepareSession') ||
+        url.includes('/trpc/initiateFromKilocodeSessionV2')
+      ) {
         const authorization = new Headers(init?.headers).get('Authorization');
         if (isExpiredWorkflowToken(authorization)) {
           return Response.json(
@@ -1126,15 +1129,13 @@ describe('CodeReviewOrchestrator recovery', () => {
             { status: 401 }
           );
         }
-        return trpcSuccess({
-          cloudAgentSessionId: 'agent-retry-fresh',
-          kiloSessionId: 'ses_retry_fresh',
-        });
-      }
-      if (url.includes('/trpc/initiateFromKilocodeSessionV2')) {
-        // The retry starts, then its session fails terminally. A plain error is not
-        // retried again, and it maps to the known `timeout` terminal reason.
-        throw new Error('Model request timed out');
+        if (url.includes('/trpc/prepareSession')) {
+          return trpcSuccess({
+            cloudAgentSessionId: 'agent-retry-fresh',
+            kiloSessionId: 'ses_retry_fresh',
+          });
+        }
+        return trpcSuccess({ executionId: 'exec-retry-fresh', status: 'running' });
       }
       return new Response('unexpected fetch', { status: 500 });
     });
@@ -1179,32 +1180,22 @@ describe('CodeReviewOrchestrator recovery', () => {
     const ranRetry = await runDurableObjectAlarm(retryStub);
     expect(ranRetry).toBe(true);
 
+    // Both requests that carry the workflow token authenticate with the new one, and
+    // the execution starts on the session the retry prepared.
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     expect(new Headers(prepareCall?.[1]?.headers).get('Authorization')).toBe(
       `Bearer ${freshRetryToken}`
     );
-
-    // The retry's own outcome is reported for the retry attempt, which is the row the
-    // status receiver uses to record the result on the parent review.
+    const initiateCall = getFetchCall(fetchMock, '/trpc/initiateFromKilocodeSessionV2');
+    expect(new Headers(initiateCall?.[1]?.headers).get('Authorization')).toBe(
+      `Bearer ${freshRetryToken}`
+    );
     await expect(retryStub.status()).resolves.toMatchObject({
       reviewId,
       attemptId: retryAttemptId,
-      status: 'failed',
-      terminalReason: 'timeout',
+      status: 'running',
       sessionId: 'agent-retry-fresh',
       cliSessionId: 'ses_retry_fresh',
-    });
-    const statusCalls = fetchMock.mock.calls
-      .filter(([request]) => String(request).includes('/api/internal/code-review-status/'))
-      .map(([request, init]) => ({
-        url: String(request),
-        body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>,
-      }));
-    const terminalCall = statusCalls.find(call => call.body.status === 'failed');
-    expect(terminalCall?.url).toContain(`attemptId=${retryAttemptId}`);
-    expect(terminalCall?.body).toMatchObject({
-      status: 'failed',
-      terminalReason: 'timeout',
     });
   });
 

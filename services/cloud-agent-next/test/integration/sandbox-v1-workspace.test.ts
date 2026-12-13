@@ -4756,8 +4756,8 @@ describe('sandbox v1 refusal order', () => {
     expectAnswer(await run(), answer);
   });
 
-  // Today: every gate refusal reads capture_failed with the same message, including the ones a
-  // retry cannot fix (bug: the client cannot tell them apart).
+  // A live process names itself; every other gate refusal still reads capture_failed with the same
+  // message, including the ones a retry cannot fix (bug: the client cannot tell them apart).
   const captureFailed =
     'capture_failed (retryable): There is no verified recoverable disk for the current allocation';
 
@@ -4925,7 +4925,8 @@ describe('sandbox v1 refusal order', () => {
     {
       first: 'a live process',
       second: 'the disk capture',
-      answer: captureFailed,
+      answer:
+        'processes_running (retryable): A process is still running in the sandbox; kill it or let it exit, then stop again',
       run: async () => {
         const { stub, wrapper, disk } = await readyEc2Workspace();
         wrapper.heartbeat(false, false, [{ processId: 'p-live', status: 'running' }]);
@@ -4987,7 +4988,7 @@ describe('sandbox v1 refusal order', () => {
       return answer;
     });
     await new Promise(resolve => setTimeout(resolve, 500));
-    // Today: alone, this Stop would answer capture_failed for the live process; here it waits
+    // Alone, this Stop would answer processes_running for the live process; here it waits
     // for the lease stop and takes its answer, whatever its own arguments.
     expect(settled).toBe(false);
     expect(disk.verifyCalls).toBe(0);

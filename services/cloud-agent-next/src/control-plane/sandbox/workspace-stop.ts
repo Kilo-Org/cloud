@@ -176,19 +176,46 @@ export async function stopWorkspace(
       error: { code: 'workspace_deleted', message: 'The workspace is deleted', retryable: false },
     };
   if (!(await startWorkspaceStop(platform, db, owners, { kind: 'explicit' })))
-    return {
-      stopRequested: false,
-      error: {
-        code: 'capture_failed',
-        message: 'There is no verified recoverable disk for the current allocation',
-        retryable: true,
-      },
-    };
+    return { stopRequested: false, error: await explicitStopRefusal(db, owners) };
   logControlDiagnostic('sandbox_v1_stop_requested', {
     sandboxId: platform.sandboxId,
     workspaceId: workspace.workspaceId,
   });
   return { stopRequested: true };
+}
+
+const UNVERIFIED_DISK: ControlPlaneRequestError = {
+  code: 'capture_failed',
+  message: 'There is no verified recoverable disk for the current allocation',
+  retryable: true,
+};
+
+/**
+ * Why an explicit stop was refused, read after the refusal. Only a connected, ready sandbox blames
+ * its own work, since the caller can end that work; a disconnected wrapper keeps its process rows
+ * but cannot receive a kill. Any other refusal is the unverified disk.
+ */
+async function explicitStopRefusal(
+  db: StopDatabase,
+  owners: StopOwners
+): Promise<ControlPlaneRequestError> {
+  const connectedAndReady =
+    (await owners.allocation.read()).kind === 'connected' &&
+    readWorkspaceSpec(db)?.desiredState === 'ready';
+  if (!connectedAndReady) return UNVERIFIED_DISK;
+  if (liveSandboxProcesses(db).length > 0)
+    return {
+      code: 'processes_running',
+      message: 'A process is still running in the sandbox; kill it or let it exit, then stop again',
+      retryable: true,
+    };
+  if (owners.pending.requests() > 0 || owners.pending.uploads() > 0)
+    return {
+      code: 'sandbox_busy',
+      message: 'A request or upload is still in progress; stop again once it finishes',
+      retryable: true,
+    };
+  return UNVERIFIED_DISK;
 }
 
 /**

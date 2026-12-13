@@ -120,7 +120,7 @@ import { type StoredProviderPin } from './provider-adapters.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
 /** Separates an old wrapper from a decrypt/parse failure; both fail the attempt. */
-export type PrepareFrameMaterializationStage =
+type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
   | 'wrapper_skills_sh_unsupported'
   | 'frame_materialization_failed';
@@ -181,7 +181,7 @@ export type RouteRenewal =
  * before its prompts. The credentials call back through the routes owner to fail an attempt, retire a
  * route or materialize a prepare frame, and read the attempt announcements before they mint.
  */
-export type RouteCredentials = {
+type RouteCredentials = {
   issue(
     spec: ControlPlaneRouteSpec,
     source: ControlPlaneCredentialSource,
@@ -252,7 +252,7 @@ export function createAttemptAnnouncements() {
   };
 }
 
-export type AttemptAnnouncements = ReturnType<typeof createAttemptAnnouncements>;
+type AttemptAnnouncements = ReturnType<typeof createAttemptAnnouncements>;
 
 /**
  * The routes owner: the route flows bound to one sandbox, for the owners this module imports and so
@@ -360,7 +360,7 @@ export function createRoutes(
  * that now, not at the routes' attempt deadline. Same mechanism as
  * `failCreationRoutes` for a permanent create failure.
  */
-export async function failPreparingRoutesNow(
+async function failPreparingRoutesNow(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -383,7 +383,7 @@ export async function failPreparingRoutesNow(
 }
 
 /** Route transitions need storage, the bound socket and the bounded notify. */
-export function routeContext(
+function routeContext(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -856,7 +856,7 @@ export async function dispatchToWrapper(
   return owners.wrapper.send(socket, frame) ? 'sent' : 'not_connected';
 }
 
-export async function applyRouteEffects(
+async function applyRouteEffects(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -1061,7 +1061,7 @@ function materializeRouteMcp(
   return validated.data;
 }
 
-export function sendSessionPrepare(
+function sendSessionPrepare(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -1120,7 +1120,7 @@ function wrapperAcceptsWorkspaceConfiguration(owners: RouteOwners, socket: WebSo
  * A failure throws rather than sending a frame the wrapper would drop while the
  * route waits out its preparation deadline.
  */
-export function materializePrepareFrame(
+function materializePrepareFrame(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -1271,7 +1271,7 @@ async function announceRestartedAttempt(
 }
 
 /** Fail one preparation attempt, fenced by attempt id (late mint failure). */
-export async function failPrepareAttempt(
+async function failPrepareAttempt(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -1309,7 +1309,7 @@ async function allocationRuntimeHarness(
   return reported ?? (await owners.provider.harness());
 }
 
-export async function failCreationRoutes(
+async function failCreationRoutes(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,
@@ -1335,7 +1335,7 @@ export async function failCreationRoutes(
   );
 }
 
-export async function failCreationRoutesNow(
+async function failCreationRoutesNow(
   platform: Platform,
   storage: DurableObjectStorage,
   db: RouteDatabase,

@@ -8641,6 +8641,83 @@ describe('UserConnectionDO', () => {
       expect(reEmits).toHaveLength(0);
       expect(ctx.storage.store.has('rename:ses_fresh')).toBe(true);
     });
+
+    it('delivers the renames read around a failed batch and still prunes', async () => {
+      const { doInstance, mockCtx, ctx } = setup();
+      const cliWs = addCliSocket(mockCtx, 'cli-1', [], undefined, 'usr_1');
+      sendHeartbeat(doInstance, cliWs, [makeSession('ses_0', 'idle', 'Heartbeat title')]);
+      await flushAsync();
+
+      // The unit harness mocks the DB, and the proxy driver cannot open a
+      // transaction, so the personal replay's committed-title check gets a
+      // minimal transaction client that reports the session as current.
+      vi.mocked(getWorkerDb).mockReturnValue({
+        transaction: async <T>(work: (tx: unknown) => Promise<T>) =>
+          work({
+            select: () => ({
+              from: () => ({
+                where: () => ({ for: async () => [{ sessionId: 'ses_0' }] }),
+              }),
+            }),
+          }),
+      } as never);
+      const RENAME_ENTRY_TTL_MS = 7 * 24 * 60 * 60 * 1_000;
+      const now = Date.now();
+      await ctx.storage.put('rename:ses_0', {
+        title: 'Committed title',
+        at: now,
+        personalKiloUserId: 'usr_1',
+      });
+      await ctx.storage.put('rename:ses_299', {
+        title: 'Never applied',
+        at: now - RENAME_ENTRY_TTL_MS - 1,
+      });
+
+      // Three batches of advertised keys; the middle one fails.
+      const sessions = Array.from({ length: 300 }, (_, index) =>
+        makeSession(`ses_${index}`, 'idle', 'Heartbeat title')
+      );
+      const get = ctx.storage.get as ReturnType<typeof vi.fn>;
+      const originalGet = get.getMockImplementation() as (
+        key: string | string[]
+      ) => Promise<unknown>;
+      get.mockImplementation(async (key: string | string[]) => {
+        if (Array.isArray(key) && key.includes('rename:ses_128')) {
+          throw new Error('batch read failed');
+        }
+        return originalGet(key);
+      });
+      const logged: unknown[] = [];
+      const consoleError = vi
+        .spyOn(console, 'error')
+        .mockImplementation((entry: unknown) => void logged.push(entry));
+      cliWs.send.mockClear();
+      type CatchUpHost = {
+        ensureState(): void;
+        catchUpPendingRenames(ws: WebSocket, sessions: unknown[]): Promise<void>;
+      };
+      const host = doInstance as unknown as CatchUpHost;
+      host.ensureState();
+      try {
+        await host.catchUpPendingRenames(cliWs as unknown as WebSocket, sessions);
+      } finally {
+        get.mockImplementation(originalGet);
+        consoleError.mockRestore();
+        vi.mocked(getWorkerDb).mockReset();
+      }
+
+      // The failed batch names one event; the other batches still replay: the
+      // personal rename from the first, and the TTL prune from the last.
+      expect(logged).toContainEqual(
+        expect.objectContaining({ event: 'rename_catch_up_read_failed' })
+      );
+      expect(allSent(cliWs)).toContainEqual({
+        type: 'system',
+        event: 'session.renamed',
+        data: { sessionId: 'ses_0', title: 'Committed title' },
+      });
+      expect(ctx.storage.store.has('rename:ses_299')).toBe(false);
+    });
   });
 
   // Force-hibernate mechanism: these tests simulate hibernation by

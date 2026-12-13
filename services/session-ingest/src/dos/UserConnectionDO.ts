@@ -1465,7 +1465,7 @@ export class UserConnectionDO extends DurableObject<Env> {
   private async catchUpPendingRenames(ws: WebSocket, sessions: HeartbeatSession[]): Promise<void> {
     if (sessions.length === 0) return;
     const pending = await this.readPendingRenameEntries(sessions);
-    if (pending === undefined) return;
+    if (pending.size === 0) return;
 
     const now = Date.now();
     for (const session of sessions) {
@@ -1509,11 +1509,12 @@ export class UserConnectionDO extends DurableObject<Env> {
   /**
    * Read the rename keys this heartbeat can act on, in batches of
    * `RENAME_READ_KEYS_PER_CALL`, the limit one storage `get` accepts. Only the
-   * advertised sessions are read, so unrelated entries never reach the heap.
+   * advertised sessions are read, so unrelated entries never reach the heap. A
+   * failed batch keeps the entries read from the other batches.
    */
   private async readPendingRenameEntries(
     sessions: readonly HeartbeatSession[]
-  ): Promise<Map<string, RenameEntry> | undefined> {
+  ): Promise<Map<string, RenameEntry>> {
     const keys = sessions.map(session => `${RENAME_KEY_PREFIX}${session.id}`);
     const entries = new Map<string, RenameEntry>();
     for (let start = 0; start < keys.length; start += RENAME_READ_KEYS_PER_CALL) {
@@ -1522,9 +1523,8 @@ export class UserConnectionDO extends DurableObject<Env> {
         const read = await this.ctx.storage.get<RenameEntry>(batch);
         for (const [key, entry] of read) entries.set(key, entry);
       } catch (error: unknown) {
-        // One stable event so the failure is countable before the rename hides it.
+        // One stable event so the failure is countable; the other batches still replay.
         console.error({ event: 'rename_catch_up_read_failed', errorClass: errorClass(error) });
-        return undefined;
       }
     }
     return entries;

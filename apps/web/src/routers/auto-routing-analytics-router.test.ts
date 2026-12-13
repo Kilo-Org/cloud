@@ -9,10 +9,12 @@ import {
 } from '@kilocode/db/schema';
 import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { SUBTASK_TYPE_CODES, TASK_TYPE_CODES } from '@kilocode/usage-contracts';
-import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
+import { TRPCError } from '@trpc/server';
+import { cleanupDbForTest, db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { getTaskLabelsAvailableSince } from '@/lib/auto-routing-analytics/task-labels-available-since';
 import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
 import { ROUTING_CLASSIFIER_MODEL } from '@/lib/usage-analytics/auto-routing-usage-cohort';
 import {
@@ -27,9 +29,16 @@ import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingTableInputSchema,
   DEFAULT_AUTO_ROUTING_BREAKDOWN_LIMIT,
+  type AutoRoutingDimension,
 } from './auto-routing-analytics-schemas';
 import { BreakdownInputSchema, MAX_SCOPE_ORGANIZATION_IDS } from './usage-analytics-schemas';
 import { usageAnalyticsRouter } from './usage-analytics-router';
+
+jest.mock('@/lib/auto-routing-analytics/task-labels-available-since', () => {
+  const actual: { getTaskLabelsAvailableSince: typeof getTaskLabelsAvailableSince } =
+    jest.requireActual('@/lib/auto-routing-analytics/task-labels-available-since');
+  return { getTaskLabelsAvailableSince: jest.fn(actual.getTaskLabelsAvailableSince) };
+});
 
 const createCaller = createCallerFactory(autoRoutingAnalyticsRouter);
 const createUsageCaller = createCallerFactory(usageAnalyticsRouter);
@@ -259,7 +268,7 @@ describe('task and subtask groupings', () => {
         ...input,
         groupBy: ['taskType', 'subtaskType', 'model'],
       });
-      expect(result).not.toHaveProperty('dataAvailableSince');
+      expect(result.taskLabelsAvailableSince).toBe(HOUR_10);
 
       expect(
         result.rows.map(row => [
@@ -289,6 +298,7 @@ describe('task and subtask groupings', () => {
         { datetime: date, label: 'unknown', value: 3 },
       ],
       effectiveGranularity: 'day',
+      taskLabelsAvailableSince: HOUR_10,
     });
     await expect(breakdownOf('subtaskType')).resolves.toEqual({
       feature_development: 6,
@@ -437,7 +447,7 @@ describe('breakdown limit', () => {
     );
     expect(result.breakdown.at(-1)).toMatchObject({ key: 'unknown', value: 1 });
     expect(result.totalValue).toBe((await summaryOf({})).costMicrodollars);
-    expect(result).not.toHaveProperty('dataAvailableSince');
+    expect(result.taskLabelsAvailableSince).toBe(HOUR_10);
   });
 
   test('an explicit limit keeps the largest values in descending order', async () => {
@@ -456,6 +466,225 @@ describe('breakdown limit', () => {
       ['implementation', 30],
       ['debugging', 20],
     ]);
+  });
+});
+
+describe('taskLabelsAvailableSince', () => {
+  beforeEach(async () => {
+    await usageInBothRollups({ taskType: IMPLEMENTATION });
+    await usageInBothRollups({ hour: HOUR_11, taskType: IMPLEMENTATION });
+    await recordRoutingHourComparison(HOUR_10, 1, false);
+    await recordRoutingHourComparison(HOUR_11, 1);
+  });
+
+  // A window after the readable coverage leaves no plan, so the read returns early.
+  const futureWindow = {
+    startDate: '2027-01-01T00:00:00.000Z',
+    endDate: '2027-01-02T00:00:00.000Z',
+  };
+
+  test('getTimeseries reports the first verified hour when split by a task label', async () => {
+    const read = (input: Record<string, unknown>) =>
+      callerFor().getTimeseries({ ...baseInput, metric: 'requests', ...input });
+
+    const result = await read({ splitBy: 'subtaskType' });
+    expect(result.taskLabelsAvailableSince).toBe(HOUR_11);
+    await expect(read({ ...futureWindow, splitBy: 'taskType' })).resolves.toEqual({
+      timeseries: [],
+      effectiveGranularity: 'day',
+      taskLabelsAvailableSince: HOUR_11,
+    });
+    expect(await read({})).not.toHaveProperty('taskLabelsAvailableSince');
+    expect(await read({ splitBy: 'model' })).not.toHaveProperty('taskLabelsAvailableSince');
+  });
+
+  test('getBreakdown reports the first verified hour for a task dimension', async () => {
+    const read = (input: Record<string, unknown> & { dimension: 'taskType' | 'model' }) =>
+      callerFor().getBreakdown({ ...baseInput, metric: 'requests', ...input });
+
+    const result = await read({ dimension: 'taskType' });
+    expect(result.taskLabelsAvailableSince).toBe(HOUR_11);
+    await expect(read({ ...futureWindow, dimension: 'taskType' })).resolves.toEqual({
+      breakdown: [],
+      totalValue: 0,
+      effectiveGranularity: 'day',
+      taskLabelsAvailableSince: HOUR_11,
+    });
+    expect(await read({ dimension: 'model' })).not.toHaveProperty('taskLabelsAvailableSince');
+  });
+
+  test('getTable reports the first verified hour when grouped by a task label', async () => {
+    const read = (input: Record<string, unknown> & { groupBy: AutoRoutingDimension[] }) =>
+      callerFor().getTable({ ...baseInput, ...input });
+
+    const result = await read({ groupBy: ['model', 'subtaskType'] });
+    expect(result.taskLabelsAvailableSince).toBe(HOUR_11);
+    await expect(read({ ...futureWindow, groupBy: ['taskType'] })).resolves.toEqual({
+      rows: [],
+      effectiveGranularity: 'day',
+      taskLabelsAvailableSince: HOUR_11,
+    });
+    expect(await read({ groupBy: [] })).not.toHaveProperty('taskLabelsAvailableSince');
+    expect(await read({ groupBy: ['model'] })).not.toHaveProperty('taskLabelsAvailableSince');
+  });
+
+  test('is null in task reads, including early returns, when no hour is verified', async () => {
+    await db
+      .delete(auto_routing_usage_hourly_hours)
+      .where(eq(auto_routing_usage_hourly_hours.hour, HOUR_11));
+    const caller = callerFor();
+
+    for (const window of [{}, futureWindow]) {
+      const reads = await Promise.all([
+        caller.getTimeseries({ ...baseInput, ...window, metric: 'requests', splitBy: 'taskType' }),
+        caller.getBreakdown({ ...baseInput, ...window, metric: 'requests', dimension: 'taskType' }),
+        caller.getTable({ ...baseInput, ...window, groupBy: ['subtaskType'] }),
+      ]);
+      for (const read of reads) {
+        expect(read).toHaveProperty('taskLabelsAvailableSince');
+        expect(read.taskLabelsAvailableSince).toBeNull();
+      }
+    }
+  });
+
+  test('is left out when only the lookup fails, and the reads still return their usage', async () => {
+    const caller = callerFor();
+    const reads = (window: Record<string, string>) =>
+      Promise.all([
+        caller.getTimeseries({ ...baseInput, ...window, metric: 'requests', splitBy: 'taskType' }),
+        caller.getBreakdown({ ...baseInput, ...window, metric: 'requests', dimension: 'taskType' }),
+        caller.getTable({ ...baseInput, ...window, groupBy: ['taskType'] }),
+      ]);
+    const expected = await Promise.all(
+      [{}, futureWindow].map(async window =>
+        (await reads(window)).map(({ taskLabelsAvailableSince, ...rest }) => {
+          expect(taskLabelsAvailableSince).toBe(HOUR_11);
+          return rest;
+        })
+      )
+    );
+    // The normal reads hold usage under a task label; the early returns are empty.
+    for (const read of expected[0]) {
+      expect(JSON.stringify(Object.values(read)[0])).toContain('implementation');
+    }
+
+    const lookup = jest.mocked(getTaskLabelsAvailableSince);
+    lookup.mockRejectedValue(new Error('lookup failed'));
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const [index, window] of [{}, futureWindow].entries()) {
+        logged.mockClear();
+        const results = await reads(window);
+        for (const read of results) expect(read).not.toHaveProperty('taskLabelsAvailableSince');
+        expect(results).toEqual(expected[index]);
+        // One line per read; the reads run concurrently, so their order varies.
+        expect(logged.mock.calls.map(([line]) => line).sort()).toEqual(
+          ['getBreakdown', 'getTable', 'getTimeseries'].map(procedure =>
+            JSON.stringify({
+              type: 'task_labels_available_since_omitted',
+              route: `autoRoutingAnalytics.${procedure}`,
+              reason: 'Error',
+            })
+          )
+        );
+      }
+    } finally {
+      logged.mockRestore();
+      const actual: { getTaskLabelsAvailableSince: typeof getTaskLabelsAvailableSince } =
+        jest.requireActual('@/lib/auto-routing-analytics/task-labels-available-since');
+      lookup.mockImplementation(actual.getTaskLabelsAvailableSince);
+    }
+  });
+
+  test('logs only the error code of a failed lookup, never its message', async () => {
+    const lookup = jest.mocked(getTaskLabelsAvailableSince);
+    lookup.mockRejectedValue(
+      new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'secret detail' })
+    );
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const read = await callerFor().getTable({ ...baseInput, groupBy: ['taskType'] });
+      expect(read).not.toHaveProperty('taskLabelsAvailableSince');
+      expect(logged.mock.calls).toEqual([
+        [
+          JSON.stringify({
+            type: 'task_labels_available_since_omitted',
+            route: 'autoRoutingAnalytics.getTable',
+            reason: 'INTERNAL_SERVER_ERROR',
+          }),
+        ],
+      ]);
+    } finally {
+      logged.mockRestore();
+      const actual: { getTaskLabelsAvailableSince: typeof getTaskLabelsAvailableSince } =
+        jest.requireActual('@/lib/auto-routing-analytics/task-labels-available-since');
+      lookup.mockImplementation(actual.getTaskLabelsAvailableSince);
+    }
+  });
+
+  test('a failed usage read still fails the read when the lookup succeeds', async () => {
+    const lookup = jest.mocked(getTaskLabelsAvailableSince);
+    lookup.mockClear();
+    // The usage read runs in a repeatable-read snapshot; the lookup does not.
+    const transaction = readDb.transaction.bind(readDb);
+    jest
+      .spyOn(readDb, 'transaction')
+      .mockImplementation((run, config) =>
+        config?.isolationLevel === 'repeatable read'
+          ? Promise.reject(new Error('usage read failed'))
+          : transaction(run, config)
+      );
+    const logged = jest.spyOn(console, 'error').mockImplementation(() => {});
+    const caller = callerFor();
+
+    const reads = await Promise.allSettled([
+      caller.getTimeseries({ ...baseInput, metric: 'requests', splitBy: 'taskType' }),
+      caller.getBreakdown({ ...baseInput, metric: 'requests', dimension: 'taskType' }),
+      caller.getTable({ ...baseInput, groupBy: ['taskType'] }),
+    ]);
+    for (const read of reads) {
+      expect(read).toMatchObject({
+        status: 'rejected',
+        reason: expect.objectContaining({ code: 'INTERNAL_SERVER_ERROR' }),
+      });
+    }
+    expect(lookup).toHaveBeenCalledTimes(3);
+    await expect(lookup.mock.results[0]?.value).resolves.toBe(HOUR_11);
+    expect(logged.mock.calls.filter(([line]) => String(line).includes('_omitted'))).toHaveLength(0);
+  });
+
+  test('is left out of reads without a task dimension, including early returns', async () => {
+    const caller = callerFor();
+    const orgA = await createTestOrganization('Availability A', user.id, 0);
+    const orgB = await createTestOrganization('Availability B', user.id, 0);
+
+    for (const window of [{}, futureWindow]) {
+      const reads = await Promise.all([
+        caller.getTimeseries({ ...baseInput, ...window, metric: 'requests' }),
+        caller.getTimeseries({ ...baseInput, ...window, metric: 'requests', splitBy: 'model' }),
+        caller.getBreakdown({ ...baseInput, ...window, metric: 'requests', dimension: 'model' }),
+        caller.getBreakdown({
+          ...baseInput,
+          ...window,
+          metric: 'requests',
+          dimension: 'organization',
+          organizationIds: [orgA.id, orgB.id],
+        }),
+        caller.getTable({ ...baseInput, ...window, groupBy: [] }),
+        caller.getTable({ ...baseInput, ...window, groupBy: ['model'] }),
+      ]);
+      for (const read of reads) expect(read).not.toHaveProperty('taskLabelsAvailableSince');
+    }
+  });
+
+  test('is not added to usageAnalytics reads', async () => {
+    const usageCaller = usageCallerFor();
+    const reads = await Promise.all([
+      usageCaller.getTimeseries({ ...baseInput, metric: 'requests', splitBy: 'model' }),
+      usageCaller.getBreakdown({ ...baseInput, dimension: 'model', metric: 'requests' }),
+      usageCaller.getTable({ ...baseInput, groupBy: ['model'] }),
+    ]);
+    for (const read of reads) expect(read).not.toHaveProperty('taskLabelsAvailableSince');
   });
 });
 
@@ -972,6 +1201,10 @@ describe('scopes', () => {
         callerFor(as).getTable({ ...baseInput, groupBy: ['taskType', 'subtaskType'], ...input }),
     };
 
+    beforeEach(() => {
+      jest.mocked(getTaskLabelsAvailableSince).mockClear();
+    });
+
     function queriesRun(): number {
       return jest
         .mocked(console.log)
@@ -984,6 +1217,7 @@ describe('scopes', () => {
           code: 'UNAUTHORIZED',
         });
         expect(queriesRun()).toBe(0);
+        expect(getTaskLabelsAvailableSince).not.toHaveBeenCalled();
       });
 
       test('rejects an organization the caller does not belong to', async () => {
@@ -992,6 +1226,7 @@ describe('scopes', () => {
           code: 'UNAUTHORIZED',
         });
         expect(queriesRun()).toBe(0);
+        expect(getTaskLabelsAvailableSince).not.toHaveBeenCalled();
       });
 
       test('rejects organizationIds that the caller cannot all administer', async () => {
@@ -999,6 +1234,7 @@ describe('scopes', () => {
           code: 'UNAUTHORIZED',
         });
         expect(queriesRun()).toBe(0);
+        expect(getTaskLabelsAvailableSince).not.toHaveBeenCalled();
       });
 
       test('rejects another user in the personal scope', async () => {
@@ -1007,6 +1243,7 @@ describe('scopes', () => {
           code: 'FORBIDDEN',
         });
         expect(queriesRun()).toBe(0);
+        expect(getTaskLabelsAvailableSince).not.toHaveBeenCalled();
       });
 
       test('rejects another user in the self view of an organization', async () => {
@@ -1014,6 +1251,7 @@ describe('scopes', () => {
           code: 'FORBIDDEN',
         });
         expect(queriesRun()).toBe(0);
+        expect(getTaskLabelsAvailableSince).not.toHaveBeenCalled();
       });
 
       test('refuses a bearer signed for another organization', async () => {
@@ -1039,6 +1277,7 @@ describe('scopes', () => {
         await expect(call({ personalScope: 'include-orgs' })).rejects.toMatchObject({
           code: 'FORBIDDEN',
         });
+        expect(getTaskLabelsAvailableSince).not.toHaveBeenCalled();
         await expect(call({ organizationId: orgA.id })).resolves.toBeDefined();
       });
     });

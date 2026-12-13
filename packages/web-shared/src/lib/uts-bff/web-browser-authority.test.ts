@@ -15,7 +15,6 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cleanupExpiredBrowserAuthorityRows,
   consumeBrowserContinuation,
-  createBrowserBindingWithContinuation,
   deleteUserBrowserAuthorities,
   deletedBrowserCookies,
   createBrowserBinding,
@@ -1119,83 +1118,4 @@ test('a rollback restores the exact claimed continuation without overwriting a l
   expect(db.insert).toHaveBeenCalledWith(web_browser_continuations);
   expect(values).toHaveBeenCalledWith(continuation);
   expect(onConflictDoNothing).toHaveBeenCalledTimes(1);
-});
-
-describe('single-statement continuation paths', () => {
-  const dialect = new PgDialect();
-  const executeSpy = () =>
-    jest.spyOn(db, 'execute').mockResolvedValue({ rows: [], rowCount: 0 } as never);
-
-  test('a subject-less uts_start store locks the authority and inserts in one CTE', async () => {
-    const { row } = await bootstrap();
-    const execute = executeSpy();
-    execute.mockResolvedValueOnce({ rows: [{ proof_hash: 'stored' }], rowCount: 1 } as never);
-    await expect(storeBrowserContinuation('state', row, { kind: 'uts_start' }, 600)).resolves.toBe(
-      true
-    );
-    const query = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL).sql;
-    expect(query).toContain('FOR NO KEY UPDATE');
-    expect(query).toContain('INSERT INTO web_browser_continuations');
-    expect(query).toContain('FROM locked_auth');
-
-    execute.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never);
-    await expect(
-      storeBrowserContinuation('state', row, { kind: 'uts_start' }, 600)
-    ).rejects.toThrow('Browser continuation authority is no longer current');
-  });
-
-  test('a sign_out consume derives its action from the claimed facts in one CTE', async () => {
-    const { row } = await bootstrap();
-    const expected = { ...row, user_id: 'fixture-user' } as BrowserAuthority;
-    const claimed = {
-      proof_hash: createHash('sha256').update('receipt').digest('hex'),
-      binding_hash: row.binding_hash,
-      generation: row.generation,
-      kind: 'sign_out',
-      user_id: 'fixture-user',
-      captcha_guid: null,
-      facts: 'end_all',
-      expires_at: new Date(now + 120_000).toISOString(),
-    };
-    const execute = executeSpy();
-    execute.mockResolvedValueOnce({ rows: [claimed], rowCount: 1 } as never);
-    await expect(
-      consumeBrowserContinuation('receipt', expected, 'sign_out', 'sign_out_facts', 'receipt')
-    ).resolves.toEqual(claimed);
-    const query = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL).sql;
-    expect(query).toContain('FOR NO KEY UPDATE');
-    expect(query).toContain('DELETE FROM web_browser_continuations c');
-    expect(query).toContain('USING locked_auth a');
-    expect(query).toContain('UPDATE web_browser_authorities auth');
-    expect(query).toContain('FROM claimed, locked_auth a');
-    expect(query).toContain("IN ('end', 'end_all')");
-  });
-
-  test('a fresh binding and its uts_start continuation insert in one CTE', async () => {
-    const execute = executeSpy();
-    const authority = {
-      binding_hash: 'a'.repeat(64),
-      generation: '00000000-0000-4000-8000-000000000001',
-      state: 'initial',
-      family: null,
-      credential_hash: null,
-      user_id: null,
-      expires_at: new Date(now + 720_000).toISOString(),
-      binding_expires_at: new Date(now + 720_000).toISOString(),
-      reservation_hash: null,
-      reservation_action: null,
-      reservation_rotated: false,
-      reservation_expires_at: null,
-      last_end_hash: null,
-    };
-    execute.mockResolvedValueOnce({ rows: [authority], rowCount: 1 } as never);
-    const created = await createBrowserBindingWithContinuation(false, 'state', 600);
-    expect(created.authority).toEqual(authority);
-    expect(created.cookie).toContain(`kilo-web-binding-${authority.binding_hash}=`);
-    const query = dialect.sqlToQuery(execute.mock.calls[0]?.[0] as SQL).sql;
-    expect(query).toContain('INSERT INTO web_browser_authorities');
-    expect(query).toContain('INSERT INTO web_browser_continuations');
-    expect(query).toContain("'uts_start'");
-    expect(execute).toHaveBeenCalledTimes(1);
-  });
 });

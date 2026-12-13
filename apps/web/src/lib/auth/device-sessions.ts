@@ -23,6 +23,7 @@ import {
   ssoAuthorityForUser,
   ssoClaimsJoinCondition,
   ssoClaimsLateral,
+  userEmailDomain,
 } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import * as z from 'zod';
 
@@ -402,9 +403,7 @@ export async function rotateRefreshToken(
       session: device_sessions,
       user: kilocode_users,
       ssoClaims: ssoClaims.claims,
-      ssoDomain: sql<
-        string | null
-      >`lower(substring(${kilocode_users.google_user_email} from '[^@]*$'))`,
+      ssoDomain: userEmailDomain,
     })
     .from(device_refresh_tokens)
     .innerJoin(device_sessions, eq(device_sessions.id, device_refresh_tokens.device_session_id))

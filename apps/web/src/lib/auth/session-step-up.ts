@@ -228,19 +228,23 @@ async function loadCurrentAdmin(
   userId: string,
   webSessionPepper: string | null | undefined
 ) {
-  const currentUser = await tx.query.kilocode_users.findFirst({
-    where: eq(kilocode_users.id, userId),
-    columns: {
-      id: true,
-      is_admin: true,
-      blocked_at: true,
-      blocked_reason: true,
-      web_session_pepper: true,
-      google_user_email: true,
-      google_user_name: true,
-      is_super_admin: true,
-    },
-  });
+  // Lock the account row in shared mode first (matching account → credential lock order) so a
+  // concurrent demotion, block, or pepper rotation cannot commit ahead of proof issuance.
+  const [currentUser] = await tx
+    .select({
+      id: kilocode_users.id,
+      is_admin: kilocode_users.is_admin,
+      blocked_at: kilocode_users.blocked_at,
+      blocked_reason: kilocode_users.blocked_reason,
+      web_session_pepper: kilocode_users.web_session_pepper,
+      google_user_email: kilocode_users.google_user_email,
+      google_user_name: kilocode_users.google_user_name,
+      is_super_admin: kilocode_users.is_super_admin,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .for('share')
+    .limit(1);
 
   if (
     !currentUser ||

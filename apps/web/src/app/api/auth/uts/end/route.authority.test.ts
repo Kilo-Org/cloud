@@ -36,12 +36,6 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
-    // The targeted primary pepper read on an `end_all` commit.
-    select: () => ({
-      from: () => ({
-        where: () => ({ limit: async () => [{ web_session_pepper: null }] }),
-      }),
-    }),
     transaction: async (work: (tx: unknown) => Promise<unknown>) =>
       work({
         select: () => ({
@@ -187,41 +181,54 @@ beforeEach(() => {
   jest.mocked(readBrowserContinuation).mockImplementation(async receipt => pending.get(receipt));
   jest
     .mocked(consumeBrowserContinuation)
-    .mockImplementation(async (receipt, expected, _kind, scope) => {
-      const stored = pending.get(receipt);
-      // The derived-action claim takes its scope from the stored row's facts.
-      const derived =
-        scope === 'sign_out_facts'
-          ? stored?.facts === 'end' || stored?.facts === 'end_all'
-            ? stored.facts
-            : undefined
-          : scope;
-      if (
-        derived === undefined ||
-        derived === null ||
-        stored?.generation !== expected.generation ||
-        stored.binding_hash !== expected.binding_hash ||
-        stored.user_id !== expected.user_id ||
-        (authority.reservation_hash !== null &&
-          !(
-            Date.parse(authority.reservation_expires_at ?? '') <= Date.now() &&
-            (derived === 'end' || authority.reservation_action === 'end_all')
-          ))
-      )
-        return undefined;
-      pending.delete(receipt);
-      authority = {
-        ...authority,
-        reservation_hash: receipt,
-        reservation_action: derived,
-        reservation_expires_at: stored.expires_at,
-        reservation_rotated:
-          derived === 'end_all' &&
-          authority.reservation_action === 'end_all' &&
-          authority.reservation_rotated,
-      };
-      return stored;
-    });
+    .mockImplementation(
+      async (
+        receipt,
+        expected,
+        _kind,
+        scope,
+        _operation,
+        _replaceOperation,
+        protectRotatedEndAll = true
+      ) => {
+        const stored = pending.get(receipt);
+        // The derived-action claim takes its scope from the stored row's facts.
+        const derived =
+          scope === 'sign_out_facts'
+            ? stored?.facts === 'end' || stored?.facts === 'end_all'
+              ? stored.facts
+              : undefined
+            : scope;
+        if (
+          derived === undefined ||
+          derived === null ||
+          stored?.generation !== expected.generation ||
+          stored.binding_hash !== expected.binding_hash ||
+          stored.user_id !== expected.user_id ||
+          (authority.reservation_hash !== null &&
+            !(
+              Date.parse(authority.reservation_expires_at ?? '') <= Date.now() &&
+              ((derived === 'end' && !(protectRotatedEndAll && authority.reservation_rotated)) ||
+                (derived === 'end_all' &&
+                  (authority.reservation_action === 'issue' ||
+                    authority.reservation_action === 'end_all')))
+            ))
+        )
+          return undefined;
+        pending.delete(receipt);
+        authority = {
+          ...authority,
+          reservation_hash: receipt,
+          reservation_action: derived,
+          reservation_expires_at: stored.expires_at,
+          reservation_rotated:
+            derived === 'end_all' &&
+            authority.reservation_action === 'end_all' &&
+            authority.reservation_rotated,
+        };
+        return stored;
+      }
+    );
   jest.mocked(markBrowserEndRotation).mockImplementation(async (expected, receipt) => {
     if (
       expected.generation !== authority.generation ||
@@ -1154,4 +1161,21 @@ test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by sub
       userId: oldUser.id,
     })
   );
+});
+
+test('a revoked browser whose session pepper is stale cannot commit sign-out-everywhere', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user: null,
+    authFailedResponse: new Response(null, { status: 401 }),
+  } as never);
+
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: true });
+  expect(prepared.status).toBe(200);
+  const { receipt } = await prepared.json();
+
+  const refusedCommit = await call({ action: 'commit', receipt });
+  expect(refusedCommit.status).toBe(409);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
 });

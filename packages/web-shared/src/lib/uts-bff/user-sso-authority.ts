@@ -49,7 +49,9 @@ export function ssoAuthorityForUser(
   );
 }
 
-const userEmailDomain = sql`lower(substring(${kilocode_users.google_user_email} from '[^@]*$'))`;
+export const userEmailDomain = sql<
+  string | null
+>`lower(substring(${kilocode_users.google_user_email} from '[^@]*$'))`;
 
 /**
  * The join condition that keeps the SSO-claims lateral off rows that can never carry SSO

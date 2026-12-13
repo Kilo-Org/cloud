@@ -29,7 +29,7 @@ import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/accou
 import { runAfterResponse } from '@/lib/after-response';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { ssoDomainAuthorityDomains } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import type {
   UtsAuthMethodObservation,
   UtsAuthMethodProof,
@@ -1273,21 +1273,7 @@ export async function createOrUpdateUser(
       if (options.forbidSsoRequiredDomain) {
         const domain = getLowerDomainFromEmail(args.google_user_email);
         if (!domain) return failureResult('SYSTEM_ERROR');
-        // Both advisory locks in one statement, in the exact left-to-right order every
-        // writer takes them: the SSO domain authority lock every domain writer takes first,
-        // then the primary-mailbox lock checkNormalizedEmailUnique takes below. A domain
-        // with no canonical SSO lock key (not a valid SSO domain) takes only the mailbox
-        // lock, exactly as lockSsoDomainAuthorities would have skipped it.
-        const ssoLockDomain = ssoDomainAuthorityDomains([domain])[0];
-        if (ssoLockDomain === undefined) {
-          await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtextextended(${`primary-mailbox:${newUser.normalized_email}`}, 0))`
-          );
-        } else {
-          await tx.execute(
-            sql`SELECT pg_advisory_xact_lock(hashtextextended('sso-domain:' || ${ssoLockDomain}, 0)), pg_advisory_xact_lock(hashtextextended(${`primary-mailbox:${newUser.normalized_email}`}, 0))`
-          );
-        }
+        await lockSsoDomainAuthorities(tx, [domain]);
         let authority;
         try {
           authority = await resolveSsoAuthorityForDomain(domain, tx);

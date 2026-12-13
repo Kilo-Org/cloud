@@ -387,21 +387,51 @@ async function deliverAuthorityBatch(send: WebAuthoritySender, operationIds?: re
   const rows = await claim(leaseId, operationIds);
   const counts = { enabled: true, claimed: rows.length, done: 0, dead: 0, retry: 0, expired: 0 };
   if (rows.length === 0) return counts;
+  // `pushCommittedWebAuthority` passes explicit `operationIds` and races a 2s timeout, so settle
+  // each row as soon as its send completes to avoid losing acks behind a slower sibling. Cron
+  // drains (`operationIds === undefined`) batch settlements into two bulk statements.
+  const settleImmediately = operationIds !== undefined;
   const acknowledgements: string[] = [];
   const ordinary: OrdinarySettlement[] = [];
   const deadRows = new Map<string, ClaimedRow>();
+  const recordSettledFailure = (row: ClaimedRow, deadReason: string | null) => {
+    if (deadReason === null) {
+      counts.retry++;
+    } else {
+      counts.dead++;
+      console.warn('[uts-web-authority] operation dead-lettered', {
+        operationId: row.operation_id,
+        kind: knownKind(row.kind) ? row.kind : 'unknown',
+        deadReason,
+        attempts: row.attempts,
+      });
+    }
+  };
   const deliveries = await Promise.allSettled(
     rows.map(async row => {
       const result = await send(row);
       if (result.state === 'done') {
-        acknowledgements.push(row.operation_id);
+        if (settleImmediately) {
+          const deleted = await settleAcknowledgements([row.operation_id], leaseId);
+          if (deleted.length > 0) counts.done++;
+          else counts.expired++;
+        } else {
+          acknowledgements.push(row.operation_id);
+        }
       } else if (result.state === 'dead') {
-        deadRows.set(row.operation_id, row);
-        ordinary.push({
+        const entry: OrdinarySettlement = {
           operation_id: row.operation_id,
           dead_reason: result.reason,
           retry_delay: null,
-        });
+        };
+        if (settleImmediately) {
+          const updated = await settleOrdinaryFailures([entry], leaseId);
+          if (updated.length > 0) recordSettledFailure(row, updated[0].dead_reason);
+          else counts.expired++;
+        } else {
+          deadRows.set(row.operation_id, row);
+          ordinary.push(entry);
+        }
       } else {
         const retryDelay = Math.max(
           result.retryAfter ?? 0,
@@ -410,33 +440,33 @@ async function deliverAuthorityBatch(send: WebAuthoritySender, operationIds?: re
         if (result.confirmedMailboxConflict) {
           counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;
         } else {
-          ordinary.push({
+          const entry: OrdinarySettlement = {
             operation_id: row.operation_id,
             dead_reason: null,
             retry_delay: retryDelay,
-          });
+          };
+          if (settleImmediately) {
+            const updated = await settleOrdinaryFailures([entry], leaseId);
+            if (updated.length > 0) recordSettledFailure(row, updated[0].dead_reason);
+            else counts.expired++;
+          } else {
+            ordinary.push(entry);
+          }
         }
       }
     })
   );
-  const [deleted, updated] = await Promise.all([
-    settleAcknowledgements(acknowledgements, leaseId),
-    settleOrdinaryFailures(ordinary, leaseId),
-  ]);
-  counts.done += deleted.length;
-  counts.expired += acknowledgements.length + ordinary.length - deleted.length - updated.length;
-  for (const { operation_id, dead_reason } of updated) {
-    const row = deadRows.get(operation_id);
-    if (!row) {
-      counts.retry++;
-    } else {
-      counts.dead++;
-      console.warn('[uts-web-authority] operation dead-lettered', {
-        operationId: operation_id,
-        kind: knownKind(row.kind) ? row.kind : 'unknown',
-        deadReason: dead_reason,
-        attempts: row.attempts,
-      });
+  if (!settleImmediately) {
+    const [deleted, updated] = await Promise.all([
+      settleAcknowledgements(acknowledgements, leaseId),
+      settleOrdinaryFailures(ordinary, leaseId),
+    ]);
+    counts.done += deleted.length;
+    counts.expired += acknowledgements.length + ordinary.length - deleted.length - updated.length;
+    for (const { operation_id, dead_reason } of updated) {
+      const row = deadRows.get(operation_id);
+      if (!row) counts.retry++;
+      else recordSettledFailure(row, dead_reason);
     }
   }
   for (const delivery of deliveries) {

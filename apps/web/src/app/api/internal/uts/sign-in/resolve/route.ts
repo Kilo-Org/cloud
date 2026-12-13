@@ -246,27 +246,9 @@ async function enrollMailbox(
       existing_method: { kilo_user_id: string; email: string } | null;
     }>(sql`
       SELECT
-        (
-          SELECT ${uts_web_authority_versions.deleted}
-          FROM ${uts_web_authority_versions}
-          WHERE ${uts_web_authority_versions.stream} = 'user'
-            AND ${uts_web_authority_versions.subject} = ${id}
-          LIMIT 1
-        ) AS auth_deleted,
-        (
-          SELECT ${uts_web_authority_versions.mailbox_unconfirmed}
-          FROM ${uts_web_authority_versions}
-          WHERE ${uts_web_authority_versions.stream} = 'user'
-            AND ${uts_web_authority_versions.subject} = ${id}
-          LIMIT 1
-        ) AS auth_mailbox_unconfirmed,
-        (
-          SELECT ${uts_web_authority_versions.hold_required}
-          FROM ${uts_web_authority_versions}
-          WHERE ${uts_web_authority_versions.stream} = 'user'
-            AND ${uts_web_authority_versions.subject} = ${id}
-          LIMIT 1
-        ) AS auth_hold_required,
+        v.deleted AS auth_deleted,
+        v.mailbox_unconfirmed AS auth_mailbox_unconfirmed,
+        v.hold_required AS auth_hold_required,
         (
           EXISTS (
             SELECT 1 FROM ${uts_web_authority_intents}
@@ -294,6 +276,10 @@ async function enrollMailbox(
             AND ${methods.provider_account_id} = ${email}
           LIMIT 1
         ) AS existing_method
+      FROM (SELECT 1) AS anchor
+      LEFT JOIN ${uts_web_authority_versions} v
+        ON v.stream = 'user'
+        AND v.subject = ${id}
     `);
     const enrollState = enrollRows[0];
     if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed) return refused;

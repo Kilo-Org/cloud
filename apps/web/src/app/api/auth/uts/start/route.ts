@@ -26,7 +26,6 @@ import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credentia
 import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
   browserReservationIsLive,
-  createBrowserBindingWithAuthority,
   createBrowserBindingWithContinuation,
   isBrowserStartRecovery,
   readBrowserAuthority,
@@ -279,15 +278,13 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     // the admitted arrival already carries the app origin, so no second hop is needed, and
     // the cookie is emitted only after that insert succeeds. Every other arrival keeps its
     // existing authority row and the locked continuation path.
-    const freshBinding = selected.kind === 'unbound' && reauth.length === 0;
-    let authority: BrowserAuthority | undefined;
-    if (selected.kind === 'unbound' && !freshBinding) {
-      const created = await createBrowserBindingWithAuthority(secure);
-      authority = created.authority;
-      expiryCookies = [...expiryCookies, created.cookie];
-    } else if (selected.kind !== 'unbound' && selected.kind !== 'unavailable') {
-      authority = selected.authority;
-    }
+    // The reauth guard above already refused any `reauth.length > 0` arrival when not `current`,
+    // so `selected.kind === 'unbound'` is always a fresh non-reauth sign-in.
+    const freshBinding = selected.kind === 'unbound';
+    const authority: BrowserAuthority | undefined =
+      selected.kind !== 'unbound' && selected.kind !== 'unavailable'
+        ? selected.authority
+        : undefined;
     const missingCredential = selected.kind === 'missing_credential';
     // A trusted same-site GET admitted for recovery cannot submit as the app origin, so
     // it continues through the same-origin POST form instead of failing unavailable.

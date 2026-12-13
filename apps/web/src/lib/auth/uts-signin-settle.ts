@@ -64,25 +64,6 @@ export type MirrorAnswer =
   | { outcome: 'sso_required' }
   | { outcome: 'mailbox_unverified'; reason: string };
 
-export async function pendingAuthority(executor: DrizzleConnection, subject: string) {
-  const res = await executor.execute<{ pending: boolean }>(sql`
-    SELECT (
-      EXISTS (
-        SELECT 1 FROM ${uts_web_authority_intents}
-        WHERE ${uts_web_authority_intents.subject} = ${subject}
-      )
-      OR EXISTS (
-        SELECT 1 FROM ${uts_web_authority_outbox}
-        WHERE ${uts_web_authority_outbox.stream} = 'user'
-          AND ${uts_web_authority_outbox.subject} = ${subject}
-          AND ${uts_web_authority_outbox.kind} <> 'membership'
-          AND ${uts_web_authority_outbox.dead_reason} IS NULL
-      )
-    ) AS pending
-  `);
-  return Boolean(res.rows[0]?.pending);
-}
-
 /** Whether the organization that claims the address's domain requires SSO. */
 export async function ssoRequiredForEmail(email: string) {
   const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(email));
@@ -138,12 +119,14 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     google_user_email: string;
     blocked_at: string | null;
     blocked_reason: string | null;
+    sso_domain: string | null;
     sso_claims: SsoAuthorityRow[] | null;
   }>(sql`
     SELECT
       ${users.google_user_email} AS google_user_email,
       ${users.blocked_at}::text AS blocked_at,
       ${users.blocked_reason} AS blocked_reason,
+      ${input.sso ? sql`(${ownerDomainSql})` : sql`NULL::text`} AS sso_domain,
       ${input.sso ? sql`ssoClaims.claims` : sql`NULL::jsonb`} AS sso_claims
     FROM ${users}
     ${
@@ -161,7 +144,6 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
           WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
             AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
-            AND (${ownerDomainSql}) <> 'gmail.com'
             AND ${organizations.deleted_at} IS NULL
         ) AS ssoClaims ON true`
         : sql``
@@ -177,17 +159,18 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     if (input.sso) {
       const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(owner.google_user_email));
       const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
+      // Trust the inline lateral only when PostgreSQL derived the exact same ASCII domain
+      // as JS (guards U+212A Kelvin-sign folding and non-space whitespace differences).
       const ssoRequired =
-        normalizedDomain !== null && normalizedDomain === 'gmail.com'
-          ? false
-          : normalizedDomain !== null &&
-              normalizedDomain === domain &&
-              ASCII_SSO_DOMAIN.test(normalizedDomain)
-            ? domainAuthorityFromClaims(
-                normalizedDomain,
-                (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
-              ).status === 'required'
-            : await ssoRequiredForEmail(owner.google_user_email);
+        normalizedDomain !== null &&
+        normalizedDomain === domain &&
+        owner.sso_domain === normalizedDomain &&
+        ASCII_SSO_DOMAIN.test(normalizedDomain)
+          ? domainAuthorityFromClaims(
+              normalizedDomain,
+              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+            ).status === 'required'
+          : await ssoRequiredForEmail(owner.google_user_email);
       if (ssoRequired) return { outcome: 'sso_required' };
     }
   }

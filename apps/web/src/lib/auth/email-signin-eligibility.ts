@@ -39,37 +39,31 @@ async function getMagicLinkEmailRateLimitKey(email: string): Promise<string> {
  * Applies the per-address and per-caller firewall rules and reports whether the
  * send is refused. Every rule must answer `allowed`: an exhausted budget, a
  * rule that is not configured, and a limiter that cannot answer all refuse, so
- * an email leaves only when the budget was confirmed. Both rules are consulted
- * in parallel; outcomes are still evaluated per-address first, so the first
- * rule's refusal or fault decides exactly as it did when the checks ran in
- * sequence.
+ * an email leaves only when the budget was confirmed. Rules run in order so a
+ * per-address refusal never spends the caller's IP allowance.
  * Runs before the eligibility rules: these refusals cost nothing downstream.
  */
 async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
-  const emailKey = await getMagicLinkEmailRateLimitKey(email);
-  const [emailResult, ipResult] = await Promise.allSettled([
-    checkFirewallRateLimit(MAGIC_LINK_EMAIL_RATE_LIMIT_ID, {
-      source: 'email_signin_eligibility',
-      request,
-      rateLimitKey: emailKey,
-    }),
-    checkFirewallRateLimit(SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID, {
-      source: 'email_signin_eligibility',
-      request,
-      rateLimitKey: `${SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID}:${callerAddressFromHeaders(request.headers)}`,
-    }),
-  ] as const);
+  const rules: Array<[string, string]> = [
+    [MAGIC_LINK_EMAIL_RATE_LIMIT_ID, await getMagicLinkEmailRateLimitKey(email)],
+    [
+      SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID,
+      `${SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID}:${callerAddressFromHeaders(request.headers)}`,
+    ],
+  ];
 
-  if (emailResult.status === 'rejected') {
-    throw emailResult.reason;
+  for (const [ruleId, rateLimitKey] of rules) {
+    const decision = await checkFirewallRateLimit(ruleId, {
+      source: 'email_signin_eligibility',
+      request,
+      rateLimitKey,
+    });
+    if (decision !== 'allowed') {
+      return true;
+    }
   }
-  if (emailResult.value !== 'allowed') {
-    return true;
-  }
-  if (ipResult.status === 'rejected') {
-    throw ipResult.reason;
-  }
-  return ipResult.value !== 'allowed';
+
+  return false;
 }
 
 export type DomainSignInEligibility =
@@ -196,16 +190,6 @@ export async function checkDomainSignInEligibility(
       return { ok: false, status: 503, errorCode: 'SSO_ERROR' };
     }
     if (ssoAuthority.status === 'required') {
-      // The claiming organization already binds its WorkOS organization, so the
-      // external WorkOS lookup is only a fallback for an unbound claim.
-      if (ssoAuthority.workosOrganizationId) {
-        return {
-          ok: false,
-          status: 403,
-          errorCode: 'SSO_ERROR',
-          ssoOrganizationId: ssoAuthority.workosOrganizationId,
-        };
-      }
       const workosOrganization = await getWorkOSOrganization(domainToCheck);
       if (!workosOrganization) {
         return { ok: false, status: 503, errorCode: 'SSO_ERROR' };
@@ -268,18 +252,7 @@ export async function checkEmailSignInEligibility(
   email: string,
   request: Request
 ): Promise<EmailSignInEligibility> {
-  // The send budget and the domain rules are independent reads, so they run in
-  // parallel; the budget outcome is still evaluated first, preserving the exact
-  // precedence (a refusal is the 429, a budget fault throws) over the domain result.
-  const [budgetResult, domainResult] = await Promise.allSettled([
-    isSendBudgetRefused(email, request),
-    checkDomainSignInEligibility(email),
-  ] as const);
-
-  if (budgetResult.status === 'rejected') {
-    throw budgetResult.reason;
-  }
-  if (budgetResult.value) {
+  if (await isSendBudgetRefused(email, request)) {
     return {
       ok: false,
       status: 429,
@@ -287,11 +260,8 @@ export async function checkEmailSignInEligibility(
       body: { success: false, error: 'Rate limit exceeded. Please try again later.' },
     };
   }
-  if (domainResult.status === 'rejected') {
-    throw domainResult.reason;
-  }
 
-  const domainEligibility = domainResult.value;
+  const domainEligibility = await checkDomainSignInEligibility(email);
   if (!domainEligibility.ok) {
     if (domainEligibility.errorCode === 'BLOCKED') {
       return {

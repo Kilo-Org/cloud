@@ -402,30 +402,24 @@ export async function POST(request: Request): Promise<Response> {
       const scope = scopeSchema.safeParse(consumed.facts);
       if (!scope.success) return refused();
       action = scope.data;
-      if (action === 'end' && pendingAll) return settledAfterLoss(refused);
     }
 
     if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
       return settledAfterLoss(refused);
     if (action === 'end_all' && !rotatedAll) {
-      // Only the account's live pepper matters here, and `revokeCurrentWebSessions`
-      // rechecks it under `FOR UPDATE` before rotating, so one targeted primary read of the
-      // authority's own user replaces the full session authorization. A failed read is the
-      // retryable unavailable the authorization gave; a missing account is the refusal.
-      let pepper: string | null;
-      try {
-        const [row] = await db
-          .select({ web_session_pepper: kilocode_users.web_session_pepper })
-          .from(kilocode_users)
-          .where(eq(kilocode_users.id, authority.user_id))
-          .limit(1);
-        if (row === undefined) return settledAfterLoss(refused);
-        pepper = row.web_session_pepper;
-      } catch {
-        return settledAfterLoss(retry);
+      const auth = await getUserFromAuth({
+        adminOnly: false,
+        allowRefusedAccountSelfCleanup: true,
+      });
+      if (auth.sessionCheckUnavailable) {
+        const { retryAfterSeconds } = auth.sessionCheckUnavailable;
+        return settledAfterLoss(() => retry(retryAfterSeconds));
+      }
+      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
+        return settledAfterLoss(refused);
       }
       if (
-        !(await revokeCurrentWebSessions(authority.user_id, pepper, {
+        !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
           authority,
           receipt,
         }))

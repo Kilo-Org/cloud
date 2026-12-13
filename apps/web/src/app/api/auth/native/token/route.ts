@@ -289,14 +289,6 @@ async function settleNativeSignIn(params: {
   request: Request;
   args: CreateOrUpdateUserArgs;
   autoLinkToExistingUser: boolean;
-  /**
-   * The provider-verified address `checkProviderIdentity` already judged
-   * eligible. The post-settlement recheck is skipped only when the resolved
-   * account's address matches it case-insensitively; a different resolved
-   * address (provider account linking settled another account) and every
-   * unchecked path recheck live.
-   */
-  checkedEmail?: string;
   admission: VerifyAdmissionOk;
   attempt: AuthAuditAttempt;
 }): Promise<StepResult<SettledSignIn>> {
@@ -324,21 +316,13 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
 
-  // Evaluate resolved-account eligibility fresh after settlement (passing the already-loaded
-  // user row so the redundant user lookup is skipped while domain/SSO policy is re-checked live),
-  // unless the provider path already checked this exact address and the settlement resolved
-  // to an account carrying it.
-  const checkedEmail = params.checkedEmail;
-  const alreadyChecked =
-    checkedEmail !== undefined &&
-    result.user.google_user_email?.toLowerCase() === checkedEmail.toLowerCase();
-  if (!alreadyChecked) {
-    const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email, {
-      knownExistingUser: { google_user_email: result.user.google_user_email },
-    });
-    if (!resolvedEligibility.ok) {
-      return { ok: false, response: eligibilityResponse(resolvedEligibility) };
-    }
+  // Always evaluate resolved-account eligibility fresh after settlement (passing the already-loaded
+  // user row so the redundant user lookup is skipped while domain/SSO policy is re-checked live).
+  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email, {
+    knownExistingUser: { google_user_email: result.user.google_user_email },
+  });
+  if (!resolvedEligibility.ok) {
+    return { ok: false, response: eligibilityResponse(resolvedEligibility) };
   }
 
   // A key bound to another account cannot sign this one in. Refused before
@@ -847,7 +831,6 @@ async function verifyProviderIdentity(
   StepResult<{
     args: CreateOrUpdateUserArgs;
     autoLinkToExistingUser: boolean;
-    checkedEmail: string;
   }>
 > {
   if (data.provider === 'apple') {
@@ -871,7 +854,6 @@ async function verifyProviderIdentity(
         },
         // Verified id token enforces email_verified, so the credential proves the email.
         autoLinkToExistingUser: true,
-        checkedEmail: identity.email,
       },
     };
   }
@@ -915,7 +897,6 @@ async function verifyProviderIdentity(
         getDeliveredEmailAddress(identity.email),
         !!identity.hd
       ),
-      checkedEmail: identity.email,
     },
   };
 }

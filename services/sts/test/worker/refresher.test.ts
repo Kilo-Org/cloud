@@ -642,6 +642,111 @@ describe('manager reads', () => {
     }
   );
 
+  it('touches unchanged pushes and pushes changed content in full', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const counts = { put: 0, touch: 0 };
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const namespace = new Proxy(env.STS_BUNDLE_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            if (name !== 'development:o11y') return stub;
+            return new Proxy(stub, {
+              get(inner, method) {
+                if (method === 'putBundleV2') {
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    counts.put += 1;
+                    return await inner.putBundleV2(bundle);
+                  };
+                }
+                if (method === 'touchBundleV2') {
+                  return async (input: Parameters<(typeof inner)['touchBundleV2']>[0]) => {
+                    counts.touch += 1;
+                    return await inner.touchBundleV2(input);
+                  };
+                }
+                return Reflect.get(inner, method);
+              },
+            });
+          };
+        },
+      });
+      const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      manager.setSecrets(
+        MANAGER.map(entry =>
+          entry.name === 'O11Y_CF_AE_API_TOKEN' && entry.path === '/workloads/o11y'
+            ? secret(entry.path, entry.name, 'rotated-token', { version: 2 })
+            : entry
+        )
+      );
+      await refresher.refreshAll();
+    });
+    expect(counts).toEqual({ put: 2, touch: 1 });
+    expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+      value: 'rotated-token',
+      version: 2,
+    });
+  });
+
+  it.each(['miss', 'missing method'] as const)(
+    'falls back to a full push when touchBundleV2 answers %s',
+    async failure => {
+      installManager({ secrets: MANAGER });
+      const counts = { put: 0, touch: 0, getByName: 0 };
+      await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+        const namespace = new Proxy(env.STS_BUNDLE_DO, {
+          get(target, property) {
+            if (property !== 'getByName') return Reflect.get(target, property);
+            return (name: string) => {
+              const stub = target.getByName(name);
+              if (name !== 'development:o11y') return stub;
+              counts.getByName += 1;
+              let broken = false;
+              return new Proxy(stub, {
+                get(inner, method) {
+                  if (method === 'putBundleV2') {
+                    return async (bundle: VersionedWorkloadBundle) => {
+                      if (broken) throw new Error('reused broken DO stub');
+                      counts.put += 1;
+                      return await inner.putBundleV2(bundle);
+                    };
+                  }
+                  if (method === 'touchBundleV2') {
+                    return async () => {
+                      counts.touch += 1;
+                      if (failure === 'missing method') {
+                        broken = true;
+                        throw new TypeError('The RPC receiver does not implement "touchBundleV2".');
+                      }
+                      return { status: 'miss' as const };
+                    };
+                  }
+                  return Reflect.get(inner, method);
+                },
+              });
+            };
+          },
+        });
+        const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+        await refresher.refreshAll();
+        await refresher.refreshAll();
+      });
+      expect(counts).toEqual({
+        put: 2,
+        touch: 1,
+        // A throwing touch must recreate the DO stub before calling putBundleV2.
+        getByName: failure === 'missing method' ? 3 : 2,
+      });
+      expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+        value: 'ae-token',
+        version: 1,
+      });
+    }
+  );
+
   it('treats a folder the manager does not have as empty, not unreachable', async () => {
     const manager = installManager({ secrets: MANAGER });
     manager.removeFolder('/shared');
@@ -1447,6 +1552,8 @@ environmentGrants:
         resolvedReferencesTruncated: false,
       },
     ]);
+    // Every complete refresh (including the all-304 second refresh) still logs the duplicate
+    // count for the 15-minute Axiom alert, reusing the cached count without rescanning.
     expect(logs.mock.calls.filter(call => call[0] === 'sts: manager duplicate values')).toEqual([
       ['sts: manager duplicate values', { environment: 'development', count: 2 }],
       ['sts: manager duplicate values', { environment: 'development', count: 2 }],

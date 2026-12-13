@@ -68,8 +68,13 @@ export const GCP_OIDC_MAX_LIFETIME_SECONDS = 3600;
 /** A policy change after a deploy refreshes this soon, so new grants arrive without waiting. */
 export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
 
-/** A bundle object asks the refresher to confirm its alarm at most this often. */
-export const REFRESHER_CHECK_INTERVAL_MS = 60 * 1000;
+/**
+ * A bundle object asks the refresher to confirm its alarm at most this often. One refresh
+ * interval plus a minute: a push from the refresher itself (which stamps the check in
+ * `BundleDO.#putBundle`/`touchBundleV2`) proves the alarm loop alive between the checks, so
+ * the periodic RPC only covers a refresher that stopped pushing altogether.
+ */
+export const REFRESHER_CHECK_INTERVAL_MS = REFRESH_INTERVAL_MS + 60 * 1000;
 
 /**
  * An audit row is relayed this long after the append, and an object with unsent rows relays
@@ -500,6 +505,9 @@ export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS = 60 * 60 * 1000;
 
 /** A deploy-token row stays this long after its token was deleted, for revoke answers and limits. */
 export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Row-expiry pruning coalesces onto this cadence, so a wave of same-age rows fires one alarm. */
+export const DEPLOY_TOKEN_PRUNE_INTERVAL_MS = 15 * 60 * 1000;
 
 /** Request body limit for DB migration lease issue/revoke endpoints. */
 export const DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES = 1024;

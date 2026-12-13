@@ -412,6 +412,7 @@ export function glanceableDeliveryDeps(
       onStarted,
       relevanceScore
     ) => {
+      if (tokens.length === 0) return;
       const credentials = await readApnsCredentials(env, ctx);
       if (credentials === null || (isCurrent && !(await isCurrent()))) return;
       const allowed = await sendable(tokens, item => grantKey(item.token));
@@ -535,6 +536,10 @@ export function glanceableDeliveryDeps(
         if (unavailableSids.has(row.grant_id)) return false;
         return !revoked.has(row.grant_id) && !held.has(row.grant_id);
       });
+      // Revoked grants are retired above regardless. With no deliverable row
+      // the widget send is a no-op, so reading the APNs credentials from STS
+      // would be wasted work.
+      if (deliverable.length === 0) return;
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
       await sendWidgetApns({
@@ -623,6 +628,7 @@ export function glanceableDeliveryDeps(
       return row !== undefined;
     },
     sendExpoPush: async (messages, isCurrent) => {
+      if (messages.length === 0) return;
       const accessToken = await readNotificationsSecret(
         env,
         'NOTIFICATIONS_EXPO_ACCESS_TOKEN',

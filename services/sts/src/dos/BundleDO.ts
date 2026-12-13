@@ -1,6 +1,7 @@
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import {
   BundleRequestSchema,
+  WorkloadNameSchema,
   type BundleRequest,
   type BundleResult,
   type BundleSecret,
@@ -161,14 +162,13 @@ export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const REVALIDATION_STAMP_MIN_INTERVAL_MS = 60_000;
 const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
 /**
- * Bounded delivered-key backfill: one small slice on startup, one bounded slice per alarm.
- * Bounding each alarm by both row count and projected index keys keeps SQLite work well below
- * Cloudflare's 30s Durable Object CPU limit without relying on `Date.now()` advancing during
- * synchronous `workerd` execution, and yields between 1s alarm ticks so live `/v1/bundle` RPCs
- * are not starved.
+ * Bounded delivered-key backfill: one bounded slice per alarm, never on the cold-start
+ * read path. Bounding each alarm by both row count and projected index keys keeps SQLite
+ * work well below Cloudflare's 30s Durable Object CPU limit without relying on
+ * `Date.now()` advancing during synchronous `workerd` execution, and yields between 1s
+ * alarm ticks so live `/v1/bundle` RPCs are not starved.
  */
 const DELIVERED_KEY_BACKFILL_ROWS = 500;
-const DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP = 1_000;
 const DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM = 5_000;
 const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
 const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
@@ -179,6 +179,23 @@ const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
   etagKey: z.string().min(1),
 });
+
+/**
+ * What the refresher may touch instead of pushing: it names the stored row it already
+ * pushed (policy hash, ETag, generation fence) plus the freshness fields to refresh.
+ */
+export const TouchBundleV2InputSchema = z.strictObject({
+  workload: WorkloadNameSchema,
+  expectedPolicyHash: z.string().min(1),
+  expectedEtag: z.string().min(1),
+  generation: z.int().nonnegative(),
+  fetchedAt: z.iso.datetime(),
+  stale: z.boolean(),
+});
+export type TouchBundleV2Input = z.infer<typeof TouchBundleV2InputSchema>;
+
+/** `ok` when only the stored row's freshness fields were refreshed; `miss` to push in full. */
+export type TouchBundleV2Result = { status: 'ok' } | { status: 'miss' };
 
 /** A stored bundle, or the copy projected to a different policy. */
 type ServedBundle =
@@ -252,32 +269,26 @@ export class BundleDO extends DurableObject<Env> {
       );
       try {
         const kv = this.ctx.storage.kv;
-        // A completed backfill is never re-run on cold start: only an uninitialized object,
-        // a pending marker from an interrupted run, or a checkpoint behind the highest emitted
-        // sequence (a gap an older build left) owes work. With none, this instance writes no KV.
+        // No backfill slice runs inside `blockConcurrencyWhile`: a cold object detects
+        // whether the checkpoint is behind (a pending marker from an interrupted run, or
+        // a checkpoint below the highest emitted sequence) and defers the work to a 1s
+        // alarm, which yields between slices. While behind, the delete gate's capped
+        // scan already covers the unindexed rows, so reads never wait on the catch-up.
+        // Once initialized, a completed backfill owes nothing and this instance writes no KV.
         const pendingKey = kv.get<boolean>(BACKFILL_PENDING_KEY) === true;
-        const rawCheckpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT);
-        if (rawCheckpoint === undefined || pendingKey || rawCheckpoint < this.#producerHighSeq()) {
-          const { done } = this.#audit.backfillDeliveredKeys(
-            kv,
-            DELIVERED_KEY_BACKFILL_ROWS,
-            DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP
-          );
-          if (!done) {
-            this.#backfillPending = true;
-            kv.put(BACKFILL_PENDING_KEY, true);
-            const now = Date.now();
-            if (
-              this.#audit.unrelayedCount() > 0 &&
-              kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
-            ) {
-              kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
-            }
-            await this.#alarm.scheduleAt(now + DELIVERED_KEY_BACKFILL_RETRY_MS);
-          } else {
-            this.#backfillPending = false;
-            if (pendingKey) kv.delete(BACKFILL_PENDING_KEY);
+        const existingCheckpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT);
+        const rawCheckpoint = existingCheckpoint ?? 0;
+        if (existingCheckpoint === undefined) {
+          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, 0);
+        }
+        if (pendingKey || rawCheckpoint < this.#producerHighSeq()) {
+          this.#backfillPending = true;
+          kv.put(BACKFILL_PENDING_KEY, true);
+          const now = Date.now();
+          if (this.#audit.unrelayedCount() > 0 && kv.get<number>(RELAY_NEXT_AT_KEY) === undefined) {
+            kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
           }
+          await this.#alarm.scheduleAt(now + DELIVERED_KEY_BACKFILL_RETRY_MS);
         } else {
           this.#backfillPending = false;
         }
@@ -502,7 +513,9 @@ export class BundleDO extends DurableObject<Env> {
       this.#revalidationAuditedAt.set(etag, committedAt);
       if (writeRevalidationStamp) this.#revalidationStampWrittenAt.set(etag, committedAt);
     }
-    await this.#scheduleRelay();
+    // Off the hot return path: `#scheduleRelay` catches its own errors, so the
+    // `waitUntil` promise never rejects unhandled and the caller does not wait on it.
+    this.ctx.waitUntil(this.#scheduleRelay());
 
     return {
       status: 'ok',
@@ -523,7 +536,51 @@ export class BundleDO extends DurableObject<Env> {
     return await this.#putBundle(bundle);
   }
 
+  /**
+   * Refreshes only the stored row's freshness fields when the refresher pushes content
+   * identical to what this object already holds. Every fence `putBundleV2` applies is
+   * re-checked here (addressed workload, stored policy hash, stored ETag, generation at
+   * or past the stored fence); any mismatch answers `miss` and the refresher pushes the
+   * full bundle instead. A hit transfers no secrets, canonicalizes nothing, and
+   * recomputes no HMAC: the sealed content and the opened-delivery cache stay as they are.
+   */
+  async touchBundleV2(raw: TouchBundleV2Input): Promise<TouchBundleV2Result> {
+    const input = TouchBundleV2InputSchema.parse(raw);
+    // A touch is proof the refresher's alarm loop is pushing: it stamps the check the
+    // same way a full push does, so the periodic `ensureStarted` RPC can stay rare.
+    this.#refresherCheckedAt = Date.now();
+    if (!this.#addressed(input.workload)) return { status: 'miss' };
+    const row = this.#readBundle();
+    if (row === null) return { status: 'miss' };
+    if (row.policyHash !== input.expectedPolicyHash) return { status: 'miss' };
+    if (row.etag !== input.expectedEtag) return { status: 'miss' };
+    const refreshed: BundleRow = { ...row, fetchedAt: input.fetchedAt, stale: input.stale };
+    // Check and advance the generation fence inside the transaction, matching `#writeBundle`:
+    // a delayed older `putBundleV2` or fill must not overwrite a newer touch. Publish the
+    // memory cache only after the transaction commits.
+    let updated = false;
+    this.ctx.storage.transactionSync(() => {
+      const fence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
+      if (fence !== undefined && input.generation < fence) return;
+      if (fence === undefined || input.generation > fence) {
+        this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, input.generation);
+      }
+      this.#db
+        .update(schema.bundle)
+        .set({ fetchedAt: input.fetchedAt, stale: input.stale })
+        .where(eq(schema.bundle.id, 1))
+        .run();
+      updated = true;
+    });
+    if (!updated) return { status: 'miss' };
+    this.#cachedRow = refreshed;
+    return { status: 'ok' };
+  }
+
   async #putBundle(bundle: VersionedWorkloadBundle): Promise<PutBundleResult> {
+    // A push proves the refresher is alive: stamp the periodic check so reads between
+    // pushes do not each pay for an `ensureStarted` RPC.
+    this.#refresherCheckedAt = Date.now();
     if (!this.#addressed(bundle.workload)) {
       // Addressed by a name that is not this workload's: refuse rather than store another bundle.
       return { status: 'mismatch' };
@@ -576,29 +633,34 @@ export class BundleDO extends DurableObject<Env> {
     const prune = pruneDue
       ? this.#audit.pruneBundleDeliveredKeysIfDue(now)
       : { pruned: false, more: false };
+    // The backfill slice runs only while this instance knows work is pending (set on
+    // startup detection, cleared only by a completed slice): a steady-state relay alarm
+    // owes no SQLite transaction for it at all.
     let backfillState: 'done' | 'more' | 'failed' = 'done';
-    try {
-      const result = this.#audit.backfillDeliveredKeys(
-        this.ctx.storage.kv,
-        DELIVERED_KEY_BACKFILL_ROWS,
-        DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
-      );
-      backfillState = result.done ? 'done' : 'more';
-      if (backfillState === 'done') {
-        this.#backfillPending = false;
-        if (this.ctx.storage.kv.get<boolean>(BACKFILL_PENDING_KEY) === true) {
-          this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
+    if (this.#backfillPending) {
+      try {
+        const result = this.#audit.backfillDeliveredKeys(
+          this.ctx.storage.kv,
+          DELIVERED_KEY_BACKFILL_ROWS,
+          DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
+        );
+        backfillState = result.done ? 'done' : 'more';
+        if (backfillState === 'done') {
+          this.#backfillPending = false;
+          if (this.ctx.storage.kv.get<boolean>(BACKFILL_PENDING_KEY) === true) {
+            this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
+          }
+        } else {
+          this.#backfillPending = true;
+          this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
         }
-      } else {
+      } catch (error) {
         this.#backfillPending = true;
-        this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
+        backfillState = 'failed';
+        console.warn('sts: delivered-key backfill failed; the alarm retries it', {
+          reason: errorName(error),
+        });
       }
-    } catch (error) {
-      this.#backfillPending = true;
-      backfillState = 'failed';
-      console.warn('sts: delivered-key backfill failed; the alarm retries it', {
-        reason: errorName(error),
-      });
     }
     await this.#scheduleNextAlarm(
       Date.now(),
@@ -610,8 +672,10 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /**
-   * Asks the refresher to confirm its alarm loop, at most once a minute and off the read path, so
-   * a refresher that lost its alarm restarts within a minute of the next read.
+   * Asks the refresher to confirm its alarm loop at most once per
+   * `REFRESHER_CHECK_INTERVAL_MS` and off the read path. A push or touch from the
+   * refresher stamps the check (see `#putBundle`), so this RPC only fires when no push
+   * has arrived for a full interval plus a minute.
    */
   #checkRefresher(): void {
     const now = Date.now();
@@ -1078,7 +1142,7 @@ export class BundleDO extends DurableObject<Env> {
         this.#revalidationAuditedAt.set(etag, committedAt);
         this.#revalidationStampWrittenAt.set(etag, committedAt);
       }
-      await this.#scheduleRelay();
+      this.ctx.waitUntil(this.#scheduleRelay());
       return 'recorded';
     })().finally(() => {
       if (this.#pendingRevalidation.get(etag) === pending) {

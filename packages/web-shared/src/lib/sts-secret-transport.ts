@@ -177,6 +177,15 @@ export function createStsSecretReader(options: {
     try {
       const secrets = client();
       const { requiredNames } = options;
+      if (requiredNames !== undefined && checkedEtag !== null) {
+        // The bundle version this reader already verified answers the requested names alone, as
+        // for a one-name read: the etag names the whole version, so its required names are as
+        // complete as when they were checked. Another version takes the full read below.
+        const snapshot = await secrets.getMany(names, ctx);
+        if (snapshot.etag === checkedEtag) {
+          return { values: snapshot.values, missing: snapshot.missing };
+        }
+      }
       const extra =
         requiredNames === undefined ? [] : [...requiredNames].filter(name => !names.includes(name));
       // One `getMany` serves the snapshot read and the required-name check, so every returned

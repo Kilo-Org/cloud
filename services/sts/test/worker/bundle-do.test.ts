@@ -873,8 +873,16 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
   });
 
   it('asks the refresher to confirm its alarm without the read waiting on it', async () => {
+    // No push reached this object (the fill path stores without stamping the check), so
+    // the read's own periodic check fires. A `putBundleV2` push stamps the check instead;
+    // that case is pinned by the touch/push stamp test below.
+    installManager({
+      secrets: [
+        secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', 'ae-token'),
+        secret('/shared', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'gateway-secret'),
+      ],
+    });
     const stub = getBundleStub(env, config, 'o11y');
-    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     const refresher = getRefresherStub(env, config);
     expect(
       await runInDurableObject(refresher, (_instance, state) => state.storage.getAlarm())
@@ -891,6 +899,125 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
       );
     }
     expect(alarm).not.toBeNull();
+  });
+
+  it('stamps the refresher check on push and touch so reads skip the RPC', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const bundle = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    const pushed = await putBundle(stub, bundle);
+    if (pushed.status !== 'stored') throw new Error(`expected stored, got ${pushed.status}`);
+    let ensureStartedCalls = 0;
+    const namespace = new Proxy(env.STS_REFRESHER_DO, {
+      get(target, property) {
+        if (property !== 'getByName') return Reflect.get(target, property);
+        return (name: string) =>
+          new Proxy(target.getByName(name), {
+            get(inner, method) {
+              if (method === 'ensureStarted') {
+                return async () => {
+                  ensureStartedCalls += 1;
+                };
+              }
+              return Reflect.get(inner, method);
+            },
+          });
+      },
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const stale = new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
+      // A fresh instance has never been stamped: its first read checks once.
+      expect((await stale.getBundle('o11y', 'development', {})).status).toBe('ok');
+      expect(ensureStartedCalls).toBe(1);
+      const fence = state.storage.kv.get<number>('bundle-generation') ?? 0;
+      expect(
+        await stale.touchBundleV2({
+          workload: 'o11y',
+          expectedPolicyHash: bundle.policyHash,
+          expectedEtag: pushed.etag,
+          generation: fence + 1,
+          fetchedAt: new Date().toISOString(),
+          stale: false,
+        })
+      ).toEqual({ status: 'ok' });
+      // The touch stamped the check: the next read makes no refresher RPC.
+      expect((await stale.getBundle('o11y', 'development', {})).status).toBe('ok');
+      expect(ensureStartedCalls).toBe(1);
+      const pushedInstance = new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
+      expect(await pushedInstance.putBundleV2({ ...bundle, generation: fence + 2 })).toMatchObject({
+        status: 'stored',
+      });
+      expect((await pushedInstance.getBundle('o11y', 'development', {})).status).toBe('ok');
+      expect(ensureStartedCalls).toBe(1);
+    });
+  });
+
+  it('touches only freshness fields on a hit and misses on every fence mismatch', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const bundle = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } });
+    const pushed = await putBundle(stub, bundle);
+    if (pushed.status !== 'stored') throw new Error(`expected stored, got ${pushed.status}`);
+    const rowOf = (target: DurableObjectStub<BundleDO>) =>
+      runInDurableObject(target, (_instance, state) =>
+        state.storage.sql
+          .exec<{ fetched_at: string; stale: number; etag: string; policyHash: string }>(
+            'SELECT fetched_at, stale, etag, policy_hash AS policyHash FROM bundle WHERE id = 1'
+          )
+          .one()
+      );
+    const before = await rowOf(stub);
+    const fence = await runInDurableObject(stub, (_instance, state) =>
+      state.storage.kv.get<number>('bundle-generation')
+    );
+    if (fence === undefined) throw new Error('expected a generation fence');
+    const touchedAt = new Date(Date.now() + 60_000).toISOString();
+    const base = {
+      workload: 'o11y',
+      expectedPolicyHash: bundle.policyHash,
+      expectedEtag: pushed.etag,
+      generation: fence,
+      fetchedAt: touchedAt,
+      stale: true,
+    };
+    // Every fence mismatch misses and writes nothing.
+    expect(await stub.touchBundleV2({ ...base, expectedEtag: 'other-etag' })).toEqual({
+      status: 'miss',
+    });
+    expect(await stub.touchBundleV2({ ...base, expectedPolicyHash: 'other-hash' })).toEqual({
+      status: 'miss',
+    });
+    expect(await stub.touchBundleV2({ ...base, generation: fence - 1 })).toEqual({
+      status: 'miss',
+    });
+    expect(
+      await getBundleStub(env, config, 'audit-relay').touchBundleV2({
+        ...base,
+        workload: 'audit-relay',
+      })
+    ).toEqual({ status: 'miss' });
+    expect(await rowOf(stub)).toEqual(before);
+    // A hit at a newer generation advances the generation fence and updates only fetchedAt and stale.
+    const newerGeneration = fence + 10;
+    expect(await stub.touchBundleV2({ ...base, generation: newerGeneration })).toEqual({
+      status: 'ok',
+    });
+    expect(await rowOf(stub)).toEqual({
+      fetched_at: touchedAt,
+      stale: 1,
+      etag: before.etag,
+      policyHash: before.policyHash,
+    });
+    // A delayed full push from an older generation (fence < g < newerGeneration) is superseded
+    // and cannot overwrite the touched row.
+    const delayed = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } });
+    expect(await stub.putBundleV2({ ...delayed, generation: fence + 5 })).toEqual({
+      status: 'superseded',
+    });
+    expect(await read(stub)).toMatchObject({
+      status: 'ok',
+      stale: true,
+      fetchedAt: touchedAt,
+      etag: before.etag,
+    });
   });
 });
 
@@ -1698,6 +1825,8 @@ describe('bundle delivered key index (B2-M01)', () => {
     ]);
     expect(indexedBefore).toBe(0);
     stub = await restart(stub);
+    // Startup only detects the gap and arms the alarm; the slice runs there.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('SHARED_KEY', 0, true)).deliveriesNamingKey).toBe(1);
     expect(await indexRows(stub)).toEqual([{ seq: 1, key: 'SHARED_KEY', own_folder: 1 }]);
@@ -1803,6 +1932,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     );
     expect(indexedBefore).toBe(0);
     stub = await restart(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     const tail = await stub.secretCrudDeliveryTail('CATCHUP_KEY', 0);
     expect(tail.deliveriesNamingKey).toBe(3);
     expect(tail.scannedAll).toBe(true);
@@ -1820,7 +1950,8 @@ describe('bundle delivered key index (B2-M01)', () => {
       { attributes: { secrets: ['UNRELAYED_KEY:1'], sources: ['own'] }, createdAt: Date.now() },
     ]);
     stub = await restart(stub);
-    expect(await indexRows(stub)).toHaveLength(2);
+    // Nothing is indexed on the cold-start path; the alarm slice indexes both rows.
+    expect(await indexRows(stub)).toHaveLength(0);
     await runInDurableObject(stub, async (instance, state) => {
       await instance.alarm();
       expect(
@@ -1893,8 +2024,11 @@ describe('bundle delivered key index (B2-M01)', () => {
     // Live delivery writes its own index row at seq 2 without skipping seq 1 in the checkpoint.
     expect(await checkpoint(stub)).toBe(0);
     expect(await indexRows(stub)).toEqual([{ seq: 2, key: 'O11Y_CF_AE_API_TOKEN', own_folder: 1 }]);
-    // Backfill indexes seq 1 (idempotently skipping seq 2) and advances checkpoint to 2.
+    // Backfill indexes seq 1 (idempotently skipping seq 2) and advances checkpoint to 2,
+    // on the deferred alarm slice rather than inside the cold start.
     const fresh = await restart(stub);
+    expect(await checkpoint(fresh)).toBe(0);
+    expect(await runDurableObjectAlarm(fresh)).toBe(true);
     expect(await checkpoint(fresh)).toBe(2);
     expect((await fresh.secretCrudDeliveryTail('GAP_KEY', 0)).deliveriesNamingKey).toBe(1);
     expect(
@@ -1904,10 +2038,18 @@ describe('bundle delivered key index (B2-M01)', () => {
 
   it('does not bypass relay retry backoff while backfill alarms run every second', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const stub = getBundleStub(env, config, 'o11y');
+    let stub = getBundleStub(env, config, 'o11y');
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     await read(stub);
+    // An unindexed gap row puts the restarted instance into the pending state the
+    // alarm gate keys on; startup arms the relay fence, which this test clears so the
+    // first manual alarm is the one that earns the relay backoff.
+    await seedDeliveries(stub, [
+      { attributes: { secrets: ['GAP_KEY:1'], sources: ['own'] }, createdAt: Date.now() },
+    ]);
+    stub = await restart(stub);
     await runInDurableObject(stub, async (instance, state) => {
+      state.storage.kv.delete('audit-relay-next-at');
       const relaySpy = vi
         .spyOn(AuditLog.prototype, 'relay')
         .mockRejectedValueOnce(new Error('down'));
@@ -1933,19 +2075,23 @@ describe('bundle delivered key index (B2-M01)', () => {
   });
 
   it('does not store the 6-hour audit prune deadline as a relay fence and preserves the 30s initial relay delay during backfill', async () => {
-    const stub = getBundleStub(env, config, 'o11y');
+    let stub = getBundleStub(env, config, 'o11y');
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     await read(stub);
+    // Simulate an already-relayed log (unrelayedCount === 0) with backfill still pending on restart.
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.kv.put('delivered-key-backfill-pending', true);
+      state.storage.sql.exec(
+        'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, 1)'
+      );
+    });
+    stub = await restart(stub);
     await runInDurableObject(stub, async (instance, state) => {
       const relaySpy = vi.spyOn(AuditLog.prototype, 'relay').mockResolvedValue(1);
       const backfillSpy = vi
         .spyOn(AuditLog.prototype, 'backfillDeliveredKeys')
         .mockReturnValue({ done: false, checkpoint: 0, indexedKeys: 0 });
       try {
-        // Simulate an already-relayed log (unrelayedCount === 0) with more backfill slices pending.
-        state.storage.sql.exec(
-          'INSERT OR REPLACE INTO audit_watermark (id, relayed_seq) VALUES (1, 1)'
-        );
         await instance.alarm();
         expect(state.storage.kv.get<number>('audit-relay-next-at')).toBeUndefined();
         expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
@@ -1983,7 +2129,7 @@ describe('bundle delivered key index (B2-M01)', () => {
     });
   });
 
-  it('bounds delivered-key backfill by projected key count across startup and multiple alarms', async () => {
+  it('bounds delivered-key backfill by projected key count across multiple alarms', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     const now = Date.now();
     // 70 deliveries x 100 secrets = 7,000 index rows: exceeds both startup (1,000) and one alarm (5,000).
@@ -1997,11 +2143,11 @@ describe('bundle delivered key index (B2-M01)', () => {
       }))
     );
     stub = await restart(stub);
-    // Startup slice stops at 1,000 keys (10 deliveries) instead of scanning all 70 rows synchronously.
-    expect(await checkpoint(stub)).toBe(10);
+    // Startup runs no slice: it only detects the gap and arms the 1s alarm.
+    expect(await checkpoint(stub)).toBe(0);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    // First alarm caps at 5,000 keys (50 deliveries -> seq 60) and re-arms for the tail.
-    expect(await checkpoint(stub)).toBe(60);
+    // First alarm caps at 5,000 keys (50 deliveries -> seq 50) and re-arms for the tail.
+    expect(await checkpoint(stub)).toBe(50);
     await runInDurableObject(stub, (_instance, state) => {
       expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBe(true);
     });
@@ -2019,32 +2165,35 @@ describe('bundle delivered key index (B2-M01)', () => {
   it('makes forward progress on a single delivery exceeding the per-slice key budget', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     const now = Date.now();
-    // Row 1 has 1,200 secrets (> 1,000 startup cap); row 2 has 1 secret.
+    // Row 1 has 6,000 secrets (> the 5,000 alarm cap); row 2 has 1 secret.
     await seedDeliveries(stub, [
       {
         attributes: {
-          secrets: Array.from({ length: 1_200 }, (_, i) => `GIANT_${i}:1`),
-          sources: Array.from({ length: 1_200 }, () => 'own'),
+          secrets: Array.from({ length: 6_000 }, (_, i) => `GIANT_${i}:1`),
+          sources: Array.from({ length: 6_000 }, () => 'own'),
         },
         createdAt: now,
       },
       { attributes: { secrets: ['TAIL_KEY:1'], sources: ['own'] }, createdAt: now },
     ]);
     stub = await restart(stub);
-    // Startup indexes row 1 completely and yields before row 2.
+    // The first alarm indexes row 1 completely despite the cap (one row always progresses)
+    // and defers row 2; the next alarm takes the tail.
+    expect(await checkpoint(stub)).toBe(0);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await checkpoint(stub)).toBe(1);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await checkpoint(stub)).toBe(2);
     expect((await stub.secretCrudDeliveryTail('GIANT_0', 0)).deliveriesNamingKey).toBe(1);
-    expect((await stub.secretCrudDeliveryTail('GIANT_1199', 0)).deliveriesNamingKey).toBe(1);
+    expect((await stub.secretCrudDeliveryTail('GIANT_5999', 0)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('TAIL_KEY', 0)).deliveriesNamingKey).toBe(1);
   });
 
   it('checks the next row projection before inserting so multi-key deliveries do not overshoot the budget', async () => {
     let stub = getBundleStub(env, config, 'o11y');
     const now = Date.now();
-    // 5 deliveries x 256 keys = 1,280 keys: 3 rows fit in the 1,000-key startup budget (768 <= 1,000),
-    // while row 4 would push the slice to 1,024 > 1,000 and must be deferred to the alarm.
+    // 5 deliveries x 256 keys = 1,280 keys, all inside one alarm slice's 5,000-key budget:
+    // the projection check only defers a row that would push a slice over its budget.
     const batchSecrets = Array.from({ length: 256 }, (_, i) => `BATCH_KEY_${i}:1`);
     const batchSources = Array.from({ length: 256 }, () => 'own');
     await seedDeliveries(
@@ -2055,8 +2204,9 @@ describe('bundle delivered key index (B2-M01)', () => {
       }))
     );
     stub = await restart(stub);
-    expect(await checkpoint(stub)).toBe(3);
-    expect(await indexRows(stub)).toHaveLength(768);
+    expect(await checkpoint(stub)).toBe(0);
+    expect(await indexRows(stub)).toHaveLength(0);
+    // One alarm slice fits all five rows (1,280 keys under the 5,000 cap).
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await checkpoint(stub)).toBe(5);
     expect(await indexRows(stub)).toHaveLength(1_280);
@@ -2159,13 +2309,36 @@ describe('bundle delivered key index (B2-M01)', () => {
     await seedDeliveries(stub, [
       { attributes: { secrets: ['ROLLBACK_KEY:1'], sources: ['own'] }, createdAt: now },
     ]);
-    // Startup indexes seq 1, jumps to suffix.end (11), and sees high (12) > 11 so leaves backfill pending.
+    // The first alarm slice indexes seq 1, jumps to suffix.end (11), and sees high (12)
+    // > 11 so leaves backfill pending for the next alarm.
     stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(0);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await checkpoint(stub)).toBe(11);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await checkpoint(stub)).toBe(12);
     expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('LIVE_KEY', 0)).deliveriesNamingKey).toBe(10);
     expect((await stub.secretCrudDeliveryTail('ROLLBACK_KEY', 0)).deliveriesNamingKey).toBe(1);
+  });
+
+  it('runs no backfill slice on an alarm when no backfill is pending', async () => {
+    let stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await read(stub);
+    // The live delivery indexed itself: checkpoint caught up, so the restarted
+    // instance owes no backfill and its alarms must not pay for a slice.
+    stub = await restart(stub);
+    expect(await checkpoint(stub)).toBe(1);
+    await runInDurableObject(stub, async (instance, state) => {
+      const backfill = vi.spyOn(AuditLog.prototype, 'backfillDeliveredKeys');
+      try {
+        await instance.alarm();
+        expect(backfill).not.toHaveBeenCalled();
+        expect(state.storage.kv.get<boolean>('delivered-key-backfill-pending')).toBeUndefined();
+      } finally {
+        backfill.mockRestore();
+      }
+    });
   });
 });

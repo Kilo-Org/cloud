@@ -11,7 +11,7 @@ import {
   type IdentityTokenSource,
   type MintRequest,
 } from '@kilocode/sts-contracts';
-import { createServiceTokens, type MintAnswer } from './client';
+import { MINT_BATCH_WINDOW_MS, createServiceTokens, type MintAnswer } from './client';
 import type { HeldServiceTokens } from './types';
 
 /** One mint request: STS's 5 s signer deadline plus transit. */
@@ -42,6 +42,11 @@ export type HttpServiceTokensOptions = {
    */
   getIdentityToken: IdentityTokenSource;
   fetch?: typeof fetch;
+  /**
+   * The client's batch window (`ServiceTokensOptions.batchWindowMs`); `MINT_BATCH_WINDOW_MS` by
+   * default.
+   */
+  batchWindowMs?: number;
 };
 
 /**
@@ -153,6 +158,11 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         },
       });
     },
-    { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }
+    {
+      attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS,
+      batchWindowMs: options.batchWindowMs ?? MINT_BATCH_WINDOW_MS,
+      // Node and Vercel keep a promise alive across requests, so a waiting read wakes on the answer.
+      notifyWaiters: true,
+    }
   );
 }

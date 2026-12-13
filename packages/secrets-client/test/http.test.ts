@@ -845,4 +845,26 @@ describe('failure codes', () => {
       code: 'configuration',
     });
   });
+
+  it('wakes a read that joined another read\u2019s request as soon as STS answers', async () => {
+    const { fetchFn, secrets } = always(() => json(ok()));
+    fetchFn.mockImplementationOnce(async () => {
+      // Past the 25 ms first poll of the joined read, well before its 75 ms second one.
+      const delay = Promise.withResolvers<void>();
+      setTimeout(delay.resolve, 30);
+      await delay.promise;
+      return json(ok());
+    });
+    let joined: string | null = null;
+    const owner = secrets.get(SECRET);
+    void secrets.get(SECRET).then(value => {
+      joined = value;
+    });
+    await vi.advanceTimersByTimeAsync(31);
+    expect(await owner).toBe('ae-token');
+    // Still far before the joined read's second poll at 75 ms.
+    await vi.advanceTimersByTimeAsync(5);
+    expect(joined).toBe('ae-token');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
 });

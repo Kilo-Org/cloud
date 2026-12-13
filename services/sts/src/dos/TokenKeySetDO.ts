@@ -28,6 +28,28 @@ import type { TokenJwks } from './TokenSignerDO';
 /** KV storage key prefix of the stored documents: one per revoked-kid list (see `documentName`). */
 export const DOCUMENT_PREFIX = 'token-key-set:';
 export const SNAPSHOT_KEY_PREFIX = 'snapshot-signing-key:';
+/**
+ * KV storage key prefix of the persisted signed JWKS snapshot. Separate from
+ * `DOCUMENT_PREFIX` so an older constructor never parses it as a key-set document.
+ */
+export const JWKS_SNAPSHOT_PREFIX = 'jwks-snapshot:';
+const JWKS_SNAPSHOT_STORAGE_KEY = `${JWKS_SNAPSHOT_PREFIX}current`;
+
+/** The signed public snapshot as persisted: a cold object reuses it while `cacheUntil` is fresh. */
+const PersistedJwksSnapshotSchema = z.strictObject({
+  jws: z.string().min(1),
+  /** The issuer embedded in the signed snapshot. */
+  issuer: z.string().min(1),
+  /** The snapshot signing-key version the JWS was signed under. */
+  keyVersion: z.string().min(1),
+  /** Sorted, deduplicated effective excluded kids (caller list unioned with DO config). */
+  excludedKids: z.string(),
+  /** The `builtAt` of the key-set document the snapshot was signed from. */
+  builtAt: z.number().int(),
+  /** Reuse bound in ms: the earlier of the snapshot cache period and the document's expiry. */
+  cacheUntil: z.number().int(),
+});
+type PersistedJwksSnapshot = z.infer<typeof PersistedJwksSnapshotSchema>;
 
 /**
  * Documents kept, one per revoked-kid list, newest first: a rollout of a new list mixes two lists
@@ -133,7 +155,16 @@ export class TokenKeySetDO extends DurableObject<Env> {
   readonly #rebuilds = new Map<string, Promise<KeySetDocument | null>>();
   readonly #foregroundRetryAt = new Map<string, number>();
   #snapshotKey: { version: string; key: CryptoKey } | null = null;
-  #snapshot: { version: string; revokedKids: string; jws: string; expiresAt: number } | null = null;
+  #snapshot: {
+    issuer: string;
+    version: string;
+    excludedKids: string;
+    jws: string;
+    /** Reuse bound in ms; no copy is served past it. */
+    expiresAt: number;
+    /** The `builtAt` of the document the snapshot was signed from. */
+    builtAt: number;
+  } | null = null;
   /** In-flight snapshot builds by `version|revokedKids|invalidationGeneration`, like `#rebuilds`. */
   readonly #snapshotBuilds = new Map<
     string,
@@ -158,22 +189,36 @@ export class TokenKeySetDO extends DurableObject<Env> {
       throw new Error('token key set addressed by an unknown name');
     }
     this.#config = config;
-    void ctx.blockConcurrencyWhile(async () => {
-      const stored = await ctx.storage.list({ prefix: DOCUMENT_PREFIX });
-      const documents: KeySetDocument[] = [];
-      for (const [name, value] of stored) {
-        const parsed = KeySetDocumentSchema.safeParse(value);
-        if (parsed.success) {
-          documents.push(parsed.data);
-          this.#storageKeys.set(parsed.data.revokedKids, name);
-        }
+    // Synchronous KV reads directly in the constructor (no `blockConcurrencyWhile` round trip):
+    // the documents and last signed snapshot are the cold-start working set.
+    const documents: KeySetDocument[] = [];
+    for (const [name, value] of ctx.storage.kv.list({ prefix: DOCUMENT_PREFIX })) {
+      const parsed = KeySetDocumentSchema.safeParse(value);
+      if (parsed.success) {
+        documents.push(parsed.data);
+        this.#storageKeys.set(parsed.data.revokedKids, name);
       }
-      // Storage lists by key (a hash); the map's order is store order, which trimming relies on.
-      for (const document of documents.sort((a, b) => a.stored - b.stored)) {
-        this.#documents.set(document.revokedKids, document);
-        this.#lastStored = Math.max(this.#lastStored, document.stored);
-      }
-    });
+    }
+    // Storage lists by key (a hash); the map's order is store order, which trimming relies on.
+    for (const document of documents.sort((a, b) => a.stored - b.stored)) {
+      this.#documents.set(document.revokedKids, document);
+      this.#lastStored = Math.max(this.#lastStored, document.stored);
+    }
+    // The last signed snapshot survives a restart: it is signed public keys only, and
+    // `signSnapshot` still bounds it by `cacheUntil` and the document it was signed from.
+    const persisted = PersistedJwksSnapshotSchema.safeParse(
+      ctx.storage.kv.get(JWKS_SNAPSHOT_STORAGE_KEY)
+    );
+    if (persisted.success) {
+      this.#snapshot = {
+        issuer: persisted.data.issuer,
+        version: persisted.data.keyVersion,
+        excludedKids: persisted.data.excludedKids,
+        jws: persisted.data.jws,
+        expiresAt: persisted.data.cacheUntil,
+        builtAt: persisted.data.builtAt,
+      };
+    }
   }
 
   async read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
@@ -232,13 +277,33 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const issuedAt = Date.now();
     const revokedKidsList = RevokedKidsSchema.parse(revokedKids);
     const revoked = revokedKidsList.join(',');
+    // Bind reuse to both caller-supplied and DO-configured revocations plus issuer, so a
+    // mixed-version rollout where an older edge isolate omits a newly revoked kid never
+    // receives a pre-revocation persisted snapshot.
+    const excludedKids = [...new Set([...revokedKidsList, ...this.#config.revokedTokenKids])]
+      .sort()
+      .join(',');
     const cached = this.#snapshot;
     if (
-      cached?.version === version &&
-      cached.revokedKids === revoked &&
+      cached?.issuer === this.#config.issuer &&
+      cached.version === version &&
+      cached.excludedKids === excludedKids &&
       cached.expiresAt > issuedAt
     ) {
-      return { jws: cached.jws, cacheUntil: cached.expiresAt };
+      // A persisted snapshot (loaded on cold start) is reused only while the document it
+      // was signed from is still the held one: a rebuild stores a newer `builtAt` (and
+      // clears the snapshot), and an invalidation marks the document stale (and clears
+      // it too), so either one falling away here means a fresh build must sign.
+      const document = this.#documents.get(revoked);
+      if (
+        document !== undefined &&
+        document.builtAt === cached.builtAt &&
+        !document.stale &&
+        document.builtAt + TOKEN_JWKS_CACHE_MS > issuedAt
+      ) {
+        return { jws: cached.jws, cacheUntil: cached.expiresAt };
+      }
+      this.#clearSnapshot();
     }
     // Coalesce concurrent builds for one `(signingVersion, revokedKids, invalidationGeneration)`:
     // a burst shares one key load, key-set read and signature instead of signing per request,
@@ -248,7 +313,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const buildKey = `${version}\0${revoked}\0${generation}`;
     const pending = this.#snapshotBuilds.get(buildKey);
     if (pending !== undefined) return await pending;
-    const promise = this.#signSnapshot(version, revokedKidsList, revoked, issuedAt, generation);
+    const promise = this.#signSnapshot(version, revokedKidsList, revoked, issuedAt);
     this.#snapshotBuilds.set(buildKey, promise);
     try {
       return await promise;
@@ -262,8 +327,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     version: string,
     revokedKids: readonly string[],
     revoked: string,
-    issuedAt: number,
-    generation: number
+    issuedAt: number
   ): Promise<{ jws: string | null; cacheUntil?: number }> {
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
@@ -275,6 +339,9 @@ export class TokenKeySetDO extends DurableObject<Env> {
     ) {
       return { jws: null };
     }
+    // Capture after `read()` so cold-shard notifications inside `getJwks()` during a first build
+    // do not prevent caching the freshly built snapshot (same fence `read()` uses above).
+    const postReadInvalidations = this.#invalidations;
     const excluded = new Set([...revokedKids, ...this.#config.revokedTokenKids]);
     const jws = await signJwksSnapshot({
       issuer: this.#config.issuer,
@@ -286,22 +353,43 @@ export class TokenKeySetDO extends DurableObject<Env> {
     const document = this.#documents.get(revoked);
     if (
       jws !== null &&
-      this.#invalidations === generation &&
+      this.#invalidations === postReadInvalidations &&
       document?.builtAt === keySet.builtAt &&
       !document.stale
     ) {
+      const cacheUntil = Math.min(
+        issuedAt + JWKS_SNAPSHOT_CACHE_MS,
+        keySet.builtAt + TOKEN_JWKS_CACHE_MS
+      );
+      const excludedKids = [...excluded].sort().join(',');
       this.#snapshot = {
+        issuer: this.#config.issuer,
         version,
-        revokedKids: revoked,
+        excludedKids,
         jws,
-        expiresAt: Math.min(
-          issuedAt + JWKS_SNAPSHOT_CACHE_MS,
-          keySet.builtAt + TOKEN_JWKS_CACHE_MS
-        ),
+        expiresAt: cacheUntil,
+        builtAt: keySet.builtAt,
       };
-      return { jws, cacheUntil: this.#snapshot.expiresAt };
+      // Persist beside the memory copy so a cold object re-signs nothing: bound to issuer,
+      // signing version, effective excluded kids, document `builtAt`, and `cacheUntil`.
+      const persisted: PersistedJwksSnapshot = {
+        jws,
+        issuer: this.#config.issuer,
+        keyVersion: version,
+        excludedKids,
+        builtAt: keySet.builtAt,
+        cacheUntil,
+      };
+      this.ctx.storage.kv.put(JWKS_SNAPSHOT_STORAGE_KEY, persisted);
+      return { jws, cacheUntil };
     }
     return { jws };
+  }
+
+  /** Forgets the signed snapshot in memory and storage: the next caller signs a fresh one. */
+  #clearSnapshot(): void {
+    this.#snapshot = null;
+    this.ctx.storage.kv.delete(JWKS_SNAPSHOT_STORAGE_KEY);
   }
 
   /**
@@ -314,7 +402,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
   async #loadSnapshotKey(version: string): Promise<CryptoKey | null> {
     if (this.#snapshotKey?.version === version) return this.#snapshotKey.key;
     const name = `${SNAPSHOT_KEY_PREFIX}${version}`;
-    const stored = await this.ctx.storage.get<string>(name);
+    const stored = this.ctx.storage.kv.get<string>(name);
     const pkcs8 =
       stored ??
       (version === this.#config.jwksSnapshotKeyVersion
@@ -338,7 +426,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     } catch {
       return null;
     }
-    if (stored === undefined) await this.ctx.storage.put(name, pkcs8);
+    if (stored === undefined) this.ctx.storage.kv.put(name, pkcs8);
     this.#snapshotKey = { version, key };
     return key;
   }
@@ -346,7 +434,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
   /** Shard `shard` changed its ring: every document stops serving; the alarm rebuilds them now. */
   async invalidate(shardInput: number): Promise<void> {
     const shard = ShardSchema.parse(shardInput);
-    this.#snapshot = null;
+    this.#clearSnapshot();
     this.#changes[shard] += 1;
     this.#invalidations += 1;
     // Mark every held document stale BEFORE the first await, so no read served meanwhile answers
@@ -510,6 +598,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
     if (keptOnly && held === undefined) return document;
     if (held !== undefined && held.builtAt > builtAt) return document;
     const kept = await this.#store(document);
+    // A rebuild replaces the document under every signed snapshot: forget the persisted
+    // and memory copies now, so no caller serves keys signed from the previous document.
+    // A snapshot build already in flight re-checks `builtAt` before it caches, so it
+    // cannot resurrect the copy this clear removes.
+    this.#clearSnapshot();
     await this.#keepLatestLists();
     return kept;
   }
@@ -540,8 +633,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
     this.#documents.set(revokedKids, kept);
     this.#storageKeys.set(revokedKids, name);
     // No await between the revision check and this write: a newer revision enqueues its own
-    // write after it, and storage applies them in that order.
-    await this.ctx.storage.put(name, kept);
+    // write after it, and the synchronous KV applies them in that order.
+    this.ctx.storage.kv.put(name, kept);
     // A change note may have found no document to mark; the alarm rebuilds this one now.
     if (invalidated) await this.#alarm.scheduleAt(Date.now());
     return kept;
@@ -553,7 +646,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     // A build or invalidation stored a newer revision meanwhile: its copy wins.
     if (this.#documents.get(document.revokedKids)?.stored !== document.stored) return;
     this.#documents.set(document.revokedKids, document);
-    await this.ctx.storage.put(name, document);
+    this.ctx.storage.kv.put(name, document);
   }
 
   /**
@@ -563,7 +656,6 @@ export class TokenKeySetDO extends DurableObject<Env> {
    * change note can land between them and be written back under a key this trim just deleted.
    */
   async #keepLatestLists(): Promise<void> {
-    const deletions: Promise<unknown>[] = [];
     while (this.#documents.size > KEPT_LISTS) {
       let oldest: KeySetDocument | undefined;
       for (const candidate of this.#documents.values()) {
@@ -574,10 +666,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
       this.#documents.delete(revokedKids);
       const name = this.#storageKeys.get(revokedKids);
       this.#storageKeys.delete(revokedKids);
-      // No await before this call: the delete is enqueued before any later store can write the
-      // same key, and storage applies writes in call order.
-      if (name !== undefined) deletions.push(this.ctx.storage.delete(name));
+      // Synchronous: the delete lands before any later store can write the same key.
+      if (name !== undefined) this.ctx.storage.kv.delete(name);
     }
-    await Promise.all(deletions);
   }
 }

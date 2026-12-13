@@ -26,6 +26,7 @@ import {
   DEPLOY_TOKEN_DELETES_PER_ALARM,
   DEPLOY_TOKEN_DELETE_RETRY_MS,
   DEPLOY_TOKEN_MINT_BUDGET_MS,
+  DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
   DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
   DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX,
   DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK,
@@ -41,6 +42,7 @@ import {
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
+  coalescedRowPruneAt,
   deployTokenPolicies,
   returnedGrantProblem,
   type DeployTokenRevokeOutcome,
@@ -2327,8 +2329,9 @@ describe('reaper', () => {
           .at(0),
       }));
     await alarmNow();
-    // One delete with the cached credential; after its 403 no second delete, no new read, no sweep.
-    expect(cloudflare.deletes()).toHaveLength(1);
+    // Both owed deletions run concurrently on the cached credential and are refused;
+    // the episode sets one hold, and no new read and no sweep call follow it.
+    expect(cloudflare.deletes()).toHaveLength(2);
     expect(cloudflare.manager.reads.length - readsBefore).toBe(0);
     expect(cloudflare.calls.filter(call => call.method === 'GET')).toEqual([]);
     const first = await holdState();
@@ -2339,13 +2342,13 @@ describe('reaper', () => {
     );
     // The relay alarm a few seconds later reads nothing and calls nothing either.
     await alarmNow();
-    expect(cloudflare.deletes()).toHaveLength(1);
+    expect(cloudflare.deletes()).toHaveLength(2);
     expect(cloudflare.manager.reads.length - readsBefore).toBe(0);
 
-    // After the hold, one fresh read and one call; refused again, the hold doubles.
+    // After the hold, one fresh read and the deletes run again; refused again, the hold doubles.
     advanceClock(DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS + 1000);
     await alarmNow();
-    expect(cloudflare.deletes()).toHaveLength(2);
+    expect(cloudflare.deletes()).toHaveLength(4);
     expect(cloudflare.manager.reads.length - readsBefore).toBe(1);
     expect(cloudflare.calls.filter(call => call.method === 'GET')).toEqual([]);
     const second = await holdState();
@@ -2381,6 +2384,34 @@ describe('reaper', () => {
     const reaped = (await deployTokenEvents('reaped')).map(event => event.data.attributes.result);
     expect(reaped).toEqual(['delete_failed', 'delete_failed']);
     expect(cloudflare.tokens.size).toBe(2);
+  });
+
+  it('runs one alarm owed deletions concurrently', async () => {
+    const cloudflare = installFakes(github);
+    issued((await mint()).result);
+    issued((await mint()).result);
+    await sqlInObject(`UPDATE deploy_token SET expires_at = ${Date.now() - 1000}`);
+    const release = cloudflare.holdDeletes();
+    const alarm = alarmNow();
+    // Both deletes are in flight together behind the gate; a sequential alarm would
+    // show only the first until the gate opens.
+    await vi.waitFor(() => {
+      expect(cloudflare.deletes()).toHaveLength(2);
+    });
+    release();
+    await alarm;
+    expect(cloudflare.tokens.size).toBe(0);
+    const reaped = (await deployTokenEvents('reaped')).map(event => event.data.attributes.result);
+    expect(reaped).toEqual(['deleted', 'deleted']);
+  });
+
+  it('coalesces row-expiry pruning onto the prune cadence', async () => {
+    const interval = DEPLOY_TOKEN_PRUNE_INTERVAL_MS;
+    const boundary = 1_800_000_000_000 - (1_800_000_000_000 % interval);
+    expect(coalescedRowPruneAt(boundary)).toBe(boundary);
+    expect(coalescedRowPruneAt(boundary + 1)).toBe(boundary + interval);
+    expect(coalescedRowPruneAt(boundary + interval - 1)).toBe(boundary + interval);
+    expect(coalescedRowPruneAt(boundary - 1)).toBe(boundary);
   });
 
   it('passes over an orphan Cloudflare refuses with 403, sweeps a deletable one on a later page, and ends the sweep', async () => {

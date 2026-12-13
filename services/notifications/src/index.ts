@@ -7,8 +7,9 @@ import {
   organization_memberships,
   user_activity_tokens,
   user_notification_preferences,
+  user_push_tokens,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
@@ -506,16 +507,67 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
       if (followed.length === 0) return;
     }
     // Read ownership too: an absent row is personal, but a foreign row is not authorized.
-    const rows = await withDiagnosticStage('session_ownership_lookup', () =>
-      db
-        .select({
-          sessionId: cli_sessions_v2.session_id,
-          userId: cli_sessions_v2.kilo_user_id,
-          organizationId: cli_sessions_v2.organization_id,
-        })
-        .from(cli_sessions_v2)
-        .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
-    );
+    // In parallel, check for any glanceable destination row: a refresh with
+    // none can neither deliver nor clean up a superseded row, so building a
+    // snapshot (an STS mint plus the web route) and waking the DO is wasted.
+    // The activity check is a user-wide superset of every destination query in
+    // `glanceable-delivery-deps.ts`: all glanceable kinds, with no
+    // superseded/retired/grant-expiry/org filter, because superseded
+    // `ios_activity` rows still receive their `end`, expired session rows are
+    // deleted by the pass, and revoked widget grants are retired by it. The
+    // push check mirrors the Expo reads exactly: iOS rows always wake, Android
+    // rows only with an app version. Both use the `user_id` indexes and share
+    // the ownership stage's diagnostic label.
+    const [rows, activityDestination, pushDestination] = await Promise.all([
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({
+            sessionId: cli_sessions_v2.session_id,
+            userId: cli_sessions_v2.kilo_user_id,
+            organizationId: cli_sessions_v2.organization_id,
+          })
+          .from(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
+      ),
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({ id: user_activity_tokens.id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.user_id, userId),
+              inArray(user_activity_tokens.kind, [
+                'ios_activity',
+                'ios_push_to_start',
+                'ios_session_activity',
+                'ios_widget',
+                'android_ongoing',
+                'android_session_ongoing',
+              ])
+            )
+          )
+          .limit(1)
+      ),
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({ id: user_push_tokens.id })
+          .from(user_push_tokens)
+          .where(
+            and(
+              eq(user_push_tokens.user_id, userId),
+              or(
+                eq(user_push_tokens.platform, 'ios'),
+                and(
+                  eq(user_push_tokens.platform, 'android'),
+                  isNotNull(user_push_tokens.app_version)
+                )
+              )
+            )
+          )
+          .limit(1)
+      ),
+    ]);
+    if (activityDestination.length === 0 && pushDestination.length === 0) return;
     const byId = new Map(rows.map(row => [row.sessionId, row]));
     const scopesOf = (sessionIds: readonly string[]): Set<string | null> => {
       const scopes = new Set<string | null>();

@@ -141,7 +141,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policies: policies.all(),
+    policiesForIssuer: issuer => policies.byIssuer(issuer),
     environment: config.environment,
     audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
@@ -313,6 +313,18 @@ let signedSnapshotCache:
   | undefined;
 
 /**
+ * Plain-data in-flight marker for a cache-miss `signSnapshot` call, never a promise:
+ * workerd ties a promise to the request that created it, so a follower awaiting the
+ * owner's promise stalls when the owner ends first. The first miss for a key stamps the
+ * marker and makes the DO call; concurrent followers for the same key poll briefly for
+ * the cache the owner fills, then make their own call rather than strand.
+ */
+let signedSnapshotInFlight: { key: string; startedAt: number; ownerDone: boolean } | null = null;
+
+/** Follower poll delays between cache checks while an owner builds the snapshot (465 ms max). */
+const JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+
+/**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
  * by the key-set object's dedicated Ed25519 key as a compact JWS (`application/jose`), with
  * `issued_at` fixed before any key read and `expires_at` exactly the contract's maximum lifetime
@@ -326,35 +338,76 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   }
 
   const revokedKids = config.revokedTokenKids.join(',');
-  const cached = signedSnapshotCache;
+  const cacheKey = `${config.issuer}\0${keyVersion}\0${revokedKids}`;
+  const readCache = (): string | null => {
+    const cached = signedSnapshotCache;
+    return cached?.issuer === config.issuer &&
+      cached.version === keyVersion &&
+      cached.revokedKids === revokedKids &&
+      cached.expiresAt > Date.now()
+      ? cached.jws
+      : null;
+  };
+  const hit = readCache();
+  if (hit !== null) return snapshotResponse(hit);
+
+  // Follower path: an owner for this key is already building. Poll the plain-data marker
+  // on a short bounded timer; the cache the owner fills is the only thing a follower
+  // waits on, never the owner's promise. Owner failure, a cleared marker, or the wait
+  // cap ends the poll and this request makes its own call below.
+  const inFlightAtArrival = signedSnapshotInFlight;
   if (
-    cached?.issuer === config.issuer &&
-    cached.version === keyVersion &&
-    cached.revokedKids === revokedKids &&
-    cached.expiresAt > Date.now()
+    inFlightAtArrival?.key === cacheKey &&
+    !inFlightAtArrival.ownerDone &&
+    Date.now() - inFlightAtArrival.startedAt < TOKEN_KEY_SET_DEADLINE_MS
   ) {
-    return snapshotResponse(cached.jws);
+    for (const pollMs of JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, pollMs);
+      await promise;
+      const filled = readCache();
+      if (filled !== null) return snapshotResponse(filled);
+      const marker = signedSnapshotInFlight;
+      if (
+        marker?.key !== cacheKey ||
+        marker.ownerDone ||
+        Date.now() - marker.startedAt >= TOKEN_KEY_SET_DEADLINE_MS
+      ) {
+        break;
+      }
+    }
+    const filled = readCache();
+    if (filled !== null) return snapshotResponse(filled);
   }
 
-  const result = await callWithDeadline(
-    () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
-    TOKEN_KEY_SET_DEADLINE_MS
-  );
-  if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
-    console.warn('sts: jwks snapshot is unavailable');
-    return unavailableResponse();
+  // Owner path: stamp the marker before the first await so concurrent followers see it.
+  // A stalled predecessor's marker is replaced; its `finally` clears only its own stamp.
+  const marker = { key: cacheKey, startedAt: Date.now(), ownerDone: false };
+  signedSnapshotInFlight = marker;
+  try {
+    const result = await callWithDeadline(
+      () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
+      TOKEN_KEY_SET_DEADLINE_MS
+    );
+    if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
+      console.warn('sts: jwks snapshot is unavailable');
+      return unavailableResponse();
+    }
+    const { jws, cacheUntil } = result.value;
+    if (cacheUntil !== undefined && cacheUntil > Date.now()) {
+      signedSnapshotCache = {
+        issuer: config.issuer,
+        version: keyVersion,
+        revokedKids,
+        jws,
+        expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_HTTP_CACHE_MS),
+      };
+    }
+    return snapshotResponse(jws);
+  } finally {
+    marker.ownerDone = true;
+    if (signedSnapshotInFlight === marker) signedSnapshotInFlight = null;
   }
-  const { jws, cacheUntil } = result.value;
-  if (cacheUntil !== undefined && cacheUntil > Date.now()) {
-    signedSnapshotCache = {
-      issuer: config.issuer,
-      version: keyVersion,
-      revokedKids,
-      jws,
-      expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_HTTP_CACHE_MS),
-    };
-  }
-  return snapshotResponse(jws);
 }
 
 function snapshotResponse(jws: string): Response {

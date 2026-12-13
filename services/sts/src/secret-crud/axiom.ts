@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { fetchWithTimeout } from '../fetch-timeout';
 
 /**
  * The delete gate's Axiom half (Step 14, S5): server-side APL over the `kilo-audit` dataset
@@ -236,16 +237,23 @@ async function aplQuery(
 ): Promise<unknown> {
   const remainingMs = deadlineMs === undefined ? Number.POSITIVE_INFINITY : deadlineMs - Date.now();
   if (remainingMs <= 0) throw new Error('axiom query deadline exceeded');
-  const response = await fetcher(`${endpoint}?format=tabular`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
+  const response = await fetchWithTimeout(
+    fetcher,
+    `${endpoint}?format=tabular`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
     },
-    body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
-    signal: AbortSignal.timeout(Math.min(8_000, remainingMs)),
-  });
-  if (!response.ok) throw new Error('axiom query failed');
+    Math.min(8_000, remainingMs)
+  );
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('axiom query failed');
+  }
   return response.json();
 }
 

@@ -1,6 +1,6 @@
 import { StsTransportError, type BundleRequest, type BundleResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { KEEP_ALIVE_MS, createSecrets } from '../src/client';
+import { KEEP_ALIVE_MS, POLL_START_MS, createSecrets, type SecretsOptions } from '../src/client';
 import { SecretUnavailableError } from '../src/errors';
 
 const ETAG_1 = '"0123456789abcdef"';
@@ -867,5 +867,55 @@ describe('createSecrets', () => {
       retryable: true,
       code: 'malformed_response',
     });
+  });
+});
+
+describe('a read that waits on another read\u2019s attempt', () => {
+  /** STS answers this long after the call: past the first poll, well before the second. */
+  const ANSWER_MS = POLL_START_MS + 5;
+
+  /** Two concurrent cold reads; the second joins the attempt the first one owns. */
+  function concurrent(answer: () => BundleResult, options?: SecretsOptions) {
+    const transport = vi.fn<Transport>(async () => {
+      const delay = Promise.withResolvers<void>();
+      setTimeout(delay.resolve, ANSWER_MS);
+      await delay.promise;
+      return answer();
+    });
+    const secrets = createSecrets(transport, options);
+    return { transport, owner: track(secrets.get(SECRET)), joined: track(secrets.get(SECRET)) };
+  }
+
+  it('wakes as soon as the answer lands with notifyWaiters', async () => {
+    const { transport, owner, joined } = concurrent(() => ok(), { notifyWaiters: true });
+    await vi.advanceTimersByTimeAsync(ANSWER_MS + 1);
+    expect(owner.state.settled).toBe(true);
+    expect(joined.state.settled).toBe(true);
+    expect(await joined.promise).toBe('ae-token');
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('wakes on a failed answer too, failing at once like the owner', async () => {
+    const { transport, owner, joined } = concurrent(() => unavailable(), { notifyWaiters: true });
+    await vi.advanceTimersByTimeAsync(ANSWER_MS + 1);
+    expect(owner.state.settled).toBe(true);
+    expect(joined.state.settled).toBe(true);
+    await expect(joined.promise).rejects.toMatchObject({
+      reason: 'unavailable',
+      code: 'upstream_unavailable',
+    });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('without notifyWaiters sees the answer only on its next poll, as a Worker must', async () => {
+    const { transport, owner, joined } = concurrent(() => ok());
+    await vi.advanceTimersByTimeAsync(ANSWER_MS + 1);
+    expect(owner.state.settled).toBe(true);
+    expect(joined.state.settled).toBe(false);
+    // The second poll ends 25 + 50 ms after the read began.
+    await vi.advanceTimersByTimeAsync(POLL_START_MS * 3 - ANSWER_MS);
+    expect(joined.state.settled).toBe(true);
+    expect(await joined.promise).toBe('ae-token');
+    expect(transport).toHaveBeenCalledTimes(1);
   });
 });

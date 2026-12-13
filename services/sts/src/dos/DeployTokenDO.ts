@@ -51,6 +51,7 @@ import {
   DEPLOY_TOKEN_DELETE_RETRY_MS,
   DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
   DEPLOY_TOKEN_MINT_BUDGET_MS,
+  DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
   DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
   DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK,
   DEPLOY_TOKEN_ROW_RETENTION_MS,
@@ -162,6 +163,14 @@ const UNAVAILABLE = {
 /** Every token STS mints in `environment` carries this name prefix; the sweep matches on it. */
 export function deployTokenNamePrefix(environment: string): string {
   return `sts-${environment}-`;
+}
+
+/**
+ * The alarm time for row-expiry pruning: the earliest due time rounded up to the prune
+ * cadence, so rows ending seconds apart share one prune alarm instead of one each.
+ */
+export function coalescedRowPruneAt(earliest: number): number {
+  return Math.ceil(earliest / DEPLOY_TOKEN_PRUNE_INTERVAL_MS) * DEPLOY_TOKEN_PRUNE_INTERVAL_MS;
 }
 
 /**
@@ -934,11 +943,23 @@ export class DeployTokenDO extends DurableObject<Env> {
       .run();
     await this.#endInterruptedCreations(now);
     await this.#checkWindowsIfDue(now);
+    // Owed deletions run concurrently: at most `DEPLOY_TOKEN_DELETES_PER_ALARM` distinct
+    // token ids, each deduplicated by `#deleting` in `#deleteOnce` and acting on its own
+    // row. The batch starts only when no credential hold and no Cloudflare 429 wait
+    // forbids a call; a 401 or 429 any deletion earns sets that wait, and the sweep
+    // work below then makes no Cloudflare call this alarm, as before.
     const owed = this.#owedDeletions(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM);
-    for (const row of owed) {
-      if (this.#credentialHeld(Date.now())) break;
-      if (row.tokenId !== null) await this.#deleteOnce(row.tokenId);
+    const owedIds = owed.flatMap(row => (row.tokenId === null ? [] : [row.tokenId]));
+    if (
+      owedIds.length > 0 &&
+      !this.#credentialHeld(Date.now()) &&
+      Date.now() >= this.#cloudflareResumeAt()
+    ) {
+      await Promise.all(owedIds.map(tokenId => this.#deleteOnce(tokenId)));
     }
+    // The sweep retries and the sweep itself also gate on `#cloudflareResumeAt()`, so a
+    // hold any deletion just earned stops sweep work here too, with the sweep deferred
+    // to the resume time by `#sweepIfDue` as before.
     const retried = await this.#retrySweepDeletions(DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length);
     await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
     now = Date.now();
@@ -1240,8 +1261,13 @@ export class DeployTokenDO extends DurableObject<Env> {
   #noteFailure(failure: { credentialRefused: boolean; retryAfterMs: number | null }): void {
     if (failure.credentialRefused) {
       this.#credential.invalidate();
-      const holdMs =
-        this.#credentialHold.holdMs === 0
+      // One refusal episode doubles the hold once: concurrent deletions refused in the
+      // same alarm all note the same episode, and must not multiply the backoff per row.
+      // A refusal after the hold expired starts the next doubling from the stored hold.
+      const alreadyHeld = Date.now() < this.#credentialHold.until;
+      const holdMs = alreadyHeld
+        ? this.#credentialHold.holdMs
+        : this.#credentialHold.holdMs === 0
           ? DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS
           : Math.min(DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS, this.#credentialHold.holdMs * 2);
       this.#credentialHold = { until: Date.now() + holdMs, holdMs };
@@ -2143,7 +2169,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       .from(schema.deployToken)
       .where(prunable)
       .get();
-    return row === undefined || row.end === null ? null : row.end + DEPLOY_TOKEN_ROW_RETENTION_MS;
+    if (row === undefined || row.end === null) return null;
+    // Coalesce onto the prune cadence: a wave of rows ending seconds apart is pruned by
+    // the one alarm at the next cadence boundary instead of a 1 Hz alarm per row. An
+    // overdue boundary is already past, and `#scheduleAlarm`'s floor fires it at once.
+    return coalescedRowPruneAt(row.end + DEPLOY_TOKEN_ROW_RETENTION_MS);
   }
 
   /** The earliest budget end of a `pending` row no creation of this instance holds, or null. */
@@ -2203,7 +2233,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     let target = this.#audit.nextAlarmAt(now, failed) ?? Number.POSITIVE_INFINITY;
     const [nextDeletion] = this.#owedDeletions(Number.MAX_SAFE_INTEGER, 1);
     if (nextDeletion !== undefined) {
-      const due = Math.max(nextDeletion.deleteRetryAt ?? now, this.#credentialHold.until);
+      const due = Math.max(nextDeletion.deleteRetryAt ?? now, this.#cloudflareResumeAt());
       target = Math.min(
         target,
         afterAlarm ? Math.max(due, now + DEPLOY_TOKEN_DELETE_RETRY_MS) : due

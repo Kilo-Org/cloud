@@ -7,6 +7,7 @@ import {
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { GITHUB_APP_TOKEN_EXPIRY_TOLERANCE_MS, GITHUB_FETCH_TIMEOUT_MS } from '../constants';
+import { fetchWithTimeout } from '../fetch-timeout';
 
 /** https://docs.github.com/en/rest */
 export const GITHUB_API_BASE = 'https://api.github.com';
@@ -283,13 +284,17 @@ export class GithubAppTokens {
     if (init?.body !== undefined) headers.set('content-type', 'application/json');
     let response: Response;
     try {
-      response = await this.#fetch(`${this.#baseUrl}${path}`, {
-        method: init?.method ?? 'GET',
-        headers,
-        body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-        redirect: 'manual',
-        signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        this.#fetch,
+        `${this.#baseUrl}${path}`,
+        {
+          method: init?.method ?? 'GET',
+          headers,
+          body: init?.body === undefined ? undefined : JSON.stringify(init.body),
+          redirect: 'manual',
+        },
+        GITHUB_FETCH_TIMEOUT_MS
+      );
     } catch (error) {
       const timedOut = error instanceof Error && error.name === 'TimeoutError';
       throw new GithubTransportError(
@@ -529,12 +534,16 @@ export class GithubAppTokens {
       headers.set(RELAY_AUTHORIZATION_HEADER, `Bearer ${relayToken}`);
     }
     try {
-      const response = await this.#fetch(`${this.#baseUrl}/installation/token`, {
-        method: 'DELETE',
-        headers,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(GITHUB_FETCH_TIMEOUT_MS),
-      });
+      const response = await fetchWithTimeout(
+        this.#fetch,
+        `${this.#baseUrl}/installation/token`,
+        {
+          method: 'DELETE',
+          headers,
+          redirect: 'manual',
+        },
+        GITHUB_FETCH_TIMEOUT_MS
+      );
       if (response.status === 401 && relayToken !== null && this.#isRelayRefusal(response)) {
         this.#relayAuth?.invalidate(relayToken);
       }

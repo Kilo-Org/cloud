@@ -32,6 +32,7 @@ import {
   WEBHOOK_MERGE_WINDOW_MS,
 } from '../constants';
 import { createEncryptionKey, importSealKey } from '../crypto/aes';
+import { sha256Base64Url } from '../crypto/hash';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/refresher-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
@@ -192,6 +193,18 @@ export class RefresherDO extends DurableObject<Env> {
   /** The policy hash this instance has reconciled (its audit row committed); null until it has. */
   #policyReconciledHash: string | null = null;
   #lastInventory: string | null = null;
+  /** True only when `#lastInventory` and `#cachedDuplicateCount` cover the current folder copies and their audit row committed. */
+  #inventoryCurrent = false;
+  #cachedDuplicateCount: number | null = null;
+  /**
+   * The last successful push per workload: its policy hash, the ETag the bundle object
+   * stored for it, and a signature of the resolved content. An identical next push
+   * touches the row instead of transferring the secrets again.
+   */
+  readonly #lastPushedBundle = new Map<
+    string,
+    { policyHash: string; etag: string; contentSignature: string }
+  >();
   /** The historical index's floor, read or stamped once per object lifetime. */
   #knownWorkloadsFloor: number | null = null;
   /** Workloads whose index marker this object lifetime has already seen or written. */
@@ -575,7 +588,24 @@ export class RefresherDO extends DurableObject<Env> {
       });
       ci = storedCi(stored, true);
     }
-    if (ciFailure === null) await this.#reportDuplicateValues(copies.values());
+    // An all-unchanged complete read cannot change the duplicate inventory once the current
+    // copies have been scanned and audited: emit the cached count log for the 15-minute
+    // alert without rescanning every secret. Any folder change, `/ci` failure, or failed
+    // audit append clears `#inventoryCurrent` so the next complete read scans and retries.
+    const allUnchanged = reads.every(([, outcome]) => outcome.status === 'unchanged');
+    if (!allUnchanged || ciFailure !== null) {
+      this.#inventoryCurrent = false;
+    }
+    if (ciFailure === null) {
+      if (allUnchanged && this.#inventoryCurrent && this.#cachedDuplicateCount !== null) {
+        console.info('sts: manager duplicate values', {
+          environment: this.#config.environment,
+          count: this.#cachedDuplicateCount,
+        });
+      } else {
+        await this.#reportDuplicateValues(copies.values());
+      }
+    }
     return {
       status: 'ok',
       view: {
@@ -637,14 +667,21 @@ export class RefresherDO extends DurableObject<Env> {
     const environment = this.#config.environment;
     console.info('sts: manager duplicate values', { environment, count: inventory.groups.length });
     const signature = JSON.stringify(inventory);
-    if (signature === this.#lastInventory) return;
+    if (signature === this.#lastInventory) {
+      this.#cachedDuplicateCount = inventory.groups.length;
+      this.#inventoryCurrent = true;
+      return;
+    }
     try {
       await this.#audit.append(
         this.#stream,
         managerDuplicateValuesEvent({ environment, ...inventory })
       );
       this.#lastInventory = signature;
+      this.#cachedDuplicateCount = inventory.groups.length;
+      this.#inventoryCurrent = true;
     } catch (error) {
+      this.#inventoryCurrent = false;
       console.error('sts: duplicate-value audit append failed', { reason: errorName(error) });
     }
   }
@@ -715,14 +752,72 @@ export class RefresherDO extends DurableObject<Env> {
           this.ctx.storage.kv.delete(emptyPushedKey);
         }
         try {
-          const status = await withCallScope({ deadlineAt }, async () => {
-            const { status } = await plainRpcResult(
-              getBundleStub(this.env, this.#config, policy.workload, {
-                retry: stubRetryForDeadline(deadlineAt),
-              }).putBundleV2(bundle)
-            );
-            return status;
+          const stub = getBundleStub(this.env, this.#config, policy.workload, {
+            retry: stubRetryForDeadline(deadlineAt),
           });
+          // Identical resolved content under the same policy hash: touch the stored row
+          // instead of transferring the secrets again. A `miss`, or any RPC error from
+          // an older bundle object that has no `touchBundleV2` yet (mixed-version
+          // rollout), falls through to the full push below.
+          // Store only a SHA-256 digest of the resolved content — never retain plaintext secret
+          // values in memory across refresh cycles.
+          const contentSignature = await sha256Base64Url(
+            JSON.stringify({
+              secrets: bundle.secrets,
+              missing: bundle.missing,
+            })
+          );
+          const lastPushed = this.#lastPushedBundle.get(policy.workload);
+          let status: string | undefined;
+          let storedEtag: string | undefined;
+          let touchFailed = false;
+          if (
+            lastPushed !== undefined &&
+            lastPushed.policyHash === bundle.policyHash &&
+            lastPushed.contentSignature === contentSignature
+          ) {
+            try {
+              const touch = await withCallScope({ deadlineAt }, async () =>
+                plainRpcResult(
+                  stub.touchBundleV2({
+                    workload: bundle.workload,
+                    expectedPolicyHash: lastPushed.policyHash,
+                    expectedEtag: lastPushed.etag,
+                    generation: bundle.generation,
+                    fetchedAt: bundle.fetchedAt,
+                    stale: bundle.stale,
+                  })
+                )
+              );
+              if (touch.status === 'ok') {
+                status = 'stored';
+                storedEtag = lastPushed.etag;
+              }
+            } catch {
+              // Older bundle object or a failed touch RPC: recreate the stub (per Cloudflare's
+              // DO stub contract) before falling back to the full push.
+              touchFailed = true;
+            }
+          }
+          if (status === undefined) {
+            const pushStub = touchFailed
+              ? getBundleStub(this.env, this.#config, policy.workload, {
+                  retry: stubRetryForDeadline(deadlineAt),
+                })
+              : stub;
+            const pushed = await withCallScope({ deadlineAt }, async () =>
+              plainRpcResult(pushStub.putBundleV2(bundle))
+            );
+            status = pushed.status;
+            if (pushed.status === 'stored') storedEtag = pushed.etag;
+          }
+          if (status === 'stored' && storedEtag !== undefined) {
+            this.#lastPushedBundle.set(policy.workload, {
+              policyHash: bundle.policyHash,
+              etag: storedEtag,
+              contentSignature,
+            });
+          }
           if (policy.secrets.length === 0 && status === 'stored') {
             this.ctx.storage.kv.put(emptyPushedKey, bundle.policyHash);
           }

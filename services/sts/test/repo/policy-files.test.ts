@@ -3,9 +3,10 @@ import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
-import { loadPolicies, parsePolicySources } from '../../src/policy/load';
+import { loadPolicies, loadPolicyDocuments, parsePolicySources } from '../../src/policy/load';
 import { PolicySchema, PolicySnapshotSchema, policyFileProblems } from '../../src/policy/schema';
 import {
   policyFileNames,
@@ -197,6 +198,198 @@ describe('policy files', () => {
       'NEXT_PUBLIC_ALIAS_KEY',
       'NEXT_PUBLIC_ALIAS_VALUE',
     ]);
+  });
+});
+
+describe('lazy policy index', () => {
+  it('matches the eager index for every workload, environment and issuer', async () => {
+    const eager = loadPolicies(shippedPolicySources());
+    const lazy = loadPolicyDocuments(compiledPolicies as Record<string, unknown>, {
+      lazy: true,
+    });
+    const workloads = eager.all().map(policy => policy.workload);
+    for (const workload of workloads) {
+      expect(lazy.has(workload)).toBe(true);
+      for (const environment of ['development', 'production'] as const) {
+        expect(lazy.get(environment, workload)).toEqual(eager.get(environment, workload));
+        expect(await lazy.workloadHash(environment, workload)).toBe(
+          await eager.workloadHash(environment, workload)
+        );
+      }
+    }
+    expect(lazy.has('no-such-workload')).toBe(false);
+    expect(lazy.get('production', 'no-such-workload')).toBeNull();
+
+    // Fast raw-issuer lookup deep-equals filtering the fully validated policies.
+    const issuers = new Set<string>([
+      'https://unknown.example/tenant',
+      'https://oidc.vercel.com/no-such-team',
+      'https://token.actions.githubusercontent.com',
+      'https://accounts.google.com',
+    ]);
+    for (const policy of eager.all()) {
+      const issuer = issuerForPolicyIdentity(policy.identity);
+      if (issuer !== null) issuers.add(issuer);
+    }
+    for (const issuer of issuers) {
+      expect(lazy.byIssuer(issuer)).toEqual(
+        eager.all().filter(policy => issuerForPolicyIdentity(policy.identity) === issuer)
+      );
+    }
+
+    expect(lazy.all()).toEqual(eager.all());
+    for (const environment of ['development', 'production'] as const) {
+      expect(lazy.forEnvironment(environment)).toEqual(eager.forEnvironment(environment));
+      expect(lazy.snapshot(environment)).toEqual(eager.snapshot(environment));
+      expect(await lazy.hash(environment)).toBe(await eager.hash(environment));
+    }
+  });
+
+  it('validates only the files a lookup reads on a cold lazy index', () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const files = Object.keys(documents).sort();
+    const poisonedFile = files[0] as string;
+    const otherWorkload = (files[1] as string).replace(/\.yaml$/, '');
+    const poisoned: Record<string, unknown> = {
+      ...documents,
+      [poisonedFile]: { ...(documents[poisonedFile] as Record<string, unknown>), secrets: 42 },
+    };
+    const lazy = loadPolicyDocuments(poisoned, { lazy: true });
+
+    // An unrelated workload still serves, and an unknown issuer matches nothing,
+    // without the poisoned file ever being parsed.
+    expect(lazy.has(otherWorkload)).toBe(true);
+    expect(() => lazy.get('production', otherWorkload)).not.toThrow();
+    expect(lazy.byIssuer('https://unknown.example/tenant')).toEqual([]);
+
+    const poisonedWorkload = poisonedFile.replace(/\.yaml$/, '');
+    expect(() => lazy.has(poisonedWorkload)).toThrow(/does not match the policy schema/);
+    expect(() => lazy.all()).toThrow(/does not match the policy schema/);
+  });
+
+  it('serves a cold verifier from the lazy issuer lookup without parsing other files', async () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const files = Object.keys(documents).sort();
+    const poisonedFile = files[0] as string;
+    const poisoned: Record<string, unknown> = {
+      ...documents,
+      [poisonedFile]: { ...(documents[poisonedFile] as Record<string, unknown>), secrets: 42 },
+    };
+    const lazy = loadPolicyDocuments(poisoned, { lazy: true });
+    const verifier = new IdentityVerifier({
+      environment: 'production',
+      audience: 'https://sts.example',
+      fetch: async () => {
+        throw new Error('must not fetch for an unknown issuer');
+      },
+      policiesForIssuer: issuer => lazy.byIssuer(issuer),
+    });
+    const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const token = `${segment({ alg: 'RS256', typ: 'JWT' })}.${segment({
+      iss: 'https://unknown.example/tenant',
+      sub: 'someone',
+    })}.signature`;
+    await expect(verifier.verify(token)).resolves.toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+  });
+
+  it('enforces cross-file invariants eagerly at construction even in lazy mode', () => {
+    const documents = compiledPolicies as Record<string, Record<string, unknown>>;
+    // 1. Duplicate identity binding
+    const webDoc = documents['web.yaml'];
+    expect(webDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'dup-web.yaml': { ...webDoc, workload: 'dup-web' },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/declare the same identity/);
+
+    // 2. Non-dedicated workload claiming a dedicated script tag (sts)
+    const deployDoc = documents['ci-deploy-sts.yaml'];
+    expect(deployDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'rogue-deploy.yaml': {
+            ...deployDoc,
+            workload: 'rogue-deploy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the sts script tag; only ci-deploy-sts may/);
+
+    // 3. Duplicate Cloudflare script tag across two policies
+    const o11yDoc = documents['o11y.yaml'];
+    expect(o11yDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'dup-tag-a.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-a',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+          'dup-tag-b.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-b',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker-2': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/map the same Cloudflare script tag/);
+
+    // 4. Deploy-token account cap overflow
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'cap-overflow.yaml': {
+            ...o11yDoc,
+            workload: 'cap-overflow',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: 1000 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/above the environment's share/);
+
+    // 5. Negative maxActive/maxPerRun falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'neg-cap.yaml': {
+            ...o11yDoc,
+            workload: 'neg-cap',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: -10 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
   });
 });
 

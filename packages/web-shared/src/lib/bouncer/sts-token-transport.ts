@@ -191,6 +191,9 @@ export function connectBouncerSts(options: {
       stsUrl: options.stsIssuer,
       getIdentityToken,
       fetch: countingFetch,
+      // Every token is for audience `bouncer`, one per STS call, so a batch window only delays a
+      // cold mint; reads of one synchronous run still share the attempt and its identity step.
+      batchWindowMs: 0,
     }),
     exchangeReady,
     skipJitter,

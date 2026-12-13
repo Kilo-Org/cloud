@@ -500,6 +500,23 @@ function utsTrustFor(uts: {
 }
 
 /**
+ * The STS key set of one source in this isolate. Verifiers built from the same `jwks` object (as
+ * every default `httpJwksSource(issuer)` for one issuer is) share one cache: one fetch, one
+ * unknown-`kid` cooldown and one background refresh. Audience, issuer, scope and claims checks
+ * stay per verifier; the cache holds only the issuer's public keys.
+ */
+const stsKeySets = new WeakMap<JwksSource, KeySetCache>();
+
+function stsKeySetFor(jwks: JwksSource): KeySetCache {
+  let keySet = stsKeySets.get(jwks);
+  if (keySet === undefined) {
+    keySet = createKeySetCache(jwks, 'sts');
+    stsKeySets.set(jwks, keySet);
+  }
+  return keySet;
+}
+
+/**
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
  */
@@ -514,7 +531,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       : {
           kind: 'sts',
           issuer: config.sts.issuer,
-          keySet: createKeySetCache(config.sts.jwks, 'sts'),
+          keySet: stsKeySetFor(config.sts.jwks),
           scopeRegistry: config.sts.scopeRegistry ?? STS_SCOPE_REGISTRY,
         };
   const uts: UtsIssuer | null = (() => {

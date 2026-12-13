@@ -1,4 +1,4 @@
-import { SecretUnavailableError, type Secrets } from '@kilocode/secrets-client';
+import { SecretUnavailableError, type Secrets, type SecretsValues } from '@kilocode/secrets-client';
 import { LOCAL_STS_ISSUER, STS_ISSUERS, type BundleResult } from '@kilocode/sts-contracts';
 import { getCache } from '@vercel/functions';
 import { vercelIdentity } from '@kilocode/service-token-client/vercel';
@@ -145,6 +145,73 @@ describe('createStsSecretReader', () => {
       }
     );
     expect(secrets.get).not.toHaveBeenCalled();
+  });
+
+  it('serves a later snapshot of the checked bundle version from the requested names alone', async () => {
+    const getMany = jest
+      .fn<Promise<SecretsValues>, Parameters<Secrets['getMany']>>()
+      .mockResolvedValueOnce(
+        bundleValues('"etag-checked"', { REQUIRED_NAME: 'required', FIRST_HALF: 'first' })
+      )
+      .mockResolvedValueOnce(
+        bundleValues('"etag-checked"', { FIRST_HALF: 'first' }, ['ABSENT_NAME'])
+      );
+    const secrets: Secrets = { get: jest.fn(), getMany };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const { readMany } = read;
+
+    await expect(readMany(['FIRST_HALF'])).resolves.toEqual({
+      values: { FIRST_HALF: 'first' },
+      missing: new Set(),
+    });
+    expect(getMany).toHaveBeenNthCalledWith(1, ['REQUIRED_NAME', 'FIRST_HALF'], expect.anything());
+
+    // The optional name stays missing and the ungranted one stays in neither collection.
+    await expect(readMany(['FIRST_HALF', 'ABSENT_NAME', 'UNGRANTED_NAME'])).resolves.toEqual({
+      values: { FIRST_HALF: 'first' },
+      missing: new Set(['ABSENT_NAME']),
+    });
+    expect(getMany).toHaveBeenCalledTimes(2);
+    expect(getMany).toHaveBeenNthCalledWith(
+      2,
+      ['FIRST_HALF', 'ABSENT_NAME', 'UNGRANTED_NAME'],
+      expect.anything()
+    );
+  });
+
+  it('checks the required names again when a snapshot read meets another bundle version', async () => {
+    const versions = [
+      bundleValues('"etag-old"', { REQUIRED_NAME: 'required', FIRST_HALF: 'first' }),
+      // A rotation dropped the required value: the new version must not pass as checked.
+      bundleValues('"etag-new"', { FIRST_HALF: 'rotated' }, ['REQUIRED_NAME']),
+    ];
+    let version = 0;
+    const getMany = jest.fn(async () => versions[version]);
+    const secrets: Secrets = { get: jest.fn(), getMany };
+    const read = createStsSecretReader({
+      ...production,
+      createSecrets: () => secrets,
+      waitUntil: () => undefined,
+      requiredNames: new Set(['REQUIRED_NAME']),
+    });
+    const { readMany } = read;
+
+    await expect(readMany(['FIRST_HALF'])).resolves.toMatchObject({
+      values: { FIRST_HALF: 'first' },
+    });
+    version = 1;
+    await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({
+      reason: 'missing',
+      message: expect.stringContaining('REQUIRED_NAME'),
+    });
+    // The fast read of the requested name, then one full read of the new version.
+    expect(getMany).toHaveBeenCalledTimes(3);
+    expect(getMany).toHaveBeenLastCalledWith(['REQUIRED_NAME', 'FIRST_HALF'], expect.anything());
   });
 
   it('refuses a snapshot read whose bundle marks a required name missing', async () => {

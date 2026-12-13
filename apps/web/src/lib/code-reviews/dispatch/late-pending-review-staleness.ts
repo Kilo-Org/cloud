@@ -339,7 +339,9 @@ export async function dropStaleLateReservations<T extends LateReviewReservation>
 
   for (const check of checks) {
     if (check.headStatus.status !== 'unknown') continue;
-    // Countable per review: this row is dispatched without a confirmed head.
+    // Countable per review: the head check was inconclusive. This is not a
+    // dispatch count; `code_review.dispatch_outcome` counts successful
+    // dispatches.
     logExceptInTest(
       JSON.stringify({
         event: 'code_review.late_review_head_unknown',

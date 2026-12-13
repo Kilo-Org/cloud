@@ -271,6 +271,59 @@ describe('project-bound GitLab webhook reviews', () => {
     );
   });
 
+  it.each(['retried', 'already_in_flight'] as const)(
+    'withholds the review id on a reopen restart when the stored instance differs (%s)',
+    async outcome => {
+      mockFindExistingReview.mockResolvedValue({
+        id: 'review-1',
+        status: 'cancelled',
+        terminal_reason: 'pull_request_closed',
+        session_id: null,
+        gitlab_instance_url: 'https://other.example.com',
+      });
+      mockRetryFailedCodeReview.mockResolvedValue({ outcome });
+      mockFetchGitLabMergeRequest.mockResolvedValue(provider);
+      const reopenPayload: MergeRequestPayload = {
+        ...payload,
+        object_attributes: { ...payload.object_attributes, action: 'reopen' },
+      };
+
+      const response = await handleMergeRequestCodeReview(reopenPayload, row, binding);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review restarted for this commit',
+      });
+    }
+  );
+
+  it.each(['retried', 'already_in_flight'] as const)(
+    'returns the review id on a reopen restart when the binding instance matches (%s)',
+    async outcome => {
+      mockFindExistingReview.mockResolvedValue({
+        id: 'review-1',
+        status: 'cancelled',
+        terminal_reason: 'pull_request_closed',
+        session_id: null,
+        gitlab_instance_url: instanceUrl,
+      });
+      mockRetryFailedCodeReview.mockResolvedValue({ outcome });
+      mockFetchGitLabMergeRequest.mockResolvedValue(provider);
+      const reopenPayload: MergeRequestPayload = {
+        ...payload,
+        object_attributes: { ...payload.object_attributes, action: 'reopen' },
+      };
+
+      const response = await handleMergeRequestCodeReview(reopenPayload, row, binding);
+
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review restarted for this commit',
+        reviewId: 'review-1',
+      });
+    }
+  );
+
   async function insertLegacyReview(legacyInstance: string, projectId: number, headSha: string) {
     const user = await insertTestUser();
     const [storedIntegration] = await db
@@ -704,35 +757,37 @@ describe('handleMergeRequestCodeReview', () => {
     expect(mockLogAutomatedReviewAdmissionSkipped).not.toHaveBeenCalled();
   });
 
-  it('restarts a review cancelled when its merge request closed unmerged', async () => {
-    mockGetBotUserId.mockResolvedValue('bot-user-1');
-    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
-    mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
-    mockFindExistingReview.mockResolvedValue({
-      id: 'review-1',
-      status: 'cancelled',
-      terminal_reason: 'pull_request_closed',
-      session_id: null,
-      gitlab_instance_url: 'https://gitlab.com',
-    });
-    mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'retried' });
-    const payload = mergeRequestPayload();
-    payload.object_attributes = { ...payload.object_attributes, action: 'reopen' };
+  it.each(['retried', 'already_in_flight'] as const)(
+    'restarts a review cancelled when its merge request closed unmerged, without identifiers for a legacy webhook (%s)',
+    async outcome => {
+      mockGetBotUserId.mockResolvedValue('bot-user-1');
+      mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, projectSelected: true });
+      mockReadAutomatedReviewAdmission.mockResolvedValue('admitted');
+      mockFindExistingReview.mockResolvedValue({
+        id: 'review-1',
+        status: 'cancelled',
+        terminal_reason: 'pull_request_closed',
+        session_id: null,
+        gitlab_instance_url: 'https://gitlab.com',
+      });
+      mockRetryFailedCodeReview.mockResolvedValue({ outcome });
+      const payload = mergeRequestPayload();
+      payload.object_attributes = { ...payload.object_attributes, action: 'reopen' };
 
-    const response = await handleMergeRequestCodeReview(payload, platformIntegration());
+      const response = await handleMergeRequestCodeReview(payload, platformIntegration());
 
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({
-      message: 'Review restarted for this commit',
-      reviewId: 'review-1',
-    });
-    expect(mockRetryFailedCodeReview).toHaveBeenCalledWith({
-      review: expect.objectContaining({ id: 'review-1' }),
-      owner: expect.anything(),
-      retryReason: 'pull_request_reopened',
-    });
-    expect(mockCreateCodeReview).not.toHaveBeenCalled();
-  });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({
+        message: 'Review restarted for this commit',
+      });
+      expect(mockRetryFailedCodeReview).toHaveBeenCalledWith({
+        review: expect.objectContaining({ id: 'review-1' }),
+        owner: expect.anything(),
+        retryReason: 'pull_request_reopened',
+      });
+      expect(mockCreateCodeReview).not.toHaveBeenCalled();
+    }
+  );
 
   it('does not restart a closed review for a non-reopen update', async () => {
     mockGetBotUserId.mockResolvedValue('bot-user-1');

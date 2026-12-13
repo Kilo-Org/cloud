@@ -397,8 +397,11 @@ export async function handlePullRequestCodeReview(
             canRestart = currentReviewType === 'council';
             if (!canRestart) {
               logExceptInTest(
-                'A council review closed with its pull request is no longer selected',
-                { reviewId: existingReview.id }
+                JSON.stringify({
+                  event: 'code_review.reopen_restart_skipped',
+                  platform: 'github',
+                  outcome: 'review_type_not_selected',
+                })
               );
             }
           }
@@ -420,10 +423,13 @@ export async function handlePullRequestCodeReview(
               { status: 200 }
             );
           }
-          logExceptInTest('A review closed with its pull request was not restarted', {
-            reviewId: existingReview.id,
-            outcome: retry.outcome,
-          });
+          logExceptInTest(
+            JSON.stringify({
+              event: 'code_review.reopen_restart_skipped',
+              platform: 'github',
+              outcome: retry.outcome,
+            })
+          );
         }
       }
 

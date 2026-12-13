@@ -515,15 +515,26 @@ export async function handleMergeRequestCodeReview(
             reviewId: existingReview.id,
             action: mr.action,
           });
+          // A legacy shared-token webhook has no verified project binding, and a
+          // mismatched instance cannot prove the row belongs to this project.
+          // Both withhold the review identifier from the response.
+          const canReturnIdentifiers =
+            binding !== undefined && existingReview.gitlab_instance_url === binding.instanceUrl;
           return NextResponse.json(
-            { message: 'Review restarted for this commit', reviewId: existingReview.id },
+            {
+              message: 'Review restarted for this commit',
+              ...(canReturnIdentifiers ? { reviewId: existingReview.id } : {}),
+            },
             { status: 200 }
           );
         }
-        logExceptInTest('A review closed with its merge request was not restarted', {
-          reviewId: existingReview.id,
-          outcome: retry.outcome,
-        });
+        logExceptInTest(
+          JSON.stringify({
+            event: 'code_review.reopen_restart_skipped',
+            platform: 'gitlab',
+            outcome: retry.outcome,
+          })
+        );
       }
 
       if (!binding || existingReview.gitlab_instance_url !== binding.instanceUrl) {

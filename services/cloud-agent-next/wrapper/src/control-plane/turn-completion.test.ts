@@ -4,6 +4,8 @@ import {
   type BackgroundActivityInventory,
   type BackgroundJob,
 } from '../../../src/shared/background-activity.js';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
+import { createControlDiagnostics } from '../control/diagnostics.js';
 import { DrainSessionError } from '../kilo-api.js';
 import type { Harness } from './harness.js';
 import type { PendingPrompt, TurnKiloRuntime } from './turn.js';
@@ -31,11 +33,13 @@ function inventory(
 function fixture(
   drain: NonNullable<Harness['drainSession']>,
   readInventory: (signal: AbortSignal) => Promise<BackgroundActivityInventory> = async () =>
-    inventory()
+    inventory(),
+  options: { reads?: boolean; diagnostic?: ControlDiagnosticReporter } = {}
 ) {
   const timers: Array<{ ms: number; handler(): void; cancelled: boolean }> = [];
   const outcomes: Array<{ status: string; reason?: string }> = [];
   const diagnostics: string[] = [];
+  const structured: Array<{ event: string; fields: Record<string, unknown> }> = [];
   const warnings: string[] = [];
   const interrupts: Array<{ client: Harness; nativeRuntimeId: string }> = [];
   const inventoryReads: AbortSignal[] = [];
@@ -63,13 +67,21 @@ function fixture(
         });
       return result;
     },
-    reads: {
-      async getBackgroundActivity(_sessionId: string, _directory: string, signal: AbortSignal) {
-        events.push('read');
-        inventoryReads.push(signal);
-        return readInventory(signal);
-      },
-    },
+    ...(options.reads === false
+      ? {}
+      : {
+          reads: {
+            async getBackgroundActivity(
+              _sessionId: string,
+              _directory: string,
+              signal: AbortSignal
+            ) {
+              events.push('read');
+              inventoryReads.push(signal);
+              return readInventory(signal);
+            },
+          },
+        }),
     worktree: {
       async stopSessionProcesses(_directory: string, sessionId: string) {
         processStops.push(sessionId);
@@ -123,6 +135,10 @@ function fixture(
       finalizations++;
     },
     log: message => diagnostics.push(message),
+    diagnostic(event, fields) {
+      structured.push({ event, fields });
+      options.diagnostic?.(event, fields);
+    },
     warn: message => warnings.push(message),
     outcome(status, reason) {
       events.push('outcome');
@@ -139,6 +155,7 @@ function fixture(
     interrupts,
     outcomes,
     diagnostics,
+    structured,
     warnings,
     tokens,
     inventoryReads,
@@ -237,10 +254,169 @@ describe('completed assistant turn drain', () => {
     expect(line).not.toContain('private command');
     expect(line).not.toContain('private title');
     expect(line).not.toContain('private description');
+    // The uploaded record carries the same bounded fields and nothing else.
+    expect(h.structured).toEqual([
+      {
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          sessionId: 'workspace_test',
+          kiloSessionId: 'ses_test',
+          messageId: 'm1',
+          attemptId: 'attempt-1',
+          status: 'ok',
+          observation: 'best_effort',
+          runningJobs: 2,
+          shellJobs: 1,
+          subagentJobs: 1,
+          sessionsInTree: 2,
+          waits: 1,
+          atLimit: false,
+        },
+      },
+    ]);
     expect(h.events).toEqual(['read', 'interrupt', 'outcome']);
     expect(h.interrupts).toEqual([{ client: h.client, nativeRuntimeId: 'runtime' }]);
     expect(h.processStops).toEqual([]);
     expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    h.completion.dispose();
+  });
+
+  it('uploads the inventory as one control-log batch record', async () => {
+    const shell: BackgroundJob = {
+      kind: 'shell',
+      id: 'job_shell',
+      sessionID: 'ses_test',
+      status: 'running',
+      title: 'private title',
+      command: 'private command',
+      shellID: 'shell_1',
+      time: { started: 1 },
+    };
+    const bodies: string[] = [];
+    const diagnostics = createControlDiagnostics({
+      uploadUrl: 'https://control.example/sandbox-logs/a/b/c',
+      uploadGrant: 'grant',
+      fetch: (_url, init) => {
+        bodies.push(typeof init.body === 'string' ? init.body : '');
+        return Promise.resolve(new Response(null, { status: 204 }));
+      },
+    });
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () => inventory({ jobs: [shell] }),
+      { diagnostic: diagnostics.onDiagnostic }
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    await diagnostics.flush();
+    expect(bodies).toHaveLength(1);
+    const batch = JSON.parse(bodies[0] ?? '{}') as {
+      records: Array<{ event: string; fields: Record<string, unknown> }>;
+    };
+    expect(batch.records).toHaveLength(1);
+    expect(batch.records[0]?.event).toBe('session.execution');
+    expect(batch.records[0]?.fields).toEqual({
+      phase: 'background_inventory',
+      sessionId: 'workspace_test',
+      kiloSessionId: 'ses_test',
+      messageId: 'm1',
+      attemptId: 'attempt-1',
+      status: 'ok',
+      observation: 'best_effort',
+      runningJobs: 1,
+      shellJobs: 1,
+      subagentJobs: 0,
+      sessionsInTree: 1,
+      waits: 0,
+      atLimit: false,
+    });
+    const body = bodies[0] ?? '';
+    expect(body).not.toContain('private title');
+    expect(body).not.toContain('private command');
+    h.completion.dispose();
+  });
+
+  it('emits an unavailable inventory record without a background reader', async () => {
+    const h = fixture(() => new Promise(() => undefined), undefined, { reads: false });
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.structured).toEqual([
+      {
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          sessionId: 'workspace_test',
+          kiloSessionId: 'ses_test',
+          messageId: 'm1',
+          attemptId: 'attempt-1',
+          status: 'unavailable',
+        },
+      },
+    ]);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    h.completion.dispose();
+  });
+
+  it('emits an error inventory record without exception text', async () => {
+    const sensitive = 'Unexpected token at position 3: "private prompt text"';
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () => {
+        throw new Error(sensitive);
+      }
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.structured).toEqual([
+      {
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          sessionId: 'workspace_test',
+          kiloSessionId: 'ses_test',
+          messageId: 'm1',
+          attemptId: 'attempt-1',
+          status: 'error',
+          errorKind: 'rejected',
+        },
+      },
+    ]);
+    expect(JSON.stringify(h.structured)).not.toContain('Unexpected token');
+    expect(JSON.stringify(h.structured)).not.toContain('private prompt text');
+    h.completion.dispose();
+  });
+
+  it('emits a timeout inventory record when the read exceeds its bound', async () => {
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () => new Promise<BackgroundActivityInventory>(() => undefined)
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    h.fire(QUIET_DRAIN_INVENTORY_TIMEOUT_MS);
+    await settle();
+    expect(h.structured).toEqual([
+      {
+        event: 'session.execution',
+        fields: {
+          phase: 'background_inventory',
+          sessionId: 'workspace_test',
+          kiloSessionId: 'ses_test',
+          messageId: 'm1',
+          attemptId: 'attempt-1',
+          status: 'timeout',
+        },
+      },
+    ]);
     h.completion.dispose();
   });
 

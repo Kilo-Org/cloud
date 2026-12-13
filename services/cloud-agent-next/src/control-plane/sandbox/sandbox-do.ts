@@ -355,14 +355,7 @@ import {
 } from './scope-grants.js';
 import { buildFrameEnv } from './frame-env.js';
 import { readRepositoryLaunch } from './repository-launch.js';
-import {
-  failPendingWorkspaceRestore,
-  failWorkspaceRestoreRoutes,
-  failWorkspaceSnapshotStart,
-  workspaceSnapshotFailureDetail,
-  type WorkspaceSnapshotFailureReason,
-} from './snapshot-start.js';
-import { type SnapshotStartFailureReason } from '../../sandbox-control/snapshots.js';
+import { failPendingWorkspaceRestore, failWorkspaceRestoreRoutes } from './snapshot-start.js';
 import {
   environmentReferenceSchema,
   type SessionEnvironmentReference,
@@ -818,29 +811,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allocation: () => this.readAllocation(),
       peerFor: (ownerId, sessionId, options) => this.sessionPeerFor(ownerId, sessionId, options),
     }),
-    launch: {
-      ...createLaunchState(),
-      reconcile: (): Promise<void> =>
-        reconcileLaunch(this.platform, this.ctx.storage, this.db, this.owners),
-      ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
-      failPendingRestore: (
-        state: AllocationState,
-        reason: SnapshotStartFailureReason
-      ): Promise<boolean> =>
-        failPendingWorkspaceRestore(this.platform, this.db, this.owners, state, reason),
-      failSnapshotStart: (
-        allocationId: string,
-        reason: WorkspaceSnapshotFailureReason
-      ): Promise<void> =>
-        failWorkspaceSnapshotStart(
-          this.platform,
-          this.db,
-          this.owners,
-          allocationId,
-          reason,
-          workspaceSnapshotFailureDetail(reason)
-        ),
-    },
+    launch: createLaunchState(),
     stop: createWorkspaceStopState(this.ctx.storage),
     prepare: createWorkspacePrepareState(this.db),
     lease: createWorkspaceLeaseState(this.ctx.storage.kv, input => this.computeAdmissionFor(input)),

@@ -67,6 +67,12 @@ import { getPgDb } from '../../db/pg.js';
 import { serveTransferGrant } from './transfer-grants.js';
 import { type ProviderHelloAdmission, type ProviderHelloDecision } from './provider-lifecycle.js';
 import { type PendingRequests } from './control-requests.js';
+import {
+  failPendingWorkspaceRestore,
+  failWorkspaceSnapshotStart,
+  workspaceSnapshotFailureDetail,
+  type SnapshotStartOwners,
+} from './snapshot-start.js';
 
 /**
  * Frames from the old (protocol version 1) wrapper use `request`/`event`
@@ -86,7 +92,8 @@ type FrameDatabase = ReturnType<typeof drizzle>;
  * Each answer is read when it is used.
  */
 export type FrameOwners = StopOwners &
-  WrapperOwners & {
+  WrapperOwners &
+  SnapshotStartOwners & {
     allocation: {
       read(): Promise<AllocationState>;
       /** Moves the idle clock of a connected allocation and rearms the alarm. */
@@ -105,12 +112,6 @@ export type FrameOwners = StopOwners &
     credentials: {
       /** Resends a route's credentials when the ones the wrapper last got are not current. */
       ensureCurrent(sessionId: string, state: AllocationState): Promise<void>;
-    };
-    launch: {
-      /** Ends a launch whose workspace restore cannot go on; false when there is none. */
-      failPendingRestore(state: AllocationState, reason: 'transient'): Promise<boolean>;
-      /** Fails the routes waiting on a workspace snapshot this wrapper cannot restore. */
-      failSnapshotStart(allocationId: string, reason: 'unsupported'): Promise<void>;
     };
     wakeup: {
       eligibility(route: RouteRecord, socket: WebSocket): ControlPlaneRouteSpec['cloudWakeup'];
@@ -782,7 +783,7 @@ export async function finishWrapperHello(
     ws.close(1008, 'Provider launch validation failed');
     if (
       decision.reason === 'sandbox_lost' &&
-      (await owners.launch.failPendingRestore(admittedAllocation, 'transient'))
+      (await failPendingWorkspaceRestore(platform, db, owners, admittedAllocation, 'transient'))
     )
       return;
     await platform.dispatch({ type: 'provider-failed', at: Date.now(), reason: decision.reason });
@@ -812,10 +813,19 @@ export async function finishWrapperHello(
     owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
     ws.close(1008, 'Workspace snapshot capability required');
     if (disk.restore.retryAfterStop) {
-      await owners.launch.failPendingRestore(admittedAllocation, 'transient');
+      await failPendingWorkspaceRestore(platform, db, owners, admittedAllocation, 'transient');
       return;
     }
-    platform.waitUntil(owners.launch.failSnapshotStart(frame.allocationId, 'unsupported'));
+    platform.waitUntil(
+      failWorkspaceSnapshotStart(
+        platform,
+        db,
+        owners,
+        frame.allocationId,
+        'unsupported',
+        workspaceSnapshotFailureDetail('unsupported')
+      )
+    );
     return;
   }
   if (!acceptRuntimeContract(storage.kv, frame.allocationId, attachment?.runtimeCapability)) {

@@ -471,7 +471,7 @@ async function stopForSnapshotRetry(
 }
 
 /** A workspace tail descriptor exists but cannot be used. The descriptor is retained. */
-export type WorkspaceSnapshotFailureReason =
+type WorkspaceSnapshotFailureReason =
   | Exclude<WorkspaceSnapshotSelectionReason, 'missing' | 'selected'>
   | 'unsupported';
 

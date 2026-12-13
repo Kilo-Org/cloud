@@ -28,7 +28,6 @@ import {
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
-import type { EnsureAllocationInput } from './provider-pin.js';
 import { mergeWorkspaceEnsure } from './workspace-placement.js';
 import {
   parsePersistedPrepareSpec,
@@ -58,7 +57,7 @@ import {
   workspacePrepareGrantExpired,
 } from './workspace-grant.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import { startRefusal, WorkspaceStartRefusal } from './launch.js';
+import { ensureCompute, startRefusal, WorkspaceStartRefusal, type LaunchOwners } from './launch.js';
 
 /** The coded refusal a start failed with; anything else is a fault and is thrown on. */
 function refusalOf(error: unknown): ControlPlaneRequestError {
@@ -113,26 +112,25 @@ type PrepareDatabase = ReturnType<typeof drizzle>;
  * The owners the v1 workspace preparation and wake ask, besides those the prepare request asks.
  * Each answer is read when it is used.
  */
-export type PrepareOwners = ControlOwners & {
-  prepare: WorkspacePrepareState;
-  stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
-  allocation: {
-    read(): Promise<AllocationState>;
-    /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
-    touchWorkspace(allocationId: string | null): Promise<void>;
+export type PrepareOwners = ControlOwners &
+  LaunchOwners & {
+    prepare: WorkspacePrepareState;
+    stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
+    allocation: {
+      read(): Promise<AllocationState>;
+      /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
+      touchWorkspace(allocationId: string | null): Promise<void>;
+    };
+    /** Fences the workspace disk snapshot: the disk is about to change. */
+    snapshots: { fence(reason?: string): void };
+    provider: {
+      adapter(): ProviderAdapter;
+      kind(): AgentSandboxProvider;
+      pin(): StoredProviderPin | null;
+      durable(): boolean;
+    };
+    workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
   };
-  /** Fences the workspace disk snapshot: the disk is about to change. */
-  snapshots: { fence(reason?: string): void };
-  provider: {
-    adapter(): ProviderAdapter;
-    kind(): AgentSandboxProvider;
-    pin(): StoredProviderPin | null;
-    durable(): boolean;
-  };
-  /** Starts compute from the stored pin, admitted, for the preparation in flight. */
-  launch: { ensureCompute(input: EnsureAllocationInput): Promise<void> };
-  workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
-};
 
 const WORKSPACE_STOPPING: ControlPlaneRequestError = {
   code: 'workspace_stopping',
@@ -503,7 +501,7 @@ export async function startWorkspacePrepare(
   const { attempt } = queued;
   if ((await owners.allocation.read()).kind === 'stopped') {
     try {
-      await owners.launch.ensureCompute(ensure);
+      await ensureCompute(platform, db, owners, ensure);
     } catch (error) {
       owners.prepare.abandon(generation);
       await platform.enqueue(async () => {

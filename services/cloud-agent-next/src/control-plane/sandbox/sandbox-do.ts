@@ -551,7 +551,7 @@ export type CredentialOwners = Pick<LeaseOwners, 'lease'> & {
 };
 
 /** A runtime credential proxy handle a session presents for its route's grant. */
-type RuntimeProxyHandleBinding = {
+export type RuntimeProxyHandleBinding = {
   ownerId: string;
   sessionId: string;
   kiloSessionId: string;
@@ -559,28 +559,27 @@ type RuntimeProxyHandleBinding = {
   handle: string;
 };
 
-/**
- * What the credential flows keep in memory between calls, and the seams tests replace. Every seam
- * is read when it is called.
- */
+/** The seams tests replace. Each is read when it is called. */
+export type CredentialSeams = {
+  /** A shorter grant issuance bound for tests; undefined in production. */
+  grantIssueMs(): number | undefined;
+  membership: OrganizationMembershipReader;
+  mcpGrant(ownerId: string, binding: WorkspaceMcpBinding): Promise<CloudAgentMcpGrant | undefined>;
+  /** The object's bind RPC, so an internal bind waits for initialization as a caller's does. */
+  bind(input: RuntimeProxyHandleBinding): Promise<{ bound: true }>;
+};
+
+/** What the credential flows keep in memory between calls, and the seams. */
 function createCredentialState(
   kv: DurableObjectStorage['kv'],
-  seams: {
+  seams: CredentialSeams,
+  minter: {
     mint(
       peer: ControlPlaneSessionPeer,
       fence: ControlRuntimeCredentialProxyFence,
       attemptId: string
     ): Promise<RuntimeProxyGrantIssuance>;
     claims(handle: string): Promise<{ exp: number; sessionId: string } | null>;
-    /** A shorter grant issuance bound for tests; undefined in production. */
-    grantIssueMs(): number | undefined;
-    membership: OrganizationMembershipReader;
-    mcpGrant(
-      ownerId: string,
-      binding: WorkspaceMcpBinding
-    ): Promise<CloudAgentMcpGrant | undefined>;
-    /** The object's bind RPC, so an internal bind waits for initialization as a caller's does. */
-    bind(input: RuntimeProxyHandleBinding): Promise<{ bound: true }>;
   }
 ) {
   return {
@@ -598,8 +597,8 @@ function createCredentialState(
      * the winner issues a handle; the loser adopts the winner's string.
      */
     mints: new CanonicalHandleMinter<ControlPlaneSessionPeer, ControlRuntimeCredentialProxyFence>(
-      (peer, fence, attemptId) => seams.mint(peer, fence, attemptId),
-      handle => seams.claims(handle)
+      (peer, fence, attemptId) => minter.mint(peer, fence, attemptId),
+      handle => minter.claims(handle)
     ),
     readyRetry: createReadyRuntimeRetry(kv),
     grantIssueMs: () => seams.grantIssueMs(),
@@ -2543,6 +2542,100 @@ async function bindRuntimeCredentialProxyHandle(
   });
 }
 
+/**
+ * The credentials owner: issues, renews and publishes route grants, keeps each route's
+ * runtime-proxy handle and workspace MCP credential current on the wrapper, and keeps the
+ * provider's network policy in step with the live grants. The platform and the owners are read
+ * when a member is called.
+ */
+export function createCredentials(
+  storage: DurableObjectStorage,
+  db: RouteDatabase,
+  wire: { platform(): Platform; owners(): CredentialOwners; seams: CredentialSeams }
+) {
+  const cred: CredentialState = createCredentialState(storage.kv, wire.seams, {
+    mint: (peer, fence, attemptId) =>
+      mintRuntimeProxyGrant(wire.platform(), cred, wire.owners(), peer, fence, attemptId),
+    claims: handle => runtimeProxyHandleClaims(wire.platform(), handle),
+  });
+  return {
+    issue: (
+      spec: ControlPlaneRouteSpec,
+      source: ControlPlaneCredentialSource,
+      environment: SessionEnvironmentReference | null,
+      diagnostic?: GrantDiagnostic
+    ) =>
+      issueRouteGrant(
+        wire.platform(),
+        storage,
+        db,
+        cred,
+        wire.owners(),
+        spec,
+        source,
+        environment,
+        diagnostic
+      ),
+    issueTimeoutMs: () => grantIssueTimeoutMs(wire.platform(), cred),
+    applyCandidate: (grant: SessionCredentialGrant) =>
+      applyCandidateGrantPolicy(wire.platform(), db, wire.owners(), grant),
+    refreshPolicy: () => refreshVercelNetworkPolicy(wire.platform(), db, wire.owners()),
+    applyPolicyOrStop: () => applyVercelNetworkPolicyOrStop(wire.platform(), db, wire.owners()),
+    /** Why to stop the sandbox when the provider refused its network policy. */
+    refusedStopReason: () => refusedPolicyStopReason(wire.owners()),
+    publish: (route: RouteRecord) => publishRouteGrant(db, route),
+    sendPrepare: (sessionId: string, attemptId: string) =>
+      sendSessionPrepareWithRuntimeProxy(
+        wire.platform(),
+        storage,
+        db,
+        cred,
+        wire.owners(),
+        sessionId,
+        attemptId
+      ),
+    maintainScope: (grant: SessionCredentialGrant, state: AllocationState) =>
+      maintainAdoptedScopeHandle(wire.platform(), storage, db, cred, wire.owners(), grant, state),
+    renew: (route: RouteRecord, state: AllocationState) =>
+      renewRouteGrant(wire.platform(), storage, db, cred, wire.owners(), route, state),
+    refreshMcp: (route: RouteRecord, state: AllocationState) =>
+      refreshCloudAgentMcp(wire.platform(), db, cred, wire.owners(), route, state),
+    runtimeProxyExpired: (grant: SessionCredentialGrant, sessionId: string) =>
+      routeRuntimeProxyExpired(wire.platform(), grant, sessionId),
+    ensureCurrent: (sessionId: string, state: AllocationState) =>
+      ensureRouteCredentialsCurrent(
+        wire.platform(),
+        storage,
+        db,
+        cred,
+        wire.owners(),
+        sessionId,
+        state
+      ),
+    scheduleRetry: (connectionId: string) => cred.readyRetry.schedule(connectionId),
+    renewDue: (state: AllocationState) =>
+      renewDueRouteGrants(wire.platform(), storage, db, cred, wire.owners(), state),
+    nextRenewalAt: (routes: readonly RouteRecord[]) =>
+      nextCredentialRenewalAt(
+        routes,
+        wire.platform().timers().credentialGrantReissueBelowMs,
+        cred.renewalRetries
+      ),
+    readyRetryAt: (state: AllocationState) => readyRuntimeRetryAt(wire.platform(), cred, state),
+    refreshReadyRuntime: (state: AllocationState) =>
+      launchReadyRuntimeRefresh(wire.platform(), storage, db, cred, wire.owners(), state),
+    /** The bind RPC's work, after the object is initialized. */
+    bind: (input: RuntimeProxyHandleBinding) =>
+      bindRuntimeCredentialProxyHandle(wire.platform(), db, wire.owners(), input),
+    fence: (state: AllocationState) => runtimeProxyFenceFor(wire.platform(), wire.owners(), state),
+    outboundContainerId: () => outboundContainerIdFor(wire.platform(), wire.owners()),
+    containmentEnabled: () => credentialContainmentEnabled(wire.owners()),
+    supportsGitSigning: (socket: WebSocket) => wrapperSupportsGitSigning(wire.owners(), socket),
+    activeGrants: (now: number) => activeGrants(db, now),
+    scopeBackingTokenMs: () => scopeBackingTokenMs(wire.platform()),
+  };
+}
+
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -2595,22 +2688,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ) => ReturnType<typeof admitWorkspaceCompute> = async input =>
     (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
 
-  private readonly credentialState = createCredentialState(this.ctx.storage.kv, {
-    mint: (peer, fence, attemptId) =>
-      mintRuntimeProxyGrant(
-        this.platform,
-        this.credentialState,
-        this.owners,
-        peer,
-        fence,
-        attemptId
-      ),
-    claims: handle => runtimeProxyHandleClaims(this.platform, handle),
-    grantIssueMs: () => this.timerOverrides?.grantIssueMs,
-    membership: (userId, organizationId) => this.organizationMembershipFor(userId, organizationId),
-    mcpGrant: (ownerId, binding) => this.cloudAgentMcpGrantFor(ownerId, binding),
-    bind: input => this.bindRuntimeCredentialProxyHandle(input),
-  });
   /**
    * Notification factory for the V2 Session DO. The default resolves the
    * `ownerId:sessionId` name through the shared binding accessor; tests inject a
@@ -2654,7 +2731,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.enqueue(() => this.owners.provider.storeLocator(allocationName, pin.byoc, locator)),
       // Authoritative live grants: read at create and on every credential
       // refresh, never frozen into the adapter at construction.
-      readContainedGrants: () => activeGrants(this.db, Date.now()),
+      readContainedGrants: () => this.owners.credentials.activeGrants(Date.now()),
       readAcceptedRuntimeProxyHandles: () =>
         listAcceptedHandleStringsByScopeId(this.ctx.storage, Date.now()),
       getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
@@ -2678,110 +2755,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
       owners: (): RouteOwners => this.owners,
     }),
     attempts: createAttemptAnnouncements(),
-    credentials: {
-      issue: (
-        spec: ControlPlaneRouteSpec,
-        source: ControlPlaneCredentialSource,
-        environment: SessionEnvironmentReference | null,
-        diagnostic?: GrantDiagnostic
-      ) =>
-        issueRouteGrant(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.credentialState,
-          this.owners,
-          spec,
-          source,
-          environment,
-          diagnostic
-        ),
-      issueTimeoutMs: () => grantIssueTimeoutMs(this.platform, this.credentialState),
-      applyCandidate: (grant: SessionCredentialGrant) =>
-        applyCandidateGrantPolicy(this.platform, this.db, this.owners, grant),
-      refreshPolicy: () => refreshVercelNetworkPolicy(this.platform, this.db, this.owners),
-      applyPolicyOrStop: () => applyVercelNetworkPolicyOrStop(this.platform, this.db, this.owners),
-      publish: (route: RouteRecord) => publishRouteGrant(this.db, route),
-      sendPrepare: (sessionId: string, attemptId: string) =>
-        sendSessionPrepareWithRuntimeProxy(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.credentialState,
-          this.owners,
-          sessionId,
-          attemptId
-        ),
-      maintainScope: (grant: SessionCredentialGrant, state: AllocationState) =>
-        maintainAdoptedScopeHandle(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.credentialState,
-          this.owners,
-          grant,
-          state
-        ),
-      renew: (route: RouteRecord, state: AllocationState) =>
-        renewRouteGrant(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.credentialState,
-          this.owners,
-          route,
-          state
-        ),
-      refreshMcp: (route: RouteRecord, state: AllocationState) =>
-        refreshCloudAgentMcp(
-          this.platform,
-          this.db,
-          this.credentialState,
-          this.owners,
-          route,
-          state
-        ),
-      runtimeProxyExpired: (grant: SessionCredentialGrant, sessionId: string) =>
-        routeRuntimeProxyExpired(this.platform, grant, sessionId),
-      ensureCurrent: (sessionId: string, state: AllocationState) =>
-        ensureRouteCredentialsCurrent(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.credentialState,
-          this.owners,
-          sessionId,
-          state
-        ),
-      scheduleRetry: (connectionId: string) =>
-        this.credentialState.readyRetry.schedule(connectionId),
-      renewDue: (state: AllocationState) =>
-        renewDueRouteGrants(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.credentialState,
-          this.owners,
-          state
-        ),
-      nextRenewalAt: (routes: readonly RouteRecord[]) =>
-        nextCredentialRenewalAt(
-          routes,
-          this.sandboxTimers().credentialGrantReissueBelowMs,
-          this.credentialState.renewalRetries
-        ),
-      readyRetryAt: (state: AllocationState) =>
-        readyRuntimeRetryAt(this.platform, this.credentialState, state),
-      refreshReadyRuntime: (state: AllocationState) =>
-        launchReadyRuntimeRefresh(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.credentialState,
-          this.owners,
-          state
-        ),
-    },
+    credentials: createCredentials(this.ctx.storage, this.db, {
+      platform: () => this.platform,
+      owners: (): CredentialOwners => this.owners,
+      seams: {
+        grantIssueMs: () => this.timerOverrides?.grantIssueMs,
+        membership: (userId, organizationId) =>
+          this.organizationMembershipFor(userId, organizationId),
+        mcpGrant: (ownerId, binding) => this.cloudAgentMcpGrantFor(ownerId, binding),
+        bind: input => this.bindRuntimeCredentialProxyHandle(input),
+      },
+    }),
     pending: createPendingRequests(
       () => this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS
     ),
@@ -3138,11 +3122,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       if (alreadyStopped && routes.length === 0) return { stopEpoch: stop.epoch, stopAt: stop.at };
       // Rebuild the Vercel policy before entering stopping; refresh is a no-op once stopping.
-      const policyApplied = await refreshVercelNetworkPolicy(this.platform, this.db, this.owners);
+      const policyApplied = await this.owners.credentials.refreshPolicy();
       await this.platform.dispatch({
         type: 'stop-requested',
         at: Date.now(),
-        reason: policyApplied ? 'preparation_cancelled' : refusedPolicyStopReason(this.owners),
+        reason: policyApplied
+          ? 'preparation_cancelled'
+          : this.owners.credentials.refusedStopReason(),
       });
       return { stopEpoch: stop.epoch, stopAt: stop.at };
     });
@@ -3797,8 +3783,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (authority === null) return null;
       const allocation = await this.owners.allocation.read();
       if (allocation.kind === 'stopped' || allocation.kind === 'stopping') return null;
-      if (outboundContainerIdFor(this.platform, this.owners) !== input.outboundContainerId)
-        return null;
+      if (this.owners.credentials.outboundContainerId() !== input.outboundContainerId) return null;
       const grantAuthority: NetworkSecretAuthority = {
         userId: authority.ownerId,
         sandboxId: this.sandboxId,
@@ -3846,12 +3831,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
       sandboxId: this.sandboxId,
       ownerId: await this.owners.sessions.owner(),
       provider: this.owners.provider.kind(),
-      containmentEnabled: credentialContainmentEnabled(this.owners),
+      containmentEnabled: this.owners.credentials.containmentEnabled(),
       allocation,
       outboundContainerId:
         allocation.kind === 'stopped' || allocation.kind === 'stopping'
           ? null
-          : outboundContainerIdFor(this.platform, this.owners),
+          : this.owners.credentials.outboundContainerId(),
       physicalName: this.owners.provider.allocationName(),
       byoc: this.owners.provider.pin()?.byoc,
       locator: this.owners.provider.pin()?.locator ?? null,
@@ -3907,7 +3892,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     try {
       const fence = await this.enqueue<ControlRuntimeCredentialProxyFenceScope | null>(async () => {
         const state = await this.owners.allocation.read();
-        const currentFence = runtimeProxyFenceFor(this.platform, this.owners, state);
+        const currentFence = this.owners.credentials.fence(state);
         if (currentFence === null) return null;
         const origin = await this.admitRuntimeProxyOrigin(currentFence.allocationId, input);
         if (origin === null) {
@@ -4013,7 +3998,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return { type: 'denied', reason, sandboxId: this.sandboxId, provider };
       };
       const state = await this.owners.allocation.read();
-      const fence = runtimeProxyFenceFor(this.platform, this.owners, state);
+      const fence = this.owners.credentials.fence(state);
       if (fence === null || !sameRuntimeProxyControlBinding(input.fence, fence)) {
         return deny('runtime_binding_changed');
       }
@@ -4038,14 +4023,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
             owner: { userId: (await this.owners.sessions.owner()) ?? undefined },
             provider,
             allocationId: fence.allocationId,
-            outboundId: outboundContainerIdFor(this.platform, this.owners),
+            outboundId: this.owners.credentials.outboundContainerId(),
             presented: typeof input.originProof === 'string' ? input.originProof : undefined,
           });
           if (origin !== 'verified') return deny('origin_unverified');
         }
       }
       const socket = this.owners.wrapper.bound(state);
-      if (socket === null || !wrapperSupportsGitSigning(this.owners, socket)) {
+      if (socket === null || !this.owners.credentials.supportsGitSigning(socket)) {
         return deny('wrapper_unsupported');
       }
       const route = await readRoute(this.db, input.sessionId);
@@ -4158,7 +4143,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     input: RuntimeProxyHandleBinding
   ): Promise<{ bound: true }> {
     await this.initialized;
-    return bindRuntimeCredentialProxyHandle(this.platform, this.db, this.owners, input);
+    return this.owners.credentials.bind(input);
   }
 
   /**
@@ -4199,11 +4184,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const admittedIssuer = utsHandle ? 'uts' : 'legacy';
     const owner = await this.owners.sessions.owner();
     if (owner === null || owner !== claims.userId) return { type: 'denied' };
-    const fence = runtimeProxyFenceFor(
-      this.platform,
-      this.owners,
-      await this.owners.allocation.read()
-    );
+    const fence = this.owners.credentials.fence(await this.owners.allocation.read());
     if (fence === null || !runtimeProxyClaimsMatchFence(claims, fence)) return { type: 'denied' };
     const origin = await this.admitRuntimeProxyOrigin(fence.allocationId, input);
     if (origin === null) {
@@ -4239,7 +4220,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             ...(input.destination === undefined ? {} : { destination: input.destination }),
             issuer: admittedIssuer,
           }),
-          scopeBackingTokenMs(this.platform),
+          this.owners.credentials.scopeBackingTokenMs(),
           'Scope backing token timed out'
         );
       } catch {
@@ -4259,11 +4240,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const latestRoute = latestRoutes.find(
         route => route.sessionId === candidate.member.sessionId
       );
-      const latestFence = runtimeProxyFenceFor(
-        this.platform,
-        this.owners,
-        await this.owners.allocation.read()
-      );
+      const latestFence = this.owners.credentials.fence(await this.owners.allocation.read());
       const latestGrant = readScopeGrant(this.db, match.scopeGrantId);
       const decision = decideRenewedScopeCandidate({
         bindingMatches:
@@ -4359,7 +4336,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ) {
         throw new Error('Sandbox credential containment mismatch');
       }
-      if (!(await refreshVercelNetworkPolicy(this.platform, this.db, this.owners))) {
+      if (!(await this.owners.credentials.refreshPolicy())) {
         throw new Error('Sandbox credential policy is unavailable');
       }
     });
@@ -4552,7 +4529,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       },
       provider: this.owners.provider.kind(),
       allocationId,
-      outboundId: outboundContainerIdFor(this.platform, this.owners),
+      outboundId: this.owners.credentials.outboundContainerId(),
       presented: proof,
     };
     if (purpose === 'presence-runner') {

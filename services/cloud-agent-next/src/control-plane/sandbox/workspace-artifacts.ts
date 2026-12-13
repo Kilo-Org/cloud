@@ -50,7 +50,7 @@ function workspaceArtifactReservationKey(objectKey: string): string {
   return `${WORKSPACE_ARTIFACT_RESERVATION_PREFIX}${objectKey}`;
 }
 
-export type WorkspaceArtifactDatabase = ReturnType<typeof drizzle>;
+type WorkspaceArtifactDatabase = ReturnType<typeof drizzle>;
 type WorkspaceArtifactTransaction = Parameters<
   Parameters<WorkspaceArtifactDatabase['transaction']>[0]
 >[0];
@@ -644,7 +644,7 @@ export function queueReplayArtifactExpiry(
     ) {
       throw new Error('Invalid sandbox replay artifact');
     }
-    const key = `v1-idempotency/${input.worktreeId}/${input.rowId}/${input.claimToken}.json`;
+    const key = `${V1_REPLAY_ARTIFACT_PREFIX}${input.worktreeId}/${input.rowId}/${input.claimToken}.json`;
     owners.artifacts.queueReplayArtifact(key, input.expiresAt);
     await scheduleWorkspaceArtifactOrphanSweepIfNeeded(platform, storage, owners);
     return key;
@@ -665,7 +665,9 @@ export async function clearWorkspaceArtifactsForDeletion(
   if (workspace?.desiredState === 'deleted') {
     deleteSandboxProcesses(db);
     if (isSandboxV1Workspace(workspace)) {
-      owners.artifacts.expireReplayArtifacts(`v1-idempotency/${workspace.workspaceId}/`);
+      owners.artifacts.expireReplayArtifacts(
+        `${V1_REPLAY_ARTIFACT_PREFIX}${workspace.workspaceId}/`
+      );
     }
   }
   owners.artifacts.clear();

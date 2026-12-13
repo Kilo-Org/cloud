@@ -1472,6 +1472,36 @@ describe('environment snapshot launch retry diagnostics', () => {
     }
   );
 
+  it('stops waiting when another create takes the allocation during the stop wait', async () => {
+    const fields = vi.spyOn(logger, 'withFields');
+    const provider = createFakeProvider({
+      launches: [new TypeError('provider rejected start')],
+      holdStop: true,
+      stopResult: 'retryable',
+    });
+    const { stub } = await setup('sbx__snapshot_replaced_during_stop', provider);
+    await runInDurableObject(stub, instance => setTimers(instance, { providerStopLadderMs: [0] }));
+    await stub.prepare(prepareInput(BUILD));
+    await waitFor(() => expect(provider.stopRefs).toHaveLength(1));
+    // A new allocation, still creating, replaces the one whose stop is in flight.
+    await runInDurableObject(stub, async (instance, state) => {
+      const {
+        provider: _provider,
+        configuration: _configuration,
+        ...current
+      } = await instance.getAllocationState();
+      seedAllocation(state, { ...current, allocationId: crypto.randomUUID() });
+    });
+    await releaseHeld(stub, () => provider.releaseStop());
+    await waitFor(() => expect(diagnostics(fields, 'snapshot_launch_failed')).toHaveLength(1));
+
+    expect(provider.stopRefs).toHaveLength(1);
+    expect(provider.launchEnvs).toHaveLength(1);
+    expect(diagnostics(fields, 'snapshot_launch_failed')).toEqual([
+      expect.objectContaining({ failureStage: 'allocation_owned', attempt: 1 }),
+    ]);
+  });
+
   it('does not dispatch a launch or stop when the wrapper is already connected', async () => {
     const sandboxId = 'sbx__snapshot_connected_before_launch';
     const provider = createFakeProvider();

@@ -133,7 +133,12 @@ describe('policy files', () => {
       'KWF_GPG_SIGNING_KEY',
       'KWF_SLACK_ALERT_WEBHOOK_URL',
     ]);
-    for (const workload of ['kwf-scanner', 'kwf-fixer', 'kwf-fixer-launcher']) {
+    for (const workload of [
+      'kwf-scanner',
+      'kwf-fixer',
+      'kwf-fixer-launcher',
+      'ci-kwf-infra-drift',
+    ]) {
       expect(secretsOf(workload)).toEqual(slackOnly);
       for (const forbidden of [
         'KWF_GITHUB_PAT',

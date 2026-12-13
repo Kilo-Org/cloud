@@ -1,0 +1,9 @@
+# The KWF webhook receiver verifies inbound GitHub webhook deliveries with its shared secret.
+workload: kwf-webhook
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-webhook@kilocode.iam.gserviceaccount.com
+  subject: '106228513654147855689'
+secrets: [KWF_GITHUB_WEBHOOK_SECRET]
+scopes: []

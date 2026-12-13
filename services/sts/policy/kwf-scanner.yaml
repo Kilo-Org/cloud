@@ -5,11 +5,12 @@
 workload: kwf-scanner
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
   subject: '106644449633204944029'
-secrets: []
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint
 # Three disjoint single-repo entries so STS mechanically requires `repositories` in every request

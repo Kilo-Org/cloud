@@ -2,10 +2,11 @@
 workload: kwf-publisher
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
   subject: '105242345012212103847'
-secrets: []
+secrets: [KWF_GITHUB_PAT, KWF_GPG_SIGNING_KEY, KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes:
   - uts:bot-token.mint

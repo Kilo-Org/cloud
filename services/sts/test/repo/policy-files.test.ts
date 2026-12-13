@@ -109,6 +109,40 @@ describe('policy files', () => {
     expect(policies.get('production', 'ai-gateway-secure-proxy')).toBeNull();
   });
 
+  it('grants only the assigned bundle secrets to each KWF workload', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
+    const secretsOf = (workload: string) => {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      return policy.secrets;
+    };
+    for (const workload of [
+      'kwf-publisher',
+      'kwf-fixer-launcher',
+      'kwf-scanner',
+      'kwf-fixer',
+      'kwf-webhook',
+      'ci-kwf-infra-drift',
+    ]) {
+      expect(secretsOf(workload), workload).toBeDefined();
+    }
+    expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
+    expect(secretsOf('kwf-publisher')).toEqual([
+      'KWF_GITHUB_PAT',
+      'KWF_GPG_SIGNING_KEY',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
+    ]);
+    for (const workload of ['kwf-scanner', 'kwf-fixer', 'kwf-fixer-launcher']) {
+      expect(secretsOf(workload)).toEqual(slackOnly);
+      for (const forbidden of ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_GITHUB_WEBHOOK_SECRET']) {
+        expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
+          forbidden
+        );
+      }
+    }
+  });
+
   it.each([
     ['numeric YAML', KWF_SUBJECT],
     ['leading zeroes', `"0${KWF_SUBJECT}"`],

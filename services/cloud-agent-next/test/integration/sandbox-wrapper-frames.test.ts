@@ -41,15 +41,19 @@ type Sender = 'current' | 'superseded' | 'unbound';
 
 /**
  * Makes the socket a frame comes from `sender`: the bound socket stays current, or the allocation
- * moves on to another connection, or a second wrapper socket opens without a hello.
+ * moves on to another connection, or a second wrapper socket opens without a hello. `peer` is the
+ * wrapper on that socket, which receives any reply to the frame.
  */
 async function arrangeSender(
   sandbox: Awaited<ReturnType<typeof startConnected>>,
   sender: Sender
-): Promise<SocketRole> {
+): Promise<{ role: SocketRole; peer: FakeWrapper }> {
   if (sender === 'unbound') {
-    await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential: sandbox.credential });
-    return 'unbound';
+    const peer = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: sandbox.credential,
+    });
+    return { role: 'unbound', peer };
   }
   if (sender === 'superseded') {
     await runInDurableObject(sandbox.stub, async (instance, state) => {
@@ -57,7 +61,7 @@ async function arrangeSender(
       seedAllocation(state, { ...current, connectionId: 'conn_superseded' });
     });
   }
-  return 'bound';
+  return { role: 'bound', peer: sandbox.wrapper };
 }
 
 function readRouteState(stub: DurableObjectStub<SandboxControlV2>) {
@@ -77,7 +81,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'forwards session.events' : 'does not forward session.events', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const events = [{ type: 'kilo.chunk', properties: { text: 'hi' } }];
       await deliverFrame(
         sandbox.stub,
@@ -99,7 +103,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'forwards session.outcome' : 'does not forward session.outcome', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const outcome = { sessionId: SESSION, status: 'completed', lastMessageId: 'msg-1' };
       await deliverFrame(sandbox.stub, role, { type: 'session.outcome', ...outcome }, background);
       expect(sandbox.peer.outcomes).toEqual(acts ? [outcome] : []);
@@ -107,7 +111,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'reports events_dropped' : 'does not report events_dropped', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const fields = vi.spyOn(logger, 'withFields');
       // A current report settles only once its reporting budget has passed.
       await deliverFrame(sandbox.stub, role, { type: 'events_dropped', dropped: 321 }, background);
@@ -121,7 +125,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'moves the route on session.progress' : 'ignores session.progress', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const before = sandbox.peer.routeUpdatesFor(SESSION).length;
       await deliverFrame(
         sandbox.stub,
@@ -136,7 +140,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'readies the route on session.ready' : 'ignores session.ready', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       await deliverFrame(
         sandbox.stub,
         role,
@@ -148,7 +152,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'fails the route on session.failed' : 'ignores session.failed', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       await deliverFrame(
         sandbox.stub,
         role,
@@ -160,7 +164,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'answers workspace.capture' : 'does not answer workspace.capture', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const sent = await deliverFrame(
         sandbox.stub,
         role,
@@ -174,7 +178,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'answers wakeup.request' : 'does not answer wakeup.request', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const requestId = crypto.randomUUID();
       const sent = await deliverFrame(
         sandbox.stub,
@@ -198,7 +202,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'answers history.recent' : 'does not answer history.recent', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const sent = await deliverFrame(
         sandbox.stub,
         role,
@@ -212,7 +216,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'answers history.page' : 'does not answer history.page', async () => {
       const sandbox = await startConnected();
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const sent = await deliverFrame(
         sandbox.stub,
         role,
@@ -240,18 +244,24 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
 
     it(acts ? 'answers transfer.grant' : 'does not answer transfer.grant', async () => {
       const sandbox = await startConnected({ transferGrants: true });
-      const role = await arrangeSender(sandbox, sender);
+      const { role, peer } = await arrangeSender(sandbox, sender);
       await deliverFrame(
         sandbox.stub,
         role,
         { type: 'transfer.grant', requestId: 'req-grant' },
         'none'
       );
-      // The grant is answered after a secret read the DO does not wait for.
-      const reply = await sandbox.wrapper.next(acts ? 2_000 : 100);
-      if (acts)
-        expect(reply).toMatchObject({ type: 'transfer.grant.result', requestId: 'req-grant' });
-      else expect(reply).toBeNull();
+      // The grant is answered after a secret read the DO does not wait for. A refused frame gets
+      // no reply on the socket it came from, nor on the bound one.
+      if (acts) {
+        await expect(peer.next(2_000)).resolves.toMatchObject({
+          type: 'transfer.grant.result',
+          requestId: 'req-grant',
+        });
+      } else {
+        await expect(peer.next(100)).resolves.toBeNull();
+        if (peer !== sandbox.wrapper) await expect(sandbox.wrapper.next(100)).resolves.toBeNull();
+      }
     });
 
     it(
@@ -263,7 +273,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
         await runInDurableObject(sandbox.stub, (_instance, state) =>
           seedProcess(state, 'proc-1', sandbox.allocationId)
         );
-        const role = await arrangeSender(sandbox, sender);
+        const { role } = await arrangeSender(sandbox, sender);
         await deliverFrame(
           sandbox.stub,
           role,
@@ -291,7 +301,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
         await runInDurableObject(sandbox.stub, (_instance, state) =>
           seedProcess(state, 'proc-1', sandbox.allocationId)
         );
-        const role = await arrangeSender(sandbox, sender);
+        const { role } = await arrangeSender(sandbox, sender);
         // The current connection's exit counts as activity, which starts no background work.
         await deliverFrame(
           sandbox.stub,
@@ -313,7 +323,7 @@ describe.each<Sender>(['current', 'superseded', 'unbound'])(
       await runInDurableObject(sandbox.stub, (_instance, state) =>
         seedProcess(state, 'proc-1', sandbox.allocationId)
       );
-      const role = await arrangeSender(sandbox, sender);
+      const { role } = await arrangeSender(sandbox, sender);
       const before = (await sandbox.stub.getAllocationState()).lastFrameAt ?? 0;
       await new Promise(resolve => setTimeout(resolve, 2));
       await deliverFrame(
@@ -549,8 +559,15 @@ describe('status sockets beside the wrapper', () => {
     await openStatusSocket(sandbox.stub);
     const capture = summaryCapture(sandbox.stub);
     const requestId = await nextRequestId(sandbox.wrapper);
-    sandbox.wrapper.send({ type: 'worktree.result', requestId, ok: true, result: {} });
-    expect(await capture).toEqual({ ok: true, result: {} });
+    // A reply on the status socket settles nothing, so the request takes the wrapper's later one.
+    await deliverFrame(
+      sandbox.stub,
+      'status',
+      { type: 'worktree.result', requestId, ok: true, result: { n: 1 } },
+      'none'
+    );
+    sandbox.wrapper.send({ type: 'worktree.result', requestId, ok: true, result: { n: 2 } });
+    expect(await capture).toEqual({ ok: true, result: { n: 2 } });
   });
 
   it('ignore wrapper frames sent on them', async () => {

@@ -486,7 +486,12 @@ import {
   type ChatFeedCursor,
 } from './chat-event-feed.js';
 import { readToolRef, readTurnDigest, type ToolRefRead } from './turn-reads.js';
-import { readOwnedHistoryLineage, readStoredHistoryLineage } from './history-lineage.js';
+import {
+  readOwnedHistoryLineage,
+  readStoredHistoryLineage,
+  readStoredHistoryLineageState,
+  type StoredHistoryLineageState,
+} from './history-lineage.js';
 import { parseWipeLocator, runTransactionalWipe, type WipeLocator } from './transactional-wipe.js';
 import {
   buildControlPlaneSessionRegistration,
@@ -575,6 +580,12 @@ const EVENT_RECEIPT_RETENTION_MS = 5 * 60_000;
 const SANDBOX_STATUS_OPEN_DEADLINE_MS = 5_000;
 /** One reopen attempt after a closed proxy; after that the bootstrap reads converge it. */
 const SANDBOX_STATUS_REOPEN_DELAY_MS = 2_000;
+/**
+ * Cap on uploads waiting for a lineage row. Each waiter is two words of memory and no timer work
+ * beyond its own deadline, so this only bounds a pathological caller; past it the read answers
+ * what is stored now, exactly as before.
+ */
+const LINEAGE_WAITER_MAX = 64;
 
 /**
  * Kilo's last root `session.status` type; `settled` once an accepted message settled after it,
@@ -1102,6 +1113,13 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private readonly db: DrizzleSqliteDODatabase;
   private readonly wakeups: ReturnType<typeof createCloudWakeups>;
   private readonly eventQueries: SessionEventQueries;
+  /**
+   * Uploads waiting for a descendant's lineage row, by uploaded kilo session id. Memory only: a
+   * woken read is the same read a later upload performs, and a lost waiter keeps the immediate
+   * answer the read would have given before this wait existed.
+   */
+  private readonly lineageWaiters = new Map<string, Set<() => void>>();
+  private lineageWaiterCount = 0;
   /** Streamed part text not yet in its row. Flush it before reading stored history. */
   private readonly partText: PartTextBuffer;
   /** `/v1` event-feed polls waiting for the next change. Memory only. */
@@ -3250,11 +3268,94 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   async hasSessionSyncDescendant(
     rootKiloSessionId: string,
-    kiloSessionId: string
+    kiloSessionId: string,
+    settleMs = 0
   ): Promise<boolean> {
     await this.initialized;
     if (this.registration?.spec.kiloSessionId !== rootKiloSessionId) return false;
-    return readStoredHistoryLineage(this.db, rootKiloSessionId, kiloSessionId) != null;
+    // A non-finite budget would give the waiter a non-finite deadline, which a timer clamps to a
+    // few milliseconds and then re-arms forever; treat it as no wait at this boundary.
+    const budgetMs = Number.isFinite(settleMs) ? Math.max(0, settleMs) : 0;
+    const stored = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
+    if (stored.state !== 'missing' || budgetMs <= 0) return stored.state === 'owned';
+    // The runtime forwards a session's creation to this object, and an upload can read before that
+    // delivery lands. Each wait follows the one session whose row is missing: a chain that is
+    // stored but ends elsewhere is settled and never changes, so only an absent row waits. The
+    // wait is memory only and bounded by the caller's budget; it is not a retry of an answered read.
+    const startedAt = Date.now();
+    const deadline = startedAt + budgetMs;
+    const answer = (settled: boolean) => {
+      logger
+        .withFields({
+          event: 'session_sync_ownership_settle',
+          sessionId: this.sessionId,
+          settled,
+          waitedMs: Date.now() - startedAt,
+        })
+        .info('Upload waited for descendant lineage');
+      return settled;
+    };
+    let waiter: { promise: Promise<void>; cancel: () => void } | null = null;
+    try {
+      // Reuse the walk that decided to wait: no event can be stored between two synchronous reads,
+      // so the waiter registers on that result. Walk again only after a wake.
+      let state: StoredHistoryLineageState = stored;
+      for (;;) {
+        if (state.state === 'owned') return answer(true);
+        if (state.state === 'settled') return answer(false);
+        // The cap blocks only a new registration, after the walk above answered what is stored now.
+        if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer(false);
+        waiter = this.waitForLineageRow(state.kiloSessionId, deadline);
+        if (waiter === null) return answer(false);
+        await waiter.promise;
+        waiter = null;
+        state = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
+      }
+    } finally {
+      waiter?.cancel();
+    }
+  }
+
+  /**
+   * Registers one in-memory waiter for the next stored `session/<id>` row. Returns `null` when the
+   * budget is spent, so a caller never waits without a deadline. The caller checks the waiter cap
+   * before it registers.
+   */
+  private waitForLineageRow(
+    kiloSessionId: string,
+    deadline: number
+  ): { promise: Promise<void>; cancel: () => void } | null {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    let waiters = this.lineageWaiters.get(kiloSessionId);
+    if (waiters === undefined) {
+      waiters = new Set();
+      this.lineageWaiters.set(kiloSessionId, waiters);
+    }
+    const set = waiters;
+    const entry: { timer?: ReturnType<typeof setTimeout> } = {};
+    let resolveWaiter: () => void = () => undefined;
+    const promise = new Promise<void>(resolve => {
+      resolveWaiter = resolve;
+    });
+    const settle = () => {
+      if (entry.timer !== undefined) clearTimeout(entry.timer);
+      if (!set.delete(settle)) return;
+      this.lineageWaiterCount -= 1;
+      if (set.size === 0) this.lineageWaiters.delete(kiloSessionId);
+      resolveWaiter();
+    };
+    entry.timer = setTimeout(settle, remaining);
+    set.add(settle);
+    this.lineageWaiterCount += 1;
+    return { promise, cancel: settle };
+  }
+
+  /** Wakes every upload waiting for this session's lineage; each re-reads the stored chain once. */
+  private settleLineageWaiters(kiloSessionId: string): void {
+    const waiters = this.lineageWaiters.get(kiloSessionId);
+    if (waiters === undefined) return;
+    for (const settle of [...waiters]) settle();
   }
 
   /** Only a caller that opts in receives a revoked result. Successful results never change shape. */
@@ -4691,15 +4792,22 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           this.transcriptActivityAt = Date.now();
         if (rootRename !== undefined) this.pendingRootRename = rootRename;
         if (stored !== null) this.broadcast(stored, buffered);
-        if (event.type === 'session.created' && this.registration !== null) {
+        if (
+          (event.type === 'session.created' || event.type === 'session.updated') &&
+          this.registration !== null
+        ) {
           const info = z
             .object({ id: z.string(), parentID: z.string() })
             .safeParse(event.properties.info);
-          if (
-            info.success &&
-            readStoredHistoryLineage(this.db, this.registration.spec.kiloSessionId, info.data.id)
-          )
-            markHistoryHydrated(this.ctx.storage, info.data.id);
+          if (info.success) {
+            // The lineage row is stored now: answer uploads that waited for this session's ancestry.
+            this.settleLineageWaiters(info.data.id);
+            if (
+              event.type === 'session.created' &&
+              readStoredHistoryLineage(this.db, this.registration.spec.kiloSessionId, info.data.id)
+            )
+              markHistoryHydrated(this.ctx.storage, info.data.id);
+          }
         }
         this.worktreeChanges.onEvent(event.type, event.properties);
       }

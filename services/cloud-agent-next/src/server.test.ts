@@ -3115,7 +3115,7 @@ describe('server control log routes', () => {
           sessionId,
           kiloSessionId,
           messageId,
-          attemptId: 'attempt-1',
+          attemptId: '11111111-1111-4111-8111-111111111111',
           observation: 'best_effort',
           runningJobs: 2,
           shellJobs: 1,
@@ -3178,7 +3178,7 @@ describe('server control log routes', () => {
           kiloSessionId,
           messageId,
           status: 'ok',
-          attemptId: 'attempt-1',
+          attemptId: '11111111-1111-4111-8111-111111111111',
           observation: 'best_effort',
           runningJobs: 2,
           shellJobs: 1,
@@ -3248,6 +3248,37 @@ describe('server control log routes', () => {
             waits: 0,
             atLimit: false,
             command: 'synthetic command',
+          },
+        },
+      ],
+      put
+    );
+    expect(response.status).toBe(400);
+    expect(put).not.toHaveBeenCalled();
+    expect(loggerWithFieldsMock).not.toHaveBeenCalled();
+  });
+
+  it('rejects inventory records whose attemptId is free text', async () => {
+    const put = vi.fn();
+    const response = await upload(
+      [
+        {
+          timestamp: 100,
+          event: 'session.execution',
+          fields: {
+            phase: 'background_inventory',
+            status: 'ok',
+            sessionId: 'workspace_test',
+            kiloSessionId: 'ses_test',
+            messageId: 'message_fixture_1',
+            attemptId: 'private attempt text',
+            observation: 'best_effort',
+            runningJobs: 1,
+            shellJobs: 1,
+            subagentJobs: 0,
+            sessionsInTree: 1,
+            waits: 0,
+            atLimit: false,
           },
         },
       ],

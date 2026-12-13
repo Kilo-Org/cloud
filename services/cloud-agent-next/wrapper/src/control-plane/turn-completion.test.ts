@@ -48,7 +48,7 @@ function fixture(
   let active = true;
   let finalizations = 0;
   let executions: number[] | undefined = [];
-  let attemptId: string | undefined = 'attempt-1';
+  let attemptId: string | undefined = '11111111-1111-4111-8111-111111111111';
   const tokens: string[] = [];
   const prompts = [
     { dispatched: true, payload: { messageId: 'm1' } },
@@ -240,7 +240,7 @@ describe('completed assistant turn drain', () => {
       sessionId: 'workspace_test',
       kiloSessionId: 'ses_test',
       messageId: 'm1',
-      attemptId: 'attempt-1',
+      attemptId: '11111111-1111-4111-8111-111111111111',
       status: 'ok',
       observation: 'best_effort',
       runningJobs: 2,
@@ -263,7 +263,7 @@ describe('completed assistant turn drain', () => {
           sessionId: 'workspace_test',
           kiloSessionId: 'ses_test',
           messageId: 'm1',
-          attemptId: 'attempt-1',
+          attemptId: '11111111-1111-4111-8111-111111111111',
           status: 'ok',
           observation: 'best_effort',
           runningJobs: 2,
@@ -323,7 +323,7 @@ describe('completed assistant turn drain', () => {
       sessionId: 'workspace_test',
       kiloSessionId: 'ses_test',
       messageId: 'm1',
-      attemptId: 'attempt-1',
+      attemptId: '11111111-1111-4111-8111-111111111111',
       status: 'ok',
       observation: 'best_effort',
       runningJobs: 1,
@@ -353,7 +353,7 @@ describe('completed assistant turn drain', () => {
           sessionId: 'workspace_test',
           kiloSessionId: 'ses_test',
           messageId: 'm1',
-          attemptId: 'attempt-1',
+          attemptId: '11111111-1111-4111-8111-111111111111',
           status: 'unavailable',
         },
       },
@@ -382,7 +382,7 @@ describe('completed assistant turn drain', () => {
           sessionId: 'workspace_test',
           kiloSessionId: 'ses_test',
           messageId: 'm1',
-          attemptId: 'attempt-1',
+          attemptId: '11111111-1111-4111-8111-111111111111',
           status: 'error',
           errorKind: 'rejected',
         },
@@ -412,7 +412,7 @@ describe('completed assistant turn drain', () => {
           sessionId: 'workspace_test',
           kiloSessionId: 'ses_test',
           messageId: 'm1',
-          attemptId: 'attempt-1',
+          attemptId: '11111111-1111-4111-8111-111111111111',
           status: 'timeout',
         },
       },
@@ -432,10 +432,10 @@ describe('completed assistant turn drain', () => {
     await settle();
     expect(h.diagnostics.some(message => message.startsWith(INVENTORY_PREFIX))).toBe(false);
     // A same-binding re-registration can replace the attempt while the turn lives.
-    h.setAttemptId('attempt-2');
+    h.setAttemptId('22222222-2222-4222-8222-222222222222');
     gate.resolve(inventory());
     await settle();
-    expect(h.inventoryLine()).toMatchObject({ attemptId: 'attempt-2' });
+    expect(h.inventoryLine()).toMatchObject({ attemptId: '22222222-2222-4222-8222-222222222222' });
     h.completion.dispose();
   });
 

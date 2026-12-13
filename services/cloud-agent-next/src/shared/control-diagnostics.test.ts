@@ -358,7 +358,7 @@ describe('control diagnostic schema compatibility', () => {
       sessionId: 'workspace_1',
       kiloSessionId: 'ses_1',
       messageId: 'message_fixture_1',
-      attemptId: 'attempt-1',
+      attemptId: '11111111-1111-4111-8111-111111111111',
       observation: 'best_effort',
       runningJobs: 2,
       shellJobs: 1,
@@ -411,6 +411,13 @@ describe('control diagnostic schema compatibility', () => {
       createControlDiagnosticRecord(
         'session.execution',
         { ...bounded, status: 'ok', attemptId: '' },
+        20
+      )
+    ).toBeUndefined();
+    expect(
+      createControlDiagnosticRecord(
+        'session.execution',
+        { ...bounded, status: 'ok', attemptId: 'private attempt text' },
         20
       )
     ).toBeUndefined();

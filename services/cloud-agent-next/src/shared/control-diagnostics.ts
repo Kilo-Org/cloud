@@ -346,7 +346,7 @@ export const controlDiagnosticFieldsSchema = z
       .regex(/^[A-Za-z0-9_.:-]{1,128}$/)
       .optional(),
     messageId: identifier.optional(),
-    attemptId: z.string().min(1).max(128).optional(),
+    attemptId: z.string().uuid().optional(),
     partId: identifier.optional(),
     toolStatus: z.enum(['pending', 'running', 'completed', 'error']).optional(),
     probeStatus: z.enum(['found', 'missing', 'unavailable']).optional(),

@@ -205,6 +205,7 @@ export type KiloPassOrgIssuanceKind =
 export const FeedbackFor = {
   Unknown: 'unknown',
   KiloPass: 'kilopass',
+  Mcp: 'mcp',
 } as const;
 
 export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
@@ -212,6 +213,7 @@ export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
 export const FeedbackSource = {
   Web: 'web',
   Email: 'email',
+  Mcp: 'mcp',
   Unknown: 'unknown',
 } as const;
 

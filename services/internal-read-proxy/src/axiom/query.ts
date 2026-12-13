@@ -5,6 +5,7 @@ import {
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   InternalReadProxyAxiomAplRequestSchema,
 } from '@kilocode/sts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { encodeRouteOutput, type ProxyRouteDefinition, type RouteExecutionOutput } from '../routes';
 import { sha256Hex } from '../token-ledger';
@@ -104,22 +105,29 @@ function isIntegralJsonNumber(source: string): boolean {
   return trailingZeros >= -exp;
 }
 
-async function executeAxiomApl({
-  fetchImpl,
-  token,
-  body: { query, startTime, endTime, maxRows, timeoutMs: requestedTimeoutMs },
-  hardDeadlineMs,
-}: {
+type ExecuteAxiomAplArgs = {
   fetchImpl: typeof fetch;
   token: string;
   body: PreparedRequest;
   hardDeadlineMs: number;
-}): Promise<RouteExecutionOutput> {
+};
+
+async function executeAxiomApl(args: ExecuteAxiomAplArgs): Promise<RouteExecutionOutput> {
   const startedAtMs = Date.now();
-  const timeoutMs = Math.min(requestedTimeoutMs, hardDeadlineMs - startedAtMs - 1);
+  const timeoutMs = Math.min(args.body.timeoutMs, args.hardDeadlineMs - startedAtMs - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, MAX_RESPONSE_BYTES);
   const deadlineMs = startedAtMs + timeoutMs;
-  const signal = AbortSignal.timeout(timeoutMs);
+  return await withTimeoutSignal(timeoutMs, signal =>
+    executeAxiomAplWithSignal(args, startedAtMs, deadlineMs, signal)
+  );
+}
+
+async function executeAxiomAplWithSignal(
+  { fetchImpl, token, body: { query, startTime, endTime, maxRows } }: ExecuteAxiomAplArgs,
+  startedAtMs: number,
+  deadlineMs: number,
+  signal: AbortSignal
+): Promise<RouteExecutionOutput> {
   let response: Response;
   try {
     response = await fetchImpl(AXIOM_QUERY_URL, {

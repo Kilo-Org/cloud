@@ -141,6 +141,18 @@ describe('createHttpSecrets', () => {
     expect(init?.body).toBe('{}');
   });
 
+  it('clears the bundle request timeout once the fetch and its body settle', async () => {
+    const { fetchFn, secrets } = withToken([json(ok())]);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    const init = fetchFn.mock.calls[0]?.[1];
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    // Past the whole first-load deadline: a cleared timer never aborts the settled signal. The
+    // body read completed before `get` resolved, so this also proves it cleared after the body.
+    await advance(26);
+    expect(init?.signal?.aborted).toBe(false);
+  });
+
   it('sends If-None-Match and reads the stale flag and fetch time of a 304', async () => {
     const { fetchFn, secrets } = withToken([
       json(ok()),
@@ -728,10 +740,14 @@ describe('failure codes', () => {
     });
   });
 
-  it('classifies an answer whose body the deadline aborts as a timeout', async () => {
-    const abort = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
-    const fetchFn = vi.fn<typeof fetch>(async () => stalledResponse(abort.signal));
+  it('aborts a stalled response body when the request deadline expires', async () => {
+    const signals: AbortSignal[] = [];
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      const signal = init?.signal ?? undefined;
+      if (signal === undefined) throw new Error('the request carried no signal');
+      signals.push(signal);
+      return stalledResponse(signal);
+    });
     const secrets = createHttpSecrets({
       stsUrl: STS_URL,
       getIdentityToken: () => 'identity-token',
@@ -740,9 +756,38 @@ describe('failure codes', () => {
 
     const reading = secrets.get(SECRET).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(0);
-    abort.abort(new DOMException('The operation timed out.', 'TimeoutError'));
-    const error = await failureOf(reading);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[0]?.aborted).toBe(false);
+    // The timer stays armed across the response body until the 25 s request deadline.
+    await vi.advanceTimersByTimeAsync(24_999);
+    expect(signals[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signals[0]?.aborted).toBe(true);
 
+    const error = await reading;
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ reason: 'unavailable', retryable: true, code: 'timeout' });
+  });
+
+  it('classifies an answer whose body aborts with a deadline error as a timeout', async () => {
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.error(new DOMException('The operation timed out.', 'TimeoutError'));
+          },
+        }),
+        { status: 200 }
+      );
+    });
+    const secrets = createHttpSecrets({
+      stsUrl: STS_URL,
+      getIdentityToken: () => 'identity-token',
+      fetch: fetchFn,
+    });
+
+    const error = await failureOf(secrets.get(SECRET));
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true, code: 'timeout' });
     expect((error as SecretUnavailableError).cause).toMatchObject({

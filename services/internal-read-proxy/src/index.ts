@@ -751,8 +751,16 @@ export async function sweepActiveTokensAgainstUtsFeed(
   const config = readConfig(env);
   const authDeps = deps.authDeps ? deps.authDeps(env, config) : defaultAuthDeps(env, config);
   if (!authDeps) return { checked: 0, revoked: 0 };
-  authDeps.verifier.warm({ waitUntil, issuers: 'uts' });
   const nowMs = deps.nowMs?.();
+  // Bootstrap the UTS verifier lazily: only a ledger that actually holds active tokens can
+  // need a feed check, so the first non-empty listing warms it (once, while the remaining
+  // ledgers are still listing) and an all-empty sweep never touches UTS at all.
+  let warmed = false;
+  const warmOnce = (): void => {
+    if (warmed) return;
+    warmed = true;
+    authDeps.verifier.warm({ waitUntil, issuers: 'uts' });
+  };
 
   // 1. Fan out active-token listing across all 5 service ledgers in parallel (preserving per-service
   // error isolation so one failing ledger never blocks the other services).
@@ -770,6 +778,7 @@ export async function sweepActiveTokensAgainstUtsFeed(
             service,
             createdAt: t.createdAt,
           }));
+          if (copy.length > 0) warmOnce();
           return { service, ledger, tokens: copy };
         } finally {
           disposeRpcResult(active);

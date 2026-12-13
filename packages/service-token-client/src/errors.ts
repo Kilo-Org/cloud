@@ -31,12 +31,15 @@ function describe(detail: ServiceTokenErrorDetail, audience: string, scope: stri
     : `STS gave no usable ${scope} token for ${audience}; retry in ${detail.retryAfterSeconds} s`;
 }
 
+const SERVICE_TOKEN_BRAND = Symbol.for('kilocode.sts.ServiceTokenError');
+
 /**
  * Raised when `tokens.get` cannot return a token. The reason is closed: `denied` with the mint
  * reason, or `unavailable` with the seconds after which a new attempt may succeed. `code`
  * classifies the failure without reading the message. The message and fields never carry a token.
  */
 export class ServiceTokenError extends Error {
+  readonly [SERVICE_TOKEN_BRAND] = true;
   readonly reason: ServiceTokenErrorDetail['reason'];
   readonly deniedReason: ServiceTokenDeniedReason | undefined;
   readonly retryAfterSeconds: number | undefined;
@@ -60,5 +63,9 @@ export class ServiceTokenError extends Error {
     this.code = detail.code ?? defaultCode(detail);
     this.audience = target.audience;
     this.scope = target.scope;
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return typeof value === 'object' && value !== null && SERVICE_TOKEN_BRAND in value;
   }
 }

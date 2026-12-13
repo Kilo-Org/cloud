@@ -88,6 +88,48 @@ afterEach(() => {
 });
 
 describe('createStsSecretReader', () => {
+  it('strips cause from a SecretUnavailableError thrown by another module instance', async () => {
+    // Dynamic import inside `isolateModulesAsync`: the test must load a second copy of the
+    // module, which a static import cannot do.
+    let ForeignError: typeof SecretUnavailableError | undefined;
+    await jest.isolateModulesAsync(async () => {
+      ({ SecretUnavailableError: ForeignError } = await import('@kilocode/secrets-client'));
+    });
+    if (ForeignError === undefined) throw new Error('expected isolated SecretUnavailableError');
+    const foreign = new ForeignError('unavailable', {
+      secretName: 'CROSS_BUNDLE_SECRET',
+      cause: new Error('response text that must not surface'),
+    });
+    // The brand makes the foreign copy match this module's class...
+    expect(foreign).toBeInstanceOf(SecretUnavailableError);
+    expect(foreign.constructor).not.toBe(SecretUnavailableError);
+
+    const reader = createStsSecretReader({
+      runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      stsUrl: STS_ISSUERS.production,
+      createSecrets: () =>
+        ({
+          get: jest.fn(async () => {
+            throw foreign;
+          }),
+          getMany: jest.fn(),
+        }) satisfies Secrets,
+      waitUntil: jest.fn(),
+    });
+
+    const error: unknown = await reader('CROSS_BUNDLE_SECRET').catch((caught: unknown) => caught);
+    // ...so `rethrowWithoutCause` recognizes it and rethrows a stripped copy instead of the
+    // original, whose cause can carry response text.
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).not.toBe(foreign);
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      code: 'upstream_unavailable',
+      retryable: true,
+    });
+    expect((error as SecretUnavailableError).cause).toBeUndefined();
+  });
+
   function fakeSecrets(): Secrets {
     return {
       get: jest.fn(async () => DELIVERED),
@@ -615,6 +657,30 @@ describe('installStsSecretRead', () => {
     await expect(
       readServerSecret('POSTGRES_REPLICA_US_URL', 'postgres://legacy.example.test/db')
     ).rejects.toMatchObject({ reason: 'missing' });
+  });
+
+  it('two bundle-layer module copies share one process bundle client', async () => {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    let fetchCount = 0;
+    mockFetch.mockImplementation(async () => {
+      fetchCount += 1;
+      return new Response(JSON.stringify(okBundle({ INTERNAL_API_SECRET: DELIVERED })), {
+        status: 200,
+      });
+    });
+    await expect(createVercelStsSecretReader()('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+    expect(fetchCount).toBe(1);
+
+    // A second module copy (another bundle layer) finds the first copy's client on
+    // `globalThis`: the held bundle answers with no second fetch.
+    mockFetch.mockClear();
+    jest.resetModules();
+    const second = await import('./sts-secret-transport');
+    await expect(second.createVercelStsSecretReader()('INTERNAL_API_SECRET')).resolves.toBe(
+      DELIVERED
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(fetchCount).toBe(1);
   });
 
   it.each([

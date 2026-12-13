@@ -57,7 +57,10 @@ export type SecretUnavailableOptions = {
   retryAfterSeconds?: number;
 };
 
+const SECRET_UNAVAILABLE_BRAND = Symbol.for('kilocode.sts.SecretUnavailableError');
+
 export class SecretUnavailableError extends Error {
+  readonly [SECRET_UNAVAILABLE_BRAND] = true;
   readonly reason: SecretUnavailableReason;
   readonly retryable: boolean;
   readonly code: StsFailureCode;
@@ -73,5 +76,9 @@ export class SecretUnavailableError extends Error {
     this.retryable = RETRYABLE[reason];
     this.code = codeFor(reason, options.code);
     this.retryAfterSeconds = options.retryAfterSeconds;
+  }
+
+  static [Symbol.hasInstance](value: unknown): boolean {
+    return typeof value === 'object' && value !== null && SECRET_UNAVAILABLE_BRAND in value;
   }
 }

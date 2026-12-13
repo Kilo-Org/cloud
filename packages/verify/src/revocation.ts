@@ -45,6 +45,8 @@ export const FEED_MAX_FUTURE_MS = 5_000;
 
 /** JWS `typ` of a signed feed head. */
 export const FEED_HEAD_TYPE = 'kilo-feed-head+jwt';
+/** Receiver-side cap matching `FEED_INLINE_LIST_MAX_BYTES` in `@kilocode/uts-contracts`. */
+export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 
 /**
  * The payload of a signed feed head (design 5.6): when a feed object signed it, as a JWT
@@ -88,8 +90,17 @@ export type RevocationList = {
  * fetch.
  */
 export type RevocationFeedSource = {
-  /** The current head: a compact JWS, `typ` `FEED_HEAD_TYPE`, signed under a feed `kid`. */
-  head(signal: AbortSignal): Promise<string>;
+  /**
+   * The current head: a compact JWS, `typ` `FEED_HEAD_TYPE`, signed under a feed `kid`.
+   * `heldListHash`, when given, is the hash of the list already held verified: a source that
+   * already holds the changed list locally may answer `{ head, list }` with that list beside
+   * the head, and the library verifies it against the head's hash exactly as a fetched list.
+   * A source that cannot answers the head alone, as every earlier source does.
+   */
+  head(
+    signal: AbortSignal,
+    heldListHash?: string
+  ): Promise<string | { head: string; list?: Uint8Array<ArrayBuffer> }>;
   /** The list bytes whose SHA-256 is `listHash` (cacheable by that hash). */
   list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
 };
@@ -230,15 +241,33 @@ export function createRevocationFeed(
     attempt = started;
     startOwned(scope, started, FEED_FETCH_TIMEOUT_MS * 2, async answered => {
       try {
+        const heldBefore = copy;
+        const headAnswer = await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, signal =>
+          source.head(signal, heldBefore?.head.listHash)
+        );
         const head = await verifyFeedHead(
-          await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, signal => source.head(signal)),
+          typeof headAnswer === 'string' ? headAnswer : headAnswer.head,
           kid => feedKey(kid, Date.now())
         );
+        const inlineList = typeof headAnswer === 'string' ? undefined : headAnswer.list;
         const held = copy;
-        let list: RevocationList;
+        let list: RevocationList | null = null;
         if (held !== null && held.head.listHash === head.listHash) {
           list = held.list;
-        } else {
+        } else if (
+          inlineList !== undefined &&
+          inlineList.byteLength <= FEED_INLINE_LIST_MAX_BYTES
+        ) {
+          // The list beside the verified head: bounded at 512 KiB and verified with the same
+          // SHA-256 check a fetched list gets, so oversized or bad inline bytes fall through
+          // to the list fetch below instead of being hashed/parsed or failing the refresh.
+          try {
+            list = await parseRevocationList(head.listHash, inlineList);
+          } catch {
+            list = null;
+          }
+        }
+        if (list === null) {
           // Both feed Worker endpoints independently fail over past a 1 s primary read; give the
           // list stage its own 2.5 s window once head succeeds so the waiting caller does not 503.
           started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;

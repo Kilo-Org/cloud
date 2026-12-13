@@ -722,7 +722,7 @@ describe('verifyAdmissionAsync', () => {
     });
   });
 
-  test('ios attestation returns existingKeyUserId when keyId is already bound', async () => {
+  test('starts the ownership query during attestation and returns the bound user', async () => {
     const setMock = jest.fn().mockReturnValue({
       where: jest.fn().mockReturnValue({
         returning: jest.fn().mockResolvedValue([{ challenge: 'ch123' }]),
@@ -730,23 +730,49 @@ describe('verifyAdmissionAsync', () => {
     });
     jest.mocked(db.update).mockReturnValue({ set: setMock } as any);
 
-    mockVerifyAppleAttestation.mockResolvedValue({
-      ok: true,
-      credentialId: Buffer.from('cred'),
-      publicKeySpkiBase64: 'base64pubkey',
+    const verification = Promise.withResolvers<{
+      ok: true;
+      credentialId: Buffer;
+      publicKeySpkiBase64: string;
+    }>();
+    const started = Promise.withResolvers<void>();
+    mockVerifyAppleAttestation.mockImplementationOnce(() => {
+      started.resolve();
+      return verification.promise;
     });
 
-    // KeyId already exists for a different user
-    jest.mocked(db.query.native_attested_keys.findFirst).mockResolvedValue({
+    // KeyId already exists for a different user. Mimic Drizzle's lazy QueryPromise
+    // (whose .then/.catch execute the query on every call) so we prove the query executes
+    // once before attestation finishes rather than twice across .catch() and await.
+    const row = {
       key_id: 'key1',
       kilo_user_id: 'existingUser',
-      platform: 'ios',
+      platform: 'ios' as const,
       public_key: 'base64pubkey',
       sign_count: 0,
       attested_at: '2026-01-01T00:00:00.000Z',
       created_at: '2026-01-01T00:00:00.000Z',
       last_used_at: null,
-    } as any);
+    };
+    let executions = 0;
+    const lazyQuery = {
+      then<TResult1 = typeof row, TResult2 = never>(
+        onfulfilled?: ((value: typeof row) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ) {
+        executions += 1;
+        return Promise.resolve(row).then(onfulfilled, onrejected);
+      },
+      catch<TResult = never>(
+        onrejected?: ((reason: unknown) => TResult | PromiseLike<TResult>) | null
+      ) {
+        return this.then(undefined, onrejected);
+      },
+    };
+    const lookup = jest.mocked(db.query.native_attested_keys.findFirst);
+    lookup.mockImplementationOnce(
+      () => lazyQuery as unknown as ReturnType<typeof db.query.native_attested_keys.findFirst>
+    );
 
     const admission: AdmissionPayload = {
       platform: 'ios',
@@ -755,7 +781,20 @@ describe('verifyAdmissionAsync', () => {
       payload: 'base64attest',
       keyId: 'key1',
     };
-    const result = await verifyAdmissionAsync(admission);
+    const pending = verifyAdmissionAsync(admission);
+    await started.promise;
+    try {
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(executions).toBe(1);
+    } finally {
+      verification.resolve({
+        ok: true,
+        credentialId: Buffer.from('cred'),
+        publicKeySpkiBase64: 'base64pubkey',
+      });
+    }
+    const result = await pending;
+    expect(executions).toBe(1);
     expect(result).toEqual({
       ok: true,
       platform: 'ios',
@@ -777,6 +816,9 @@ describe('verifyAdmissionAsync', () => {
       ok: false,
       error: 'CERT_CHAIN_INVALID',
     });
+    jest
+      .mocked(db.query.native_attested_keys.findFirst)
+      .mockRejectedValueOnce(new Error('ownership lookup unavailable'));
 
     const admission: AdmissionPayload = {
       platform: 'ios',
@@ -796,6 +838,7 @@ describe('verifyAdmissionAsync', () => {
         proofKind: 'attestation',
       },
     });
+    expect(db.query.native_attested_keys.findFirst).toHaveBeenCalledTimes(1);
     // A client-shaped refusal is counted, never reported per event.
     expect(mockCaptureMessage).not.toHaveBeenCalled();
 

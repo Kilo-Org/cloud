@@ -7,6 +7,7 @@ import {
 } from '@kilocode/web-shared/lib/bouncer/client';
 import { installBouncerAuth } from '@kilocode/web-shared/lib/bouncer/sts-auth';
 import { BouncerStsConfigError } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
+import { resetDeploymentStsIdentityCacheForTest } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import {
   BOUNCER_FIRST_MINT_JITTER_MS,
   BOUNCER_NOT_HELD_MEMORY_MS,
@@ -34,19 +35,18 @@ jest.mock('@vercel/functions', () => ({
 }));
 
 const IDENTITY_TOKEN = 'exchanged-identity-token';
-const mockIdentity = jest.fn(async () => IDENTITY_TOKEN);
-/** Whether the readiness check finds the deployment's exchanged Vercel token held. */
+/** Whether the shared identity's readiness probe finds its exchanged Vercel token held. */
 let mockExchangeHeld = true;
-const mockReadinessGet = jest.fn(async () =>
-  mockExchangeHeld
-    ? { status: 'ok', token: IDENTITY_TOKEN, exp: 0, report: {} }
-    : { status: 'failed', detail: 'not held', report: {} }
+const mockReadinessGet = jest.fn(async () => mockExchangeHeld);
+const mockIdentity = Object.assign(
+  jest.fn(async () => IDENTITY_TOKEN),
+  {
+    invalidate: async () => true,
+    isExchangedTokenHeld: mockReadinessGet,
+  }
 );
 jest.mock('@kilocode/service-token-client/vercel', () => ({
   vercelIdentity: jest.fn(() => mockIdentity),
-  SharedExchangedToken: class {
-    get = mockReadinessGet;
-  },
 }));
 jest.mock('@vercel/oidc', () => ({
   getVercelOidcToken: jest.fn(async () => 'base-oidc-token'),
@@ -104,6 +104,9 @@ async function drainBackgroundMints(): Promise<void> {
 beforeEach(() => {
   mockStsUrl = STS_ISSUERS.production;
   mockExchangeHeld = true;
+  // The shared deployment identity is process-wide now: rebuild it per test so this test's
+  // probe and identity stand-ins apply.
+  resetDeploymentStsIdentityCacheForTest();
   setRuntime({
     VERCEL_ENV: 'production',
     VERCEL_TARGET_ENV: 'production',
@@ -139,13 +142,13 @@ afterEach(async () => {
 });
 
 describe('the installed Bouncer auth with the real transport', () => {
-  it("mints the decide token and the gateway's other scope with the Vercel identity, and authenticates with the decide token alone", async () => {
+  it('mints the decide token with the Vercel identity, primes usage.write, and authenticates with it', async () => {
     await expect(
       decide({ requestId: 'r-1', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 })
     ).resolves.toEqual({ enforced: false, spendWatch: false, flags: [] });
 
-    // One STS call per scope (one token per audience per call): decide first, then the gateway's
-    // other scope, read in the background once decide's read settled.
+    // Cold decide primes usage.write in the background, so the best-effort usage event after
+    // inference finds its token held instead of cold-minting it then.
     await Promise.allSettled(jest.mocked(waitUntil).mock.calls.map(([promise]) => promise));
     expect(stsCalls()).toEqual([
       { tokens: [{ audience: 'bouncer', scope: 'bouncer:decide' }] },
@@ -163,10 +166,15 @@ describe('the installed Bouncer auth with the real transport', () => {
     expect(headers.get('x-internal-api-key')).toBeNull();
     expect(headers.get('x-kilo-caller')).toBe('kilocode-ai-gateway');
 
-    // Later calls read the held tokens: no second mint, and usage.write is held already.
+    // Later decide calls read the held token: no second mint. The usage event finds the token
+    // decide primed, so it sends with that token alone and mints nothing.
     await decide({ requestId: 'r-2', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 });
+    expect(stsCalls()).toHaveLength(2);
     await deliverUsageEventWireBody({ requestId: 'r-2' });
     expect(stsCalls()).toHaveLength(2);
+    expect(stsCalls()[1]).toEqual({
+      tokens: [{ audience: 'bouncer', scope: 'bouncer:usage.write' }],
+    });
     expect(bouncerCalls()[1].get('authorization')).toBe('Bearer sts-decide-token');
     expect(bouncerCalls()[2].get('authorization')).toBe('Bearer sts-usage.write-token');
     expect(stsCalls().flatMap(call => call.tokens.map(token => token.scope))).not.toContain(
@@ -383,7 +391,10 @@ describe('the installed Bouncer auth with the real transport', () => {
 
 describe('createBouncerTransportFor', () => {
   const connect = jest.fn(() => ({
-    tokens: { get: jest.fn(async () => 'token') },
+    tokens: {
+      get: jest.fn(async () => 'token'),
+      getHeld: jest.fn(() => ({ status: 'token' as const, token: 'token' })),
+    },
     exchangeReady: async () => true,
     skipJitter: () => {},
   }));
@@ -395,6 +406,24 @@ describe('createBouncerTransportFor', () => {
       connect,
     });
     expect(connect).toHaveBeenLastCalledWith(STS_ISSUERS.production);
+  });
+
+  it('exposes the token client synchronous held read on the transport', () => {
+    const transport = createBouncerTransportFor({
+      runtime: { VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' },
+      stsUrl: STS_ISSUERS.production,
+      connect,
+    });
+    const ctx = { waitUntil: () => undefined };
+    expect(transport.getHeld({ audience: 'bouncer', scope: 'bouncer:decide' }, ctx)).toEqual({
+      status: 'token',
+      token: 'token',
+    });
+    const tokens = connect.mock.results.at(-1)?.value.tokens;
+    expect(tokens?.getHeld).toHaveBeenCalledWith(
+      { audience: 'bouncer', scope: 'bouncer:decide' },
+      ctx
+    );
   });
 
   it.each([
@@ -506,6 +535,67 @@ describe('connectBouncerSts', () => {
     expect(identity).toHaveBeenCalledTimes(1);
     expect(draws).toEqual([0.1, 0.5]);
     expect(stsFetch).toHaveBeenCalledTimes(3);
+  });
+
+  it('counts a mint from the parsed answer without cloning the response', async () => {
+    jest.useFakeTimers();
+    const mint = jest.fn<void, [boolean]>();
+    const stsFetch = jest.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const response = Response.json({
+        status: 'ok',
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued',
+          audience,
+          scope,
+          token: 'sts-token',
+          jti: 'jti',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      });
+      Object.defineProperty(response, 'clone', {
+        value: () => {
+          throw new Error('clone must not be called');
+        },
+      });
+      return response;
+    });
+    const connected = connectBouncerSts({
+      stsIssuer: STS_ISSUERS.production,
+      hooks: { mint },
+      identity: jest.fn(async () => IDENTITY_TOKEN),
+      exchangeHeld: async () => true,
+      fetch: stsFetch as unknown as typeof fetch,
+    });
+    const token = connected.tokens.get(DECIDE, ctx);
+    await jest.advanceTimersByTimeAsync(20);
+    await expect(token).resolves.toBe('sts-token');
+    expect(mint).toHaveBeenCalledWith(true);
+    expect(mint).not.toHaveBeenCalledWith(false);
+  });
+
+  it('answers getHeld synchronously and renews a due token in the background', async () => {
+    jest.useFakeTimers();
+    const { connected, stsFetch } = connection({ held: { value: true } });
+    // Cold: nothing held, and the probe starts the mint in the background under `waitUntil`.
+    expect(connected.tokens.getHeld(DECIDE, ctx)).toEqual({ status: 'not_held' });
+    await jest.advanceTimersByTimeAsync(20);
+    expect(stsFetch).toHaveBeenCalledTimes(1);
+    expect(connected.tokens.getHeld(DECIDE, ctx)).toEqual({
+      status: 'token',
+      token: 'sts-token',
+    });
+    expect(stsFetch).toHaveBeenCalledTimes(1);
+
+    // Past the renewal point (80 % of 300 s) the held token still answers at once, and the
+    // renewal runs in the background.
+    await jest.advanceTimersByTimeAsync(241_000);
+    expect(connected.tokens.getHeld(DECIDE, ctx)).toEqual({
+      status: 'token',
+      token: 'sts-token',
+    });
+    await jest.advanceTimersByTimeAsync(20);
+    expect(stsFetch).toHaveBeenCalledTimes(2);
   });
 
   it('counts a 200 answer that denies the token as a failed mint', async () => {

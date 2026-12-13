@@ -9,6 +9,7 @@ import {
   importPKCS8,
   jwtVerify,
 } from 'jose';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ClientCredentials, SsoConfig } from './config';
 import type { DiscordSpec, GitHubSpec, OidcSpec, ProviderSpec } from './specs';
@@ -187,12 +188,16 @@ function clampedDelay(seconds: number | undefined): number | undefined {
 async function call(url: string, init: CallInit, step: string): Promise<unknown> {
   let response: Response;
   try {
-    response = await fetch(url, {
-      ...init,
-      headers: { ...init.headers, 'User-Agent': USER_AGENT },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
-    });
+    response = await fetchWithTimeout(
+      fetch,
+      url,
+      {
+        ...init,
+        headers: { ...init.headers, 'User-Agent': USER_AGENT },
+        redirect: 'manual',
+      },
+      CALL_TIMEOUT_MS
+    );
   } catch {
     throw new ProviderError('retryable', `${step}_unreachable`);
   }

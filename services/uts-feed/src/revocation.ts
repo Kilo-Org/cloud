@@ -157,7 +157,8 @@ export function feedCacheKey(config: FeedConfig, path: string): Request {
 const HTTPS_READ_DEADLINE_MS = UTS_FEED_COUNT * FEED_OBJECT_TIMEOUT_MS + 500;
 const HTTPS_RESULT_MS = 1_000;
 const HTTPS_LIST_SLOTS = 32;
-const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
+/** The most list bytes this isolate holds or answers inline, in bytes (512 KiB). */
+export const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
 const HTTPS_POLL_MS = 5;
 /** Header a cached head carries so its reader knows when this deployment put it (design 7 key). */
 const HEAD_PUT_AT_HEADER = 'Kilo-Feed-Put-At';
@@ -283,6 +284,33 @@ function listL1Put(key: string, bytes: Uint8Array<ArrayBuffer>): void {
   }
   listL1.set(key, bytes);
   listL1Bytes += bytes.byteLength;
+}
+
+/**
+ * The isolate's verified list bytes for `listHash`, or null: the L1 copy only, never a cache
+ * or object read, so asking costs no round trip on a miss.
+ */
+export function getHeldList(config: FeedConfig, listHash: string): Uint8Array<ArrayBuffer> | null {
+  const bytes = listL1Get(listL1Key(config, listHash));
+  return bytes !== null && bytes.byteLength <= HTTPS_MAX_HELD_LIST_BYTES ? bytes : null;
+}
+
+/**
+ * The list bytes a `FeedReader.head` answer carries inline for `head`: the verified bytes the
+ * head read already brought (`head.listBytes`), else the isolate's L1 copy, and only when the
+ * caller holds a different list and the bytes fit the inline cap. `undefined` answers the
+ * head alone, so the caller reads the list separately exactly as before.
+ */
+export function inlineHeldListBytes(
+  config: FeedConfig,
+  head: HeadRead,
+  heldListHash: string | undefined
+): Uint8Array<ArrayBuffer> | undefined {
+  if (heldListHash === undefined || head.status !== 'ok' || head.listHash === heldListHash) {
+    return undefined;
+  }
+  const bytes = head.listBytes ?? getHeldList(config, head.listHash) ?? undefined;
+  return bytes !== undefined && bytes.byteLength <= HTTPS_MAX_HELD_LIST_BYTES ? bytes : undefined;
 }
 
 /**

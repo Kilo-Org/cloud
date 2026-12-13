@@ -71,6 +71,7 @@ import {
   FEED_HEAD_TYPE,
   FEED_READS_LIST_MAX_LENGTH,
   FeedHeadPayloadSchema,
+  FeedReaderHeadSchema,
   FeedReadsHeadSchema,
   feedListHash,
   feedReaderSources,
@@ -645,6 +646,48 @@ describe('revocation feed shapes', () => {
         feedReaderSources({ ...refusing, jwks: async () => bad }).jwks(signal)
       ).rejects.toThrow();
     }
+  });
+
+  it('passes a held list hash to the FeedReader and carries an inline list back', async () => {
+    const signal = new AbortController().signal;
+    const bytes = new TextEncoder().encode('{"revoked_sids":[]}');
+    const asked: unknown[][] = [];
+    const binding = (head: FeedReaderBinding['head']): FeedReaderBinding => ({
+      head,
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    // A newer feed Worker: head-only unasked, the changed list inline when the held hash differs.
+    const newer = feedReaderSources(
+      binding(async (...args: unknown[]) => {
+        asked.push(args);
+        return args[0] === undefined
+          ? { status: 'ok', head: 'a.b.c' }
+          : { status: 'ok', head: 'a.b.c', list: bytes };
+      })
+    );
+    expect(await newer.feed.head(signal)).toBe('a.b.c');
+    expect(await newer.feed.head(signal, 'held-list-hash')).toEqual({ head: 'a.b.c', list: bytes });
+    // Unasked, no argument crosses the binding at all; asked, exactly the held hash does.
+    expect(asked).toEqual([[], [{ heldListHash: 'held-list-hash' }]]);
+    // An older feed Worker ignores the argument and answers head-only: the caller still gets
+    // the legacy string answer, never an object without a list pretending to carry one.
+    const older = feedReaderSources(binding(async () => ({ status: 'ok', head: 'a.b.c' })));
+    expect(await older.feed.head(signal, 'held-list-hash')).toBe('a.b.c');
+    // The schema accepts the legacy head-only answer and the inline one, and no other list.
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c' })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+    });
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: bytes })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+      list: bytes,
+    });
+    expect(() =>
+      FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: 'text' })
+    ).toThrow();
   });
 
   it('disposes a result its schema refuses exactly once', async () => {

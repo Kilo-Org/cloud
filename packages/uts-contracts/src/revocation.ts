@@ -193,11 +193,29 @@ export type FeedReadsBinding = {
   list(feed: number, listHash: string): Promise<unknown>;
 };
 
+/**
+ * The `ok` head answer carries the list the head covers only when the caller asked for it
+ * (`FeedReaderHeadOptions.heldListHash` differs from the head's hash) and the feed Worker
+ * already holds its verified bytes locally. An older feed Worker never sends it, and a newer
+ * feed Worker sends it only to a caller that asked, so a caller of an earlier release that
+ * parses this answer strictly never sees a field it does not know.
+ */
 export const FeedReaderHeadSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('ok'), head: z.string().min(1) }),
+  z.strictObject({
+    status: z.literal('ok'),
+    head: z.string().min(1),
+    list: Bytes.optional(),
+  }),
   Unavailable,
   Refused,
 ]);
+
+/**
+ * The options of one `FeedReader.head` read: `heldListHash` is the list hash of the list the
+ * caller already holds verified, so the answer can carry the changed list inline when it
+ * differs. Absent, the answer is the head alone, as every earlier release sends and accepts.
+ */
+export type FeedReaderHeadOptions = { heldListHash?: string };
 export const FeedReaderListSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ok'), list: Bytes }),
   z.strictObject({ status: z.literal('not_found') }),
@@ -264,7 +282,7 @@ export type WidgetGrantReadsBinding = {
 
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */
 export type FeedReaderBinding = {
-  head(): Promise<unknown>;
+  head(options?: FeedReaderHeadOptions): Promise<unknown>;
   list(listHash: string): Promise<unknown>;
   /**
    * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
@@ -300,9 +318,21 @@ export type JwksSourcePort = (signal: AbortSignal) => Promise<{
 /**
  * `@kilocode/verify`'s `RevocationFeedSource`, declared here with the same shape so UTS can
  * implement it without depending on the library. Any rejection is a failed fetch.
+ *
+ * One `RevocationFeedSourcePort.head` answer: the compact JWS head alone, as every earlier
+ * source answers, or the head with the list it covers beside it when the source holds that
+ * list locally and the caller's held hash differs from the head's. The library verifies the
+ * head first and the inline list against the head's hash exactly as a fetched list.
  */
+export type RevocationFeedHeadAnswerPort =
+  | string
+  | { head: string; list?: Uint8Array<ArrayBuffer> };
+
 export type RevocationFeedSourcePort = {
+  /** The head alone, as every earlier source answers it. */
   head(signal: AbortSignal): Promise<string>;
+  /** The head, with the changed list beside it when this source holds it locally. */
+  head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswerPort>;
   list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
 };
 
@@ -494,13 +524,28 @@ export function feedReaderSources(
 ): UtsFeedSources & { jwks: JwksSourcePort } {
   const cached = readerSources.get(binding);
   if (cached !== undefined) return cached;
+  async function head(signal: AbortSignal): Promise<string>;
+  async function head(
+    signal: AbortSignal,
+    heldListHash?: string
+  ): Promise<RevocationFeedHeadAnswerPort>;
+  async function head(signal: AbortSignal, heldListHash?: string) {
+    // Ask for the changed list inline only when the caller holds a list: a feed Worker of
+    // an earlier release ignores the argument and answers head-only, which the schema
+    // above accepts exactly as before. Unasked, the answer is the legacy head string.
+    const read = await rpcCall(
+      () => (heldListHash === undefined ? binding.head() : binding.head({ heldListHash })),
+      FeedReaderHeadSchema,
+      signal
+    );
+    if (read.status !== 'ok') throw new Error(`feed head ${read.status}`);
+    return read.list === undefined || read.list.byteLength > FEED_INLINE_LIST_MAX_BYTES
+      ? read.head
+      : { head: read.head, list: copyBytes(read.list) };
+  }
   const sources: UtsFeedSources & { jwks: JwksSourcePort } = {
     feed: {
-      async head(signal) {
-        const read = await rpcCall(() => binding.head(), FeedReaderHeadSchema, signal);
-        if (read.status !== 'ok') throw new Error(`feed head ${read.status}`);
-        return read.head;
-      },
+      head,
       async list(listHash, signal) {
         const read = await rpcCall(() => binding.list(listHash), FeedReaderListSchema, signal);
         if (read.status !== 'ok') throw new Error(`feed list ${read.status}`);

@@ -1,5 +1,6 @@
 import { getVercelOidcToken } from '@vercel/oidc';
 import type { IdentityTokenSource } from '@kilocode/sts-contracts';
+import { clearableTimeout } from '../http';
 import {
   SharedExchangedToken,
   type Exchange,
@@ -7,7 +8,13 @@ import {
   type SharedTokenSettings,
 } from './shared-token';
 
-export { DEFAULT_SETTINGS, SharedExchangedToken, cacheTtlSeconds, expOf } from './shared-token';
+export {
+  DEFAULT_SETTINGS,
+  SharedExchangedToken,
+  cacheTtlSeconds,
+  deploymentIdentityOf,
+  expOf,
+} from './shared-token';
 export type {
   Clock,
   Exchange,
@@ -27,6 +34,12 @@ export type {
  */
 export const VERCEL_EXCHANGE_URL = 'https://oidc.vercel.com/~token';
 const EXCHANGE_TIMEOUT_MS = 10_000;
+
+/** The identity source `vercelIdentity` returns, with its read-only exchanged-token probe. */
+export type VercelIdentitySource = IdentityTokenSource & {
+  /** Whether an exchanged token is already held (memory or shared cache); never exchanges. */
+  isExchangedTokenHeld(): Promise<boolean>;
+};
 
 export type VercelIdentityOptions = {
   /** The STS issuer of the environment the function calls, for example `https://sts.kiloapps.io`. */
@@ -54,34 +67,39 @@ export type VercelIdentityOptions = {
  */
 export function vercelExchange(fetchFn: typeof fetch = fetch): Exchange {
   return async (baseToken, audience, signal) => {
-    let response: Response;
+    const timeout = clearableTimeout(EXCHANGE_TIMEOUT_MS, signal);
     try {
-      response = await fetchFn(VERCEL_EXCHANGE_URL, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
-        body: JSON.stringify({ token: baseToken, aud: audience }),
-        redirect: 'manual',
-        signal: AbortSignal.any([AbortSignal.timeout(EXCHANGE_TIMEOUT_MS), signal]),
-      });
-    } catch (error) {
-      const name = error instanceof Error ? error.name : 'Error';
-      return { kind: 'failed', detail: `the exchange request failed (${name})` };
-    }
-    if (response.status === 429) {
-      await response.body?.cancel();
-      return { kind: 'rate_limited' };
-    }
-    if (!response.ok) {
-      await response.body?.cancel();
-      return { kind: 'failed', detail: `the exchange answered ${response.status}` };
-    }
-    const body: unknown = await response.json().catch(() => null);
-    if (typeof body === 'object' && body !== null && 'token' in body) {
-      if (typeof body.token === 'string' && body.token !== '') {
-        return { kind: 'token', token: body.token };
+      let response: Response;
+      try {
+        response = await fetchFn(VERCEL_EXCHANGE_URL, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify({ token: baseToken, aud: audience }),
+          redirect: 'manual',
+          signal: timeout.signal,
+        });
+      } catch (error) {
+        const name = error instanceof Error ? error.name : 'Error';
+        return { kind: 'failed', detail: `the exchange request failed (${name})` };
       }
+      if (response.status === 429) {
+        await response.body?.cancel();
+        return { kind: 'rate_limited' };
+      }
+      if (!response.ok) {
+        await response.body?.cancel();
+        return { kind: 'failed', detail: `the exchange answered ${response.status}` };
+      }
+      const body: unknown = await response.json().catch(() => null);
+      if (typeof body === 'object' && body !== null && 'token' in body) {
+        if (typeof body.token === 'string' && body.token !== '') {
+          return { kind: 'token', token: body.token };
+        }
+      }
+      return { kind: 'failed', detail: 'the exchange answered no token' };
+    } finally {
+      timeout.clear();
     }
-    return { kind: 'failed', detail: 'the exchange answered no token' };
   };
 }
 
@@ -100,16 +118,29 @@ export function vercelExchange(fetchFn: typeof fetch = fetch): Exchange {
  * instance re-exchanges while STS refuses the deployment (see `SharedExchangedToken.invalidate`);
  * `createHttpServiceTokens` calls it.
  */
-export function vercelIdentity(options: VercelIdentityOptions): IdentityTokenSource {
+export function vercelIdentity(options: VercelIdentityOptions): VercelIdentitySource {
   const shared = new SharedExchangedToken(options.cache, { settings: options.settings });
   const exchange = options.exchange ?? vercelExchange();
   const getBaseToken = options.getBaseToken ?? (() => getVercelOidcToken());
-  const get = async () => {
-    const result = await shared.get(await getBaseToken(), options.stsAudience, exchange);
+  const fetchToken = async (baseToken: string): Promise<string> => {
+    const result = await shared.get(baseToken, options.stsAudience, exchange);
     if (result.status === 'failed') {
       throw new Error(`no Vercel token for the STS audience: ${result.detail}`);
     }
     return result.token;
   };
-  return Object.assign(get, { invalidate: (token: string) => shared.invalidate(token) });
+  // `shared.get` coalesces on `${deployment}\n${audience}`, so concurrent cold callers share one
+  // acquisition without a second pending map here.
+  const get = async (): Promise<string> => await fetchToken(await getBaseToken());
+  const isExchangedTokenHeld = async (): Promise<boolean> => {
+    try {
+      return await shared.peek(await getBaseToken(), options.stsAudience);
+    } catch {
+      return false;
+    }
+  };
+  return Object.assign(get, {
+    invalidate: async (token: string): Promise<boolean> => await shared.invalidate(token),
+    isExchangedTokenHeld,
+  });
 }

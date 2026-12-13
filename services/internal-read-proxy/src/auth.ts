@@ -15,6 +15,7 @@ import {
   isFreshPasskeyAuth,
   utsVerifierScopeRegistry,
 } from '@kilocode/uts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import { createVerifier, httpJwksSource, type Verifier, type WaitUntil } from '@kilocode/verify';
 import { z } from 'zod';
@@ -231,25 +232,34 @@ export async function fetchWebEligibility(
     return { ok: false, retryAfterSeconds: read.retryAfterSeconds ?? 10 };
   }
   try {
-    const res = await fetchImpl(`${config.webOrigin}${WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH}`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${read.token}`,
-        'content-type': 'application/json',
+    return await withTimeoutSignal(
+      ELIGIBILITY_TIMEOUT_MS,
+      async timeoutSignal => {
+        const res = await fetchImpl(
+          `${config.webOrigin}${WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH}`,
+          {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${read.token}`,
+              'content-type': 'application/json',
+            },
+            body: JSON.stringify({ subject }),
+            redirect: 'manual',
+            signal: timeoutSignal,
+          }
+        );
+        if (!res.ok) {
+          void res.body?.cancel().catch(() => undefined);
+          return { ok: false, retryAfterSeconds: 10 } as const;
+        }
+        const parsed = InternalReadProxyEligibilityResponseSchema.safeParse(
+          await res.json().catch(() => null)
+        );
+        if (!parsed.success) return { ok: false, retryAfterSeconds: 10 } as const;
+        return { ok: true, response: parsed.data } as const;
       },
-      body: JSON.stringify({ subject }),
-      redirect: 'manual',
-      signal:
-        signal === undefined
-          ? AbortSignal.timeout(ELIGIBILITY_TIMEOUT_MS)
-          : AbortSignal.any([signal, AbortSignal.timeout(ELIGIBILITY_TIMEOUT_MS)]),
-    });
-    if (!res.ok) return { ok: false, retryAfterSeconds: 10 };
-    const parsed = InternalReadProxyEligibilityResponseSchema.safeParse(
-      await res.json().catch(() => null)
+      signal
     );
-    if (!parsed.success) return { ok: false, retryAfterSeconds: 10 };
-    return { ok: true, response: parsed.data };
   } catch {
     return { ok: false, retryAfterSeconds: 10 };
   }

@@ -208,6 +208,58 @@ describe('internal-read-proxy web client', () => {
     expect(init?.headers).toMatchObject({ authorization: 'Bearer sts-token' });
   });
 
+  it('clears the request timer after a fast response so its signal never aborts', async () => {
+    jest.useFakeTimers();
+    try {
+      let capturedSignal: AbortSignal | undefined;
+      jest.mocked(fetch).mockImplementation(async (_input, init) => {
+        capturedSignal = init?.signal ?? undefined;
+        return Response.json({ status: 'revoked', revokedCount: 1 });
+      });
+      await expect(
+        revokeInternalReadProxySubject({
+          operationId: 'op-1',
+          subject: 'user-1',
+          maxGeneration: 1,
+          reason: 'permission_revoked',
+        })
+      ).resolves.toMatchObject({ status: 'revoked' });
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      await jest.advanceTimersByTimeAsync(10_000);
+      // The timer was cleared in `finally`; advancing past the bound must not abort.
+      expect(capturedSignal?.aborted).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('aborts a hung fetch when the clearable request timer fires', async () => {
+    jest.useFakeTimers();
+    try {
+      let capturedSignal: AbortSignal | undefined;
+      jest.mocked(fetch).mockImplementation((_input, init) => {
+        const signal = init?.signal;
+        capturedSignal = signal ?? undefined;
+        const { promise, reject } = Promise.withResolvers<Response>();
+        signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+        return promise;
+      });
+      const assertion = expect(
+        revokeInternalReadProxySubject({
+          operationId: 'op-1',
+          subject: 'user-1',
+          maxGeneration: 1,
+          reason: 'permission_revoked',
+        })
+      ).rejects.toMatchObject({ status: 503, code: 'unavailable', reason: 'upstream' });
+      await jest.advanceTimersByTimeAsync(10_000);
+      await assertion;
+      expect(capturedSignal?.aborted).toBe(true);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('throws deadline-exceeded for a past deadline before minting', async () => {
     await expect(
       revokeInternalReadProxySubject(

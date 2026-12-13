@@ -103,10 +103,42 @@ function jwkEntryToPem(jwk: AppleJwkEntry): string | null {
  * leaves no usable entry, is a refresh failure. Error messages describe the
  * shape problem only and never include key material.
  */
-async function fetchApplePublicKeys(): Promise<ApplePublicKey[]> {
-  const response = await fetch(appleJwksUrl(), {
+const MAX_ORIGIN_DATE_FUTURE_SKEW_MS = 60_000;
+
+async function fetchApplePublicKeys(initial: boolean) {
+  const url = appleJwksUrl();
+  let response = await fetch(url, {
     signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
+    ...(initial ? { next: { revalidate: CACHE_TTL_MS / 1000 } } : { cache: 'no-store' }),
   });
+  let fetchedAt = Date.now();
+  if (initial && response.ok) {
+    // Next can serve a stale response while revalidating. Carry the origin
+    // date into the isolate's stale bound, or ask Apple directly (with its
+    // own timeout budget) if the date is missing, outside the allowed age,
+    // or implausibly far in the future.
+    const originAt = Date.parse(response.headers.get('date') ?? '');
+    if (
+      !Number.isFinite(originAt) ||
+      fetchedAt - originAt >= CACHE_TTL_MS ||
+      originAt - fetchedAt > MAX_ORIGIN_DATE_FUTURE_SKEW_MS
+    ) {
+      void response.body?.cancel().catch(() => undefined);
+      response = await fetch(url, {
+        signal: AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS),
+        cache: 'no-store',
+      });
+      fetchedAt = Date.now();
+      if (response.ok) {
+        const directOriginAt = Date.parse(response.headers.get('date') ?? '');
+        if (Number.isFinite(directOriginAt)) {
+          fetchedAt = Math.min(fetchedAt, directOriginAt);
+        }
+      }
+    } else {
+      fetchedAt = Math.min(fetchedAt, originAt);
+    }
+  }
   if (!response.ok) {
     throw new Error(`Failed to fetch Apple JWKS: ${response.status}`);
   }
@@ -128,10 +160,10 @@ async function fetchApplePublicKeys(): Promise<ApplePublicKey[]> {
   if (keys.length === 0) {
     throw new Error('Malformed Apple JWKS response: no usable RSA key');
   }
-  return keys;
+  return { keys, fetchedAt };
 }
 
-async function refreshAppleKeys(): Promise<ApplePublicKey[]> {
+async function refreshAppleKeys(initial: boolean): Promise<ApplePublicKey[]> {
   if (refreshInFlight) {
     return refreshInFlight;
   }
@@ -147,11 +179,14 @@ async function refreshAppleKeys(): Promise<ApplePublicKey[]> {
   lastRefreshStartedAt = now;
   const inFlight = (async () => {
     try {
-      const keys = await fetchApplePublicKeys();
-      cachedKeys = { keys, fetchedAt: Date.now() };
+      const keySet = await fetchApplePublicKeys(initial);
+      cachedKeys = keySet;
+      // A shared cache hit does not spend the rotation refresh cooldown again.
+      // An unknown kid can immediately force a direct read when the key set is older.
+      if (initial) lastRefreshStartedAt = Math.min(lastRefreshStartedAt, keySet.fetchedAt);
       lastRefreshError = null;
       refreshOutageReported = false;
-      return keys;
+      return keySet.keys;
     } catch (error) {
       lastRefreshError = error;
       if (cachedKeys && Date.now() - cachedKeys.fetchedAt <= STALE_CACHE_MAX_AGE_MS) {
@@ -175,7 +210,9 @@ async function getApplePublicKeys(): Promise<ApplePublicKey[]> {
   if (cachedKeys && Date.now() - cachedKeys.fetchedAt < CACHE_TTL_MS) {
     return cachedKeys.keys;
   }
-  return refreshAppleKeys();
+  // Once this isolate has a key set, a refresh must measure Apple's freshness,
+  // not restart the local stale-key clock from a framework-cached response.
+  return refreshAppleKeys(cachedKeys === null);
 }
 
 /**
@@ -219,7 +256,7 @@ export async function verifyAppleJwtWithJwks(
   const keys = await getApplePublicKeys();
   let matchingKey = keys.find(k => k.kid === kid);
   if (!matchingKey) {
-    const refreshedKeys = await refreshAppleKeys();
+    const refreshedKeys = await refreshAppleKeys(false);
     matchingKey = refreshedKeys.find(k => k.kid === kid);
     if (!matchingKey) {
       // The most recent refresh attempt failed, so the key set just served is

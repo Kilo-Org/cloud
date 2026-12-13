@@ -20,9 +20,12 @@ import { waitUntil } from '@vercel/functions';
  * token.
  *
  * Tokens: the token client keeps each token in memory; a read after 80 % of a token's lifetime
- * starts its renewal in the background. Every call reads all of the app's granted scopes (the
- * route's own, plus the others in the background), one read per scope at a time, so a rarely used
- * scope is renewed by the traffic of the others.
+ * starts its renewal in the background. A call whose transport is loaded first asks the client
+ * synchronously for the token it holds (starting that renewal in the background when one is due)
+ * and attaches it without a timer; only a call with nothing held waits, on the read below. A
+ * call also warms the app's other scopes only once they are held — a held scope past renewal is
+ * renewed by the traffic of the others, but a scope this instance never used is never cold-minted
+ * by another scope's traffic.
  *
  * Budgets (`BouncerTokenWait`, per call): an admission call (decide, charge-decide, signup-decide)
  * waits for a token it does not hold out of the call's own deadline, at most
@@ -215,6 +218,10 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   const callerHeaders: BouncerAuthHeaders = { 'x-kilo-caller': options.caller };
   const ctx = { waitUntil: options.waitUntil };
   let loading: Promise<BouncerTransport> | null = null;
+  /** The loaded transport, kept synchronously so a warm call can ask it for a held token at once. */
+  let resolved: BouncerTransport | null = null;
+  /** Scopes this instance attached a token for; they are warmed by another scope's traffic. */
+  const heldScopes = new Set<BouncerScope>();
   /** The pending read of each scope; every call for that scope reuses it until it settles. */
   const inflight = new Map<BouncerScope, Promise<string>>();
   /** Counted timeouts while the breaker is closed; at the threshold the breaker is open. */
@@ -248,10 +255,16 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   };
 
   function load(): Promise<BouncerTransport> {
-    loading ??= options.loadTransport(hooks).catch((error: unknown) => {
-      loading = null;
-      throw error instanceof BouncerStsConfigError ? error : new BouncerTransportLoadError(error);
-    });
+    loading ??= options
+      .loadTransport(hooks)
+      .then(transport => {
+        resolved = transport;
+        return transport;
+      })
+      .catch((error: unknown) => {
+        loading = null;
+        throw error instanceof BouncerStsConfigError ? error : new BouncerTransportLoadError(error);
+      });
     return loading;
   }
   if (options.preload) void load().catch(() => undefined);
@@ -279,6 +292,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   }
 
   function attach(scope: BouncerScope, token: string): BouncerAuthHeaders {
+    heldScopes.add(scope);
     attached[scope] = (attached[scope] ?? 0) + 1;
     flushIfDue();
     return { ...callerHeaders, authorization: `Bearer ${token}` };
@@ -307,11 +321,26 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
     return reading;
   }
 
-  /** Reads the app's other granted scopes, except one already being read, so renewals start. */
-  function warmSiblings(transport: Promise<BouncerTransport>, scope: BouncerScope): void {
+  /**
+   * Warms the app's other granted scopes that this instance already holds, so a held scope past
+   * its renewal point renews on another scope's traffic. One exception: `bouncer:decide` also
+   * primes `bouncer:usage.write` on a cold instance, so the usage event sent on the 250 ms
+   * best-effort path after inference already finds its token held; when `getHeld` answers
+   * `not_held` there, the read below starts (or joins) that mint. Any other never-held scope is
+   * not cold-minted: warming it would spend an STS call on every instance for a route the
+   * instance may never serve (the signup scope on a non-signup instance).
+   */
+  function warmSiblings(scope: BouncerScope): void {
     for (const other of options.scopes) {
+      if (other === scope || inflight.has(other)) continue;
+      const primesUsage = scope === 'bouncer:decide' && other === 'bouncer:usage.write';
+      if (!heldScopes.has(other) && !primesUsage) continue;
+      if (resolved === null) continue;
+      const held = resolved.getHeld({ audience: 'bouncer', scope: other }, ctx);
       // `readScope` handles the read's rejection itself and hands it to `waitUntil`.
-      if (other !== scope && !inflight.has(other)) void readScope(transport, other);
+      if (primesUsage && held.status === 'not_held' && loading !== null) {
+        void readScope(loading, other);
+      }
     }
   }
 
@@ -360,6 +389,19 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
       }
       // The whole wait, the held check included, counts from here.
       const started = now();
+      // Warm fast path: the loaded transport answers a held token synchronously, with the
+      // renewal it is due for starting in the client, so the common call allocates no timer
+      // race at all. A refusal it holds answers at once exactly as the read below would throw
+      // it. On `not_held` the client has already started or joined the mint in the background,
+      // and the wait below joins that same attempt.
+      if (resolved !== null && signal?.aborted !== true) {
+        const heldNow = resolved.getHeld({ audience: 'bouncer', scope }, ctx);
+        if (heldNow.status === 'token') {
+          warmSiblings(scope);
+          return attach(scope, heldNow.token);
+        }
+        if (heldNow.status === 'unavailable') return miss(missReasonOf(heldNow.error), scope);
+      }
       const transport = load();
       // Settled by the reads below; their rejection reaches the caller there.
       void transport.catch(() => undefined);
@@ -368,7 +410,7 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
       // tick): a read that joins another's attempt is not woken by its answer, so a later
       // waiting call that reused it would see its token late.
       void reading.then(
-        () => warmSiblings(transport, scope),
+        () => warmSiblings(scope),
         () => undefined
       );
 

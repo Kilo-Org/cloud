@@ -116,6 +116,104 @@ describe('createHttpServiceTokens', () => {
     expect(JSON.parse(calls[0].init.body as string)).toEqual({ tokens: [WEB] });
   });
 
+  it('reports the already-parsed mint result to the observer, without cloning the response', async () => {
+    const onMintResult = vi.fn();
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const response = Response.json(issued(request), { status: 200 });
+      // The old counting path cloned the body to count the mint; the observer must not need to.
+      Object.defineProperty(response, 'clone', {
+        value: () => {
+          throw new Error('clone must not be called');
+        },
+      });
+      return response;
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: fetchFn as typeof fetch,
+      onMintResult,
+    });
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(onMintResult).toHaveBeenCalledTimes(1);
+    expect(onMintResult).toHaveBeenCalledWith({
+      request: { tokens: [WEB] },
+      result: issued({ tokens: [WEB] }),
+      httpStatus: 200,
+      issued: true,
+    });
+  });
+
+  it('reports a 200 denial and a failed request to the observer as not issued', async () => {
+    const denied = vi.fn();
+    const deniedTokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) =>
+        Response.json({
+          status: 'ok',
+          tokens: (JSON.parse(init?.body as string) as MintRequest).tokens.map(token => ({
+            ...token,
+            status: 'denied',
+            reason: 'scope_not_allowed',
+          })),
+        })) as typeof fetch,
+      onMintResult: denied,
+    });
+    await settle(deniedTokens.get(WEB).catch((caught: unknown) => caught));
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(denied.mock.calls[0]?.[0]).toMatchObject({ issued: false, httpStatus: 200 });
+    expect(denied.mock.calls[0]?.[0]).toMatchObject({ result: { status: 'ok' } });
+
+    const failed = vi.fn();
+    const failedTokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async () => {
+        throw new Error('STS unreachable');
+      }) as typeof fetch,
+      onMintResult: failed,
+    });
+    await settle(failedTokens.get(WEB).catch((caught: unknown) => caught));
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(failed.mock.calls[0]?.[0]).toMatchObject({ issued: false });
+    expect(failed.mock.calls[0]?.[0]).toHaveProperty('error');
+  });
+
+  it('keeps minting when the mint observer throws', async () => {
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) =>
+        Response.json(issued(JSON.parse(init?.body as string) as MintRequest))) as typeof fetch,
+      onMintResult: () => {
+        throw new Error('observer broke');
+      },
+    });
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+  });
+
+  it('clears the mint request timeout once the fetch and its body settle', async () => {
+    let signal: AbortSignal | undefined;
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        return Response.json(issued(JSON.parse(init?.body as string) as MintRequest));
+      }) as typeof fetch,
+    });
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(signal).toBeInstanceOf(AbortSignal);
+    // Past the 10 s request timeout: a cleared timer never aborts the settled request's signal.
+    // The body read completed before `get` resolved, so this also proves it cleared after the body.
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(signal?.aborted).toBe(false);
+  });
+
   it('maps a 401 identity_rejected to a denial', async () => {
     const tokens = createHttpServiceTokens({
       stsUrl: 'https://sts.test',
@@ -444,17 +542,22 @@ describe('failure codes', () => {
   });
 
   it('classifies a mint answer whose body the deadline aborts as a timeout', async () => {
-    const abort = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
+    let signal: AbortSignal | undefined;
     const tokens = http(
-      async () => stalledResponse(abort.signal),
+      async (_url, init) => {
+        signal = init?.signal ?? undefined;
+        if (signal === undefined) throw new Error('the request carried no signal');
+        return stalledResponse(signal);
+      },
       () => 'identity-token'
     );
 
     const reading = tokens.get(WEB).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
-    abort.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
     const error = await settle(reading, HTTP_ATTEMPT_TIMEOUT_MS);
+    expect(signal?.aborted).toBe(true);
 
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });

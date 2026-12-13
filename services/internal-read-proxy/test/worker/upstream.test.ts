@@ -486,6 +486,51 @@ describe('fetchWebEligibility', () => {
     expect(webFetch).not.toHaveBeenCalled();
   });
 
+  it('cancels an unread non-OK response body without a native timeout signal', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const testEnv: Env = {
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+    const cancel = vi.fn();
+    const unavailable = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('unavailable'));
+        },
+        cancel,
+      }),
+      { status: 503 }
+    );
+    const webFetch = vi.fn<typeof fetch>(async () => unavailable);
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      expect(await fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)).toEqual({
+        ok: false,
+        retryAfterSeconds: 10,
+      });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(timeout).not.toHaveBeenCalledWith(5_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
   it('redacts Bearer and Basic credentials separated by non-ASCII or form-feed whitespace', () => {
     expect(redactSensitive('Bearer\u00a0secretToken123')).toBe('Bearer [secret]');
     expect(redactSensitive('Bearer\fsecretToken123')).toBe('Bearer [secret]');

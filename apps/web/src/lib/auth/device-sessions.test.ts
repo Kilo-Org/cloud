@@ -15,6 +15,7 @@ import {
 import type { Organization } from '@workos-inc/node';
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
+import jwt from 'jsonwebtoken';
 import {
   cleanupExpiredDeviceRefreshTokens,
   createDeviceSession,
@@ -1315,10 +1316,13 @@ describe('device-sessions', () => {
   describe('createDeviceSessionWithAttestedKey', () => {
     const keyId = `ios-key-${Date.now()}`;
 
-    test('persists the key, the session, and the refresh token together', async () => {
+    test('persists the key and refresh pair signed with the prefetched secret', async () => {
+      const secret = 'attested-prefetched-secret';
+      mockReadNextAuthSecret.mockClear();
       const result = await createDeviceSessionWithAttestedKey({
         userAgent: 'attested-agent',
         user: fakeUser,
+        signingSecret: Promise.resolve(secret),
         verification: {
           ok: true,
           platform: 'ios',
@@ -1352,7 +1356,8 @@ describe('device-sessions', () => {
         createHash('sha256').update(result.refreshToken).digest('hex')
       );
       expect(result.expiresIn).toBe(3600);
-      expect(result.token.length).toBeGreaterThan(0);
+      expect(jwt.verify(result.token, secret)).toMatchObject({ kiloUserId: testUserId });
+      expect(mockReadNextAuthSecret).not.toHaveBeenCalled();
     });
 
     test('refreshes local session state after an attested sign-in', async () => {
@@ -1433,11 +1438,14 @@ describe('device-sessions', () => {
   });
 
   describe('createDeviceSessionWithCredentials', () => {
-    test('creates the session and its credential pair together', async () => {
+    test('creates the session and its credential pair together using the prefetched secret', async () => {
+      const secret = 'plain-prefetched-secret';
+      mockReadNextAuthSecret.mockClear();
       const result = await createDeviceSessionWithCredentials({
         userId: testUserId,
         userAgent: 'plain-agent',
         user: fakeUser,
+        signingSecret: Promise.resolve(secret),
       });
 
       const sessions = await db
@@ -1458,8 +1466,30 @@ describe('device-sessions', () => {
         createHash('sha256').update(result.refreshToken).digest('hex')
       );
 
-      expect(result.token.length).toBeGreaterThan(0);
+      expect(jwt.verify(result.token, secret)).toMatchObject({ kiloUserId: testUserId });
       expect(result.expiresIn).toBe(3600);
+      expect(mockReadNextAuthSecret).not.toHaveBeenCalled();
+    });
+
+    test('a lost claim precedes a prefetched signing fault and does not commit a session', async () => {
+      const error = new Error('prefetched signer unavailable');
+      const claim = jest.fn(async () => false);
+      mockReadNextAuthSecret.mockClear();
+      await expect(
+        createDeviceSessionWithCredentials({
+          userId: testUserId,
+          user: fakeUser,
+          claim,
+          signingSecret: Promise.reject(error),
+        })
+      ).resolves.toBeNull();
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(mockReadNextAuthSecret).not.toHaveBeenCalled();
+      const sessions = await db
+        .select({ id: device_sessions.id })
+        .from(device_sessions)
+        .where(eq(device_sessions.kilo_user_id, testUserId));
+      expect(sessions).toEqual([]);
     });
 
     test('rolls back the session insert when minting the pair fails', async () => {

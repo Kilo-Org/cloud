@@ -26,6 +26,8 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 // Keep the real NativeIdTokenError class (route.ts uses `instanceof` on it) and only mock
 // the verifier functions.
@@ -44,6 +46,10 @@ jest.mock('@/lib/user');
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id');
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 jest.mock('@/lib/auth/kilo-token-signing');
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
+  readNextAuthSecret: jest.fn(),
+}));
 jest.mock('@/lib/auth/email-signin-eligibility');
 jest.mock('@/lib/auth/native-admission', () => ({
   ...jest.requireActual('@/lib/auth/native-admission'),
@@ -200,7 +206,13 @@ const mockCreatePendingLink = jest.mocked(createPendingLinkForDifferentOAuth);
 const mockResolvePendingLink = jest.mocked(resolvePendingLinkForUser);
 const mockGetPendingLinkMethods = jest.mocked(getPendingLinkMethods);
 
-const fakeUser = { id: 'user-1', api_token_pepper: 'pepper' } as User;
+const fakeUser = defineTestUser({
+  id: 'user-1',
+  api_token_pepper: 'pepper',
+  google_user_email: 'settled@example.com',
+});
+const SIGNING_SECRET = 'native-token-fixture-secret';
+const mockReadNextAuthSecret = jest.mocked(readNextAuthSecret);
 
 const actualRequireAdmissionPayload = jest.requireActual<{
   requireAdmissionPayload: typeof requireAdmissionPayload;
@@ -241,6 +253,7 @@ describe('POST /api/auth/native/token', () => {
       isNew: false,
     } as never);
     mockGenerateApiToken.mockResolvedValue('minted-jwt');
+    mockReadNextAuthSecret.mockReset().mockResolvedValue(SIGNING_SECRET);
     mockCreateDeviceSession.mockResolvedValue('session-1');
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: false });
     mockFindUserById.mockResolvedValue(undefined);
@@ -324,7 +337,7 @@ describe('POST /api/auth/native/token', () => {
         {
           deviceSessionId: 'session-1',
         },
-        { expiresIn: 30 * 24 * 60 * 60 }
+        { expiresIn: 30 * 24 * 60 * 60, secret: SIGNING_SECRET }
       );
     });
 
@@ -723,6 +736,43 @@ describe('POST /api/auth/native/token', () => {
   });
 
   describe('email', () => {
+    it('reserves while the account lookup is pending, then answers an invalid code before a lookup fault', async () => {
+      const started = Promise.withResolvers<void>();
+      const lookup = Promise.withResolvers<User | undefined>();
+      mockReserveSignInCode.mockResolvedValueOnce('invalid');
+      mockFindUserBySignInCodeEmail.mockImplementationOnce(() => {
+        started.resolve();
+        return lookup.promise;
+      });
+      const result = POST(
+        createRequest({ provider: 'email', email: 'emailuser@example.com', code: '123456' })
+      );
+      void result.catch(() => undefined);
+      await started.promise;
+      try {
+        expect(mockReserveSignInCode).toHaveBeenCalledTimes(1);
+        expect(mockCheckDomainSignInEligibility).not.toHaveBeenCalled();
+      } finally {
+        lookup.reject(new Error('lookup unavailable'));
+      }
+      const response = await result;
+      expect(response.status).toBe(401);
+      expect(await response.json()).toEqual({ error: 'INVALID_CODE' });
+      expect(mockReleaseSignInCode).not.toHaveBeenCalled();
+      expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+    });
+
+    it('releases a valid reservation if the overlapping account lookup fails', async () => {
+      const email = 'emailuser@example.com';
+      const code = '123456';
+      mockFindUserBySignInCodeEmail.mockRejectedValueOnce(new Error('lookup unavailable'));
+      await expect(POST(createRequest({ provider: 'email', email, code }))).rejects.toThrow(
+        'lookup unavailable'
+      );
+      expect(mockReleaseSignInCode).toHaveBeenCalledWith(email, code, undefined);
+      expect(mockCommitSignInCode).not.toHaveBeenCalled();
+    });
+
     it('reserves, settles, commits, and mints a token', async () => {
       const response = await POST(
         createRequest({ provider: 'email', email: 'emailuser@example.com', code: '123456' })
@@ -1128,7 +1178,7 @@ describe('POST /api/auth/native/token', () => {
         {
           deviceSessionId: 'session-retry',
         },
-        { expiresIn: 30 * 24 * 60 * 60 }
+        { expiresIn: 30 * 24 * 60 * 60, secret: SIGNING_SECRET }
       );
     });
 
@@ -1303,6 +1353,92 @@ describe('POST /api/auth/native/token', () => {
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
   });
 
+  it('starts the signing secret read after admission and reuses it at legacy issuance', async () => {
+    const secret = Promise.withResolvers<string>();
+    const started = Promise.withResolvers<void>();
+    mockReadNextAuthSecret.mockReturnValueOnce(secret.promise);
+    mockVerifyNativeGoogleIdToken.mockImplementationOnce(async () => {
+      started.resolve();
+      return { sub: 'google-sub-prefetch', email: 'provider@example.com' };
+    });
+    const result = POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
+    await started.promise;
+    try {
+      expect(mockReadNextAuthSecret).toHaveBeenCalledTimes(1);
+      expect(mockVerifyAdmissionAsync.mock.invocationCallOrder[0]).toBeLessThan(
+        mockReadNextAuthSecret.mock.invocationCallOrder[0]
+      );
+      expect(mockReadNextAuthSecret.mock.invocationCallOrder[0]).toBeLessThan(
+        mockVerifyNativeGoogleIdToken.mock.invocationCallOrder[0]
+      );
+    } finally {
+      secret.resolve('prefetched-signing-secret');
+    }
+    await expect(result).resolves.toMatchObject({ status: 200 });
+    expect(mockGenerateApiToken).toHaveBeenCalledWith(
+      fakeUser,
+      { deviceSessionId: 'session-1' },
+      { expiresIn: 30 * 24 * 60 * 60, secret: 'prefetched-signing-secret' }
+    );
+  });
+
+  it('does not replace a provider refusal with the speculative signer fault', async () => {
+    mockReadNextAuthSecret.mockRejectedValueOnce(new Error('signer unavailable'));
+    mockVerifyNativeGoogleIdToken.mockRejectedValueOnce(new NativeIdTokenError('bad token'));
+    const response = await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ error: 'INVALID_TOKEN' });
+    expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the prefetched signer fault only on issuance and revokes the prepared session', async () => {
+    mockReadNextAuthSecret.mockRejectedValueOnce(new Error('signer unavailable'));
+    mockVerifyNativeGoogleIdToken.mockResolvedValueOnce({
+      sub: 'google-sub-secret-failure',
+      email: 'provider@example.com',
+    });
+    await expect(
+      POST(createRequest({ provider: 'google', idToken: 'google-id-token' }))
+    ).rejects.toThrow('signer unavailable');
+    expect(mockRevokeDeviceSession).toHaveBeenCalledWith('session-1', 'sign_in_not_completed');
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  });
+
+  it('refuses with SSO_ERROR when the domain becomes mandatory SSO during settlement', async () => {
+    mockVerifyNativeGoogleIdToken.mockResolvedValueOnce({
+      sub: 'google-sub-eligible',
+      email: 'ELIGIBLE@example.com',
+    });
+    mockCreateOrUpdateUser.mockResolvedValueOnce({
+      success: true,
+      user: { ...fakeUser, google_user_email: 'eligible@example.com' },
+      isNew: true,
+    });
+    // The pre-settlement check passes; the fresh post-settlement check against
+    // live DB state finds the domain now requires SSO.
+    mockCheckDomainSignInEligibility
+      .mockResolvedValueOnce({ ok: true, existingUser: false })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 403,
+        errorCode: 'SSO_ERROR',
+        ssoOrganizationId: 'workos-organization-id',
+      });
+    const response = await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({
+      error: 'SSO_ERROR',
+      ssoOrganizationId: 'workos-organization-id',
+    });
+    expect(mockCheckDomainSignInEligibility).toHaveBeenCalledTimes(2);
+    expect(mockCheckDomainSignInEligibility).toHaveBeenLastCalledWith('eligible@example.com', {
+      knownExistingUser: { google_user_email: 'eligible@example.com' },
+    });
+    expect(mockIsNativeTokenUserRateLimited).not.toHaveBeenCalled();
+    expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+    expect(mockGenerateApiToken).not.toHaveBeenCalled();
+  });
+
   it('checks the resolved account email before minting a token', async () => {
     mockVerifyNativeGoogleIdToken.mockResolvedValue({
       sub: 'google-sub-1',
@@ -1332,6 +1468,7 @@ describe('POST /api/auth/native/token', () => {
     expect(mockCheckDomainSignInEligibility).toHaveBeenLastCalledWith('user@sso-required.com', {
       knownExistingUser: { google_user_email: 'user@sso-required.com' },
     });
+    expect(mockIsNativeTokenUserRateLimited).not.toHaveBeenCalled();
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
   });
 
@@ -2022,6 +2159,7 @@ describe('POST /api/auth/native/token', () => {
           keyId: 'key1',
           publicKey: 'base64pubkey',
         }),
+        signingSecret: expect.any(Promise),
       });
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
       expect(mockPersistAttestedKey).not.toHaveBeenCalled();
@@ -2089,7 +2227,7 @@ describe('POST /api/auth/native/token', () => {
         {
           deviceSessionId: 'session-1',
         },
-        { expiresIn: 30 * 24 * 60 * 60 }
+        { expiresIn: 30 * 24 * 60 * 60, secret: SIGNING_SECRET }
       );
       expect(mockCaptureMessage).toHaveBeenCalledWith('native_token_legacy_long_lived_count: 1');
     });
@@ -2119,7 +2257,7 @@ describe('POST /api/auth/native/token', () => {
         {
           deviceSessionId: 'session-1',
         },
-        { expiresIn: 30 * 24 * 60 * 60 }
+        { expiresIn: 30 * 24 * 60 * 60, secret: SIGNING_SECRET }
       );
       expect(mockCaptureMessage).toHaveBeenCalledWith('native_token_legacy_long_lived_count: 1');
     });
@@ -2361,6 +2499,7 @@ describe('POST /api/auth/native/token', () => {
         userAgent: undefined,
         user: fakeUser,
         claim: expect.any(Function),
+        signingSecret: expect.any(Promise),
       });
       expect(mockConsumeSignInTicket).toHaveBeenCalledTimes(1);
       expect(mockConsumeSignInTicket).toHaveBeenCalledWith('ticket-1', expect.anything());
@@ -2394,7 +2533,7 @@ describe('POST /api/auth/native/token', () => {
         {
           deviceSessionId: 'legacy-session-1',
         },
-        { expiresIn: 30 * 24 * 60 * 60 }
+        { expiresIn: 30 * 24 * 60 * 60, secret: SIGNING_SECRET }
       );
     });
 

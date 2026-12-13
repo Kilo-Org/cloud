@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
-import { readBoundedBody } from '@kilocode/worker-utils';
+import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 
 /**
  * Client ID Metadata Documents (design 5.9; MCP 2026-07-28 client registration,
@@ -311,7 +311,17 @@ export async function fetchClientMetadata(
   etag: string | null,
   fetcher: MetadataFetcher
 ): Promise<MetadataFetchOutcome> {
-  const signal = AbortSignal.timeout(CLIENT_METADATA_TIMEOUT_MS);
+  return await withTimeoutSignal(CLIENT_METADATA_TIMEOUT_MS, signal =>
+    fetchClientMetadataWithSignal(clientId, etag, fetcher, signal)
+  );
+}
+
+async function fetchClientMetadataWithSignal(
+  clientId: string,
+  etag: string | null,
+  fetcher: MetadataFetcher,
+  signal: AbortSignal
+): Promise<MetadataFetchOutcome> {
   let response: Response;
   try {
     response = await fetcher(clientId, {

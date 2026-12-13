@@ -391,9 +391,12 @@ export function createKiloWebClient(config: {
   ): Promise<KiloWebOutcome<T>> {
     // One budget covers the key read, signing, the request and the body. A caller's remaining
     // budget tightens it.
-    const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
-    const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
-    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    if (outerSignal?.aborted) {
+      return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    }
+    const timeout = new AbortController();
+    const signal =
+      outerSignal === undefined ? timeout.signal : AbortSignal.any([timeout.signal, outerSignal]);
 
     const mint = async (): Promise<KiloWebOutcome<T>> => {
       const key = await readSigningKey(signal);
@@ -512,12 +515,14 @@ export function createKiloWebClient(config: {
     const onAbort = () =>
       expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
     signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => timeout.abort(), CALL_BUDGET_MS);
     const minting = mint();
     // A timeout leaves the mint unfinished, so its rejection must stay handled.
     void minting.catch(() => undefined);
     try {
       return await Promise.race([minting, expired.promise]);
     } finally {
+      clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
     }
   }

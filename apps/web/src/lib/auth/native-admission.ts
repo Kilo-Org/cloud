@@ -412,12 +412,14 @@ type AttestedKeyExecutor = typeof db | DrizzleTransaction;
  * Ownership is not implied: the row may belong to another account, and each
  * caller applies its own ownership predicate.
  */
-function findAttestedKey(
+async function findAttestedKey(
   executor: AttestedKeyExecutor,
   keyId: string,
   platform: AdmissionPlatform
 ) {
-  return executor.query.native_attested_keys.findFirst({
+  // Materialize a single native Promise: Drizzle's QueryPromise invokes execute() on every
+  // .then()/.catch(), so returning it directly would run the query twice when overlapped.
+  return await executor.query.native_attested_keys.findFirst({
     where: and(eq(native_attested_keys.key_id, keyId), eq(native_attested_keys.platform, platform)),
   });
 }
@@ -454,7 +456,10 @@ async function verifyAppleAdmission(
   }
 
   if (kind === 'attestation') {
-    // First-time attestation: verify and extract public key
+    // Start the lazy query before crypto. An invalid attestation still answers
+    // before an ownership lookup failure, and never needs the lookup result.
+    const existingKey = findAttestedKey(db, keyId, 'ios');
+    void existingKey.catch(() => undefined);
     const result = await verifyAppleAttestation(payload, challenge, keyId);
 
     if (!result.ok) {
@@ -473,16 +478,12 @@ async function verifyAppleAdmission(
       };
     }
 
-    // Check whether this keyId already exists — the caller uses this for
-    // preflight ownership checks before committing a sign-in code.
-    const existingKey = await findAttestedKey(db, keyId, 'ios');
-
     return {
       ok: true,
       platform: 'ios',
       keyId,
       publicKey: result.publicKeySpkiBase64,
-      existingKeyUserId: existingKey?.kilo_user_id,
+      existingKeyUserId: (await existingKey)?.kilo_user_id,
     };
   }
 

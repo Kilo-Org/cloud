@@ -194,6 +194,7 @@ import {
   SoftDeletePreconditionError,
   findUsersByIds,
   findExistingUserByAuthProvider,
+  findUserIdentityByNormalizedEmail,
   findAndSyncExistingUser,
   createOrUpdateUser,
   getAllUserProviders,
@@ -3333,6 +3334,46 @@ describe('User', () => {
       if (!result.success) return;
       expect(result.user.id).toBe(existing.id);
       await expect(providerTypesFor(existing.id)).resolves.toEqual(['email', 'google']);
+    });
+
+    it('projects only identity for a legacy mixed-case normalized-email match', async () => {
+      const email = 'Legacy-Existence@example.com';
+      const existing = await insertUserWithProviders(email, []);
+      await db
+        .update(kilocode_users)
+        .set({ normalized_email: null })
+        .where(eq(kilocode_users.id, existing.id));
+
+      await expect(
+        findUserIdentityByNormalizedEmail('legacy-existence@example.com')
+      ).resolves.toEqual({ id: existing.id, google_user_email: email });
+    });
+
+    it('refuses a conflicting signup at the fresh pre-Bouncer fence without creating a Stripe customer', async () => {
+      const email = 'signup-conflict-after-preflight@example.com';
+      const existing = await insertUserWithProviders(email, [{ provider: 'google', email }]);
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Magic Link',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { newAccountOnly: true }
+      );
+      expect(result).toEqual({ success: false, error: 'EMAIL-ALREADY-USED' });
+      expect(createStripeCustomer).not.toHaveBeenCalled();
+      expect(deleteStripeCustomer).not.toHaveBeenCalled();
+      await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
     });
 
     it('never attaches a verified mailbox proof to an existing account during signup', async () => {

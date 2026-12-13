@@ -2,7 +2,11 @@ import type { UUID } from 'node:crypto';
 import * as z from 'zod';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
-import { SsoRequiredDomainError, createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
+import {
+  SsoRequiredDomainError,
+  createOrUpdateUser,
+  findUserIdentityByNormalizedEmail,
+} from '@/lib/user';
 import {
   exactProviderKey,
   webAuthProviderId,
@@ -149,6 +153,23 @@ async function create(
   const readContinuity = createUtsImportContinuityReader();
 
   const domain = getLowerDomainFromEmail(email);
+  // Planning is read-only. Keep its failure handled until the earlier gates
+  // have answered; awaiting the original promise keeps its failure precedence.
+  const planPromise = planSignupImport(
+    {
+      provider,
+      subject: input.provider === 'email' ? email : input.subject,
+      email,
+      emailVerified: input.provider === 'email' ? true : input.emailVerified,
+      ...(input.provider === 'email'
+        ? {}
+        : { clientId: input.clientId, hostedDomain: input.hostedDomain }),
+      environment,
+    },
+    { readContinuity }
+  );
+  void planPromise.catch(() => undefined);
+
   // Overlap all six independent read-only preflight checks in one window, then evaluate
   // results and errors in exact original precedence order below.
   const [
@@ -167,7 +188,7 @@ async function create(
     isEmailBlacklisted(email),
     isBlockedTLD(email),
     domain ? resolveSsoAuthorityForDomain(domain) : Promise.resolve(null),
-    findUserByNormalizedEmail(email),
+    findUserIdentityByNormalizedEmail(email),
   ]);
   if (admittedResult.status === 'rejected') throw admittedResult.reason;
   const admitted = admittedResult.value;
@@ -230,19 +251,7 @@ async function create(
 
   // Decide importability from the same rules the mirror applies, before Bouncer, Stripe or a row
   // write, so a provider whose copy would reject the account never creates one.
-  const plan = await planSignupImport(
-    {
-      provider,
-      subject: input.provider === 'email' ? email : input.subject,
-      email,
-      emailVerified: input.provider === 'email' ? true : input.emailVerified,
-      ...(input.provider === 'email'
-        ? {}
-        : { clientId: input.clientId, hostedDomain: input.hostedDomain }),
-      environment,
-    },
-    { readContinuity }
-  );
+  const plan = await planPromise;
   if (!plan.importable) return plan.retry ? { outcome: 'retry' } : refused(provider, plan.reason);
 
   // A provider that sends no name gets the address's local part, as Web sign-up always did.

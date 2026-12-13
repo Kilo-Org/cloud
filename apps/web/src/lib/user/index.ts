@@ -399,7 +399,11 @@ export type DifferentOAuthFailure = {
 
 export type CreateOrUpdateUserResult =
   | Result<
-      { user: User; isNew: boolean; deferredSignInEvent?: DeferredSignInEvent },
+      {
+        user: User;
+        isNew: boolean;
+        deferredSignInEvent?: DeferredSignInEvent;
+      },
       UserSettlementError
     >
   | SignupStepUpFailure
@@ -556,16 +560,24 @@ export async function findUserByEmailCaseInsensitive(email: string): Promise<Use
   });
 }
 
+function normalizedEmailMatch(email: string) {
+  return or(
+    eq(kilocode_users.normalized_email, normalizeEmail(email)),
+    and(
+      isNull(kilocode_users.normalized_email),
+      sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
+    )
+  );
+}
+
 export async function findUserByNormalizedEmail(email: string): Promise<User | undefined> {
-  const normalizedEmail = normalizeEmail(email);
+  return await db.query.kilocode_users.findFirst({ where: normalizedEmailMatch(email) });
+}
+
+export async function findUserIdentityByNormalizedEmail(email: string) {
   return await db.query.kilocode_users.findFirst({
-    where: or(
-      eq(kilocode_users.normalized_email, normalizedEmail),
-      and(
-        isNull(kilocode_users.normalized_email),
-        sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
-      )
-    ),
+    where: normalizedEmailMatch(email),
+    columns: { id: true, google_user_email: true },
   });
 }
 
@@ -1427,7 +1439,10 @@ export async function createOrUpdateUser(
     trackingContext,
   });
 
-  return successResult({ user: savedUser, isNew: true });
+  return successResult({
+    user: savedUser,
+    isNew: true,
+  });
 }
 
 export async function linkAccountToExistingUser(

@@ -1963,6 +1963,16 @@ describe('idle workspace disk checkpoint', () => {
       ).toEqual({ type: 'shutdown', reason: 'hello_rejected' });
       expect(await wrapper.waitForClose()).toBe(1008);
       expect((await test.sandbox.getAllocationState()).kind).not.toBe('connected');
+      // The restore cannot go on without that wrapper, so the disk records why it failed.
+      await waitFor(async () => {
+        const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+          readWorkspaceSnapshotAllocation(sandboxDb(ctx))
+        );
+        expect(disk?.recovery).toMatchObject({
+          allocationId: launched.CONTROL_PLANE_ALLOCATION_ID,
+          reason: 'unsupported',
+        });
+      });
     } finally {
       test.wrappers.forEach(wrapper => wrapper.close());
     }

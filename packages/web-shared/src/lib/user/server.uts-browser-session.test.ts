@@ -32,6 +32,12 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   );
   return { findUserById: jest.fn(actual.findUserById) };
 });
+jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
+  const actual = jest.requireActual<typeof UserSsoAuthority>(
+    '@kilocode/web-shared/lib/uts-bff/user-sso-authority'
+  );
+  return { ...actual, findUserWithSsoAuthority: jest.fn(actual.findUserWithSsoAuthority) };
+});
 
 import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
@@ -49,6 +55,7 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type * as DrizzleModule from '@kilocode/web-shared/lib/drizzle';
 import * as UserLookup from '@kilocode/web-shared/lib/user/find-user-by-id';
+import * as UserSsoAuthority from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import {
   createFakeUts,
   generateKiloWebTestKey,
@@ -1031,12 +1038,14 @@ describe('account and SSO policy', () => {
 test('a verified UTS session reads its account row once from the primary without a second issuer read', async () => {
   const user = await insertTestUser();
   requestWith(await signInThroughUts(user));
-  const lookup = jest.mocked(UserLookup.findUserById);
+  const lookup = jest.mocked(UserSsoAuthority.findUserWithSsoAuthority);
   lookup.mockClear();
   const before = uts.calls.length;
   const auth = await getUserFromAuth({ adminOnly: false });
   expect(auth.user?.id).toBe(user.id);
-  expect(lookup.mock.calls).toEqual([[user.id, db]]);
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(lookup.mock.calls[0]?.[0]).toBe(user.id);
+  expect(lookup.mock.calls[0]?.[1]).toBe(db);
   expect(uts.calls.slice(before).filter(call => call.path === READ_PATH)).toHaveLength(1);
 });
 
@@ -1060,7 +1069,7 @@ test('credential issuance and staff step-up ask the issuer inside the reuse wind
 test('in-flight request auth coalescing shares one resolution across concurrent strict and permissive callers for unblocked users, refuses blocked users on strict callers, and bypasses adminOnly', async () => {
   const user = await insertTestUser();
   requestWith(await signInThroughUts(user));
-  const lookup = jest.mocked(UserLookup.findUserById);
+  const lookup = jest.mocked(UserSsoAuthority.findUserWithSsoAuthority);
   lookup.mockClear();
 
   const [strictAuth, permissiveAuth] = await Promise.all([
@@ -1115,9 +1124,9 @@ test('in-flight request auth coalescing shares one resolution across concurrent 
   lookup.mockImplementationOnce(async (...args) => {
     lookupStarted.resolve();
     await releaseLookup.promise;
-    return realFindUserById
-      ? realFindUserById(...args)
-      : ((await db.select().from(kilocode_users).where(eq(kilocode_users.id, args[0])))[0] ?? null);
+    if (realFindUserById) return realFindUserById(...args);
+    const [found] = await db.select().from(kilocode_users).where(eq(kilocode_users.id, args[0]));
+    return found ? { user: found } : null;
   });
   const firstCall = getUserFromAuth({ adminOnly: false });
   await lookupStarted.promise;
@@ -1140,7 +1149,13 @@ test('in-flight request auth coalescing shares one resolution across concurrent 
   lookup.mockImplementationOnce(async (...args) => {
     const row = realFindUserById
       ? await realFindUserById(...args)
-      : ((await db.select().from(kilocode_users).where(eq(kilocode_users.id, args[0])))[0] ?? null);
+      : (await db.select().from(kilocode_users).where(eq(kilocode_users.id, args[0])))[0]
+        ? {
+            user: (
+              await db.select().from(kilocode_users).where(eq(kilocode_users.id, args[0]))
+            )[0]!,
+          }
+        : null;
     pepperLookupStarted.resolve();
     await releasePepperLookup.promise;
     return row;

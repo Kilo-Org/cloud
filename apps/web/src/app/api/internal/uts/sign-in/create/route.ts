@@ -13,6 +13,7 @@ import {
   planSignupImport,
   signupIdentity,
   type SignupIdentity,
+  type SignupImportPlanContinuityRegistrations,
 } from '@/lib/auth/uts-signup-import';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
@@ -110,13 +111,15 @@ async function settleExisting(
   provider: UtsSignInCreateRequest['provider'],
   subject: string,
   identity: SignupIdentity,
-  readContinuity?: UtsImportContinuityReader
+  readContinuity?: UtsImportContinuityReader,
+  continuityRegistrations?: SignupImportPlanContinuityRegistrations
 ): Promise<UtsSignInCreateResponse> {
   const settled = await settleMirror({
     subject,
     sso: true,
     expected: identity,
     readContinuity,
+    continuityRegistrations,
     // A signup may only land on an account outside an SSO-required domain.
     answerFor: snapshot =>
       snapshot.sso_authority !== null ? ({ outcome: 'sso_required' } as const) : null,
@@ -145,13 +148,26 @@ async function create(
   // fetch UTS registration evidence twice (once during planning, once during mirror settlement).
   const readContinuity = createUtsImportContinuityReader();
 
-  // Overlap admission resume lookup and exact-provider lookup while preserving ordered failure precedence.
-  const [admittedResult, exactResult] = await Promise.allSettled([
+  const domain = getLowerDomainFromEmail(email);
+  // Overlap all six independent read-only preflight checks in one window, then evaluate
+  // results and errors in exact original precedence order below.
+  const [
+    admittedResult,
+    exactResult,
+    blacklistedResult,
+    blockedTldResult,
+    ssoResult,
+    existingByEmailResult,
+  ] = await Promise.allSettled([
     admittedAccount(admissionId, provider, identity.subject, email),
     db.query.user_auth_provider.findFirst({
       where: exactProviderKey(provider, identity.subject),
       columns: { kilo_user_id: true },
     }),
+    isEmailBlacklisted(email),
+    isBlockedTLD(email),
+    domain ? resolveSsoAuthorityForDomain(domain) : Promise.resolve(null),
+    findUserByNormalizedEmail(email),
   ]);
   if (admittedResult.status === 'rejected') throw admittedResult.reason;
   const admitted = admittedResult.value;
@@ -180,16 +196,6 @@ async function create(
     if (!validateMagicLinkSignupEmail(input.email).valid) return { outcome: 'invalid_email' };
   }
 
-  const domain = getLowerDomainFromEmail(email);
-  // Overlap independent read-only admission gates (blacklist, TLD, SSO authority, existing owner),
-  // evaluating both results and errors in exact original precedence order.
-  const [blacklistedResult, blockedTldResult, ssoResult, existingByEmailResult] =
-    await Promise.allSettled([
-      isEmailBlacklisted(email),
-      isBlockedTLD(email),
-      domain ? resolveSsoAuthorityForDomain(domain) : Promise.resolve(null),
-      findUserByNormalizedEmail(email),
-    ]);
   if (blacklistedResult.status === 'rejected') throw blacklistedResult.reason;
   if (blacklistedResult.value) return refused(provider, 'email_domain_blocked');
   if (blockedTldResult.status === 'rejected') throw blockedTldResult.reason;
@@ -266,6 +272,9 @@ async function create(
       undefined,
       {
         newAccountOnly: true,
+        // Sign-in/create already ran the exact provider, normalized-email and admission
+        // lookups above; createOrUpdateUser must not repeat them before Bouncer.
+        skipPreBouncerDuplicateChecks: true,
         ...(plan.proof === null ? {} : { utsImportProof: plan.proof }),
         forbidSsoRequiredDomain: true,
       }
@@ -276,7 +285,14 @@ async function create(
     if (error instanceof SsoRequiredDomainError) return { outcome: 'sso_required' };
     throw error;
   }
-  if (result.success) return settleExisting(provider, result.user.id, identity, readContinuity);
+  if (result.success)
+    return settleExisting(
+      provider,
+      result.user.id,
+      identity,
+      readContinuity,
+      plan.continuityRegistrations
+    );
   if (result.error === 'EMAIL-ALREADY-USED' || result.error === 'DIFFERENT-OAUTH') {
     const racedAdmission = await resumeAdmission(
       admissionId,

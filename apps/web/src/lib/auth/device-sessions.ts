@@ -8,7 +8,7 @@ import {
   user_auth_provider,
 } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
-import { eq, and, isNull, gt, gte, lt, ne, inArray, desc, sql, getTableColumns } from 'drizzle-orm';
+import { eq, and, isNull, gte, lt, ne, inArray, desc, sql, getTableColumns } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -18,10 +18,24 @@ import { persistAttestedKey, type VerifyAdmissionOk } from './native-admission';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { scheduleDeviceSessionRealtimeClose } from './device-session-realtime';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ssoAuthorityForUser,
+  ssoClaimsJoinCondition,
+  ssoClaimsLateral,
+} from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
+import * as z from 'zod';
 
 const REFRESH_TOKEN_BYTES = 32;
 
 type SessionCredentialPair = { token: string; refreshToken: string; expiresIn: number };
+
+/** Row counts of the three writes in the ordinary-rotation CTE. */
+const rotationWriteCountsSchema = z.object({
+  consumed_count: z.number(),
+  touched_count: z.number(),
+  inserted_count: z.number(),
+});
 
 /**
  * How long a consumed refresh token can rotate again while the pair it was
@@ -58,12 +72,16 @@ type RenewalDomainPolicy = 'allow' | 'revoke' | 'unavailable';
  * A domain that requires SSO allows renewal when the account is linked to that
  * domain's SSO authority, since such an account signs in through SSO.
  */
-async function evaluateRenewalDomainPolicy(user: {
-  id: string;
-  google_user_email: string;
-}): Promise<RenewalDomainPolicy> {
+async function evaluateRenewalDomainPolicy(
+  user: {
+    id: string;
+    google_user_email: string;
+  },
+  preloadedSsoAuthority?: SsoDomainAuthority
+): Promise<RenewalDomainPolicy> {
   const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
     knownExistingUser: { google_user_email: user.google_user_email },
+    ...(preloadedSsoAuthority !== undefined ? { preloadedSsoAuthority } : {}),
   });
   if (eligibility.ok) {
     return 'allow';
@@ -370,16 +388,28 @@ export async function rotateRefreshToken(
   // request's first read. The joins are inner: a missing session or user row
   // yields no row, which refuses without revocation, and the full user row
   // read here is the one token generation consumes later.
+  // The SSO claims for the account's domain ride along in the same read (one
+  // aggregated row per token, so the lateral never multiplies it), guarded by
+  // the ASCII/`gmail.com` rules in `ssoAuthorityForUser` below: when that
+  // guard cannot prove the SQL match equals the JS-normalized domain, the
+  // renewal policy resolves the authority live instead.
+  const ssoClaims = ssoClaimsLateral(db);
+
   const [row] = await db
     .select({
       ...getTableColumns(device_refresh_tokens),
       firstReadAt: sql<string>`clock_timestamp()::text`,
       session: device_sessions,
       user: kilocode_users,
+      ssoClaims: ssoClaims.claims,
+      ssoDomain: sql<
+        string | null
+      >`lower(substring(${kilocode_users.google_user_email} from '[^@]*$'))`,
     })
     .from(device_refresh_tokens)
     .innerJoin(device_sessions, eq(device_sessions.id, device_refresh_tokens.device_session_id))
     .innerJoin(kilocode_users, eq(kilocode_users.id, device_sessions.kilo_user_id))
+    .leftJoinLateral(ssoClaims, ssoClaimsJoinCondition)
     .where(eq(device_refresh_tokens.token_hash, tokenHash))
     .limit(1);
 
@@ -415,7 +445,10 @@ export async function rotateRefreshToken(
   // Step 3b: Apply the domain policy that governs renewal, before the consume,
   // so a refusal leaves the token untouched. A verdict that could not be
   // evaluated throws: renewal stops instead of proceeding unverified.
-  const renewalPolicy = await evaluateRenewalDomainPolicy(user);
+  const renewalPolicy = await evaluateRenewalDomainPolicy(
+    user,
+    ssoAuthorityForUser(user, row.ssoClaims, row.ssoDomain)
+  );
   if (renewalPolicy === 'unavailable') {
     throw new Error('Domain sign-in policy could not be evaluated for refresh rotation');
   }
@@ -524,38 +557,91 @@ export async function rotateRefreshToken(
       console.info('[native-refresh] lost rotation recovered', {
         deviceSessionId: lockedSession.id,
       });
-    } else {
-      // Atomic consume — only after the in-transaction revocation check.
-      const [consumed] = await tx
-        .update(device_refresh_tokens)
-        .set({ consumed_at: firstReadAt })
-        .where(
-          and(
-            eq(device_refresh_tokens.token_hash, tokenHash),
-            isNull(device_refresh_tokens.consumed_at),
-            gt(device_refresh_tokens.expires_at, now)
-          )
-        )
-        .returning({ token_hash: device_refresh_tokens.token_hash });
 
-      if (!consumed) {
-        return { kind: 'invalid_token' } as const;
+      // Step 6: Update last_seen_at on the session.
+      await tx
+        .update(device_sessions)
+        .set({ last_seen_at: now })
+        .where(eq(device_sessions.id, lockedSession.id));
+
+      // Step 7: Issue the replacement pair in the same transaction.
+      if (!prefetchedSecret.ok) {
+        throw prefetchedSecret.error;
       }
+      const pair = await mintSessionCredentials(tx, user, lockedSession.id, prefetchedSecret.value);
+
+      return { kind: 'ok', pair } as const;
     }
 
-    // Step 6: Update last_seen_at on the session.
-    await tx
-      .update(device_sessions)
-      .set({ last_seen_at: now })
-      .where(eq(device_sessions.id, lockedSession.id));
-
-    // Step 7: Issue the replacement pair in the same transaction.
+    // Ordinary rotation: consume, touch and replacement insert land in one
+    // data-modifying CTE, gated on the consume so a lost consume writes
+    // nothing. The replacement pair is generated and signed in memory before
+    // the statement runs, so a signing failure throws with no writes made and
+    // the transaction rolls back with the token still usable — the same
+    // signing-failure rollback the sequential writes gave.
     if (!prefetchedSecret.ok) {
       throw prefetchedSecret.error;
     }
-    const pair = await mintSessionCredentials(tx, user, lockedSession.id, prefetchedSecret.value);
+    const replacementRefreshToken = generateRefreshToken();
+    const replacementExpiresAt = new Date(
+      Date.now() + TOKEN_EXPIRY.thirtyDays * 1000
+    ).toISOString();
+    const accessToken = await generateApiToken(
+      user,
+      { deviceSessionId: lockedSession.id },
+      { expiresIn: TOKEN_EXPIRY.oneHour, secret: prefetchedSecret.value }
+    );
 
-    return { kind: 'ok', pair } as const;
+    const { rows } = await tx.execute(sql`
+      WITH consumed AS (
+        UPDATE device_refresh_tokens
+        SET consumed_at = ${firstReadAt}::timestamptz
+        WHERE token_hash = ${tokenHash}
+          AND consumed_at IS NULL
+          AND expires_at > ${now}::timestamptz
+        RETURNING token_hash
+      ),
+      touched AS (
+        UPDATE device_sessions
+        SET last_seen_at = ${now}::timestamptz
+        WHERE id = ${lockedSession.id}::uuid
+          AND EXISTS (SELECT 1 FROM consumed)
+        RETURNING id
+      ),
+      inserted AS (
+        INSERT INTO device_refresh_tokens (token_hash, device_session_id, expires_at)
+        SELECT ${hashToken(replacementRefreshToken)}::text, ${lockedSession.id}::uuid, ${replacementExpiresAt}::timestamptz
+        WHERE EXISTS (SELECT 1 FROM consumed)
+        RETURNING token_hash
+      )
+      SELECT
+        (SELECT count(*)::int FROM consumed) AS consumed_count,
+        (SELECT count(*)::int FROM touched) AS touched_count,
+        (SELECT count(*)::int FROM inserted) AS inserted_count
+    `);
+
+    const writeCounts = rotationWriteCountsSchema.parse(rows[0]);
+    if (writeCounts.consumed_count === 0) {
+      return { kind: 'invalid_token' } as const;
+    }
+    if (
+      writeCounts.consumed_count !== 1 ||
+      writeCounts.touched_count !== 1 ||
+      writeCounts.inserted_count !== 1
+    ) {
+      // The consume landed but a gated write did not: roll the whole rotation
+      // back rather than deliver a pair whose refresh token was not persisted.
+      throw new Error('Refresh rotation writes did not land as expected');
+    }
+
+    return {
+      kind: 'ok',
+      pair: {
+        token: accessToken,
+        refreshToken: replacementRefreshToken,
+        expiresIn: TOKEN_EXPIRY.oneHour,
+      },
+    } as const;
   });
 
   if (outcome.kind === 'session_revoked') {

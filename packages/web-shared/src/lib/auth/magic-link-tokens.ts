@@ -202,14 +202,17 @@ export async function createSignInCode(
 
   await db.transaction(async tx => {
     await lockSignInCodeEmail(tx, codeEmail);
-    await tx.delete(magic_link_tokens).where(signInCodeRowWhere({ codeEmail }));
-    await tx.insert(magic_link_tokens).values({
-      token_hash,
-      email: codeEmail,
-      expires_at,
-      purpose: 'sign_in_code',
-      challenge_id: challengeId,
-    });
+    // One statement replaces the prior live codes and inserts the new one;
+    // the advisory lock above still serializes issuance for this address.
+    await tx.execute(sql`
+      WITH deleted AS (
+        DELETE FROM magic_link_tokens
+        WHERE ${signInCodeRowWhere({ codeEmail })}
+        RETURNING 1 AS gone
+      )
+      INSERT INTO magic_link_tokens (token_hash, email, expires_at, purpose, challenge_id)
+      SELECT ${token_hash}, ${codeEmail}, ${expires_at}::timestamptz, 'sign_in_code', ${challengeId}::uuid
+    `);
   });
 
   return { code, challengeId };

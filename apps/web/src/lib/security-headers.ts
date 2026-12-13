@@ -166,3 +166,55 @@ export function buildContentSecurityPolicy({
     .map(([directive, sources]) => `${directive} ${sources.join(' ')}`)
     .join('; ');
 }
+
+type CspHeader = Readonly<{ headerName: string; headerValue: string }>;
+let configuredHeader:
+  | {
+      nodeEnv: string | undefined;
+      cspMode: string | undefined;
+      agentUrl: string | undefined;
+      ingestUrl: string | undefined;
+      syncUrl: string | undefined;
+      header: CspHeader | null;
+    }
+  | undefined;
+
+export function getConfiguredContentSecurityPolicyHeader(): CspHeader | null {
+  const env = process.env;
+  const nodeEnv = process.env.NODE_ENV;
+  const {
+    CSP_MODE: cspMode,
+    NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL: agentUrl,
+    NEXT_PUBLIC_SESSION_INGEST_WS_URL: ingestUrl,
+    NEXT_PUBLIC_SESSION_SYNC_URL: syncUrl,
+  } = env;
+  const cached = configuredHeader;
+  if (
+    cached &&
+    cached.nodeEnv === nodeEnv &&
+    cached.cspMode === cspMode &&
+    cached.agentUrl === agentUrl &&
+    cached.ingestUrl === ingestUrl &&
+    cached.syncUrl === syncUrl
+  ) {
+    return cached.header;
+  }
+
+  const headerName = getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode(env));
+  const header = headerName
+    ? {
+        headerName,
+        headerValue: buildContentSecurityPolicy({
+          isDevelopment: nodeEnv === 'development',
+          connectSrcUrls: getConfiguredConnectSrcOrigins({
+            NODE_ENV: nodeEnv,
+            NEXT_PUBLIC_CLOUD_AGENT_NEXT_WS_URL: agentUrl,
+            NEXT_PUBLIC_SESSION_INGEST_WS_URL: ingestUrl,
+            NEXT_PUBLIC_SESSION_SYNC_URL: syncUrl,
+          }),
+        }),
+      }
+    : null;
+  configuredHeader = { nodeEnv, cspMode, agentUrl, ingestUrl, syncUrl, header };
+  return header;
+}

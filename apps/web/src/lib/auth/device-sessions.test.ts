@@ -13,7 +13,7 @@ import {
   native_attested_keys,
 } from '@kilocode/db/schema';
 import type { Organization } from '@workos-inc/node';
-import { and, eq, getTableName, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import { createHash } from 'node:crypto';
 import {
   cleanupExpiredDeviceRefreshTokens,
@@ -1246,37 +1246,18 @@ describe('device-sessions', () => {
       }
     });
 
-    test('replacement issuance failure rolls back the consume and keeps the old token usable', async () => {
+    test('replacement signing failure rolls back the consume and keeps the old token usable', async () => {
       const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
         userId: testUserId,
         user: fakeUser,
       });
 
-      // Force the replacement refresh-token insert to fail inside the rotation
-      // transaction. The real transaction then rolls back the consume.
-      const originalTransaction = db.transaction.bind(db);
-      const transactionSpy = jest.spyOn(db, 'transaction').mockImplementation((async (
-        callback: (tx: unknown) => unknown
-      ) => {
-        return originalTransaction(async tx => {
-          const originalInsert = tx.insert.bind(tx);
-          tx.insert = table => {
-            if (getTableName(table) === getTableName(device_refresh_tokens)) {
-              throw new Error('synthetic refresh issuance failure');
-            }
-            return originalInsert(table);
-          };
-          return callback(tx);
-        });
-      }) as unknown as typeof db.transaction);
+      // Force replacement signing to fail. The ordinary-rotation writes land
+      // in one CTE after the pair is signed in memory, so the failure throws
+      // before any write and the token stays usable.
+      mockGenerateApiToken.mockRejectedValueOnce(new Error('synthetic signing failure'));
 
-      try {
-        await expect(rotateRefreshToken(refreshToken)).rejects.toThrow(
-          'synthetic refresh issuance failure'
-        );
-      } finally {
-        transactionSpy.mockRestore();
-      }
+      await expect(rotateRefreshToken(refreshToken)).rejects.toThrow('synthetic signing failure');
 
       // The old token must NOT be consumed by the failed rotation.
       const tokensAfterFailure = await db

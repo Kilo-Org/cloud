@@ -13,7 +13,7 @@ import {
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { signInRoutingHint } from '@kilocode/web-shared/lib/uts-bff/browser-signin-hint';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import { getBrowserSessionStateWithAuthority } from '@kilocode/web-shared/lib/user/server';
 import {
   hasNextAuthSessionCookie,
   hasUtsBrowserCookie,
@@ -27,12 +27,14 @@ import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
   browserReservationIsLive,
   createBrowserBindingWithAuthority,
+  createBrowserBindingWithContinuation,
   isBrowserStartRecovery,
   readBrowserAuthority,
   recoverBrowserAuthority,
   staleBrowserAuthorityCookies,
   storeBrowserContinuation,
   type BrowserAuthority,
+  type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { registerSignupJa4 } from '@kilocode/web-shared/lib/uts-bff/signup-ja4';
 
@@ -203,11 +205,17 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     const returnTo = safeReturnPath(single(params, 'callbackPath') ?? '') ?? '/';
     return succeed(`${setup.appOrigin}${returnTo}`, []);
   };
+  // The scoped authority read that decided the liveness check above, reused below instead of
+  // a second `readBrowserAuthority` on the same request snapshot. Undefined when the liveness
+  // check ran no scoped read (unscoped UTS / legacy paths), where the read below still runs.
+  let authorityRead: BrowserAuthorityRead | undefined;
   if (
     reauth.length === 0 &&
     (hasUtsBrowserCookie(cookieHeader) || hasNextAuthSessionCookie(cookieHeader))
   ) {
-    const state = await getBrowserSessionState();
+    const { state, authorityRead: scopedAuthorityRead } =
+      await getBrowserSessionStateWithAuthority();
+    authorityRead = scopedAuthorityRead;
     if (state.status === 'signed_in') return liveRedirect();
     if (state.status === 'ended') endedSession = true;
     if (state.status === 'unavailable') {
@@ -229,7 +237,7 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
   let expiryCookies: readonly string[] = [];
   let started: { location: string; setCookie: string } | undefined;
   try {
-    const selected = await readBrowserAuthority(cookieHeader, secure);
+    const selected = authorityRead ?? (await readBrowserAuthority(cookieHeader, secure));
     if (reauth.length > 0 && selected.kind === 'unavailable') {
       return browserProblemResponse({
         status: 503,
@@ -266,14 +274,18 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
     const recover =
       selected.kind === 'recoverable' ||
       (selected.kind === 'ended' && isBrowserStartRecovery(selected.authority));
-    // An unbound browser mints its binding row and cookie here and starts the flow in the same
-    // request: the admitted arrival already carries the app origin, so no second hop is needed.
+    // A fresh (unbound, non-reauth) browser mints its binding row, its `uts_start`
+    // continuation and its cookie in one CTE below, once the sign-in transaction exists:
+    // the admitted arrival already carries the app origin, so no second hop is needed, and
+    // the cookie is emitted only after that insert succeeds. Every other arrival keeps its
+    // existing authority row and the locked continuation path.
+    const freshBinding = selected.kind === 'unbound' && reauth.length === 0;
     let authority: BrowserAuthority | undefined;
-    if (selected.kind === 'unbound') {
+    if (selected.kind === 'unbound' && !freshBinding) {
       const created = await createBrowserBindingWithAuthority(secure);
       authority = created.authority;
       expiryCookies = [...expiryCookies, created.cookie];
-    } else if (selected.kind !== 'unavailable') {
+    } else if (selected.kind !== 'unbound' && selected.kind !== 'unavailable') {
       authority = selected.authority;
     }
     const missingCredential = selected.kind === 'missing_credential';
@@ -288,10 +300,11 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
       return continuePage(setup, params);
     }
     if (
-      authority !== undefined &&
-      (recover
-        ? isAppOriginSubmission(setup, request)
-        : missingCredential || endedSession || !browserReservationIsLive(authority))
+      freshBinding ||
+      (authority !== undefined &&
+        (recover
+          ? isAppOriginSubmission(setup, request)
+          : missingCredential || endedSession || !browserReservationIsLive(authority)))
     ) {
       const returnTo = params.getAll('callbackPath');
       const pending =
@@ -332,7 +345,12 @@ async function startSignIn(request: NextRequest, setup: BrowserSessionSetup): Pr
           });
         }
         expiryCookies = recovered.setCookies;
+      } else if (freshBinding) {
+        const created = await createBrowserBindingWithContinuation(secure, state, 600);
+        expiryCookies = [...expiryCookies, created.cookie];
       } else {
+        // Entered only on the established-authority condition above, so the row is present.
+        if (authority === undefined) throw new Error('Browser authority is unavailable');
         await storeBrowserContinuation(
           state,
           authority,

@@ -16,6 +16,7 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
+import type { UtsImportSubject } from './account-import-key';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
   fencedWebAuthorityWriters,
@@ -273,7 +274,10 @@ export async function enqueueUserAuthorities(
 export async function advanceUserAuthorityVersion(
   tx: DrizzleTransaction,
   subject: string,
-  { invalidates = false }: { invalidates?: boolean } = {}
+  {
+    invalidates = false,
+    precomputedSubjectKey,
+  }: { invalidates?: boolean; precomputedSubjectKey?: UtsImportSubject } = {}
 ) {
   if (!webAuthorityEnabled()) return;
   const legacy = legacyWebAuthorityEnabled();
@@ -312,7 +316,8 @@ export async function advanceUserAuthorityVersion(
   if (copy)
     await markUtsAccountCopy(
       tx,
-      updated.rows.filter(row => row.copy_subject)
+      updated.rows.filter(row => row.copy_subject),
+      precomputedSubjectKey === undefined ? undefined : [precomputedSubjectKey]
     );
 }
 /**

@@ -9,6 +9,7 @@ import {
   storeBrowserSessionRetirement,
 } from './web-browser-retirement';
 import { readBrowserCohortKeyring } from './web-browser-cohort-key';
+import type { BrowserSessionSetup } from './browser-session';
 
 const ids: string[] = [];
 const originalCohortKey = process.env.UTS_BROWSER_COHORT_KEY;
@@ -32,6 +33,35 @@ test('a receipt never seals more handles than reconciliation can open', async ()
   await expect(
     prepareBrowserSessionRetirement('development', randomUUID(), handles)
   ).rejects.toThrow();
+});
+
+test('only the matching environment can lease a receipt, and an unconfirmed retirement keeps its lease', async () => {
+  const generation = randomUUID();
+  const id = `uts-session-retirement:${generation}`;
+  ids.push(id);
+  const handle = 'A'.repeat(43);
+  const receipt = await prepareBrowserSessionRetirement('development', generation, [handle]);
+  await db.transaction(tx => storeBrowserSessionRetirement(tx, receipt));
+  const endSession = jest.fn<BrowserSessionSetup['client']['endSession']>(async () => ({
+    kind: 'retryable',
+    reason: 'unavailable',
+    retryAfterSeconds: null,
+  }));
+  const setup = {
+    environment: 'development',
+    client: { endSession },
+  } as unknown as BrowserSessionSetup;
+
+  await reconcileBrowserSessionRetirements({ ...setup, environment: 'production' }, generation);
+  expect(endSession).not.toHaveBeenCalled();
+
+  await reconcileBrowserSessionRetirements(setup, generation);
+  await reconcileBrowserSessionRetirements(setup, generation);
+  expect(endSession).toHaveBeenCalledTimes(1);
+  expect(endSession).toHaveBeenCalledWith(handle);
+  await expect(
+    db.select().from(web_browser_authorities).where(eq(web_browser_authorities.binding_hash, id))
+  ).resolves.toEqual([expect.objectContaining({ state: 'ended' })]);
 });
 
 test('a malformed receipt is discarded instead of re-leased every run', async () => {

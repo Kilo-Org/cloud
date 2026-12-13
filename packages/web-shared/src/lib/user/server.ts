@@ -107,7 +107,10 @@ import {
   readBrowserAuthority,
   readBrowserAuthorityWithUser,
   type BrowserAuthorityFamily,
+  type BrowserAuthorityRead,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { findUserWithSsoAuthority } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
+import type * as BrowserSessionModuleNamespace from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
   KILO_API_AUTO_ROUTING_READ_SCOPE,
   KILO_API_MCP_CALL_SCOPE,
@@ -428,23 +431,24 @@ async function resolveUtsBrowserSession(
   const admit = async (): Promise<UtsBrowserSessionResolution> => {
     // Reuse the primary user row already fetched alongside `web_browser_authorities` when the
     // issuer read hit the warm isolate cache (no network wait between the SQL read and pepper
-    // verification). Otherwise read the full row once from the primary instead of serial
-    // replica user + primary pepper lookups.
-    const user =
+    // verification). Cold and fresh-issuer paths read the user and its SSO authority in one primary SELECT
+    // after the issuer confirmed the session, so the pepper and block checks below stay on
+    // the same fresh snapshot the serial user read gave, without a second SSO resolver read.
+    const reusePreloaded =
       !freshIssuerRead &&
       read.fromCache === true &&
       preloadedPrimary !== undefined &&
-      preloadedPrimary.userId === session.subject
-        ? preloadedPrimary.user
-        : await findUserById(session.subject, db);
+      preloadedPrimary.userId === session.subject;
+    const loaded = reusePreloaded
+      ? preloadedPrimary.user === null
+        ? null
+        : { user: preloadedPrimary.user, ssoAuthority: preloadedPrimary.ssoAuthority }
+      : await findUserWithSsoAuthority(session.subject, db);
+    const user = loaded?.user;
     if (!user) return ended('pending');
     const pepper = user.web_session_pepper ?? null;
     if (!isBrowserSessionBindingCurrent(binding, pepper)) return ended('pending');
-    const sso = await bff.browserSessionSsoDecision(
-      user,
-      session,
-      preloadedPrimary?.user === user ? preloadedPrimary.ssoAuthority : undefined
-    );
+    const sso = await bff.browserSessionSsoDecision(user, session, loaded.ssoAuthority);
     if (sso.decision === 'refuse') {
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
@@ -544,9 +548,20 @@ let hasWarmScopedUtsSessionReadFn: ((cookieHeader: string | null) => boolean) | 
  * the UTS client or its key reader. A failure logs a fixed line only: a thrown key or setup
  * error's name or message may name configuration.
  */
+type BrowserSessionModule = typeof BrowserSessionModuleNamespace;
+let browserSessionModulePromise: Promise<BrowserSessionModule> | null = null;
+
 async function loadBrowserSessionSetup(mode: 'issue' | 'existing') {
   try {
-    const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
+    // The dynamic import resolves once per isolate (it stays dynamic because a deployment
+    // with the switch off must never load the UTS client or its key reader); a failed import
+    // clears the cache so the next request retries it instead of serving the failure forever.
+    browserSessionModulePromise ??=
+      import('@kilocode/web-shared/lib/uts-bff/browser-session').catch(error => {
+        browserSessionModulePromise = null;
+        throw error;
+      });
+    const bff = await browserSessionModulePromise;
     hasWarmScopedUtsSessionReadFn = bff.hasWarmScopedUtsSessionRead;
     const setup = bff.browserSessionSetup(undefined, undefined, mode);
     return setup === null ? null : { bff, setup };
@@ -612,6 +627,8 @@ type ScopedBrowserSession = {
   reservationLive: boolean;
   /** The live UTS session's WorkOS identity, when its `amr` records SSO. */
   sso: { connection: string; organization: string | null } | null;
+  /** The authority read this resolution made, for a caller deciding on the same snapshot. */
+  authorityRead?: BrowserAuthorityRead;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -669,6 +686,7 @@ async function resolveScopedBrowserSession(
           generation: null,
           reservationLive: false,
           sso: null,
+          authorityRead: authority,
         }
       : null;
   }
@@ -680,6 +698,7 @@ async function resolveScopedBrowserSession(
     generation: null,
     reservationLive: false,
     sso: null,
+    authorityRead: authority,
   });
   if (authority.kind === 'unavailable') {
     return refuse(browserSessionCheckUnavailable(null));
@@ -688,6 +707,11 @@ async function resolveScopedBrowserSession(
     refuse(authError(401, 'Reauthentication required', '?', { credentialsRejected: true }));
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current, user: preloadedUser } = authority;
+  const authorityRead: BrowserAuthorityRead = {
+    kind: 'current',
+    authority: current,
+    credential,
+  };
   const preloadedSsoAuthority = 'ssoAuthority' in authority ? authority.ssoAuthority : undefined;
   if (current.family === 'uts') {
     const result = await resolveUtsBrowserSession(
@@ -716,6 +740,7 @@ async function resolveScopedBrowserSession(
       generation: current.generation,
       reservationLive: browserReservationIsLive(current),
       sso: result.sso,
+      authorityRead,
     };
   }
   if (utsOnly) return null;
@@ -759,6 +784,7 @@ async function resolveScopedBrowserSession(
     generation: current.generation,
     reservationLive: browserReservationIsLive(current),
     sso: null,
+    authorityRead,
   };
 }
 
@@ -797,54 +823,82 @@ export type BrowserSessionState =
   | { status: 'unavailable'; retryAfterSeconds: number | null };
 
 export async function getBrowserSessionState(): Promise<BrowserSessionState> {
+  return (await getBrowserSessionStateWithAuthority()).state;
+}
+
+/**
+ * {@link getBrowserSessionState} beside the scoped authority read that decided it, when the
+ * scoped path ran. A caller that must act on that same authority snapshot (the UTS start
+ * route) reuses the row instead of reading it a second time; every downstream lock and CAS
+ * still decides. Undefined on the unscoped UTS and legacy paths, which read no authority row.
+ */
+export async function getBrowserSessionStateWithAuthority(): Promise<{
+  state: BrowserSessionState;
+  authorityRead?: BrowserAuthorityRead;
+}> {
   const opts = { adminOnly: false };
   const cookieHeader = (await headers()).get('cookie');
+  const scopedState = (state: BrowserSessionState, scoped: ScopedBrowserSession) => ({
+    state,
+    authorityRead: scoped.authorityRead,
+  });
   try {
     const scoped = await resolveScopedBrowserSession(opts, cookieHeader);
     if (scoped !== null) {
       if (scoped.auth.user && scoped.family !== null && scoped.expires !== null) {
-        return {
-          status: 'signed_in',
-          family: scoped.family,
-          expires: scoped.expires,
-          isNewUser: scoped.auth.isNewUser === true,
-        };
+        return scopedState(
+          {
+            status: 'signed_in',
+            family: scoped.family,
+            expires: scoped.expires,
+            isNewUser: scoped.auth.isNewUser === true,
+          },
+          scoped
+        );
       }
-      if (scoped.ended) return { status: 'ended', retirement: scoped.ended };
-      if (scoped.auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
-      return refusedOrUnavailable(scoped.auth);
+      if (scoped.ended) return scopedState({ status: 'ended', retirement: scoped.ended }, scoped);
+      if (scoped.auth.authFailedResponse?.status === 401)
+        return scopedState({ status: 'signed_out' }, scoped);
+      return scopedState(refusedOrUnavailable(scoped.auth), scoped);
     }
     const uts = await resolveUtsBrowserSession(opts, cookieHeader);
     if (uts !== null) {
       if (uts.expires !== null) {
         return {
-          status: 'signed_in',
-          family: 'uts',
-          expires: uts.expires,
-          isNewUser: uts.auth.isNewUser === true,
+          state: {
+            status: 'signed_in',
+            family: 'uts',
+            expires: uts.expires,
+            isNewUser: uts.auth.isNewUser === true,
+          },
         };
       }
-      if (uts.ended !== null) return { status: 'ended', retirement: uts.ended };
-      return refusedOrUnavailable(uts.auth);
+      if (uts.ended !== null) return { state: { status: 'ended', retirement: uts.ended } };
+      return { state: refusedOrUnavailable(uts.auth) };
     }
     // Where UTS is selected a NextAuth cookie the app did not bind to a started flow is the
     // retired browser credential (`readSession` reads none), so it names no session here.
     const legacy = await readSessionWithVerifiedExpiry(cookieHeader);
-    const auth = await resolveNextAuthSession(legacy?.session ?? null, opts);
-    if (auth.user && legacy !== null) {
+    // No legacy session is signed out directly: `resolveNextAuthSession(null)` answers the
+    // same 401 for these options, so the account read it would only short-circuit is skipped.
+    if (legacy === null) return { state: { status: 'signed_out' } };
+    const auth = await resolveNextAuthSession(legacy.session, opts);
+    if (auth.user) {
       return {
-        status: 'signed_in',
-        family: 'nextauth',
-        expires: legacy.expires,
-        isNewUser: legacy.session.isNewUser === true,
+        state: {
+          status: 'signed_in',
+          family: 'nextauth',
+          expires: legacy.expires,
+          isNewUser: legacy.session.isNewUser === true,
+        },
       };
     }
     // Every NextAuth 401 means no session: none, an unreadable one, no account, a rotated pepper.
-    if (auth.authFailedResponse?.status === 401) return { status: 'signed_out' };
-    return refusedOrUnavailable(auth);
+    if (auth.authFailedResponse?.status === 401) return { state: { status: 'signed_out' } };
+    return { state: refusedOrUnavailable(auth) };
   } catch (error) {
     if (!(error instanceof SessionCheckUnavailableError)) throw error;
-    return { status: 'unavailable', retryAfterSeconds: error.retryAfterSeconds };
+    return { state: { status: 'unavailable', retryAfterSeconds: error.retryAfterSeconds } };
   }
 }
 

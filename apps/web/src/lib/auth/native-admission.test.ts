@@ -52,7 +52,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     insert: jest.fn().mockReturnValue({
       values: jest.fn().mockReturnValue({
-        onConflictDoNothing: jest.fn().mockResolvedValue(undefined),
+        onConflictDoNothing: jest.fn().mockReturnValue({
+          returning: jest.fn().mockResolvedValue([]),
+        }),
       }),
     }),
     select: jest.fn().mockReturnValue({ from: jest.fn().mockReturnValue({ where: jest.fn() }) }),
@@ -1217,21 +1219,11 @@ describe('persistAttestedKey', () => {
   });
 
   test('inserts new key on attestation', async () => {
-    const mockOnConflict = jest.fn().mockResolvedValue(undefined);
+    const mockOnConflict = jest
+      .fn()
+      .mockReturnValue({ returning: jest.fn().mockResolvedValue([{ kilo_user_id: 'user1' }]) });
     const mockValues = jest.fn().mockReturnValue({ onConflictDoNothing: mockOnConflict });
     jest.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    // Simulate findFirst returning the inserted key
-    jest.mocked(db.query.native_attested_keys.findFirst).mockResolvedValue({
-      key_id: 'key1',
-      kilo_user_id: 'user1',
-      platform: 'ios',
-      public_key: 'base64pubkey',
-      sign_count: 0,
-      attested_at: '2026-01-01T00:00:00.000Z',
-      created_at: '2026-01-01T00:00:00.000Z',
-      last_used_at: null,
-    } as any);
 
     await persistAttestedKey('user1', {
       ok: true,
@@ -1239,10 +1231,16 @@ describe('persistAttestedKey', () => {
       keyId: 'key1',
       publicKey: 'base64pubkey',
     });
+
+    // A successful insert proves ownership, so no ownership read runs.
+    expect(jest.mocked(db.query.native_attested_keys.findFirst)).not.toHaveBeenCalled();
   });
 
   test('throws on cross-user key collision', async () => {
-    const mockOnConflict = jest.fn().mockResolvedValue(undefined);
+    // An empty RETURNING means the insert conflicted with an existing row.
+    const mockOnConflict = jest
+      .fn()
+      .mockReturnValue({ returning: jest.fn().mockResolvedValue([]) });
     const mockValues = jest.fn().mockReturnValue({ onConflictDoNothing: mockOnConflict });
     jest.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
 

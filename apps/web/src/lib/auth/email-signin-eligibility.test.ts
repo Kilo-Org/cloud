@@ -3,7 +3,7 @@ import { captureMessage } from '@sentry/nextjs';
 import type { NextRequest } from 'next/server';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { findUserByNormalizedEmail } from '@/lib/user';
+import { findUserByNormalizedEmail, getWorkOSOrganization } from '@/lib/user';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 jest.mock('@vercel/firewall', () => ({
@@ -39,6 +39,7 @@ const mockCaptureMessage = jest.mocked(captureMessage);
 const mockIsEmailBlacklisted = jest.mocked(isEmailBlacklisted);
 const mockIsBlockedTLD = jest.mocked(isBlockedTLD);
 const mockFindUserByNormalizedEmail = jest.mocked(findUserByNormalizedEmail);
+const mockGetWorkOSOrganization = jest.mocked(getWorkOSOrganization);
 const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
 
 const request = (headers: Record<string, string> = {}) =>
@@ -70,6 +71,67 @@ describe('checkDomainSignInEligibility', () => {
   it('resolves SSO authority for the lowercased domain', async () => {
     await checkDomainSignInEligibility('new@Acme.Example');
 
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('acme.example');
+  });
+
+  it('uses a preloaded authority for the checked domain instead of resolving live', async () => {
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'org_workos_live' } as never);
+
+    await expect(
+      checkDomainSignInEligibility('member@acme.example', {
+        knownExistingUser: { google_user_email: 'member@acme.example' },
+        preloadedSsoAuthority: {
+          status: 'required',
+          domain: 'acme.example',
+          sourceOrganizationId: 'org-acme',
+          workosOrganizationId: 'org_workos_bound',
+        },
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org_workos_bound',
+    });
+    expect(mockResolveSsoAuthorityForDomain).not.toHaveBeenCalled();
+    expect(mockGetWorkOSOrganization).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the WorkOS lookup when a preloaded required authority binds none', async () => {
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'org_workos_live' } as never);
+
+    await expect(
+      checkDomainSignInEligibility('member@acme.example', {
+        knownExistingUser: { google_user_email: 'member@acme.example' },
+        preloadedSsoAuthority: {
+          status: 'required',
+          domain: 'acme.example',
+          sourceOrganizationId: 'org-acme',
+          workosOrganizationId: null,
+        },
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org_workos_live',
+    });
+    expect(mockResolveSsoAuthorityForDomain).not.toHaveBeenCalled();
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('acme.example');
+  });
+
+  it('ignores a preloaded authority for another domain and resolves live', async () => {
+    await expect(
+      checkDomainSignInEligibility('member@acme.example', {
+        knownExistingUser: { google_user_email: 'member@acme.example' },
+        preloadedSsoAuthority: {
+          status: 'required',
+          domain: 'other.example',
+          sourceOrganizationId: 'org-other',
+          workosOrganizationId: 'org_workos_other',
+        },
+      })
+    ).resolves.toEqual({ ok: true, existingUser: true });
     expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('acme.example');
   });
 });
@@ -199,7 +261,7 @@ describe('checkEmailSignInEligibility send budgets', () => {
     expect(mockCheckRateLimit).toHaveBeenCalledTimes(2);
   });
 
-  it('reports an unconfigured rule once per interval while refusing every send', async () => {
+  it('reports each unconfigured rule once per interval while refusing every send', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false, error: 'not-found' });
 
     await expect(checkEmailSignInEligibility('user@example.com', request())).resolves.toEqual(
@@ -209,20 +271,31 @@ describe('checkEmailSignInEligibility send budgets', () => {
       refusedSend
     );
 
-    expect(mockCaptureMessage).toHaveBeenCalledTimes(1);
-    expect(mockCaptureMessage).toHaveBeenCalledWith(
+    // Both rules are consulted in parallel, so each rule reports once and the
+    // throttle suppresses both reports on the second send.
+    expect(mockCaptureMessage).toHaveBeenCalledTimes(2);
+    expect(mockCaptureMessage).toHaveBeenNthCalledWith(
+      1,
       "Firewall rate limit 'magic-link-email' is not configured",
+      { level: 'error', tags: { source: 'email_signin_eligibility' } }
+    );
+    expect(mockCaptureMessage).toHaveBeenNthCalledWith(
+      2,
+      "Firewall rate limit 'sign-in-code-email-ip' is not configured",
       { level: 'error', tags: { source: 'email_signin_eligibility' } }
     );
   });
 
-  it('stops at the refused per-address rule without spending the caller allowance', async () => {
+  it('consults both rules when the per-address rule is refused, still refusing the send', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false, error: 'not-found' });
 
-    await checkEmailSignInEligibility('user@example.com', request());
+    await expect(checkEmailSignInEligibility('user@example.com', request())).resolves.toEqual(
+      refusedSend
+    );
 
-    expect(mockCheckRateLimit).toHaveBeenCalledTimes(1);
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(2);
     expect(mockCheckRateLimit).toHaveBeenCalledWith('magic-link-email', expect.any(Object));
+    expect(mockCheckRateLimit).toHaveBeenCalledWith('sign-in-code-email-ip', expect.any(Object));
   });
 
   it('refuses the send when the limiter cannot evaluate a rule', async () => {

@@ -328,23 +328,36 @@ export async function verifyNativeGoogleIdToken(idToken: string): Promise<Verifi
 export async function exchangeNativeGoogleAuthCode(
   serverAuthCode: string
 ): Promise<VerifiedGoogleIdToken> {
-  const clientSecret = await readServerSecret('GOOGLE_CLIENT_SECRET');
+  // Fetch the signing certificates BEFORE the code is redeemed, in parallel
+  // with the client-secret read. The code is single-use: if a certificate
+  // fetch happened after `getToken`, a transient signer/network fault would
+  // arrive with the code already spent, and the client's retry would
+  // re-submit a spent code and get a 401 instead of the retryable 5xx.
+  // Fetched here, the same fault throws while the code is still unspent, and
+  // the set fetched here is the set verification uses, so no fetch can follow
+  // the redemption. The shared client keeps the set only for as long as the
+  // certificate response allows, so treat this as one fetch per request, not
+  // a cache the next request can rely on. Outcomes are evaluated in the
+  // original order (secret fault, missing configuration, certificate fault),
+  // so the error precedence is deterministic even though the reads overlap.
+  const [secretResult, certsResult] = await Promise.allSettled([
+    readServerSecret('GOOGLE_CLIENT_SECRET'),
+    getGoogleClient().getFederatedSignonCertsAsync(),
+  ] as const);
+
+  if (secretResult.status === 'rejected') {
+    throw secretResult.reason;
+  }
+  const clientSecret = secretResult.value;
   if (!GOOGLE_CLIENT_ID || !clientSecret) {
     throw new Error('GOOGLE_CLIENT_ID or GOOGLE_CLIENT_SECRET is not configured');
   }
+  if (certsResult.status === 'rejected') {
+    throw certsResult.reason;
+  }
+  const certs = certsResult.value.certs;
 
   const client = new OAuth2Client(GOOGLE_CLIENT_ID, clientSecret);
-
-  // Fetch the signing certificates BEFORE the code is redeemed. The code is
-  // single-use: if a certificate fetch happened after `getToken`, a transient
-  // signer/network fault would arrive with the code already spent, and the
-  // client's retry would re-submit a spent code and get a 401 instead of the
-  // retryable 5xx. Fetched here, the same fault throws while the code is still
-  // unspent, and the set fetched here is the set verification uses, so no
-  // fetch can follow the redemption. The shared client keeps the set only for
-  // as long as the certificate response allows, so treat this as one fetch
-  // per request, not a cache the next request can rely on.
-  const certs = (await getGoogleClient().getFederatedSignonCertsAsync()).certs;
 
   let tokenResponse;
   try {

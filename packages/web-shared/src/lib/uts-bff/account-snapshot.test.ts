@@ -1448,7 +1448,7 @@ it('loads ten mirror accounts with a constant number of statements, not one set 
     }
     const individual = single.mock.calls.length - singleBefore;
     single.mockRestore();
-    expect(individual).toBeGreaterThanOrEqual(users.length * 4);
+    expect(individual).toBeGreaterThanOrEqual(users.length);
     expect(batched).toBeLessThan(individual);
   } finally {
     await db.delete(user_auth_provider).where(
@@ -1617,16 +1617,16 @@ it('caps provider methods and passkeys per account in one read', async () => {
       passkeysOverLimit.id,
     ];
     // Capture the batched read's query results, then group the transferred rows by owner.
-    const query = jest.spyOn(Client.prototype, 'query');
+    const execute = jest.spyOn(db, 'execute');
     let batch: WebMirrorAccountRead[] = [];
     const settled: unknown[] = [];
     try {
       batch = await loadWebAccountMirrors(inputs, read);
-      for (const entry of query.mock.results) {
+      for (const entry of execute.mock.results) {
         if (entry.type === 'return') settled.push(await Promise.resolve(entry.value));
       }
     } finally {
-      query.mockRestore();
+      execute.mockRestore();
     }
     expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
     expect(batch[1]).toEqual({

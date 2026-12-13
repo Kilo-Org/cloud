@@ -3,6 +3,7 @@ import {
   googleEmailIsAuthoritative,
   ImportedIdentitySchema,
   providerSubjectKeys,
+  type AccountImportContinuityRead,
   type UtsEnvironment,
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
@@ -32,6 +33,12 @@ export type SignupIdentity = { provider: UtsOAuthProvider | 'email'; subject: st
 
 type ImportedIdentity = z.output<typeof ImportedIdentitySchema>;
 
+/** Provider registration evidence readback, for reuse by the first post-provisioning snapshot. */
+export type SignupImportPlanContinuityRegistrations = Extract<
+  AccountImportContinuityRead,
+  { status: 'read' }
+>['registrations'];
+
 export type SignupImportPlan =
   | {
       importable: true;
@@ -40,6 +47,12 @@ export type SignupImportPlan =
       hostedDomain: string;
       providerAccountId: string;
       identity: SignupIdentity;
+      /**
+       * Registration evidence this planning already read back, when the continuity decision
+       * needed it. The caller passes it into the first post-provisioning snapshot read so a
+       * qualifying account is built once, qualified, instead of read unqualified, then re-read.
+       */
+      continuityRegistrations?: SignupImportPlanContinuityRegistrations;
     }
   | { importable: false; reason: string; retry?: true };
 
@@ -222,6 +235,7 @@ export async function planSignupImport(
       observed: continuityProof !== null,
     };
     let context: ContinuityContext = continuity;
+    let registrations: SignupImportPlanContinuityRegistrations | undefined;
     let decision = resolveContinuityIdentity(row, continuityProof, context);
     if (decision.status === 'needs_registration') {
       let read;
@@ -236,7 +250,8 @@ export async function planSignupImport(
         return { importable: false, reason: 'uts_registration_unavailable', retry: true };
       if (read.status === 'invalid')
         return { importable: false, reason: 'uts_registration_evidence_invalid' };
-      context = { ...continuity, uts: read.registrations };
+      registrations = read.registrations;
+      context = { ...continuity, uts: registrations };
       decision = resolveContinuityIdentity(row, continuityProof, context);
     }
     if (decision.status === 'refused')
@@ -262,6 +277,7 @@ export async function planSignupImport(
       hostedDomain,
       providerAccountId,
       identity,
+      ...(registrations === undefined ? {} : { continuityRegistrations: registrations }),
     };
   }
 

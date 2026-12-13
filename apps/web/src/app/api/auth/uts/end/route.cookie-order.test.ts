@@ -160,7 +160,33 @@ beforeEach(() => {
       }),
     };
   }) as never);
-  jest.spyOn(db, 'execute').mockImplementation((async () => []) as never);
+  jest.spyOn(db, 'execute').mockImplementation((async (statement: SQL) => {
+    const { sql: text, params } = dialect.sqlToQuery(statement);
+    if (text.includes('DELETE FROM web_browser_continuations')) {
+      if (
+        !pending ||
+        !params.includes(pending.proof_hash) ||
+        !params.includes(authority.binding_hash) ||
+        !params.includes(authority.generation)
+      ) {
+        return { rows: [] };
+      }
+      const action =
+        pending.facts === 'end_all' ? 'end_all' : pending.facts === 'end' ? 'end' : null;
+      if (action === null) return { rows: [] };
+      const claimed = pending;
+      pending = undefined;
+      authority = {
+        ...authority,
+        reservation_hash: claimed.proof_hash,
+        reservation_action: action,
+        reservation_rotated: false,
+        reservation_expires_at: claimed.expires_at,
+      };
+      return { rows: [claimed] };
+    }
+    return { rows: [] };
+  }) as never);
   jest
     .spyOn(db, 'transaction')
     .mockImplementation((async (run: (tx: typeof db) => Promise<unknown>) => run(db)) as never);

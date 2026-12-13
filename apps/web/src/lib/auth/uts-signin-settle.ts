@@ -10,7 +10,8 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import type { AccountImportContinuityRead, WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import { runAfterResponse } from '@/lib/after-response';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
@@ -109,6 +110,15 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   load?: () => Promise<MirrorRead>;
   /** Optional request-scoped continuity reader shared with signup planning. */
   readContinuity?: UtsImportContinuityReader;
+  /**
+   * Registration evidence signup planning already read back. Passed into the first
+   * snapshot read so a qualifying account is built once, qualified; the lazy reader and
+   * its post-network re-read still run when no evidence was resolved ahead.
+   */
+  continuityRegistrations?: Extract<
+    AccountImportContinuityRead,
+    { status: 'read' }
+  >['registrations'];
   answerFor?: (snapshot: Exclude<WebMirrorImportRequest, { status: 'deleted' }>) => A | null;
   /** Answers the mailbox step a caller names; `null` refuses the address as any other refusal. */
   mailboxStep?: (source: {
@@ -116,16 +126,70 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     reason: string;
   }) => MirrorAnswer | null | Promise<MirrorAnswer | null>;
 }): Promise<MirrorAnswer | A> {
-  const owner = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, input.subject),
-    columns: { google_user_email: true, blocked_at: true, blocked_reason: true },
-  });
+  // One statement reads the owner and, when this caller answers SSO before the copy, the
+  // live claims on its address's domain. The lateral is guarded to ASCII domains (PostgreSQL
+  // `lower()` matches JavaScript `toLowerCase()` there) and skips `gmail.com`, which the
+  // shared policy never requires through this pre-check; a non-ASCII or invalid domain
+  // falls back to the canonical resolver below, preserving its exact answer.
+  const ownerDomainSql = sql<
+    string | null
+  >`substring(btrim(lower(${users.google_user_email})) from '@([^@]*)$')`;
+  const { rows: ownerRows } = await db.execute<{
+    google_user_email: string;
+    blocked_at: string | null;
+    blocked_reason: string | null;
+    sso_claims: SsoAuthorityRow[] | null;
+  }>(sql`
+    SELECT
+      ${users.google_user_email} AS google_user_email,
+      ${users.blocked_at}::text AS blocked_at,
+      ${users.blocked_reason} AS blocked_reason,
+      ${input.sso ? sql`ssoClaims.claims` : sql`NULL::jsonb`} AS sso_claims
+    FROM ${users}
+    ${
+      input.sso
+        ? sql`LEFT JOIN LATERAL (
+          SELECT jsonb_agg(jsonb_build_object(
+            'id', ${organizations.id},
+            'domain', ${organization_sso_domains.domain},
+            'matchedDomain', lower(${organization_sso_domains.domain}),
+            'parentOrganizationId', ${organizations.parent_organization_id},
+            'workosOrganizationId', ${organizations.external_org_id}
+          )) AS claims
+          FROM ${organization_sso_domains}
+          INNER JOIN ${organizations}
+            ON ${organizations.id} = ${organization_sso_domains.organization_id}
+          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+            AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
+            AND (${ownerDomainSql}) <> 'gmail.com'
+            AND ${organizations.deleted_at} IS NULL
+        ) AS ssoClaims ON true`
+        : sql``
+    }
+    WHERE ${users.id} = ${input.subject}
+    LIMIT 1
+  `);
+  const owner = ownerRows[0];
   if (owner) {
     if (isGoneOrDeletingBlockedReason(owner.blocked_reason))
       return { outcome: 'refused', reason: 'account_deleted' };
     if (isBlockedAccount(owner)) return { outcome: 'refused', reason: 'account_blocked' };
-    if (input.sso && (await ssoRequiredForEmail(owner.google_user_email)))
-      return { outcome: 'sso_required' };
+    if (input.sso) {
+      const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(owner.google_user_email));
+      const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
+      const ssoRequired =
+        normalizedDomain !== null && normalizedDomain === 'gmail.com'
+          ? false
+          : normalizedDomain !== null &&
+              normalizedDomain === domain &&
+              ASCII_SSO_DOMAIN.test(normalizedDomain)
+            ? domainAuthorityFromClaims(
+                normalizedDomain,
+                (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+              ).status === 'required'
+            : await ssoRequiredForEmail(owner.google_user_email);
+      if (ssoRequired) return { outcome: 'sso_required' };
+    }
   }
   // Start the deletion-fence HMAC beside the mirror load instead of after it: the verdict
   // re-checks the normalized address against the snapshot, so an owner address that differs
@@ -136,7 +200,11 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     : undefined;
   const source = input.load
     ? await input.load()
-    : await loadWebAccountMirror(input.subject, input.readContinuity);
+    : await loadWebAccountMirror(
+        input.subject,
+        input.readContinuity,
+        input.continuityRegistrations
+      );
   if (source.outcome === 'retry' || source.outcome === 'refused') return source;
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
     return { outcome: 'retry' };
@@ -384,10 +452,13 @@ export async function deliverSnapshot(
   if (after === 'ready') {
     // The import landed and the post-delivery snapshot still matches it, so the pending
     // exact-version outbox row is already satisfied. Ack errors are swallowed: the cron
-    // drain remains the backstop and re-delivers harmlessly.
-    await acknowledgeImmediateUtsAccountImport(subject, snapshot.source_version).catch(
-      () => undefined
-    );
+    // drain remains the backstop and re-delivers harmlessly. The ack runs after the
+    // response so it never holds the sign-in; only its scheduling is awaited.
+    await runAfterResponse(async () => {
+      await acknowledgeImmediateUtsAccountImport(subject, snapshot.source_version).catch(
+        () => undefined
+      );
+    });
     return { outcome: 'ready', accountId: subject };
   }
   return settle(after);

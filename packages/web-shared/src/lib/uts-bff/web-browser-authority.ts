@@ -1,22 +1,14 @@
 import 'server-only';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull, lt, lte, or, sql, type SQL } from 'drizzle-orm';
 import {
   kilocode_users,
-  organization_sso_domains,
-  organizations,
   web_browser_authorities,
   web_browser_continuations,
   type User,
 } from '@kilocode/db/schema';
-import {
-  ASCII_SSO_DOMAIN,
-  domainAuthorityFromClaims,
-  type SsoAuthorityRow,
-  type SsoDomainAuthority,
-} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { z } from 'zod';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -34,6 +26,11 @@ import {
   storeBrowserSessionRetirement,
   type BrowserSessionRetirement,
 } from './web-browser-retirement';
+import {
+  ssoAuthorityForUser,
+  ssoClaimsJoinCondition,
+  ssoClaimsLateral,
+} from './user-sso-authority';
 import {
   hasScopedBrowserAuthorityCookie,
   SCOPED_AUTHORITY_COOKIE_PREFIX,
@@ -160,6 +157,95 @@ export async function createBrowserBindingWithAuthority(
 
 export async function createBrowserBinding(secure: boolean): Promise<string> {
   return (await createBrowserBindingWithAuthority(secure)).cookie;
+}
+
+const timestampText = z
+  .union([z.date(), z.string()])
+  .transform(value => (value instanceof Date ? value : new Date(value)).toISOString());
+
+const continuationRowSchema = z.object({
+  proof_hash: z.string(),
+  binding_hash: z.string(),
+  generation: z.string(),
+  kind: z.enum([
+    'oauth_start',
+    'uts_start',
+    'legacy_sign_in',
+    'passkey_start',
+    'passkey_current',
+    'sign_out',
+  ]),
+  user_id: z.string().nullable(),
+  captcha_guid: z.string().nullable(),
+  facts: z.unknown(),
+  expires_at: timestampText,
+});
+
+const browserAuthorityRowSchema = z.object({
+  binding_hash: z.string(),
+  generation: z.string(),
+  state: z.enum(['initial', 'live', 'ended']),
+  family: z.enum(['uts', 'nextauth']).nullable(),
+  credential_hash: z.string().nullable(),
+  user_id: z.string().nullable(),
+  expires_at: timestampText,
+  binding_expires_at: timestampText,
+  reservation_hash: z.string().nullable(),
+  reservation_action: z.enum(['issue', 'end', 'end_all']).nullable(),
+  reservation_rotated: z.boolean(),
+  reservation_expires_at: timestampText.nullable(),
+  last_end_hash: z.string().nullable(),
+});
+
+/**
+ * A fresh binding and its `uts_start` continuation in one autocommit CTE: the authority
+ * `INSERT ... RETURNING` feeds the continuation insert, so a browser that fails between the
+ * two writes never leaves an orphan binding row, and no second lock-only transaction follows.
+ * The binding cookie is minted from the inserted row and emitted by the caller only after
+ * this succeeds.
+ */
+export async function createBrowserBindingWithContinuation(
+  secure: boolean,
+  proof: string,
+  lifetimeSeconds: number = 600
+): Promise<{ authority: BrowserAuthority; cookie: string }> {
+  const { authority, binding } = initialBrowserBinding();
+  const result = await db.execute(sql`
+    WITH inserted AS (
+      INSERT INTO web_browser_authorities
+        (binding_hash, generation, state, expires_at, binding_expires_at)
+      VALUES (
+        ${authority.binding_hash}, ${authority.generation}::uuid, 'initial',
+        ${authority.expires_at}::timestamptz, ${authority.binding_expires_at}::timestamptz
+      )
+      RETURNING binding_hash, generation, state, family, credential_hash, user_id,
+        expires_at, binding_expires_at, reservation_hash, reservation_action,
+        reservation_rotated, reservation_expires_at, last_end_hash
+    ), continuation AS (
+      INSERT INTO web_browser_continuations
+        (proof_hash, binding_hash, generation, kind, user_id, expires_at)
+      SELECT ${hash(proof)}, inserted.binding_hash, inserted.generation, 'uts_start', NULL,
+        ${deadline(lifetimeSeconds)}::timestamptz
+      FROM inserted
+      RETURNING proof_hash
+    )
+    SELECT inserted.binding_hash, inserted.generation, inserted.state, inserted.family,
+      inserted.credential_hash, inserted.user_id, inserted.expires_at,
+      inserted.binding_expires_at, inserted.reservation_hash, inserted.reservation_action,
+      inserted.reservation_rotated, inserted.reservation_expires_at, inserted.last_end_hash
+    FROM inserted JOIN continuation ON true
+  `);
+  const [inserted] = z.array(browserAuthorityRowSchema).parse(result.rows);
+  if (inserted === undefined) throw new Error('Browser binding was not created');
+  return {
+    authority: inserted,
+    cookie: bindingCookie(
+      secure,
+      inserted.binding_hash,
+      binding,
+      new Date(inserted.binding_expires_at)
+    ),
+  };
 }
 
 type VerifiedBrowserBindingSession = {
@@ -348,39 +434,6 @@ export type BrowserAuthorityWithUserRead =
       ssoAuthority?: SsoDomainAuthority;
     };
 
-/**
- * The domain authority the live claim rows decide, exactly as the single-domain resolver
- * decides the same rows. Undefined when the decision needs no authority (gmail, no domain)
- * or the SQL `lower()` match could differ from JS normalization (surrounding whitespace or
- * non-ASCII case mapping), so the caller falls back to the live resolver instead of trusting
- * this read.
- */
-function ssoAuthorityForUser(
-  user: User | null,
-  claims: readonly SsoAuthorityRow[] | null,
-  sqlDomain: string | null
-): SsoDomainAuthority | undefined {
-  if (user === null) return undefined;
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  if (domain === null || domain === 'gmail.com') return undefined;
-  const normalized = normalizeSsoDomain(domain);
-  if (normalized === null)
-    return {
-      status: 'misconfigured',
-      domain: domain.trim().toLowerCase(),
-      reason: 'invalid_domain',
-    };
-  // Verify PostgreSQL's own `lower(substring(...))` matched the exact JS-normalized ASCII
-  // domain (catches Unicode characters such as U+212A Kelvin `K` that JS lowercases to ASCII
-  // `k` while PostgreSQL C collation leaves unchanged).
-  if (domain.trim() !== domain || !ASCII_SSO_DOMAIN.test(domain) || sqlDomain !== normalized)
-    return undefined;
-  return domainAuthorityFromClaims(
-    normalized,
-    (claims ?? []).filter(claim => claim.matchedDomain === normalized)
-  );
-}
-
 export async function readBrowserAuthority(
   cookieHeader: string | null,
   secure: boolean,
@@ -474,29 +527,10 @@ export async function readBrowserAuthorityWithUser(
 
   // One aggregated row per authority (jsonb_agg over no GROUP BY always yields one row), so
   // the lateral join never multiplies the candidate rows the classifier counts. The claims
-  // are the same live rows the SSO resolver reads, matched on the joined user's domain.
-  const ssoClaims = db
-    .select({
-      claims: sql<SsoAuthorityRow[] | null>`jsonb_agg(jsonb_build_object(
-        'id', ${organizations.id},
-        'domain', ${organization_sso_domains.domain},
-        'matchedDomain', lower(${organization_sso_domains.domain}),
-        'parentOrganizationId', ${organizations.parent_organization_id},
-        'workosOrganizationId', ${organizations.external_org_id}
-      ))`.as('claims'),
-    })
-    .from(organization_sso_domains)
-    .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
-    .where(
-      and(
-        eq(
-          organization_sso_domains.domain,
-          sql`lower(substring(${kilocode_users.google_user_email} from '[^@]*$'))`
-        ),
-        isNull(organizations.deleted_at)
-      )
-    )
-    .as('sso_claims');
+  // are the same live rows the SSO resolver reads, matched on the joined user's domain. The
+  // join condition skips the lateral entirely for rows with no email or a gmail.com domain,
+  // which can never carry SSO authority; every other row reads byte-identical claims.
+  const ssoClaims = ssoClaimsLateral(db);
   try {
     const rows = await connection
       .select({
@@ -515,7 +549,7 @@ export async function readBrowserAuthorityWithUser(
           eq(web_browser_authorities.family, 'uts')
         )
       )
-      .leftJoinLateral(ssoClaims, sql`true`)
+      .leftJoinLateral(ssoClaims, ssoClaimsJoinCondition)
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
       .limit(bindings.size);
     const classified = classifySelectedAuthority(rows, bindings, credentials);
@@ -633,6 +667,31 @@ export async function storeBrowserContinuation(
     Partial<Pick<BrowserContinuation, 'user_id' | 'captcha_guid' | 'facts'>>,
   lifetimeSeconds = PROOF_LIFETIME_SECONDS
 ): Promise<boolean> {
+  // A subject-less `uts_start` needs no subject-availability read, so the authority lock and
+  // the insert are one autocommit CTE in the same authority → continuation order. No locked
+  // authority row inserts nothing, which keeps the exact refusal the transaction threw.
+  if (init.kind === 'uts_start' && init.user_id == null && init.captcha_guid == null) {
+    const facts = init.facts == null ? sql`NULL` : sql`${JSON.stringify(init.facts)}::jsonb`;
+    const result = await db.execute(sql`
+      WITH locked_auth AS (
+        SELECT binding_hash, generation
+        FROM web_browser_authorities
+        WHERE binding_hash = ${authority.binding_hash}
+          AND generation = ${authority.generation}::uuid
+          AND binding_expires_at > now()
+        FOR NO KEY UPDATE
+      )
+      INSERT INTO web_browser_continuations
+        (proof_hash, binding_hash, generation, kind, user_id, captcha_guid, facts, expires_at)
+      SELECT ${hash(proof)}, locked_auth.binding_hash, locked_auth.generation, 'uts_start',
+        NULL, NULL, ${facts}, ${deadline(lifetimeSeconds)}::timestamptz
+      FROM locked_auth
+      RETURNING proof_hash
+    `);
+    if (result.rowCount === 0)
+      throw new Error('Browser continuation authority is no longer current');
+    return true;
+  }
   return db.transaction(async tx => {
     if (
       !(await continuationSubjectsAvailable(tx, init.user_id, init.captcha_guid)) ||
@@ -1099,15 +1158,123 @@ export async function consumeOpenAiConnectIntent(
     });
 }
 
+/**
+ * The reservation-claimability predicate over the locked authority row `a`, for the effective
+ * action expression `effectiveAction` — the exact {@link claimableReservation} branches:
+ * an idle reservation, or an expired one the action may take over.
+ */
+function claimableReservationSql(effectiveAction: SQL, protectRotatedEndAll: boolean) {
+  return sql`(a.reservation_hash IS NULL OR (
+    a.reservation_expires_at <= now() AND (
+      CASE ${effectiveAction}
+        WHEN 'end' THEN ${protectRotatedEndAll ? sql`NOT a.reservation_rotated` : sql`true`}
+        WHEN 'end_all' THEN (a.reservation_action = 'issue' OR a.reservation_action = 'end_all')
+        WHEN 'issue' THEN a.reservation_action = 'issue'
+        ELSE false
+      END
+    )
+  ))`;
+}
+
+/**
+ * Consumes a `uts_start`/`sign_out` continuation and reserves its authority in one autocommit
+ * statement. `locked_auth` takes the authority row `FOR NO KEY UPDATE` under the live-binding
+ * fence first; `claimed` deletes the continuation `USING locked_auth` only when the same
+ * locked row's reservation is claimable for the effective action, so a failed claim deletes
+ * nothing; `updated` then writes the reservation `FROM claimed`. With the `sign_out_facts`
+ * action the effective action is the claimed row's own `facts` (`end`/`end_all`), and a row whose facts
+ * name neither claims nothing. Returns the consumed row, or undefined exactly when the
+ * transaction path lost the claim.
+ */
+async function consumeBrowserContinuationCte(
+  proof: string,
+  expected: BrowserAuthority,
+  kind: 'uts_start' | 'sign_out',
+  action: BrowserAuthorityAction | 'sign_out_facts',
+  operation: string,
+  protectRotatedEndAll: boolean
+): Promise<BrowserContinuation | undefined> {
+  const fromFacts = action === 'sign_out_facts';
+  const claimedAction = fromFacts ? sql`(c.facts #>> '{}')` : sql`${action}::text`;
+  const updatedAction = fromFacts ? sql`(claimed.facts #>> '{}')` : sql`${action}::text`;
+  const userFence =
+    kind === 'sign_out' && expected.user_id !== null
+      ? sql`c.user_id = ${expected.user_id}`
+      : sql`true`;
+  const result = await db.execute(sql`
+    WITH locked_auth AS (
+      SELECT a.binding_hash, a.generation, a.reservation_hash, a.reservation_action,
+        a.reservation_rotated, a.reservation_expires_at
+      FROM web_browser_authorities a
+      WHERE a.binding_hash = ${expected.binding_hash}
+        AND a.generation = ${expected.generation}::uuid
+        AND a.binding_expires_at > now()
+      FOR NO KEY UPDATE
+    ), claimed AS (
+      DELETE FROM web_browser_continuations c
+      USING locked_auth a
+      WHERE c.proof_hash = ${hash(proof)}
+        AND c.binding_hash = a.binding_hash
+        AND c.generation = a.generation
+        AND c.kind = ${kind}
+        AND c.expires_at > now()
+        AND ${userFence}
+        AND ${fromFacts ? sql`(c.facts #>> '{}') IN ('end', 'end_all')` : sql`true`}
+        AND ${claimableReservationSql(claimedAction, protectRotatedEndAll)}
+      RETURNING c.proof_hash, c.binding_hash, c.generation, c.kind, c.user_id,
+        c.captcha_guid, c.facts, c.expires_at
+    ), updated AS (
+      UPDATE web_browser_authorities auth
+      SET reservation_hash = ${hash(operation)},
+        reservation_action = ${updatedAction},
+        reservation_rotated = CASE WHEN ${updatedAction} = 'end_all'
+          THEN (a.reservation_action IS NOT DISTINCT FROM 'end_all' AND a.reservation_rotated)
+          ELSE false END,
+        reservation_expires_at = claimed.expires_at
+      FROM claimed, locked_auth a
+      WHERE auth.binding_hash = a.binding_hash
+        AND auth.generation = a.generation
+        AND auth.binding_expires_at > now()
+      RETURNING auth.generation
+    )
+    SELECT claimed.proof_hash, claimed.binding_hash, claimed.generation, claimed.kind,
+      claimed.user_id, claimed.captcha_guid, claimed.facts, claimed.expires_at
+    FROM claimed JOIN updated ON true
+  `);
+  const [claimed] = z.array(continuationRowSchema).parse(result.rows);
+  return claimed;
+}
+
 export async function consumeBrowserContinuation(
   proof: string,
   expected: BrowserAuthority,
   kind: BrowserContinuation['kind'],
-  action: BrowserAuthorityAction | null,
+  action: BrowserAuthorityAction | null | 'sign_out_facts',
   operation: string | { onClaim: (row: BrowserContinuation) => string | null } = proof,
   replaceOperation?: string,
   protectRotatedEndAll = true
 ): Promise<BrowserContinuation | undefined> {
+  // The SQL-expressible paths — a fixed string operation on a `uts_start`/`sign_out` row, or
+  // a `sign_out` row whose reservation action is its own facts — claim in one statement.
+  // Every other path (a JS `onClaim`, a replace operation, a legacy/passkey kind, a null
+  // action) keeps the transaction below.
+  if (
+    typeof operation === 'string' &&
+    replaceOperation === undefined &&
+    action !== null &&
+    (kind === 'uts_start' || kind === 'sign_out') &&
+    (action !== 'sign_out_facts' || kind === 'sign_out')
+  ) {
+    return consumeBrowserContinuationCte(
+      proof,
+      expected,
+      kind,
+      action,
+      operation,
+      protectRotatedEndAll
+    );
+  }
+  if (action === 'sign_out_facts') return undefined;
   // Match deletion's user → authority → continuation lock order for owned conversions.
   return db
     .transaction(async tx => {

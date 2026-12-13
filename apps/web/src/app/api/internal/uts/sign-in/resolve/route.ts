@@ -18,7 +18,7 @@ import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
-import { pendingAuthority, settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
+import { settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
 import {
   kilocode_users as users,
   organization_membership_removals,
@@ -232,24 +232,75 @@ async function enrollMailbox(
     });
     if (fence === 'unavailable') return retry;
     if (fence === 'active') return refused;
-    // One read of the authority row answers its deletion, unconfirmed-mailbox and hold state; the
-    // hold answers only a new method, after the existing-method exemption below.
-    const version = await tx.query.uts_web_authority_versions.findFirst({
-      where: and(
-        eq(uts_web_authority_versions.stream, 'user'),
-        eq(uts_web_authority_versions.subject, id)
-      ),
-      columns: { deleted: true, mailbox_unconfirmed: true, hold_required: true },
-    });
-    if (version?.deleted || version?.mailbox_unconfirmed) return refused;
-    if (await pendingAuthority(tx, id)) return retry;
-    const correction = await tx.query.uts_mailbox_proof_corrections.findFirst({
-      where: eq(uts_mailbox_proof_corrections.user_id, id),
-      columns: { id: true },
-    });
+    // One statement reads the authority version, pending authority (the canonical intents /
+    // non-membership outbox predicates), any mailbox correction, and the existing email
+    // method. The answers are then judged in the exact serial precedence below: a deleted
+    // or unconfirmed-mailbox version refuses, pending authority retries, a correction or a
+    // live SSO requirement refuses, and only then does the existing-method exemption apply.
+    const { rows: enrollRows } = await tx.execute<{
+      auth_deleted: boolean | null;
+      auth_mailbox_unconfirmed: boolean | null;
+      auth_hold_required: boolean | null;
+      pending_authority: boolean;
+      correction_pending: boolean;
+      existing_method: { kilo_user_id: string; email: string } | null;
+    }>(sql`
+      SELECT
+        (
+          SELECT ${uts_web_authority_versions.deleted}
+          FROM ${uts_web_authority_versions}
+          WHERE ${uts_web_authority_versions.stream} = 'user'
+            AND ${uts_web_authority_versions.subject} = ${id}
+          LIMIT 1
+        ) AS auth_deleted,
+        (
+          SELECT ${uts_web_authority_versions.mailbox_unconfirmed}
+          FROM ${uts_web_authority_versions}
+          WHERE ${uts_web_authority_versions.stream} = 'user'
+            AND ${uts_web_authority_versions.subject} = ${id}
+          LIMIT 1
+        ) AS auth_mailbox_unconfirmed,
+        (
+          SELECT ${uts_web_authority_versions.hold_required}
+          FROM ${uts_web_authority_versions}
+          WHERE ${uts_web_authority_versions.stream} = 'user'
+            AND ${uts_web_authority_versions.subject} = ${id}
+          LIMIT 1
+        ) AS auth_hold_required,
+        (
+          EXISTS (
+            SELECT 1 FROM ${uts_web_authority_intents}
+            WHERE ${uts_web_authority_intents.subject} = ${id}
+          )
+          OR EXISTS (
+            SELECT 1 FROM ${uts_web_authority_outbox}
+            WHERE ${uts_web_authority_outbox.stream} = 'user'
+              AND ${uts_web_authority_outbox.subject} = ${id}
+              AND ${uts_web_authority_outbox.kind} <> 'membership'
+              AND ${uts_web_authority_outbox.dead_reason} IS NULL
+          )
+        ) AS pending_authority,
+        EXISTS (
+          SELECT 1 FROM ${uts_mailbox_proof_corrections}
+          WHERE ${uts_mailbox_proof_corrections.user_id} = ${id}
+        ) AS correction_pending,
+        (
+          SELECT jsonb_build_object(
+            'kilo_user_id', ${methods.kilo_user_id},
+            'email', ${methods.email}
+          )
+          FROM ${methods}
+          WHERE ${methods.provider} = 'email'
+            AND ${methods.provider_account_id} = ${email}
+          LIMIT 1
+        ) AS existing_method
+    `);
+    const enrollState = enrollRows[0];
+    if (enrollState?.auth_deleted || enrollState?.auth_mailbox_unconfirmed) return refused;
+    if (enrollState?.pending_authority) return retry;
     const domain = getLowerDomainFromEmail(email);
     if (
-      correction ||
+      enrollState?.correction_pending ||
       !domain ||
       (await resolveSsoAuthorityForDomain(domain, tx)).status !== 'not_required'
     )
@@ -264,9 +315,9 @@ async function enrollMailbox(
     // An already-enrolled matching method needs no write, so a hold never blocks it; only a new
     // method is a mailbox write, and the fence refuses it deterministically under a hold instead
     // of the write failing inside the transaction as a retryable 503.
-    const existing = await existingMethod();
+    const existing = enrollState?.existing_method ?? undefined;
     if (existing) return matches(existing) ? { id } : refused;
-    if (version?.hold_required) return refused;
+    if (enrollState?.auth_hold_required) return refused;
     const inserted = await tx
       .insert(methods)
       .values({

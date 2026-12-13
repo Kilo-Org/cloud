@@ -25,10 +25,12 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   createOrUpdateUser,
   findUserBySignInCodeEmail,
-  findUserIdByAuthProvider,
   type CreateOrUpdateUserArgs,
   type CreateOrUpdateUserResult,
 } from '@/lib/user';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { kilocode_users, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq } from 'drizzle-orm';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
@@ -222,17 +224,43 @@ async function checkProviderIdentity(
   attempt: AuthAuditAttempt
 ): Promise<Response | undefined> {
   attempt.email = verified.email;
-  const eligibility = await checkDomainSignInEligibility(verified.email);
-  if (!eligibility.ok) {
-    return eligibilityResponse(eligibility);
+  // The domain eligibility and the linked-account lookup are independent
+  // reads, so they run in parallel. The provider row and its user load in one
+  // LEFT JOIN (a provider row whose user is gone joins to no user). Outcomes
+  // are evaluated in the original precedence: eligibility refusal or fault
+  // first, then the linked lookup, its missing-user fault, and the block.
+  const linkedAccount = db
+    .select({ kiloUserId: user_auth_provider.kilo_user_id, user: kilocode_users })
+    .from(user_auth_provider)
+    .leftJoin(kilocode_users, eq(kilocode_users.id, user_auth_provider.kilo_user_id))
+    .where(
+      and(
+        eq(user_auth_provider.provider, provider),
+        eq(user_auth_provider.provider_account_id, verified.sub)
+      )
+    )
+    .limit(1);
+  const [eligibilityResult, linkedResult] = await Promise.allSettled([
+    checkDomainSignInEligibility(verified.email),
+    linkedAccount,
+  ] as const);
+
+  if (eligibilityResult.status === 'rejected') {
+    throw eligibilityResult.reason;
   }
-  const userId = await findUserIdByAuthProvider(provider, verified.sub);
-  if (!userId) {
+  if (!eligibilityResult.value.ok) {
+    return eligibilityResponse(eligibilityResult.value);
+  }
+  if (linkedResult.status === 'rejected') {
+    throw linkedResult.reason;
+  }
+  const linked = linkedResult.value[0];
+  if (!linked) {
     return undefined;
   }
-  const user = await findUserById(userId);
+  const user = linked.user;
   if (!user) {
-    throw new Error(`Auth provider references missing user ${userId}`);
+    throw new Error(`Auth provider references missing user ${linked.kiloUserId}`);
   }
   attempt.userId = user.id;
   attempt.email = user.google_user_email;
@@ -261,6 +289,14 @@ async function settleNativeSignIn(params: {
   request: Request;
   args: CreateOrUpdateUserArgs;
   autoLinkToExistingUser: boolean;
+  /**
+   * The provider-verified address `checkProviderIdentity` already judged
+   * eligible. The post-settlement recheck is skipped only when the resolved
+   * account's address matches it case-insensitively; a different resolved
+   * address (provider account linking settled another account) and every
+   * unchecked path recheck live.
+   */
+  checkedEmail?: string;
   admission: VerifyAdmissionOk;
   attempt: AuthAuditAttempt;
 }): Promise<StepResult<SettledSignIn>> {
@@ -288,13 +324,21 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
 
-  // Always evaluate resolved-account eligibility fresh after settlement (passing the already-loaded
-  // user row so the redundant user lookup is skipped while domain/SSO policy is re-checked live).
-  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email, {
-    knownExistingUser: { google_user_email: result.user.google_user_email },
-  });
-  if (!resolvedEligibility.ok) {
-    return { ok: false, response: eligibilityResponse(resolvedEligibility) };
+  // Evaluate resolved-account eligibility fresh after settlement (passing the already-loaded
+  // user row so the redundant user lookup is skipped while domain/SSO policy is re-checked live),
+  // unless the provider path already checked this exact address and the settlement resolved
+  // to an account carrying it.
+  const checkedEmail = params.checkedEmail;
+  const alreadyChecked =
+    checkedEmail !== undefined &&
+    result.user.google_user_email?.toLowerCase() === checkedEmail.toLowerCase();
+  if (!alreadyChecked) {
+    const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email, {
+      knownExistingUser: { google_user_email: result.user.google_user_email },
+    });
+    if (!resolvedEligibility.ok) {
+      return { ok: false, response: eligibilityResponse(resolvedEligibility) };
+    }
   }
 
   // A key bound to another account cannot sign this one in. Refused before
@@ -799,7 +843,13 @@ async function emailCodeSignIn(
 async function verifyProviderIdentity(
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
   attempt: AuthAuditAttempt
-): Promise<StepResult<{ args: CreateOrUpdateUserArgs; autoLinkToExistingUser: boolean }>> {
+): Promise<
+  StepResult<{
+    args: CreateOrUpdateUserArgs;
+    autoLinkToExistingUser: boolean;
+    checkedEmail: string;
+  }>
+> {
   if (data.provider === 'apple') {
     const { idToken, nonce } = data;
     const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
@@ -821,6 +871,7 @@ async function verifyProviderIdentity(
         },
         // Verified id token enforces email_verified, so the credential proves the email.
         autoLinkToExistingUser: true,
+        checkedEmail: identity.email,
       },
     };
   }
@@ -864,6 +915,7 @@ async function verifyProviderIdentity(
         getDeliveredEmailAddress(identity.email),
         !!identity.hd
       ),
+      checkedEmail: identity.email,
     },
   };
 }

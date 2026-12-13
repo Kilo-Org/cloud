@@ -372,47 +372,60 @@ export async function POST(request: Request): Promise<Response> {
     if (resumed.success && ownsBrowserReservation(authority, receipt, resumed.data)) {
       action = resumed.data;
     } else {
-      const proof = await readBrowserContinuation(receipt, 'sign_out');
-      if (
-        proof?.binding_hash !== authority.binding_hash ||
-        proof.generation !== authority.generation ||
-        proof.user_id !== authority.user_id
-      )
+      // The consume derives the reservation action from the claimed row's own facts and
+      // claims nothing when they name neither scope, so no proof read precedes it on the
+      // success path (the plain `end` under an abandoned rotated `end_all` likewise cannot
+      // claim its reservation, exactly as the pre-check refused it).
+      const consumed = await consumeBrowserContinuation(
+        receipt,
+        authority,
+        'sign_out',
+        'sign_out_facts',
+        receipt,
+        undefined,
+        production
+      );
+      if (consumed === undefined) {
+        // Only a matched row whose facts name no scope keeps the plain refusal the
+        // read-first sequence gave it; every other lost claim settles as before. The
+        // failed claim consumed nothing, so that row is still there to classify.
+        const proof = await readBrowserContinuation(receipt, 'sign_out');
+        if (
+          proof?.binding_hash === authority.binding_hash &&
+          proof.generation === authority.generation &&
+          proof.user_id === authority.user_id &&
+          !scopeSchema.safeParse(proof.facts).success
+        )
+          return refused();
         return settledAfterLoss(refused);
-      const scope = scopeSchema.safeParse(proof.facts);
+      }
+      const scope = scopeSchema.safeParse(consumed.facts);
       if (!scope.success) return refused();
       action = scope.data;
       if (action === 'end' && pendingAll) return settledAfterLoss(refused);
-      if (
-        !(await consumeBrowserContinuation(
-          receipt,
-          authority,
-          'sign_out',
-          action,
-          receipt,
-          undefined,
-          production
-        ))
-      )
-        return settledAfterLoss(refused);
     }
 
     if (action === 'end_all' && selected.kind !== 'current' && !rotatedAll)
       return settledAfterLoss(refused);
     if (action === 'end_all' && !rotatedAll) {
-      const auth = await getUserFromAuth({
-        adminOnly: false,
-        allowRefusedAccountSelfCleanup: true,
-      });
-      if (auth.sessionCheckUnavailable) {
-        const { retryAfterSeconds } = auth.sessionCheckUnavailable;
-        return settledAfterLoss(() => retry(retryAfterSeconds));
-      }
-      if (!auth.user || auth.user.id !== authority.user_id || auth.webSessionPepper === undefined) {
-        return settledAfterLoss(refused);
+      // Only the account's live pepper matters here, and `revokeCurrentWebSessions`
+      // rechecks it under `FOR UPDATE` before rotating, so one targeted primary read of the
+      // authority's own user replaces the full session authorization. A failed read is the
+      // retryable unavailable the authorization gave; a missing account is the refusal.
+      let pepper: string | null;
+      try {
+        const [row] = await db
+          .select({ web_session_pepper: kilocode_users.web_session_pepper })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, authority.user_id))
+          .limit(1);
+        if (row === undefined) return settledAfterLoss(refused);
+        pepper = row.web_session_pepper;
+      } catch {
+        return settledAfterLoss(retry);
       }
       if (
-        !(await revokeCurrentWebSessions(authority.user_id, auth.webSessionPepper, {
+        !(await revokeCurrentWebSessions(authority.user_id, pepper, {
           authority,
           receipt,
         }))

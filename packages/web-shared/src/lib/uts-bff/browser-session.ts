@@ -24,7 +24,7 @@ import {
   resolveSsoAuthorityForDomain,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { findUserWithSsoAuthority } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
@@ -744,14 +744,18 @@ export type BrowserSessionAdmission =
  * email domain, and the SSO policy of its domain. The row and its pepper come from the primary.
  */
 async function admitSubject(session: BrowserSession): Promise<BrowserSessionAdmission> {
-  const user = await findUserById(session.subject, db);
-  if (!user) return { decision: 'refuse', reason: 'no_account' };
+  // The user row and its SSO authority arrive in one primary read, taken after the issuer
+  // confirmed this session, so the block and pepper checks below stay on fresh state. The
+  // preloaded authority is undefined exactly when the SSO decision must resolve live.
+  const loaded = await findUserWithSsoAuthority(session.subject, db);
+  if (!loaded) return { decision: 'refuse', reason: 'no_account' };
+  const { user, ssoAuthority } = loaded;
   if (isBlockedAccount(user)) {
     return { decision: 'refuse', reason: 'account_blocked', userId: user.id };
   }
   const [blacklistedResult, ssoResult] = await Promise.allSettled([
     isUserBlacklistedByDomain(user, readDb),
-    browserSessionSsoDecision(user, session),
+    browserSessionSsoDecision(user, session, ssoAuthority),
   ]);
   if (blacklistedResult.status === 'rejected') throw blacklistedResult.reason;
   if (blacklistedResult.value) {

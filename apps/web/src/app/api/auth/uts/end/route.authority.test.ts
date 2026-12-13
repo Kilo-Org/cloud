@@ -36,6 +36,12 @@ jest.mock('@kilocode/web-shared/lib/web-session-revocation', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
+    // The targeted primary pepper read on an `end_all` commit.
+    select: () => ({
+      from: () => ({
+        where: () => ({ limit: async () => [{ web_session_pepper: null }] }),
+      }),
+    }),
     transaction: async (work: (tx: unknown) => Promise<unknown>) =>
       work({
         select: () => ({
@@ -183,14 +189,23 @@ beforeEach(() => {
     .mocked(consumeBrowserContinuation)
     .mockImplementation(async (receipt, expected, _kind, scope) => {
       const stored = pending.get(receipt);
+      // The derived-action claim takes its scope from the stored row's facts.
+      const derived =
+        scope === 'sign_out_facts'
+          ? stored?.facts === 'end' || stored?.facts === 'end_all'
+            ? stored.facts
+            : undefined
+          : scope;
       if (
+        derived === undefined ||
+        derived === null ||
         stored?.generation !== expected.generation ||
         stored.binding_hash !== expected.binding_hash ||
         stored.user_id !== expected.user_id ||
         (authority.reservation_hash !== null &&
           !(
             Date.parse(authority.reservation_expires_at ?? '') <= Date.now() &&
-            (scope === 'end' || authority.reservation_action === 'end_all')
+            (derived === 'end' || authority.reservation_action === 'end_all')
           ))
       )
         return undefined;
@@ -198,10 +213,10 @@ beforeEach(() => {
       authority = {
         ...authority,
         reservation_hash: receipt,
-        reservation_action: scope,
+        reservation_action: derived,
         reservation_expires_at: stored.expires_at,
         reservation_rotated:
-          scope === 'end_all' &&
+          derived === 'end_all' &&
           authority.reservation_action === 'end_all' &&
           authority.reservation_rotated,
       };
@@ -651,7 +666,9 @@ test('preparing is non-mutating and its receipt cannot target a newer account', 
   const refused = await call(commit, 'binding=fixture; selected=new');
   expect(refused.status).toBe(409);
   expect(refused.headers.getSetCookie()).toEqual([]);
-  expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+  // The derived claim itself refuses the generation mismatch and consumes nothing.
+  expect(consumeBrowserContinuation).toHaveBeenCalledTimes(1);
+  expect(pending.size).toBe(1);
   expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(endBrowserSession).not.toHaveBeenCalled();
 });

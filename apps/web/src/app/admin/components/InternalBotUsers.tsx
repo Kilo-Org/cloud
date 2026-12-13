@@ -19,6 +19,7 @@ import {
 } from '@/components/ui/table';
 import { isRetiredInternalBotBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import {
+  FixedInternalBotInputSchema,
   isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
 } from '@kilocode/uts-contracts';
@@ -29,12 +30,15 @@ import {
 } from '@/lib/bot-users/types';
 import { useStepUpActive } from '@/components/admin/step-up/StepUpProvider';
 
-const ensurableBotNames = {
+const ensurableBotNames: Partial<Record<string, string>> = {
   'bouncer-watch': 'Bouncer Watch',
   benchmark: 'Auto-routing benchmark',
-} as const;
+  'kwf-scanner': 'KWF Security Scanner',
+};
 
-export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) {
+const FIXED_BOT_SLUGS = FixedInternalBotInputSchema.shape.bot.options;
+
+export function InternalBotUsers() {
   const stepUpActive = useStepUpActive();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -70,13 +74,15 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
   const createMutation = useMutation(
     trpc.admin.internalBotUsers.create.mutationOptions({
       onSuccess: result => {
-        void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
         toast.success(result.created ? `Created ${result.id}` : `${result.id} already exists`);
         setSlug('');
         setDisplayName('');
       },
       onError: error => {
         toast.error(error.message || 'Failed to create internal bot user');
+      },
+      onSettled: () => {
+        void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
       },
     })
   );
@@ -184,31 +190,31 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
         </CardContent>
       </Card>
 
-      {ensureEnabled && stepUpActive && (
+      {stepUpActive && (
         <Card>
           <CardHeader>
             <CardTitle>Ensure a UTS bot account</CardTitle>
             <CardDescription>
-              Verify an existing Cloud bot and ensure its direct member role in UTS. This does not
-              enable token minting.
+              Verify an existing Cloud bot and ensure its account in UTS. This does not enable token
+              minting.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-wrap gap-2">
-            {(['bouncer-watch', 'benchmark'] as const).map(bot => (
+            {FIXED_BOT_SLUGS.map(bot => (
               <Button
                 key={bot}
                 variant="outline"
                 disabled={ensureMutation.isPending}
                 onClick={() => ensureMutation.mutate({ bot })}
               >
-                Ensure {ensurableBotNames[bot]}
+                Ensure {ensurableBotNames[bot] ?? bot}
               </Button>
             ))}
           </CardContent>
         </Card>
       )}
 
-      {ensureEnabled && stepUpActive && (
+      {stepUpActive && (
         <Card>
           <CardHeader>
             <CardTitle>Provision per-job CI bots</CardTitle>

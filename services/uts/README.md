@@ -816,9 +816,8 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   other workload may claim a registered CI bot account. A Web administrator provisions all ten
   bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
   which creates the Web records and ensures the UTS accounts and memberships through
-  `/internal/internal-bot-account`. Provisioning requires `INTERNAL_BOT_ENSURE_MODE=on` on Web
-  (with admin step-up enabled); this Worker always serves the route. With the Web gate off the
-  mutation refuses before writing anything. After provisioning, verify every bot's UTS result is
+  `/internal/internal-bot-account`. Provisioning requires admin step-up enabled on Web; this Worker
+  always serves the route. After provisioning, verify every bot's UTS result is
   `ensured` (the mutation reports one outcome per bot, and its audit row records a
   `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
   that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —

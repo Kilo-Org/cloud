@@ -226,7 +226,6 @@ const { addAdminAuditMetadata: auditMetadata, setAdminAuditOutcome: setAuditOutc
     setAdminAuditOutcome: jest.Mock;
   }>('@kilocode/web-shared/lib/admin/admin-action-audit');
 const originalFetch = globalThis.fetch;
-const originalMode = process.env.INTERNAL_BOT_ENSURE_MODE;
 
 let requireSeats = false;
 let organizationExists = true;
@@ -260,7 +259,6 @@ function mockSelects() {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  process.env.INTERNAL_BOT_ENSURE_MODE = 'on';
   stepUpEnabled.mockReturnValue(true);
   requireSeats = false;
   organizationExists = true;
@@ -280,7 +278,6 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
-  process.env.INTERNAL_BOT_ENSURE_MODE = originalMode;
 });
 
 describe('admin internal bot users: provisionCiBots', () => {
@@ -377,10 +374,7 @@ describe('admin internal bot users: provisionCiBots', () => {
     expect(ensureInternal).not.toHaveBeenCalled();
   });
 
-  it('refuses while the ensure mode is off or step-up is disabled', async () => {
-    process.env.INTERNAL_BOT_ENSURE_MODE = 'off';
-    await expect(provisionCiBots({ input: {} })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    process.env.INTERNAL_BOT_ENSURE_MODE = 'on';
+  it('refuses while step-up is disabled', async () => {
     stepUpEnabled.mockReturnValue(false);
     await expect(provisionCiBots({ input: {} })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(ensureInternal).not.toHaveBeenCalled();
@@ -526,14 +520,124 @@ describe('admin internal bot users: ensureInternalBot', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('refuses if either enablement or admin step-up is off', async () => {
-    process.env.INTERNAL_BOT_ENSURE_MODE = 'off';
-    await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    process.env.INTERNAL_BOT_ENSURE_MODE = 'on';
+  it('refuses when admin step-up is off', async () => {
     stepUpEnabled.mockReturnValue(false);
     await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(select).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('auto-ensures a fixed bot in UTS when created via admin.internalBotUsers.create', async () => {
+    const create = adminInternalBotUsersRouter.create as unknown as (args: {
+      input: { slug: string; displayName: string; organizationId: string };
+    }) => Promise<unknown>;
+    ensureInternal.mockResolvedValueOnce({
+      user: { id: 'bot-internal-kwf-scanner' },
+      created: true,
+    });
+    await expect(
+      create({
+        input: {
+          slug: 'kwf-scanner',
+          displayName: 'KWF Security Scanner Bot',
+          organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        },
+      })
+    ).resolves.toEqual({
+      id: 'bot-internal-kwf-scanner',
+      created: true,
+      utsAccountCreated: true,
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    const [url, request] = jest.mocked(fetch).mock.calls[0];
+    expect(new URL(String(url)).pathname).toBe(UTS_INTERNAL_BOT_ACCOUNT_PATH);
+    expect(request?.body).toBe(JSON.stringify({ bot: 'kwf-scanner' }));
+  });
+
+  it('skips UTS ensure when creating a non-fixed ad-hoc bot', async () => {
+    const create = adminInternalBotUsersRouter.create as unknown as (args: {
+      input: { slug: string; displayName: string; organizationId: string };
+    }) => Promise<unknown>;
+    ensureInternal.mockResolvedValueOnce({
+      user: { id: 'bot-internal-adhoc' },
+      created: true,
+    });
+    await expect(
+      create({
+        input: {
+          slug: 'adhoc',
+          displayName: 'Adhoc Bot',
+          organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        },
+      })
+    ).resolves.toEqual({ id: 'bot-internal-adhoc', created: true });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses fixed-bot create before writing when admin step-up is off, and records created audit on UTS failure', async () => {
+    const create = adminInternalBotUsersRouter.create as unknown as (args: {
+      input: { slug: string; displayName: string; organizationId: string };
+    }) => Promise<unknown>;
+    stepUpEnabled.mockReturnValueOnce(false);
+    await expect(
+      create({
+        input: {
+          slug: 'kwf-scanner',
+          displayName: 'KWF Security Scanner Bot',
+          organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        },
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(ensureInternal).not.toHaveBeenCalled();
+
+    // Fixed slug in a non-payer org skips UTS ensure.
+    ensureInternal.mockResolvedValueOnce({
+      user: { id: 'bot-internal-kwf-scanner' },
+      created: true,
+    });
+    await expect(
+      create({
+        input: {
+          slug: 'kwf-scanner',
+          displayName: 'Other Org Bot',
+          organizationId: '00000000-0000-4000-8000-000000000099',
+        },
+      })
+    ).resolves.toEqual({ id: 'bot-internal-kwf-scanner', created: true });
+    expect(fetch).not.toHaveBeenCalled();
+
+    // UTS 409 surfaces CONFLICT while preserving Cloud-write audit metadata.
+    ensureInternal.mockResolvedValueOnce({
+      user: { id: 'bot-internal-kwf-scanner' },
+      created: true,
+    });
+    jest.mocked(fetch).mockResolvedValueOnce(new Response('conflict', { status: 409 }));
+    await expect(
+      create({
+        input: {
+          slug: 'kwf-scanner',
+          displayName: 'KWF Security Scanner Bot',
+          organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(auditMetadata).toHaveBeenCalledWith({ created: true });
+
+    // UTS 502 surfaces BAD_GATEWAY.
+    ensureInternal.mockResolvedValueOnce({
+      user: { id: 'bot-internal-kwf-scanner' },
+      created: false,
+    });
+    jest.mocked(fetch).mockResolvedValueOnce(new Response('bad gateway', { status: 502 }));
+    await expect(
+      create({
+        input: {
+          slug: 'kwf-scanner',
+          displayName: 'KWF Security Scanner Bot',
+          organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_GATEWAY' });
   });
 });
 

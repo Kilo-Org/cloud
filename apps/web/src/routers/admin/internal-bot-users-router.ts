@@ -94,6 +94,27 @@ export const ProvisionCiBotsInputSchema = z.strictObject({
   overwriteLimits: z.boolean().optional(),
 });
 
+async function ensureUtsBotAccount(bot: z.infer<typeof FixedInternalBotInputSchema>['bot']) {
+  const response = await requestBotAccount(UTS_INTERNAL_BOT_ACCOUNT_PATH, { bot });
+  if (response.status === 409) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'Internal bot account is unusable in UTS',
+    });
+  }
+  const uts =
+    response.status === 200
+      ? InternalBotAccountResponseSchema.safeParse(await response.json().catch(() => null))
+      : null;
+  if (!uts?.success) {
+    throw new TRPCError({
+      code: 'BAD_GATEWAY',
+      message: 'UTS did not confirm internal bot provisioning',
+    });
+  }
+  return uts.data;
+}
+
 async function requestBotAccount(path: string, input: object) {
   const token = await stsServiceToken('production', {
     audience: 'uts',
@@ -115,9 +136,6 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.provision_ci_bots' } })
     .input(ProvisionCiBotsInputSchema)
     .mutation(async ({ input }) => {
-      if (process.env.INTERNAL_BOT_ENSURE_MODE !== 'on') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal bot ensure is off' });
-      }
       if (!isAdminStepUpEnabled()) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
@@ -237,9 +255,6 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.ensure_internal_bot' } })
     .input(FixedInternalBotInputSchema)
     .mutation(async ({ input }) => {
-      if (process.env.INTERNAL_BOT_ENSURE_MODE !== 'on') {
-        throw new TRPCError({ code: 'FORBIDDEN', message: 'Internal bot ensure is off' });
-      }
       if (!isAdminStepUpEnabled()) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
@@ -272,33 +287,17 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
       if (!eligible) {
         throw new TRPCError({ code: 'CONFLICT', message: 'Internal bot is not eligible in Cloud' });
       }
-      const response = await requestBotAccount(UTS_INTERNAL_BOT_ACCOUNT_PATH, input);
-      if (response.status === 409) {
-        throw new TRPCError({
-          code: 'CONFLICT',
-          message: 'Internal bot account is unusable in UTS',
-        });
-      }
-      const uts =
-        response.status === 200
-          ? InternalBotAccountResponseSchema.safeParse(await response.json().catch(() => null))
-          : null;
-      if (!uts?.success) {
-        throw new TRPCError({
-          code: 'BAD_GATEWAY',
-          message: 'UTS did not confirm internal bot provisioning',
-        });
-      }
+      const uts = await ensureUtsBotAccount(input.bot);
       addAdminAuditMetadata({
-        utsAccountCreated: uts.data.accountCreated,
-        utsMembershipCreated: uts.data.membershipCreated,
+        utsAccountCreated: uts.accountCreated,
+        utsMembershipCreated: uts.membershipCreated,
       });
       return {
         bot: input.bot,
         cloudEligible: true,
         role: 'member' as const,
-        utsAccountCreated: uts.data.accountCreated,
-        utsMembershipCreated: uts.data.membershipCreated,
+        utsAccountCreated: uts.accountCreated,
+        utsMembershipCreated: uts.membershipCreated,
       };
     }),
 
@@ -311,6 +310,14 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           code: 'BAD_REQUEST',
           message: 'Reserved CI bot slugs are provisioned through provisionCiBots',
         });
+      }
+      const fixed = FixedInternalBotInputSchema.safeParse({ bot: input.slug });
+      const shouldEnsureInUts =
+        fixed.success &&
+        input.organizationId.toLowerCase() ===
+          ensurableInternalBotAccount(fixed.data.bot).organizationId;
+      if (shouldEnsureInUts && !isAdminStepUpEnabled()) {
+        throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin step-up must be enabled' });
       }
       addAdminAuditMetadata({ slug: input.slug, organizationId: input.organizationId });
       const [organization] = await db
@@ -325,6 +332,18 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         const { user, created } = await ensureInternalBotUser(input);
         setAdminAuditTarget(userActionTarget(user.id));
         addAdminAuditMetadata({ created });
+        if (shouldEnsureInUts && fixed.success) {
+          const uts = await ensureUtsBotAccount(fixed.data.bot);
+          addAdminAuditMetadata({
+            utsAccountCreated: uts.accountCreated,
+            utsMembershipCreated: uts.membershipCreated,
+          });
+          return {
+            id: user.id,
+            created,
+            utsAccountCreated: uts.accountCreated,
+          };
+        }
         return { id: user.id, created };
       } catch (error) {
         if (error instanceof InternalBotUnusableError) {

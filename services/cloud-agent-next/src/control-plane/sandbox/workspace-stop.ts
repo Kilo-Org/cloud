@@ -115,7 +115,7 @@ export function createWorkspaceStopState(storage: DurableObjectStorage) {
   };
 }
 
-type WorkspaceStopState = ReturnType<typeof createWorkspaceStopState>;
+export type WorkspaceStopState = ReturnType<typeof createWorkspaceStopState>;
 
 type StopDatabase = ReturnType<typeof drizzle>;
 

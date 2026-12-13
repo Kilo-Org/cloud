@@ -88,6 +88,7 @@ import {
   sandboxDb,
   seedAllocation,
   startQueued,
+  storedProviderPin,
 } from './helpers/sandbox-control.js';
 import { installFakeProvider, setComputeAdmission, setTimers } from './helpers/sandbox-seams.js';
 
@@ -3737,8 +3738,8 @@ describe('sandbox v1 workspace credential grant', () => {
         url: 'https://api.example.com/data',
       });
     const initial = await finish();
-    await runInDurableObject(stub, async instance => {
-      expect(Reflect.get(instance, 'providerPin')).toMatchObject({
+    await runInDurableObject(stub, async (_instance, state) => {
+      expect(await storedProviderPin(state)).toMatchObject({
         provider: 'aws-ec2',
         configuration: { instanceType: 'm7i.large' },
         networkSecretHosts: ['api.example.com'],

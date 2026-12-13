@@ -138,6 +138,7 @@ import {
   type ProviderLaunchResult,
   type ProviderStartSource,
 } from '../../sandbox-control/provider.js';
+import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
 import { buildControlWrapperLaunchEnv } from '../../sandbox-control/wrapper-launch-env.js';
 import { downloadedStartup } from '../../sandbox-control/downloaded-startup.js';
 import {
@@ -365,7 +366,12 @@ import {
   upsertAllocationState,
   writeProviderPin,
 } from './allocation-store.js';
-import { defaultPin, pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
+import {
+  defaultPin,
+  pinFromInput,
+  readProviderPin,
+  type EnsureAllocationInput,
+} from './provider-pin.js';
 import { mergeWorkspaceEnsure, workspaceDirectory } from './workspace-placement.js';
 import {
   parsePersistedPrepareSpec,
@@ -383,6 +389,7 @@ import {
 } from './workspace-lease.js';
 import {
   createWorkspaceStopState,
+  type WorkspaceStopState,
   startWorkspaceStop,
   stopWorkspace,
   workspaceIdleDue,
@@ -571,6 +578,274 @@ import {
 import { readSentryIdentity, sentryIdentityFromBilling } from '../../sentry-identity.js';
 
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
+
+type ProviderRuntimeDatabase = ReturnType<typeof drizzle>;
+
+/**
+ * Which provider adapter serves this sandbox and the pin it was built from, held in memory and in
+ * the allocation row's pin column. Until init restores a pin, the sandbox is unpinned and served by
+ * the default container adapter. Also owns the runtime harness every allocation of the sandbox runs.
+ */
+function createProviderRuntime(
+  db: ProviderRuntimeDatabase,
+  storage: DurableObjectStorage,
+  sandboxId: string,
+  deps: {
+    /** Builds the adapter for a pin. Read at each call: tests replace the factory. */
+    build(pin: StoredProviderPin): ProviderAdapter;
+    timers(): SandboxTimers;
+    /** How long an unconnected sandbox may idle before it is released. */
+    idleTimeoutMs(): number;
+  }
+) {
+  let pin: StoredProviderPin | null = null;
+  let adapter = deps.build(defaultPin(sandboxId, 'cloudflare-containers'));
+  /** Writes the pin column. The column belongs to the allocation row: write it once the row exists. */
+  const store = (next: StoredProviderPin) => writeProviderPin(db, next);
+  /** Serves the sandbox from `next` and its adapter, built from the pin when none is given. */
+  const use = (next: StoredProviderPin, built?: ProviderAdapter): void => {
+    pin = next;
+    adapter = built ?? deps.build(next);
+  };
+  const allocationName = () => pin?.allocationName ?? sandboxId;
+  return {
+    adapter: () => adapter,
+    pin: () => pin,
+    kind: (): AgentSandboxProvider => pin?.provider ?? 'cloudflare-containers',
+    /** The physical name of the sandbox's allocation. */
+    allocationName,
+    /** Whether the workspace disk outlives the compute that runs it. */
+    durable: () =>
+      adapter.workspaceSnapshots !== undefined || adapter.retainedWorkspace !== undefined,
+    /** Builds the adapter for `next` without serving it, so a failure changes nothing. */
+    build: (next: StoredProviderPin) => deps.build(next),
+    store,
+    use,
+    /** Stores `next` and serves the sandbox from it, through `built` when given. */
+    async bind(next: StoredProviderPin, built?: ProviderAdapter): Promise<void> {
+      await store(next);
+      use(next, built);
+    },
+    /** Serves the stored pin. A row stored without one is served as the cloudflare provider. */
+    async restore(): Promise<StoredProviderPin> {
+      const stored = (await readProviderPin(db, sandboxId)) ?? defaultPin(sandboxId, 'cloudflare');
+      use(stored);
+      return stored;
+    },
+    /**
+     * Stores the runtime locator the adapter resolved for the allocation `name`. Throws when the
+     * allocation changed meanwhile, so a late resolution cannot repoint the current one.
+     */
+    async storeLocator(
+      name: string,
+      byoc: StoredProviderPin['byoc'],
+      locator: VercelProviderLocator
+    ): Promise<void> {
+      if (pin?.allocationName !== name || JSON.stringify(pin.byoc) !== JSON.stringify(byoc)) {
+        throw new Error('Vercel allocation changed during runtime resolution');
+      }
+      const resolved = { ...pin, locator };
+      await store(resolved);
+      pin = resolved;
+    },
+    /** The runtime harness the sandbox's first allocation fixed, if one did. */
+    async harness(): Promise<RuntimeHarness | undefined> {
+      return z
+        .enum(RUNTIME_HARNESSES)
+        .optional()
+        .parse(await storage.get(RUNTIME_HARNESS_KEY));
+    },
+    /**
+     * Fixes the runtime harness for every later allocation, as a storage entry, so it is written
+     * in one put with other keys.
+     */
+    setHarness: (harness: RuntimeHarness) => ({ [RUNTIME_HARNESS_KEY]: harness }),
+    /** The provider lease a workspace allocation holds: at least long enough to idle out. */
+    leaseMs: () => Math.max(deps.timers().providerLeaseMs, leaseAtLeastMs(deps.idleTimeoutMs())),
+    /** A bounded stop of a ref this sandbox no longer tracks, for cleanup; logs the outcome. */
+    async stopRef(
+      ref: string,
+      allocationId: string | null
+    ): Promise<{ confirmed: boolean; errorName: string; cause: string }> {
+      let failure: { errorName: string; cause: string } | undefined;
+      const result = await withTimeout(
+        adapter.stop(ref, null),
+        deps.timers().providerStopAttemptMs,
+        'Sandbox cleanup stop timed out'
+      ).catch(error => {
+        failure = {
+          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
+          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        };
+        return 'retryable' as const;
+      });
+      logControlDiagnostic('stop_origin', {
+        origin: 'cleanup',
+        allocationName: allocationName(),
+        allocationId,
+        result,
+        ...failure,
+      });
+      return {
+        confirmed: result === 'terminal',
+        errorName: failure?.errorName ?? 'none',
+        cause: failure?.cause ?? (result === 'terminal' ? 'stop_confirmed' : 'stop_not_confirmed'),
+      };
+    },
+    /**
+     * The deletion stop: a bounded provider stop that reports whether the
+     * provider confirmed a terminal stop. Runs outside the serial queue.
+     */
+    async stopConfirmed(providerRef: string | null, allocationId: string | null): Promise<boolean> {
+      const intent: ProviderAllocationIntent = {
+        intentId: allocationId ?? '',
+        createdAt: Date.now(),
+        allocationName: allocationName(),
+      };
+      try {
+        return (
+          (await withTimeout(
+            adapter.stop(providerRef, intent),
+            deps.timers().providerStopAttemptMs,
+            'Worktree deletion stop timed out'
+          )) === 'terminal'
+        );
+      } catch {
+        return false;
+      }
+    },
+    /** Who pays for the workspace and whether billing blocks it, from the pin and the provider. */
+    async billingProjection(): Promise<WorkspaceBillingProjection | null> {
+      const current = pin;
+      if (current === null) return null;
+      let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
+      try {
+        projection = await adapter.getBillingProjection?.();
+      } catch {
+        projection = undefined;
+      }
+      const context = projection?.context;
+      const enforcementRequested = current.billing !== null;
+      return {
+        payer: context?.subject ?? current.billing?.subject ?? null,
+        actor: context?.actor ?? current.billing?.actor ?? null,
+        onBehalfOf: context?.onBehalfOf ?? current.billing?.onBehalfOf ?? null,
+        sku: projection === undefined ? null : SANDBOX_USAGE_SKUS[projection.sandboxClassName],
+        blocked: projection?.blocked ?? (enforcementRequested ? null : false),
+        enforcementRequested,
+        intervalStartedAt: context?.startEpochMs ?? null,
+        meterInstanceId: current.billing?.sandboxId ?? null,
+      };
+    },
+  };
+}
+
+type ProviderRuntime = ReturnType<typeof createProviderRuntime>;
+
+/** The owners a provider stop and a provider lease renewal ask. Each answer is read when it is used. */
+type ProviderRuntimeOwners = {
+  allocation: { read(): Promise<AllocationState> };
+  stop: Pick<WorkspaceStopState, 'read'>;
+  provider: ProviderRuntime;
+};
+
+/**
+ * One attempt of the stop ladder. When the workspace stop verified this allocation's retained disk,
+ * the provider stops that disk, and the result is dropped if a newer workspace stop began meanwhile.
+ */
+async function runProviderStop(
+  platform: Platform,
+  owners: ProviderRuntimeOwners,
+  stopAttempt: number
+): Promise<void> {
+  const state = await owners.allocation.read();
+  if (state.kind !== 'stopping' || state.stopAttempt !== stopAttempt || state.stopPending) return;
+  const intent: ProviderAllocationIntent = {
+    intentId: state.allocationId ?? '',
+    createdAt: Date.now(),
+    allocationName: owners.provider.allocationName(),
+  };
+  let confirmed = false;
+  let verifiedStopEpoch: number | undefined;
+  try {
+    const stop = await owners.stop.read();
+    const retained = owners.provider.adapter().retainedWorkspace;
+    const verifiedDisk = stop.retainedDisk;
+    const verified =
+      verifiedDisk !== undefined &&
+      verifiedDisk.providerRef === state.providerRef &&
+      verifiedDisk.allocationId === state.allocationId;
+    if (verified) verifiedStopEpoch = stop.epoch;
+    const result = await withTimeout(
+      verified
+        ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
+            Promise.resolve('retryable' as const))
+        : owners.provider.adapter().stop(state.providerRef, intent),
+      platform.timers().providerStopAttemptMs,
+      'Sandbox stop timed out'
+    );
+    confirmed = result === 'terminal';
+  } catch {
+    confirmed = false;
+  }
+  logControlDiagnostic('stop_origin', {
+    origin: 'ladder',
+    allocationName: owners.provider.allocationName(),
+    allocationId: state.allocationId,
+    stopAttempt,
+    confirmed,
+  });
+  await platform.enqueue(async () => {
+    if (verifiedStopEpoch !== undefined && (await owners.stop.read()).epoch !== verifiedStopEpoch)
+      return;
+    await platform.dispatch({
+      type: 'stop-result',
+      at: Date.now(),
+      allocationId: state.allocationId,
+      stopAttempt,
+      confirmed,
+    });
+  });
+}
+
+/**
+ * Renews the provider lease of a connected allocation outside a v1 workspace, whose lease the
+ * workspace lease renews. A failed renewal is logged; the next lease effect tries again.
+ */
+async function renewProviderLease(
+  platform: Platform,
+  owners: Pick<ProviderRuntimeOwners, 'allocation' | 'provider'>,
+  allocationId: string | null,
+  ref: string
+): Promise<void> {
+  const current = await owners.allocation.read();
+  if (current.kind !== 'connected' || current.allocationId !== allocationId) return;
+  const provider = owners.provider.adapter();
+  const leaseMs = platform.timers().providerLeaseMs;
+  // The connected wrapper proves the sandbox alive. A provider that cannot
+  // apply the renewal on this object instance reports it instead of failing;
+  // providers without that path renew strictly.
+  const renewal = provider.renewConnectedLease
+    ? provider.renewConnectedLease(ref, leaseMs)
+    : provider.ensureLeaseAtLeast(ref, leaseMs);
+  await withTimeout(
+    renewal,
+    platform.timers().providerStopAttemptMs,
+    'Sandbox lease renewal timed out'
+  ).catch(error => {
+    logControlDiagnostic(
+      'lease_renewal_failed',
+      {
+        allocationName: owners.provider.allocationName(),
+        allocationId,
+        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
+        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+      },
+      'warn'
+    );
+  });
+}
+
 /** Separates an old wrapper from a decrypt/parse failure; both fail the attempt. */
 type PrepareFrameMaterializationStage =
   | 'wrapper_redaction_unsupported'
@@ -782,8 +1057,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly allOwners: FrameOwners & StorageInitOwners;
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
-  private provider: ProviderAdapter;
-  private providerPin: StoredProviderPin | null = null;
   private readonly egressIdentities = createEgressIdentityCache();
   private createInFlight = false;
   /**
@@ -879,17 +1152,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       sandboxId: this.sandboxId,
       operationStorage: this.ctx.storage,
       persistRuntimeLocator: (allocationName, locator) =>
-        this.enqueue(async () => {
-          if (
-            this.providerPin?.allocationName !== allocationName ||
-            JSON.stringify(this.providerPin.byoc) !== JSON.stringify(pin.byoc)
-          ) {
-            throw new Error('Vercel allocation changed during runtime resolution');
-          }
-          const resolved = { ...this.providerPin, locator };
-          await writeProviderPin(this.db, resolved);
-          this.providerPin = resolved;
-        }),
+        this.enqueue(() => this.owners.provider.storeLocator(allocationName, pin.byoc, locator)),
       // Authoritative live grants: read at create and on every credential
       // refresh, never frozen into the adapter at construction.
       readContainedGrants: () => this.activeGrants(Date.now()),
@@ -943,20 +1206,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     pending: createPendingRequests(
       () => this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS
     ),
-    provider: {
-      adapter: () => this.provider,
-      pin: () => this.providerPin,
-      build: (pin: StoredProviderPin) => this.providerFor(pin),
-      use: (pin: StoredProviderPin, adapter?: ProviderAdapter) => {
-        this.providerPin = pin;
-        this.provider = adapter ?? this.providerFor(pin);
-      },
-      kind: () => this.currentProvider(),
-      durable: () => this.workspaceComputeIsDurable(),
-      leaseMs: () => this.workspaceLeaseMs(),
-      stopConfirmed: (providerRef: string | null, allocationId: string | null) =>
-        this.stopProviderConfirmed(providerRef, allocationId),
-    },
+    provider: createProviderRuntime(this.db, this.ctx.storage, this.sandboxId, {
+      build: pin => this.providerFor(pin),
+      timers: () => this.sandboxTimers(),
+      idleTimeoutMs: () => this.sandboxIdleTimeoutMs(null),
+    }),
     snapshots: createWorkspaceSnapshotState(this.db),
     status: createStatusSockets(this.ctx, this.db, {
       env: () => this.env,
@@ -1036,7 +1290,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       io: this.io,
     });
     this.allOwners = { ...this.owners, io: this.io, processes: this.processes };
-    this.provider = this.providerFor(defaultPin(this.sandboxId, 'cloudflare-containers'));
     this.initialized = ctx.blockConcurrencyWhile(() =>
       initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners)
     );
@@ -1044,7 +1297,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async [readSentryIdentity]() {
-    const pin = this.providerPin;
+    const pin = this.owners.provider.pin();
     const billing = pin?.billing ? sentryIdentityFromBilling(pin.billing) : undefined;
     return {
       userId:
@@ -1066,12 +1319,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.enqueue(async () => {
       const state = await this.readAllocation();
       if (
-        !providerSupports(this.currentProvider(), 'meteredBilling') ||
+        !providerSupports(this.owners.provider.kind(), 'meteredBilling') ||
         state.providerRef !== request.allocationRef
       ) {
         logger
           .withFields({
-            provider: this.currentProvider(),
+            provider: this.owners.provider.kind(),
             allocationRef: request.allocationRef,
             expectedAllocationRef: state.providerRef,
             state: state.kind,
@@ -1124,7 +1377,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
           workspaceOwned ? (this.workspaceNetworkSecretAuthority()?.grants ?? []) : []
         );
-        const provider = this.providerFor(pin);
+        const provider = this.owners.provider.build(pin);
         // The native meter can reuse this admitted start when the provider creates the container.
         if (workspaceOwned && provider.admitStart !== undefined) {
           try {
@@ -1148,9 +1401,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             );
           }
         }
-        await writeProviderPin(this.db, pin);
-        this.providerPin = pin;
-        this.provider = provider;
+        await this.owners.provider.bind(pin, provider);
       }
       await this.applyEvent({
         type: 'ensure',
@@ -1162,7 +1413,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async initializeSnapshotValidator(input: SnapshotValidatorInput): Promise<void> {
     await this.initialized;
-    await initializeValidator(this.platform, this.ctx.storage, this.db, this.owners, input);
+    await initializeValidator(this.platform, this.ctx.storage, this.owners, input);
   }
 
   async getSnapshotValidatorStatus(): Promise<{ physical: string; connection: string }> {
@@ -1200,28 +1451,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async getWorkspaceBillingProjection(): Promise<WorkspaceBillingProjection | null> {
     await this.initialized;
-    return this.enqueue(async () => {
-      const pin = this.providerPin;
-      if (pin === null) return null;
-      let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
-      try {
-        projection = await this.provider.getBillingProjection?.();
-      } catch {
-        projection = undefined;
-      }
-      const context = projection?.context;
-      const enforcementRequested = pin.billing !== null;
-      return {
-        payer: context?.subject ?? pin.billing?.subject ?? null,
-        actor: context?.actor ?? pin.billing?.actor ?? null,
-        onBehalfOf: context?.onBehalfOf ?? pin.billing?.onBehalfOf ?? null,
-        sku: projection === undefined ? null : SANDBOX_USAGE_SKUS[projection.sandboxClassName],
-        blocked: projection?.blocked ?? (enforcementRequested ? null : false),
-        enforcementRequested,
-        intervalStartedAt: context?.startEpochMs ?? null,
-        meterInstanceId: pin.billing?.sandboxId ?? null,
-      };
-    });
+    return this.enqueue(() => this.owners.provider.billingProjection());
   }
 
   /**
@@ -1281,7 +1511,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       env: this.env,
       sandboxId: this.sandboxId,
       wrapper: this.owners.wrapper.attachment(socket),
-      provider: this.currentProvider(),
+      provider: this.owners.provider.kind(),
       route,
       snapshotEligible: () =>
         workspaceSnapshotRouteEligible(this.platform, this.db, this.owners, route),
@@ -1788,7 +2018,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allocationKind: allocation.kind,
       allocationId: allocation.allocationId,
       providerRef: allocation.providerRef,
-      provider: this.currentProvider(),
+      provider: this.owners.provider.kind(),
       logicalSandboxId: this.sandboxId,
     });
     return workspaceOwned && target.status === 'ok' && allocation.allocationId !== null
@@ -1942,7 +2172,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       env: this.env,
       ctx: this.ctx,
       contract: verifiedVercelSandboxIdentityContract,
-      pin: this.providerPin,
+      pin: this.owners.provider.pin(),
       identities: this.egressIdentities,
       readContext: () => this.readScmAdmissionContext(),
     });
@@ -1954,8 +2184,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     readContext: () => this.readScmAdmissionContext(),
     operationStorage: this.ctx.storage,
     readPolicy: () => ({
-      allowlist: this.providerPin?.egressAllowlist,
-      audit: this.providerPin?.egressAudit === true,
+      allowlist: this.owners.provider.pin()?.egressAllowlist,
+      audit: this.owners.provider.pin()?.egressAudit === true,
     }),
     networkSecretExcludedUrls: () => [
       ...(this.env.WORKER_URL ? [this.env.WORKER_URL] : []),
@@ -2036,7 +2266,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.enqueue(async () => {
       const alias = parseControlPlaneCredential(input.credential);
       if (
-        this.currentProvider() !== 'cloudflare-containers' ||
+        this.owners.provider.kind() !== 'cloudflare-containers' ||
         alias?.purpose !== 'secret' ||
         alias.sandboxId !== this.sandboxId
       )
@@ -2049,7 +2279,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const grantAuthority: NetworkSecretAuthority = {
         userId: authority.ownerId,
         sandboxId: this.sandboxId,
-        provider: this.currentProvider(),
+        provider: this.owners.provider.kind(),
         outboundContainerId: input.outboundContainerId,
         preparedAt: 0,
         expiresAt: Number.MAX_SAFE_INTEGER,
@@ -2092,16 +2322,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return {
       sandboxId: this.sandboxId,
       ownerId: await this.owners.sessions.owner(),
-      provider: this.currentProvider(),
+      provider: this.owners.provider.kind(),
       containmentEnabled: this.credentialContainmentEnabled(),
       allocation,
       outboundContainerId:
         allocation.kind === 'stopped' || allocation.kind === 'stopping'
           ? null
           : this.outboundContainerIdFor(),
-      physicalName: this.providerPin?.allocationName ?? this.sandboxId,
-      byoc: this.providerPin?.byoc,
-      locator: this.providerPin?.locator ?? null,
+      physicalName: this.owners.provider.allocationName(),
+      byoc: this.owners.provider.pin()?.byoc,
+      locator: this.owners.provider.pin()?.locator ?? null,
       grants: listScopeGrants(this.db),
       liveSessionIds: (await listRoutes(this.db))
         .filter(route => route.state !== 'failed')
@@ -2246,7 +2476,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
     }
     return this.enqueue<GitCommitSigningAuthorization>(async () => {
-      const provider = this.currentProvider();
+      const provider = this.owners.provider.kind();
       const deny = (reason: GitCommitSigningDenialReason): GitCommitSigningAuthorization => {
         logger
           .withFields({
@@ -2653,7 +2883,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (owner === null || owner !== input.ownerId) {
         throw new Error('Sandbox owner mismatch');
       }
-      if (PROVIDER_DESCRIPTORS[this.currentProvider()].credentialTransport !== 'network-policy') {
+      if (
+        PROVIDER_DESCRIPTORS[this.owners.provider.kind()].credentialTransport !== 'network-policy'
+      ) {
         throw new Error('Sandbox network policy requires a Vercel provider');
       }
       const state = await this.readAllocation();
@@ -2825,15 +3057,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
-  private currentProvider(): AgentSandboxProvider {
-    return this.providerPin?.provider ?? 'cloudflare-containers';
-  }
-
   private allocationView(state: AllocationState): AllocationView {
     return {
       ...state,
-      provider: this.currentProvider(),
-      configuration: this.providerPin?.configuration ?? null,
+      provider: this.owners.provider.kind(),
+      configuration: this.owners.provider.pin()?.configuration ?? null,
     };
   }
 
@@ -2853,7 +3081,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           state: previous,
           at: event.at,
           now: Date.now(),
-          durable: this.workspaceComputeIsDurable(),
+          durable: this.owners.provider.durable(),
           reconnectAt: workspaceReconnectAt(this.platform, this.owners, previous),
           checkAt: this.owners.lease.nextCheckAt(),
           stopping: this.owners.stop.inFlight(),
@@ -2886,8 +3114,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
     }
     if (
-      (this.provider.environmentSnapshots !== undefined ||
-        (requiresSandboxV1(this.db) && this.provider.workspaceSnapshots !== undefined)) &&
+      (this.owners.provider.adapter().environmentSnapshots !== undefined ||
+        (requiresSandboxV1(this.db) &&
+          this.owners.provider.adapter().workspaceSnapshots !== undefined)) &&
       (event.type === 'ensure' || event.type === 'tick')
     ) {
       const routes = await listRoutes(this.db);
@@ -2920,22 +3149,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.owners.lease.scheduleFirstCheck(event.at);
     if (state.kind !== 'connected' || state.connectionId !== previous.connectionId)
       this.owners.snapshots.abortCapture();
+    const pinned = this.owners.provider.pin();
     if (
       state.kind === 'creating' &&
       state.allocationId !== null &&
       state.allocationId !== previous.allocationId &&
-      this.providerPin !== null &&
-      PROVIDER_DESCRIPTORS[this.providerPin.provider].uniqueAllocationName
+      pinned !== null &&
+      PROVIDER_DESCRIPTORS[pinned.provider].uniqueAllocationName
     ) {
       // Vercel retains stopped names. Pin a unique physical name before create,
       // so retries and reconstruction address this allocation's exact resource.
-      const pin = {
-        ...this.providerPin,
+      await this.owners.provider.bind({
+        ...pinned,
         allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
-      };
-      await writeProviderPin(this.db, pin);
-      this.providerPin = pin;
-      this.provider = this.providerFor(pin);
+      });
     }
     await this.writeAllocation(state, previous);
     if (
@@ -2944,7 +3171,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       (previous.unconfirmedProviderRef === null) !== (state.unconfirmedProviderRef === null)
     ) {
       logControlDiagnostic('allocation_transition', {
-        allocationName: this.providerPin?.allocationName ?? this.sandboxId,
+        allocationName: this.owners.provider.allocationName(),
         event: event.type,
         origin: event.type === 'socket-closed' ? event.origin : undefined,
         from: previous.kind,
@@ -3231,9 +3458,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ? mergeWorkspaceEnsure(readWorkspaceSpec(this.db), this.sandboxId, sandboxSelection)
       : sandboxSelection;
     if (
-      PROVIDER_DESCRIPTORS[selection?.provider ?? this.currentProvider()]
+      PROVIDER_DESCRIPTORS[selection?.provider ?? this.owners.provider.kind()]
         .requiresCustomerCredential &&
-      (selection?.byoc ?? this.providerPin?.byoc) === undefined
+      (selection?.byoc ?? this.owners.provider.pin()?.byoc) === undefined
     ) {
       return { state: 'failed', attemptId: crypto.randomUUID(), reason: 'byoc_credential_missing' };
     }
@@ -3264,8 +3491,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         (state.kind === 'stopped' ||
           selection.egressMode === 'allowlist' ||
           selection.egressAudit === true ||
-          this.providerPin?.egressAllowlist !== undefined ||
-          this.providerPin?.egressAudit === true)
+          this.owners.provider.pin()?.egressAllowlist !== undefined ||
+          this.owners.provider.pin()?.egressAudit === true)
       ) {
         const repository = source.repository;
         const routeSecrets = routeNetworkSecretSnapshot(this.db, {
@@ -3290,7 +3517,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (
         state.kind !== 'stopped' &&
         !matchesActiveEgressPolicy({
-          stored: this.providerPin,
+          stored: this.owners.provider.pin(),
           selected: selectedPin,
           request: selection,
           env: this.env,
@@ -3307,7 +3534,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       if (
         workspaceOwned &&
-        this.currentProvider() === 'aws-ec2' &&
+        this.owners.provider.kind() === 'aws-ec2' &&
         Object.values(source.networkSecrets ?? {}).length > 0
       ) {
         const routeSecrets = routeNetworkSecretSnapshot(this.db, {
@@ -3317,7 +3544,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           sessionId: spec.sessionId,
           environment,
         });
-        const hosts = this.providerPin?.networkSecretHosts ?? [];
+        const hosts = this.owners.provider.pin()?.networkSecretHosts ?? [];
         if (routeSecrets.some(secret => secret.allowedHosts.some(host => !hosts.includes(host))))
           throw new ProviderCreationError('invalid_configuration');
       }
@@ -3342,10 +3569,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // pin is only mutable while stopped; once an allocation exists its provider
     // is fixed and a repeated prepare must not re-decide it.
     if (selectedPin !== undefined && state.kind === 'stopped') {
-      const pin = selectedPin;
-      await writeProviderPin(this.db, pin);
-      this.providerPin = pin;
-      this.provider = this.providerFor(pin);
+      await this.owners.provider.bind(selectedPin);
     }
     const { route, started } = await ensureRoute(
       this.routeContext(state),
@@ -3383,7 +3607,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return view;
     }
     try {
-      const runtime = this.provider.describeRuntime?.(state.providerRef);
+      const runtime = this.owners.provider.adapter().describeRuntime?.(state.providerRef);
       if (runtime === undefined) return view;
       const launch = await readRepositoryLaunch(this.ctx.storage);
       const startSource =
@@ -3418,7 +3642,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // session owner still belongs to that organization: preparation, a wrapper
     // rebind after a restart and a warm renewal all pass through here.
     await this.requireOrganizationMembership(source);
-    const provider = this.currentProvider();
+    const provider = this.owners.provider.kind();
     const allocation = await this.readAllocation();
     diagnostic?.fact({
       provider,
@@ -4220,7 +4444,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // is no proxy container to name, and the environment may not even bind the
     // containment namespaces (the e2e Worker strips them).
     if (!this.credentialContainmentEnabled()) return null;
-    const provider = this.currentProvider();
+    const provider = this.owners.provider.kind();
     const { retired, credentialTransport } = PROVIDER_DESCRIPTORS[provider];
     if (retired) return null;
     if (credentialTransport !== 'outbound-proxy') return this.sandboxId;
@@ -4245,7 +4469,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * container class and the grant can never disagree.
    */
   private resolvedContainment(): CredentialContainmentRequirements {
-    return this.providerPin?.containment ?? getWorktreeCredentialContainment();
+    return this.owners.provider.pin()?.containment ?? getWorktreeCredentialContainment();
   }
 
   private matchesContainment(required: CredentialContainmentRequirements): boolean {
@@ -4275,12 +4499,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async refreshVercelNetworkPolicy(
     grantsOverride?: readonly SessionCredentialGrant[]
   ): Promise<boolean> {
-    if (PROVIDER_DESCRIPTORS[this.currentProvider()].credentialTransport !== 'network-policy')
+    if (PROVIDER_DESCRIPTORS[this.owners.provider.kind()].credentialTransport !== 'network-policy')
       return true;
     try {
       const state = await this.readAllocation();
       const providerRef = state.providerRef;
-      const provider = this.provider;
+      const provider = this.owners.provider.adapter();
       if (state.kind === 'stopping' || state.kind === 'stopped') return true;
       if (providerRef === null) return true;
       if (!provider.applyContainedCredentials) return false;
@@ -4302,7 +4526,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * stop names the network policy.
    */
   private refusedPolicyStopReason(): 'sandbox_lost' | 'network_policy_failed' {
-    return this.providerPin?.egressAllowlist === undefined
+    return this.owners.provider.pin()?.egressAllowlist === undefined
       ? 'sandbox_lost'
       : 'network_policy_failed';
   }
@@ -4356,7 +4580,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async touchWorkspaceActivity(allocationId: string | null): Promise<void> {
     await this.touchActivity(Date.now());
-    if (requiresSandboxV1(this.db) && this.currentProvider() === 'cloudflare-containers')
+    if (requiresSandboxV1(this.db) && this.owners.provider.kind() === 'cloudflare-containers')
       this.ctx.waitUntil(this.runLease(allocationId));
   }
 
@@ -4489,12 +4713,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     previous: AllocationState,
     next: AllocationState
   ): Promise<void> {
-    const pin = this.providerPin;
+    const pin = this.owners.provider.pin();
     if (pin?.containment && (!pin.containment.kilocode || !pin.containment.github)) {
-      const upgraded = { ...pin, containment: getWorktreeCredentialContainment() };
-      await writeProviderPin(this.db, upgraded);
-      this.providerPin = upgraded;
-      this.provider = this.providerFor(upgraded);
+      await this.owners.provider.bind({ ...pin, containment: getWorktreeCredentialContainment() });
     }
     const ctx = this.routeContext(next);
     this.db.transaction(tx => retireScopeGrants(tx, this.ctx.storage.kv));
@@ -4516,7 +4737,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const retry = await routeRetryAllowed(ctx);
     const routes = await listRoutes(this.db);
     logControlDiagnostic('allocation_stopped', {
-      allocationName: this.providerPin?.allocationName ?? this.sandboxId,
+      allocationName: this.owners.provider.allocationName(),
       from: previous.kind,
       unconfirmedProviderRef: next.unconfirmedProviderRef !== null,
       reallocate: retry,
@@ -4619,7 +4840,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   private async workspaceGitSigning(): Promise<ControlPlaneGitSigning | null> {
     const signUrl =
-      this.currentProvider() === 'aws-ec2'
+      this.owners.provider.kind() === 'aws-ec2'
         ? await this.awsGitSignUrl()
         : gitCommitSigningFacadeUrl(this.env.WORKER_URL);
     if (signUrl === null) return null;
@@ -5631,7 +5852,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     { originProof: presented, purpose }: { originProof?: string; purpose?: 'presence-runner' }
   ): Promise<{ verifiedAllocationId?: string } | null> {
     const proof = typeof presented === 'string' ? presented : undefined;
-    const pin = this.providerPin;
+    const pin = this.owners.provider.pin();
     const payer = pin?.billing?.subject;
     const input = {
       storage: this.ctx.storage.kv,
@@ -5641,7 +5862,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         userId: (await this.owners.sessions.owner()) ?? undefined,
         orgId: payer?.type === 'org' ? payer.id : pin?.byoc?.organizationId,
       },
-      provider: this.currentProvider(),
+      provider: this.owners.provider.kind(),
       allocationId,
       outboundId: this.outboundContainerIdFor(),
       presented: proof,
@@ -5699,14 +5920,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const socket = this.owners.wrapper.bound(state);
     const reported =
       socket === null ? undefined : this.owners.wrapper.attachment(socket)?.runtimeHarness;
-    return reported ?? (await this.storedRuntimeHarness());
-  }
-
-  private async storedRuntimeHarness(): Promise<RuntimeHarness | undefined> {
-    return z
-      .enum(RUNTIME_HARNESSES)
-      .optional()
-      .parse(await this.ctx.storage.get(RUNTIME_HARNESS_KEY));
+    return reported ?? (await this.owners.provider.harness());
   }
 
   private async runEffect(effect: AllocationEffect, state: AllocationState): Promise<void> {
@@ -5718,7 +5932,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.ctx.waitUntil(this.runCreate(effect.allocationId));
         return;
       case 'stop':
-        this.ctx.waitUntil(this.runStop(effect.stopAttempt));
+        this.ctx.waitUntil(runProviderStop(this.platform, this.owners, effect.stopAttempt));
         return;
       case 'lease':
         this.ctx.waitUntil(this.runLease());
@@ -5743,7 +5957,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         | { options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }
         | undefined;
       try {
-        const pin = this.providerPin;
+        const pin = this.owners.provider.pin();
         if (pin === null) throw new ProviderCreationError('invalid_configuration');
         const cohort = {
           preparingRoutes: (await listRoutes(this.db))
@@ -5778,7 +5992,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const launchEnv = await this.wrapperLaunchEnv(credential, allocationId, pin.provider);
         if (pin.billing) await assertContainerAccountAvailable(this.env, pin.billing);
         await this.assertV1ComputeAdmission();
-        const retainedWorkspace = this.provider.retainedWorkspace;
+        const retainedWorkspace = this.owners.provider.adapter().retainedWorkspace;
         let restoringRetainedDisk = false;
         if (retainedWorkspace && this.owners.teardown.retained()) {
           throw new ProviderCreationError('stopping');
@@ -5815,7 +6029,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
                   options: { snapshot: workspaceSnapshot.request },
                   selection: { source: 'workspace', capturedAt: workspaceSnapshot.capturedAt },
                 }
-              : this.provider.environmentSnapshots?.phase === 'create'
+              : this.owners.provider.adapter().environmentSnapshots?.phase === 'create'
                 ? await this.environmentSnapshotLaunch(state, allocationId, createDeadline)
                 : undefined;
         }
@@ -5825,7 +6039,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
           createdAt: Date.now(),
           allocationName: pin.allocationName ?? this.sandboxId,
           containment: this.resolvedContainment(),
-          ...(snapshot && snapshotStartsDuringCreate(this.provider, snapshot) ? { snapshot } : {}),
+          ...(snapshot && snapshotStartsDuringCreate(this.owners.provider.adapter(), snapshot)
+            ? { snapshot }
+            : {}),
           ...(pin.billing === null ? {} : { billing: pin.billing }),
         };
         // Serialize admission setup with alarm failure notifications. Start the RPC
@@ -5842,7 +6058,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
           // Preflight failures must not pin a harness or mark this sandbox as legacy v1.
           await this.ctx.storage.put({
-            [RUNTIME_HARNESS_KEY]: harness,
+            ...this.owners.provider.setHarness(harness),
             ...this.owners.wrapper.expect(await hashSandboxCredential(credential)),
           });
           if (providerSupports(pin.provider, 'meteredBilling')) {
@@ -5880,7 +6096,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           // Create and launch share one bound (the create deadline).
           const startedAt = Date.now();
           const result = withTimeout(
-            this.provider.create(intent),
+            this.owners.provider.adapter().create(intent),
             remainingMs(Math.min(createDeadline, billingAdmissionDeadlineAt ?? createDeadline)),
             'Sandbox create timed out',
             () => {
@@ -5965,7 +6181,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
         const current = await this.readAllocation();
         if (current.kind !== 'creating' || current.allocationId !== allocationId) {
-          await this.stopRef(createdRef, allocationId);
+          await this.owners.provider.stopRef(createdRef, allocationId);
           return;
         }
         const launchDeadline = current.createDeadlineAt ?? createDeadline;
@@ -6001,7 +6217,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ...launch.options,
           deadlineAt: launchDeadline,
           nativeImage: selection.image,
-          ...(requiresSandboxV1(this.db) ? { leaseAtLeastMs: this.workspaceLeaseMs() } : {}),
+          ...(requiresSandboxV1(this.db) ? { leaseAtLeastMs: this.owners.provider.leaseMs() } : {}),
         };
         this.launchInFlightAllocationId = allocationId;
         let launched: { result: ProviderLaunchResult; owned: boolean };
@@ -6102,7 +6318,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           logControlDiagnostic(
             'create_failed',
             {
-              allocationName: this.providerPin?.allocationName ?? this.sandboxId,
+              allocationName: this.owners.provider.allocationName(),
               stage: createdRef === null ? 'create' : 'launch',
               permanentReason: 'invalid_configuration',
               errorName: diagnosticCause(error.name),
@@ -6141,7 +6357,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           error instanceof NativeStartupProbeTimeoutError
             ? error.code
             : error instanceof SandboxLaunchDeadlineError &&
-                this.currentProvider() === 'cloudflare-containers'
+                this.owners.provider.kind() === 'cloudflare-containers'
               ? 'launch_deadline'
               : undefined;
         // Only a positively identified transient storage read failure reaches
@@ -6153,7 +6369,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         logControlDiagnostic(
           'create_failed',
           {
-            allocationName: this.providerPin?.allocationName ?? this.sandboxId,
+            allocationName: this.owners.provider.allocationName(),
             stage: createdRef === null ? 'create' : 'launch',
             step: error instanceof RuntimeReleaseStorageError ? error.step : undefined,
             attempt: state.createAttempt,
@@ -6200,7 +6416,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (createdRef !== null) {
           const latest = await this.readAllocation();
           if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-            await this.stopRef(createdRef, allocationId);
+            await this.owners.provider.stopRef(createdRef, allocationId);
           }
         }
         willRetrySnapshotCreate = await this.dispatchCreateFailed(
@@ -6246,7 +6462,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // The workspace spec pins the harness. A sandbox_v1 workspace must never fall
     // back to Kilo v1 because it has no chat yet.
     if (readWorkspaceSpec(this.db)?.harness === 'kilo2') return 'kilo2';
-    const stored = await this.storedRuntimeHarness();
+    const stored = await this.owners.provider.harness();
     if (stored !== undefined) return stored;
     return (await this.owners.wrapper.expected()) === undefined
       ? newSandboxHarness(this.env, provider, cohort)
@@ -6366,7 +6582,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return { owner, sessionId: sessionLabel, retry, specOwned };
     });
     if (candidate === null) return null;
-    const snapshots = this.provider.workspaceSnapshots;
+    const snapshots = this.owners.provider.adapter().workspaceSnapshots;
     if (snapshots === undefined) {
       log('unsupported_provider', candidate.sessionId, candidate.owner.workspaceId);
       if (readWorkspaceSnapshotRaw(this.db, candidate.owner.workspaceId) === undefined) return null;
@@ -6544,7 +6760,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // Build commands run only in an environment build. When no environment
       // snapshot can serve this start, rebuilding cannot help: fail at once.
       const unusable =
-        this.provider.environmentSnapshots === undefined
+        this.owners.provider.adapter().environmentSnapshots === undefined
           ? 'provider_no_snapshots'
           : 'reason' in selected && selected.reason === 'not_isolated'
             ? 'not_isolated'
@@ -6573,7 +6789,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       log({ reason: 'no_build_commands' });
       return { options: {}, selection: null };
     }
-    const snapshots = this.provider.environmentSnapshots;
+    const snapshots = this.owners.provider.adapter().environmentSnapshots;
     if (snapshots === undefined) throw new ProviderCreationError('invalid_configuration');
     const lookup = await lookupEnvironmentSnapshot({
       namespace: this.env.ENVIRONMENT_BUILD,
@@ -6707,13 +6923,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return launchWithSnapshotRetry(
       {
         sandboxId: this.sandboxId,
-        provider: () => this.provider,
-        providerName: () => this.currentProvider(),
+        provider: () => this.owners.provider.adapter(),
+        providerName: () => this.owners.provider.kind(),
         timers: () => this.sandboxTimers(),
         enqueue: task => this.enqueue(task),
         readAllocation: () => this.readAllocation(),
         workspaceAcceptsLaunch: () => workspaceMutable(this.db) && !this.owners.stop.inFlight(),
-        stopRef: (ref, allocationId) => this.stopRef(ref, allocationId),
+        stopRef: (ref, allocationId) => this.owners.provider.stopRef(ref, allocationId),
         startSnapshotRetry: (allocationId, createDeadlineAt, step) =>
           this.startSnapshotRetry(allocationId, createDeadlineAt, step),
         notifySnapshotStartStep: (allocationId, step, detail) =>
@@ -7010,123 +7226,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return next.kind === 'creating' && next.allocationId === nextAllocationId;
   }
 
-  private async stopRef(
-    ref: string,
-    allocationId: string | null
-  ): Promise<{ confirmed: boolean; errorName: string; cause: string }> {
-    let failure: { errorName: string; cause: string } | undefined;
-    const result = await withTimeout(
-      this.provider.stop(ref, null),
-      this.sandboxTimers().providerStopAttemptMs,
-      'Sandbox cleanup stop timed out'
-    ).catch(error => {
-      failure = {
-        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
-      };
-      return 'retryable' as const;
-    });
-    logControlDiagnostic('stop_origin', {
-      origin: 'cleanup',
-      allocationName: this.providerPin?.allocationName ?? this.sandboxId,
-      allocationId,
-      result,
-      ...failure,
-    });
-    return {
-      confirmed: result === 'terminal',
-      errorName: failure?.errorName ?? 'none',
-      cause: failure?.cause ?? (result === 'terminal' ? 'stop_confirmed' : 'stop_not_confirmed'),
-    };
-  }
-
-  private async runStop(stopAttempt: number): Promise<void> {
-    const state = await this.readAllocation();
-    if (state.kind !== 'stopping' || state.stopAttempt !== stopAttempt || state.stopPending) return;
-    const intent: ProviderAllocationIntent = {
-      intentId: state.allocationId ?? '',
-      createdAt: Date.now(),
-      allocationName: this.providerPin?.allocationName ?? this.sandboxId,
-    };
-    let confirmed = false;
-    let verifiedStopEpoch: number | undefined;
-    try {
-      const stop = await this.owners.stop.read();
-      const retained = this.provider.retainedWorkspace;
-      const verifiedDisk = stop.retainedDisk;
-      const verified =
-        verifiedDisk !== undefined &&
-        verifiedDisk.providerRef === state.providerRef &&
-        verifiedDisk.allocationId === state.allocationId;
-      if (verified) verifiedStopEpoch = stop.epoch;
-      const result = await withTimeout(
-        verified
-          ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
-              Promise.resolve('retryable' as const))
-          : this.provider.stop(state.providerRef, intent),
-        this.sandboxTimers().providerStopAttemptMs,
-        'Sandbox stop timed out'
-      );
-      confirmed = result === 'terminal';
-    } catch {
-      confirmed = false;
-    }
-    logControlDiagnostic('stop_origin', {
-      origin: 'ladder',
-      allocationName: this.providerPin?.allocationName ?? this.sandboxId,
-      allocationId: state.allocationId,
-      stopAttempt,
-      confirmed,
-    });
-    await this.enqueue(async () => {
-      if (
-        verifiedStopEpoch !== undefined &&
-        (await this.owners.stop.read()).epoch !== verifiedStopEpoch
-      )
-        return;
-      await this.applyEvent({
-        type: 'stop-result',
-        at: Date.now(),
-        allocationId: state.allocationId,
-        stopAttempt,
-        confirmed,
-      });
-    });
-  }
-
-  /**
-   * The deletion stop: a bounded provider stop that reports whether the
-   * provider confirmed a terminal stop. Runs outside the serial queue.
-   */
-  private async stopProviderConfirmed(
-    providerRef: string | null,
-    allocationId: string | null
-  ): Promise<boolean> {
-    const intent: ProviderAllocationIntent = {
-      intentId: allocationId ?? '',
-      createdAt: Date.now(),
-      allocationName: this.providerPin?.allocationName ?? this.sandboxId,
-    };
-    try {
-      return (
-        (await withTimeout(
-          this.provider.stop(providerRef, intent),
-          this.sandboxTimers().providerStopAttemptMs,
-          'Worktree deletion stop timed out'
-        )) === 'terminal'
-      );
-    } catch {
-      return false;
-    }
-  }
-
-  private workspaceLeaseMs(): number {
-    return Math.max(
-      this.sandboxTimers().providerLeaseMs,
-      leaseAtLeastMs(this.sandboxIdleTimeoutMs(null))
-    );
-  }
-
   private async runLease(allocationId?: string | null): Promise<void> {
     const state = await this.readAllocation();
     if (
@@ -7139,33 +7238,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await renewWorkspaceLease(this.platform, this.db, this.owners, state);
       return;
     }
-    const current = await this.readAllocation();
-    if (current.kind !== 'connected' || current.allocationId !== state.allocationId) return;
-    const provider = this.provider;
-    const ref = state.providerRef;
-    const leaseMs = this.sandboxTimers().providerLeaseMs;
-    // The connected wrapper proves the sandbox alive. A provider that cannot
-    // apply the renewal on this object instance reports it instead of failing;
-    // providers without that path renew strictly.
-    const renewal = provider.renewConnectedLease
-      ? provider.renewConnectedLease(ref, leaseMs)
-      : provider.ensureLeaseAtLeast(ref, leaseMs);
-    await withTimeout(
-      renewal,
-      this.sandboxTimers().providerStopAttemptMs,
-      'Sandbox lease renewal timed out'
-    ).catch(error => {
-      logControlDiagnostic(
-        'lease_renewal_failed',
-        {
-          allocationName: this.providerPin?.allocationName ?? this.sandboxId,
-          allocationId: state.allocationId,
-          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
-        },
-        'warn'
-      );
-    });
+    await renewProviderLease(this.platform, this.owners, state.allocationId, state.providerRef);
   }
 
   private async dispatchResult(event: AllocationEvent): Promise<void> {
@@ -7240,7 +7313,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         markWorkspacePrepareFailed(this.db, { error: 'quota_exceeded' });
       }
       await clearNativeBillingAdmissionDeadline(this.ctx.storage);
-      const pin = this.providerPin;
+      const pin = this.owners.provider.pin();
       const customerFailure: CustomerBillingFailure | undefined =
         billingFailure ??
         (reason === 'billing_unavailable' &&
@@ -7282,7 +7355,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /** Resume an issued launch without regenerating its credential or startup environment. */
   private async reconcileProviderLaunch(): Promise<void> {
-    const reconcile = this.provider.reconcileLaunch?.bind(this.provider);
+    const adapter = this.owners.provider.adapter();
+    const reconcile = adapter.reconcileLaunch?.bind(adapter);
     if (this.createInFlight || !reconcile) return;
     const state = await this.readAllocation();
     // Re-check after the await: the constructor and alarm paths can both reach this point.
@@ -7352,7 +7426,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           );
         });
         if (cleanup) return;
-        await this.stopRef(state.providerRef, state.allocationId);
+        await this.owners.provider.stopRef(state.providerRef, state.allocationId);
         await this.dispatchCreateFailed(state.allocationId);
       }
     } finally {
@@ -7460,13 +7534,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         throw error;
       }
     });
-  }
-
-  private workspaceComputeIsDurable(): boolean {
-    return (
-      this.provider.workspaceSnapshots !== undefined ||
-      this.provider.retainedWorkspace !== undefined
-    );
   }
 
   /** Starts one durable process; nothing streams until the caller credits it. */
@@ -7612,7 +7679,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return {
       runtime: { sandbox: snapshot, billing },
       workspace: readWorkspaceSpec(this.db),
-      persistence: this.workspaceComputeIsDurable() ? 'durable' : 'ephemeral',
+      persistence: this.owners.provider.durable() ? 'durable' : 'ephemeral',
       processes: listSandboxProcesses(this.db),
     };
   }

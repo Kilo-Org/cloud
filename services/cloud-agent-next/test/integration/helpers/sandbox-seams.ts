@@ -8,8 +8,9 @@ import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
  */
 
 /**
- * Makes the DO use `adapter` from now on. The constructor already built the default pin's adapter,
- * so it is replaced as well as the factory. Pass `forPin` when each pin needs its own adapter.
+ * Makes the DO use `adapter` from now on. Init already served the stored pin's adapter, so it is
+ * replaced as well as the factory; before init has run, init builds it through `forPin`. Pass
+ * `forPin` when each pin needs its own adapter.
  */
 export function installFakeProvider(
   instance: SandboxControlV2,
@@ -17,7 +18,9 @@ export function installFakeProvider(
   forPin: (pin: StoredProviderPin) => ProviderAdapter = () => adapter
 ): void {
   instance.providerFor = forPin;
-  instance['provider'] = adapter;
+  const provider = instance['owners'].provider;
+  const pin = provider.pin();
+  if (pin !== null) provider.use(pin, adapter);
 }
 
 /** Shortens timers for this instance; later calls add to earlier ones. */

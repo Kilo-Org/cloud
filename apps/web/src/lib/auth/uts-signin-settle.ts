@@ -100,6 +100,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     AccountImportContinuityRead,
     { status: 'read' }
   >['registrations'];
+  /** Signup already computed this before its write. Only the pre-delivery fence reuses it. */
+  precomputedDeletionHmac?: PrecomputedDeletionHmac;
   answerFor?: (snapshot: Exclude<WebMirrorImportRequest, { status: 'deleted' }>) => A | null;
   /** Answers the mailbox step a caller names; `null` refuses the address as any other refusal. */
   mailboxStep?: (source: {
@@ -151,6 +153,13 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     WHERE ${users.id} = ${input.subject}
     LIMIT 1
   `);
+  // The default load is read-only. A caller's custom load can refresh proof,
+  // so only run it once the owner and SSO checks pass.
+  const mirror =
+    input.load ??
+    loadWebAccountMirror(input.subject, input.readContinuity, input.continuityRegistrations);
+  if (typeof mirror !== 'function') void mirror.catch(() => undefined);
+
   const owner = ownerRows[0];
   if (owner) {
     if (isGoneOrDeletingBlockedReason(owner.blocked_reason))
@@ -178,16 +187,10 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   // re-checks the normalized address against the snapshot, so an owner address that differs
   // only by delivery normalization still folds to the same fence. The precompute never
   // rejects, so an early refusal below cannot leave an unhandled rejection.
-  const pendingBeforeHmac = owner
-    ? precomputeDeletionEmailHmac(owner.google_user_email)
-    : undefined;
-  const source = input.load
-    ? await input.load()
-    : await loadWebAccountMirror(
-        input.subject,
-        input.readContinuity,
-        input.continuityRegistrations
-      );
+  const pendingBeforeHmac =
+    input.precomputedDeletionHmac ??
+    (owner ? precomputeDeletionEmailHmac(owner.google_user_email) : undefined);
+  const source = await (typeof mirror === 'function' ? mirror() : mirror);
   if (source.outcome === 'retry' || source.outcome === 'refused') return source;
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
     return { outcome: 'retry' };
@@ -219,7 +222,7 @@ export async function deliverSnapshot(
   subject: string,
   snapshot: WebMirrorImportRequest,
   expected?: { provider: string; subject: string },
-  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac>
+  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac> | PrecomputedDeletionHmac
 ): Promise<MirrorSettlement> {
   if (snapshot.status === 'deleted') return { outcome: 'refused', reason: 'account_deleted' };
   // The snapshot must still carry the identity this request proved, not merely an account id.

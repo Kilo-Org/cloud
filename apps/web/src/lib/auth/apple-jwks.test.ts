@@ -18,10 +18,10 @@ describe('verifyAppleJwtWithJwks', () => {
     jest.restoreAllMocks();
   });
 
-  const jwksResponse = (keys: ReturnType<typeof jwkForKey>[]) =>
+  const jwksResponse = (keys: ReturnType<typeof jwkForKey>[], originAt = Date.now()) =>
     new Response(JSON.stringify({ keys }), {
       status: 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Date: new Date(originAt).toUTCString() },
     });
   const signToken = (
     kid: string,
@@ -61,7 +61,7 @@ describe('verifyAppleJwtWithJwks', () => {
   const rawJwksResponse = (body: unknown) =>
     new Response(JSON.stringify(body), {
       status: 200,
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Date: new Date(Date.now()).toUTCString() },
     });
 
   it('classifies JWT verification failures as client errors', async () => {
@@ -139,17 +139,69 @@ describe('verifyAppleJwtWithJwks', () => {
     const payload = await verifyAppleJwtWithJwks(oldToken, 'com.kilocode.kiloapp');
     expect(payload.sub).toBe('user-1');
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenNthCalledWith(1, 'https://appleid.apple.com/auth/keys', {
+      signal: expect.any(AbortSignal),
+      next: { revalidate: 3600 },
+    });
 
     now += 31_000;
     const newToken = signToken('new-key', { sub: 'user-2' });
     const newPayload = await verifyAppleJwtWithJwks(newToken, 'com.kilocode.kiloapp');
     expect(newPayload.sub).toBe('user-2');
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://appleid.apple.com/auth/keys', {
+      signal: expect.any(AbortSignal),
+      cache: 'no-store',
+    });
+  });
+
+  it.each(['stale', 'undated'])(
+    'does not bootstrap a cold isolate from a %s framework response during an outage',
+    async freshness => {
+      const { verifyAppleJwtWithJwks } = await loadFreshModule();
+      const now = 1_700_000_000_000;
+      jest.spyOn(Date, 'now').mockReturnValue(now);
+      const oldKey = jwkForKey('old-key');
+      const cached =
+        freshness === 'stale'
+          ? jwksResponse([oldKey], now - STALE_CACHE_MAX_AGE_MS - 1_000)
+          : Response.json({ keys: [oldKey] });
+      const fetchMock = jest
+        .spyOn(global, 'fetch')
+        .mockResolvedValueOnce(cached)
+        .mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+      await expect(
+        verifyAppleJwtWithJwks(signToken('old-key'), 'com.kilocode.kiloapp')
+      ).rejects.toThrow('Failed to fetch Apple JWKS: 503');
+      expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://appleid.apple.com/auth/keys', {
+        signal: expect.any(AbortSignal),
+        cache: 'no-store',
+      });
+    }
+  );
+
+  it('resolves a rotated kid on the first request with a warm framework cache', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    const now = 1_700_000_000_000;
+    jest.spyOn(Date, 'now').mockReturnValue(now);
+    const fetchMock = jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValueOnce(jwksResponse([jwkForKey('old-key')], now - 60_000))
+      .mockResolvedValueOnce(jwksResponse([jwkForKey('rotated-key')]));
+
+    await expect(
+      verifyAppleJwtWithJwks(signToken('rotated-key', { sub: 'fixture' }), 'com.kilocode.kiloapp')
+    ).resolves.toMatchObject({ sub: 'fixture' });
+    expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://appleid.apple.com/auth/keys', {
+      signal: expect.any(AbortSignal),
+      cache: 'no-store',
+    });
   });
 
   it('refreshes the key set at cache expiry', async () => {
     const { verifyAppleJwtWithJwks } = await loadFreshModule();
-    let now = Date.now();
+    let now = Math.floor(Date.now() / 1000) * 1000;
     jest.spyOn(Date, 'now').mockImplementation(() => now);
     const fetchMock = jest
       .spyOn(global, 'fetch')

@@ -40,10 +40,15 @@ function issued(): Response {
   });
 }
 
-/** A fresh module: it keeps one token client per process. */
-async function freshModule() {
+/**
+ * A fresh module copy, as another Next.js bundle layer would load it. It starts clean (the
+ * cross-layer test opts out) because the client map is process-wide by design.
+ */
+async function freshModule(reset: boolean = true) {
   jest.resetModules();
-  return await import('./sts-service-tokens');
+  const mod = await import('./sts-service-tokens');
+  if (reset) mod.resetStsServiceTokenClientsForTest();
+  return mod;
 }
 
 /** Settles everything handed to `waitUntil` so far, the background read and its mint included. */
@@ -87,6 +92,21 @@ describe('stsServiceTokenIfHeldFrom over the real token client', () => {
         stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
       ).resolves.toEqual({ kind: 'token', token: 'held-token-1' });
     }
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  test('two bundle-layer module copies share one process client and its held token', async () => {
+    const first = await freshModule();
+    await first.stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE);
+    await settleBackground();
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // A second module copy (another bundle layer) must find the first copy's client on
+    // `globalThis`: its held token answers with no second mint.
+    const second = await freshModule(false);
+    await expect(
+      second.stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
+    ).resolves.toEqual({ kind: 'token', token: 'held-token-1' });
     expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
@@ -173,6 +193,7 @@ describe('stsCallerToken', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({ STS_URL: stsUrl }));
     const mod = await import('./sts-service-tokens');
+    mod.resetStsServiceTokenClientsForTest();
     jest.dontMock('@kilocode/web-shared/lib/config.server');
     return mod;
   }

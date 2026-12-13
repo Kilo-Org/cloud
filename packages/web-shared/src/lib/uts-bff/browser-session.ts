@@ -11,6 +11,7 @@ import {
   audienceOfScope,
   firstPartyClient,
   isKiloWebLoopbackRedirect,
+  utsScopeEntry,
   type UtsAccessTokenClaims,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -125,10 +126,41 @@ export type BrowserSessionSetup = {
   client: KiloWebClient;
 };
 
-const defaultBrowserSessionSetups = new Map<
-  string,
-  { runtime: Readonly<Record<string, string | undefined>>; setup: BrowserSessionSetup }
->();
+type BrowserSessionCaches = {
+  defaultBrowserSessionSetups: Map<
+    string,
+    { runtime: Readonly<Record<string, string | undefined>>; setup: BrowserSessionSetup }
+  >;
+  sessionReadCache: Map<string, SessionReadCacheEntry>;
+  sessionReadLoads: Map<string, PendingSessionRead>;
+  activeTouchMarkers: Map<string, Set<ActiveTouchMarker>>;
+  sessionTokens: Map<string, SessionTokenEntry>;
+};
+
+declare global {
+  var __kiloBrowserSessionCaches: BrowserSessionCaches | undefined;
+}
+
+function getBrowserSessionCaches(): BrowserSessionCaches {
+  globalThis.__kiloBrowserSessionCaches ??= {
+    defaultBrowserSessionSetups: new Map<
+      string,
+      { runtime: Readonly<Record<string, string | undefined>>; setup: BrowserSessionSetup }
+    >(),
+    sessionReadCache: new Map<string, SessionReadCacheEntry>(),
+    sessionReadLoads: new Map<string, PendingSessionRead>(),
+    activeTouchMarkers: new Map<string, Set<ActiveTouchMarker>>(),
+    sessionTokens: new Map<string, SessionTokenEntry>(),
+  };
+  return globalThis.__kiloBrowserSessionCaches;
+}
+
+const browserSessionCaches = getBrowserSessionCaches();
+const defaultBrowserSessionSetups = browserSessionCaches.defaultBrowserSessionSetups;
+const sessionReadCache = browserSessionCaches.sessionReadCache;
+const sessionReadLoads = browserSessionCaches.sessionReadLoads;
+const activeTouchMarkers = browserSessionCaches.activeTouchMarkers;
+const sessionTokens = browserSessionCaches.sessionTokens;
 
 export function browserSessionSetup(
   runtime: Readonly<Record<string, string | undefined>> = process.env,
@@ -242,6 +274,86 @@ export type MintFromRequestSessionOutcome =
       rejectedClaim?: string;
     };
 
+type IssuedSessionToken = Extract<MintFromRequestSessionOutcome, { kind: 'issued' }>;
+type PendingSessionToken = {
+  kind: 'pending';
+  sessionKey: string;
+  promise: Promise<MintFromRequestSessionOutcome>;
+  controller?: AbortController;
+  waiters: number;
+};
+type SessionTokenEntry =
+  | PendingSessionToken
+  | { kind: 'issued'; sessionKey: string; outcome: IssuedSessionToken; reuseUntil: number };
+
+const MAX_SESSION_TOKENS = 256;
+const TOKEN_EXPIRY_MARGIN_SECONDS = 30;
+
+// Opt in only ordinary polling and service access. New scopes, privileged actions,
+// account/staff credentials and one-time confirmations always mint against UTS.
+const REUSABLE_SESSION_TOKEN_SCOPES: Record<string, true> = {
+  'kilo-chat:chat.use': true,
+  'event-service:events.subscribe': true,
+  'cloud-agent-next:sessions.read': true,
+  'cloud-agent-next:pending-interactions.read': true,
+  'cloud-agent-next:preview-options.read': true,
+  'cloud-agent-next:message-result.read': true,
+  'cloud-agent-next:session-history.hydrate': true,
+  'cloud-agent-next:allocation-offers.read': true,
+  'cloud-agent-next:org-message-result.read': true,
+  'cloud-agent-next:environment-build.read': true,
+  'session-ingest:sessions.read': true,
+  'session-ingest:instances.read': true,
+  'session-ingest:active-sessions.read': true,
+  'kilo-api:notifications.read': true,
+  'kilo-api:organizations.read': true,
+  'kilo-api:auto-routing.read': true,
+  'kilo-api:indexing.enabled': true,
+  'kilo-api:indexing.manifest': true,
+  'kilo-api:indexing.search': true,
+  'kilo-gateway:inference': true,
+  'ai-attribution:identity.read': true,
+  'git-token-service:bitbucket.repositories.read': true,
+};
+
+function canReuseSessionToken(target: AccountTokenTarget): boolean {
+  if (
+    target.confirmationCode !== undefined ||
+    !Object.hasOwn(REUSABLE_SESSION_TOKEN_SCOPES, target.scope)
+  )
+    return false;
+  const entry = utsScopeEntry(target.scope);
+  return entry !== null && !entry.stepUp && !entry.privileged && entry.subjects.kind !== 'staff';
+}
+
+async function awaitSessionToken(
+  key: string,
+  pending: PendingSessionToken,
+  signal?: AbortSignal
+): Promise<MintFromRequestSessionOutcome> {
+  const controller = pending.controller;
+  if (controller !== undefined) pending.waiters += 1;
+  let onAbort: (() => void) | undefined;
+  try {
+    if (signal === undefined) return await pending.promise;
+    const aborted = Promise.withResolvers<MintFromRequestSessionOutcome>();
+    onAbort = () =>
+      aborted.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+    return await Promise.race([pending.promise, aborted.promise]);
+  } finally {
+    if (onAbort !== undefined) signal?.removeEventListener('abort', onAbort);
+    if (controller !== undefined) {
+      pending.waiters -= 1;
+      if (pending.waiters === 0 && signal?.aborted && sessionTokens.get(key) === pending) {
+        sessionTokens.delete(key);
+        controller.abort();
+      }
+    }
+  }
+}
+
 function claimsOf(token: string) {
   try {
     return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
@@ -266,13 +378,121 @@ export async function mintFromRequestSession(
   if (session === undefined || session.generation === null || session.reservationLive) {
     return { kind: 'invalid_session' };
   }
+  if (input.signal?.aborted) {
+    return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+  }
+  if (!canReuseSessionToken(input.target)) return mintSessionToken(setup, session, input);
+
+  const epoch = browserSessionReadEpoch();
+  const sessionKey = sessionReadKey(setup, session.handle);
+  const target = input.target;
+  const key = JSON.stringify([
+    sessionKey,
+    input.userId,
+    input.webSessionId,
+    target.scope,
+    target.org,
+    target.cloudSession,
+    target.inheritedMembership,
+    input.requireSessionDeadline === true,
+    session.generation,
+    session.expiresAt,
+    epoch,
+  ]);
+  const cached = sessionTokens.get(key);
+  if (cached?.kind === 'issued') {
+    if (Date.now() < cached.reuseUntil) return cached.outcome;
+    sessionTokens.delete(key);
+  }
+
+  if (cached?.kind === 'pending') {
+    const outcome = await awaitSessionToken(key, cached, input.signal);
+    if (outcome.kind !== 'issued') return outcome;
+    if (browserSessionReadEpoch() !== epoch) {
+      return { kind: 'retryable', retryAfterSeconds: null };
+    }
+    const shared = sessionTokens.get(key);
+    if (shared?.kind === 'issued' && Date.now() < shared.reuseUntil) return shared.outcome;
+    // The first mint can deliver a token that cannot be reused. Ask UTS
+    // directly rather than handing that token to another request.
+    return mintSessionToken(setup, session, input);
+  }
+
+  if (sessionTokens.size >= MAX_SESSION_TOKENS) {
+    for (const [oldKey, entry] of sessionTokens) {
+      if (entry.kind === 'issued') {
+        sessionTokens.delete(oldKey);
+        break;
+      }
+    }
+    if (sessionTokens.size >= MAX_SESSION_TOKENS) return mintSessionToken(setup, session, input);
+  }
+
+  // Count from before the issuer call so a slow answer cannot extend the window.
+  const mintedAt = Date.now();
+  // An individual caller's abort only ends its own wait. The shared mint
+  // aborts when no callers are left, or at the client's own budget.
+  const controller = input.signal === undefined ? undefined : new AbortController();
+  const pending: PendingSessionToken = {
+    kind: 'pending',
+    sessionKey,
+    controller,
+    waiters: 0,
+    promise: mintSessionToken(
+      setup,
+      session,
+      input,
+      (outcome, sessionDeadline) => {
+        if (sessionTokens.get(key) !== pending || browserSessionReadEpoch() !== epoch) {
+          return { kind: 'retryable', retryAfterSeconds: null };
+        }
+        // A rolled-back issuer remains usable, but its answer does not bound reuse.
+        if (sessionDeadline !== null) {
+          const reuseUntil = Math.min(
+            mintedAt + BROWSER_SESSION_READ_REUSE_MS,
+            (outcome.claims.exp - TOKEN_EXPIRY_MARGIN_SECONDS) * 1000,
+            session.expiresAt * 1000,
+            sessionDeadline * 1000
+          );
+          if (Date.now() < reuseUntil) {
+            sessionTokens.set(key, { kind: 'issued', sessionKey, outcome, reuseUntil });
+          }
+        }
+        return outcome;
+      },
+      controller?.signal
+    ).finally(() => {
+      if (sessionTokens.get(key) === pending) sessionTokens.delete(key);
+    }),
+  };
+  sessionTokens.set(key, pending);
+  const outcome = await awaitSessionToken(key, pending, input.signal);
+  return outcome.kind === 'issued' && browserSessionReadEpoch() !== epoch
+    ? { kind: 'retryable', retryAfterSeconds: null }
+    : outcome;
+}
+
+async function mintSessionToken(
+  setup: BrowserSessionSetup,
+  session: RequestSessionMintSession,
+  input: MintFromRequestSessionInput,
+  onIssued?: (
+    outcome: IssuedSessionToken,
+    sessionDeadline: number | null
+  ) => MintFromRequestSessionOutcome,
+  signal = input.signal
+): Promise<MintFromRequestSessionOutcome> {
   const minted = await setup.client.mintAccountTokenWithDeadline(
     session.handle,
     input.target,
-    input.signal
+    signal
   );
-  if (minted.kind === 'invalid_session') return { kind: 'invalid_session' };
+  if (minted.kind === 'invalid_session') {
+    invalidateSessionRead(sessionReadKey(setup, session.handle));
+    return { kind: 'invalid_session' };
+  }
   if (minted.kind === 'retryable') {
+    if (minted.reason === 'account_held') forgetHeldSessionRead(setup, session.handle);
     return {
       kind: 'retryable',
       retryAfterSeconds: minted.retryAfterSeconds,
@@ -322,12 +542,13 @@ export async function mintFromRequestSession(
   }
 
   if (rejectedClaim !== undefined) return { kind: 'refused', reason: 'unavailable', rejectedClaim };
-  return {
+  const outcome: IssuedSessionToken = {
     kind: 'issued',
     token,
     expiresAt: new Date(claims.exp * 1000).toISOString(),
     claims,
   };
+  return onIssued ? onIssued(outcome, sessionDeadline) : outcome;
 }
 
 /** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */
@@ -1121,10 +1342,6 @@ type ActiveTouchMarker = {
   invalidated: boolean;
 };
 
-const sessionReadCache = new Map<string, SessionReadCacheEntry>();
-const sessionReadLoads = new Map<string, PendingSessionRead>();
-const activeTouchMarkers = new Map<string, Set<ActiveTouchMarker>>();
-
 let countedIssuerRefusalWarnings = 0;
 
 /** Test seam: counted refusal warnings written since the last reset. */
@@ -1138,6 +1355,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
   sessionReadLoads.clear();
   activeTouchMarkers.clear();
   defaultBrowserSessionSetups.clear();
+  sessionTokens.clear();
   countedIssuerRefusalWarnings = 0;
   bumpBrowserSessionReadEpoch();
 }
@@ -1147,6 +1365,9 @@ export function resetBrowserSessionReadCacheForTest(): void {
  * so a cache-only touch refresh never cascades evictions onto unrelated sessions' in-flight touches.
  */
 function dropSessionReadCache(key: string): void {
+  for (const [tokenKey, token] of sessionTokens) {
+    if (token.sessionKey === key) sessionTokens.delete(tokenKey);
+  }
   sessionReadCache.delete(key);
   const pending = sessionReadLoads.get(key);
   if (pending !== undefined) {
@@ -1509,6 +1730,9 @@ export async function endBrowserSession(
         ? await setup.client.endAllSessions(handle)
         : await setup.client.endSession(handle);
     if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      if (ended.kind === 'retryable' && ended.reason === 'account_held') {
+        forgetHeldSessionRead(setup, handle);
+      }
       return {
         kind: 'retry',
         reason: failureCode(ended),

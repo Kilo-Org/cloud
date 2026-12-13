@@ -10,6 +10,7 @@ import {
   postStsWithIdentityRetry,
   type IdentityTokenSource,
   type MintRequest,
+  type MintResult,
 } from '@kilocode/sts-contracts';
 import { MINT_BATCH_WINDOW_MS, createServiceTokens, type MintAnswer } from './client';
 import type { HeldServiceTokens } from './types';
@@ -47,7 +48,47 @@ export type HttpServiceTokensOptions = {
    * default.
    */
   batchWindowMs?: number;
+  /**
+   * Hears of every mint answer this client already parsed, so a caller that counts mints (the
+   * Bouncer transport) need not read and parse the response body a second time. It fires once per
+   * HTTP try, with the parsed result or the failure, and a throwing observer never fails the mint.
+   */
+  onMintResult?: (outcome: HttpMintOutcome) => void;
 };
+
+/** One mint try's answer: the parsed result with its HTTP status, or the error that ended it. */
+export type HttpMintOutcome =
+  | {
+      request: MintRequest;
+      result: MintResult;
+      httpStatus: number;
+      /** Whether the answer issued at least one token. */
+      issued: boolean;
+    }
+  | { request: MintRequest; error: unknown; issued: false };
+
+/**
+ * A deadline signal the caller can clear: the timer is released in `clear()` once the fetch
+ * settles, instead of living to the deadline as `AbortSignal.timeout` would, and an outer signal
+ * aborts it (its listener is removed by `clear()`).
+ */
+function clearableTimeout(
+  ms: number,
+  forward?: AbortSignal
+): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(0, ms));
+  const onAbort = () => controller.abort(forward?.reason);
+  if (forward?.aborted === true) controller.abort(forward.reason);
+  else forward?.addEventListener('abort', onAbort, { once: true });
+  return {
+    signal: controller.signal,
+    clear: () => {
+      clearTimeout(timer);
+      forward?.removeEventListener('abort', onAbort);
+    },
+  };
+}
 
 /**
  * Mints over `POST /v1/token`. An identity provider that fails or returns an empty token is a
@@ -75,7 +116,32 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
     token: string,
     deadline: number
   ): Promise<MintAnswer> {
+    let reported = false;
+    const report = (outcome: HttpMintOutcome): void => {
+      if (reported) return;
+      reported = true;
+      try {
+        options.onMintResult?.(outcome);
+      } catch {
+        // An observer counts answers; it must never turn a good mint into a failure.
+      }
+    };
+    try {
+      return await mintAttempt(request, token, deadline, report);
+    } catch (error) {
+      report({ request, error, issued: false });
+      throw error;
+    }
+  }
+
+  async function mintAttempt(
+    request: MintRequest,
+    token: string,
+    deadline: number,
+    report: (outcome: HttpMintOutcome) => void
+  ): Promise<MintAnswer> {
     let response: Response;
+    const timeout = clearableTimeout(Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()));
     try {
       response = await fetchFn(url, {
         method: 'POST',
@@ -83,9 +149,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         body: JSON.stringify(request),
         // The request carries the identity token: a redirect is never followed, it fails the attempt.
         redirect: 'manual',
-        signal: AbortSignal.timeout(
-          Math.max(0, Math.min(REQUEST_TIMEOUT_MS, deadline - Date.now()))
-        ),
+        signal: timeout.signal,
       });
     } catch (cause) {
       throw new StsTransportError(
@@ -93,6 +157,8 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         'the STS mint request failed',
         { cause }
       );
+    } finally {
+      timeout.clear();
     }
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel().catch(() => undefined);
@@ -126,6 +192,12 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         `STS answered ${response.status} for a ${result.status} result`
       );
     }
+    report({
+      request,
+      result,
+      httpStatus: response.status,
+      issued: result.status === 'ok' && result.tokens.some(answer => answer.status === 'issued'),
+    });
     return { result, httpStatus: response.status };
   }
 

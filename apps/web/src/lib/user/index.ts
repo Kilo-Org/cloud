@@ -241,6 +241,7 @@ import { getDomain } from 'tldts';
 import {
   authPassesDeletionFence,
   precomputeDeletionEmailHmac,
+  type PrecomputedDeletionHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -351,6 +352,8 @@ export type CreateOrUpdateUserOptions = {
    */
   resolveEmailProof?: () => Promise<boolean>;
   newAccountOnly?: true;
+  /** Only the UTS create route already checked the admission id, provider and email. */
+  skipPreBouncerExistenceCheck?: true;
   /**
    * The provider callback observation to store on the new method row, so the UTS mirror can
    * carry the mailbox the credential proved. The SSO signup proof takes precedence.
@@ -399,7 +402,12 @@ export type DifferentOAuthFailure = {
 
 export type CreateOrUpdateUserResult =
   | Result<
-      { user: User; isNew: boolean; deferredSignInEvent?: DeferredSignInEvent },
+      {
+        user: User;
+        isNew: boolean;
+        deferredSignInEvent?: DeferredSignInEvent;
+        precomputedDeletionHmac?: PrecomputedDeletionHmac;
+      },
       UserSettlementError
     >
   | SignupStepUpFailure
@@ -556,16 +564,24 @@ export async function findUserByEmailCaseInsensitive(email: string): Promise<Use
   });
 }
 
+function normalizedEmailMatch(email: string) {
+  return or(
+    eq(kilocode_users.normalized_email, normalizeEmail(email)),
+    and(
+      isNull(kilocode_users.normalized_email),
+      sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
+    )
+  );
+}
+
 export async function findUserByNormalizedEmail(email: string): Promise<User | undefined> {
-  const normalizedEmail = normalizeEmail(email);
+  return await db.query.kilocode_users.findFirst({ where: normalizedEmailMatch(email) });
+}
+
+export async function findUserIdentityByNormalizedEmail(email: string) {
   return await db.query.kilocode_users.findFirst({
-    where: or(
-      eq(kilocode_users.normalized_email, normalizedEmail),
-      and(
-        isNull(kilocode_users.normalized_email),
-        sql`lower(${kilocode_users.google_user_email}) = lower(${email.trim()})`
-      )
-    ),
+    where: normalizedEmailMatch(email),
+    columns: { id: true, google_user_email: true },
   });
 }
 
@@ -873,7 +889,7 @@ export async function createOrUpdateUser(
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
   let newAccountTurnstileExists = false;
-  if (options.newAccountOnly) {
+  if (options.newAccountOnly && !options.skipPreBouncerExistenceCheck) {
     // Coalesce the three pre-Bouncer existence checks (provider, email, turnstile_guid) into
     // one fresh primary SQL query so races across caller planning cannot spend Bouncer/Stripe
     // quota while removing 2-3 serial DB round-trips.
@@ -1427,7 +1443,11 @@ export async function createOrUpdateUser(
     trackingContext,
   });
 
-  return successResult({ user: savedUser, isNew: true });
+  return successResult({
+    user: savedUser,
+    isNew: true,
+    precomputedDeletionHmac: precomputedSignupHmac,
+  });
 }
 
 export async function linkAccountToExistingUser(

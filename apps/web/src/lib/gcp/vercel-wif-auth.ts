@@ -89,8 +89,19 @@ const impersonationResponseSchema = z.object({
  * Access tokens are cached per service account and scope set. A failed exchange
  * caches nothing, so the next caller retries it.
  */
-const accessTokenCache = new Map<string, VercelWifAccessToken>();
-const inflightExchanges = new Map<string, Promise<VercelWifAccessToken>>();
+type VercelWifCaches = {
+  accessTokenCache: Map<string, VercelWifAccessToken>;
+  inflightExchanges: Map<string, Promise<VercelWifAccessToken>>;
+};
+
+declare global {
+  var __kiloVercelWifCaches: VercelWifCaches | undefined;
+}
+
+const { accessTokenCache, inflightExchanges } = (globalThis.__kiloVercelWifCaches ??= {
+  accessTokenCache: new Map(),
+  inflightExchanges: new Map(),
+});
 
 function cacheKey({ serviceAccountEmail, scopes }: VercelWifAuthOptions): string {
   return `${serviceAccountEmail}\n${scopes.join(' ')}`;
@@ -233,12 +244,14 @@ export async function mintVercelWifAccessToken(
 
   const pending = exchange(valid).then(
     token => {
-      accessTokenCache.set(key, token);
-      inflightExchanges.delete(key);
+      if (inflightExchanges.get(key) === pending) {
+        accessTokenCache.set(key, token);
+        inflightExchanges.delete(key);
+      }
       return token;
     },
     error => {
-      inflightExchanges.delete(key);
+      if (inflightExchanges.get(key) === pending) inflightExchanges.delete(key);
       throw error;
     }
   );

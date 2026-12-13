@@ -1,4 +1,5 @@
 import type { UtsNoticeKind } from '@kilocode/uts-contracts';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import type { noticeAttemptOutcome } from '../db/tables';
 import { isMailAddress } from '../signin/email/address';
 
@@ -90,16 +91,20 @@ export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): Emai
     form.set('h:Auto-Submitted', 'auto-generated');
     let response: Response;
     try {
-      response = await fetcher(url, {
-        method: 'POST',
-        headers: { Authorization: authorization },
-        body: form,
-        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        fetcher,
+        url,
+        {
+          method: 'POST',
+          headers: { Authorization: authorization },
+          body: form,
+        },
+        PROVIDER_TIMEOUT_MS
+      );
     } catch {
       return 'retryable_failure';
     }
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     if (response.ok) return 'sent';
     return response.status === 429 || response.status >= 500
       ? 'retryable_failure'

@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import { UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER } from '@kilocode/uts-contracts';
-import { jwtVerify } from 'jose';
+import {
+  audienceOfScope,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
+} from '@kilocode/uts-contracts';
+import { jwtVerify, SignJWT } from 'jose';
 import {
   createFakeUts,
+  fixtureBrowserMintClaims,
   generateKiloWebTestKey,
   type FakeUts,
   type KiloWebTestKey,
@@ -20,6 +24,7 @@ import {
   endBrowserSession,
   isAppOriginSubmission,
   isBrowserSessionTouchDue,
+  mintFromRequestSession,
   readBrowserSession,
   readBrowserSessionForRequest,
   resetBrowserSessionReadCacheForTest,
@@ -29,6 +34,7 @@ import {
   startBrowserSignIn,
   touchBrowserSession,
   type BrowserSessionSetup,
+  type MintFromRequestSessionInput,
 } from './browser-session';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
@@ -1591,6 +1597,323 @@ describe('readBrowserSessionForRequest', () => {
     expect(await pendingHoldTouch).toEqual({ kind: 'touched' });
     expect((await readBrowserSessionForRequest(setup, fourthCookie)).status).toBe('active');
     expect(readCalls()).toBe(readsBeforeHold + 1);
+  });
+});
+
+describe('browser session token reuse', () => {
+  async function mintFixture() {
+    const { sessionCookie } = await signIn();
+    const read = await readBrowserSession(setup, sessionCookie);
+    if (read.status !== 'active') throw new Error('Expected an active session');
+    const { handle, session } = read;
+    const input = {
+      setup,
+      session: {
+        handle,
+        expiresAt: session.expires_at,
+        generation: 'generation-1',
+        reservationLive: false,
+        sso: null,
+      },
+      userId: session.subject,
+      webSessionId: session.session_id,
+      target: { scope: 'kilo-chat:chat.use' },
+    } satisfies MintFromRequestSessionInput;
+
+    const mint = jest
+      .spyOn(setup.client, 'mintAccountTokenWithDeadline')
+      .mockImplementation(async (_handle, target) => {
+        const exp = Math.floor(Date.now() / 1000) + 600;
+        const token = await signToken(target.scope, exp, target.org, target.cloudSession);
+        return { kind: 'ok', value: { token, sessionDeadline: session.expires_at } };
+      });
+    async function signToken(scope: string, exp: number, org?: string, cloudSession?: string) {
+      return new SignJWT({
+        ...fixtureBrowserMintClaims({
+          scope,
+          aud: audienceOfScope(scope),
+          sid: session.session_id,
+          sub: session.subject,
+          exp,
+        }),
+        ...(org === undefined ? {} : { org }),
+        ...(cloudSession === undefined ? {} : { cloud_session: cloudSession }),
+      })
+        .setProtectedHeader({ alg: 'HS256' })
+        .sign(new Uint8Array(32));
+    }
+    return { input, mint, signToken, sessionCookie, handle };
+  }
+
+  test('coalesces cold requests, then reuses that token until the 30-second boundary', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+    const first = mintFromRequestSession(input);
+    const concurrent = mintFromRequestSession(input);
+    gate.resolve();
+
+    await expect(first).resolves.toMatchObject({ kind: 'issued', token });
+    await expect(concurrent).resolves.toMatchObject({ kind: 'issued', token });
+    clock += BROWSER_SESSION_READ_REUSE_MS - 1;
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    expect(mint).toHaveBeenCalledTimes(1);
+
+    clock += 1;
+    await expect(mintFromRequestSession(input)).resolves.not.toMatchObject({ token });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('an aborted caller cannot cancel the identical mint another caller is waiting on', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    let upstream: AbortSignal | undefined;
+    mint.mockImplementationOnce(async (_handle, _target, signal) => {
+      upstream = signal;
+      signal?.addEventListener('abort', () => gate.resolve(), { once: true });
+      await gate.promise;
+      if (signal?.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+      return { kind: 'ok', value: { token, sessionDeadline: input.session.expiresAt } };
+    });
+    const first = new AbortController();
+    const aborted = mintFromRequestSession({ ...input, signal: first.signal });
+    const waiting = mintFromRequestSession(input);
+    first.abort();
+    try {
+      await expect(aborted).resolves.toEqual({
+        kind: 'retryable',
+        reason: 'timeout',
+        retryAfterSeconds: null,
+      });
+      expect(upstream?.aborted).toBe(false);
+      expect(mint).toHaveBeenCalledTimes(1);
+    } finally {
+      gate.resolve();
+    }
+    await expect(waiting).resolves.toMatchObject({ kind: 'issued', token });
+  });
+
+  test('aborts and retires a shared mint if its last caller cancels', async () => {
+    const { input, mint } = await mintFixture();
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async (_handle, _target, signal) => {
+      signal?.addEventListener('abort', () => gate.resolve(), { once: true });
+      await gate.promise;
+      return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    });
+    const first = new AbortController();
+    const second = new AbortController();
+    const aborted = mintFromRequestSession({ ...input, signal: first.signal });
+    const waiting = mintFromRequestSession({ ...input, signal: second.signal });
+    first.abort();
+    second.abort();
+    await expect(aborted).resolves.toMatchObject({ kind: 'retryable', reason: 'timeout' });
+    await expect(waiting).resolves.toMatchObject({ kind: 'retryable', reason: 'timeout' });
+    try {
+      expect(mint).toHaveBeenCalledTimes(1);
+      expect(mint.mock.calls[0]?.[2]?.aborted).toBe(true);
+    } finally {
+      gate.resolve();
+    }
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued' });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('a rolled-back issuer can issue a token without enabling reuse', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    mint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
+
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test('purges the warm token at the 30-second expiry margin', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    clock = Math.floor(clock / 1000) * 1000;
+    const exp = clock / 1000 + 34;
+    const token = await signToken(input.target.scope, exp);
+    mint.mockResolvedValueOnce({ kind: 'ok', value: { token, sessionDeadline: exp } });
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    clock += 3999;
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    clock += 1;
+    await expect(mintFromRequestSession(input)).resolves.not.toMatchObject({ token });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test.each([
+    'uts:pats.manage',
+    'uts:bot-keys.manage',
+    'uts:keys.revoke-kid',
+    'uts:recovery.clear',
+    'sts:secret-crud',
+    'sts:secret-crud.approve',
+    'internal-read-proxy:staff.manage',
+  ])('does not coalesce or reuse sensitive scope %s', async scope => {
+    const { input, mint } = await mintFixture();
+    const invoke = () => mintFromRequestSession({ ...input, target: { scope } });
+    const [first, second] = await Promise.all([invoke(), invoke()]);
+    expect(first.kind).toBe('issued');
+    expect(second.kind).toBe('issued');
+    expect(first).not.toEqual(second);
+    await expect(invoke()).resolves.toMatchObject({ kind: 'issued' });
+    expect(mint).toHaveBeenCalledTimes(3);
+  });
+
+  test('ignores a warm token when the request carries a confirmation code', async () => {
+    const { input, mint } = await mintFixture();
+    const warm = await mintFromRequestSession(input);
+    const target = { ...input.target, confirmationCode: '' };
+    await expect(mintFromRequestSession({ ...input, target })).resolves.not.toEqual(warm);
+    await expect(mintFromRequestSession({ ...input, target })).resolves.not.toEqual(warm);
+    expect(mint).toHaveBeenCalledTimes(3);
+  });
+
+  test('isolates membership, cloud session and mixed-version deadline requirements', async () => {
+    const { input, mint } = await mintFixture();
+    const org = crypto.randomUUID();
+    const cloudSession = crypto.randomUUID();
+    const target = {
+      scope: 'cloud-agent-next:org-message-result.read',
+      org,
+      cloudSession,
+      inheritedMembership: { source: 'inherited', role: 'owner' },
+    } satisfies MintFromRequestSessionInput['target'];
+    const first = await mintFromRequestSession({ ...input, target });
+    expect(first.kind).toBe('issued');
+    await expect(mintFromRequestSession({ ...input, target })).resolves.toEqual(first);
+
+    await expect(
+      mintFromRequestSession({
+        ...input,
+        target: { ...target, inheritedMembership: { source: 'inherited', role: 'admin' } },
+      })
+    ).resolves.not.toEqual(first);
+    await expect(
+      mintFromRequestSession({ ...input, target: { ...target, cloudSession: crypto.randomUUID() } })
+    ).resolves.not.toEqual(first);
+    await expect(
+      mintFromRequestSession({ ...input, target, requireSessionDeadline: true })
+    ).resolves.not.toEqual(first);
+    expect(mint).toHaveBeenCalledTimes(4);
+  });
+
+  test('bounds the cache even when a session has many distinct keys', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const token = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    mint.mockResolvedValue({
+      kind: 'ok',
+      value: { token, sessionDeadline: input.session.expiresAt },
+    });
+    await mintFromRequestSession(input);
+    for (let index = 0; index < 256; index += 1) {
+      await mintFromRequestSession({
+        ...input,
+        session: { ...input.session, generation: `generation-other-${index}` },
+      });
+    }
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued', token });
+    expect(mint).toHaveBeenCalledTimes(258);
+  });
+
+  test('a cache-only touch from a rolled-back issuer drops every token for the handle', async () => {
+    const { input, mint, handle } = await mintFixture();
+    const variant = { ...input, target: { scope: 'event-service:events.subscribe' } };
+    const [chat, events] = await Promise.all([
+      mintFromRequestSession(input),
+      mintFromRequestSession(variant),
+    ]);
+    expect(chat.kind).toBe('issued');
+    expect(events.kind).toBe('issued');
+    jest.spyOn(setup.client, 'touchSession').mockResolvedValueOnce({
+      kind: 'ok',
+      value: { sessionDeadline: null },
+    });
+    await expect(touchBrowserSession(setup, handle)).resolves.toEqual({ kind: 'touched' });
+    await expect(mintFromRequestSession(input)).resolves.not.toEqual(chat);
+    await expect(mintFromRequestSession(variant)).resolves.not.toEqual(events);
+    expect(mint).toHaveBeenCalledTimes(4);
+  });
+
+  test('a local sign-out invalidates the warm token before the next mint', async () => {
+    const { input, mint, sessionCookie } = await mintFixture();
+    await expect(mintFromRequestSession(input)).resolves.toMatchObject({ kind: 'issued' });
+    await expect(endBrowserSession(setup, sessionCookie, true)).resolves.toMatchObject({
+      kind: 'ended',
+    });
+    mint.mockResolvedValueOnce({ kind: 'invalid_session' });
+    await expect(mintFromRequestSession(input)).resolves.toEqual({ kind: 'invalid_session' });
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
+  test.each(['account_held', 'invalid_session'])(
+    'drops cached tokens immediately when another mint learns %s',
+    async reason => {
+      const { input, mint } = await mintFixture();
+      const warm = await mintFromRequestSession(input);
+      mint.mockResolvedValueOnce(
+        reason === 'account_held'
+          ? { kind: 'retryable', reason, retryAfterSeconds: 2 }
+          : { kind: 'invalid_session' }
+      );
+      const refusal = await mintFromRequestSession({
+        ...input,
+        target: { scope: 'uts:pats.manage' },
+      });
+      expect(refusal.kind).toBe(reason === 'account_held' ? 'retryable' : 'invalid_session');
+      await expect(mintFromRequestSession(input)).resolves.not.toEqual(warm);
+      expect(mint).toHaveBeenCalledTimes(3);
+    }
+  );
+
+  test('shares tokens across module instances and fences a pending mint on an authority epoch bump', async () => {
+    const { input, mint, signToken } = await mintFixture();
+    const warm = await mintFromRequestSession(input);
+    expect(warm.kind).toBe('issued');
+    const variant = { ...input, requireSessionDeadline: true };
+    const pendingToken = await signToken(input.target.scope, Math.floor(clock / 1000) + 600);
+    const gate = Promise.withResolvers<void>();
+    mint.mockImplementationOnce(async () => {
+      await gate.promise;
+      return {
+        kind: 'ok',
+        value: { token: pendingToken, sessionDeadline: input.session.expiresAt },
+      };
+    });
+    const pending = mintFromRequestSession(variant);
+    try {
+      // Model Next route chunks that initialize the same modules separately.
+      await jest.isolateModulesAsync(async () => {
+        const other = await import('./browser-session');
+        await expect(other.mintFromRequestSession(input)).resolves.toEqual(warm);
+        expect(mint).toHaveBeenCalledTimes(2);
+        const config = await import('./browser-session-config');
+        config.bumpBrowserSessionReadEpoch();
+      });
+    } finally {
+      gate.resolve();
+    }
+    await expect(pending).resolves.toMatchObject({ kind: 'retryable' });
+    await expect(mintFromRequestSession(input)).resolves.not.toEqual(warm);
+    await expect(mintFromRequestSession(variant)).resolves.not.toMatchObject({
+      token: pendingToken,
+    });
+    expect(mint).toHaveBeenCalledTimes(4);
+  });
+
+  test('reset clears the token cache even when callers keep their setup', async () => {
+    const { input, mint } = await mintFixture();
+    const first = await mintFromRequestSession(input);
+    resetBrowserSessionReadCacheForTest();
+    await expect(mintFromRequestSession(input)).resolves.not.toEqual(first);
+    expect(mint).toHaveBeenCalledTimes(2);
   });
 });
 

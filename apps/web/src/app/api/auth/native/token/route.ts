@@ -32,6 +32,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, user_auth_provider } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
@@ -222,7 +223,7 @@ async function checkProviderIdentity(
   provider: 'apple' | 'google',
   verified: { sub: string; email: string },
   attempt: AuthAuditAttempt
-): Promise<Response | undefined> {
+): Promise<StepResult<string[]>> {
   attempt.email = verified.email;
   // The domain eligibility and the linked-account lookup are independent
   // reads, so they run in parallel. The provider row and its user load in one
@@ -230,7 +231,15 @@ async function checkProviderIdentity(
   // are evaluated in the original precedence: eligibility refusal or fault
   // first, then the linked lookup, its missing-user fault, and the block.
   const linkedAccount = db
-    .select({ kiloUserId: user_auth_provider.kilo_user_id, user: kilocode_users })
+    .select({
+      kiloUserId: user_auth_provider.kilo_user_id,
+      user: {
+        id: kilocode_users.id,
+        google_user_email: kilocode_users.google_user_email,
+        blocked_at: kilocode_users.blocked_at,
+        blocked_reason: kilocode_users.blocked_reason,
+      },
+    })
     .from(user_auth_provider)
     .leftJoin(kilocode_users, eq(kilocode_users.id, user_auth_provider.kilo_user_id))
     .where(
@@ -249,14 +258,19 @@ async function checkProviderIdentity(
     throw eligibilityResult.reason;
   }
   if (!eligibilityResult.value.ok) {
-    return eligibilityResponse(eligibilityResult.value);
+    return { ok: false, response: eligibilityResponse(eligibilityResult.value) };
   }
   if (linkedResult.status === 'rejected') {
     throw linkedResult.reason;
   }
+  // When the generic check found a normalized match, it can have evaluated
+  // that account's domain rather than the presented one (Gmail/Googlemail).
+  // Only record the presented address when we know it was the policy subject.
+  const presented = verified.email.toLowerCase();
+  const eligibleEmails = eligibilityResult.value.existingUser ? [] : [presented];
   const linked = linkedResult.value[0];
   if (!linked) {
-    return undefined;
+    return { ok: true, value: eligibleEmails };
   }
   const user = linked.user;
   if (!user) {
@@ -265,17 +279,19 @@ async function checkProviderIdentity(
   attempt.userId = user.id;
   attempt.email = user.google_user_email;
   if (isBlockedAccount(user)) {
-    return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+    return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
-  // Exact-address match (case-insensitive) already passed domain/SSO eligibility above;
-  // distinct addresses/domains (e.g. `googlemail.com` vs `gmail.com`) are checked live.
-  if (user.google_user_email.toLowerCase() === verified.email.toLowerCase()) {
-    return undefined;
+  const primary = user.google_user_email.toLowerCase();
+  if (primary !== presented) {
+    const accountEligibility = await checkDomainSignInEligibility(user.google_user_email, {
+      knownExistingUser: { google_user_email: user.google_user_email },
+    });
+    if (!accountEligibility.ok) {
+      return { ok: false, response: eligibilityResponse(accountEligibility) };
+    }
+    eligibleEmails.push(primary);
   }
-  const accountEligibility = await checkDomainSignInEligibility(user.google_user_email, {
-    knownExistingUser: { google_user_email: user.google_user_email },
-  });
-  return accountEligibility.ok ? undefined : eligibilityResponse(accountEligibility);
+  return { ok: true, value: eligibleEmails };
 }
 
 /**
@@ -289,6 +305,7 @@ async function settleNativeSignIn(params: {
   request: Request;
   args: CreateOrUpdateUserArgs;
   autoLinkToExistingUser: boolean;
+  eligibleEmails?: string[];
   admission: VerifyAdmissionOk;
   attempt: AuthAuditAttempt;
 }): Promise<StepResult<SettledSignIn>> {
@@ -316,13 +333,16 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
 
-  // Always evaluate resolved-account eligibility fresh after settlement (passing the already-loaded
-  // user row so the redundant user lookup is skipped while domain/SSO policy is re-checked live).
-  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email, {
-    knownExistingUser: { google_user_email: result.user.google_user_email },
-  });
-  if (!resolvedEligibility.ok) {
-    return { ok: false, response: eligibilityResponse(resolvedEligibility) };
+  // Settlement can resolve a different address. Only reuse eligibility for
+  // an exact address this request already checked, not for normalized aliases.
+  const email = result.user.google_user_email;
+  if (!params.eligibleEmails?.includes(email.toLowerCase())) {
+    const resolvedEligibility = await checkDomainSignInEligibility(email, {
+      knownExistingUser: { google_user_email: email },
+    });
+    if (!resolvedEligibility.ok) {
+      return { ok: false, response: eligibilityResponse(resolvedEligibility) };
+    }
   }
 
   // A key bound to another account cannot sign this one in. Refused before
@@ -355,8 +375,9 @@ async function createNativeSignInSession(params: {
   user: User;
   admission: VerifyAdmissionOk;
   supportsRefresh: boolean | undefined;
+  signingSecret: Promise<string>;
 }): Promise<StepResult<NativeSignInSession>> {
-  const { user, admission, supportsRefresh } = params;
+  const { user, admission, supportsRefresh, signingSecret } = params;
   const userAgent = params.request.headers.get('user-agent') ?? undefined;
   try {
     if (supportsRefresh) {
@@ -364,6 +385,7 @@ async function createNativeSignInSession(params: {
         userAgent,
         user,
         verification: admission,
+        signingSecret,
       });
       return { ok: true, value: { sessionId, credentials } };
     }
@@ -380,6 +402,7 @@ async function createNativeSignInSession(params: {
       userId: user.id,
       userAgent,
       user,
+      signingSecret,
     });
     return { ok: true, value: { sessionId, credentials } };
   }
@@ -403,6 +426,7 @@ async function deliverNativeSignIn(params: {
   created: boolean;
   pendingLinkToken: string | undefined;
   deferredSignInEvent?: SettledSignIn['deferredSignInEvent'];
+  signingSecret: Promise<string>;
 }): Promise<Response> {
   const { request, user, session, created } = params;
   // Emit deferred sign-in analytics after all gates pass.
@@ -426,7 +450,7 @@ async function deliverNativeSignIn(params: {
     const token = await generateApiToken(
       user,
       { deviceSessionId: session.sessionId },
-      { expiresIn: TOKEN_EXPIRY.thirtyDays }
+      { expiresIn: TOKEN_EXPIRY.thirtyDays, secret: await params.signingSecret }
     );
     // The session is committed and the 30-day key signed before this response exists.
     return withCredentialIssuanceReceipt(
@@ -602,16 +626,20 @@ async function runNativeTokenExchange(
     return admission.response;
   }
   const admissionVerification = admission.verification;
+  const nextAuthSecretPromise = readNextAuthSecret();
+  // Refusals do not need a signer. Only credential issuance awaits the
+  // original promise and receives its failure.
+  void nextAuthSecretPromise.catch(() => undefined);
 
   // ── Step 3: Provider identity verification ───────────────────────────────
   switch (data.provider) {
     case 'passkey':
-      return passkeySignIn(request, data, admissionVerification, attempt);
+      return passkeySignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
     case 'email':
-      return emailCodeSignIn(request, data, admissionVerification, attempt);
+      return emailCodeSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
     case 'apple':
     case 'google':
-      return providerSignIn(request, data, admissionVerification, attempt);
+      return providerSignIn(request, data, admissionVerification, attempt, nextAuthSecretPromise);
   }
 }
 
@@ -625,7 +653,8 @@ async function passkeySignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'passkey' }>,
   admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  signingSecret: Promise<string>
 ): Promise<Response> {
   const ticket = await readSignInTicket(data.ticket);
   if (!ticket) {
@@ -669,6 +698,7 @@ async function passkeySignIn(
       userAgent,
       user,
       claim,
+      signingSecret,
     });
     if (created) {
       const { sessionId, ...credentials } = created;
@@ -692,6 +722,7 @@ async function passkeySignIn(
       session,
       created: false,
       pendingLinkToken: data.pendingLinkToken,
+      signingSecret,
     });
   } catch (error) {
     await revokeAbandonedSession(session.sessionId);
@@ -708,18 +739,24 @@ async function emailCodeSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'email' }>,
   admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  signingSecret: Promise<string>
 ): Promise<Response> {
   // The code is bound to the address it was delivered to, so the account is
   // resolved for that same address. An alias of another account's address is
   // a different address: it settles the alias, and the signup rules refuse it
   // when the normalized address is already taken.
-  const existingUser = await findUserBySignInCodeEmail(data.email);
+  attempt.email = data.email;
+  const [reservation, lookup] = await Promise.allSettled([
+    reserveSignInCode(data.email, data.code, data.challengeId),
+    findUserBySignInCodeEmail(data.email),
+  ]);
+  if (reservation.status === 'rejected') throw reservation.reason;
+  const reserveResult = reservation.value;
+  const existingUser = lookup.status === 'fulfilled' ? lookup.value : undefined;
   attempt.userId = existingUser?.id ?? null;
   attempt.email = existingUser?.google_user_email ?? data.email;
-  const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
 
-  const reserveResult = await reserveSignInCode(data.email, data.code, data.challengeId);
   if (reserveResult === 'invalid') {
     return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
   }
@@ -736,6 +773,8 @@ async function emailCodeSignIn(
   let preparedSessionId: string | undefined;
 
   try {
+    if (lookup.status === 'rejected') throw lookup.reason;
+    const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
     const eligibility = existingUser
       ? await checkDomainSignInEligibility(email, {
           knownExistingUser: { google_user_email: existingUser.google_user_email },
@@ -777,6 +816,7 @@ async function emailCodeSignIn(
       user: result.user,
       admission,
       supportsRefresh: data.supportsRefresh,
+      signingSecret,
     });
     if (!created.ok) {
       phase = 'release';
@@ -806,6 +846,7 @@ async function emailCodeSignIn(
       created: result.isNew,
       pendingLinkToken: data.pendingLinkToken,
       deferredSignInEvent: result.deferredSignInEvent,
+      signingSecret,
     });
   } catch (error) {
     // Nothing was delivered, so nothing minted for this request stays usable.
@@ -831,6 +872,7 @@ async function verifyProviderIdentity(
   StepResult<{
     args: CreateOrUpdateUserArgs;
     autoLinkToExistingUser: boolean;
+    eligibleEmails: string[];
   }>
 > {
   if (data.provider === 'apple') {
@@ -838,8 +880,8 @@ async function verifyProviderIdentity(
     const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
     if (!verified.ok) return verified;
     const identity = verified.value;
-    const refused = await checkProviderIdentity('apple', identity, attempt);
-    if (refused) return { ok: false, response: refused };
+    const eligibility = await checkProviderIdentity('apple', identity, attempt);
+    if (!eligibility.ok) return eligibility;
     return {
       ok: true,
       value: {
@@ -854,6 +896,7 @@ async function verifyProviderIdentity(
         },
         // Verified id token enforces email_verified, so the credential proves the email.
         autoLinkToExistingUser: true,
+        eligibleEmails: eligibility.value,
       },
     };
   }
@@ -877,8 +920,8 @@ async function verifyProviderIdentity(
   });
   if (!verified.ok) return verified;
   const identity = verified.value;
-  const refused = await checkProviderIdentity('google', identity, attempt);
-  if (refused) return { ok: false, response: refused };
+  const eligibility = await checkProviderIdentity('google', identity, attempt);
+  if (!eligibility.ok) return eligibility;
   return {
     ok: true,
     value: {
@@ -897,6 +940,7 @@ async function verifyProviderIdentity(
         getDeliveredEmailAddress(identity.email),
         !!identity.hd
       ),
+      eligibleEmails: eligibility.value,
     },
   };
 }
@@ -905,7 +949,8 @@ async function providerSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
   admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  signingSecret: Promise<string>
 ): Promise<Response> {
   const identity = await verifyProviderIdentity(data, attempt);
   if (!identity.ok) {
@@ -930,6 +975,7 @@ async function providerSignIn(
     user: result.user,
     admission,
     supportsRefresh: data.supportsRefresh,
+    signingSecret,
   });
   if (!created.ok) {
     return created.response;
@@ -945,6 +991,7 @@ async function providerSignIn(
       created: result.isNew,
       pendingLinkToken: data.pendingLinkToken,
       deferredSignInEvent: result.deferredSignInEvent,
+      signingSecret,
     });
   } catch (error) {
     await revokeAbandonedSession(created.value.sessionId);

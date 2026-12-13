@@ -48,9 +48,20 @@ export type StsSecretReader = {
  * and one Runtime Cache namespace. `requiredNames` is checked by each reader over that bundle,
  * never by the shared client: two readers of one issuer need different names in full.
  */
-const bundleClients = new Map<string, Secrets>();
+declare global {
+  // Instrumentation and route modules can live in different Next.js bundle layers, each with its
+  // own module-level state: the bundle client map every layer shares lives process-wide, so every
+  // layer reads through one bundle client, one revalidation and one Runtime Cache namespace.
+  var __kilocodeStsSecretBundleClients: Map<string, Secrets> | undefined;
+}
+
+function bundleClientsByIssuer(): Map<string, Secrets> {
+  globalThis.__kilocodeStsSecretBundleClients ??= new Map();
+  return globalThis.__kilocodeStsSecretBundleClients;
+}
 
 function bundleClientFor(issuer: string): Secrets {
+  const bundleClients = bundleClientsByIssuer();
   const held = bundleClients.get(issuer);
   if (held !== undefined) return held;
   const client = createHttpSecrets({
@@ -63,7 +74,7 @@ function bundleClientFor(issuer: string): Secrets {
 
 /** Test-only: forget the memoized clients and deployment identities so a test starts clean. */
 export function resetStsSecretClientsForTest(): void {
-  bundleClients.clear();
+  bundleClientsByIssuer().clear();
   resetDeploymentStsIdentityCacheForTest();
 }
 

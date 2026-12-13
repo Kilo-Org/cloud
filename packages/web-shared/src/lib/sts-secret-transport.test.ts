@@ -617,6 +617,23 @@ describe('installStsSecretRead', () => {
     ).rejects.toMatchObject({ reason: 'missing' });
   });
 
+  it('two bundle-layer module copies share one process bundle client', async () => {
+    setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
+    // One queued bundle answer: a second client would have to fetch again and find none.
+    answer(okBundle({ INTERNAL_API_SECRET: DELIVERED }), 200);
+    await expect(createVercelStsSecretReader()('INTERNAL_API_SECRET')).resolves.toBe(DELIVERED);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // A second module copy (another bundle layer) finds the first copy's client on
+    // `globalThis`: the held bundle answers with no second fetch.
+    jest.resetModules();
+    const second = await import('./sts-secret-transport');
+    await expect(second.createVercelStsSecretReader()('INTERNAL_API_SECRET')).resolves.toBe(
+      DELIVERED
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['a denial', { status: 'denied', reason: 'identity_rejected' } as const, 401, 'denied'],
     ['a secret the policy does not grant', okBundle({ OTHER_SECRET: 'x' }), 200, 'not_granted'],

@@ -118,6 +118,48 @@ function total(results: readonly SharedTokenResult[], key: 'rateLimited' | 'exch
 }
 
 describe('shared exchanged token (D10)', () => {
+  it('shares one cold acquisition between concurrent get() calls on one instance', async () => {
+    const cache = fakeCache();
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const instance = new SharedExchangedToken(cache, {
+      settings: { jitterMs: 1, claim: false },
+    });
+    const [first, second] = await Promise.all([
+      instance.get(BASE_TOKEN, AUDIENCE, exchange),
+      instance.get(BASE_TOKEN, AUDIENCE, exchange),
+    ]);
+    expect(first.status).toBe('ok');
+    expect(second.status).toBe('ok');
+    expect(second.status === 'ok' && first.status === 'ok' && second.token === first.token).toBe(
+      true
+    );
+    // With claim arbitration off, uncoalesced callers would each exchange their own token.
+    expect(calls.attempts).toBe(1);
+  });
+
+  it('peeks for a held token in memory or the cache without exchanging, and stops after a refusal', async () => {
+    const cache = fakeCache();
+    const { calls, exchange } = fakeExchange({ budget: 100 });
+    const settings = { jitterMs: 1, claim: false };
+    const instance = new SharedExchangedToken(cache, { settings });
+
+    expect(await instance.peek(BASE_TOKEN, AUDIENCE)).toBe(false);
+    expect(calls.attempts).toBe(0);
+
+    const acquired = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
+    expect(calls.attempts).toBe(1);
+    const token = acquired.status === 'ok' ? acquired.token : '';
+
+    // A fresh instance sees the cached token through the probe, still without exchanging.
+    const fresh = new SharedExchangedToken(cache, { settings });
+    expect(await fresh.peek(BASE_TOKEN, AUDIENCE)).toBe(true);
+    expect(calls.attempts).toBe(1);
+
+    expect(await fresh.invalidate(token)).toBe(true);
+    expect(await fresh.peek(BASE_TOKEN, AUDIENCE)).toBe(false);
+    expect(calls.attempts).toBe(1);
+  });
+
   it('refuses an exchanged token whose margin the cache write consumed', async () => {
     let nowMs = Date.parse('2026-11-25T01:00:00.000Z');
     // Every cache operation settles at once; the token write below is the only slow step.
@@ -696,18 +738,22 @@ describe('shared exchanged token (D10)', () => {
       };
       const { calls, exchange } = fakeExchange({ budget: 100 });
       const settings = { jitterMs: 1, claim: false };
-      await new SharedExchangedToken(cache, { settings }).get(BASE_TOKEN, AUDIENCE, exchange);
+      const seeded = await new SharedExchangedToken(cache, { settings }).get(
+        BASE_TOKEN,
+        AUDIENCE,
+        exchange
+      );
+      const refused = seeded.status === 'ok' ? seeded.token : '';
       const instance = new SharedExchangedToken(cache, { settings });
 
       // Capture the old token from cache BEFORE invalidation, then hold its delivery until after
-      // the replacement lands so the stale value genuinely arrives late.
+      // the replacement lands so the stale value genuinely arrives late. Use peek() to populate
+      // instance memory without joining slowRead's coalesced cold acquisition.
       captureNext = true;
       const slowRead = instance.get(BASE_TOKEN, AUDIENCE, exchange);
       await until(() => captured);
 
-      const first = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
-      expect(first).toMatchObject({ status: 'ok', report: { source: 'cache' } });
-      const refused = first.status === 'ok' ? first.token : '';
+      expect(await instance.peek(BASE_TOKEN, AUDIENCE)).toBe(true);
       expect(await instance.invalidate(refused)).toBe(true);
       const fresh = await instance.get(BASE_TOKEN, AUDIENCE, exchange);
       expect(fresh).toMatchObject({ status: 'ok', report: { source: 'exchanged' } });

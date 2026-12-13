@@ -1,5 +1,6 @@
 import { Buffer } from 'node:buffer';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
@@ -129,7 +130,19 @@ export class R2Client {
   ): Promise<Result | InternalReadProxyServiceError> {
     const timeoutMs = Math.min(MAX_UPSTREAM_TIMEOUT_MS, deadlineMs - Date.now() - 1);
     if (timeoutMs <= 0) return { status: 'timeout' };
-    const signal = AbortSignal.timeout(timeoutMs);
+    return await withTimeoutSignal(timeoutMs, signal =>
+      this.requestWithSignal(url, method, deadlineMs, read, range, signal)
+    );
+  }
+
+  private async requestWithSignal<Result>(
+    url: string | URL,
+    method: 'GET' | 'HEAD',
+    deadlineMs: number,
+    read: (response: Response) => Promise<Result> | Result,
+    range: string | undefined,
+    signal: AbortSignal
+  ): Promise<Result | InternalReadProxyServiceError> {
     try {
       const signed = await this.signer.sign(url.toString(), {
         method,

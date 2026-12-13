@@ -685,8 +685,9 @@ export async function createDeviceSessionWithAttestedKey(params: {
   userAgent?: string;
   user: User;
   verification: VerifyAdmissionOk;
+  signingSecret?: Promise<string>;
 }): Promise<SessionCredentialPair & { sessionId: string }> {
-  const secret = await readNextAuthSecret();
+  const secret = await (params.signingSecret ?? readNextAuthSecret());
   const { credentials, evictedSessionIds } = await db.transaction(async tx => {
     await persistAttestedKey(params.user.id, params.verification, tx);
 
@@ -708,6 +709,14 @@ export async function createDeviceSessionWithAttestedKey(params: {
   return credentials;
 }
 
+type DeviceSessionCredentialInput = {
+  userId: string;
+  userAgent?: string;
+  user: User;
+  deviceAuthRequestId?: string;
+  signingSecret?: Promise<string>;
+};
+
 /**
  * Create a device session and mint its credential pair in a single transaction.
  *
@@ -723,26 +732,14 @@ export async function createDeviceSessionWithAttestedKey(params: {
  *
  * Returns the session ID and credential pair, or `null` for a lost claim.
  */
-export async function createDeviceSessionWithCredentials(params: {
-  userId: string;
-  userAgent?: string;
-  user: User;
-  deviceAuthRequestId?: string;
-}): Promise<SessionCredentialPair & { sessionId: string }>;
-export async function createDeviceSessionWithCredentials(params: {
-  userId: string;
-  userAgent?: string;
-  user: User;
-  deviceAuthRequestId?: string;
-  claim: DeviceSessionClaim;
-}): Promise<(SessionCredentialPair & { sessionId: string }) | null>;
 export async function createDeviceSessionWithCredentials(
-  params: {
-    userId: string;
-    userAgent?: string;
-    user: User;
-    deviceAuthRequestId?: string;
-  } & { claim?: DeviceSessionClaim }
+  params: DeviceSessionCredentialInput
+): Promise<SessionCredentialPair & { sessionId: string }>;
+export async function createDeviceSessionWithCredentials(
+  params: DeviceSessionCredentialInput & { claim: DeviceSessionClaim }
+): Promise<(SessionCredentialPair & { sessionId: string }) | null>;
+export async function createDeviceSessionWithCredentials(
+  params: DeviceSessionCredentialInput & { claim?: DeviceSessionClaim }
 ): Promise<(SessionCredentialPair & { sessionId: string }) | null> {
   // Both locals are assigned by the transaction, whose only early exit is a
   // throw; the catch returns before the locals are read.
@@ -750,11 +747,14 @@ export async function createDeviceSessionWithCredentials(
   let evictedSessionIds!: string[];
   // Prefetch outside the transaction so STS revalidation never holds row locks, while deferring
   // any error until after `runSessionClaim` so a lost claim still returns `null` (401).
-  const prefetchedSecret: { ok: true; value: string } | { ok: false; error: unknown } =
-    await readNextAuthSecret().then(
-      value => ({ ok: true as const, value }),
-      error => ({ ok: false as const, error })
-    );
+  type PrefetchedSecret = { ok: true; value: string } | { ok: false; error: unknown };
+  const prefetchedSecret = await (params.signingSecret ?? readNextAuthSecret()).then<
+    PrefetchedSecret,
+    PrefetchedSecret
+  >(
+    value => ({ ok: true, value }),
+    error => ({ ok: false, error })
+  );
   try {
     ({ credentials, evictedSessionIds } = await db.transaction(async tx => {
       const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {

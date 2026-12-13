@@ -24,10 +24,14 @@ import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
   feedCacheKey,
+  getHeldList,
   hasHeldList,
+  inlineHeldListBytes,
+  HTTPS_MAX_HELD_LIST_BYTES,
   resetFeedFailures,
   serveHead,
   serveList,
+  type HeadRead,
 } from '../../src/revocation';
 import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
 
@@ -425,6 +429,115 @@ describe('combined head and list', () => {
     } finally {
       listHash = previousHash;
     }
+  });
+});
+
+describe('inline held list beside a FeedReader head', () => {
+  const OTHER_HASH = 'A'.repeat(43);
+
+  function reader(reads: FeedReadsBinding) {
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'kilo-mcp' } });
+    const feed = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: reads,
+      CF_VERSION_METADATA: VERSION,
+    });
+    return { ctx, feed };
+  }
+
+  it('answers the exact legacy head-only shape when no held hash is asked', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    const answer = await readerHead(feed);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    expect(reads.calls).toEqual(['head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  async function readerHead(feed: FeedReader) {
+    const answer = await feed.head();
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    return answer;
+  }
+
+  it('carries the L1 list inline when the held hash differs, with no list read', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    // Priming through a list read is what puts the verified bytes in the isolate L1.
+    expect(await feed.list(listHash)).toMatchObject({ status: 'ok' });
+    const answer = await feed.head({ heldListHash: OTHER_HASH });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    if (answer.list === undefined) throw new Error('no inline list');
+    expect(new TextDecoder().decode(answer.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['list 0', 'head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('omits the inline list when the held hash is the head list hash', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    expect(await feed.list(listHash)).toMatchObject({ status: 'ok' });
+    const answer = await feed.head({ heldListHash: listHash });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    expect(reads.calls).toEqual(['list 0', 'head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('omits the inline list and reads no list when the list is not held locally', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    const answer = await feed.head({ heldListHash: OTHER_HASH });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    expect(reads.calls).toEqual(['head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('answers head-only for a malformed held hash even when the list is held', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    expect(await feed.list(listHash)).toMatchObject({ status: 'ok' });
+    const answer = await feed.head({ heldListHash: 'not-a-hash' });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('selects inline bytes from the head read, the L1, and never past the cap', async () => {
+    const headRead = (listBytes: Uint8Array<ArrayBuffer>): HeadRead => ({
+      status: 'ok',
+      head: 'a.b.c',
+      listHash,
+      issuedAt: nowSeconds(),
+      listBytes,
+    });
+    const atCap = new Uint8Array(HTTPS_MAX_HELD_LIST_BYTES);
+    const overCap = new Uint8Array(HTTPS_MAX_HELD_LIST_BYTES + 1);
+    // Bytes the head read brought ride along when the held hash differs, at the cap exactly.
+    expect(inlineHeldListBytes(config, headRead(atCap), OTHER_HASH)).toBe(atCap);
+    // Nothing rides when nothing was asked, the hash matches, or the bytes pass the cap.
+    expect(inlineHeldListBytes(config, headRead(atCap), undefined)).toBeUndefined();
+    expect(inlineHeldListBytes(config, headRead(atCap), listHash)).toBeUndefined();
+    expect(inlineHeldListBytes(config, headRead(overCap), OTHER_HASH)).toBeUndefined();
+    expect(inlineHeldListBytes(config, { status: 'unavailable' }, OTHER_HASH)).toBeUndefined();
+    // Without head-read bytes the L1 copy answers, and an unknown hash answers nothing.
+    expect(getHeldList(config, listHash)).toBeNull();
+    const reads = feedReads([], [okList]);
+    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    const held = getHeldList(config, listHash);
+    if (held === null) throw new Error('no held list');
+    expect(new TextDecoder().decode(held)).toBe(LIST);
+    expect(inlineHeldListBytes(config, headRead(overCap), OTHER_HASH)).toBeUndefined();
+    const headOnly: HeadRead = {
+      status: 'ok',
+      head: 'a.b.c',
+      listHash,
+      issuedAt: nowSeconds(),
+    };
+    expect(inlineHeldListBytes(config, headOnly, OTHER_HASH)).toBe(held);
+    expect(getHeldList(config, OTHER_HASH)).toBeNull();
   });
 });
 

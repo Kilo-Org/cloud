@@ -94,45 +94,54 @@ async function postProxy(args: {
   timeoutMs: number;
   deadlineMs?: number;
 }): Promise<InternalReadProxyManageResult> {
-  let response: Response;
+  // A native timeout signal cannot be cancelled and would pin its timer for the full bound
+  // after a fast answer; a controller cleared in `finally` (after the fetch AND the body
+  // read below) releases it as soon as the response settles.
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), args.timeoutMs);
   try {
-    response = await fetch(`${args.origin}${args.path}`, {
-      method: 'POST',
-      headers: { ...args.headers, 'content-type': 'application/json' },
-      body: JSON.stringify(args.body),
-      redirect: 'manual',
-      signal: AbortSignal.timeout(args.timeoutMs),
-    });
-  } catch {
-    if (args.deadlineMs !== undefined && Date.now() >= args.deadlineMs) {
-      throw new InternalReadProxyDeadlineExceededError();
+    let response: Response;
+    try {
+      response = await fetch(`${args.origin}${args.path}`, {
+        method: 'POST',
+        headers: { ...args.headers, 'content-type': 'application/json' },
+        body: JSON.stringify(args.body),
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+    } catch {
+      if (args.deadlineMs !== undefined && Date.now() >= args.deadlineMs) {
+        throw new InternalReadProxyDeadlineExceededError();
+      }
+      throw new InternalReadProxyClientError(
+        503,
+        'unavailable',
+        'upstream',
+        'Failed to reach internal-read-proxy'
+      );
     }
-    throw new InternalReadProxyClientError(
-      503,
-      'unavailable',
-      'upstream',
-      'Failed to reach internal-read-proxy'
-    );
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => undefined);
+      throw new InternalReadProxyClientError(502, 'unexpected_redirect', 'upstream');
+    }
+    const json: unknown = await response.json().catch(() => null);
+    const parsed = InternalReadProxyManageResultSchema.safeParse(json);
+    if (
+      !parsed.success ||
+      (response.status >= 500 &&
+        parsed.data.status !== 'unavailable' &&
+        parsed.data.status !== 'not_configured')
+    ) {
+      throw new InternalReadProxyClientError(
+        response.status < 400 ? 502 : response.status,
+        response.status === 503 ? 'unavailable' : 'unexpected_response',
+        'upstream'
+      );
+    }
+    return parsed.data;
+  } finally {
+    clearTimeout(timer);
   }
-  if (response.status >= 300 && response.status < 400) {
-    void response.body?.cancel().catch(() => undefined);
-    throw new InternalReadProxyClientError(502, 'unexpected_redirect', 'upstream');
-  }
-  const json: unknown = await response.json().catch(() => null);
-  const parsed = InternalReadProxyManageResultSchema.safeParse(json);
-  if (
-    !parsed.success ||
-    (response.status >= 500 &&
-      parsed.data.status !== 'unavailable' &&
-      parsed.data.status !== 'not_configured')
-  ) {
-    throw new InternalReadProxyClientError(
-      response.status < 400 ? 502 : response.status,
-      response.status === 503 ? 'unavailable' : 'unexpected_response',
-      'upstream'
-    );
-  }
-  return parsed.data;
 }
 
 async function postManage(

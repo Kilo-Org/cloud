@@ -8,7 +8,10 @@ import {
 } from '@kilocode/service-token-client';
 import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
-import { deploymentStsIdentity } from './sts-deployment-identity';
+import {
+  deploymentStsIdentity,
+  resetDeploymentStsIdentityCacheForTest,
+} from './sts-deployment-identity';
 import { localStsIssuerOf } from './sts-deployment';
 
 /**
@@ -19,9 +22,20 @@ import { localStsIssuerOf } from './sts-deployment';
  * sender's STS mode, so a deployment on its legacy credential never loads the client or the Vercel
  * OIDC exchange.
  */
-const clients = new Map<string, HeldServiceTokens>();
+declare global {
+  // Instrumentation and route modules can live in different Next.js bundle layers, each with its
+  // own module-level state: the client map every layer shares lives process-wide, so a token one
+  // layer minted is the token the others serve instead of a second client minting its own.
+  var __kilocodeStsServiceTokenClients: Map<string, HeldServiceTokens> | undefined;
+}
+
+function clientsByIssuer(): Map<string, HeldServiceTokens> {
+  globalThis.__kilocodeStsServiceTokenClients ??= new Map();
+  return globalThis.__kilocodeStsServiceTokenClients;
+}
 
 function clientFor(issuer: string): HeldServiceTokens {
+  const clients = clientsByIssuer();
   const held = clients.get(issuer);
   if (held !== undefined) return held;
   const client = createHttpServiceTokens({
@@ -30,6 +44,12 @@ function clientFor(issuer: string): HeldServiceTokens {
   });
   clients.set(issuer, client);
   return client;
+}
+
+/** Test-only: forget the memoized clients and deployment identities so a test starts clean. */
+export function resetStsServiceTokenClientsForTest(): void {
+  clientsByIssuer().clear();
+  resetDeploymentStsIdentityCacheForTest();
 }
 
 /**

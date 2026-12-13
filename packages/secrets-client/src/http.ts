@@ -29,6 +29,19 @@ import type { Secrets } from './types';
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
 const IDENTITY_PURPOSE = 'a bundle read';
 
+/**
+ * A deadline signal the caller can clear: the timer is released once the fetch settles instead
+ * of living to the deadline as `AbortSignal.timeout` would.
+ */
+function clearableTimeout(ms: number): { signal: AbortSignal; clear: () => void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(0, ms));
+  return {
+    signal: controller.signal,
+    clear: () => clearTimeout(timer),
+  };
+}
+
 export type HttpSecretsOptions = {
   /** Base URL of the STS Worker, for example `https://sts.kiloapps.io`. */
   stsUrl: string;
@@ -105,6 +118,7 @@ async function postBundle(
   if (request.ifNoneMatch !== undefined) headers['If-None-Match'] = request.ifNoneMatch;
 
   let response: Response;
+  const timeout = clearableTimeout(deadline - Date.now());
   try {
     response = await fetchFn(url, {
       method: 'POST',
@@ -112,7 +126,7 @@ async function postBundle(
       body: JSON.stringify(request),
       // The request carries the identity token: a redirect is never followed, it fails the attempt.
       redirect: 'manual',
-      signal: AbortSignal.timeout(Math.max(0, deadline - Date.now())),
+      signal: timeout.signal,
     });
   } catch (cause) {
     throw new StsTransportError(
@@ -120,6 +134,8 @@ async function postBundle(
       'the STS bundle request failed',
       { cause }
     );
+  } finally {
+    timeout.clear();
   }
   return bundleResultFor(response);
 }

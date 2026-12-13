@@ -141,6 +141,17 @@ describe('createHttpSecrets', () => {
     expect(init?.body).toBe('{}');
   });
 
+  it('clears the bundle request timeout once the fetch settles', async () => {
+    const { fetchFn, secrets } = withToken([json(ok())]);
+
+    expect(await secrets.get(SECRET)).toBe('ae-token');
+    const init = fetchFn.mock.calls[0]?.[1];
+    expect(init?.signal).toBeInstanceOf(AbortSignal);
+    // Past the whole first-load deadline: a cleared timer never aborts the settled signal.
+    await advance(26);
+    expect(init?.signal?.aborted).toBe(false);
+  });
+
   it('sends If-None-Match and reads the stale flag and fetch time of a 304', async () => {
     const { fetchFn, secrets } = withToken([
       json(ok()),

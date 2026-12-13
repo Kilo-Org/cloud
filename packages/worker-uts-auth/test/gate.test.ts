@@ -101,6 +101,17 @@ describe('bearer family', () => {
     const eddsaWithoutType = `${btoa(JSON.stringify({ alg: 'EdDSA' }))}.e30.c2ln`;
     expect(userBearerFamily(eddsaWithoutType)).toBe('legacy');
   });
+
+  it('reads no family from a header that is not valid UTF-8, and stays stateless after it', async () => {
+    const fixture = await createUtsFixture();
+    const utsToken = await read(fixture);
+    // `_w` is the single byte 0xFF: the fatal shared decoder refuses it, so the family is
+    // legacy, and the next whole-buffer decode still reads a real header.
+    expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(utsToken)).toBe('uts');
+    expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(utsToken)).toBe('uts');
+  });
 });
 
 describe('authorization length', () => {

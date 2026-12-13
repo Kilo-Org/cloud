@@ -6,6 +6,7 @@ import type {
   FeedReaderList,
 } from '@kilocode/uts-contracts';
 import {
+  FeedListHashSchema,
   WidgetGrantRevocationsSchema,
   WidgetGrantStatusOptionsSchema,
   WidgetGrantStatusSidsSchema,
@@ -15,7 +16,7 @@ import { z } from 'zod';
 import { serveBootstrap } from './bootstrap';
 import { readConfig, type Env } from './env';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
-import { FEED_RETRY_AFTER_SECONDS, serveHead, serveList } from './revocation';
+import { FEED_RETRY_AFTER_SECONDS, inlineHeldListBytes, serveHead, serveList } from './revocation';
 import { timedRpcCall } from './rpc';
 
 /**
@@ -120,6 +121,17 @@ function askedForIncompleteSigners(options: unknown): boolean {
 }
 
 /**
+ * The held list hash a `head` call asked with, when it is a well-formed list hash. The request
+ * crosses a deploy boundary, so a missing or malformed value answers head-only: an answer
+ * without the inline list is what every earlier reader release parses.
+ */
+const HeldListHashOptionsSchema = z.object({ heldListHash: FeedListHashSchema.optional() });
+
+function askedHeldListHash(options: unknown): string | undefined {
+  return HeldListHashOptionsSchema.safeParse(options).data?.heldListHash;
+}
+
+/**
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
  * (`UTS_FEED_READER_ENTRYPOINT`), the transport of `feedReaderSources` in
  * `@kilocode/uts-contracts`. Every caller must name itself; production restricts that name to
@@ -163,10 +175,19 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     return await readerJwks(this.env, this.ctx, askedForIncompleteSigners(options));
   }
 
-  async head(): Promise<FeedReaderHead> {
+  async head(options?: unknown): Promise<FeedReaderHead> {
     if (!this.#admitted('head')) return { status: 'refused' };
-    const read = await serveHead(this.env.UTS_FEED_READS, readConfig(this.env), this.ctx);
-    return read.status === 'ok' ? { status: 'ok', head: read.head } : UNAVAILABLE;
+    const config = readConfig(this.env);
+    const read = await serveHead(this.env.UTS_FEED_READS, config, this.ctx);
+    if (read.status !== 'ok') return UNAVAILABLE;
+    // The changed list rides beside the head only for a caller that named the list it
+    // holds and only from bytes this isolate already holds verified: no list read happens
+    // here, so a caller that asked for nothing, or against an earlier verifier that never
+    // asks, receives the exact head-only answer it always has.
+    const list = inlineHeldListBytes(config, read, askedHeldListHash(options));
+    return list === undefined
+      ? { status: 'ok', head: read.head }
+      : { status: 'ok', head: read.head, list };
   }
 
   async list(listHash: unknown): Promise<FeedReaderList> {

@@ -575,27 +575,20 @@ describe('Analytics Engine data plane', () => {
   });
 
   it('returns 408 when the upstream deadline aborts a pending response read', async () => {
-    const deadline = new AbortController();
     const deadlineError = new DOMException('deadline', 'TimeoutError');
-    const timeoutMs = 1_731;
-    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-    const timeout = vi
-      .spyOn(AbortSignal, 'timeout')
-      .mockImplementation(ms => (ms === timeoutMs ? deadline.signal : nativeTimeout(ms)));
+    const timeoutMs = 1_000;
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
     const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
       expect(url).toBe(AE_SQL_URL);
       const signal = init?.signal;
-      if (signal !== deadline.signal) throw new Error('expected the upstream deadline signal');
+      expect(signal).toBeInstanceOf(AbortSignal);
       return new Response(
         new ReadableStream(
           {
             start(controller) {
-              signal.addEventListener('abort', () => controller.error(deadlineError), {
+              signal?.addEventListener('abort', () => controller.error(deadlineError), {
                 once: true,
               });
-            },
-            pull() {
-              deadline.abort(deadlineError);
             },
           },
           { highWaterMark: 0 }
@@ -604,7 +597,8 @@ describe('Analytics Engine data plane', () => {
     });
     try {
       const result = await query({ sql: VALID_SQL, timeoutMs }, fetchImpl);
-      expect(timeout).toHaveBeenCalledWith(timeoutMs);
+      // The clearable controller signal replaced the native timeout signal for this bound.
+      expect(timeout).not.toHaveBeenCalledWith(timeoutMs);
       expect(result.status).toBe(408);
       expect(result.body).toEqual({ status: 'timeout' });
     } finally {

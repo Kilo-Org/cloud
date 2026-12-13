@@ -3,6 +3,7 @@ import {
   InternalReadProxyAeColumnSchema,
   InternalReadProxyAeSqlRequestSchema,
 } from '@kilocode/sts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import {
   compactRouteOutput,
@@ -114,8 +115,19 @@ async function executeQuery(
   const startedAt = Date.now();
   const timeoutMs = Math.min(body.timeoutMs ?? DEFAULT_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' });
-  const deadlineMs = startedAt + timeoutMs;
-  const signal = AbortSignal.timeout(timeoutMs);
+  return await withTimeoutSignal(timeoutMs, signal =>
+    executeQueryWithSignal(body, token, fetchImpl, startedAt, startedAt + timeoutMs, signal)
+  );
+}
+
+async function executeQueryWithSignal(
+  body: GuardedRequest,
+  token: string,
+  fetchImpl: typeof fetch,
+  startedAt: number,
+  deadlineMs: number,
+  signal: AbortSignal
+): Promise<RouteExecutionOutput> {
   const maxRows = body.maxRows ?? 1_000;
   const redactMemo = new Map<string, string>();
   try {

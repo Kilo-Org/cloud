@@ -176,8 +176,12 @@ describe('drainPendingReadProxyRevocations', () => {
     expect(mockStalledQueries.value).toBe(1);
   });
 
-  it('delivers distinct subjects concurrently, keeps per-subject order, and persists one batched delivered_at update', async () => {
-    mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'), row('a2', 'user-a'));
+  it('delivers distinct subjects concurrently, coalesces one subject to its highest generation, and persists one batched delivered_at update', async () => {
+    mockPendingRows.push(
+      row('a1', 'user-a', { target_generation: 2 }),
+      row('b1', 'user-b'),
+      row('a2', 'user-a', { target_generation: 5 })
+    );
     const events: string[] = [];
     let inFlight = 0;
     let maxInFlight = 0;
@@ -205,10 +209,15 @@ describe('drainPendingReadProxyRevocations', () => {
       totalMs: expect.any(Number),
     });
 
-    expect(mockRevokeSubject).toHaveBeenCalledTimes(3);
-    // Distinct subjects overlapped; subject A's second row waited for its first.
+    // Subject A coalesced to one call carrying its highest generation (5 -> maxGeneration 4);
+    // subject B delivered in parallel, so the drain made two proxy calls for three rows.
+    expect(mockRevokeSubject).toHaveBeenCalledTimes(2);
+    expect(mockRevokeSubject).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 'a2', subject: 'user-a', maxGeneration: 4 }),
+      {}
+    );
+    expect(events).not.toContain('start:a1');
     expect(maxInFlight).toBeGreaterThan(1);
-    expect(events.indexOf('start:a2')).toBeGreaterThan(events.indexOf('end:a1'));
     // One batched delivered_at UPDATE for the whole batch, no per-row updates.
     expect(mockUpdateSets).toHaveLength(1);
     expect(mockUpdateSets[0]).toMatchObject({ last_error: null });
@@ -325,6 +334,64 @@ describe('drainPendingReadProxyRevocations', () => {
       'proxy unavailable',
       'sts down',
     ]);
+  });
+
+  it('coalesces five generations for one subject into one call and marks all five rows delivered', async () => {
+    mockPendingRows.push(
+      row('r1', 'user-a', { target_generation: 1, reason: 'permission_revoked' }),
+      row('r2', 'user-a', { target_generation: 2, reason: 'admin_demoted' }),
+      row('r3', 'user-a', { target_generation: 3, reason: 'permission_revoked' }),
+      row('r4', 'user-a', { target_generation: 4, reason: 'account_blocked' }),
+      row('r5', 'user-a', { target_generation: 5, reason: 'account_deleted' })
+    );
+
+    await expect(drainPendingReadProxyRevocations(20)).resolves.toMatchObject({
+      attempted: 5,
+      delivered: 5,
+      failed: 0,
+    });
+
+    // One proxy call, carrying the highest generation row's id and reason (5 -> maxGeneration 4).
+    expect(mockRevokeSubject).toHaveBeenCalledTimes(1);
+    expect(mockRevokeSubject).toHaveBeenCalledWith(
+      { operationId: 'r5', subject: 'user-a', maxGeneration: 4, reason: 'account_deleted' },
+      {}
+    );
+    // delivered === 5 above proves all five ids rode the single batched delivered UPDATE.
+    expect(mockUpdateSets).toHaveLength(1);
+    expect(mockUpdateSets[0]).toMatchObject({ last_error: null });
+    expect(typeof mockUpdateSets[0]?.delivered_at).toBe('string');
+    expect(mockUpdateSets[0]).toHaveProperty('attempt_count');
+  });
+
+  it('coalesces five generations for one subject into one failed call and marks none delivered', async () => {
+    mockPendingRows.push(
+      row('r1', 'user-a', { target_generation: 1 }),
+      row('r2', 'user-a', { target_generation: 2 }),
+      row('r3', 'user-a', { target_generation: 3 }),
+      row('r4', 'user-a', { target_generation: 4 }),
+      row('r5', 'user-a', { target_generation: 5 })
+    );
+    mockRevokeSubject.mockResolvedValue({ status: 'unavailable' });
+
+    await expect(drainPendingReadProxyRevocations(20)).resolves.toMatchObject({
+      attempted: 5,
+      delivered: 0,
+      failed: 5,
+    });
+
+    expect(mockRevokeSubject).toHaveBeenCalledTimes(1);
+    expect(mockRevokeSubject).toHaveBeenCalledWith(
+      expect.objectContaining({ operationId: 'r5', subject: 'user-a', maxGeneration: 4 }),
+      {}
+    );
+    // Every covered row stays pending behind one batched failed UPDATE; no delivered write ran.
+    const deliveredUpdates = mockUpdateSets.filter(set => 'delivered_at' in set);
+    const failureUpdates = mockUpdateSets.filter(set => !('delivered_at' in set));
+    expect(deliveredUpdates).toHaveLength(0);
+    expect(failureUpdates).toHaveLength(1);
+    expect(failureUpdates[0]).toMatchObject({ last_error: 'unavailable' });
+    expect(failureUpdates[0]).toHaveProperty('attempt_count');
   });
 
   it('leaves rows untouched when delivery throws deadline-exceeded', async () => {

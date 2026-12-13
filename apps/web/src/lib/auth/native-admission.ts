@@ -454,7 +454,10 @@ async function verifyAppleAdmission(
   }
 
   if (kind === 'attestation') {
-    // First-time attestation: verify and extract public key
+    // Start the lazy query before crypto. An invalid attestation still answers
+    // before an ownership lookup failure, and never needs the lookup result.
+    const existingKey = findAttestedKey(db, keyId, 'ios').then(key => key);
+    void existingKey.catch(() => undefined);
     const result = await verifyAppleAttestation(payload, challenge, keyId);
 
     if (!result.ok) {
@@ -473,16 +476,12 @@ async function verifyAppleAdmission(
       };
     }
 
-    // Check whether this keyId already exists — the caller uses this for
-    // preflight ownership checks before committing a sign-in code.
-    const existingKey = await findAttestedKey(db, keyId, 'ios');
-
     return {
       ok: true,
       platform: 'ios',
       keyId,
       publicKey: result.publicKeySpkiBase64,
-      existingKeyUserId: existingKey?.kilo_user_id,
+      existingKeyUserId: (await existingKey)?.kilo_user_id,
     };
   }
 

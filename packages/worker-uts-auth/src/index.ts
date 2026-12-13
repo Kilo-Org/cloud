@@ -38,12 +38,16 @@ import {
 /** The verified claims of a UTS access token. */
 export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_token' }>['claims'];
 
+/**
+ * Decodes whole buffers only, which is stateless, so one decoder serves every call: a streaming
+ * decode would carry state between calls and must never reuse this one.
+ */
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
 function base64UrlJson(segment: string): unknown {
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
   try {
-    return JSON.parse(
-      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(decodeBase64Url(segment))
-    );
+    return JSON.parse(UTF8_DECODER.decode(decodeBase64Url(segment)));
   } catch {
     return null;
   }

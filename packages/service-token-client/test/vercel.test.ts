@@ -115,6 +115,95 @@ describe('vercelIdentity', () => {
     }
   });
 
+  it('shares one cold acquisition between concurrent callers instead of exchanging twice', async () => {
+    const exp = nowSeconds() + 7200;
+    const exchanged = unsignedJwt({ ...DEPLOYMENT, aud: STS, act: ACT, iat: nowSeconds(), exp });
+    const gate = Promise.withResolvers<void>();
+    let exchanges = 0;
+    const exchange: Exchange = async () => {
+      exchanges += 1;
+      await gate.promise;
+      return { kind: 'token', token: exchanged };
+    };
+    const identity = vercelIdentity({
+      stsAudience: STS,
+      cache: memoryCache(),
+      getBaseToken: async () =>
+        unsignedJwt({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 }),
+      exchange,
+      // Without claim arbitration both callers would exchange on their own: coalescing is what
+      // brings the cold wave down to one exchange.
+      settings: { claim: false, jitterMs: 1, settleMs: 1 },
+    });
+
+    const first = identity();
+    const second = identity();
+    await vi.waitFor(() => expect(exchanges).toBe(1));
+    gate.resolve();
+    expect(await first).toBe(exchanged);
+    expect(await second).toBe(exchanged);
+    expect(exchanges).toBe(1);
+    // The pending entry cleared on settle: a later call reads memory and still exchanges never.
+    expect(await identity()).toBe(exchanged);
+    expect(exchanges).toBe(1);
+  });
+
+  it('stops sharing an acquisition once its identity is refused', async () => {
+    const exp = nowSeconds() + 7200;
+    const tokenFor = (n: number) =>
+      unsignedJwt({ ...DEPLOYMENT, aud: STS, act: ACT, iat: 1_700_000_000, exp, n });
+    const gate = Promise.withResolvers<void>();
+    let exchanges = 0;
+    const exchange: Exchange = async () => {
+      exchanges += 1;
+      const token = tokenFor(exchanges);
+      if (exchanges === 1) await gate.promise;
+      return { kind: 'token', token };
+    };
+    const identity = vercelIdentity({
+      stsAudience: STS,
+      cache: memoryCache(),
+      getBaseToken: async () =>
+        unsignedJwt({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 }),
+      exchange,
+      settings: { claim: false, jitterMs: 1, settleMs: 1 },
+    });
+
+    const shared1 = identity();
+    const shared2 = identity();
+    await vi.waitFor(() => expect(exchanges).toBe(1));
+    // STS refuses the identity the pending acquisition will produce: a caller after the refusal
+    // must not join it, so it starts its own acquisition (a second exchange).
+    await identity.invalidate?.(tokenFor(1));
+    const afterRefusal = identity();
+    await vi.waitFor(() => expect(exchanges).toBe(2));
+    gate.resolve();
+    expect(await shared1).toBe(tokenFor(1));
+    expect(await shared2).toBe(tokenFor(1));
+    expect(await afterRefusal).toBe(tokenFor(2));
+    expect(exchanges).toBe(2);
+  });
+
+  it('probes for a held exchanged token without exchanging', async () => {
+    const { exchange, calls } = exchangeLikeVercel();
+    const identity = vercelIdentity({
+      stsAudience: STS,
+      cache: memoryCache(),
+      getBaseToken: async () =>
+        unsignedJwt({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 }),
+      exchange,
+      settings: { claim: false, jitterMs: 1, settleMs: 1 },
+    });
+
+    expect(await identity.isExchangedTokenHeld()).toBe(false);
+    expect(calls).toEqual([]);
+    await identity();
+    expect(calls).toEqual([STS]);
+    expect(await identity.isExchangedTokenHeld()).toBe(true);
+    // The probe read memory/the cache only: still exactly one exchange.
+    expect(calls).toEqual([STS]);
+  });
+
   it('fails the call with the algorithm detail, never a token', async () => {
     const identity = vercelIdentity({
       stsAudience: STS,
@@ -353,6 +442,29 @@ describe('vercelExchange', () => {
       detail: 'the exchange answered 307',
     });
     expect(redirects).toEqual(['manual']);
+  });
+
+  it('clears its exchange timeout once the exchange settles', async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const fetchFn = (async (_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        return Response.json({ token: 'exchanged' });
+      }) as typeof fetch;
+      expect(await vercelExchange(fetchFn)('base', STS, new AbortController().signal)).toEqual({
+        kind: 'token',
+        token: 'exchanged',
+      });
+      expect(signal).toBeInstanceOf(AbortSignal);
+      // Past the 10 s exchange timeout: a cleared timer never aborts the settled signal, and
+      // no timer is left pending for it.
+      await vi.advanceTimersByTimeAsync(11_000);
+      expect(signal?.aborted).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('aborts the exchange when the shared-token deadline aborts its signal', async () => {

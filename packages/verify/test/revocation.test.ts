@@ -11,17 +11,24 @@ import {
   createVerifier,
   type VerifyResult,
 } from '../src/index';
+import { newCallScope } from '../src/flight';
+import { importKeySet } from '../src/jwks';
+import { createRevocationFeed } from '../src/revocation';
 import {
   SCOPE,
   UTS_FEED_KID,
   UTS_ISSUER,
+  UTS_TOKEN_KID,
   bearer,
   createIssuer,
   drain,
   emptyList,
+  encodeList,
+  fakeFeed,
   freezeHeartbeats,
   gate,
   harness,
+  listHash,
   nowSeconds,
   sign,
   utsClaims,
@@ -466,6 +473,105 @@ describe('head-age limits while the feed is down', () => {
     if (closed.ok) throw new Error('expected a failure');
     expect(closed).toMatchObject(unavailable);
     expect(closed.headers['retry-after']).toBe('5');
+  });
+});
+
+describe('a list carried inline beside the head', () => {
+  /**
+   * A feed over the scripted signer whose head answers plain, with the valid changed list
+   * inline, or with bytes that do not hash to the head, recording every held hash it is
+   * asked with and every separate list fetch.
+   */
+  async function inlineFeed() {
+    const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const keys = await importKeySet({ keys: [tokenSigner.jwk, signer.jwk] }, 'uts');
+    const feed = fakeFeed(signer);
+    const state = {
+      mode: 'plain' as 'plain' | 'inline' | 'corrupt',
+      heldHashes: [] as Array<string | undefined>,
+      listCalls: 0,
+    };
+    async function head(_signal: AbortSignal): Promise<string>;
+    async function head(
+      _signal: AbortSignal,
+      heldListHash?: string
+    ): Promise<string | { head: string; list?: Uint8Array<ArrayBuffer> }>;
+    async function head(_signal: AbortSignal, heldListHash?: string) {
+      state.heldHashes.push(heldListHash);
+      const { head: signed, list } = await feed.current();
+      if (state.mode === 'plain') return signed;
+      if (state.mode === 'inline') return { head: signed, list };
+      return {
+        head: signed,
+        list: encodeList({ ...emptyList(), revokedSids: new Set(['corrupt']) }),
+      };
+    }
+    const revocation = createRevocationFeed(
+      {
+        head,
+        async list(hash, signal) {
+          state.listCalls += 1;
+          return await feed.source.list(hash, signal);
+        },
+      },
+      kid => keys.feedKeys.get(kid) ?? null
+    );
+    return { feed, revocation, state };
+  }
+
+  /** Installs the empty list plainly, then advances past the first head's second. */
+  async function installedEmpty() {
+    const setup = await inlineFeed();
+    expect(await setup.revocation.read(newCallScope(), true)).toMatchObject({ status: 'ok' });
+    expect(setup.state.listCalls).toBe(1);
+    expect(setup.state.heldHashes).toEqual([undefined]);
+    advance(2_000);
+    return setup;
+  }
+
+  it('adopts a valid inline list with no list fetch, passing the held hash', async () => {
+    const { feed, revocation, state } = await installedEmpty();
+    const firstHash = await listHash(encodeList(emptyList()));
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    state.mode = 'inline';
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.has('grant-1')).toBe(true);
+    expect(state.listCalls).toBe(1);
+    expect(state.heldHashes).toEqual([undefined, firstHash]);
+  });
+
+  it('falls back to a list fetch when the inline bytes do not match the head hash', async () => {
+    const { feed, revocation, state } = await installedEmpty();
+    const firstHash = await listHash(encodeList(emptyList()));
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    state.mode = 'corrupt';
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.has('grant-1')).toBe(true);
+    expect(state.listCalls).toBe(2);
+    expect(state.heldHashes).toEqual([undefined, firstHash]);
+  });
+
+  it('falls back to a list fetch when the head answers alone', async () => {
+    const { feed, revocation, state } = await installedEmpty();
+    const firstHash = await listHash(encodeList(emptyList()));
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.has('grant-1')).toBe(true);
+    expect(state.listCalls).toBe(2);
+    expect(state.heldHashes).toEqual([undefined, firstHash]);
+  });
+
+  it('reuses the held list when the head is unchanged, whatever rides inline', async () => {
+    const { revocation, state } = await installedEmpty();
+    state.mode = 'corrupt';
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.size).toBe(0);
+    expect(state.listCalls).toBe(1);
   });
 });
 

@@ -3,6 +3,7 @@ import {
   type InternalReadProxySentryResult,
   type InternalReadProxyServiceError,
 } from '@kilocode/sts-contracts';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import type { z } from 'zod';
 import type { Env } from '../env';
 import {
@@ -81,49 +82,61 @@ function sentryExecutor(
   maxUpstreamBytes: number,
   handle: (bytes: Uint8Array, response: Response, startedAt: number) => RouteExecutionOutput
 ): RouteExecutor {
-  const { fetchImpl, url, token } = prepared;
   return async ({ hardDeadlineMs }) => {
     const startedAt = Date.now();
     const timeoutMs = Math.min(SENTRY_TIMEOUT_MS, hardDeadlineMs - startedAt - 1);
     if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' }, SENTRY_MAX_BYTES);
-    const signal = AbortSignal.timeout(timeoutMs);
-    let response: Response;
-    try {
-      response = await fetchImpl(url, {
-        method: 'GET',
-        redirect: 'manual',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'User-Agent': 'kilo-internal-read-proxy/1.0',
-          Accept: 'application/json',
-        },
-        signal,
-      });
-    } catch {
+    return await withTimeoutSignal(timeoutMs, signal =>
+      runSentryRequest(prepared, maxUpstreamBytes, handle, startedAt, timeoutMs, signal)
+    );
+  };
+}
+
+async function runSentryRequest(
+  prepared: PreparedSentry,
+  maxUpstreamBytes: number,
+  handle: (bytes: Uint8Array, response: Response, startedAt: number) => RouteExecutionOutput,
+  startedAt: number,
+  timeoutMs: number,
+  signal: AbortSignal
+): Promise<RouteExecutionOutput> {
+  const { fetchImpl, url, token } = prepared;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'User-Agent': 'kilo-internal-read-proxy/1.0',
+        Accept: 'application/json',
+      },
+      signal,
+    });
+  } catch {
+    return encodeRouteOutput(
+      signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
+      SENTRY_MAX_BYTES
+    );
+  }
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    return encodeRouteOutput(
+      mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
+      SENTRY_MAX_BYTES
+    );
+  }
+  const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
+  if (!read.ok) {
+    if (read.kind === 'unavailable') {
       return encodeRouteOutput(
         signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
         SENTRY_MAX_BYTES
       );
     }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => undefined);
-      return encodeRouteOutput(
-        mapUpstreamStatus(response.status, response.headers.get('Retry-After')),
-        SENTRY_MAX_BYTES
-      );
-    }
-    const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
-    if (!read.ok) {
-      if (read.kind === 'unavailable') {
-        return encodeRouteOutput(
-          signal.aborted ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE,
-          SENTRY_MAX_BYTES
-        );
-      }
-      return encodeRouteOutput({ status: read.kind }, SENTRY_MAX_BYTES);
-    }
-    return handle(read.bytes, response, startedAt);
-  };
+    return encodeRouteOutput({ status: read.kind }, SENTRY_MAX_BYTES);
+  }
+  return handle(read.bytes, response, startedAt);
 }
 
 export async function connectSentry<Payload>(

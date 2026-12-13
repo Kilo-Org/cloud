@@ -11032,8 +11032,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * this, so an eviction cannot leave a stop request undelivered.
    */
   private reconcileWorkspaceProcessSignals(state: AllocationState): void {
-    if (!this.workspaceMutable() || this.owners.stop.inFlight()) return;
-    const socket = this.boundWrapperSocket(state);
+    if (!this.owners.workspace.mutable() || this.owners.stop.inFlight()) return;
+    const socket = this.owners.wrapper.bound(state);
     const now = Date.now();
     for (const record of pendingSandboxProcessSignals(this.db)) {
       if (record.pendingSignal === null) continue;
@@ -11047,7 +11047,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (record.pendingSignalExpiresAt !== null && record.pendingSignalExpiresAt <= now) {
         clearSandboxProcessSignal(this.db, record.pid);
         logControlDiagnostic('sandbox_v1_signal_expired', {
-          sandboxId: this.sandboxId,
+          sandboxId: this.platform.sandboxId,
           processId: record.pid,
           signal: record.pendingSignal,
         });
@@ -11064,14 +11064,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
             requestId,
           });
         }
-        this.trySendFrame(socket, {
+        this.owners.wrapper.send(socket, {
           type: 'sandbox.process.signal',
           requestId,
           processId: record.pid,
           signal: record.pendingSignal as 'TERM' | 'KILL' | 'INT',
         });
         logControlDiagnostic('sandbox_v1_signal_redelivered', {
-          sandboxId: this.sandboxId,
+          sandboxId: this.platform.sandboxId,
           processId: record.pid,
           signal: record.pendingSignal,
         });

@@ -520,6 +520,42 @@ describe('sandbox v1 admission and previews without chats', () => {
     wrapper.close();
   });
 
+  it('schedules the first admission check of a connected workspace that has none', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const key = 'workspace_compute_admission_check';
+    let checks = 0;
+    const expectScheduled = (scheduled: number | undefined, from: number) => {
+      expect(scheduled).toBeGreaterThanOrEqual(from + 60_000);
+      expect(scheduled).toBeLessThanOrEqual(Date.now() + 60_000);
+    };
+    await runInDurableObject(stub, (instance, state) => {
+      setComputeAdmission(instance, async () => {
+        checks += 1;
+        return { ok: true };
+      });
+      state.storage.kv.delete(key);
+    });
+    // A tick does not take a missing check time as due.
+    let from = Date.now();
+    await alarmAt(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      expectScheduled(state.storage.kv.get<number>(key), from);
+      state.storage.kv.delete(key);
+    });
+    expect(checks).toBe(0);
+    // Arming the alarm after a heartbeat schedules it too.
+    from = Date.now();
+    wrapper.heartbeat(false, false, []);
+    await wrapper.next();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const scheduled = state.storage.kv.get<number>(key);
+      expectScheduled(scheduled, from);
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(scheduled ?? 0);
+    });
+    wrapper.close();
+  });
+
   it.each(['recovers', 'stays unavailable', 'denies'] as const)(
     'handles a provider lease check when compute admission %s',
     async outcome => {

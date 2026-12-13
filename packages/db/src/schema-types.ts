@@ -4868,6 +4868,9 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'selected_model_unavailable',
   'repeated_repository_clone_timeout',
   'user_cancelled',
+  // The pull request was closed unmerged before the review started. The same
+  // commit can be reopened and reviewed later, so this is not supersession.
+  'pull_request_closed',
   'superseded',
   'interrupted',
   'timeout',
@@ -4961,6 +4964,9 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'byok_invalid_key',
   'selected_model_unavailable',
   'user_cancelled',
+  // A pull request the customer closed is their decision, not a system fault,
+  // and the same commit can be reopened for review later.
+  'pull_request_closed',
   'superseded',
   // The repository's own setup command failed. That is the customer's script,
   // not our infrastructure, so it must not page us. Every other new reason is

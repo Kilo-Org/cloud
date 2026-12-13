@@ -54,6 +54,10 @@ import {
   readAutomatedReviewAdmission,
 } from '@/lib/code-reviews/core/organization-admission';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  isPullRequestClosedCancellation,
+  retryFailedCodeReview,
+} from '@/lib/code-reviews/retry-review';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
 const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
@@ -480,6 +484,59 @@ export async function handleMergeRequestCodeReview(
     const existingReview = await findExistingReview(dedupScope, headSha);
 
     if (existingReview) {
+      // A late review cancelled because the merge request closed unmerged can be
+      // restarted at the same commit when the merge request is reopened. Only a
+      // reopen restarts it; a delayed delivery for another action must not.
+      if (mr.action === GITLAB_ACTION.REOPEN && isPullRequestClosedCancellation(existingReview)) {
+        // A restart starts a session, so it passes the same admission gate as a
+        // new delivery.
+        const admission = await readAutomatedReviewAdmission(owner, 'gitlab');
+        if (admission === 'access_blocked') {
+          logAutomatedReviewAdmissionSkipped('gitlab');
+          return NextResponse.json(
+            { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+            { status: 200 }
+          );
+        }
+        if (admission === 'check_failed') {
+          return NextResponse.json(
+            { message: 'Could not check code review admission' },
+            { status: 503 }
+          );
+        }
+
+        const retry = await retryFailedCodeReview({
+          review: existingReview,
+          owner,
+          retryReason: 'pull_request_reopened',
+        });
+        if (retry.outcome === 'retried' || retry.outcome === 'already_in_flight') {
+          logExceptInTest('Restarted a review cancelled when its merge request closed', {
+            reviewId: existingReview.id,
+            action: mr.action,
+          });
+          // A legacy shared-token webhook has no verified project binding, and a
+          // mismatched instance cannot prove the row belongs to this project.
+          // Both withhold the review identifier from the response.
+          const canReturnIdentifiers =
+            binding !== undefined && existingReview.gitlab_instance_url === binding.instanceUrl;
+          return NextResponse.json(
+            {
+              message: 'Review restarted for this commit',
+              ...(canReturnIdentifiers ? { reviewId: existingReview.id } : {}),
+            },
+            { status: 200 }
+          );
+        }
+        logExceptInTest(
+          JSON.stringify({
+            event: 'code_review.reopen_restart_skipped',
+            platform: 'gitlab',
+            outcome: retry.outcome,
+          })
+        );
+      }
+
       if (!binding || existingReview.gitlab_instance_url !== binding.instanceUrl) {
         return NextResponse.json(
           { message: 'Review already exists for this commit' },

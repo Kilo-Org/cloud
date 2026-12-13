@@ -24,7 +24,10 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { listDispatchableCodeReviewOwnerCandidates } from '../db/code-reviews';
-import { cronPendingCodeReviewCreatedAtWindowSql } from './dispatch-constants';
+import {
+  CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS,
+  cronPendingCodeReviewCreatedAtWindowSql,
+} from './dispatch-constants';
 import { dispatchPendingCodeReviewOwners } from './dispatch-pending-code-review-owners';
 
 const REPO = `test-org/dispatch-owner-drain-${Date.now()}`;
@@ -199,10 +202,10 @@ describe('dispatch pending code review owners', () => {
     });
   });
 
-  it('bounds cron pending discovery by created_at while still recovering stale queued work', async () => {
+  it('selects owners with pending work past the cron minimum age while still recovering stale queued work', async () => {
     const tooRecentPendingTimestamp = minutesAgo(30);
     const eligiblePendingTimestamp = minutesAgo(65);
-    const tooOldPendingTimestamp = minutesAgo(90);
+    const oldPendingTimestamp = minutesAgo(90);
     const recentlyUpdatedAt = minutesAgo(5);
     const oldQueuedCreatedAt = minutesAgo(360);
     const staleQueuedUpdatedAt = minutesAgo(10);
@@ -223,7 +226,7 @@ describe('dispatch pending code review owners', () => {
       reviewValues({
         owner: { type: 'org', id: firstOrganizationId },
         status: 'pending',
-        createdAt: tooOldPendingTimestamp,
+        createdAt: oldPendingTimestamp,
         updatedAt: recentlyUpdatedAt,
       }),
       reviewValues({
@@ -242,6 +245,7 @@ describe('dispatch pending code review owners', () => {
     expect(result).toEqual({
       owners: [
         { type: 'org', id: secondOrganizationId },
+        { type: 'org', id: firstOrganizationId },
         { type: 'user', id: secondUser.id },
       ],
       hasMore: false,
@@ -301,7 +305,41 @@ describe('dispatch pending code review owners', () => {
     );
   });
 
-  it('drains owners with pending work inside the cron window and skips outside-window pending owners', async () => {
+  it('stops selecting pending work at the reaper boundary', async () => {
+    const pastReaperTimestamp = new Date(
+      Date.now() - (CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS + 1) * 60 * 60 * 1000
+    ).toISOString();
+    const insideReaperTimestamp = new Date(
+      Date.now() - (CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS - 1) * 60 * 60 * 1000
+    ).toISOString();
+
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'user', id: firstUser.id },
+        status: 'pending',
+        createdAt: pastReaperTimestamp,
+        updatedAt: minutesAgo(5),
+      }),
+      reviewValues({
+        owner: { type: 'user', id: secondUser.id },
+        status: 'pending',
+        createdAt: insideReaperTimestamp,
+        updatedAt: minutesAgo(5),
+      }),
+    ]);
+
+    const result = await listDispatchableCodeReviewOwnerCandidates({
+      limit: 10,
+      pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql(),
+    });
+
+    expect(result).toEqual({
+      owners: [{ type: 'user', id: secondUser.id }],
+      hasMore: false,
+    });
+  });
+
+  it('selects the owner of a 90-minute-old pending review for the scheduled drain', async () => {
     await db.insert(cloud_agent_code_reviews).values([
       reviewValues({
         owner: { type: 'user', id: firstUser.id },
@@ -315,6 +353,12 @@ describe('dispatch pending code review owners', () => {
         createdAt: minutesAgo(65),
         updatedAt: minutesAgo(5),
       }),
+      reviewValues({
+        owner: { type: 'org', id: firstOrganizationId },
+        status: 'pending',
+        createdAt: minutesAgo(30),
+        updatedAt: minutesAgo(1),
+      }),
     ]);
 
     mockTryDispatchPendingReviews.mockResolvedValue({
@@ -326,15 +370,23 @@ describe('dispatch pending code review owners', () => {
     const summary = await dispatchPendingCodeReviewOwners();
 
     expect(summary).toEqual({
-      ownersConsidered: 1,
-      ownersProcessed: 1,
+      ownersConsidered: 2,
+      ownersProcessed: 2,
       ownersWithNoNewDispatch: 0,
       ownersSkippedMissingBotUsers: 0,
       coordinatorFailures: 0,
-      reviewsDispatched: 1,
+      reviewsDispatched: 2,
       hasMoreCandidateOwners: false,
     });
-    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(1);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledTimes(2);
+    expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
+      {
+        type: 'user',
+        id: firstUser.id,
+        userId: firstUser.id,
+      },
+      expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
+    );
     expect(mockTryDispatchPendingReviews).toHaveBeenCalledWith(
       {
         type: 'user',

@@ -1306,8 +1306,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
   private workspaceSnapshotCapturePending: AbortController | null = null;
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
-  /** The current bound wrapper socket, for data frames and synchronous sends. */
-  private sandboxWrapperSocket: WebSocket | null = null;
   /** Assembled read frames and bounded write windows for the workspace file API. */
   private sandboxFileTransfersInstance: SandboxFileTransfers | null = null;
   private readonly workspaceUploads = new Map<string, WebSocket>();
@@ -4180,10 +4178,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // file transfer must not delay a heartbeat, a grant renewal or a prepare.
     // The bound socket is resolved from the durable allocation and attachment,
     // not an in-memory field that a hibernation clears.
-    if ((await this.boundSandboxSocket()) === ws) {
-      this.sandboxWrapperSocket = ws;
-      if (this.handleSandboxDataFrame(message)) return;
-    }
+    if ((await this.boundSandboxSocket()) === ws && this.handleSandboxDataFrame(ws, message))
+      return;
     // Resolve an outstanding control request before the serial queue so the
     // queued request that awaits it cannot block its own reply.
     this.resolvePendingControlResult(ws, message);
@@ -4202,7 +4198,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket): Promise<void> {
     await this.initialized;
-    if (this.sandboxWrapperSocket === ws) this.sandboxWrapperSocket = null;
     for (const [id, socket] of this.workspaceUploads)
       if (socket === ws) this.workspaceUploads.delete(id);
     if (this.isStatusSocket(ws)) {
@@ -9498,7 +9493,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
       ...runtimeHarnessField(attachment?.runtimeHarness),
     });
-    this.sandboxWrapperSocket = ws;
+    // A new connection ends every upload on another socket, also one of an older allocation that
+    // `releaseBoundSockets` leaves open: no chunk of it may go out after this hello.
+    for (const [id, socket] of this.workspaceUploads)
+      if (socket !== ws) this.workspaceUploads.delete(id);
     logControlDiagnostic('workspace_snapshot_capability', {
       sandboxId: this.sandboxId,
       workspaceId: disk?.owner.workspaceId,
@@ -9684,7 +9682,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (frame.type === 'heartbeat') {
       const state = currentState;
       if (!connectionMatches(state, attachment.allocationId, attachment.connectionId)) return;
-      this.sandboxWrapperSocket = ws;
       const at = Date.now();
       this.reconcileWorkspaceProcessSignals(state);
       if (frame.processes !== undefined) {
@@ -11650,19 +11647,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /** The workspace file API, confined by the wrapper to the workspace root. */
-  private async sandboxFiles(): Promise<SandboxFileTransfers | null> {
-    const socket = await this.boundSandboxSocket();
-    if (socket !== null) this.sandboxWrapperSocket = socket;
+  private sandboxFiles(): SandboxFileTransfers | null {
     if (this.sandboxFileTransfersInstance !== null) return this.sandboxFileTransfersInstance;
     this.sandboxFileTransfersInstance = new SandboxFileTransfers({
       send: frame => {
         const socket = this.workspaceUploads.get(frame.requestId);
-        if (
-          socket === undefined ||
-          socket !== this.sandboxWrapperSocket ||
-          !this.workspaceMutable() ||
-          this.owners.stop.inFlight()
-        ) {
+        if (socket === undefined || !this.workspaceMutable() || this.owners.stop.inFlight()) {
           this.workspaceUploads.delete(frame.requestId);
           return false;
         }
@@ -11701,7 +11691,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async readWorkspaceFile(path: string) {
-    const files = await this.sandboxFiles();
+    const files = this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -11717,7 +11707,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     fileMode?: 'create' | 'append'
   ) {
     if (!this.workspaceMutable()) return this.fileRefusal('workspace_deleted');
-    const files = await this.sandboxFiles();
+    const files = this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -11727,7 +11717,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async listWorkspaceFiles(path: string, cursor?: string, limit?: number) {
-    const files = await this.sandboxFiles();
+    const files = this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -11738,7 +11728,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async removeWorkspacePath(path: string) {
     if (!this.workspaceMutable()) return this.fileRefusal('workspace_deleted');
-    const files = await this.sandboxFiles();
+    const files = this.sandboxFiles();
     if (files === null)
       return {
         ok: false as const,
@@ -12064,7 +12054,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * stdout or file transfer must never delay a heartbeat, a grant renewal or a
    * prepare. They only append to bounded buffers and are safe out of order.
    */
-  private handleSandboxDataFrame(message: string | ArrayBuffer): boolean {
+  private handleSandboxDataFrame(ws: WebSocket, message: string | ArrayBuffer): boolean {
     let parsed: unknown;
     try {
       const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
@@ -12084,7 +12074,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     if (data.type === 'sandbox.process.output') {
       recordSandboxProcessOutput(this.db, { pid: data.processId, seq: data.seq });
-      this.processes.acceptOutput(data, this.sandboxWrapperSocket);
+      this.processes.acceptOutput(data, ws);
       return true;
     }
     return false;

@@ -534,10 +534,10 @@ export class WorkspaceProcesses {
   }
 
   /**
-   * Collects an `exec`'s output inside its window and returns the credit to the wrapper on
-   * `creditSocket`.
+   * Collects an `exec`'s output inside its window and returns the credit on the socket the output
+   * arrived on.
    */
-  acceptOutput(data: ProcessOutputFrame, creditSocket: WebSocket | null): void {
+  acceptOutput(data: ProcessOutputFrame, creditSocket: WebSocket): void {
     const collector = this.execOutput.get(data.processId);
     if (collector === undefined) return;
     const bytes = Buffer.from(data.data, 'base64').byteLength;
@@ -550,7 +550,7 @@ export class WorkspaceProcesses {
       collector.stdout.push(Buffer.from(data.data, 'base64').toString('utf8'));
     else collector.stderr.push(Buffer.from(data.data, 'base64').toString('utf8'));
     // Return the credit so the wrapper keeps streaming inside the window.
-    if (creditSocket !== null && creditSocket.readyState === WebSocket.OPEN) {
+    if (creditSocket.readyState === WebSocket.OPEN) {
       this.owners.wrapper.send(creditSocket, {
         type: 'sandbox.process.credit',
         processId: data.processId,

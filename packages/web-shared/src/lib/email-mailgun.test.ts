@@ -60,7 +60,9 @@ function restoreEnvironmentVariable(name: string, value: string | undefined): vo
 
 beforeEach(() => {
   delete process.env.IS_IN_AUTOMATED_TEST;
-  process.env.MAILGUN_API_KEY = 'test-mailgun-key';
+  // Clients are memoized by (key, timeout), so a fresh key per test keeps each
+  // case on its own constructed client.
+  process.env.MAILGUN_API_KEY = `test-mailgun-key-${crypto.randomUUID()}`;
 });
 
 afterEach(() => {

@@ -50,6 +50,20 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
     },
   };
 });
+jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
+  const actual = jest.requireActual<{
+    findUserWithSsoAuthority: (...args: unknown[]) => Promise<unknown>;
+  }>('@kilocode/web-shared/lib/uts-bff/user-sso-authority');
+  return {
+    ...actual,
+    findUserWithSsoAuthority: (...args: unknown[]) => {
+      const failure = mockFindUserByIdFailure();
+      return failure === undefined
+        ? actual.findUserWithSsoAuthority(...args)
+        : Promise.reject(failure);
+    },
+  };
+});
 
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { DrizzleQueryError, eq } from 'drizzle-orm';

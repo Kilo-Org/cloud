@@ -466,6 +466,16 @@ export async function runHeldWebAuthorityMutation<Result>(
   return committed;
 }
 
+type HoldIntent = typeof uts_web_authority_intents.$inferSelect;
+type ClaimIntentResult =
+  | (Pick<
+      HoldIntent,
+      'subject' | 'phase' | 'intent_id' | 'request' | 'batch_digest' | 'lease_id'
+    > & {
+      recovery_required: false;
+    })
+  | (Pick<HoldIntent, 'subject' | 'phase'> & { recovery_required: true; due: boolean });
+
 async function claimIntent() {
   return db.transaction(async tx => {
     // A multipart reservation the previous release staged for SCIM memberships is retired: nothing
@@ -484,28 +494,38 @@ async function claimIntent() {
     // A foreground writer must prove this same lease and prepared phase in its transaction.
     // Acquiring the row after its lease expires gives a durable, mutually exclusive abort decision.
     const lease = randomUUID();
-    // One ordered pick under `FOR UPDATE SKIP LOCKED` decides the row; the typed update below
-    // states its lease and terminal phase, so the claim needs no raw row cast.
-    const picked = sql`(
-      SELECT intent_id
-      FROM ${uts_web_authority_intents}
-      WHERE due_at <= clock_timestamp()
-        AND recovery_required = false
-        AND NOT (phase = 'reserved' AND request ? 'multipart')
-      ORDER BY due_at, subject
-      LIMIT 1
-      FOR UPDATE SKIP LOCKED
-    )`;
-    const [claimed] = await tx
-      .update(uts_web_authority_intents)
-      .set({
-        phase: sql`CASE WHEN ${uts_web_authority_intents.phase} = 'committed' THEN 'committed' ELSE 'aborted' END`,
-        lease_id: lease,
-        due_at: foregroundLease,
-      })
-      .where(eq(uts_web_authority_intents.intent_id, picked))
-      .returning();
-    return claimed ?? null;
+    const { rows } = await tx.execute<ClaimIntentResult>(sql`
+      WITH claimed AS (
+        UPDATE ${uts_web_authority_intents} i
+        SET phase = CASE WHEN i.phase = 'committed' THEN 'committed' ELSE 'aborted' END,
+            lease_id = ${lease},
+            due_at = ${foregroundLease}
+        WHERE i.intent_id = (
+          SELECT intent_id
+          FROM ${uts_web_authority_intents}
+          WHERE due_at <= clock_timestamp()
+            AND recovery_required = false
+            AND NOT (phase = 'reserved' AND request ? 'multipart')
+          ORDER BY due_at, subject
+          LIMIT 1
+          FOR UPDATE SKIP LOCKED
+        )
+        RETURNING subject, phase, intent_id, request, batch_digest, lease_id
+      ), custody AS (
+        SELECT subject, phase, due_at <= clock_timestamp() AS due
+        FROM ${uts_web_authority_intents}
+        WHERE NOT EXISTS (SELECT 1 FROM claimed) AND recovery_required = true
+        ORDER BY due_at
+        LIMIT 1
+      )
+      SELECT subject, phase, intent_id, request, batch_digest, lease_id,
+        false AS recovery_required, NULL::boolean AS due
+      FROM claimed
+      UNION ALL
+      SELECT subject, phase, NULL, NULL, NULL, NULL, true, due
+      FROM custody
+    `);
+    return rows[0] ?? null;
   });
 }
 
@@ -517,29 +537,19 @@ export async function drainWebAuthorityHold(
   const transport = suppliedTransport ?? configuredTransport();
   if (!transport) return 'disabled';
   const row = await claimIntent();
-  if (!row) {
-    const [custody] = await db
-      .select({
-        subject: uts_web_authority_intents.subject,
-        phase: uts_web_authority_intents.phase,
-        due: sql<boolean>`${uts_web_authority_intents.due_at} <= clock_timestamp()`,
-      })
-      .from(uts_web_authority_intents)
-      .where(eq(uts_web_authority_intents.recovery_required, true))
-      .orderBy(uts_web_authority_intents.due_at)
-      .limit(1);
-    if (!custody) return 'idle';
-    if (custody.phase === 'committed') return 'recovery_required';
-    if (custody.phase === 'prepared' && custody.due && reconcileDeletion) {
+  if (!row) return 'idle';
+  if (row.recovery_required) {
+    if (row.phase === 'committed') return 'recovery_required';
+    if (row.phase === 'prepared' && row.due && reconcileDeletion) {
       try {
-        await reconcileDeletion(custody.subject);
+        await reconcileDeletion(row.subject);
         return 'pending';
       } catch {
         return 'external_reconciliation_required';
       }
     }
     console.warn('[uts-web-authority] external reconciliation required', {
-      subject: custody.subject,
+      subject: row.subject,
     });
     return 'external_reconciliation_required';
   }

@@ -123,6 +123,25 @@ jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
   };
 });
 
+jest.mock('@kilocode/web-shared/lib/uts-bff/user-sso-authority', () => {
+  const actual = jest.requireActual<{
+    findUserWithSsoAuthority: (userId: string, connection?: typeof db) => Promise<unknown>;
+  }>('@kilocode/web-shared/lib/uts-bff/user-sso-authority');
+  const { and, eq, sql } = jest.requireActual<typeof DrizzleOrm>('drizzle-orm');
+  const { kilocode_users } = jest.requireActual<typeof DbSchema>('@kilocode/db/schema');
+  return {
+    ...actual,
+    findUserWithSsoAuthority: (userId: string, fromDb?: typeof db) => {
+      if (!mockFailingAccountReads.has(userId) || fromDb === undefined) {
+        return actual.findUserWithSsoAuthority(userId, fromDb);
+      }
+      return fromDb.query.kilocode_users.findFirst({
+        where: and(eq(kilocode_users.id, userId), sql`no_such_column = 1`),
+      });
+    },
+  };
+});
+
 const mockPage = jest.fn();
 jest.mock('@/lib/session-ingest-client', () => ({
   ...jest.requireActual('@/lib/session-ingest-client'),

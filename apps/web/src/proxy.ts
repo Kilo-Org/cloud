@@ -3,12 +3,7 @@ import { NextResponse } from 'next/server';
 import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
-import {
-  buildContentSecurityPolicy,
-  getConfiguredConnectSrcOrigins,
-  getContentSecurityPolicyHeaderName,
-  getContentSecurityPolicyMode,
-} from '@/lib/security-headers';
+import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
 
 /**
  * The self-contained UTS HTML documents (`browserSessionResponse`/`renderUtsHtmlPage` in
@@ -74,18 +69,8 @@ function baseProxy(request: NextRequestWithAuth) {
   const skipGenericCsp =
     isUtsSelfContained ||
     (isCallbackPath && (request.method === 'GET' || isBrowserDocumentPost(request)));
-  const cspHeaderName = skipGenericCsp
-    ? null
-    : getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
-  if (cspHeaderName) {
-    response.headers.set(
-      cspHeaderName,
-      buildContentSecurityPolicy({
-        isDevelopment: process.env.NODE_ENV === 'development',
-        connectSrcUrls: getConfiguredConnectSrcOrigins(),
-      })
-    );
-  }
+  const csp = skipGenericCsp ? null : getConfiguredContentSecurityPolicyHeader();
+  if (csp) response.headers.set(csp.headerName, csp.headerValue);
 
   return response;
 }

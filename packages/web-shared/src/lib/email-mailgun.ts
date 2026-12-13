@@ -8,6 +8,29 @@ import { captureMessage } from '@sentry/nextjs';
 
 const mailgun = new Mailgun(FormData);
 
+type MailgunClient = ReturnType<typeof mailgun.client>;
+
+/**
+ * Clients by `(key, timeout)`: construction is per-send bookkeeping with no
+ * per-message state, so one client serves every send that shares a key and
+ * timeout on this instance.
+ */
+const mailgunClients = new Map<string, MailgunClient>();
+
+function getMailgunClient(key: string, timeout: number | undefined): MailgunClient {
+  const cacheKey = `${timeout ?? ''}\0${key}`;
+  let client = mailgunClients.get(cacheKey);
+  if (client === undefined) {
+    client = mailgun.client({
+      username: 'api',
+      key,
+      ...(timeout !== undefined ? { timeout } : {}),
+    });
+    mailgunClients.set(cacheKey, client);
+  }
+  return client;
+}
+
 type OutboundEmailParams = {
   to: string;
   subject: string;
@@ -84,11 +107,7 @@ export async function sendViaMailgun(params: OutboundEmailParams): Promise<boole
     return false;
   }
 
-  const client = mailgun.client({
-    username: 'api',
-    key,
-    ...(params.marketingTag ? { timeout: 30_000 } : {}),
-  });
+  const client = getMailgunClient(key, params.marketingTag ? 30_000 : undefined);
   await client.messages.create(MAILGUN_DOMAIN, {
     from: 'Kilo Code <hi@app.kilocode.ai>',
     'h:Reply-To': replyTo ?? SUPPORT_EMAIL,

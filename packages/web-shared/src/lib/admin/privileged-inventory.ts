@@ -926,6 +926,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     actionClass: 'sensitive_write',
     surface: 'rest',
     reads: [
+      { snippet: 'is_admin:kilocode_users.is_admin', use: 'guard' },
       {
         snippet:
           'if(!currentUser||isBlockedAccount(currentUser)||!currentUser.is_admin||!isWebSessionCurrent(webSessionPepper,currentUser))',

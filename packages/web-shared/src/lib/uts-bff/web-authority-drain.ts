@@ -1,6 +1,6 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { uts_web_authority_outbox, uts_web_authority_versions } from '@kilocode/db/schema';
 import {
   AuthorityAnswerSchema,
@@ -165,16 +165,45 @@ export function createWebAuthoritySender({
   };
 }
 
-/** Deletes an acknowledged operation. */
-async function settleAcknowledgement(row: ClaimedRow, leaseId: string) {
+type OrdinarySettlement = {
+  operation_id: string;
+  dead_reason: string | null;
+  retry_delay: number | null;
+};
+
+async function settleAcknowledgements(operations: string[], leaseId: string) {
+  if (operations.length === 0) return [];
   return db
     .delete(uts_web_authority_outbox)
     .where(
       and(
-        eq(uts_web_authority_outbox.operation_id, row.operation_id),
+        inArray(uts_web_authority_outbox.operation_id, operations),
         eq(uts_web_authority_outbox.lease_id, leaseId)
       )
-    );
+    )
+    .returning({ operation_id: uts_web_authority_outbox.operation_id });
+}
+
+async function settleOrdinaryFailures(operations: OrdinarySettlement[], leaseId: string) {
+  if (operations.length === 0) return [];
+  const values = sql.join(
+    operations.map(
+      ({ operation_id, dead_reason, retry_delay }) =>
+        sql`(${operation_id}::uuid, ${dead_reason}::text, ${retry_delay}::double precision)`
+    ),
+    sql`, `
+  );
+  const { rows } = await db.execute<Pick<OrdinarySettlement, 'operation_id' | 'dead_reason'>>(sql`
+    UPDATE ${uts_web_authority_outbox} q
+    SET lease_id = NULL,
+        dead_reason = CASE WHEN v.retry_delay IS NULL THEN v.dead_reason ELSE q.dead_reason END,
+        due_at = CASE WHEN v.retry_delay IS NULL THEN q.due_at
+          ELSE now() + v.retry_delay * interval '1 second' END
+    FROM (VALUES ${values}) AS v(operation_id, dead_reason, retry_delay)
+    WHERE q.operation_id = v.operation_id AND q.lease_id = ${leaseId}
+    RETURNING q.operation_id, q.dead_reason
+  `);
+  return rows;
 }
 
 async function settleMailboxConflict(row: ClaimedRow, leaseId: string, retryDelay: number) {
@@ -357,50 +386,91 @@ async function deliverAuthorityBatch(send: WebAuthoritySender, operationIds?: re
   const leaseId = randomUUID();
   const rows = await claim(leaseId, operationIds);
   const counts = { enabled: true, claimed: rows.length, done: 0, dead: 0, retry: 0, expired: 0 };
-  await Promise.all(
+  if (rows.length === 0) return counts;
+  // `pushCommittedWebAuthority` passes explicit `operationIds` and races a 2s timeout, so settle
+  // each row as soon as its send completes to avoid losing acks behind a slower sibling. Cron
+  // drains (`operationIds === undefined`) batch settlements into two bulk statements.
+  const settleImmediately = operationIds !== undefined;
+  const acknowledgements: string[] = [];
+  const ordinary: OrdinarySettlement[] = [];
+  const deadRows = new Map<string, ClaimedRow>();
+  const recordSettledFailure = (row: ClaimedRow, deadReason: string | null) => {
+    if (deadReason === null) {
+      counts.retry++;
+    } else {
+      counts.dead++;
+      console.warn('[uts-web-authority] operation dead-lettered', {
+        operationId: row.operation_id,
+        kind: knownKind(row.kind) ? row.kind : 'unknown',
+        deadReason,
+        attempts: row.attempts,
+      });
+    }
+  };
+  const deliveries = await Promise.allSettled(
     rows.map(async row => {
       const result = await send(row);
-      const retryDelay =
-        result.state === 'retry'
-          ? Math.max(
-              result.retryAfter ?? 0,
-              Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
-            )
-          : 0;
-      if (result.state === 'retry' && result.confirmedMailboxConflict) {
-        counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;
-        return;
-      }
-      const where = and(
-        eq(uts_web_authority_outbox.operation_id, row.operation_id),
-        eq(uts_web_authority_outbox.lease_id, leaseId)
-      );
-      const settled =
-        result.state === 'done'
-          ? await settleAcknowledgement(row, leaseId)
-          : await db
-              .update(uts_web_authority_outbox)
-              .set(
-                result.state === 'dead'
-                  ? { dead_reason: result.reason, lease_id: null }
-                  : {
-                      due_at: sql`now() + ${retryDelay} * interval '1 second'`,
-                      lease_id: null,
-                    }
-              )
-              .where(where);
-      if (settled.rowCount === 1) {
-        counts[result.state]++;
-        if (result.state === 'dead') {
-          console.warn('[uts-web-authority] operation dead-lettered', {
-            operationId: row.operation_id,
-            kind: knownKind(row.kind) ? row.kind : 'unknown',
-            deadReason: result.reason,
-            attempts: row.attempts,
-          });
+      if (result.state === 'done') {
+        if (settleImmediately) {
+          const deleted = await settleAcknowledgements([row.operation_id], leaseId);
+          if (deleted.length > 0) counts.done++;
+          else counts.expired++;
+        } else {
+          acknowledgements.push(row.operation_id);
         }
-      } else counts.expired++;
+      } else if (result.state === 'dead') {
+        const entry: OrdinarySettlement = {
+          operation_id: row.operation_id,
+          dead_reason: result.reason,
+          retry_delay: null,
+        };
+        if (settleImmediately) {
+          const updated = await settleOrdinaryFailures([entry], leaseId);
+          if (updated.length > 0) recordSettledFailure(row, updated[0].dead_reason);
+          else counts.expired++;
+        } else {
+          deadRows.set(row.operation_id, row);
+          ordinary.push(entry);
+        }
+      } else {
+        const retryDelay = Math.max(
+          result.retryAfter ?? 0,
+          Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
+        );
+        if (result.confirmedMailboxConflict) {
+          counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;
+        } else {
+          const entry: OrdinarySettlement = {
+            operation_id: row.operation_id,
+            dead_reason: null,
+            retry_delay: retryDelay,
+          };
+          if (settleImmediately) {
+            const updated = await settleOrdinaryFailures([entry], leaseId);
+            if (updated.length > 0) recordSettledFailure(row, updated[0].dead_reason);
+            else counts.expired++;
+          } else {
+            ordinary.push(entry);
+          }
+        }
+      }
     })
   );
+  if (!settleImmediately) {
+    const [deleted, updated] = await Promise.all([
+      settleAcknowledgements(acknowledgements, leaseId),
+      settleOrdinaryFailures(ordinary, leaseId),
+    ]);
+    counts.done += deleted.length;
+    counts.expired += acknowledgements.length + ordinary.length - deleted.length - updated.length;
+    for (const { operation_id, dead_reason } of updated) {
+      const row = deadRows.get(operation_id);
+      if (!row) counts.retry++;
+      else recordSettledFailure(row, dead_reason);
+    }
+  }
+  for (const delivery of deliveries) {
+    if (delivery.status === 'rejected') throw delivery.reason;
+  }
   return counts;
 }

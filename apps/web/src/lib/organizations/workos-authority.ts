@@ -161,9 +161,10 @@ export async function lookupWorkosConnection(
  */
 export async function lookupLiveSso(
   appOrganizationId: string,
-  maxActiveConnections: number
+  maxActiveConnections: number,
+  workos?: WorkOS
 ): Promise<LiveWorkosAuthority> {
-  const workos = await getWorkOsClient();
+  workos ??= await getWorkOsClient();
   const organization = await workosOrganization(workos, appOrganizationId);
   if (!organization) return { status: 'not_found' };
   return readWorkosAuthority(workos, organization, maxActiveConnections);

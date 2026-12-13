@@ -35,6 +35,7 @@ import type {
   UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { scrubUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
+import { keyUtsImportSubjects } from '@kilocode/web-shared/lib/uts-bff/account-import-key';
 import { loadWebAccountMirror } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { deliverSnapshot } from '@/lib/auth/uts-signin-settle';
 import {
@@ -418,6 +419,31 @@ export type DeferredSignInEvent = {
   properties: Record<string, unknown>;
 };
 
+/**
+ * The provider row and the user it names, read in one primary LEFT JOIN statement. A dangling
+ * provider row (a method whose user was deleted) joins to a null user; the caller asserts, so
+ * the refusal is the exact error the serial provider-then-user reads raised.
+ */
+async function findProviderUserJoin(provider: AuthProviderId, providerAccountId: string) {
+  const [row] = await db
+    .select({
+      kiloUserId: user_auth_provider.kilo_user_id,
+      displayName: user_auth_provider.display_name,
+      avatarUrl: user_auth_provider.avatar_url,
+      user: kilocode_users,
+    })
+    .from(user_auth_provider)
+    .leftJoin(kilocode_users, eq(kilocode_users.id, user_auth_provider.kilo_user_id))
+    .where(
+      and(
+        eq(user_auth_provider.provider, provider),
+        eq(user_auth_provider.provider_account_id, providerAccountId)
+      )
+    )
+    .limit(1);
+  return row ?? null;
+}
+
 export async function findExistingUserByAuthProvider(
   args: Pick<CreateOrUpdateUserArgs, 'provider' | 'provider_account_id'>
 ): Promise<User | null> {
@@ -428,16 +454,13 @@ export async function findExistingUserByAuthProvider(
     return (await findUserById(args.provider_account_id)) ?? null;
   }
 
-  const existing_kilo_user_id = await findUserIdByAuthProvider(
-    args.provider,
-    args.provider_account_id
-  );
-  if (!existing_kilo_user_id) {
+  const joined = await findProviderUserJoin(args.provider, args.provider_account_id);
+  if (!joined) {
     return null;
   }
 
-  const existingUser = await findUserById(existing_kilo_user_id);
-  assert(existingUser, `User not found for kiloUserId: ${existing_kilo_user_id}`);
+  const existingUser = joined.user;
+  assert(existingUser, `User not found for kiloUserId: ${joined.kiloUserId}`);
   return existingUser;
 }
 
@@ -448,18 +471,17 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
     return (await findUserById(args.provider_account_id)) ?? null;
   }
 
-  const providerRow = await db.query.user_auth_provider.findFirst({
-    where: and(
-      eq(user_auth_provider.provider, args.provider),
-      eq(user_auth_provider.provider_account_id, args.provider_account_id)
-    ),
-    columns: { kilo_user_id: true, display_name: true, avatar_url: true },
-  });
-  if (!providerRow) {
+  const joined = await findProviderUserJoin(args.provider, args.provider_account_id);
+  if (!joined) {
     return null;
   }
+  const providerRow = {
+    kilo_user_id: joined.kiloUserId,
+    display_name: joined.displayName,
+    avatar_url: joined.avatarUrl,
+  };
 
-  const existingUser = await findUserById(providerRow.kilo_user_id);
+  const existingUser = joined.user;
   assert(existingUser, `User not found for kiloUserId: ${providerRow.kilo_user_id}`);
 
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
@@ -850,11 +872,45 @@ export async function createOrUpdateUser(
   verifyNewAccountAdmission?: () => Promise<boolean>,
   options: CreateOrUpdateUserOptions = {}
 ): Promise<CreateOrUpdateUserResult> {
-  if (
-    options.newAccountOnly &&
-    (await findUserIdByAuthProvider(args.provider, args.provider_account_id)) !== null
-  ) {
-    return failureResult('EMAIL-ALREADY-USED');
+  let newAccountTurnstileExists = false;
+  if (options.newAccountOnly) {
+    // Coalesce the three pre-Bouncer existence checks (provider, email, turnstile_guid) into
+    // one fresh primary SQL query so races across caller planning cannot spend Bouncer/Stripe
+    // quota while removing 2-3 serial DB round-trips.
+    const deliveredEmail =
+      args.provider === 'workos' ? getDeliveredEmailAddress(args.google_user_email) : null;
+    const { rows } = await db.execute<{
+      provider_exists: boolean;
+      email_exists: boolean;
+      turnstile_exists: boolean;
+    }>(sql`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM ${user_auth_provider}
+          WHERE ${user_auth_provider.provider} = ${args.provider}
+            AND ${user_auth_provider.provider_account_id} = ${args.provider_account_id}
+        ) AS provider_exists,
+        EXISTS (
+          SELECT 1 FROM ${kilocode_users}
+          WHERE ${kilocode_users.google_user_email} = ${args.google_user_email}
+            ${
+              deliveredEmail !== null
+                ? sql`OR ${kilocode_users.google_user_email} = ${deliveredEmail}
+                      OR lower(${kilocode_users.google_user_email}) = ${deliveredEmail}`
+                : sql``
+            }
+        ) AS email_exists,
+        ${
+          turnstile_guid !== undefined
+            ? sql`EXISTS (SELECT 1 FROM ${kilocode_users} WHERE ${kilocode_users.id} = ${turnstile_guid})`
+            : sql`false`
+        } AS turnstile_exists
+    `);
+    const precheck = rows[0];
+    if (precheck?.provider_exists || precheck?.email_exists) {
+      return failureResult('EMAIL-ALREADY-USED');
+    }
+    newAccountTurnstileExists = Boolean(precheck?.turnstile_exists);
   }
   const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
@@ -892,11 +948,12 @@ export async function createOrUpdateUser(
   // check to see if we have a user with the same email. An identity provider may
   // send a different casing than the stored address; missing the account here
   // would fall through to signup and be refused as EMAIL-ALREADY-USED.
-  const userByEmail =
-    (await findUserByEmail(args.google_user_email)) ??
-    (args.provider === 'workos'
-      ? await findUserBySignInCodeEmail(args.google_user_email)
-      : undefined);
+  const userByEmail = options.newAccountOnly
+    ? undefined
+    : ((await findUserByEmail(args.google_user_email)) ??
+      (args.provider === 'workos'
+        ? await findUserBySignInCodeEmail(args.google_user_email)
+        : undefined));
   if (userByEmail) {
     if (options.newAccountOnly) return failureResult('EMAIL-ALREADY-USED');
     const existingProviders = await getUserAuthProviders(userByEmail.id);
@@ -1090,7 +1147,12 @@ export async function createOrUpdateUser(
     return failureResult(matchingUser ? 'EMAIL-ALREADY-USED' : 'EMAIL-SIGNUP-DISABLED');
   }
 
-  if (turnstile_guid && (await findUserById(turnstile_guid)))
+  if (
+    turnstile_guid &&
+    (options.newAccountOnly
+      ? newAccountTurnstileExists
+      : Boolean(await findUserById(turnstile_guid)))
+  )
     throw new Error('Abuser warning: turnstile guid reuse detected ' + turnstile_guid);
 
   const signupIp = getSignupIp(requestHeaders);
@@ -1174,7 +1236,7 @@ export async function createOrUpdateUser(
   // transaction because stripe_customer_id is NOT NULL. Overlap deletion HMAC
   // precomputation with Stripe so STS secret revalidation never stalls inside
   // the SSO-domain / account-insert transaction.
-  const [stripeCustomer, precomputedSignupHmac] = await Promise.all([
+  const [stripeCustomer, precomputedSignupHmac, precomputedSubjectKey] = await Promise.all([
     createStripeCustomer({
       email: args.google_user_email,
       name: args.google_user_name,
@@ -1188,6 +1250,15 @@ export async function createOrUpdateUser(
       throw error;
     }),
     precomputeDeletionEmailHmac(args.google_user_email),
+    // Key the import subject beside Stripe and the deletion HMAC, outside the signup
+    // transaction, so the marker write under its locks never reads the STS secret. A
+    // keying failure stays unkeyed here and retries inside the transaction, where the
+    // failure keeps its exact place (and its Stripe cleanup) instead of leaking a customer.
+    webAccountCopyEnabled() && args.provider !== 'fake-login'
+      ? keyUtsImportSubjects([newUserId])
+          .then(keys => keys[0])
+          .catch(() => undefined)
+      : Promise.resolve(undefined),
   ]);
 
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url) ?? '';
@@ -1229,7 +1300,6 @@ export async function createOrUpdateUser(
       if (options.forbidSsoRequiredDomain) {
         const domain = getLowerDomainFromEmail(args.google_user_email);
         if (!domain) return failureResult('SYSTEM_ERROR');
-        // The exact advisory lock every SSO domain writer takes, held through the insert.
         await lockSsoDomainAuthorities(tx, [domain]);
         let authority;
         try {
@@ -1282,7 +1352,7 @@ export async function createOrUpdateUser(
         tx.rollback();
 
       if (webAccountCopyEnabled() && args.provider !== 'fake-login') {
-        await advanceUserAuthorityVersion(tx, inserted.id);
+        await advanceUserAuthorityVersion(tx, inserted.id, { precomputedSubjectKey });
       }
       return successResult({ user: inserted });
     };

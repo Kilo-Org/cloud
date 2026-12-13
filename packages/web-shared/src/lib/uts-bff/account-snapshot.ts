@@ -4,6 +4,8 @@ import { and, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
+  organizations,
   passkey_credentials,
   user_auth_provider,
   uts_auth_import_handoffs as proofHolds,
@@ -27,13 +29,17 @@ import {
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
 import {
+  ASCII_SSO_DOMAIN,
+  domainAuthorityFromClaims,
   resolveSsoAuthoritiesForDomains,
+  type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
@@ -281,11 +287,15 @@ export function loadUtsAccountSnapshot(
 
 export async function loadWebAccountMirror(
   userId: string,
-  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
+  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader(),
+  continuityRegistrations?: Extract<
+    AccountImportContinuityRead,
+    { status: 'read' }
+  >['registrations']
 ): Promise<WebMirrorSnapshotResult> {
   // One implementation for one account and many: the batch read answers `read_failed` instead of
   // throwing, and the single read rethrows it as the transaction always did.
-  const [read] = await loadWebAccountMirrors([userId], readContinuity);
+  const [read] = await loadWebAccountMirrors([userId], readContinuity, continuityRegistrations);
   if (read === undefined) throw new Error('Missing Web account mirror');
   if (read.outcome === 'read_failed') throw read.error;
   return read;
@@ -309,17 +319,27 @@ function chunkIds(ids: readonly string[], size: number): string[][] {
  * read and the same builder decides; an account whose build throws answers `read_failed` alone.
  * Ids may repeat. The registration readback runs at most once per call and only for the accounts
  * that need it; those are re-read after it, as the single read does, so a new hold or withdrawal
- * still wins.
+ * still wins. A caller that already resolved that registration evidence (signup planning)
+ * passes it in: the first read is then qualified, so a qualifying account is built once
+ * instead of twice, while the lazy reader above still runs for any account it leaves
+ * unqualified.
  */
 export async function loadWebAccountMirrors(
   userIds: readonly string[],
-  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
+  readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader(),
+  continuityRegistrations?: Extract<
+    AccountImportContinuityRead,
+    { status: 'read' }
+  >['registrations']
 ): Promise<WebMirrorAccountRead[]> {
   if (userIds.length === 0) return [];
-  const continuity = continuityContextFromEnv(process.env, {
-    openai: OPENAI_ISSUER,
-    claude: CLAUDE_OIDC_ISSUER,
-  });
+  const continuity: ContinuityContext = {
+    ...continuityContextFromEnv(process.env, {
+      openai: OPENAI_ISSUER,
+      claude: CLAUDE_OIDC_ISSUER,
+    }),
+    ...(continuityRegistrations === undefined ? {} : { uts: continuityRegistrations }),
+  };
   const unqualified: string[] = [];
   const results = new Map<string, WebMirrorAccountRead>();
   for (const chunk of chunkIds([...new Set(userIds)], MIRROR_READ_CHUNK)) {
@@ -421,35 +441,46 @@ async function readQualifiedSnapshot(
   return qualified;
 }
 
-function readSnapshot(
+async function readSnapshot(
   userId: string,
   mode: 'manual' | 'bulk',
   continuity: ContinuityContext
 ): Promise<SnapshotRead> {
+  // One statement on the plain connection is already one MVCC snapshot, so the read skips
+  // BEGIN/COMMIT unless a domain needs the canonical resolver fallback; that re-read runs
+  // inside the repeatable-read transaction, as before, so its statements share a snapshot.
+  const direct = await readSnapshotRows(db, [userId], LEGACY_PASSKEY_CAP + 1, false);
+  if (direct !== null) return buildSnapshot(userId, mode, continuity, rowsFor(direct, userId));
   return db.transaction(
     async (tx): Promise<SnapshotRead> => {
-      const rows = rowsFor(await readSnapshotRows(tx, [userId], LEGACY_PASSKEY_CAP + 1), userId);
-      return buildSnapshot(userId, mode, continuity, rows);
+      const rows = await readSnapshotRows(tx, [userId], LEGACY_PASSKEY_CAP + 1, true);
+      if (rows === null) throw new Error('Missing snapshot rows');
+      return buildSnapshot(userId, mode, continuity, rowsFor(rows, userId));
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );
 }
 
-function readMirrorSnapshots(
+async function readMirrorSnapshots(
   userIds: readonly string[],
   continuity: ContinuityContext
 ): Promise<MirrorAccountRead[]> {
+  const build = (rows: Map<string, SnapshotRows>) =>
+    userIds.map(userId => {
+      try {
+        return buildSnapshot(userId, 'mirror', continuity, rowsFor(rows, userId));
+      } catch (error) {
+        // One account's malformed data fails that account alone; its peers still answer.
+        return { outcome: 'read_failed', error } as const;
+      }
+    });
+  const direct = await readSnapshotRows(db, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1, false);
+  if (direct !== null) return build(direct);
   return db.transaction(
     async (tx): Promise<MirrorAccountRead[]> => {
-      const rows = await readSnapshotRows(tx, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1);
-      return userIds.map(userId => {
-        try {
-          return buildSnapshot(userId, 'mirror', continuity, rowsFor(rows, userId));
-        } catch (error) {
-          // One account's malformed data fails that account alone; its peers still answer.
-          return { outcome: 'read_failed', error } as const;
-        }
-      });
+      const rows = await readSnapshotRows(tx, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1, true);
+      if (rows === null) throw new Error('Missing snapshot rows');
+      return build(rows);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );
@@ -516,12 +547,22 @@ function rowsFor(rows: Map<string, SnapshotRows>, userId: string): SnapshotRows 
   return row;
 }
 
-/** Read every account's rows with one query per source table, not one set per account. */
+/**
+ * Read every account's rows with one query per source table, not one set per account.
+ *
+ * On the ASCII path the claiming organizations and the claiming-org membership role ride
+ * the same statement as guarded laterals, so one statement answers the whole read. A domain
+ * that is not inline-usable (non-ASCII, invalid, or a SQL/JS domain mismatch) answers
+ * `null` when `allowDomainFallback` is false, so the caller re-reads inside its
+ * repeatable-read transaction with the canonical resolver; with the fallback allowed the
+ * resolver runs on this executor for those domains only.
+ */
 async function readSnapshotRows(
-  tx: DrizzleTransaction,
+  tx: DrizzleConnection,
   userIds: readonly string[],
-  passkeyRowLimit: number
-): Promise<Map<string, SnapshotRows>> {
+  passkeyRowLimit: number,
+  allowDomainFallback: boolean
+): Promise<Map<string, SnapshotRows> | null> {
   const rows = new Map<string, SnapshotRows>(
     userIds.map(userId => [
       userId,
@@ -539,6 +580,9 @@ async function readSnapshotRows(
     SESSION_ENDING_AUTHORITY_EFFECTS.map(kind => sql`${kind}`),
     sql`, `
   );
+  const domainSql = sql<
+    string | null
+  >`substring(btrim(lower(${kilocode_users.google_user_email})) from '@([^@]*)$')`;
 
   // One repeatable-read query per wave rooted in `unnest(ids)` fetches authority versions (preserving
   // deleted tombstones even without a user row), user rows, correction/session-end flags, bounded
@@ -562,6 +606,9 @@ async function readSnapshotRows(
     methods: MethodRow[] | null;
     holds: HoldRow[] | null;
     passkeys: PasskeyRow[] | null;
+    sso_domain: string | null;
+    sso_claims: SsoAuthorityRow[] | null;
+    membership_role: string | null;
   };
   const ownerRows = (
     await tx.execute<CombinedOwnerRow>(sql`
@@ -592,10 +639,41 @@ async function readSnapshotRows(
         ) AS pending_session_end,
         COALESCE(m.methods, '[]'::jsonb) AS methods,
         COALESCE(h.holds, '[]'::jsonb) AS holds,
-        COALESCE(p.passkeys, '[]'::jsonb) AS passkeys
+        COALESCE(p.passkeys, '[]'::jsonb) AS passkeys,
+        (${domainSql}) AS sso_domain,
+        ssoClaims.claims AS sso_claims,
+        claimingMembership.membership_role AS membership_role
       FROM unnest(ARRAY[${idsSql}]::text[]) AS owner(user_id)
       LEFT JOIN ${kilocode_users}
         ON ${kilocode_users.id} = owner.user_id
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object(
+          'id', ${organizations.id},
+          'domain', ${organization_sso_domains.domain},
+          'matchedDomain', lower(${organization_sso_domains.domain}),
+          'parentOrganizationId', ${organizations.parent_organization_id},
+          'workosOrganizationId', ${organizations.external_org_id}
+        )) AS claims
+        FROM ${organization_sso_domains}
+        INNER JOIN ${organizations}
+          ON ${organizations.id} = ${organization_sso_domains.organization_id}
+        WHERE ${organization_sso_domains.domain} = (${domainSql})
+          AND (${domainSql}) ~ '^[a-z0-9.-]+$'
+          AND ${organizations.deleted_at} IS NULL
+      ) AS ssoClaims ON true
+      LEFT JOIN LATERAL (
+        SELECT ${organization_memberships.role} AS membership_role
+        FROM ${organization_sso_domains}
+        INNER JOIN ${organizations}
+          ON ${organizations.id} = ${organization_sso_domains.organization_id}
+        INNER JOIN ${organization_memberships}
+          ON ${organization_memberships.organization_id} = ${organizations.id}
+          AND ${organization_memberships.kilo_user_id} = owner.user_id
+        WHERE ${organization_sso_domains.domain} = (${domainSql})
+          AND (${domainSql}) ~ '^[a-z0-9.-]+$'
+          AND ${organizations.deleted_at} IS NULL
+        LIMIT 1
+      ) AS claimingMembership ON true
       ${
         authorityOn
           ? sql`LEFT JOIN ${uts_web_authority_versions}
@@ -680,7 +758,13 @@ async function readSnapshotRows(
   ).rows;
 
   const domainByUser = new Map<string, string>();
+  const sqlDomainByUser = new Map<string, string | null>();
+  const claimsByUser = new Map<string, SsoAuthorityRow[]>();
+  const roleByUser = new Map<string, string | null>();
   for (const r of ownerRows) {
+    sqlDomainByUser.set(r.owner_id, r.sso_domain);
+    claimsByUser.set(r.owner_id, r.sso_claims ?? []);
+    roleByUser.set(r.owner_id, r.membership_role);
     const entry = rowsFor(rows, r.owner_id);
     if (r.auth_present) {
       entry.authority = {
@@ -713,9 +797,49 @@ async function readSnapshotRows(
     if (Array.isArray(r.passkeys)) entry.passkeys = r.passkeys;
   }
 
-  const sso = await resolveSsoAuthoritiesForDomains([...new Set(domainByUser.values())], tx);
-  const required: { userId: string; organizationId: string }[] = [];
+  const fallbackDomains = new Set<string>();
+  const fallbackUserIds: string[] = [];
   for (const [userId, domain] of domainByUser) {
+    const normalized = normalizeSsoDomain(domain);
+    if (
+      normalized !== null &&
+      normalized === domain &&
+      ASCII_SSO_DOMAIN.test(domain) &&
+      sqlDomainByUser.get(userId) === domain
+    ) {
+      const authority = domainAuthorityFromClaims(
+        domain,
+        (claimsByUser.get(userId) ?? []).filter(claim => claim.matchedDomain === domain)
+      );
+      const entry = rowsFor(rows, userId);
+      entry.sso = authority;
+      if (authority.status === 'required') {
+        const role = roleByUser.get(userId);
+        if (role !== null && role !== undefined) entry.membershipRole = role;
+      }
+    } else {
+      fallbackDomains.add(domain);
+      fallbackUserIds.push(userId);
+    }
+  }
+  if (fallbackDomains.size > 0 && !allowDomainFallback) return null;
+  await resolveFallbackSsoAuthorities(rows, fallbackUserIds, domainByUser, fallbackDomains, tx);
+  return rows;
+}
+
+async function resolveFallbackSsoAuthorities(
+  rows: Map<string, SnapshotRows>,
+  fallbackUserIds: readonly string[],
+  domainByUser: ReadonlyMap<string, string>,
+  fallbackDomains: ReadonlySet<string>,
+  tx: DrizzleConnection
+): Promise<void> {
+  if (fallbackDomains.size === 0) return;
+  const sso = await resolveSsoAuthoritiesForDomains([...fallbackDomains], tx);
+  const required: { userId: string; organizationId: string }[] = [];
+  for (const userId of fallbackUserIds) {
+    const domain = domainByUser.get(userId);
+    if (domain === undefined) continue;
     const authority = sso.get(domain);
     if (authority === undefined) continue;
     rowsFor(rows, userId).sso = authority;
@@ -752,7 +876,6 @@ async function readSnapshotRows(
         rowsFor(rows, membership.userId).membershipRole = membership.role;
     }
   }
-  return rows;
 }
 
 /**

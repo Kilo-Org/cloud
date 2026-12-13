@@ -14,14 +14,15 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { consumeSignInTicket, readSignInTicket } from '@/lib/auth/passkey';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import {
-  createOrUpdateUser,
-  findUserBySignInCodeEmail,
-  findUserIdByAuthProvider,
-} from '@/lib/user';
+import { createOrUpdateUser, findUserBySignInCodeEmail } from '@/lib/user';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
-import { auth_audit_logs, type User } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  kilocode_users,
+  user_auth_provider,
+  type User,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
@@ -164,7 +165,6 @@ const mockReadSignInTicket = jest.mocked(readSignInTicket);
 const mockCreateOrUpdateUser = jest.mocked(createOrUpdateUser);
 const mockFindUserById = jest.mocked(findUserById);
 const mockFindUserBySignInCodeEmail = jest.mocked(findUserBySignInCodeEmail);
-const mockFindUserIdByAuthProvider = jest.mocked(findUserIdByAuthProvider);
 const mockGenerateApiToken = jest.mocked(generateApiToken);
 const mockCheckDomainSignInEligibility = jest.mocked(checkDomainSignInEligibility);
 const mockRequireAdmissionPayload = jest.mocked(requireAdmissionPayload);
@@ -245,7 +245,6 @@ describe('POST /api/auth/native/token', () => {
     mockCheckDomainSignInEligibility.mockResolvedValue({ ok: true, existingUser: false });
     mockFindUserById.mockResolvedValue(undefined);
     mockFindUserBySignInCodeEmail.mockResolvedValue(undefined);
-    mockFindUserIdByAuthProvider.mockResolvedValue(null);
     mockRequireAdmissionPayload.mockReturnValue({
       platform: 'ios',
       kind: 'assertion',
@@ -1383,29 +1382,51 @@ describe('POST /api/auth/native/token', () => {
   });
 
   it('checks a linked provider account primary email before user sync', async () => {
-    mockVerifyNativeGoogleIdToken.mockResolvedValue({
-      sub: 'google-sub-1',
-      email: 'personal@gmail.com',
+    const linkedUserId = `linked-${crypto.randomUUID()}`;
+    const linkedEmail = `linked-${crypto.randomUUID()}@sso-required.com`;
+    const providerSub = `google-sub-${crypto.randomUUID()}`;
+    await db.insert(kilocode_users).values({
+      id: linkedUserId,
+      google_user_email: linkedEmail,
+      google_user_name: 'Linked User',
+      google_user_image_url: '',
+      stripe_customer_id: 'cus_test',
     });
-    mockFindUserIdByAuthProvider.mockResolvedValue('user-1');
-    mockFindUserById.mockResolvedValue({
-      ...fakeUser,
-      google_user_email: 'user@sso-required.com',
-      blocked_reason: null,
+    await db.insert(user_auth_provider).values({
+      kilo_user_id: linkedUserId,
+      provider: 'google',
+      provider_account_id: providerSub,
+      email: linkedEmail,
+      avatar_url: '',
     });
-    mockCheckDomainSignInEligibility
-      .mockResolvedValueOnce({ ok: true, existingUser: false })
-      .mockResolvedValueOnce({
-        ok: false,
-        status: 403,
-        errorCode: 'SSO_ERROR',
-        ssoOrganizationId: 'workos-organization-id',
+
+    try {
+      mockVerifyNativeGoogleIdToken.mockResolvedValue({
+        sub: providerSub,
+        email: 'personal@gmail.com',
       });
+      mockCheckDomainSignInEligibility
+        .mockResolvedValueOnce({ ok: true, existingUser: false })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 403,
+          errorCode: 'SSO_ERROR',
+          ssoOrganizationId: 'workos-organization-id',
+        });
 
-    const response = await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
+      const response = await POST(
+        createRequest({ provider: 'google', idToken: 'google-id-token' })
+      );
 
-    expect(response.status).toBe(403);
-    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+      expect(response.status).toBe(403);
+      expect(mockCheckDomainSignInEligibility).toHaveBeenLastCalledWith(linkedEmail, {
+        knownExistingUser: { google_user_email: linkedEmail },
+      });
+      expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+    } finally {
+      await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, linkedUserId));
+      await db.delete(kilocode_users).where(eq(kilocode_users.id, linkedUserId));
+    }
   });
 
   it('returns 400 for an invalid body (unknown provider)', async () => {
@@ -3122,19 +3143,39 @@ describe('POST /api/auth/native/token', () => {
         blocked_reason: 'abuse',
       } as User;
       const tokenEmail = `apple-relay-${crypto.randomUUID()}@example.com`;
-      mockVerifyNativeAppleIdToken.mockResolvedValue({ sub: 'apple-sub-1', email: tokenEmail });
-      mockFindUserIdByAuthProvider.mockResolvedValue(account.id);
-      mockFindUserById.mockResolvedValue(account);
+      const providerSub = `apple-sub-${crypto.randomUUID()}`;
+      await db.insert(kilocode_users).values({
+        id: account.id,
+        google_user_email: account.google_user_email,
+        google_user_name: 'Blocked User',
+        google_user_image_url: '',
+        stripe_customer_id: 'cus_test',
+        blocked_reason: 'abuse',
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: account.id,
+        provider: 'apple',
+        provider_account_id: providerSub,
+        email: tokenEmail,
+        avatar_url: '',
+      });
 
-      expect((await POST(createRequest(appleBody))).status).toBe(403);
+      try {
+        mockVerifyNativeAppleIdToken.mockResolvedValue({ sub: providerSub, email: tokenEmail });
 
-      expect(await rowsFor('user_id', account.id)).toEqual([
-        expect.objectContaining({
-          outcome: 'failure',
-          failure_reason: 'blocked',
-          subject_email_hash: await authAuditEmailHash(account.google_user_email),
-        }),
-      ]);
+        expect((await POST(createRequest(appleBody))).status).toBe(403);
+
+        expect(await rowsFor('user_id', account.id)).toEqual([
+          expect.objectContaining({
+            outcome: 'failure',
+            failure_reason: 'blocked',
+            subject_email_hash: await authAuditEmailHash(account.google_user_email),
+          }),
+        ]);
+      } finally {
+        await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, account.id));
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, account.id));
+      }
     });
 
     it('hashes the presented address when a refusal resolved no account', async () => {

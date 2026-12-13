@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { WorkOS } from '@workos-inc/node';
 import { and, eq, isNull } from 'drizzle-orm';
 import { organizations } from '@kilocode/db/schema';
 import {
@@ -51,6 +52,17 @@ async function liveOrganizationName(id: string): Promise<string | null> {
   return row?.name ?? null;
 }
 
+async function liveOrganizationAuthority(id: string, workos?: WorkOS) {
+  const [name, live] = await Promise.allSettled([
+    liveOrganizationName(id),
+    lookupLiveSso(id, UTS_SSO_MAX_CONNECTIONS, workos),
+  ]);
+  if (name.status === 'rejected') throw name.reason;
+  if (name.value === null) return null;
+  if (live.status === 'rejected') throw live.reason;
+  return { orgName: name.value, live: live.value };
+}
+
 /**
  * The `ok` answer from a bounded live read. The connection set is already at most
  * `UTS_SSO_MAX_CONNECTIONS` (the read refuses more); a verified-domain set past the contract's
@@ -84,11 +96,12 @@ function authority(input: {
  */
 async function requiredAuthority(
   sourceOrganizationId: string,
-  policyDomains: readonly string[]
+  policyDomains: readonly string[],
+  workos?: WorkOS
 ): Promise<UtsSsoResolveResponse> {
-  const orgName = await liveOrganizationName(sourceOrganizationId);
-  if (orgName === null) return misconfigured('organization_not_found');
-  const live = await lookupLiveSso(sourceOrganizationId, UTS_SSO_MAX_CONNECTIONS);
+  const result = await liveOrganizationAuthority(sourceOrganizationId, workos);
+  if (result === null) return misconfigured('organization_not_found');
+  const { orgName, live } = result;
   if (live.status === 'not_found') return misconfigured('workos_organization_missing');
   if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
   // A policy domain the provider has not verified would route its sign-ins to a connection that
@@ -112,19 +125,22 @@ async function resolveDomain(domain: string): Promise<UtsSsoResolveResponse> {
   return requiredAuthority(authorityForDomain.sourceOrganizationId, [domain]);
 }
 
-async function resolveOrganization(appOrganizationId: string): Promise<UtsSsoResolveResponse> {
+async function resolveOrganization(
+  appOrganizationId: string,
+  workos?: WorkOS
+): Promise<UtsSsoResolveResponse> {
   // Postgres keys its policy map by its own lowercase UUID, and a WorkOS `externalId` is one, so
   // an uppercase request names the same organization without matching either.
   const organizationId = appOrganizationId.toLowerCase();
   const policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
   if (policy.status === 'misconfigured') return misconfigured(policy.reason);
   if (policy.status === 'required')
-    return requiredAuthority(policy.sourceOrganizationId, policy.domains);
+    return requiredAuthority(policy.sourceOrganizationId, policy.domains, workos);
   // SSO is optional here: the organization needs a live row and its own WorkOS organization, whose
   // connection a member may use, but no sign-in method is refused.
-  const orgName = await liveOrganizationName(organizationId);
-  if (orgName === null) return notFound;
-  const live = await lookupLiveSso(organizationId, UTS_SSO_MAX_CONNECTIONS);
+  const result = await liveOrganizationAuthority(organizationId, workos);
+  if (result === null) return notFound;
+  const { orgName, live } = result;
   if (live.status === 'not_found') return notFound;
   if (live.status === 'too_many_connections') return misconfigured('multiple_connections');
   return authority({
@@ -159,7 +175,9 @@ async function resolveConnection(workosConnectionId: string): Promise<UtsSsoReso
   if (organization === null) return notFound;
   const appOrganizationId = z.uuid().safeParse(organization.externalId);
   if (!appOrganizationId.success) return notFound;
-  const resolved = await resolveOrganization(appOrganizationId.data);
+  // The reverse lookup still has to agree with getOrganization(id): reusing that response would
+  // accept a stale mapping after the external ID moves to a different provider organization.
+  const resolved = await resolveOrganization(appOrganizationId.data, workos);
   if (resolved.outcome !== 'ok') return resolved;
   // The connection the identity provider named must be one the organization's live policy serves;
   // a connection bound elsewhere is a stale provider mapping, never a sign-in.

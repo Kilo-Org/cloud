@@ -661,8 +661,10 @@ export async function persistAttestedKey(
   if (keyId === undefined) return;
 
   if (verification.publicKey !== undefined) {
-    // Attestation: insert new key
-    await executor
+    // Attestation: insert the new key. `RETURNING` says whether this call
+    // inserted it; the ownership read runs only on conflict, when an existing
+    // row decided the outcome.
+    const [inserted] = await executor
       .insert(native_attested_keys)
       .values({
         key_id: keyId,
@@ -672,16 +674,20 @@ export async function persistAttestedKey(
         sign_count: 0,
         attested_at: new Date().toISOString(),
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ kilo_user_id: native_attested_keys.kilo_user_id });
 
-    // Verify the inserted key belongs to this user (cross-user collision check)
-    const inserted = await findAttestedKey(executor, keyId, verification.platform);
+    if (inserted === undefined) {
+      // The key id already exists: this sign-in proceeds only when the
+      // existing row belongs to this user (cross-user collision check).
+      const existing = await findAttestedKey(executor, keyId, verification.platform);
 
-    if (!inserted || inserted.kilo_user_id !== userId) {
-      // The caller is the single reporting point: the route that catches this
-      // error counts the refusal and sends one throttled per-event report
-      // through reportAttestedKeyCollision, so reporting here would duplicate it.
-      throw new KeyCollisionError();
+      if (!existing || existing.kilo_user_id !== userId) {
+        // The caller is the single reporting point: the route that catches this
+        // error counts the refusal and sends one throttled per-event report
+        // through reportAttestedKeyCollision, so reporting here would duplicate it.
+        throw new KeyCollisionError();
+      }
     }
   } else if (verification.signCount !== undefined) {
     // Assertion: refresh last_used_at only. The sign count was already bumped

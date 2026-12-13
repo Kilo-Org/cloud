@@ -2586,6 +2586,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async wakeWorkspaceSandbox(input: {
     credentials?: SandboxPrepareCredentials;
     spec?: SandboxPrepareSpec;
+    renewNetworkSecrets?: true;
   }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
     await this.initialized;
     return wakeWorkspace(this.platform, this.db, this.owners, input);

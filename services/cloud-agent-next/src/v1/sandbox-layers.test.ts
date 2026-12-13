@@ -958,6 +958,9 @@ describe('the network-secret references a sleeping sandbox renews from', () => {
   it('merges the explicit profile over the environment and mints no Git credential', async () => {
     const resolveGitCredential = vi.fn(async () => ({ token: 'git-token' }));
     const resolveDefaultBranch = vi.fn(async () => 'trunk');
+    const decryptSecrets = vi.fn(async () => {
+      throw new Error('An unrelated ordinary secret envelope is broken');
+    });
     const mergeProfile = vi.fn(async (args: MergeProfileConfigurationArgs) => ({
       ...mergedProfile,
       networkSecrets: args.environment?.networkSecrets ?? networkSecrets,
@@ -970,6 +973,7 @@ describe('the network-secret references a sleeping sandbox renews from', () => {
           mergeProfile,
           resolveGitCredential,
           resolveDefaultBranch,
+          decryptSecrets,
         }),
         { environmentId: ENVIRONMENT_ID, profileId: PROFILE_ID }
       )
@@ -982,6 +986,9 @@ describe('the network-secret references a sleeping sandbox renews from', () => {
     });
     expect(resolveGitCredential).not.toHaveBeenCalled();
     expect(resolveDefaultBranch).not.toHaveBeenCalled();
+    // The network-secret references are not decrypted, so a broken ordinary
+    // secret never blocks the renewal.
+    expect(decryptSecrets).not.toHaveBeenCalled();
   });
 
   it('refuses an environment the caller does not hold', async () => {

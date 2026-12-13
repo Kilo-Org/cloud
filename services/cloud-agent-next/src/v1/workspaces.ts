@@ -954,29 +954,18 @@ async function renewedNetworkSecrets(
 }
 
 /**
- * Wakes the workspace with the renewed references. A refused renewal must not
- * keep the files on a verified disk away, so the wake falls back to the grants
- * the workspace already holds.
+ * Wakes the workspace with the renewed references. The Durable Object owns the
+ * drop of a reference it cannot apply, before any write, so an unusable renewal
+ * never keeps the files on a verified disk away. Any other wake failure is not a
+ * renewal refusal and propagates unchanged.
  */
-async function wakeWithRenewal(
+function wakeWithRenewal(
   handle: SandboxHandle,
   credentials: SandboxPrepareCredentials | undefined
-): Promise<Awaited<ReturnType<SandboxHandle['control']['wakeWorkspaceSandbox']>>> {
-  if (credentials === undefined) return handle.control.wakeWorkspaceSandbox({});
-  try {
-    return await handle.control.wakeWorkspaceSandbox({ credentials });
-  } catch (error) {
-    logControlDiagnostic(
-      'sandbox_v1_wake_renewal_refused',
-      {
-        sandboxId: handle.sandboxId,
-        reason: 'network_secret_renewal_rejected',
-        error: error instanceof V1Failure ? error.code : error instanceof Error ? error.name : null,
-      },
-      'warn'
-    );
-    return handle.control.wakeWorkspaceSandbox({});
-  }
+): ReturnType<SandboxHandle['control']['wakeWorkspaceSandbox']> {
+  return credentials === undefined
+    ? handle.control.wakeWorkspaceSandbox({})
+    : handle.control.wakeWorkspaceSandbox({ credentials, renewNetworkSecrets: true });
 }
 
 /** Starts compute for a stopped workspace, re-establishing its persisted preparation. */

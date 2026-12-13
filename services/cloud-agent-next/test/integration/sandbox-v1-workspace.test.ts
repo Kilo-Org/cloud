@@ -18,11 +18,18 @@ import {
   setUtsSocketHeaders,
   UTS_SOCKET_RECHECK_INTERVAL_MS,
 } from '../../src/uts-socket-revocation.js';
+import type * as SandboxLayersModule from '../../src/v1/sandbox-layers.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import { buildControlPlaneSessionRegistration } from '../../src/control-plane/session/registration.js';
 import { chatMetadata } from '../../src/v1/chats.js';
-import { resolveSandboxLayers, type SandboxLayerDeps } from '../../src/v1/sandbox-layers.js';
-import { workspaceSpecFor } from '../../src/v1/workspaces.js';
+import {
+  resolveSandboxLayers,
+  resolveSandboxNetworkSecrets,
+  type SandboxLayerDeps,
+} from '../../src/v1/sandbox-layers.js';
+import { startSandbox, workspaceSpecFor, type SandboxHandle } from '../../src/v1/workspaces.js';
+import { V1Failure } from '../../src/v1/errors.js';
+import type { Env } from '../../src/types.js';
 import { buildControlPlaneSandboxSelection } from '../../src/session/control-plane-session-input.js';
 import {
   liveSandboxProcesses,
@@ -118,6 +125,14 @@ const DIRECTORY = `/workspace/${USER_ID}/worktrees/${WORKSPACE_ID}`;
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 const sandboxNamespace = (env as unknown as { SANDBOX_CONTROL: SandboxControlNamespace })
   .SANDBOX_CONTROL;
+
+// The environment and profile references a wake renews from are read with
+// PostgreSQL, which this runtime does not provide. The renewal decision of the
+// route is what the wake tests need; the Durable Object stays real.
+vi.mock(import('../../src/v1/sandbox-layers.js'), async importOriginal => ({
+  ...(await importOriginal<typeof SandboxLayersModule>()),
+  resolveSandboxNetworkSecrets: vi.fn(),
+}));
 
 /** Wrapper sockets this test opened; the reset closes them before storage. */
 const openWrappers = new Set<FakeWrapper>();
@@ -4444,17 +4459,33 @@ describe('sandbox v1 workspace credential grant', () => {
   });
 
   /**
-   * A stopped blank workspace whose four-hour preparation grant expired while it
-   * slept: the alarm revoked the grant and dropped the aliases it minted, and the
-   * captured disk waits for the wake.
+   * A stopped environment-backed workspace whose four-hour preparation grant
+   * expired through the real alarm, with its captured disk waiting for a wake.
+   * The grant is renewed from the environment and profile references, which a
+   * Workers test stubs because loading them needs PostgreSQL.
    */
-  async function stoppedExpiredGrantWorkspace() {
+  async function expiredLayeredGrantWorkspace() {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
       privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
     });
-    const { stub, provider } = await adoptedStub({}, { AGENT_ENV_VARS_PRIVATE_KEY: privateKey });
+    const environment = {
+      environmentId: '99999999-9999-4999-8999-999999999999',
+      owner: { type: 'user' as const, id: USER_ID },
+      configurationRevision: 1,
+      repository: { platform: 'github' as const, repoFullName: 'acme/widgets' },
+    };
+    const { stub, provider } = await adoptedStub(
+      spec({
+        mode: 'environment',
+        directory: '/workspace/app',
+        repositories: [{ fullName: 'acme/widgets', branch: 'trunk' }],
+        environment,
+        environmentId: environment.environmentId,
+      }),
+      { AGENT_ENV_VARS_PRIVATE_KEY: privateKey }
+    );
     Object.assign(provider.adapter, {
       workspaceSnapshots: {
         provider: 'cloudflare-containers',
@@ -4483,11 +4514,22 @@ describe('sandbox v1 workspace credential grant', () => {
         method: 'GET',
         url: 'https://api.example.com/data',
       });
+    const preparation = {
+      ...prepareSpec,
+      directory: '/workspace/app',
+      mode: 'environment' as const,
+      git: { url: 'https://github.com/acme/widgets', platform: 'github' as const },
+      branch: 'trunk',
+    };
 
     await stub.prepareWorkspaceSandbox({
       ensure: {},
-      spec: prepareSpec,
-      credentials: { sessionId: prepareSpec.sessionId, networkSecrets },
+      spec: preparation,
+      credentials: {
+        sessionId: prepareSpec.sessionId,
+        git: { token: 'environment-token', platform: 'github' },
+        networkSecrets,
+      },
     });
     const { wrapper, allocationId } = await connect(provider);
     await wrapper.hello({
@@ -4502,7 +4544,7 @@ describe('sandbox v1 workspace credential grant', () => {
       type: 'sandbox.result',
       requestId: prepare.requestId,
       ok: true,
-      result: { outcome: 'blank', setupExecuted: false },
+      result: { outcome: 'adopted', setupExecuted: false },
     });
     await waitFor(async () =>
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
@@ -4525,28 +4567,80 @@ describe('sandbox v1 workspace credential grant', () => {
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
     wrapper.close();
 
-    // Exactly what the grant-expiry alarm leaves behind: no grant and no aliases.
+    // Expire the four-hour preparation grant the way production does: the alarm
+    // revokes the grant and drops the aliases it minted.
+    await runInDurableObject(stub, async instance => {
+      await instance['armAlarm'](await instance.getAllocationState());
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      drizzle(state.storage, { logger: false })
+        .update(workspacePrepareGrantTable)
+        .set({ expires_at: Date.now() - 1 })
+        .where(eq(workspacePrepareGrantTable.workspace_id, WORKSPACE_ID))
+        .run();
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     await runInDurableObject(stub, async (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
-      db.delete(workspacePrepareGrantTable).run();
-      db.delete(networkSecretSnapshotsTable).run();
+      expect(db.select().from(workspacePrepareGrantTable).get()).toBeUndefined();
+      expect(db.select().from(networkSecretSnapshotsTable).all()).toEqual([]);
     });
     await expect(resolve(alias)).resolves.toBeNull();
 
-    return { stub, provider, networkSecrets, alias, resolve, allocationId };
+    // The handle a start route resolves: the real Durable Object behind the
+    // control surface, and the public stopped status after the stop.
+    const summary = await stub.getV1WorkspaceSummary();
+    if (summary.workspace?.desiredState !== 'stopped')
+      throw new Error('Expected a stopped workspace record');
+    const handle = {
+      row: {
+        worktreeId: WORKSPACE_ID,
+        userId: USER_ID,
+        orgId: null,
+        runtimeLocations: [],
+        gitUrl: 'https://github.com/acme/widgets',
+        gitBranch: 'trunk',
+        deletionStartedAt: null,
+        deletionCompletedAt: null,
+        createdAt: '2026-12-10T00:00:00.000Z',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+      },
+      control: {
+        wakeWorkspaceSandbox: (input: Parameters<typeof stub.wakeWorkspaceSandbox>[0]) =>
+          stub.wakeWorkspaceSandbox(input),
+      },
+      status: 'stopped',
+      sandboxId: SANDBOX_ID,
+      runtime: summary,
+      summaryUnavailable: false,
+    } as unknown as SandboxHandle;
+    const startEnv = { SANDBOX_V1_MANAGED_COMPUTE_IDS: USER_ID } as unknown as Env;
+    const auth = { principal: { userId: USER_ID, orgId: null }, token: 'token' };
+
+    return {
+      stub,
+      provider,
+      networkSecrets,
+      alias,
+      resolve,
+      allocationId,
+      handle,
+      startEnv,
+      auth,
+      preparation,
+    };
   }
 
   it('renews the network-secret grant when a stopped workspace wakes from its verified disk', async () => {
-    const { stub, provider, networkSecrets, alias, resolve, allocationId } =
-      await stoppedExpiredGrantWorkspace();
+    const { stub, provider, networkSecrets, alias, resolve, allocationId, handle, startEnv, auth } =
+      await expiredLayeredGrantWorkspace();
+    vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue(networkSecrets);
 
-    // The caller rebuilt the environment and profile references, so the wake
-    // renews the grant, restores the verified disk, and mints a fresh alias.
-    await expect(
-      stub.wakeWorkspaceSandbox({
-        credentials: { sessionId: prepareSpec.sessionId, networkSecrets },
-      })
-    ).resolves.toMatchObject({ preparing: true });
+    // The start renews the grant from the pinned environment and profile, then
+    // keeps the persisted preparation, so the verified disk restores.
+    await expect(startSandbox(startEnv, auth as never, handle)).resolves.toMatchObject({
+      status: 'starting',
+    });
     const next = await connect(provider, 1);
     expect(provider.launchOptions[1]?.snapshot).toMatchObject({ snapshotId: 'grant-snapshot' });
     await next.wrapper.hello({
@@ -4563,7 +4657,7 @@ describe('sandbox v1 workspace credential grant', () => {
     if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
     expect(restored.spec.workspaceSnapshot).toMatchObject({
       workspaceId: WORKSPACE_ID,
-      directory: DIRECTORY,
+      directory: '/workspace/app',
       sourceAllocationId: allocationId,
     });
     const renewed = restored.spec.env?.SERVICE_TOKEN;
@@ -4573,7 +4667,7 @@ describe('sandbox v1 workspace credential grant', () => {
       type: 'sandbox.result',
       requestId: restored.requestId,
       ok: true,
-      result: { outcome: 'blank', setupExecuted: false },
+      result: { outcome: 'adopted', setupExecuted: false },
     });
     await waitFor(async () =>
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
@@ -4604,11 +4698,21 @@ describe('sandbox v1 workspace credential grant', () => {
   });
 
   it('restores the verified disk when a stopped workspace cannot renew its grant', async () => {
-    const { stub, provider, allocationId } = await stoppedExpiredGrantWorkspace();
+    const { stub, provider, allocationId, handle, startEnv, auth } =
+      await expiredLayeredGrantWorkspace();
+    vi.mocked(resolveSandboxNetworkSecrets).mockRejectedValue(
+      new V1Failure(
+        403,
+        'environment_access_denied',
+        'The environment is unavailable to this account'
+      )
+    );
 
-    // No renewal reference exists, so the wake keeps the files and loses only
-    // the aliases the expired grant no longer resolves.
-    await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
+    // No renewal reference is available, so the start keeps the files and loses
+    // only the aliases the expired grant no longer resolves.
+    await expect(startSandbox(startEnv, auth as never, handle)).resolves.toMatchObject({
+      status: 'starting',
+    });
     const next = await connect(provider, 1);
     expect(provider.launchOptions[1]?.snapshot).toMatchObject({ snapshotId: 'grant-snapshot' });
     await next.wrapper.hello({
@@ -4626,16 +4730,68 @@ describe('sandbox v1 workspace credential grant', () => {
     expect(restored.spec).toMatchObject({
       workspaceSnapshot: {
         workspaceId: WORKSPACE_ID,
-        directory: DIRECTORY,
+        directory: '/workspace/app',
         sourceAllocationId: allocationId,
       },
     });
-    expect(restored.spec.env).toBeUndefined();
+    expect(restored.spec.env?.SERVICE_TOKEN).toBeUndefined();
     next.wrapper.send({
       type: 'sandbox.result',
       requestId: restored.requestId,
       ok: true,
-      result: { outcome: 'blank', setupExecuted: false },
+      result: { outcome: 'adopted', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+    next.wrapper.close();
+  });
+
+  it('drops a renewal the Durable Object cannot apply before any write', async () => {
+    const { stub, provider, networkSecrets, alias, resolve, allocationId, handle, startEnv, auth } =
+      await expiredLayeredGrantWorkspace();
+    // The current reference names the workspace's Git host, which the sandbox
+    // refuses to resolve a secret for.
+    vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue({
+      SERVICE_TOKEN: { ...networkSecrets.SERVICE_TOKEN, allowedHosts: ['github.com'] },
+    });
+
+    // The Durable Object drops the renewal before it writes anything, so the
+    // files restore and only the aliases stay unresolved.
+    await expect(startSandbox(startEnv, auth as never, handle)).resolves.toMatchObject({
+      status: 'starting',
+    });
+    const next = await connect(provider, 1);
+    expect(provider.launchOptions[1]?.snapshot).toMatchObject({ snapshotId: 'grant-snapshot' });
+    await next.wrapper.hello({
+      wrapperId: 'wr_grant_wake_unusable',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const restored = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
+    expect(restored.spec.workspaceSnapshot).toMatchObject({
+      workspaceId: WORKSPACE_ID,
+      directory: '/workspace/app',
+      sourceAllocationId: allocationId,
+    });
+    expect(restored.spec.env?.SERVICE_TOKEN).toBeUndefined();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      expect(db.select().from(workspacePrepareGrantTable).get()).toBeUndefined();
+      expect(db.select().from(networkSecretSnapshotsTable).all()).toEqual([]);
+    });
+    await expect(resolve(alias)).resolves.toBeNull();
+    next.wrapper.send({
+      type: 'sandbox.result',
+      requestId: restored.requestId,
+      ok: true,
+      result: { outcome: 'adopted', setupExecuted: false },
     });
     await waitFor(async () =>
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')

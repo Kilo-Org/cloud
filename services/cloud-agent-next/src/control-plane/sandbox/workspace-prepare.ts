@@ -1,5 +1,9 @@
-import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import type { EnvironmentRepositoryIdentity } from '@kilocode/cloud-agent-profile';
+import {
+  assertNetworkSecretDestinations,
+  networkSecretProviderError,
+  networkSecretsSchema,
+} from '@kilocode/worker-utils/network-secrets';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -926,6 +930,46 @@ export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatab
 }
 
 /**
+ * The renewal-only references a wake may use: the current network-secret
+ * references the caller re-read from the workspace's environment and profile.
+ * A reference that moved provider, names an excluded destination or cannot be
+ * minted is dropped before any write, so an unusable renewal never keeps the
+ * files on a verified disk away. Every other wake failure is not a renewal
+ * refusal and still fails the start.
+ */
+function renewableNetworkSecretCredentials(
+  platform: Platform,
+  db: PrepareDatabase,
+  owners: PrepareOwners,
+  spec: SandboxPrepareSpec,
+  credentials: SandboxPrepareCredentials | undefined
+): SandboxPrepareCredentials | undefined {
+  const secrets = credentials?.networkSecrets;
+  if (credentials === undefined || Object.keys(secrets ?? {}).length === 0) return undefined;
+  const provider =
+    mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId).provider ??
+    owners.provider.kind();
+  let reason: string | null = null;
+  try {
+    if (networkSecretProviderError(provider, secrets) !== null) reason = 'provider_mismatch';
+    else
+      assertNetworkSecretDestinations(networkSecretsSchema.parse(secrets), [
+        ...networkSecretInfrastructureUrls(platform.env()),
+        ...workspaceGitUrls(spec),
+      ]);
+  } catch {
+    reason = 'invalid_configuration';
+  }
+  if (reason === null) return credentials;
+  logControlDiagnostic(
+    'sandbox_v1_wake_renewal_refused',
+    { sandboxId: platform.sandboxId, reason: `network_secret_renewal_${reason}` },
+    'warn'
+  );
+  return undefined;
+}
+
+/**
  * Starts or resumes compute for an adopted workspace and re-establishes the
  * workspace preparation. A fresh wrapper refuses exec and files until it
  * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
@@ -938,12 +982,21 @@ export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatab
  * prepare a fresh disk and names no rebuilt `spec` is refused with
  * `layers_required` before compute starts, so its setup commands never run
  * without those values.
+ *
+ * `renewNetworkSecrets` marks credentials that carry only the network-secret
+ * references a wake renews. They are optional by nature: the Durable Object
+ * drops those it cannot apply before any write, and the wake proceeds
+ * without them.
  */
 export async function wakeWorkspace(
   platform: Platform,
   db: PrepareDatabase,
   owners: PrepareOwners,
-  input: { credentials?: SandboxPrepareCredentials; spec?: SandboxPrepareSpec }
+  input: {
+    credentials?: SandboxPrepareCredentials;
+    spec?: SandboxPrepareSpec;
+    renewNetworkSecrets?: true;
+  }
 ): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
   const refused = (error: ControlPlaneRequestError) => ({
     generation: '',
@@ -986,7 +1039,14 @@ export async function wakeWorkspace(
   }
   const diskRefused = wakeDiskRefusal({ freshDisk: prepareFreshDisk, needsRebuiltLayers });
   if (diskRefused !== null) return refused(answerRefusal(platform, workspace, diskRefused).error);
-  const started = await startWorkspacePrepare(platform, db, owners, { ...input, spec: parsed });
+  const credentials =
+    input.renewNetworkSecrets === true
+      ? renewableNetworkSecretCredentials(platform, db, owners, parsed, input.credentials)
+      : input.credentials;
+  const started = await startWorkspacePrepare(platform, db, owners, {
+    spec: parsed,
+    ...(credentials === undefined ? {} : { credentials }),
+  });
   if ('error' in started) return refused(started.error);
   return { generation: started.generation, preparing: true };
 }

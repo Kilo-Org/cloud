@@ -316,18 +316,22 @@ type ResolvedProfile = MergeProfileConfigurationResult & {
   envVars: Record<string, string>;
 };
 
-async function resolveProfile(
+/**
+ * The authorized profile merge of one resolution: the explicit profile over the
+ * environment layer. It decrypts nothing, so a caller that needs only the
+ * network-secret references never reads an ordinary environment secret.
+ */
+async function mergeProfileLayers(
   deps: SandboxLayerDeps,
   input: Pick<SandboxLayerInput, 'profileId'>,
   environment: EnvironmentForSession | undefined
-): Promise<ResolvedProfile | undefined> {
+): Promise<MergeProfileConfigurationResult | undefined> {
   if (environment === undefined && input.profileId === undefined) return undefined;
-  let merged: MergeProfileConfigurationResult;
   try {
     // A sandbox resolves profiles explicitly: only the profile it names is
     // layered. No repository binding and no default profile may contribute,
     // because a sandbox may only run the profile its caller chose.
-    merged = await deps.mergeProfile({
+    return await deps.mergeProfile({
       ...(input.profileId === undefined ? {} : { profileId: input.profileId }),
       owner: environmentOwner(deps.principal),
       ...(deps.principal.orgId === null ? {} : { userId: deps.principal.userId }),
@@ -339,6 +343,15 @@ async function resolveProfile(
     }
     throw error;
   }
+}
+
+async function resolveProfile(
+  deps: SandboxLayerDeps,
+  input: Pick<SandboxLayerInput, 'profileId'>,
+  environment: EnvironmentForSession | undefined
+): Promise<ResolvedProfile | undefined> {
+  const merged = await mergeProfileLayers(deps, input, environment);
+  if (merged === undefined) return undefined;
   const encrypted = merged.encryptedSecrets ?? {};
   let secrets: Record<string, string>;
   try {
@@ -499,12 +512,12 @@ export async function resolveSandboxNetworkSecrets(
   input: { environmentId: string | undefined; profileId: string | undefined }
 ): Promise<Record<string, unknown> | undefined> {
   const environment = await layerEnvironment(deps, input.environmentId);
-  const profile = await resolveProfile(
+  const merged = await mergeProfileLayers(
     deps,
     { profileId: input.profileId },
     environment?.environment
   );
-  return profile?.networkSecrets;
+  return merged?.networkSecrets;
 }
 
 /**

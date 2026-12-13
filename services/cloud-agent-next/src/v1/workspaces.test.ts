@@ -371,29 +371,29 @@ describe('starting a pinned environment or profile workspace', () => {
         sessionId: `workspace_${workspaceId.slice('worktree_'.length)}`,
         networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
       },
+      renewNetworkSecrets: true,
     });
   });
 
-  it('restores the disk when the Durable Object refuses the renewed references', async () => {
+  it('propagates a wake failure without replaying the write', async () => {
     vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue({
       SERVICE_TOKEN: { envelope: 'fixture-envelope' },
     });
-    const wake = vi
-      .fn()
-      .mockRejectedValueOnce(new Error('The network secret configuration is invalid'))
-      .mockResolvedValueOnce({ generation: 'generation-without-renewal', preparing: true });
+    const failure = new Error('The preparation was interrupted');
+    const wake = vi.fn().mockRejectedValue(failure);
 
-    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).resolves.toEqual({
-      generation: 'generation-without-renewal',
-      status: 'starting',
-    });
+    await expect(startSandbox(managedEnv, auth, startHandle(pinnedSpec(), wake))).rejects.toBe(
+      failure
+    );
 
-    expect(wake).toHaveBeenNthCalledWith(1, {
+    // The Durable Object may fail after it recorded the grant and the
+    // preparation, so an ambiguous failure is never replayed as a plain wake.
+    expect(wake).toHaveBeenCalledExactlyOnceWith({
       credentials: expect.objectContaining({
         networkSecrets: { SERVICE_TOKEN: { envelope: 'fixture-envelope' } },
       }),
+      renewNetworkSecrets: true,
     });
-    expect(wake).toHaveBeenNthCalledWith(2, {});
   });
 
   it('rebuilds the preparation when the disk cannot restore', async () => {

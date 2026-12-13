@@ -1226,11 +1226,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
 
   /**
-   * The owners, by name. `stop`, `lease`, `prepare`, `teardown` and `pending` are their owners' own
-   * state; the others are stand-ins for owners that still live in this class. A stand-in holds the
-   * questions its owner answers once it is a module, answered by today's private methods, and goes
-   * with the move that brings that owner. Every answer reads the fields when it is called: init,
-   * launch and tests replace the provider after construction.
+   * The owners, by name. A member built by a `create…` call is that owner's own state, from its
+   * module. An object literal is a stand-in for an owner that still lives in this class: it holds
+   * the questions that owner answers once it is a module, answered by today's private methods, and
+   * goes when that owner moves out. Every answer reads the fields when it is called: init, launch
+   * and tests replace the provider after construction.
    */
   private readonly owners = {
     allocation: {

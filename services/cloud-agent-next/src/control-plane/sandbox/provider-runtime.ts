@@ -82,7 +82,11 @@ export function createProviderRuntime(
       await store(next);
       use(next, built);
     },
-    /** Serves the stored pin. A row stored without one is served as the cloudflare provider. */
+    /**
+     * Serves the stored pin. A row without one is served as the retired cloudflare provider, which
+     * refuses it, not as the unpinned containers default: init writes a pin with every row it
+     * creates, so a missing pin is not a provider choice and is not guessed.
+     */
     async restore(): Promise<StoredProviderPin> {
       const stored = (await readProviderPin(db, sandboxId)) ?? defaultPin(sandboxId, 'cloudflare');
       use(stored);

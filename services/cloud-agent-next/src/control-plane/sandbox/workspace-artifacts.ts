@@ -23,7 +23,7 @@ import {
 } from '../../shared/workspace-artifacts.js';
 import { workspaceArtifactOrphans, workspaceArtifacts } from './sqlite-schema.js';
 
-export const WORKSPACE_ARTIFACT_REVISION_KEY = 'workspace_artifacts_revision';
+const WORKSPACE_ARTIFACT_REVISION_KEY = 'workspace_artifacts_revision';
 const WORKSPACE_ARTIFACT_RESERVATION_PREFIX = 'workspace_artifact_reservation:';
 /** The object-key prefix of a spilled exec replay receipt; the v1 idempotency layer owns it. */
 const V1_REPLAY_ARTIFACT_PREFIX = 'v1-idempotency/';
@@ -38,7 +38,7 @@ const workspaceArtifactReservationSchema = z
 
 type WorkspaceArtifactReservation = z.infer<typeof workspaceArtifactReservationSchema>;
 
-export function workspaceArtifactReservationKey(objectKey: string): string {
+function workspaceArtifactReservationKey(objectKey: string): string {
   return `${WORKSPACE_ARTIFACT_RESERVATION_PREFIX}${objectKey}`;
 }
 

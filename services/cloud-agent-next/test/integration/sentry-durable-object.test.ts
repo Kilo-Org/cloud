@@ -14,7 +14,6 @@ import {
   SandboxControlV2,
   type StoredProviderPin,
 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import { SNAPSHOT_VALIDATOR_REF_KEY } from '../../src/control-plane/sandbox/snapshot-validator.js';
 import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { SandboxContainers } from '../../src/sandbox-containers/SandboxContainers.js';
@@ -257,7 +256,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       // The transport runs after beforeSend, so the reader's read has finished here.
       await waitFor(() => expect(events.length).toBeGreaterThan(0));
       expect(reads.failures.map(failure => failure.key)).toEqual([
-        SNAPSHOT_VALIDATOR_REF_KEY,
+        'byoc_snapshot_validator_ref',
         'control_plane_owner',
       ]);
       await captured(1);

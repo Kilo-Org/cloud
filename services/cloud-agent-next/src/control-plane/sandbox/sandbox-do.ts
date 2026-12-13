@@ -565,7 +565,7 @@ import {
 } from '../../environment-build/reference.js';
 import {
   loadWorktreeDeletionJournal,
-  WORKTREE_DELETION_PREFIX,
+  worktreeDeletionStarted,
   type ControlPlaneWorktreeDeletionInput,
 } from './worktree-deletion.js';
 import { projectAllocationStatusSnapshot } from './status-snapshot.js';
@@ -692,9 +692,10 @@ import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-releas
 import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
-  SNAPSHOT_VALIDATOR_REF_KEY,
+  readSnapshotValidatorRef,
   snapshotValidatorAllocation,
   snapshotValidatorInputSchema,
+  snapshotValidatorRefEntry,
   type SnapshotValidatorInput,
 } from './snapshot-validator.js';
 
@@ -1651,7 +1652,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const parsed = snapshotValidatorInputSchema.parse(input);
     await this.enqueue(async () => {
       const adopted = snapshotValidatorAllocation(this.sandboxId, parsed, Date.now());
-      const registered = await this.ctx.storage.get<string>(SNAPSHOT_VALIDATOR_REF_KEY);
+      const registered = await readSnapshotValidatorRef(this.ctx.storage);
       const state = await this.readAllocation();
       if (registered !== undefined) {
         if (
@@ -1679,7 +1680,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await writeProviderPin(this.db, adopted.pin);
         await this.writeAllocation(adopted.state);
         await this.ctx.storage.put({
-          [SNAPSHOT_VALIDATOR_REF_KEY]: parsed.allocation.providerRef,
+          ...snapshotValidatorRefEntry(parsed.allocation.providerRef),
           [CREDENTIAL_HASH_KEY]: parsed.credentialHash,
         });
       });
@@ -1691,7 +1692,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async getSnapshotValidatorStatus(): Promise<{ physical: string; connection: string }> {
     await this.initialized;
-    if (!(await this.ctx.storage.get(SNAPSHOT_VALIDATOR_REF_KEY)))
+    if (!(await readSnapshotValidatorRef(this.ctx.storage)))
       throw new Error('Snapshot validator is not registered');
     const state = await this.readAllocation();
     return {
@@ -1705,7 +1706,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.enqueue(async () => {
       if (!/^ses-byoc-validator-[0-9a-f]{32}$/i.test(this.sandboxId))
         throw new Error('Snapshot validator identity mismatch');
-      const registered = await this.ctx.storage.get<string>(SNAPSHOT_VALIDATOR_REF_KEY);
+      const registered = await readSnapshotValidatorRef(this.ctx.storage);
       const state = await this.readAllocation();
       if (registered === undefined && state.kind === 'stopped') return;
       if (registered !== providerRef) throw new Error('Snapshot validator allocation changed');
@@ -2379,10 +2380,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private subscribeToWorktreeChanges(context: WorktreeChangesContext): void {
     const { worktreeId, session } = context;
-    if (
-      !worktreeId ||
-      this.ctx.storage.kv.get(`${WORKTREE_DELETION_PREFIX}${worktreeId}`) !== undefined
-    ) {
+    if (!worktreeId || worktreeDeletionStarted(this.ctx.storage.kv, worktreeId)) {
       return;
     }
     const key = worktreeSubscriberKey(worktreeId, session.sessionId);

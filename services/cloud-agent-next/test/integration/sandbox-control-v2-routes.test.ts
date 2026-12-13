@@ -25,7 +25,6 @@ import {
   writeRoute,
   type RouteContext,
 } from '../../src/control-plane/sandbox/routes.js';
-import { WORKTREE_DELETION_PREFIX } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import type {
   ProviderAdapter,
   ProviderCreateIntent,
@@ -1208,7 +1207,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
         attemptDeadlineAt: 0,
         reason: null,
       });
-      await state.storage.put(`${WORKTREE_DELETION_PREFIX}${worktree}`, {
+      await state.storage.put(`worktree_deletion/${worktree}`, {
         sessionIds: [kiloSessionIdFor(SESSION)],
         resourcesCleaned: false,
         destroyed: false,

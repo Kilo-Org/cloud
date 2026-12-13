@@ -7,7 +7,19 @@ import {
 import { initialAllocationState, type AllocationState } from './allocation.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 
-export const SNAPSHOT_VALIDATOR_REF_KEY = 'byoc_snapshot_validator_ref';
+const SNAPSHOT_VALIDATOR_REF_KEY = 'byoc_snapshot_validator_ref';
+
+/** The provider ref of the sandbox this validator adopted, or undefined before it adopted one. */
+export function readSnapshotValidatorRef(
+  storage: Pick<DurableObjectStorage, 'get'>
+): Promise<string | undefined> {
+  return storage.get<string>(SNAPSHOT_VALIDATOR_REF_KEY);
+}
+
+/** The adopted provider ref as a storage entry, written in one put with the credential hash. */
+export function snapshotValidatorRefEntry(providerRef: string): Record<string, string> {
+  return { [SNAPSHOT_VALIDATOR_REF_KEY]: providerRef };
+}
 export const snapshotValidatorInputSchema = z
   .object({
     build: z.object({ credentialId: z.uuid(), generation: z.uuid() }).and(byocVercelOwnerSchema),

@@ -1127,8 +1127,9 @@ async function claimMigrationIntent(input: {
 }): Promise<ClaimedMigrationIntent> {
   // Check the cooldown first so ordinary non-cooled-down rows stay at two Redis round trips
   // (cooldown check + claim). Only when a cooldown marker is present do we check for an existing
-  // matching in-flight intent (K2) for this exact candidate, letting it replay ahead of a stale
-  // cooldown marker without retiring a different actor's intent or minting under cooldown.
+  // matching in-flight intent (K2) for this exact candidate and return it directly — never
+  // entering the claim/retire loop under cooldown, so a concurrent slot change can neither mint
+  // a fresh key nor retire another actor's intent.
   if (
     await input.cooldownStore.isCoolingDown(
       subjectNotFoundCooldownKey(input.environment, input.base)
@@ -1136,12 +1137,13 @@ async function claimMigrationIntent(input: {
   ) {
     const existing = await input.store.read(input.base.connectionKey);
     if (
-      existing.kind !== 'found' ||
-      existing.intent.state !== 'in_flight' ||
-      !intentMatchesCandidate(existing.intent, input.base)
+      existing.kind === 'found' &&
+      existing.intent.state === 'in_flight' &&
+      intentMatchesCandidate(existing.intent, input.base)
     ) {
-      return { kind: 'deferred' };
+      return { kind: 'ready', intent: existing.intent };
     }
+    return { kind: 'deferred' };
   }
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const idempotencyKey = `${input.base.connectionKey}:${randomUUID()}`;

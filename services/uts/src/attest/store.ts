@@ -1,7 +1,7 @@
 import type { UtsAttestationType, UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import { countEmailStartPlayDecode, stopEmailStartAttestationsForDay } from '../signin/rate-store';
+import { countEmailStartPlayDecode } from '../signin/rate-store';
 
 import {
   advanceAppAttestKey,
@@ -66,11 +66,6 @@ export type AttestationStore = {
    */
   reservePlayDecode(accountId: string, clientIp?: string | null): Promise<boolean>;
   /**
-   * Stops one network's email-start Play decodes for its day: the network's daily device-proof
-   * allowance is spent, so the next start is refused before any decode is charged.
-   */
-  stopEmailStartAttestationsForDay(clientIp: string | null): Promise<void>;
-  /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
    */
@@ -105,8 +100,6 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
     reservePlayDecode: (accountId, clientIp) =>
       store.transaction(tx => reservePlayDecode(tx, accountId, clientIp)),
-    stopEmailStartAttestationsForDay: clientIp =>
-      store.transaction(tx => stopEmailStartAttestationsForDay(tx, clientIp)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
     registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
     advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),

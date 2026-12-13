@@ -1709,20 +1709,11 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               };
             }
           }
-          // Flag-off (non-scoped) organization OpenAI connects re-authorize live
-          // membership here, before any provider-link or connection write below:
-          // the link start's authorization can be revoked during the consent
-          // round-trip, and a committed link must not precede the refusal.
-          if (!scopedOpenAi && account.provider === 'openai' && linkingSession.organizationId) {
-            const allowed = await ensureMemberOrganizationAccess(
-              linkingPrincipal,
-              linkingSession.organizationId,
-              linkingSession.chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
-            ).catch(() => null);
-            if (allowed === null) {
-              return openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
-            }
-          }
+          // Flag-off (non-scoped) organization OpenAI connects are re-authorized
+          // live below, at the point the connection is persisted: the shared-
+          // services manager recheck ({@link mayConnectOpenAiChatGptSharedServices})
+          // for shared scope, and the server-derived owner from this link
+          // session otherwise. No second membership read runs here.
         }
         if (account.provider === 'claude' && !isAccountLinking) {
           const claims = claudeEmailClaimSchema.safeParse(profile);
@@ -1789,9 +1780,28 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               }
             }
           }
+          // A brand-new GitHub account (no collision to link into) proves
+          // mailbox control from the emails API, mirroring the non-parked
+          // settlement below; without it the parked proof must not complete.
+          let githubNewAccountProof = false;
+          if (
+            !existingId &&
+            !verifiedEmail &&
+            githubMailboxProof === null &&
+            account.provider === 'github' &&
+            account.access_token
+          ) {
+            githubNewAccountProof = await githubCallbackProvesEmail(
+              account,
+              accountInfo.google_user_email
+            );
+          }
           const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
-            account: accountInfo,
+            account: {
+              ...accountInfo,
+              email_verified: verifiedEmail || githubMailboxProof === true || githubNewAccountProof,
+            },
             verifiedEmail,
             githubMailboxProof,
             utsImportHandoffId: handoffId,

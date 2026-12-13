@@ -264,7 +264,7 @@ async function cliOrgSsoSource(
   // revocation that committed between the first read and this lock must not let the
   // completion land afterward.
   if (!(await lockAccount(tx, initial.accountId))) return;
-  const live = await liveBrowserSession(tx, binding.sessionTokenHash, sessionSso);
+  const live = await liveBrowserSession(tx, binding.sessionTokenHash, sessionSso, true);
   if (!live || live.id !== initial.id || live.accountId !== initial.accountId) return;
   const authority = selectedCliOrgAuthority(cliAuthority);
   if (authority.kind !== 'required') return;

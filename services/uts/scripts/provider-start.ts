@@ -99,6 +99,11 @@ export function providersOnPage(html: string): string[] {
   return [...new Set(Array.from(html.matchAll(START_HREF), ([, provider]) => provider))];
 }
 
+/** The listed providers as one bounded diagnostics field, or `no provider` when none. */
+export function offersSummary(listed: readonly string[]): string {
+  return listed.map(provider => diagnosticField(provider)).join(', ') || 'no provider';
+}
+
 /** The page offers exactly the expected providers. */
 export function pageProblems(
   listed: readonly string[],

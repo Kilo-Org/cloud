@@ -10,9 +10,14 @@ import {
   HOME_WIDGET_CREDENTIAL_SECONDS,
 } from './home-widget-credential';
 
+const mockSsoPolicy = jest.fn();
+
 jest.mock('./resource-delegation', () => ({ getResourceDelegationAuthority: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
   loadEffectiveMembershipRows: jest.fn(),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
 }));
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -51,6 +56,7 @@ beforeEach(() => {
   session.mockResolvedValue({ id: deviceSessionId } as DeviceSession);
   refresh.mockResolvedValue({ token_hash: 'unconsumed' } as DeviceRefreshToken);
   effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   authority.mockResolvedValue({
     user,
     credentialKind: 'device-access',
@@ -168,6 +174,14 @@ describe('dedicated Home widget credential', () => {
       organizationId,
     });
     expect(effectiveMembership).toHaveBeenCalledWith(user.id, organizationId);
+  });
+
+  it('rejects receipt when the live organization SSO policy requires SSO', async () => {
+    const issued = await issueHomeWidgetCredential(user, organizationId);
+    mockSsoPolicy.mockResolvedValue({ status: 'required', organizationId });
+    await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
   });
 
   it('answers a retryable 503 when the signing secret is unavailable', async () => {

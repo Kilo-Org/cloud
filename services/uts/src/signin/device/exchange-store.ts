@@ -14,6 +14,7 @@ import {
   browserSessions,
   deviceCodes,
   deviceSessions,
+  dpopProofs,
   gatePasses,
   refreshGrants,
   thirdPartyClients,
@@ -53,6 +54,16 @@ const DeviceAuthoritySchema = z.object({
   authTime: z.string(),
   amr: z.array(z.string()).min(1),
 });
+
+/** Whether this DPoP proof's `jti` was already spent, without spending it. */
+async function proofSpent(tx: UtsDb, proof: { jkt: Uint8Array; jti: string }): Promise<boolean> {
+  const [row] = await tx
+    .select({ jti: dpopProofs.jti })
+    .from(dpopProofs)
+    .where(and(eq(dpopProofs.jkt, bytes(proof.jkt)), eq(dpopProofs.jti, proof.jti)))
+    .limit(1);
+  return row !== undefined;
+}
 
 async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
   const { rows } = await tx.execute<{ locked: boolean }>(
@@ -159,27 +170,34 @@ export async function exchangeDeviceCode(
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
-      // An early poll answers `slow_down` before its proof is consumed: a client that polls
-      // ahead of its interval must not burn the proof its next in-interval poll needs. A
-      // consumed proof still guards every in-interval poll, so a replayed proof cannot pass
-      // as a live poll. A third-party poll carries no DPoP proof.
-      if (firstParty !== undefined && !stored.early) {
+      if (stored.early) {
+        // An early poll answers `slow_down` before its proof is consumed: a client that polls
+        // ahead of its interval must not burn the proof its next in-interval poll needs. Only
+        // a never-spent proof may still mutate the poll state (the interval growth below);
+        // replaying a spent proof answers `slow_down` read-only, so a captured proof cannot
+        // move `lastPolledAt` or grow the interval. Polls for one code serialize on its row
+        // lock above, so the spent check cannot race a concurrent consume. A third-party
+        // poll carries no DPoP proof and keeps the interval growth.
+        const spent = firstParty !== undefined && (await proofSpent(tx, firstParty.proof));
+        if (!spent) {
+          await tx
+            .update(code)
+            .set({
+              lastPolledAt: now,
+              pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)`,
+            })
+            .where(eq(code.id, stored.id));
+        }
+        return { outcome: 'slow_down', feedEntries: [] };
+      }
+      // A consumed proof guards every in-interval poll, so a replayed proof cannot pass as a
+      // live poll. A third-party poll carries no DPoP proof.
+      if (firstParty !== undefined) {
         if (!(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
-      await tx
-        .update(code)
-        .set({
-          lastPolledAt: now,
-          ...(stored.early
-            ? { pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)` }
-            : {}),
-        })
-        .where(eq(code.id, stored.id));
-      return {
-        outcome: stored.early ? 'slow_down' : 'authorization_pending',
-        feedEntries: [],
-      };
+      await tx.update(code).set({ lastPolledAt: now }).where(eq(code.id, stored.id));
+      return { outcome: 'authorization_pending', feedEntries: [] };
     }
   }
   if (firstParty === undefined) {

@@ -21,6 +21,7 @@ import {
   createDeviceSession,
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
+  DeviceSessionOwnerUnavailableError,
   rotateRefreshToken,
   revokeDeviceSession,
   MAX_LIVE_APP_SESSIONS,
@@ -371,6 +372,40 @@ describe('device-sessions', () => {
         .from(device_sessions)
         .where(eq(device_sessions.kilo_user_id, testUserId));
       expect(rows).toHaveLength(0);
+    });
+
+    test('a non-claim caller gets an owner-unavailable throw, never null, for a missing owner', async () => {
+      const missingUserId = `test-user-ds-missing-${Date.now()}`;
+      await expect(
+        createDeviceSessionWithCredentials({
+          userId: missingUserId,
+          user: { ...fakeUser, id: missingUserId },
+        })
+      ).rejects.toThrow(DeviceSessionOwnerUnavailableError);
+      await expect(createDeviceSession({ userId: missingUserId })).rejects.toThrow(
+        DeviceSessionOwnerUnavailableError
+      );
+    });
+
+    test('a claim caller resolves null for an unavailable owner', async () => {
+      const missingUserId = `test-user-ds-missing-claim-${Date.now()}`;
+      await expect(
+        createDeviceSessionWithCredentials({
+          userId: missingUserId,
+          user: { ...fakeUser, id: missingUserId },
+          claim: async () => true,
+        })
+      ).resolves.toBeNull();
+    });
+
+    test('a non-claim caller gets an owner-unavailable throw for a blocked owner', async () => {
+      await db
+        .update(kilocode_users)
+        .set({ blocked_at: new Date().toISOString(), blocked_reason: 'manual block' })
+        .where(eq(kilocode_users.id, testUserId));
+      await expect(
+        createDeviceSessionWithCredentials({ userId: testUserId, user: fakeUser })
+      ).rejects.toThrow(DeviceSessionOwnerUnavailableError);
     });
   });
 
@@ -1078,7 +1113,7 @@ describe('device-sessions', () => {
       }
     });
 
-    test('refresh for a domain that requires SSO keeps rotating when the account is linked to that SSO authority', async () => {
+    test('refresh for a domain that requires SSO refuses and revokes even when the account is linked to that SSO authority', async () => {
       const ssoDomain = `sso-${Date.now()}.example`;
       const ssoEmail = `member@${ssoDomain}`;
       await db
@@ -1113,14 +1148,24 @@ describe('device-sessions', () => {
           id: 'org_rotation_sso_linked',
         } as unknown as Organization);
 
+        // A WorkOS link row is not session SSO proof: renewal is refused and
+        // the session revoked so the user reauthenticates through SSO.
         const result = await rotateRefreshToken(refreshToken);
-        expect(result.ok).toBe(true);
+        expect(result).toEqual({ ok: false, error: 'USER_BLOCKED' });
 
         const [session] = await db
           .select()
           .from(device_sessions)
           .where(eq(device_sessions.id, sessionId));
-        expect(session!.revoked_at).toBeNull();
+        expect(session!.revoked_at).not.toBeNull();
+        expect(session!.revoked_reason).toBe('domain_ineligible');
+
+        const tokens = await db
+          .select()
+          .from(device_refresh_tokens)
+          .where(eq(device_refresh_tokens.device_session_id, sessionId));
+        expect(tokens).toHaveLength(1);
+        expect(tokens[0]!.consumed_at).toBeNull();
       } finally {
         await db.delete(organizations).where(eq(organizations.id, organization!.id));
         await db.delete(user_auth_provider).where(eq(user_auth_provider.kilo_user_id, testUserId));
@@ -1434,6 +1479,33 @@ describe('device-sessions', () => {
       } finally {
         await db.delete(kilocode_users).where(eq(kilocode_users.id, otherUserId));
       }
+    });
+
+    test('throws owner-unavailable for a missing owner and leaves no key or session', async () => {
+      const missingUserId = `test-user-ds-missing-attested-${Date.now()}`;
+      const missingKeyId = `ios-missing-key-${Date.now()}`;
+      await expect(
+        createDeviceSessionWithAttestedKey({
+          user: { ...fakeUser, id: missingUserId },
+          verification: {
+            ok: true,
+            platform: 'ios',
+            keyId: missingKeyId,
+            publicKey: 'bWlzc2luZw==',
+          },
+        })
+      ).rejects.toThrow(DeviceSessionOwnerUnavailableError);
+
+      const [key] = await db
+        .select()
+        .from(native_attested_keys)
+        .where(eq(native_attested_keys.key_id, missingKeyId));
+      expect(key).toBeUndefined();
+      const sessions = await db
+        .select()
+        .from(device_sessions)
+        .where(eq(device_sessions.kilo_user_id, missingUserId));
+      expect(sessions).toHaveLength(0);
     });
   });
 

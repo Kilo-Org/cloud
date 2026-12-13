@@ -57,6 +57,7 @@ import {
   createDeviceSession,
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
+  DeviceSessionOwnerUnavailableError,
   revokeDeviceSession,
   type DeviceSessionClaim,
 } from '@/lib/auth/device-sessions';
@@ -388,19 +389,32 @@ async function createNativeSignInSession(params: {
       reportAttestedKeyCollision();
       return { ok: false, response: admissionRequiredResponse() };
     }
+    // The owner went missing/blocked/pepper-rotated mid-sign-in: refuse
+    // cleanly instead of falling through to a plainer path that would mint
+    // for the same unavailable owner.
+    if (error instanceof DeviceSessionOwnerUnavailableError) {
+      return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
+    }
     captureMessage('native_attested_key_persist_failed_after_settlement');
   }
-  if (supportsRefresh) {
-    const { sessionId, ...credentials } = await createDeviceSessionWithCredentials({
-      userId: user.id,
-      userAgent,
-      user,
-      signingSecret,
-    });
-    return { ok: true, value: { sessionId, credentials } };
+  try {
+    if (supportsRefresh) {
+      const { sessionId, ...credentials } = await createDeviceSessionWithCredentials({
+        userId: user.id,
+        userAgent,
+        user,
+        signingSecret,
+      });
+      return { ok: true, value: { sessionId, credentials } };
+    }
+    const bareSessionId = await createDeviceSession({ userId: user.id, userAgent });
+    return { ok: true, value: { sessionId: bareSessionId } };
+  } catch (error) {
+    if (error instanceof DeviceSessionOwnerUnavailableError) {
+      return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
+    }
+    throw error;
   }
-  const bareSessionId = await createDeviceSession({ userId: user.id, userAgent });
-  return { ok: true, value: { sessionId: bareSessionId } };
 }
 
 /**

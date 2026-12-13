@@ -2691,23 +2691,12 @@ export const adminRouter = createTRPCRouter({
             await assertNotLastUnblockedSuperadmin(tx, target);
           }
 
-          const [updatedTarget] = await tx
-            .update(kilocode_users)
-            .set({
-              ...changes,
-              web_session_pepper: crypto.randomUUID(),
-              api_token_pepper: crypto.randomUUID(),
-            })
-            .where(eq(kilocode_users.id, target.id))
-            .returning();
-
-          if (!updatedTarget) {
-            throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message: 'Failed to update target user',
-            });
-          }
-
+          // The direct revocation and the authority enqueue run BEFORE the
+          // user update flips `can_use_internal_read_proxy`: the enqueue's
+          // read-proxy bump judges the pre-change entitlement, so granting
+          // proxy access enqueues no revocation (and bumps no generation),
+          // while revoking still bumps exactly once via the direct call
+          // (the enqueue's own bump then dedupes on this transaction).
           let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
           if (changes.can_use_internal_read_proxy === false) {
             const revoked = await revokeInternalReadProxyForSubjects(
@@ -2728,19 +2717,6 @@ export const adminRouter = createTRPCRouter({
               };
             }
           }
-          // An emergency grant is self-issued super-admin authority, so it ends with the role.
-          if (changes.is_super_admin === false) {
-            await revokeOpenSupportGrants(tx, {
-              actorKiloUserId: target.id,
-              reason: 'superadmin access revoked',
-              performedByKiloUserId: actor.id,
-              grantKind: 'emergency',
-            });
-          }
-          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
-            stepUp: 'permission_change',
-            deviceSession: 'staff_pepper_rotation',
-          });
           await enqueueUserAuthority(
             tx,
             target.id,
@@ -2754,6 +2730,36 @@ export const adminRouter = createTRPCRouter({
             }
           );
 
+          const [updatedTarget] = await tx
+            .update(kilocode_users)
+            .set({
+              ...changes,
+              web_session_pepper: crypto.randomUUID(),
+              api_token_pepper: crypto.randomUUID(),
+            })
+            .where(eq(kilocode_users.id, target.id))
+            .returning();
+
+          if (!updatedTarget) {
+            throw new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Failed to update target user',
+            });
+          }
+
+          // An emergency grant is self-issued super-admin authority, so it ends with the role.
+          if (changes.is_super_admin === false) {
+            await revokeOpenSupportGrants(tx, {
+              actorKiloUserId: target.id,
+              reason: 'superadmin access revoked',
+              performedByKiloUserId: actor.id,
+              grantKind: 'emergency',
+            });
+          }
+          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+            stepUp: 'permission_change',
+            deviceSession: 'staff_pepper_rotation',
+          });
           const notes = [
             changes.is_super_admin !== undefined &&
               (changes.is_super_admin

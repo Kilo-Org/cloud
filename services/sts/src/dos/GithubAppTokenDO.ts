@@ -272,7 +272,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (candidates.length === 0) return { status: 'denied', reason: 'grant_not_allowed' };
     if (
       bundledPolicy === null ||
-      input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy))
+      (input.policyIdentityDigest !== undefined &&
+        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
     ) {
       return UNAVAILABLE;
     }

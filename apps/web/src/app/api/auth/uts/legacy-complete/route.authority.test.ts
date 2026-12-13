@@ -391,9 +391,67 @@ test.each([false, true])(
       `${OPENAI_ISSUER}#chatgpt-fixture`
     );
     expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toEqual(chatGptProof.facts.account);
+    expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toEqual({
+      ...chatGptProof.facts.account,
+      email_verified: true,
+    });
   }
 );
+
+test('refuses a new parked signup whose mailbox was never verified', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    user_id: null,
+    facts: { ...proof.facts, verifiedEmail: false, githubMailboxProof: null },
+  });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+
+  const response = await complete();
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'EMAIL-REQUIRED' });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
+
+test('passes the parked email_verified attestation to settlement for a new signup', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    user_id: null,
+    facts: {
+      ...proof.facts,
+      verifiedEmail: false,
+      githubMailboxProof: null,
+      account: { ...proof.facts.account, email_verified: true },
+    },
+  });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+
+  const response = await complete();
+
+  expect(response.status).toBe(200);
+  expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toMatchObject({
+    provider: 'apple',
+    email_verified: true,
+  });
+});
+
+test('falls back to the stored verifiedEmail fact for a pre-deploy parked proof', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    user_id: null,
+    // No account.email_verified: parked before the field rode along.
+    facts: { ...proof.facts, verifiedEmail: true, githubMailboxProof: null },
+  });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+
+  const response = await complete();
+
+  expect(response.status).toBe(200);
+  expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toMatchObject({
+    provider: 'apple',
+    email_verified: true,
+  });
+});
 
 test('a refused ChatGPT publication never offers a connection', async () => {
   jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);

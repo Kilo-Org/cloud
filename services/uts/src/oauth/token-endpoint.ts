@@ -15,7 +15,7 @@ import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint'
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import { chargeTokenExchangeRefusal, tokenExchangeRetryAfter } from '../signin/limits';
+import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import {
   type MintClient,
@@ -737,10 +737,12 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   if (grantType.status !== 'present') {
     return oauthError('invalid_request', 400, 'grant_type is required once');
   }
-  // Refused exchanges are charged per writer (below); a writer over its refusal window is
-  // refused here, before any grant statement, DPoP check or device-poll write runs.
+  // One refusal slot is reserved per writer at entry, before any grant statement, DPoP check
+  // or device-poll write runs, so concurrent bad requests cannot all pass a pre-check before
+  // the first refusal charges. A null address takes the shared `unknown` bucket. The slot is
+  // released below on any outcome that is not a refusal; a refusal keeps it.
   const clientIp = requestNetwork(request).clientIp;
-  const limitedRetryAfter = clientIp === null ? null : tokenExchangeRetryAfter(clientIp);
+  const limitedRetryAfter = reserveTokenExchangeRefusal(clientIp);
   if (limitedRetryAfter !== null) {
     return oauthError('temporarily_unavailable', 429, undefined, {
       'Retry-After': String(limitedRetryAfter),
@@ -792,10 +794,12 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       }
     }
   } catch (error) {
+    releaseTokenExchangeRefusal(clientIp);
     return failureResponse(error, 'token');
   }
-  // Only a grant refusal spends the writer's refusal window: a success, and a device poll
-  // still pending, never do.
+  // Only a grant refusal keeps the reserved slot: a success, and a device poll still
+  // pending, release it and never spend the writer's refusal window.
+  let refusal = false;
   if (response.status >= 400) {
     const error = await response
       .clone()
@@ -804,9 +808,8 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
         body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined
       )
       .catch(() => undefined);
-    if (clientIp !== null && (error === 'invalid_grant' || error === 'invalid_client')) {
-      chargeTokenExchangeRefusal(clientIp);
-    }
+    refusal = error === 'invalid_grant' || error === 'invalid_client';
   }
+  if (!refusal) releaseTokenExchangeRefusal(clientIp);
   return response;
 }

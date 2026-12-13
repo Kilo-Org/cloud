@@ -54,11 +54,12 @@ const p = passkeyCredentials;
 export async function liveBrowserSession(
   tx: UtsDb,
   tokenHash: Uint8Array | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  lockSession = false
 ) {
   if (tokenHash === null) return;
   const b = browserSessions;
-  const [session] = await tx
+  const query = tx
     .select({
       id: b.id,
       accountId: b.accountId,
@@ -84,6 +85,11 @@ export async function liveBrowserSession(
         subjectNotRevoked(tx, b.accountId, b.createdAt)
       )
     );
+  // A caller that already holds `lockAccount` re-reads with the session row locked FOR SHARE,
+  // so a sign-out (which updates only `browser_sessions`) serializes against its writes:
+  // accounts first, then the session row, matching the session-end order, so no cycle. The
+  // first, naming read stays unlocked so it never takes the session row before the account.
+  const [session] = await (lockSession ? query.for('share') : query);
   if (session && session.ssoConnectionId !== null && sessionSso !== undefined) {
     if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
     if (!browserSessionProofMatches(sessionSso, session)) return undefined;
@@ -505,7 +511,7 @@ export async function registerPasskey(
   // A sign-out or subject revocation that committed between the first read and the account
   // lock must not race this insert: re-read the session under the lock and require the same
   // session and account before anything is stored.
-  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
+  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso, true);
   if (!live || live.id !== initial.id || live.accountId !== initial.accountId)
     return { outcome: 'no_session' };
   if (live.importedAt != null) return { outcome: 'account_managed_by_web' };

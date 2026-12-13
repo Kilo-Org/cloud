@@ -524,7 +524,6 @@ async function bundleRequest(
       serveBundle(env, config, caller.workload, body, {
         channel: 'http',
         run: caller.run,
-        policies: authority.policies,
       }),
     respond: bundleRouteResponse,
   });

@@ -366,7 +366,15 @@ export async function handleRequest(
         if (result.status !== 'listed') return manageResponse(result);
         tokens.push(...result.tokens);
       }
-      tokens.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+      // Active tokens first across ledgers too, so the merged page cap cannot hide an older
+      // active token behind newer history from any service.
+      const nowIso = new Date().toISOString();
+      const isActive = (token: InternalReadProxyTokenSummary) =>
+        token.revokedAt === null && token.expiresAt > nowIso;
+      tokens.sort(
+        (a, b) =>
+          Number(isActive(b)) - Number(isActive(a)) || b.createdAt.localeCompare(a.createdAt)
+      );
       return manageResponse({
         status: 'listed',
         tokens: tokens.slice(0, parsed.data.limit ?? INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY),

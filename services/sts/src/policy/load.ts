@@ -191,14 +191,13 @@ function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
     .sort();
 }
 
-const identityDigests = new WeakMap<Policy, Promise<string>>();
+const identityDigests = new WeakMap<Policy, string>();
 
-export function policyIdentityDigest(policy: Policy): Promise<string> {
-  let digest = identityDigests.get(policy);
-  if (digest === undefined) {
-    digest = sha256Base64Url(canonicalIdentity(policy));
-    identityDigests.set(policy, digest);
-  }
+export async function policyIdentityDigest(policy: Policy): Promise<string> {
+  const cached = identityDigests.get(policy);
+  if (cached !== undefined) return cached;
+  const digest = await sha256Base64Url(canonicalIdentity(policy));
+  identityDigests.set(policy, digest);
   return digest;
 }
 

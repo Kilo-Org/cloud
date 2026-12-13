@@ -433,8 +433,9 @@ export type SignInStore = {
    */
   countEmailNetworkStart(clientIp: string | null): Promise<EmailNetworkStartCount>;
   /**
-   * Reserves one of a network's six native email device proofs per hour. Its own window, so a failed
-   * proof never spends a send that a verified start or the browser sign-in shares.
+   * Reserves one of a network's Play Integrity attempts (six per hour, three per day): only
+   * decode-spending proofs reserve here, so App Attest traffic takes no slot. Its own window,
+   * so a failed proof never spends a send that a verified start or the browser sign-in shares.
    */
   countEmailStartAttestationAttempt(clientIp: string | null): Promise<EmailNetworkStartCount>;
   readAssertion(input: AssertionInput): Promise<AssertionRead>;

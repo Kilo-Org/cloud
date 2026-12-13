@@ -24,6 +24,7 @@ import { z } from 'zod';
 import {
   PROOF_ISSUERS,
   diagnosticField,
+  offersSummary,
   offStartProblems,
   pageProblems,
   parseExpectedProviders,
@@ -92,11 +93,7 @@ if (page !== null) {
       report('page', ['page body exceeds the bounded size; retryable'], '');
     } else {
       const listed = providersOnPage(html);
-      report(
-        'page',
-        pageProblems(listed, expected),
-        `offers ${listed.map(diagnosticField).join(', ') || 'no provider'}`
-      );
+      report('page', pageProblems(listed, expected), `offers ${offersSummary(listed)}`);
     }
   }
 }

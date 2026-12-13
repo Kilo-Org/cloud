@@ -9,9 +9,12 @@ import {
   SANDBOX_V1_SCOPES,
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_PATS_MANAGE_SCOPE,
+  UTS_SIGNER_KEYS_HOLD_MS,
   UtsPublicJwkSchema,
   UtsTokenKidSchema,
+  tokenKid,
   type SignerKeysRead,
+  type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
@@ -366,6 +369,37 @@ describe('account API authentication', () => {
     const response = await call(request('/account/pats', { token }), deps(unused.access));
     expect(response.status).toBe(403);
     expect(response.headers.get('WWW-Authenticate')).toContain(`scope="${UTS_PATS_MANAGE_SCOPE}"`);
+  });
+
+  it('indexes signer read times by signer, not by entry position, for out-of-order answers', async () => {
+    const now = Date.now();
+    const key = (kid: string): UtsPublicJwk => ({
+      kty: 'OKP',
+      crv: 'Ed25519',
+      x: 'A'.repeat(43),
+      kid,
+      alg: 'EdDSA',
+      use: 'sig',
+    });
+    const kid = tokenKid(0, 'A'.repeat(43));
+    const read: () => Promise<SignerKeysRead> = async () => ({
+      status: 'answered',
+      answer: {
+        signers: [
+          // Signer 1's read is past the hold; signer 0's is fresh. Entry order is not signer
+          // order, so a positional read-time array would age signer 0's key out.
+          {
+            signer: 1,
+            status: 'ok',
+            keys: [key(tokenKid(1, 'B'.repeat(43)))],
+            readAt: now - UTS_SIGNER_KEYS_HOLD_MS - 1000,
+          },
+          { signer: 0, status: 'ok', keys: [key(kid)], readAt: now },
+        ],
+      },
+    });
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
   });
 
   it('reads the key set once per isolate copy, so tokens under an unknown kid cost no Durable Object call each', async () => {

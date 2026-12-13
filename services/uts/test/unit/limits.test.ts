@@ -1,9 +1,12 @@
+import { UTS_ENDPOINTS, UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import {
   anonymousWriteRefusal,
   anonymousWriteRetryAfter,
-  chargeTokenExchangeRefusal,
   emailStartPlayDecodeAllowed,
+  releaseTokenExchangeRefusal,
+  reserveTokenExchangeRefusal,
   tokenExchangeRetryAfter,
 } from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
@@ -266,11 +269,98 @@ describe('token exchange refusal limit', () => {
       expect(tokenExchangeRetryAfter(office, start + peek)).toBeNull();
     }
     for (let refusal = 0; refusal < 120; refusal++) {
-      chargeTokenExchangeRefusal(office, start + refusal);
+      expect(reserveTokenExchangeRefusal(office, start + refusal)).toBeNull();
     }
     expect(tokenExchangeRetryAfter(office, start + 30_000)).toBe(30);
     expect(tokenExchangeRetryAfter('198.51.14.15', start + 30_000)).toBeNull();
     expect(tokenExchangeRetryAfter(office, start + 60_000)).toBeNull();
+  });
+
+  it('counts a null address in the shared unknown bucket, and releases a success reservation', () => {
+    const start = Date.now();
+    // 120 entry reservations with no connecting address share one bucket.
+    for (let reserve = 0; reserve < 120; reserve++) {
+      expect(reserveTokenExchangeRefusal(null, start + reserve)).toBeNull();
+    }
+    expect(reserveTokenExchangeRefusal(null, start + 30_000)).not.toBeNull();
+    expect(tokenExchangeRetryAfter(null, start + 30_000)).not.toBeNull();
+    // A named writer is a different bucket.
+    expect(reserveTokenExchangeRefusal('198.51.14.99', start + 30_000)).toBeNull();
+    // Releasing one reservation (a success) frees exactly one slot.
+    releaseTokenExchangeRefusal(null, start + 30_001);
+    expect(reserveTokenExchangeRefusal(null, start + 30_002)).toBeNull();
+    expect(reserveTokenExchangeRefusal(null, start + 30_003)).not.toBeNull();
+  });
+
+  it('reserves concurrent entries atomically, so refusals past 120 never reach the grant step', async () => {
+    let entered = 0;
+    let settled = 0;
+    const gate = Promise.withResolvers<void>();
+    const deps: TokenDeps = {
+      config: {
+        environment: 'development',
+        endpoints: UTS_ENDPOINTS.development,
+        jurisdiction: 'none',
+        relyingParty: { rpId: 'localhost', origins: ['http://localhost'] },
+        managerBaseUrl: null,
+        loginRotation: { status: 'off' },
+      },
+      grants: async () => {
+        throw new Error('unexpected grants read');
+      },
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
+      scopes: utsScopeEntry,
+      sign: async () => {
+        throw new Error('unexpected sign');
+      },
+      publish: async () => 'published',
+      deviceCodeGrant: async () => ({
+        status: 'served',
+        grant: async () => {
+          entered += 1;
+          await gate.promise;
+          return Response.json({ error: 'invalid_grant' }, { status: 400 });
+        },
+      }),
+      webClient: async () => null,
+      exchange: null,
+      homeWidgetGrant: async () => {
+        throw new Error('unexpected home-widget exchange');
+      },
+      attestation: async () => ({ kind: 'unavailable' }),
+    };
+    const requests = Array.from({ length: 130 }, () =>
+      handleToken(
+        new Request('https://uts.example/token', {
+          method: 'POST',
+          headers: { 'CF-Connecting-IP': '203.0.113.77' },
+          body: new URLSearchParams({
+            grant_type: UTS_GRANT_TYPES.deviceCode,
+            device_code: 'code',
+            client_id: 'kilo-cli',
+          }),
+        }),
+        deps
+      ).then(response => {
+        settled += 1;
+        return response;
+      })
+    );
+    // While the first 120 grant steps are still in flight, the other 10 were refused at entry.
+    await vi.waitFor(() => {
+      expect(entered).toBe(120);
+      expect(settled).toBe(10);
+    });
+    gate.resolve();
+    const responses = await Promise.all(requests);
+    expect(responses.filter(response => response.status === 429)).toHaveLength(10);
+    expect(responses.filter(response => response.status === 400)).toHaveLength(120);
+    expect(entered).toBe(120);
   });
 });
 

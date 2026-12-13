@@ -480,7 +480,6 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
       {
         environment: 'production',
         workload: 'web',
-        policyIdentityDigest: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
         identity: 'vercel',
         attestationExp: null,
         request: { tokens: [entry] },

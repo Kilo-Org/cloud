@@ -68,6 +68,8 @@ describe('the staff session read', () => {
       const sessionId = await session(accountId, { amr, signedInAgo, ...(purpose && { purpose }) });
       await expect(readStaffSession(store, sessionId, KID)).resolves.toEqual({
         accountId,
+        ssoConnectionId: null,
+        ssoOrganizationId: null,
         stepUpSatisfied,
       });
     }

@@ -191,9 +191,6 @@ export const exemptOnlyStore: AttestationAccess = work =>
     countEmailStartPlayDecode: async () => {
       throw new Error('unexpected countEmailStartPlayDecode');
     },
-    stopEmailStartAttestationsForDay: async () => {
-      throw new Error('unexpected stopEmailStartAttestationsForDay');
-    },
   });
 
 /**

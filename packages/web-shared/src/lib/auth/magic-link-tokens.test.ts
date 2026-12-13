@@ -459,16 +459,40 @@ describe('Magic Link Tokens', () => {
       expect(rows[0]?.consumed_at).toBeNull();
     });
 
-    it('refuses the correct code once the combined cross-mode budget is spent', async () => {
+    it('legacy guesses never lock out a challenge-bound redemption', async () => {
       const { code, challengeId } = await createSignInCode(testEmail);
-      // Spend the shared allowance through the legacy counter only.
+      // An attacker who knows only the email spends the legacy allowance.
       await db
         .update(magic_link_tokens)
         .set({ legacy_attempts: 5 })
         .where(eq(magic_link_tokens.email, testEmail));
 
+      // Legacy mode stays exhausted...
+      expect(await reserveSignInCode(testEmail, code)).toBe('too_many_attempts');
+      // ...while the challenge holder still redeems the valid code.
       const result = await reserveSignInCode(testEmail, code, challengeId);
-      expect(result).toBe('too_many_attempts');
+      expect(result).toBe('ok');
+    });
+
+    it('five wrong challenge-less guesses block legacy redemption but not the challenge holder', async () => {
+      const { code, challengeId } = await createSignInCode(testEmail);
+      const wrongCode = code === '000000' ? '111111' : '000000';
+
+      for (let i = 0; i < 5; i++) {
+        expect(await reserveSignInCode(testEmail, wrongCode)).toBe('invalid');
+      }
+      expect(await reserveSignInCode(testEmail, code)).toBe('too_many_attempts');
+
+      const [row] = await db
+        .select({
+          attempts: magic_link_tokens.attempts,
+          legacy_attempts: magic_link_tokens.legacy_attempts,
+        })
+        .from(magic_link_tokens)
+        .where(eq(magic_link_tokens.email, testEmail));
+      expect(row).toEqual({ attempts: 0, legacy_attempts: 5 });
+
+      expect(await reserveSignInCode(testEmail, code, challengeId)).toBe('ok');
     });
 
     it('decoy rows carry the normal budget but no presented code redeems', async () => {
@@ -845,10 +869,8 @@ describe('Magic Link Tokens', () => {
         }
 
         expect(await reserveSignInCode(testEmail, code)).toBe('too_many_attempts');
-        // Unified terminal budget: once all 5 attempts are spent, neither mode accepts the code.
-        expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe(
-          'too_many_attempts'
-        );
+        // The legacy allowance is spent, but the challenge holder still redeems.
+        expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('ok');
       });
 
       it('settles a valid compatibility code', async () => {
@@ -863,7 +885,7 @@ describe('Magic Link Tokens', () => {
         expect(await verifyAndConsumeSignInCode(testEmail, code)).toBe('too_many_attempts');
       });
 
-      it('serializes one wrong-guess allowance across both modes', async () => {
+      it('serializes independent wrong-guess allowances per mode', async () => {
         const { code, challengeId } = await createSignInCode(testEmail);
         const wrongCode = code === '000000' ? '111111' : '000000';
         const results = await Promise.all(
@@ -877,8 +899,10 @@ describe('Magic Link Tokens', () => {
           }))
         );
 
-        expect(results.filter(result => result.result === 'invalid')).toHaveLength(5);
-        expect(results.filter(result => result.result === 'too_many_attempts')).toHaveLength(15);
+        // Each mode spends only its own allowance: 10 challenge guesses label 5
+        // invalid, 10 legacy guesses label 5 invalid, the rest are exhausted.
+        expect(results.filter(result => result.result === 'invalid')).toHaveLength(10);
+        expect(results.filter(result => result.result === 'too_many_attempts')).toHaveLength(10);
 
         const [row] = await db
           .select({
@@ -888,8 +912,7 @@ describe('Magic Link Tokens', () => {
           })
           .from(magic_link_tokens)
           .where(eq(magic_link_tokens.email, testEmail));
-        expect(row?.attempts + (row?.legacy_attempts ?? 0)).toBe(5);
-        expect(row?.consumed_at).toBeNull();
+        expect(row).toEqual({ attempts: 5, legacy_attempts: 5, consumed_at: null });
 
         expect(await reserveSignInCode(testEmail, wrongCode, challengeId)).toBe(
           'too_many_attempts'
@@ -897,7 +920,7 @@ describe('Magic Link Tokens', () => {
         expect(await reserveSignInCode(testEmail, wrongCode)).toBe('too_many_attempts');
       });
 
-      it('spends one wrong-guess allowance across both modes', async () => {
+      it('spends independent wrong-guess allowances per mode', async () => {
         const { code, challengeId } = await createSignInCode(testEmail);
         const wrongCode = code === '000000' ? '111111' : '000000';
 
@@ -908,11 +931,6 @@ describe('Magic Link Tokens', () => {
           expect(await reserveSignInCode(testEmail, wrongCode)).toBe('invalid');
         }
 
-        expect(await reserveSignInCode(testEmail, wrongCode, challengeId)).toBe(
-          'too_many_attempts'
-        );
-        expect(await reserveSignInCode(testEmail, wrongCode)).toBe('too_many_attempts');
-
         const [row] = await db
           .select({
             attempts: magic_link_tokens.attempts,
@@ -922,10 +940,8 @@ describe('Magic Link Tokens', () => {
           .where(eq(magic_link_tokens.email, testEmail));
         expect(row).toEqual({ attempts: 3, legacy_attempts: 2 });
 
-        // Spending the combined allowance terminates the code across both modes.
-        expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe(
-          'too_many_attempts'
-        );
+        // Neither allowance is spent, so the challenge holder still redeems.
+        expect(await verifyAndConsumeSignInCode(testEmail, code, challengeId)).toBe('ok');
       });
 
       it('legacy no-challenge caller can settle a challenge-bound row by email', async () => {

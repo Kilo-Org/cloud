@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   MAX_PROOF_PAGE_BYTES,
   diagnosticField,
+  offersSummary,
   offStartProblems,
   pageProblems,
   parseExpectedProviders,
@@ -283,6 +284,11 @@ describe('a provider start', () => {
 });
 
 describe('bounded CI diagnostics', () => {
+  it('names each offered provider in the summary, never an index-truncated field', () => {
+    expect(offersSummary(['github', 'google'])).toBe('github, google');
+    expect(offersSummary([])).toBe('no provider');
+  });
+
   it('escapes control characters and bounds long fields', () => {
     expect(diagnosticField('a\nb\rc\\d')).toBe('a\\x0ab\\x0dc\\\\d');
     const long = diagnosticField('x'.repeat(500));

@@ -5,6 +5,7 @@ import type {
   PrivilegedActionClass,
   PrivilegedTargetKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { SUPPORT_WRITE_MAX_DURATION_SECONDS } from '@kilocode/web-shared/lib/admin/support-access';
 
 export type PrivilegedSurface = 'rest' | 'trpc' | 'server-component' | 'worker';
 
@@ -814,7 +815,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/app/api/auth/passkey/register/route.ts',
     actionClass: 'sensitive_write',
     surface: 'rest',
-    reads: [{ snippet: 'if(!params.user.is_admin)', use: 'audit_metadata' }],
+    reads: [{ snippet: 'if(!user?.is_admin)', use: 'audit_metadata' }],
   },
   {
     id: 'internal.components.adminUserStatusBadge',
@@ -1550,11 +1551,8 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.secrets.executeDelete': 'requestId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
-  'admin.supportAccess.emergencyIssue': 'organizationId',
-  'admin.supportAccess.deny': 'grantId',
-  'admin.supportAccess.cancel': 'grantId',
-  'admin.supportAccess.revoke': 'grantId',
-  'admin.supportAccess.review': 'grantId',
+  // `emergencyIssue` binds a derived target (organization + effective
+  // duration) below, so it names no single input field here.
   'codingPlans.adminReplaceInventoryCredential': 'inventoryKeyId',
   'codingPlans.adminReplaceRevocationCredential': 'inventoryKeyId',
   'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
@@ -1587,7 +1585,34 @@ type DerivedTarget = { kind: PrivilegedTargetKind; id: (input: unknown) => strin
 const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
   'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
   'admin.bulkUserCredits.grantBulkCredits': { kind: 'none', id: bulkCreditsDigest },
+  'admin.supportAccess.emergencyIssue': { kind: 'organization', id: emergencyIssueScope },
 };
+
+/**
+ * The target an emergency-issue proof names: the organization and the exact
+ * window the grant writes (`${organizationId}/duration/${seconds}s`), where
+ * the effective duration is the input clamped to the write maximum, defaulting
+ * to that maximum — the same derivation the resolver's step-up port applies,
+ * so a proof minted for one duration never issues another.
+ */
+function emergencyIssueScope(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const organizationId = record.organizationId;
+  if (typeof organizationId !== 'string' || organizationId.length === 0) return null;
+  const requested = record.durationSeconds;
+  if (
+    requested !== undefined &&
+    (typeof requested !== 'number' || !Number.isInteger(requested) || requested <= 0)
+  ) {
+    return null;
+  }
+  const effective =
+    requested === undefined
+      ? SUPPORT_WRITE_MAX_DURATION_SECONDS
+      : Math.min(requested, SUPPORT_WRITE_MAX_DURATION_SECONDS);
+  return `${organizationId}/duration/${effective}s`;
+}
 
 /**
  * Canonical digest of the exact validated bulk-credit fields: the normalized
@@ -1652,7 +1677,6 @@ export function derivedTargetForAdminProcedure(path: string): DerivedTarget | nu
  * account, so it binds under `none`: the proof names that note and no entity.
  */
 const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
-  grantId: 'none',
   userId: 'user',
   targetUserId: 'user',
   kilo_user_id: 'user',

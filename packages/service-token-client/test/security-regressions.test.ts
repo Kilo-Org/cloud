@@ -3,9 +3,10 @@ import { vercelExchange, VERCEL_EXCHANGE_MAX_BYTES } from '../src/vercel/index';
 
 describe('vercelExchange response bound', () => {
   it('refuses an oversized 2xx body instead of buffering it whole', async () => {
+    expect(VERCEL_EXCHANGE_MAX_BYTES).toBe(32 * 1024);
     const exchange = vercelExchange(
       async () =>
-        new Response(JSON.stringify({ token: 'x'.repeat(VERCEL_EXCHANGE_MAX_BYTES + 1) }), {
+        new Response(JSON.stringify({ token: 'x'.repeat(32 * 1024 + 1) }), {
           status: 200,
         })
     );

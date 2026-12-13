@@ -539,7 +539,7 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
     expect(row?.is_enabled).toBe(true);
   });
 
-  test('persists an organization connection when the profile carries the organization', async () => {
+  test('an ordinary sign-in writes only the personal row even when the profile carries an organization id', async () => {
     const sub = `subject-${crypto.randomUUID()}`;
     const { user, email } = await seedOpenAiUser(sub);
     const organization = await createTestOrganization(
@@ -549,12 +549,17 @@ describe('OpenAI (ChatGPT) sign-in connection persistence', () => {
     );
 
     const args = openAiSignInArgs(user.id, email, sub);
+    // Provider profile fields never select an organization row: only a
+    // server-derived link-session owner (the signIn callback) may.
     (args.profile as Record<string, unknown>).openAiChatGptOrganizationId = organization.id;
 
     await jwtCallback!(args);
 
     await expect(
       getOpenAiChatGptConnection({ kiloUserId: user.id, organizationId: organization.id })
+    ).resolves.toBeNull();
+    await expect(
+      getOpenAiChatGptConnection({ kiloUserId: user.id, organizationId: null })
     ).resolves.toMatchObject({
       access_token: 'signin-access-token',
       refresh_token: 'signin-refresh-token',

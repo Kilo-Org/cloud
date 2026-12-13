@@ -559,6 +559,46 @@ describe('passkey registration', () => {
     expect(await signIn.registerPasskey(input)).toMatchObject({ outcome: 'registered' });
   });
 
+  it('serializes passkey registration against a concurrent sign-out of the session', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    await insertGatePass(owner, accountId, 'passkey_add', session.id);
+    const { hash, result } = await challenge('registration', session.hash);
+    if (result.outcome !== 'created') throw new Error('expected a registration challenge');
+    const input = {
+      environment,
+      sessionTokenHash: session.hash,
+      challengeHash: hash,
+      credentialId: randomBytes(32),
+      publicKey: randomBytes(77),
+      signCount: 0n,
+      aaguid: null,
+      transports: [],
+      backupEligible: false,
+      backedUp: false,
+      name: 'Key',
+    } satisfies RegistrationInput;
+    // A sign-out holds the session row uncommitted: registration's re-read under the account
+    // lock takes the row FOR SHARE and waits, instead of registering into an ending session.
+    const blocker = await db.connectAsOwner();
+    const blockerPid = (await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+      .rows[0].pid;
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [session.id]
+    );
+    const registering = signIn.registerPasskey(input);
+    try {
+      await waitForLockWaiters(owner, blockerPid, 1);
+    } finally {
+      await blocker.query('COMMIT');
+      await blocker.end();
+    }
+    expect(await registering).toEqual({ outcome: 'no_session' });
+  });
+
   it('needs a session, and refuses a challenge without its tier A pass so no credential is orphaned', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -1643,9 +1683,18 @@ describe('device grant', () => {
     const jkt = randomBytes(32);
     const poll = exchangeInput(code, { proof: proofOf(jkt) });
     expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('authorization_pending');
-    // B3-C12: an early poll answers slow_down before its proof is consumed (here the proof was
-    // already spent by the first poll, so the replay is only refused once the poll is due).
+    // B3-C12: an early poll with a spent proof still answers slow_down, but read-only: it must
+    // not move `lastPolledAt` or grow the interval (a captured proof cannot mutate poll state).
+    const pollState = async () =>
+      (
+        await owner.query<{ last_polled_at: Date; poll_interval_seconds: number }>(
+          'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+          [sha256(code)]
+        )
+      ).rows[0];
+    const beforeEarlyReplay = await pollState();
     expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('slow_down');
+    expect(await pollState()).toEqual(beforeEarlyReplay);
     await owner.query(
       `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
        WHERE device_code_hash = $1`,

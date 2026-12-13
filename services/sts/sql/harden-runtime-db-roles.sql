@@ -476,6 +476,25 @@ ORDER BY r.rolname;
   -- relation fails closed: a renamed column means the watcher's query needs review.
   SET LOCAL ROLE :"owner_role";
 
+  \if :apply_runtime_strip
+    \if :runtime_ddl_relocated
+      -- Stage 2 removes PUBLIC access before the reporter's definer verification below.
+      DO $$
+      DECLARE
+        v_routine oid;
+      BEGIN
+        FOR v_routine IN
+          SELECT p.oid
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public' AND p.prosecdef AND p.proowner = current_user::regrole::oid
+        LOOP
+          EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', v_routine::regprocedure);
+        END LOOP;
+      END $$;
+    \endif
+  \endif
+
   DO $$
   DECLARE
     v_readonly text := current_setting('kilo.readonly_role');
@@ -781,6 +800,7 @@ ORDER BY r.rolname;
         v_runtime text;
         v_runtime_oid oid;
         v_rel_oid oid;
+        v_definer text;
         v_missing integer;
         v_schema text;
       BEGIN
@@ -888,6 +908,22 @@ ORDER BY r.rolname;
           END IF;
 
           -- The strip must be complete or the transaction rolls back.
+          SELECT format('%I.%I(%s)', n.nspname, p.proname,
+                        pg_catalog.pg_get_function_identity_arguments(p.oid))
+          INTO v_definer
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.prosecdef
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            AND n.nspname NOT LIKE 'pg_temp%'
+            AND n.nspname NOT LIKE 'pg_toast_temp%'
+            AND pg_catalog.has_function_privilege(v_runtime_oid, p.oid, 'EXECUTE')
+          LIMIT 1;
+          IF FOUND THEN
+            RAISE EXCEPTION 'runtime role % can execute SECURITY DEFINER routine %; remove its direct or inherited EXECUTE grant',
+              v_runtime, v_definer;
+          END IF;
+
           IF EXISTS (
             SELECT 1 FROM pg_catalog.pg_roles
             WHERE oid = v_runtime_oid

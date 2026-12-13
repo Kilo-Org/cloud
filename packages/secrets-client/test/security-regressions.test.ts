@@ -57,6 +57,35 @@ describe('identity rejection suspension', () => {
     await expect(secrets.get('FOO')).resolves.toBe('recovered');
   });
 
+  it('keeps a newer healthy bundle after a timed-out attempt reports identity rejection', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+    const lateRefusal = Promise.withResolvers<void>();
+    const refused = Promise.withResolvers<void>();
+    const transport = vi
+      .fn<BundleTransport>()
+      .mockResolvedValueOnce(okBundle('"0123456789abcdef"', 'old'))
+      .mockImplementationOnce(async (_request, hooks) => {
+        await lateRefusal.promise;
+        hooks?.onIdentityRejected?.();
+        refused.resolve();
+        return { status: 'denied', reason: 'identity_rejected' };
+      })
+      .mockResolvedValueOnce(okBundle('"fedcba9876543210"', 'healthy'));
+    const secrets = createSecrets(transport);
+    await expect(secrets.get('FOO')).resolves.toBe('old');
+    vi.setSystemTime(Date.now() + 241_000);
+    await expect(secrets.get('FOO')).resolves.toBe('old');
+    vi.setSystemTime(Date.now() + 10_000);
+    await secrets.get('FOO');
+    await expect(secrets.get('FOO')).resolves.toBe('healthy');
+
+    lateRefusal.resolve();
+    await refused.promise;
+    await expect(secrets.get('FOO')).resolves.toBe('healthy');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
+
   it('disputes a held bundle when an older attempt returns a different ETag', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
@@ -96,26 +125,63 @@ describe('identity rejection suspension', () => {
 });
 
 describe('HTTP 401/403 handling', () => {
-  it('treats a non-contract 401 body as an immediate pending denial, dropping the cache', async () => {
-    vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
-    let calls = 0;
-    const fetchFn = async () => {
-      calls += 1;
-      return calls === 1
-        ? new Response(JSON.stringify(okBundle('"0123456789abcdef"', 'one')), { status: 200 })
-        : new Response('<html>access denied</html>', { status: 401 });
-    };
-    const secrets = createHttpSecrets({
-      stsUrl: 'https://sts.test',
-      getIdentityToken: async () => 'token',
-      fetch: fetchFn as typeof fetch,
-    });
-    await expect(secrets.get('FOO')).resolves.toBe('one');
-    vi.setSystemTime(Date.now() + 241_000);
-    await expect(secrets.get('FOO')).resolves.toBe('one');
-    await vi.waitFor(async () => {
-      await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
-    });
-  });
+  it.each([401, 403])(
+    'suspends the bundle and retries a non-contract HTTP %s refusal',
+    async status => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      vi.setSystemTime(new Date('2026-12-13T00:00:00Z'));
+      const dropped = Promise.withResolvers<boolean>();
+      const invalidate = vi.fn((_token: string) => dropped.promise);
+      let token = 'first';
+      const getIdentityToken = Object.assign(() => token, { invalidate });
+      const pulled = vi.fn();
+      const controller = Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+      const body = new ReadableStream(
+        { start: controller.resolve, pull: pulled },
+        { highWaterMark: 0 }
+      );
+      const fetchFn = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(Response.json(okBundle('"0123456789abcdef"', 'one')))
+        .mockResolvedValueOnce(new Response(body, { status }))
+        .mockResolvedValueOnce(Response.json(okBundle('"fedcba9876543210"', 'two')));
+      const secrets = createHttpSecrets({
+        stsUrl: 'https://sts.test',
+        getIdentityToken,
+        fetch: fetchFn,
+      });
+
+      try {
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        vi.setSystemTime(Date.now() + 241_000);
+        await expect(secrets.get('FOO')).resolves.toBe('one');
+        await vi.waitFor(() => {
+          expect(status === 401 ? invalidate : pulled).toHaveBeenCalledOnce();
+        });
+        await expect(secrets.get('FOO')).rejects.toMatchObject({ reason: 'unavailable' });
+
+        if (status === 403) {
+          const stream = await controller.promise;
+          stream.enqueue(new TextEncoder().encode('<html>access denied</html>'));
+          stream.close();
+        }
+        await vi.waitFor(() => expect(invalidate).toHaveBeenCalledWith('first'));
+        token = 'fresh';
+        dropped.resolve(true);
+        await vi.waitFor(async () => {
+          await expect(secrets.get('FOO')).resolves.toBe('two');
+        });
+        expect(fetchFn).toHaveBeenLastCalledWith(
+          'https://sts.test/v1/bundle',
+          expect.objectContaining({
+            headers: expect.objectContaining({ Authorization: 'Bearer fresh' }),
+          })
+        );
+      } finally {
+        dropped.resolve(false);
+        // End a pending body without leaking the transport's deadline timer when an assertion fails.
+        (await controller.promise).error(new Error('test finished'));
+      }
+    }
+  );
 });

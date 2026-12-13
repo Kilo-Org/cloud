@@ -29,15 +29,23 @@ export async function readBoundedAuthorityJson(
   if (!reader) return response.json().catch(() => null);
   const chunks: Uint8Array[] = [];
   let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.length;
-    if (total > maxBytes) {
-      await reader.cancel().catch(() => undefined);
-      return null;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
     }
-    chunks.push(value);
+  } catch {
+    // A mid-body abort (deadline) or stream reset is a transport failure,
+    // not a caller-visible exception: answer null like the json() fallback.
+    return null;
+  } finally {
+    reader.releaseLock?.();
   }
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;

@@ -89,8 +89,18 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       'SELECT inet_client_addr(), inet_client_port()',
       'SELECT current_user',
       'SELECT session_user',
+      'SELECT current_schema',
+      'SELECT current_schema()',
+      'SELECT user',
+      'SELECT user FROM t',
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('allows ordinary columns named users, qualified t.user, and quoted "user"', () => {
+    for (const sql of ['SELECT users FROM t', 'SELECT t.user FROM t', 'SELECT "user" FROM t']) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(true);
     }
   });
 

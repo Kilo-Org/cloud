@@ -168,7 +168,9 @@ async function executeQueryWithSignal(
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
-    const sensitiveCols = meta.map(column => SENSITIVE_KEY.test(column.name));
+    const sensitiveCols = meta.map(
+      column => SENSITIVE_KEY.test(column.name) || isSensitiveFieldKey(column.name)
+    );
     let visibleRows = 0;
     let rowCount = 0;
     let rowBytes = 0;

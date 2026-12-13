@@ -16,7 +16,7 @@ import {
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, desc, eq, gt, inArray, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../drizzle.token-ledger/migrations';
@@ -147,7 +147,11 @@ function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefi
   }
 }
 
-/** `null` for a row with an unknown service or invalid bucket binding. */
+/**
+ * Returns `null` for rows with an unknown service or a legacy R2 binding whose buckets are no
+ * longer allowed (matching `auth`'s all-or-nothing `readAllowedBuckets` check and keeping every
+ * emitted summary strictly valid under `InternalReadProxyTokenSummarySchema`).
+ */
 function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
   const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);
   if (!service.success) return null;
@@ -258,7 +262,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
           return 'stale_permission_generation';
         }
         const currentActive = this.#db
-          .select({ tokenId: schema.readProxyToken.tokenId })
+          .select()
           .from(schema.readProxyToken)
           .where(
             and(
@@ -268,7 +272,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
               gt(schema.readProxyToken.expiresAt, now)
             )
           )
-          .all();
+          .all()
+          .filter(row => row.service !== 'r2' || readAllowedBuckets(row) !== undefined);
         if (currentActive.length >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE) {
           return 'limit_reached';
         }
@@ -331,34 +336,43 @@ export class TokenLedgerDO extends DurableObject<Env> {
       Math.max(1, Math.floor(input.limit ?? INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY)),
       INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY
     );
-    const rows =
+    const now = Date.now();
+    const t = schema.readProxyToken;
+    const scoped =
       input.service === undefined
-        ? this.#db
-            .select()
-            .from(schema.readProxyToken)
-            .where(eq(schema.readProxyToken.subject, input.subject))
-            .orderBy(desc(schema.readProxyToken.createdAt))
-            .limit(limit)
-            .all()
-        : this.#db
-            .select()
-            .from(schema.readProxyToken)
-            .where(
-              and(
-                eq(schema.readProxyToken.subject, input.subject),
-                eq(schema.readProxyToken.service, input.service)
-              )
-            )
-            .orderBy(desc(schema.readProxyToken.createdAt))
-            .limit(limit)
-            .all();
-    return {
-      status: 'listed',
-      tokens: rows.flatMap(row => {
+        ? eq(t.subject, input.subject)
+        : and(eq(t.subject, input.subject), eq(t.service, input.service));
+    // Active tokens first, always: a page capped at the newest rows would hide an older
+    // active token behind more than `limit` revoked/expired history rows, stranding it
+    // unrevocable in the UI while it occupies an active slot. History fills only the budget
+    // the active rows leave. Rows whose summary is null (unknown service) never displace an
+    // active row either, so the page is topped up from further history when one is dropped.
+    const activeRows = this.#db
+      .select()
+      .from(t)
+      .where(and(scoped, isNull(t.revokedAt), gt(t.expiresAt, now)))
+      .orderBy(desc(t.createdAt))
+      .all();
+    const activeSummaries = activeRows.flatMap(row => {
+      const summary = toSummary(row);
+      return summary === null ? [] : [summary];
+    });
+    const tokens = activeSummaries.slice(0, limit);
+    if (tokens.length < limit) {
+      const historyRows = this.#db
+        .select()
+        .from(t)
+        .where(and(scoped, or(isNotNull(t.revokedAt), lte(t.expiresAt, now))))
+        .orderBy(desc(t.createdAt))
+        .limit(limit)
+        .all();
+      for (const row of historyRows) {
+        if (tokens.length >= limit) break;
         const summary = toSummary(row);
-        return summary === null ? [] : [summary];
-      }),
-    };
+        if (summary !== null) tokens.push(summary);
+      }
+    }
+    return { status: 'listed', tokens };
   }
 
   async revoke(input: {

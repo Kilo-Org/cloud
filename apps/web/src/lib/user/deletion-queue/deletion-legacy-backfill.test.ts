@@ -488,6 +488,7 @@ describe('historical GDPR user-ID backfill', () => {
               posthogStatusUrl,
             ]
           : []),
+        'http://127.0.0.1:8821/internal/device-session/revoke',
       ]);
       const existing = { status: 'existing', requestId, requestStatus: RequestStatus.Completed };
       expect(await enqueue()).toEqual(existing);

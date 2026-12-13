@@ -739,4 +739,72 @@ describe('TokenLedgerDO', () => {
       expect(events.map(event => event.data.attributes.operationId)).toEqual([revoked]);
     });
   });
+
+  it('lists an older active token behind more than 200 revoked history rows', async () => {
+    const stub = ledgerStub('test-ledger-history-cap');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    await runInDurableObject(stub, (_instance, state) => {
+      const rows: [string, number, number | null][] = [['active-older', now, null]];
+      for (let i = 0; i < 205; i += 1) {
+        rows.push([`revoked-${i}`, now + 1000 * (i + 1), now + 1000 * (i + 1) + 1]);
+      }
+      for (const [tokenId, createdAt, revokedAt] of rows) {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'history-user', 'db', ?, 'abcd', 1, ?, ?, NULL, ?, NULL, NULL)`,
+          tokenId,
+          `hash-${tokenId}`,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          revokedAt
+        );
+      }
+    });
+    const listed = await stub.list({ subject: 'history-user', service: 'db' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toHaveLength(200);
+    expect(listed.tokens[0]?.tokenId).toBe('active-older');
+    expect(listed.tokens.map(token => token.tokenId)).toContain('active-older');
+  });
+
+  it('does not count unusable legacy restricted-bucket R2 rows against the active cap or break summary schema', async () => {
+    const stub = ledgerStub('test-ledger-restricted-r2');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      for (let i = 0; i < 10; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'r2-user', 'r2', ?, 'wxyz', 1,
+             ?, ?, NULL, NULL, NULL, '["kilo-audit-archive"]')`,
+          `legacy-restricted-${i}`,
+          `hash-legacy-restricted-${i}`,
+          `Legacy ${i}`,
+          now - i * 1000,
+          now + 7 * 24 * 60 * 60 * 1000
+        );
+      }
+    });
+    // Legacy unusable rows do not strand the user at INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE
+    const minted = await stub.mint({
+      subject: 'r2-user',
+      service: 'r2',
+      name: 'Fresh R2',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      allowedBuckets: ['cloud-agent-runtime'],
+    });
+    expect(minted.status).toBe('minted');
+    const listed = await stub.list({ subject: 'r2-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toHaveLength(1);
+    expect(listed.tokens[0]?.name).toBe('Fresh R2');
+    expect(listed.tokens[0]?.allowedBuckets).toEqual(['cloud-agent-runtime']);
+  });
 });

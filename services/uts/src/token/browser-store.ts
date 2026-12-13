@@ -49,7 +49,15 @@ export async function mintBrowserToken(
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
-  if (state === undefined || !state.sessionLive || !state.accountActive || !connectionLive) {
+  if (state === undefined || !state.sessionLive || !state.accountActive) {
+    return { outcome: 'invalid_session' };
+  }
+  // A dead original connection is an invalid session, except that an organization-bound mint
+  // first classifies against the organization's live authority below: a proof that names
+  // another organization's authority is `org_denied` there, not a dead session. The check
+  // still refuses after that block when the organization admits the proof but the connection
+  // itself is gone.
+  if (!connectionLive && orgId === null) {
     return { outcome: 'invalid_session' };
   }
   const live = state.session;
@@ -116,6 +124,7 @@ export async function mintBrowserToken(
     if (inheritedMembership !== undefined && orgRole !== 'admin' && orgRole !== 'owner')
       return { outcome: 'org_denied' };
   }
+  if (!connectionLive) return { outcome: 'invalid_session' };
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
   let decisionBinding:

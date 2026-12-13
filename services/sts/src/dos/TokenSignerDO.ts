@@ -212,7 +212,11 @@ export class TokenSignerDO extends DurableObject<Env> {
       const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
       // `get` answers the policy as this environment applies it (its environment grants merged).
       const policy = activePolicies.get(this.#config.environment, input.workload);
-      if (policy === null || input.policyIdentityDigest !== (await policyIdentityDigest(policy))) {
+      if (
+        policy === null ||
+        (input.policyIdentityDigest !== undefined &&
+          input.policyIdentityDigest !== (await policyIdentityDigest(policy)))
+      ) {
         return { status: 'unavailable' };
       }
       // Membership sets precomputed on the cached effective policy view (`policyMembershipSets`):

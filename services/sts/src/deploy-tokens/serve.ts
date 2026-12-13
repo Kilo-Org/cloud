@@ -16,7 +16,7 @@ import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } fro
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import type { PolicyIndex } from '../policy/load';
 import { cloudflareDeployGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -93,13 +93,13 @@ export async function serveDeployToken(
   // An older deploy-token object must reject the new opt-in field rather than mint from its
   // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const result = await callCiObject({
     label: 'deploy-token',
     workload: caller.workload,
     call: async () =>
       await getDeployTokenStub(env, config).mint({
         environment: config.environment,
-        policyIdentityDigest: await policyIdentityDigest(policy),
         caller: auditCaller,
         grant,
         ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),

@@ -378,7 +378,7 @@ export class BundleDO extends DurableObject<Env> {
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
       };
     }
-    if (identityDigest !== (await policyIdentityDigest(policy))) {
+    if (identityDigest !== undefined && identityDigest !== (await policyIdentityDigest(policy))) {
       return {
         status: 'unavailable',
         reason: 'internal',

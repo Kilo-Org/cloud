@@ -128,6 +128,20 @@ export class DeviceSessionClaimLostError extends Error {
 }
 
 /**
+ * The account that owns a new device session is missing, blocked, or its
+ * peppers rotated since the caller read it, so no session may be issued for
+ * it. Distinct from a lost claim: claim callers map it to the same clean
+ * refusal, but non-claim callers (whose return type is non-nullable) receive
+ * this throw instead of a `null` they cannot type.
+ */
+export class DeviceSessionOwnerUnavailableError extends Error {
+  constructor() {
+    super('Device session owner is unavailable');
+    this.name = 'DeviceSessionOwnerUnavailableError';
+  }
+}
+
+/**
  * Run one claim guard inside the transaction. A falsy result is a lost claim.
  */
 async function runSessionClaim(
@@ -140,13 +154,17 @@ async function runSessionClaim(
 }
 
 /**
- * Map a caught transaction error to its outcome: a lost claim is a null
- * result, everything else keeps throwing.
+ * Map a caught transaction error to its outcome. A lost claim resolves to
+ * `null` only for a caller that supplied one; an unavailable owner likewise
+ * refuses cleanly for claim callers. Non-claim callers keep throwing on both,
+ * so a non-nullable overload never resolves `null`.
  */
-function rethrowUnlessClaimLost(error: unknown): void {
-  if (!(error instanceof DeviceSessionClaimLostError)) {
-    throw error;
-  }
+function isSessionCreationRefusal(error: unknown, hasClaim: boolean): boolean {
+  if (!hasClaim) return false;
+  return (
+    error instanceof DeviceSessionClaimLostError ||
+    error instanceof DeviceSessionOwnerUnavailableError
+  );
 }
 
 /**
@@ -226,14 +244,14 @@ async function lockDeviceSessionOwner(
     .where(eq(kilocode_users.id, userId))
     .for('update')
     .limit(1);
-  if (!owner) throw new DeviceSessionClaimLostError();
-  if (owner.blockedAt || owner.blockedReason) throw new DeviceSessionClaimLostError();
+  if (!owner) throw new DeviceSessionOwnerUnavailableError();
+  if (owner.blockedAt || owner.blockedReason) throw new DeviceSessionOwnerUnavailableError();
   if (
     (expectedPeppers?.webSessionPepper &&
       expectedPeppers.webSessionPepper !== owner.webSessionPepper) ||
     (expectedPeppers?.apiTokenPepper && expectedPeppers.apiTokenPepper !== owner.apiTokenPepper)
   ) {
-    throw new DeviceSessionClaimLostError();
+    throw new DeviceSessionOwnerUnavailableError();
   }
 }
 
@@ -244,9 +262,12 @@ async function insertDeviceSession(
     userAgent?: string;
     deviceAuthRequestId?: string;
     expectedPeppers?: { webSessionPepper?: string; apiTokenPepper?: string };
+    skipOwnerLock?: boolean;
   }
 ): Promise<{ sessionId: string; evictedSessionIds: string[] }> {
-  await lockDeviceSessionOwner(tx, params.userId, params.expectedPeppers);
+  if (!params.skipOwnerLock) {
+    await lockDeviceSessionOwner(tx, params.userId, params.expectedPeppers);
+  }
   const [session] = await tx
     .insert(device_sessions)
     .values({
@@ -322,7 +343,9 @@ export async function createDeviceSession(
       return inserted;
     }));
   } catch (error) {
-    rethrowUnlessClaimLost(error);
+    if (!isSessionCreationRefusal(error, params.claim !== undefined)) {
+      throw error;
+    }
     return null;
   }
 
@@ -719,15 +742,18 @@ export async function createDeviceSessionWithAttestedKey(params: {
 }): Promise<SessionCredentialPair & { sessionId: string }> {
   const secret = await (params.signingSecret ?? readNextAuthSecret());
   const { credentials, evictedSessionIds } = await db.transaction(async tx => {
+    const expectedPeppers = {
+      webSessionPepper: params.user.web_session_pepper ?? undefined,
+      apiTokenPepper: params.user.api_token_pepper ?? undefined,
+    };
+    await lockDeviceSessionOwner(tx, params.user.id, expectedPeppers);
     await persistAttestedKey(params.user.id, params.verification, tx);
 
     const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {
       userId: params.user.id,
       userAgent: params.userAgent,
-      expectedPeppers: {
-        webSessionPepper: params.user.web_session_pepper ?? undefined,
-        apiTokenPepper: params.user.api_token_pepper ?? undefined,
-      },
+      expectedPeppers,
+      skipOwnerLock: true,
     });
 
     const credentials = {
@@ -815,7 +841,9 @@ export async function createDeviceSessionWithCredentials(
       };
     }));
   } catch (error) {
-    rethrowUnlessClaimLost(error);
+    if (!isSessionCreationRefusal(error, params.claim !== undefined)) {
+      throw error;
+    }
     return null;
   }
 

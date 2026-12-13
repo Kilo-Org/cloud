@@ -289,7 +289,8 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
 
     if (
       bundledPolicy === null ||
-      input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy))
+      (input.policyIdentityDigest !== undefined &&
+        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
     ) {
       return UNAVAILABLE;
     }

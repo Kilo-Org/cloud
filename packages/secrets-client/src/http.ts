@@ -3,7 +3,6 @@ import {
   STS_BUNDLE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_STALE_HEADER,
-  PendingIdentityDenialError,
   StsTransportError,
   bundleResultHttpStatus,
   classifyHttpFailure,
@@ -91,7 +90,8 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       identity,
       deadline,
       firstToken: token,
-      attempt: fresh => postBundle(fetchFn, url, request, fresh, deadline),
+      attempt: fresh =>
+        postBundle(fetchFn, url, request, fresh, deadline, hooks?.onIdentityRejected),
       classify: answer =>
         answer.result.status === 'denied' && answer.result.reason === 'identity_rejected'
           ? { kind: 'identity_rejected' }
@@ -116,7 +116,8 @@ async function postBundle(
   url: string,
   request: BundleRequest,
   token: string,
-  deadline: number
+  deadline: number,
+  onIdentityRejected?: () => void
 ): Promise<BundleAnswer> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -143,13 +144,20 @@ async function postBundle(
         { cause }
       );
     }
-    return await bundleResultFor(response);
+    return await bundleResultFor(response, onIdentityRejected);
   } finally {
     timeout.clear();
   }
 }
 
-async function bundleResultFor(response: Response): Promise<BundleAnswer> {
+function identityRejection(httpStatus: number): BundleAnswer {
+  return { result: { status: 'denied', reason: 'identity_rejected' }, httpStatus };
+}
+
+async function bundleResultFor(
+  response: Response,
+  onIdentityRejected?: () => void
+): Promise<BundleAnswer> {
   if (response.status === 304) {
     // A 304 has no body: its headers are synthesized into a result here, so this transport
     // validates that result once (a missing or invalid header fails it), and the client then
@@ -181,29 +189,31 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
     );
   }
 
-  // A contract answer explains itself; any other body is classified by the status it came with,
-  // so a 503 with a broken body stays an upstream failure instead of a contract breach. A 401 or
-  // 403 whose body is unreadable or non-contract (an upstream Access/WAF refusal) is an identity
-  // denial, not an outage: it must drop the held bundle at once instead of serving it stale.
-  const denied401or403 = response.status === 401 || response.status === 403;
+  if (response.status === 401) {
+    // Every 401 refuses the identity. Nothing in its body can change this classification.
+    void response.body?.cancel().catch(() => undefined);
+    return identityRejection(response.status);
+  }
+  const forbidden = response.status === 403;
+  // A 403 always stops serving the held bundle. Its body only distinguishes a contract
+  // authorization denial from an upstream refusal that must invalidate and retry the identity.
+  if (forbidden) onIdentityRejected?.();
   let body: unknown;
   try {
     body = await readBoundedJson(response, BUNDLE_RESPONSE_MAX_BYTES, 'bundle');
   } catch (cause) {
-    if (denied401or403 && !(cause instanceof PendingIdentityDenialError)) {
-      throw new PendingIdentityDenialError(undefined);
-    }
+    if (forbidden) return identityRejection(response.status);
     throw cause;
   }
   const parsed = BundleResultSchema.safeParse(body);
   if (!parsed.success) {
-    if (denied401or403) throw new PendingIdentityDenialError(undefined);
+    if (forbidden) return identityRejection(response.status);
     throw classifyHttpFailure(response, 'STS answered a body that does not match the contract');
   }
   const result = parsed.data;
   const expected = bundleResultHttpStatus(result);
   if (expected !== response.status) {
-    if (denied401or403) throw new PendingIdentityDenialError(undefined);
+    if (forbidden) return identityRejection(response.status);
     throw classifyHttpFailure(
       response,
       `STS answered ${response.status} for a ${result.status} result`

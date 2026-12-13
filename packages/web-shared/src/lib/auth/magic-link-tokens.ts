@@ -232,8 +232,9 @@ export type ReserveSignInCodeResult = 'ok' | 'invalid' | 'too_many_attempts' | '
  * A failed settlement must call releaseSignInCode so the code stays usable.
  *
  * Challenge verification counts in attempts; compatibility verification counts
- * in legacy_attempts. Wrong guesses draw on one allowance shared by both modes,
- * so alternating them cannot buy a second allowance.
+ * in legacy_attempts. The two allowances are independent: a caller who knows
+ * only the victim's email must not lock out the challenge holder's code, so
+ * legacy guesses never spend the challenge allowance (and vice versa).
  *
  * Returns 'ok' when the code is reserved, 'invalid' for a wrong/expired/consumed
  * code, 'too_many_attempts' when the attempt budget is exhausted, and
@@ -269,10 +270,15 @@ export async function reserveSignInCode(
       return 'invalid';
     }
 
-    // One terminal budget, shared by both modes, is enforced before the
-    // presented secret can match: once the combined allowance is spent, no
-    // mode accepts the code, so exhaustion never leaks a match.
-    if (row.attempts + row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS) {
+    // Challenge-bound redemption enforces only `attempts`, so legacy guesses
+    // without a challengeId can never lock out the real challenge holder.
+    // Legacy redemption enforces both `legacy_attempts` and `attempts` so a
+    // code already exhausted by the challenge holder cannot be redeemed via
+    // legacy mode either.
+    if (
+      row.attempts >= SIGN_IN_CODE_MAX_ATTEMPTS ||
+      (!challengeId && row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS)
+    ) {
       return 'too_many_attempts';
     }
 
@@ -291,7 +297,10 @@ export async function reserveSignInCode(
             challengeId,
             clauses: [
               sql`${magic_link_tokens.expires_at} > NOW()`,
-              sql`${attemptsColumn} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`,
+              sql`${magic_link_tokens.attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`,
+              ...(!challengeId
+                ? [sql`${magic_link_tokens.legacy_attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`]
+                : []),
               sql`(${magic_link_tokens.reserved_until} IS NULL OR ${magic_link_tokens.reserved_until} < NOW())`,
             ],
           })
@@ -308,7 +317,7 @@ export async function reserveSignInCode(
       return 'invalid';
     }
 
-    const attemptGuard = sql`${magic_link_tokens.attempts} + ${magic_link_tokens.legacy_attempts} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`;
+    const attemptGuard = sql`${attemptsColumn} < ${SIGN_IN_CODE_MAX_ATTEMPTS}`;
 
     await tx
       .update(magic_link_tokens)

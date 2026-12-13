@@ -264,9 +264,12 @@ export function cachedAccessTokenKeys(
         : []
     );
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
-    const readAts = result.answer.signers.map(entry =>
-      entry.status === 'ok' ? entry.readAt : null
-    );
+    // `readAts` is consumed by signer index, but the answer guarantees each signer's identity,
+    // not the entries' order: index by `entry.signer`, never by position.
+    const readAts: (number | null)[] = [];
+    for (const entry of result.answer.signers) {
+      readAts[entry.signer] = entry.status === 'ok' ? entry.readAt : null;
+    }
     if ((held.readOrder ?? 0) < readOrder) {
       held.readOrder = readOrder;
       held.copy = { keys, unavailableSigners, readAt: startedAt, readAts };

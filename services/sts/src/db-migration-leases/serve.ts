@@ -23,7 +23,7 @@ import {
 import type { DbMigrationLeaseRevokeOutcome } from '../dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import type { PolicyIndex } from '../policy/load';
 import { dbMigrationLeaseGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -112,6 +112,7 @@ export async function serveDbMigrationLease(
 
   const ttlSeconds = Math.min(parsed.data.ttlSeconds ?? grant.ttlSeconds, grant.ttlSeconds);
   const requestedAt = Date.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const result = await callCiObject({
     label: 'db migration lease',
     workload: caller.workload,
@@ -119,7 +120,6 @@ export async function serveDbMigrationLease(
     call: async () =>
       await getDbMigrationLeaseStub(env, config).issue({
         environment: config.environment,
-        policyIdentityDigest: await policyIdentityDigest(policy),
         caller: auditCaller,
         grant,
         ttlSeconds,

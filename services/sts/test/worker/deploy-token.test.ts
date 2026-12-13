@@ -45,6 +45,7 @@ import {
   coalescedRowPruneAt,
   deployTokenPolicies,
   returnedGrantProblem,
+  type DeployTokenMintRequest,
   type DeployTokenRevokeOutcome,
   type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
@@ -1155,6 +1156,43 @@ describe('mint', () => {
     expect((await tokenEvents()).map(event => [event.type, event.data.attributes.cause])).toEqual([
       ['ai.kilo.sts.deploy_token.revoked', 'grant_mismatch'],
     ]);
+  });
+
+  it('mints with omitted and matching policy identity digests but refuses a mismatch', async () => {
+    const cloudflare = installFakes(github);
+    const policy = authority.policies.get('development', 'ci-deploy-scripted');
+    const grant = policy?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const stub = getDeployTokenStub(env, config);
+    const request: DeployTokenMintRequest = {
+      environment: 'development',
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      script: 'bouncer',
+      requestedAt: Date.now(),
+    };
+    expect(await stub.mint({ ...request, policyIdentityDigest: 'A'.repeat(43) })).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(cloudflare.calls).toEqual([]);
+    expect(await stub.mint(request)).toMatchObject({ status: 'minted' });
+    expect(
+      await stub.mint({
+        ...request,
+        caller: { ...request.caller, run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '2' } },
+        script: 'bouncer-watch',
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          'development',
+          'ci-deploy-scripted'
+        ),
+      })
+    ).toMatchObject({ status: 'minted' });
   });
 
   it('the object itself refuses a scripted grant that names no script', async () => {

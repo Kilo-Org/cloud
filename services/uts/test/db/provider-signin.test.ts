@@ -16,10 +16,7 @@ import {
   ssoDispatchOf,
 } from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
-import {
-  countEmailStartPlayDecode,
-  stopEmailStartAttestationsForDay,
-} from '../../src/signin/rate-store';
+import { countEmailStartPlayDecode } from '../../src/signin/rate-store';
 import {
   type FlowIntent,
   type FlowProvider,
@@ -2735,14 +2732,12 @@ describe('email sign-in', () => {
     expect(await row()).toEqual([{ attempts: 1, day_attempts: 1, day_live: true }]);
   });
 
-  it('B3-C4: a refused verdict stops the network for its day, so the next attempt spends no decode', async () => {
+  it('B3-C4: one charged attempt (a single refused verdict) leaves the rest of the network day usable', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
+    // The one attempt a refused Play Integrity verdict spends: day_attempts rises by one only.
     expect(await signIn.countEmailStartAttestationAttempt('198.51.100.20')).toEqual({
       allowed: true,
     });
-    await new IdentityStore(app).transaction(tx =>
-      stopEmailStartAttestationsForDay(tx, '198.51.100.20')
-    );
     expect(
       (
         await owner.query<{ day_attempts: number }>(
@@ -2750,9 +2745,16 @@ describe('email sign-in', () => {
            WHERE client_network = '198.51.100.0/24'`
         )
       ).rows
-    ).toEqual([{ day_attempts: 3 }]);
-    const stopped = await signIn.countEmailStartAttestationAttempt('198.51.100.21');
-    expect(stopped.allowed).toBe(false);
+    ).toEqual([{ day_attempts: 1 }]);
+    // The remaining daily attempts on the same /24 still go through; only the fourth is capped.
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.21')).toEqual({
+      allowed: true,
+    });
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.22')).toEqual({
+      allowed: true,
+    });
+    const capped = await signIn.countEmailStartAttestationAttempt('198.51.100.23');
+    expect(capped.allowed).toBe(false);
   });
 
   it('B3-30: starts the day of a row written before the daily window', async () => {

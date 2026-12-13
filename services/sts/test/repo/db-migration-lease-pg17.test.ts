@@ -1121,7 +1121,7 @@ describe.skipIf(!PG17_SUPER_URL)(
   () => {
     const pgClient = new PgDbMigrationClient();
 
-    it('Stage 2 refuses elevated runtime roles and never grants owner definer routines', async () => {
+    it('Stage 2 revokes PUBLIC definer access and refuses any remaining runtime definer grant', async () => {
       const dbName = 'sts_runtime_permissions_test';
       const url = new URL(PG17_SUPER_URL!);
       await withClient(url.href, async admin => {
@@ -1170,9 +1170,12 @@ describe.skipIf(!PG17_SUPER_URL)(
             CREATE VIEW public.microdollar_usage_view AS SELECT 1 AS usage;
             CREATE FUNCTION public.fixture_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
             CREATE FUNCTION public.fixture_invoker() RETURNS integer LANGUAGE sql AS 'SELECT 1';
-            REVOKE EXECUTE ON FUNCTION public.fixture_definer(), public.fixture_invoker() FROM PUBLIC;
+            REVOKE EXECUTE ON FUNCTION public.fixture_invoker() FROM PUBLIC;
             GRANT EXECUTE ON FUNCTION public.fixture_definer() TO sts_fixture_web;
             RESET ROLE;
+            CREATE FUNCTION public.external_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
+            REVOKE EXECUTE ON FUNCTION public.external_definer() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION public.external_definer() TO sts_fixture_web;
           `);
 
           const cutover = () =>
@@ -1194,6 +1197,12 @@ describe.skipIf(!PG17_SUPER_URL)(
                 runtime_ddl_relocated: 'true',
               }
             );
+          expect(cutover).toThrow(
+            /runtime role sts_fixture_web can execute SECURITY DEFINER routine public\.external_definer/
+          );
+          await admin.query(
+            'REVOKE EXECUTE ON FUNCTION public.external_definer() FROM sts_fixture_web'
+          );
           expect(cutover).toThrow(/runtime role sts_fixture_web holds privileged role attributes/);
           await admin.query('ALTER ROLE sts_fixture_web NOBYPASSRLS');
           cutover();

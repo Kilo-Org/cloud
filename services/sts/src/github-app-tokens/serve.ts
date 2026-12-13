@@ -13,7 +13,7 @@ import {
 } from '../constants';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import type { PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -138,13 +138,13 @@ export async function serveGithubAppToken(
   }
 
   const requestedAt = Date.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const result = await callCiObject({
     label: 'github app token',
     workload: caller.workload,
     call: async () =>
       await getGithubAppTokenStub(env, config).mint({
         environment: config.environment,
-        policyIdentityDigest: await policyIdentityDigest(policy),
         caller: auditCaller,
         grant: matched.grant,
         repositories: matched.repositories,

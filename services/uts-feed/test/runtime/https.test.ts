@@ -376,7 +376,7 @@ describe('the production feed as deployed', () => {
     const reads = feedReads();
     const headGate = Promise.withResolvers<void>();
     const listGate = Promise.withResolvers<void>();
-    const limit = vi.fn(async () => ({ success: true }));
+    const limit = vi.fn(async (_input: { key: string }) => ({ success: true }));
     const env = envOf(
       { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
       {

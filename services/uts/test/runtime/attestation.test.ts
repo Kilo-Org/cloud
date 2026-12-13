@@ -101,9 +101,6 @@ function recordingStore(
     async countEmailStartPlayDecode() {
       throw new Error('unexpected countEmailStartPlayDecode');
     },
-    async stopEmailStartAttestationsForDay() {
-      throw new Error('unexpected stopEmailStartAttestationsForDay');
-    },
   };
   const access: AttestationAccess = work => work(store);
   return { access, claims, settles, reservations };
@@ -740,9 +737,6 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         async countEmailStartPlayDecode() {
           throw new Error('unexpected countEmailStartPlayDecode');
         },
-        async stopEmailStartAttestationsForDay() {
-          throw new Error('unexpected stopEmailStartAttestationsForDay');
-        },
       });
     const { attestation } = await service(failing, async () => {
       throw new TypeError('decode crashed');
@@ -794,9 +788,6 @@ describe('token endpoint: kilo-mobile code exchange', () => {
         },
         async countEmailStartPlayDecode() {
           throw new Error('unexpected countEmailStartPlayDecode');
-        },
-        async stopEmailStartAttestationsForDay() {
-          throw new Error('unexpected stopEmailStartAttestationsForDay');
         },
       });
     const code = randomCredential();

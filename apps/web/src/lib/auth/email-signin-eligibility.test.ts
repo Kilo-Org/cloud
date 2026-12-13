@@ -182,11 +182,11 @@ describe('checkEmailSignInEligibility send budgets', () => {
 
     expect(mockCheckRateLimit).toHaveBeenCalledTimes(2);
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(1, 'magic-link-email', {
-      request: request(),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: expect.stringMatching(/^magic-link-email:[A-Za-z0-9_-]+$/),
     });
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(2, 'sign-in-code-email-ip', {
-      request: request(),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'sign-in-code-email-ip:unknown',
     });
   });
@@ -198,7 +198,7 @@ describe('checkEmailSignInEligibility send budgets', () => {
     );
 
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(2, 'sign-in-code-email-ip', {
-      request: request({ 'x-vercel-forwarded-for': '203.0.113.7, 70.41.3.18' }),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'sign-in-code-email-ip:203.0.113.7',
     });
   });
@@ -207,7 +207,7 @@ describe('checkEmailSignInEligibility send budgets', () => {
     await checkEmailSignInEligibility('user@example.com', request({ 'x-real-ip': '198.51.100.4' }));
 
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(2, 'sign-in-code-email-ip', {
-      request: request({ 'x-real-ip': '198.51.100.4' }),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '198.51.100.4' },
       rateLimitKey: 'sign-in-code-email-ip:198.51.100.4',
     });
   });

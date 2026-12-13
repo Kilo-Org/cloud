@@ -211,32 +211,45 @@ export const ARCHIVE_READ_MAX_INFLATED_BYTES = AUDIT_BATCH_MAX_DECOMPRESSED_BYTE
  */
 export async function readAtMost(
   stream: ReadableStream<unknown>,
-  limit: number
+  limit: number,
+  signal?: AbortSignal
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   const reader = stream.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (!(value instanceof Uint8Array)) {
-      await reader.cancel();
-      throw new TypeError('body yielded a non-byte chunk');
+  const cancel = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', cancel, { once: true });
+  try {
+    if (signal?.aborted) cancel();
+    signal?.throwIfAborted();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal?.throwIfAborted();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        cancel();
+        throw new TypeError('body yielded a non-byte chunk');
+      }
+      total += value.byteLength;
+      if (total > limit) {
+        cancel();
+        return null;
+      }
+      chunks.push(value);
     }
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel();
-      return null;
+    const joined = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      joined.set(chunk, offset);
+      offset += chunk.byteLength;
     }
-    chunks.push(value);
+    return joined;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    reader.releaseLock();
   }
-  const joined = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    joined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return joined;
 }
 
 /**

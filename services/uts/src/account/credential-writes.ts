@@ -10,6 +10,7 @@ import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -147,7 +148,8 @@ async function recordCreate(
 export async function createPat(
   tx: UtsDb,
   input: CreatePatInput,
-  authority: OrgAuthority | null
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -160,6 +162,13 @@ export async function createPat(
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session' };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session' };
   // The Tier B gate is read only after the blocking locks above, against the held session and
   // the wall clock now: a check taken before a long lock wait could pass on a sign-in that has
   // since aged out, or on a session revoked while this statement waited.
@@ -200,7 +209,8 @@ export async function createPat(
 export async function createBotKey(
   tx: UtsDb,
   input: CreateBotKeyInput,
-  authority: OrgAuthority | null
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -212,6 +222,13 @@ export async function createBotKey(
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session' };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session' };
   // See `createPat`: the Tier B gate is read after the blocking locks, on the held session.
   const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
@@ -293,7 +310,11 @@ async function recordRevocation(
   return StatementFeedEntriesSchema.parse(rows);
 }
 
-export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<RevokeResult> {
+export async function revokePat(
+  tx: UtsDb,
+  input: RevokePatInput,
+  sessionSso?: OrgAuthority | null
+): Promise<RevokeResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
   // Lock the account and the authorizing session, then recheck it under the locks: a session
@@ -302,6 +323,13 @@ export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<Revok
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session', feedEntries: [] };
   const owns = and(
     eq(pats.id, input.patId),
     eq(pats.accountId, input.accountId),
@@ -323,7 +351,8 @@ export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<Revok
 export async function revokeBotKey(
   tx: UtsDb,
   input: BotKeyActionInput,
-  authority: OrgAuthority | null
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<RevokeBotKeyResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
@@ -333,6 +362,13 @@ export async function revokeBotKey(
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session', feedEntries: [] };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session', feedEntries: [] };
   if (
     authority !== null &&
     !proofMatches(authority, {
@@ -358,12 +394,20 @@ export async function revokeBotKey(
 export async function keepBotKey(
   tx: UtsDb,
   input: BotKeyActionInput,
-  authority: OrgAuthority | null
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<KeepBotKeyResult> {
   const { environment, accountId, orgId, grantId, keyId } = input;
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return 'invalid_session';
   if (!bffOrgAuthority(holder)) return 'not_org_admin';
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
+    })
+  )
+    return 'invalid_session';
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
   // No session to check (ended, or neither kind): the caller signs in again, not a step-up.
   if (checks === null) return 'invalid_session';
@@ -395,6 +439,13 @@ export async function keepBotKey(
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return 'invalid_session';
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: held.selectedSsoConnection,
+      organization: held.selectedSsoOrganization,
+    })
+  )
+    return 'invalid_session';
   if (
     authority !== null &&
     !proofMatches(authority, {

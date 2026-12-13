@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   magic_link_tokens,
@@ -7,7 +7,7 @@ import {
   pending_auth_links,
   user_auth_provider,
 } from '@kilocode/db/schema';
-import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -75,17 +75,30 @@ export async function resetAccountToMagicLink(
       .where(
         and(eq(pending_auth_links.kilo_user_id, kiloUserId), isNull(pending_auth_links.consumed_at))
       );
-    await tx
-      .delete(magic_link_tokens)
+    // Tokens are stored under the delivered address at issuance, so a lookup
+    // by the account's exact or normalized spelling misses mixed-case and
+    // `+tag`/Gmail-dot spellings of the same mailbox. Scan the account's
+    // normalized domain, keep only rows whose normalized mailbox matches,
+    // and retire those by id — no schema change needed.
+    const normalizedAccountEmail = normalizeEmail(user.email);
+    const accountDomain = normalizedAccountEmail.slice(normalizedAccountEmail.lastIndexOf('@') + 1);
+    const candidateDomains =
+      accountDomain === 'gmail.com' ? ['gmail.com', 'googlemail.com'] : [accountDomain];
+    const candidates = await tx
+      .select({ token_hash: magic_link_tokens.token_hash, email: magic_link_tokens.email })
+      .from(magic_link_tokens)
       .where(
         and(
-          inArray(magic_link_tokens.email, [
-            normalizeEmail(user.email),
-            getDeliveredEmailAddress(user.email),
-          ]),
+          inArray(sql`lower(split_part(${magic_link_tokens.email}, '@', 2))`, candidateDomains),
           isNull(magic_link_tokens.consumed_at)
         )
       );
+    const retireHashes = candidates
+      .filter(row => normalizeEmail(row.email) === normalizedAccountEmail)
+      .map(row => row.token_hash);
+    if (retireHashes.length > 0) {
+      await tx.delete(magic_link_tokens).where(inArray(magic_link_tokens.token_hash, retireHashes));
+    }
     if (!webAuthorityEnabled()) {
       await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
     }

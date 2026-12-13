@@ -30,7 +30,10 @@ import {
   type DropLeaseOutcome,
 } from '../../src/db-migration-leases/postgres';
 import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '@kilocode/worker-utils';
-import { DbMigrationLeaseDO } from '../../src/dos/DbMigrationLeaseDO';
+import {
+  DbMigrationLeaseDO,
+  type DbMigrationLeaseIssueRequest,
+} from '../../src/dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub, getDenialStub } from '../../src/dos/stubs';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
@@ -1291,6 +1294,45 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
       'ai.kilo.sts.db_migration_lease.dropped:failure:drop_failed',
       'ai.kilo.sts.db_migration_lease.dropped:success:expired',
     ]);
+  });
+
+  it('issues leases with omitted and matching policy identity digests but refuses a mismatch', async () => {
+    const stub = getDbMigrationLeaseStub(env, config);
+    const request: DbMigrationLeaseIssueRequest = {
+      environment: config.environment,
+      caller: {
+        workload: 'ci-db-migrate-app-test',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: TEST_APP_WF, runId: '999001', runAttempt: '1' },
+      },
+      grant: {
+        grant: 'db-migration-lease',
+        target: 'app',
+        ttlSeconds: 900,
+        maxPerRun: 2,
+        maxPerHour: 6,
+      },
+      ttlSeconds: 900,
+      requestedAt: Date.now(),
+    };
+
+    expect(await stub.issue({ ...request, policyIdentityDigest: 'A'.repeat(43) })).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(fakePg.created).toEqual([]);
+    expect(await stub.issue(request)).toMatchObject({ status: 'issued' });
+    expect(
+      await stub.issue({
+        ...request,
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          config.environment,
+          'ci-db-migrate-app-test'
+        ),
+      })
+    ).toMatchObject({ status: 'issued' });
+    expect(fakePg.created).toHaveLength(2);
   });
 
   it('supports hyperdrive-mode target using the bound Hyperdrive connectionString', async () => {

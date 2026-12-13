@@ -308,8 +308,26 @@ export async function POST(request: NextRequest): Promise<Response> {
       await recordAcceptedUtsAccountImport(user.id, account, handoffId);
       return response;
     }
+    // A new account may reserve its primary email only on verified mailbox
+    // control. Proofs parked before `email_verified` rode along fall back to
+    // the stored `verifiedEmail`/`githubMailboxProof` facts; a missing
+    // attestation counts as unverified. Exempt providers mirror the
+    // settlement gate in `createOrUpdateUser` (their identity is already a
+    // verified-mailbox proof), and existing accounts never consult it.
+    const effectiveEmailVerified =
+      account.email_verified ?? (verifiedEmail || githubMailboxProof === true);
+    if (
+      !existingId &&
+      effectiveEmailVerified !== true &&
+      provider !== 'email' &&
+      provider !== 'fake-login' &&
+      provider !== 'openai' &&
+      provider !== 'claude'
+    ) {
+      return refused(403, 'EMAIL-REQUIRED');
+    }
     const result = await createOrUpdateUser(
-      account,
+      { ...account, email_verified: effectiveEmailVerified },
       proof.captcha_guid === null
         ? undefined
         : z.custom<UUID>(value => z.uuid().safeParse(value).success).parse(proof.captcha_guid),

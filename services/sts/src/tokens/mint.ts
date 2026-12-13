@@ -19,7 +19,7 @@ import {
 import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
+import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
@@ -170,12 +170,12 @@ export async function serveMint(
     }
     const shard = pickTokenSignerShard();
     const started = performance.now();
+    // Rollout step 2: send the identity digest once all objects accept it, then require it.
     const outcome = await callWithDeadline(
       async () =>
         await getTokenSignerStub(env, config, shard).mint({
           environment: config.environment,
           workload: caller.workload,
-          policyIdentityDigest: await policyIdentityDigest(policy),
           identity: caller.identity,
           attestationExp: caller.attestationExp,
           request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },

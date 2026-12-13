@@ -47,7 +47,15 @@ export function firewallRateLimitHeaders(request: Request): {
   'x-real-ip': string;
   'x-forwarded-for': string;
 } {
-  return firewallRateLimitHeadersFrom(request.headers, new URL(request.url).host);
+  // A missing, relative, or malformed URL (test doubles, nonstandard
+  // callers) must not throw: fall back to the `host` header, then to ''.
+  let host = '';
+  try {
+    host = new URL(request.url).host;
+  } catch {
+    host = typeof request.headers?.get === 'function' ? (request.headers.get('host') ?? '') : '';
+  }
+  return firewallRateLimitHeadersFrom(request.headers, host);
 }
 
 /**

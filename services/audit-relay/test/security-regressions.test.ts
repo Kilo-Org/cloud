@@ -1,9 +1,32 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { readBodyWithDeadline } from '../src/credential-issuance-ingress';
 import {
   InfisicalAuditFetchError,
   fetchInfisicalAuditPage,
   sanitizeInfisicalAuditLog,
 } from '../src/relay/infisical-audit';
+
+it('cancels the reader and releases its lock when the credential body stalls', async () => {
+  vi.useFakeTimers();
+  try {
+    const cancel = vi.fn();
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(Uint8Array.of(1));
+      },
+      cancel,
+    });
+    const result = expect(readBodyWithDeadline(stream, 128, 100)).rejects.toThrow(
+      'credential issuance body read deadline'
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await result;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(stream.locked).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 const ROW = {
   id: '11111111-1111-4111-8111-111111111111',

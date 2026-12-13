@@ -71,7 +71,6 @@ function signRequest(overrides: Partial<TokenSignRequest> = {}): TokenSignReques
   return {
     environment: config.environment,
     workload: 'probe',
-    policyIdentityDigest: workerBindingDigest,
     identity: 'worker-binding',
     attestationExp: null,
     request: { tokens: entries(1) },
@@ -217,13 +216,15 @@ describe('token signer', () => {
     });
   });
 
-  it('refuses a stale or missing policy identity even with current granted scopes', async () => {
-    for (const digest of [undefined, 'A'.repeat(43)]) {
-      expect(await signer().mint(signRequest({ policyIdentityDigest: digest }))).toEqual({
-        status: 'unavailable',
-      });
-    }
+  it('accepts omitted and matching policy identity digests but refuses a mismatch', async () => {
+    expect(await signer().mint(signRequest({ policyIdentityDigest: 'A'.repeat(43) }))).toEqual({
+      status: 'unavailable',
+    });
     expect(await auditEvents()).toEqual([]);
+    expect(await signer().mint(signRequest())).toMatchObject({ status: 'signed' });
+    expect(
+      await signer().mint(signRequest({ policyIdentityDigest: workerBindingDigest }))
+    ).toMatchObject({ status: 'signed' });
   });
 
   it('refuses a call for another environment', async () => {

@@ -671,33 +671,36 @@ export async function handleNativeEmailStart(
     if (!consumed) {
       return refusal('invalid_grant', 'the challenge is unknown, used or expired');
     }
-    // Reserve the network's proof allowance before Play Integrity, across all isolates.
-    // Failed proofs spend no email send and a capped network spends no project-wide decode.
+    // Reserve the network's Play Integrity allowance before a decode, across all isolates:
+    // only those proofs spend the shared Google quota. An App Attest proof spends none, so
+    // Play Integrity traffic (or its refusals) never locks an iOS sign-in behind the same
+    // NAT out. Failed proofs spend no email send and a capped network spends no decode.
     if (attestation.kind === 'verified' && proof !== undefined) {
-      let admitted: EmailNetworkStartCount;
-      try {
-        admitted = await deps.signIn(store =>
-          store.countEmailStartAttestationAttempt(network.clientIp)
-        );
-      } catch (error) {
-        return classifyFailure(error, 'native_email_attestation') === 'retryable'
-          ? retryLater()
-          : refusal('temporarily_unavailable', 'the device attestation could not be verified');
-      }
-      if (!admitted.allowed) {
-        return refusal(
-          'rate_limited',
-          'too many device attestations',
-          {},
-          { 'Retry-After': String(admitted.retryAfterSeconds) }
-        );
+      if (proof.type === 'play_integrity') {
+        let admitted: EmailNetworkStartCount;
+        try {
+          admitted = await deps.signIn(store =>
+            store.countEmailStartAttestationAttempt(network.clientIp)
+          );
+        } catch (error) {
+          return classifyFailure(error, 'native_email_attestation') === 'retryable'
+            ? retryLater()
+            : refusal('temporarily_unavailable', 'the device attestation could not be verified');
+        }
+        if (!admitted.allowed) {
+          return refusal(
+            'rate_limited',
+            'too many device attestations',
+            {},
+            { 'Retry-After': String(admitted.retryAfterSeconds) }
+          );
+        }
       }
       try {
         const verdict = await attestEmailStart({
           attestation: proof,
           challenge: read.challenge,
           deps: attestation.gate,
-          clientIp: network.clientIp,
         });
         if (verdict === 'retryable') return retryLater();
         if (verdict === 'rate_limited') {

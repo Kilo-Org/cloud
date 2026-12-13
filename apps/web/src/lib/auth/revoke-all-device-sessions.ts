@@ -3,7 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions } from '@kilocode/db/schema';
 import { and, count, eq, inArray, isNull, isNotNull, lt, sql } from 'drizzle-orm';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { scheduleDeviceSessionRealtimeClose } from './device-session-realtime';
+import { closeDeviceSessionRealtimeConnections } from './device-session-realtime';
 
 /**
  * `revoked_reason` for sessions ended by a NEXTAUTH_SECRET rotation. The
@@ -107,9 +107,20 @@ export async function revokeAllLiveDeviceSessions(params: {
     for (const row of rows) {
       invalidateDeviceSession(row.id);
     }
-    await scheduleDeviceSessionRealtimeClose(
-      rows.map(row => ({ kiloUserId: row.kiloUserId, deviceSessionId: row.id }))
-    );
+    // Awaited direct closes, never `after()` scheduling: the secret-rotation
+    // script runs outside a request scope, where scheduling silently no-ops
+    // and live realtime sockets would stay open. Batch 16 at a time, the
+    // same concurrency the scheduled path used.
+    for (let offset = 0; offset < rows.length; offset += 16) {
+      await Promise.all(
+        rows.slice(offset, offset + 16).map(row =>
+          closeDeviceSessionRealtimeConnections({
+            kiloUserId: row.kiloUserId,
+            deviceSessionId: row.id,
+          })
+        )
+      );
+    }
 
     batches += 1;
     revoked += rows.length;

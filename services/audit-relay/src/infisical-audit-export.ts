@@ -1039,25 +1039,11 @@ export async function runInfisicalAuditExport(
         }
         hourlyBlocked = true;
       } else {
-        // A persistently failing part (a partial Axiom receipt, a request/status failure) must
-        // not block every later window forever: past the no-progress bound it becomes a durable
-        // gap, the scan cursor moves past it, and the delivered watermark stays before it.
-        cursor.hourlyDeferredAttempts += 1;
-        if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS && gapHour(pendingStart, error)) {
-          try {
-            await registry.writeInfisicalAuditCursor(cursor);
-          } catch {
-            failure = failure ?? infisicalExportErrorDetail(error);
-          }
-        } else if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS) {
-          failure = 'hourly_budget_exhausted';
-        } else {
-          failure = infisicalExportErrorDetail(error);
-          try {
-            await registry.writeInfisicalAuditCursor(cursor);
-          } catch {
-            // Preserve the original failure when the cursor write itself is what failed.
-          }
+        failure = infisicalExportErrorDetail(error);
+        try {
+          await registry.writeInfisicalAuditCursor(cursor);
+        } catch {
+          // Preserve the original failure when the cursor write itself is what failed.
         }
         hourlyBlocked = true;
       }
@@ -1099,29 +1085,6 @@ export async function runInfisicalAuditExport(
           deferred = true;
         }
         await registry.writeInfisicalAuditCursor(cursor);
-        break;
-      }
-      // Generic failures (partial receipts, request/status errors) get the same bounded
-      // no-progress treatment as budget deferrals: past the bound the hour is gapped, the
-      // scan advances on the next run, and delivery never crosses the gap.
-      cursor.hourlyDeferredAttempts += 1;
-      if (cursor.hourlyDeferredAttempts > MAX_HOURLY_DEFERRALS) {
-        if (gapHour(nextHour, error)) {
-          try {
-            await registry.writeInfisicalAuditCursor(cursor);
-          } catch {
-            failure = infisicalExportErrorDetail(error);
-            break;
-          }
-          nextHour = windowEnd;
-          continue;
-        }
-        failure = 'hourly_budget_exhausted';
-        try {
-          await registry.writeInfisicalAuditCursor(cursor);
-        } catch {
-          // Best-effort failure cursor update.
-        }
         break;
       }
       failure = infisicalExportErrorDetail(error);
@@ -1239,25 +1202,7 @@ export async function runInfisicalAuditExport(
         await registry.writeInfisicalAuditCursor(cursor);
         break;
       }
-      // Same bounded no-progress bound as the budget path: past it the stalled hour is gapped
-      // (scan resumes after it next run) instead of blocking every later day forever.
-      cursor.dailyDeferredAttempts =
-        dailySignature() > daySignatureBefore ? 0 : (cursor.dailyDeferredAttempts ?? 0) + 1;
-      if (
-        (cursor.dailyDeferredAttempts ?? 0) > MAX_HOURLY_DEFERRALS &&
-        stalledHour !== null &&
-        cursor.dailyProgress?.day === dayIso
-      ) {
-        gapDailyHour(cursor.dailyProgress, stalledHour, error);
-        cursor.dailyDeferredAttempts = 0;
-        dailyDeferred = true;
-        try {
-          await registry.writeInfisicalAuditCursor(cursor);
-        } catch {
-          failure = failure ?? infisicalExportErrorDetail(error);
-        }
-        break;
-      }
+      if (dailySignature() > daySignatureBefore) cursor.dailyDeferredAttempts = 0;
       failure = failure ?? infisicalExportErrorDetail(error);
       try {
         await registry.writeInfisicalAuditCursor(cursor);

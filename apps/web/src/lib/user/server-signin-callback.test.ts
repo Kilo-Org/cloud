@@ -100,8 +100,14 @@ import {
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { auth_audit_logs, user_auth_provider, type User } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  openai_chatgpt_connections,
+  user_auth_provider,
+  type User,
+} from '@kilocode/db/schema';
 import { createDeletionInProgressBlockedReason } from '@kilocode/db/user-soft-delete';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
@@ -214,6 +220,7 @@ afterEach(() => {
 });
 
 describe('authOptions.callbacks.signIn auto-link wiring', () => {
+  useFakeByokKms();
   beforeEach(() => {
     cookieStore.clear();
     mockCreateOrUpdateUser.mockReset().mockResolvedValue({
@@ -743,10 +750,11 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
 
   it('carries the linking session organization onto the profile and returns to its BYOK page', async () => {
     const owner = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', owner.id, 0);
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'openai',
-      organizationId: '00000000-0000-4000-8000-000000000001',
+      organizationId: org.id,
       webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
     } as never);
     mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner } as never);
@@ -755,7 +763,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     // keeps as the callback URL.
     cookieStore.set('next-auth.callback-url', {
       name: 'next-auth.callback-url',
-      value: 'http://localhost:3000/organizations/00000000-0000-4000-8000-000000000001/byok',
+      value: `http://localhost:3000/organizations/${org.id}/byok`,
     });
 
     const profile: Record<string, unknown> = {
@@ -768,8 +776,16 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       profile,
     } as never);
 
-    expect(result).toBe('/organizations/00000000-0000-4000-8000-000000000001/byok');
-    expect(profile.openAiChatGptOrganizationId).toBe('00000000-0000-4000-8000-000000000001');
+    expect(result).toBe(`/organizations/${org.id}/byok`);
+    // The organization row is persisted from the server-derived link-session
+    // owner, never from a profile field.
+    expect(profile.openAiChatGptOrganizationId).toBeUndefined();
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(row?.kilo_user_id).toBe(owner.id);
+    expect(row?.encrypted_connection_envelope).not.toBeNull();
   });
 
   it('never redirects a completed link off the site', async () => {

@@ -213,7 +213,7 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
 
   /** Suspends the held bundle the moment a verified identity refusal lands for `attempt`. */
   function suspendForIdentityRejection(attempt: Attempt): void {
-    if (attempt.id < suspendedAttemptId) return;
+    if (attempt.id < authoritativeAttemptId || attempt.id < suspendedAttemptId) return;
     suspendedAttemptId = attempt.id;
     if (cache.phase !== 'ready') return;
     cache = {

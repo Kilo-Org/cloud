@@ -26,7 +26,6 @@ const FORBIDDEN_META_FUNCTIONS = new Set([
   'inet_client_port',
   'version',
   'current_database',
-  'current_schema',
   'current_schemas',
   'pg_postmaster_start_time',
 ]);
@@ -35,6 +34,9 @@ const FORBIDDEN_META_KEYWORDS = new Set([
   'session_user',
   'current_role',
   'current_catalog',
+  // `current_schema` needs no parentheses in PostgreSQL, so its bare form is the identity
+  // function too, exactly like `current_user`: bare and call forms are both rejected.
+  'current_schema',
 ]);
 const FORBIDDEN_IDENT_PATTERN =
   /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$)/;
@@ -405,6 +407,15 @@ function normalizeLexedTokens(trimmed: string, tokens: SqlToken[]): NormalizedSq
     }
     if (FORBIDDEN_META_KEYWORDS.has(name)) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+    }
+    // Bare unquoted `user` is PostgreSQL's synonym for `current_user` and needs no
+    // parentheses. A qualified `t.user` or a quoted `"user"` is an ordinary column, and
+    // `users` is a different identifier entirely, so only the bare word is rejected.
+    if (name === 'user' && effectiveTokens[idx].kind === 'word') {
+      const prev = effectiveTokens[idx - 1];
+      if (!(prev?.kind === 'punct' && prev.text === '.')) {
+        return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+      }
     }
     if (FORBIDDEN_META_FUNCTIONS.has(name)) {
       const nextTok = effectiveTokens[idx + 1];

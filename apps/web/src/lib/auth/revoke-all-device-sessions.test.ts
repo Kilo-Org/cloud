@@ -15,6 +15,14 @@ import {
   revokeAllLiveDeviceSessions,
 } from './revoke-all-device-sessions';
 
+jest.mock('./device-session-realtime', () => ({
+  closeDeviceSessionRealtimeConnections: jest.fn().mockResolvedValue(undefined),
+  scheduleDeviceSessionRealtimeClose: jest.fn().mockResolvedValue(undefined),
+}));
+import { closeDeviceSessionRealtimeConnections } from './device-session-realtime';
+
+const mockCloseRealtime = jest.mocked(closeDeviceSessionRealtimeConnections);
+
 const suffix = Date.now();
 const userIds = [`test-revoke-all-a-${suffix}`, `test-revoke-all-b-${suffix}`];
 
@@ -65,6 +73,8 @@ describe('revokeAllLiveDeviceSessions', () => {
   let fixture: Fixture;
 
   beforeEach(async () => {
+    jest.clearAllMocks();
+    mockCloseRealtime.mockResolvedValue(undefined);
     resetDeviceSessionCacheForTest();
     await db.insert(kilocode_users).values(
       userIds.map(id => ({
@@ -179,6 +189,28 @@ describe('revokeAllLiveDeviceSessions', () => {
     await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
 
     expect(await isDeviceSessionActive(sessionId, userId, async () => false)).toBe(false);
+  });
+
+  test('awaits a direct realtime close for every revoked session, with no request scope', async () => {
+    // Regression: scheduling the close through `after()` silently no-ops
+    // when the secret-rotation script runs outside a request scope, so
+    // realtime sockets stayed open. The bulk revoke must close directly.
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
+
+    const closedSessionIds = mockCloseRealtime.mock.calls
+      .map(([arg]) => arg.deviceSessionId)
+      .sort();
+    expect(closedSessionIds).toEqual([...fixture.liveApp, fixture.liveDeviceAuth].sort());
+    const expectedUserBySession = new Map<string, string>([
+      [fixture.liveApp[0] as string, userIds[0] as string],
+      [fixture.liveApp[1] as string, userIds[0] as string],
+      [fixture.liveApp[2] as string, userIds[1] as string],
+      [fixture.liveApp[3] as string, userIds[1] as string],
+      [fixture.liveDeviceAuth, userIds[0] as string],
+    ]);
+    for (const [arg] of mockCloseRealtime.mock.calls) {
+      expect(expectedUserBySession.get(arg.deviceSessionId as string)).toBe(arg.kiloUserId);
+    }
   });
 
   test('rejects a non-positive batch size', async () => {

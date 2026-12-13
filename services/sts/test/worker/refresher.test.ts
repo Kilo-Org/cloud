@@ -224,6 +224,25 @@ describe('manager login', () => {
 });
 
 describe('manager reads', () => {
+  it('serves bundles with omitted and matching policy identity digests but refuses a mismatch', async () => {
+    installManager({ secrets: MANAGER });
+    await getRefresherStub(env, config).refreshAll();
+    const bundle = getBundleStub(env, config, 'o11y');
+
+    expect(await bundle.getBundle('o11y', 'development', {}, null, 'A'.repeat(43))).toMatchObject({
+      status: 'unavailable',
+      reason: 'internal',
+    });
+    const legacy = await bundle.getBundle('o11y', 'development', {});
+    expect(legacy).toMatchObject({
+      status: 'ok',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    expect(await bundle.getBundle('o11y', 'development', {}, null, workerBindingDigest)).toEqual(
+      legacy
+    );
+  });
+
   it('reads /workloads and /shared recursively with references and imports off', async () => {
     const manager = installManager({ secrets: MANAGER });
     await getRefresherStub(env, config).refreshAll();

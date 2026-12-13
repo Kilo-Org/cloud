@@ -500,8 +500,6 @@ export async function attestEmailStart(input: {
   attestation: EmailStartAttestation;
   challenge: string;
   deps: AttestationGateDeps;
-  /** The connecting address, so a refused verdict stops this network's decodes for its day. */
-  clientIp?: string | null;
 }): Promise<EmailStartAttestationOutcome> {
   const { deps } = input;
   const proof = proofOf(
@@ -529,20 +527,10 @@ export async function attestEmailStart(input: {
     const verdict = await verifyProof(proof, null, target, deps);
     if (verdict.kind === 'released') return 'retryable';
     if (verdict.kind !== 'play_integrity') {
+      // One refused verdict spends only this request's already-counted decode: it never stops
+      // the network for its day, so one bad request on a shared NAT cannot lock out every
+      // other user behind that /24 or /48.
       logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
-      if (verdict.kind === 'refused') {
-        // A refused verdict stops this network's decodes for the rest of its day window.
-        try {
-          await deps.store(store => store.stopEmailStartAttestationsForDay(input.clientIp ?? null));
-        } catch (stopError) {
-          console.error(
-            JSON.stringify({
-              event: 'uts.attestation.stop_network_failed',
-              error: stopError instanceof Error ? stopError.name : 'unknown',
-            })
-          );
-        }
-      }
       return 'refused';
     }
     return 'attested';

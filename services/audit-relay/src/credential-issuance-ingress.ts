@@ -53,18 +53,18 @@ export const CREDENTIAL_ISSUANCE_READ_DEADLINE_MS = 10_000;
  * Reads a capped body under an end-to-end deadline: on expiry the stream is cancelled, so a
  * publisher that stalls mid-body cannot pin the read (and its decode/re-encode work) forever.
  */
-async function readBodyWithDeadline(
+export async function readBodyWithDeadline(
   stream: ReadableStream<unknown>,
   limit: number,
   deadlineMs: number
 ): Promise<Uint8Array<ArrayBuffer> | null> {
-  const timedOut = Promise.withResolvers<never>();
-  const timer = setTimeout(() => {
-    void stream.cancel().catch(() => undefined);
-    timedOut.reject(new Error('credential issuance body read deadline'));
-  }, deadlineMs);
+  const controller = new AbortController();
+  const timer = setTimeout(
+    () => controller.abort(new Error('credential issuance body read deadline')),
+    deadlineMs
+  );
   try {
-    return await Promise.race([readAtMost(stream, limit), timedOut.promise]);
+    return await readAtMost(stream, limit, controller.signal);
   } finally {
     clearTimeout(timer);
   }

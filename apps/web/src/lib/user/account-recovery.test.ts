@@ -1,5 +1,5 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { device_sessions } from '@kilocode/db/schema';
+import { device_sessions, magic_link_tokens } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq } from 'drizzle-orm';
@@ -24,4 +24,40 @@ it('schedules close-all only after the recovery commits device revocation', asyn
     revokedDeviceSessionCount: 1,
   });
   expect(schedule).toHaveBeenCalledWith({ kiloUserId: user.id });
+});
+
+it('retires pending tokens and codes stored under mixed-case and +tag spellings of the account mailbox', async () => {
+  const user = await insertTestUser({ google_user_email: 'User@Example.com' });
+  const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
+  await db.insert(magic_link_tokens).values([
+    {
+      token_hash: 'mixed-case-link',
+      email: 'User@Example.com',
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+    {
+      token_hash: 'plus-tag-code',
+      email: 'User+recovery@Example.com',
+      expires_at: futureDate,
+      purpose: 'sign_in_code',
+      challenge_id: crypto.randomUUID(),
+    },
+    {
+      // A different mailbox on the same domain keeps its pending proof.
+      token_hash: 'other-mailbox-link',
+      email: 'other@example.com',
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+  ]);
+
+  await expect(resetAccountToMagicLink(user.id)).resolves.not.toBeNull();
+
+  const remaining = await db
+    .select({ token_hash: magic_link_tokens.token_hash })
+    .from(magic_link_tokens);
+  expect(remaining).toEqual([{ token_hash: 'other-mailbox-link' }]);
+
+  await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, 'other@example.com'));
 });

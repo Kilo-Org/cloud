@@ -45,6 +45,18 @@ export function supportApprovalTargetId(
 }
 
 /**
+ * The target id an emergency-issue proof names: the organization and the exact
+ * effective window it issues. The privileged inventory derives this same id
+ * from the request input, so middleware-bound and resolver-bound proofs agree.
+ */
+export function supportEmergencyIssueTargetId(
+  organizationId: string,
+  durationSeconds: number
+): string {
+  return `${organizationId}/duration/${durationSeconds}s`;
+}
+
+/**
  * Step-up for support access changes.
  *
  * A support write needs a passkey proof minted for that one write against that
@@ -81,7 +93,7 @@ export const supportStepUpPort: SupportStepUpPort = {
           params.approval !== undefined
             ? supportApprovalTargetId(params.organizationId, params.approval)
             : params.durationSeconds !== undefined
-              ? `${params.organizationId}/duration/${params.durationSeconds}s`
+              ? supportEmergencyIssueTargetId(params.organizationId, params.durationSeconds)
               : params.organizationId,
       },
       enabled: true,

@@ -567,11 +567,29 @@ const EMAIL_ADDRESS_PATTERN = /[\p{L}\p{N}][^\s@]*@[^\s@]+\.[\p{L}\p{M}]{2,}/gu;
 const MAX_AUDIT_TEXT_CHARS = 4096;
 
 export function redactEmailAddressesInAuditText(text: string): string {
-  // Normalize and bound first: the bounded input keeps the address scan
-  // linear, and the normalized text is the exact value stored afterwards.
-  return withoutNul(text)
-    .slice(0, MAX_AUDIT_TEXT_CHARS)
-    .replace(EMAIL_ADDRESS_PATTERN, '[redacted-email]');
+  // Normalize first, then redact BEFORE slicing to the stored bound: an
+  // address straddling the bound must match whole, or the surviving
+  // fragment (too few domain letters for the pattern) would be stored
+  // unredacted. The scan input stays bounded: the stored prefix plus the
+  // rest of the whitespace-delimited token that straddles the bound, capped
+  // at twice the bound so the scan cannot grow with unbounded input.
+  const normalized = withoutNul(text);
+  let scanEnd = Math.min(normalized.length, MAX_AUDIT_TEXT_CHARS);
+  while (
+    scanEnd < normalized.length &&
+    scanEnd < MAX_AUDIT_TEXT_CHARS * 2 &&
+    !/\s/.test(normalized.charAt(scanEnd))
+  ) {
+    scanEnd += 1;
+  }
+  const redacted = normalized.slice(0, scanEnd).replace(EMAIL_ADDRESS_PATTERN, '[redacted-email]');
+  const sliced = redacted.slice(0, MAX_AUDIT_TEXT_CHARS);
+  if (redacted.length <= MAX_AUDIT_TEXT_CHARS) return sliced;
+  // The bound cut inside a token: if that token carries an `@`, it is a
+  // truncated address fragment (its domain was cut too short to match), so
+  // drop the fragment instead of storing part of an address.
+  const tail = /[^\s]*$/.exec(sliced)?.[0] ?? '';
+  return tail.includes('@') ? sliced.slice(0, sliced.length - tail.length) : sliced;
 }
 
 export function organizationActionTarget(organizationId: string): AdminActionTarget {

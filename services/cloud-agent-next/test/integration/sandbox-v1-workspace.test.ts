@@ -752,7 +752,7 @@ describe('sandbox v1 admission and previews without chats', () => {
     expect(provider.launchEnvs).toHaveLength(0);
     await runInDurableObject(stub, async instance => {
       await expect(instance.ensureAllocation()).rejects.toMatchObject({
-        code: 'compute_not_entitled',
+        refusal: { code: 'compute_not_entitled' },
       });
       setComputeAdmission(instance, admitted);
     });

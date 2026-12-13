@@ -669,7 +669,6 @@ import {
 import { serveHistoryPage, serveRecentHistory, type HistoryPageSession } from './history-pages.js';
 import { createWorkspaceHistoryReader, readWorkspaceHistorySessions } from './workspace-history.js';
 import { getPgDb } from '../../db/pg.js';
-import { V1Failure } from '../../v1/errors.js';
 import { serveTransferGrant } from './transfer-grants.js';
 import type {
   GetWorktreeChangesOutput,
@@ -890,13 +889,6 @@ function startRefusal(code: string, message: string, retryable: boolean): Worksp
 /** The coded refusal a start failed with; anything else is a fault and is thrown on. */
 function refusalOf(error: unknown): ControlPlaneRequestError {
   if (error instanceof WorkspaceStartRefusal) return error.refusal;
-  if (error instanceof V1Failure) {
-    return {
-      code: error.code,
-      message: error.message,
-      retryable: error.options.retryable ?? false,
-    };
-  }
   throw error;
 }
 
@@ -1552,19 +1544,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
             );
           } catch (error) {
             if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
-              throw new V1Failure(
-                403,
+              throw startRefusal(
                 'quota_exceeded',
-                'The account holds the maximum active containers'
+                'The account holds the maximum active containers',
+                false
               );
             }
-            throw new V1Failure(
-              503,
+            throw startRefusal(
               'compute_admission_unavailable',
               'Compute admission is unavailable',
-              {
-                retryable: true,
-              }
+              true
             );
           }
         }
@@ -8135,7 +8124,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
           logControlDiagnostic('launch_interrupted', { sandboxId: this.sandboxId, allocationId });
           return;
         }
-        if (error instanceof V1Failure && error.code === 'compute_not_entitled') {
+        if (
+          error instanceof WorkspaceStartRefusal &&
+          error.refusal.code === 'compute_not_entitled'
+        ) {
           await this.failCreationRoutes(allocationId, false, 'billing_blocked');
           return;
         }
@@ -11233,7 +11225,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
           failWorkspacePrepare(this.db, {
             attempt,
             allocationGeneration: generation,
-            error: error instanceof V1Failure ? error.code : 'provider_admission_failed',
+            error:
+              error instanceof WorkspaceStartRefusal
+                ? error.refusal.code
+                : 'provider_admission_failed',
           });
           await this.armAlarm(await this.readAllocation());
         });
@@ -12618,16 +12613,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const admission = await this.v1ComputeAdmission();
     if (admission.ok) return;
     if (admission.retryable)
-      throw new V1Failure(
-        503,
-        'compute_admission_unavailable',
-        'Compute admission is unavailable',
-        { retryable: true }
-      );
-    throw new V1Failure(
-      403,
+      throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
+    throw startRefusal(
       'compute_not_entitled',
-      'The workspace is not entitled to sandbox compute'
+      'The workspace is not entitled to sandbox compute',
+      false
     );
   }
 

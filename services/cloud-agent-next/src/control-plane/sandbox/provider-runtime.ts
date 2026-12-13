@@ -1,0 +1,289 @@
+import { withTimeout } from '@kilocode/worker-utils';
+import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { z } from 'zod';
+import { SANDBOX_USAGE_SKUS } from '../../container-usage-context.js';
+import { leaseAtLeastMs } from '../../sandbox-control/deadlines.js';
+import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import type { ProviderAdapter, ProviderAllocationIntent } from '../../sandbox-control/provider.js';
+import type { VercelProviderLocator } from '../../sandbox-control/vercel-provider.js';
+import {
+  RUNTIME_HARNESSES,
+  type RuntimeHarness,
+} from '../../shared/control-plane-runtime-contract.js';
+import type { WorkspaceBillingProjection } from '../../shared/workspace-runtime-status.js';
+import type { AgentSandboxProvider } from '../../types.js';
+import type { AllocationState, SandboxTimers } from './allocation.js';
+import { writeProviderPin } from './allocation-store.js';
+import type { Platform } from './platform.js';
+import type { StoredProviderPin } from './provider-adapters.js';
+import { defaultPin, readProviderPin } from './provider-pin.js';
+import type { WorkspaceStopState } from './workspace-stop.js';
+
+const RUNTIME_HARNESS_KEY = 'runtime_harness';
+
+type ProviderRuntimeDatabase = ReturnType<typeof drizzle>;
+
+/**
+ * Which provider adapter serves this sandbox and the pin it was built from, held in memory and in
+ * the allocation row's pin column. Until init restores a pin, the sandbox is unpinned and served by
+ * the default container adapter. Also owns the runtime harness every allocation of the sandbox runs.
+ */
+export function createProviderRuntime(
+  db: ProviderRuntimeDatabase,
+  storage: DurableObjectStorage,
+  sandboxId: string,
+  deps: {
+    /** Builds the adapter for a pin. Read at each call: tests replace the factory. */
+    build(pin: StoredProviderPin): ProviderAdapter;
+    timers(): SandboxTimers;
+    /** How long an unconnected sandbox may idle before it is released. */
+    idleTimeoutMs(): number;
+  }
+) {
+  let pin: StoredProviderPin | null = null;
+  let adapter = deps.build(defaultPin(sandboxId, 'cloudflare-containers'));
+  /** Writes the pin column. The column belongs to the allocation row: write it once the row exists. */
+  const store = (next: StoredProviderPin) => writeProviderPin(db, next);
+  /** Serves the sandbox from `next` and its adapter, built from the pin when none is given. */
+  const use = (next: StoredProviderPin, built?: ProviderAdapter): void => {
+    pin = next;
+    adapter = built ?? deps.build(next);
+  };
+  const allocationName = () => pin?.allocationName ?? sandboxId;
+  return {
+    adapter: () => adapter,
+    pin: () => pin,
+    kind: (): AgentSandboxProvider => pin?.provider ?? 'cloudflare-containers',
+    /** The physical name of the sandbox's allocation. */
+    allocationName,
+    /** Whether the workspace disk outlives the compute that runs it. */
+    durable: () =>
+      adapter.workspaceSnapshots !== undefined || adapter.retainedWorkspace !== undefined,
+    /** Builds the adapter for `next` without serving it, so a failure changes nothing. */
+    build: (next: StoredProviderPin) => deps.build(next),
+    store,
+    use,
+    /** Stores `next` and serves the sandbox from it, through `built` when given. */
+    async bind(next: StoredProviderPin, built?: ProviderAdapter): Promise<void> {
+      await store(next);
+      use(next, built);
+    },
+    /** Serves the stored pin. A row stored without one is served as the cloudflare provider. */
+    async restore(): Promise<StoredProviderPin> {
+      const stored = (await readProviderPin(db, sandboxId)) ?? defaultPin(sandboxId, 'cloudflare');
+      use(stored);
+      return stored;
+    },
+    /**
+     * Stores the runtime locator the adapter resolved for the allocation `name`. Throws when the
+     * allocation changed meanwhile, so a late resolution cannot repoint the current one.
+     */
+    async storeLocator(
+      name: string,
+      byoc: StoredProviderPin['byoc'],
+      locator: VercelProviderLocator
+    ): Promise<void> {
+      if (pin?.allocationName !== name || JSON.stringify(pin.byoc) !== JSON.stringify(byoc)) {
+        throw new Error('Vercel allocation changed during runtime resolution');
+      }
+      const resolved = { ...pin, locator };
+      await store(resolved);
+      pin = resolved;
+    },
+    /** The runtime harness the sandbox's first allocation fixed, if one did. */
+    async harness(): Promise<RuntimeHarness | undefined> {
+      return z
+        .enum(RUNTIME_HARNESSES)
+        .optional()
+        .parse(await storage.get(RUNTIME_HARNESS_KEY));
+    },
+    /**
+     * Fixes the runtime harness for every later allocation, as a storage entry, so it is written
+     * in one put with other keys.
+     */
+    setHarness: (harness: RuntimeHarness) => ({ [RUNTIME_HARNESS_KEY]: harness }),
+    /** The provider lease a workspace allocation holds: at least long enough to idle out. */
+    leaseMs: () => Math.max(deps.timers().providerLeaseMs, leaseAtLeastMs(deps.idleTimeoutMs())),
+    /** A bounded stop of a ref this sandbox no longer tracks, for cleanup; logs the outcome. */
+    async stopRef(
+      ref: string,
+      allocationId: string | null
+    ): Promise<{ confirmed: boolean; errorName: string; cause: string }> {
+      let failure: { errorName: string; cause: string } | undefined;
+      const result = await withTimeout(
+        adapter.stop(ref, null),
+        deps.timers().providerStopAttemptMs,
+        'Sandbox cleanup stop timed out'
+      ).catch(error => {
+        failure = {
+          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
+          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        };
+        return 'retryable' as const;
+      });
+      logControlDiagnostic('stop_origin', {
+        origin: 'cleanup',
+        allocationName: allocationName(),
+        allocationId,
+        result,
+        ...failure,
+      });
+      return {
+        confirmed: result === 'terminal',
+        errorName: failure?.errorName ?? 'none',
+        cause: failure?.cause ?? (result === 'terminal' ? 'stop_confirmed' : 'stop_not_confirmed'),
+      };
+    },
+    /**
+     * The deletion stop: a bounded provider stop that reports whether the
+     * provider confirmed a terminal stop. Runs outside the serial queue.
+     */
+    async stopConfirmed(providerRef: string | null, allocationId: string | null): Promise<boolean> {
+      const intent: ProviderAllocationIntent = {
+        intentId: allocationId ?? '',
+        createdAt: Date.now(),
+        allocationName: allocationName(),
+      };
+      try {
+        return (
+          (await withTimeout(
+            adapter.stop(providerRef, intent),
+            deps.timers().providerStopAttemptMs,
+            'Worktree deletion stop timed out'
+          )) === 'terminal'
+        );
+      } catch {
+        return false;
+      }
+    },
+    /** Who pays for the workspace and whether billing blocks it, from the pin and the provider. */
+    async billingProjection(): Promise<WorkspaceBillingProjection | null> {
+      const current = pin;
+      if (current === null) return null;
+      let projection: Awaited<ReturnType<NonNullable<ProviderAdapter['getBillingProjection']>>>;
+      try {
+        projection = await adapter.getBillingProjection?.();
+      } catch {
+        projection = undefined;
+      }
+      const context = projection?.context;
+      const enforcementRequested = current.billing !== null;
+      return {
+        payer: context?.subject ?? current.billing?.subject ?? null,
+        actor: context?.actor ?? current.billing?.actor ?? null,
+        onBehalfOf: context?.onBehalfOf ?? current.billing?.onBehalfOf ?? null,
+        sku: projection === undefined ? null : SANDBOX_USAGE_SKUS[projection.sandboxClassName],
+        blocked: projection?.blocked ?? (enforcementRequested ? null : false),
+        enforcementRequested,
+        intervalStartedAt: context?.startEpochMs ?? null,
+        meterInstanceId: current.billing?.sandboxId ?? null,
+      };
+    },
+  };
+}
+
+type ProviderRuntime = ReturnType<typeof createProviderRuntime>;
+
+/** The owners a provider stop and a provider lease renewal ask. Each answer is read when it is used. */
+type ProviderRuntimeOwners = {
+  allocation: { read(): Promise<AllocationState> };
+  stop: Pick<WorkspaceStopState, 'read'>;
+  provider: ProviderRuntime;
+};
+
+/**
+ * One attempt of the stop ladder. When the workspace stop verified this allocation's retained disk,
+ * the provider stops that disk, and the result is dropped if a newer workspace stop began meanwhile.
+ */
+export async function runProviderStop(
+  platform: Platform,
+  owners: ProviderRuntimeOwners,
+  stopAttempt: number
+): Promise<void> {
+  const state = await owners.allocation.read();
+  if (state.kind !== 'stopping' || state.stopAttempt !== stopAttempt || state.stopPending) return;
+  const intent: ProviderAllocationIntent = {
+    intentId: state.allocationId ?? '',
+    createdAt: Date.now(),
+    allocationName: owners.provider.allocationName(),
+  };
+  let confirmed = false;
+  let verifiedStopEpoch: number | undefined;
+  try {
+    const stop = await owners.stop.read();
+    const retained = owners.provider.adapter().retainedWorkspace;
+    const verifiedDisk = stop.retainedDisk;
+    const verified =
+      verifiedDisk !== undefined &&
+      verifiedDisk.providerRef === state.providerRef &&
+      verifiedDisk.allocationId === state.allocationId;
+    if (verified) verifiedStopEpoch = stop.epoch;
+    const result = await withTimeout(
+      verified
+        ? (retained?.stopVerified?.(verifiedDisk.providerRef) ??
+            Promise.resolve('retryable' as const))
+        : owners.provider.adapter().stop(state.providerRef, intent),
+      platform.timers().providerStopAttemptMs,
+      'Sandbox stop timed out'
+    );
+    confirmed = result === 'terminal';
+  } catch {
+    confirmed = false;
+  }
+  logControlDiagnostic('stop_origin', {
+    origin: 'ladder',
+    allocationName: owners.provider.allocationName(),
+    allocationId: state.allocationId,
+    stopAttempt,
+    confirmed,
+  });
+  await platform.enqueue(async () => {
+    if (verifiedStopEpoch !== undefined && (await owners.stop.read()).epoch !== verifiedStopEpoch)
+      return;
+    await platform.dispatch({
+      type: 'stop-result',
+      at: Date.now(),
+      allocationId: state.allocationId,
+      stopAttempt,
+      confirmed,
+    });
+  });
+}
+
+/**
+ * Renews the provider lease of a connected allocation outside a v1 workspace, whose lease the
+ * workspace lease renews. A failed renewal is logged; the next lease effect tries again.
+ */
+export async function renewProviderLease(
+  platform: Platform,
+  owners: Pick<ProviderRuntimeOwners, 'allocation' | 'provider'>,
+  allocationId: string | null,
+  ref: string
+): Promise<void> {
+  const current = await owners.allocation.read();
+  if (current.kind !== 'connected' || current.allocationId !== allocationId) return;
+  const provider = owners.provider.adapter();
+  const leaseMs = platform.timers().providerLeaseMs;
+  // The connected wrapper proves the sandbox alive. A provider that cannot
+  // apply the renewal on this object instance reports it instead of failing;
+  // providers without that path renew strictly.
+  const renewal = provider.renewConnectedLease
+    ? provider.renewConnectedLease(ref, leaseMs)
+    : provider.ensureLeaseAtLeast(ref, leaseMs);
+  await withTimeout(
+    renewal,
+    platform.timers().providerStopAttemptMs,
+    'Sandbox lease renewal timed out'
+  ).catch(error => {
+    logControlDiagnostic(
+      'lease_renewal_failed',
+      {
+        allocationName: owners.provider.allocationName(),
+        allocationId,
+        errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
+        cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+      },
+      'warn'
+    );
+  });
+}

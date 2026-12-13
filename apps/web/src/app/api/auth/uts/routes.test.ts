@@ -455,7 +455,7 @@ describe('UTS browser session routes', () => {
     });
   });
 
-  test('a callback that meets competing unused bindings keeps the retry answer', async () => {
+  test('a callback that meets competing unused bindings restarts the sign-in', async () => {
     const user = await insertTestUser();
     const started = await start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
     expect(started.status).toBe(303);
@@ -476,18 +476,42 @@ describe('UTS browser session routes', () => {
       REDIRECT_URI,
       createHash('sha256').update(verifier).digest('base64url')
     );
-    const response = await callback(
-      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
-        headers: {
-          cookie: `${binding}; ${competing}; ${transaction}`,
-          'sec-fetch-site': 'cross-site',
-        },
-      })
-    );
-    expect(response.status).toBe(503);
+    const events: AuthActionEvent[] = [];
+    setAuthActionSinkForTest(event => events.push(event));
+    let response: Response;
+    try {
+      response = await callback(
+        new NextRequest(
+          `${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`,
+          {
+            headers: {
+              cookie: `${binding}; ${competing}; ${transaction}`,
+              'sec-fetch-site': 'cross-site',
+            },
+          }
+        )
+      );
+    } finally {
+      setAuthActionSinkForTest(null);
+    }
+    // Stale cookies survive a reload, so the callback offers the restart page, not the retry page.
+    expect(response.status).toBe(400);
     const html = await response.text();
-    expect(html).toContain('Sign-in could not finish yet');
-    expect(html).not.toContain('This sign-in can no longer finish');
+    expect(html).toContain('This sign-in can no longer finish');
+    expect(html).toContain('href="/users/sign_in"');
+    expect(html).not.toContain('Sign-in could not finish yet');
+    // The restart publishes no session and never exchanges the code.
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(uts.calls.some(call => call.path === '/token')).toBe(false);
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: 'uts',
+        failureReason: 'stale_authority',
+        stored: false,
+      }),
+    ]);
   });
 
   test('start redirects to the UTS authorization endpoint with the fixed callback', async () => {
@@ -1316,6 +1340,7 @@ describe('UTS browser session routes', () => {
 
   test('a successful stale sign-out also clears the unused bindings', async () => {
     const user = await insertTestUser();
+    const pepper = await readWebSessionPepper(user.id);
     const signedIn = await signIn(user.id);
     const credential = signedIn.authority.slice(signedIn.authority.indexOf('=') + 1);
     const first = firstPair(await createBrowserBinding(false));
@@ -1336,10 +1361,54 @@ describe('UTS browser session routes', () => {
     );
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ status: 'ended' });
+    // The sign-out ended the live UTS session and rotated the pepper, not only the cookies.
+    expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
+    expect(await readWebSessionPepper(user.id)).not.toBe(pepper);
     const expire = (pair: string) =>
       `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
     expect(response.headers.getSetCookie()).toEqual(
-      expect.arrayContaining([expire(first), expire(second)])
+      expect.arrayContaining([
+        expire(first),
+        expire(second),
+        'kilo-web-session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax',
+      ])
+    );
+  });
+
+  test('a stale sign-out whose pepper rotated before its UTS end finishes through the handle', async () => {
+    const user = await insertTestUser();
+    const signedIn = await signIn(user.id);
+    const credential = signedIn.authority.slice(signedIn.authority.indexOf('=') + 1);
+    const first = firstPair(await createBrowserBinding(false));
+    const second = firstPair(await createBrowserBinding(false));
+    // A sign-out everywhere that rotated the pepper but has not reached UTS yet: Web refuses the
+    // cookie as stale while its handle still holds the session.
+    await revokeWebSessions(user.id);
+    const cookie = `kilo-web-session=${credential}; ${first}; ${second}`;
+    const response = await end(
+      new Request(`${APP}/api/auth/uts/end`, {
+        method: 'POST',
+        headers: {
+          cookie,
+          host: 'localhost:3000',
+          origin: APP,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true }),
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'ended' });
+    expect(uts.calls.some(call => call.path === '/account/browser-sessions/end-all')).toBe(true);
+    expect([...uts.sessions.values()].every(value => value.ended)).toBe(true);
+    const expire = (pair: string) =>
+      `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+    expect(response.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([
+        expire(first),
+        expire(second),
+        'kilo-web-session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax',
+      ])
     );
   });
 

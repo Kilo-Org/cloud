@@ -444,7 +444,9 @@ export async function handleWrapperFrame(
       return;
     case 'transfer.grant':
       if (current && attachment.transferGrants === true)
-        void readCloudAgentNextSecret(platform.env(), 'NEXTAUTH_SECRET', platform).then(
+        void readCloudAgentNextSecret(platform.env(), 'NEXTAUTH_SECRET', {
+          waitUntil: work => platform.waitUntil(work),
+        }).then(
           signingSecret =>
             serveTransferGrant({
               frame,

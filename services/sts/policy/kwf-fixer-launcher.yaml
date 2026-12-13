@@ -2,11 +2,12 @@
 workload: kwf-fixer-launcher
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-fixer-launcher@kilocode.iam.gserviceaccount.com
   subject: '100757197578204354553'
-secrets: []
+secrets: [KWF_SLACK_ALERT_WEBHOOK_URL]
 scopes: []
 # Disjoint grants require an explicit repository and cannot be combined into a multi-repo token.
 dynamic:

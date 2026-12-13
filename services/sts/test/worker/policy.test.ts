@@ -2423,21 +2423,47 @@ describe('the shipped KWF security workload policies', () => {
   );
 
   it.each([
-    ['kwf-fixer', '102614159542622075779', ['uts:bot-token.mint'], readOnlyGithubGrants],
-    ['kwf-publisher', '105242345012212103847', ['uts:bot-token.mint'], []],
-    ['kwf-fixer-launcher', '100757197578204354553', [], readOnlyGithubGrants],
+    [
+      'kwf-fixer',
+      '102614159542622075779',
+      ['uts:bot-token.mint'],
+      readOnlyGithubGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-publisher',
+      '105242345012212103847',
+      ['uts:bot-token.mint'],
+      [],
+      ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-fixer-launcher',
+      '100757197578204354553',
+      [],
+      readOnlyGithubGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-scanner',
+      '106644449633204944029',
+      ['uts:bot-token.mint'],
+      readOnlyGithubGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
   ])(
     'limits %s to its own production identity and grants',
-    (workload, subject, scopes, dynamic) => {
+    (workload, subject, scopes, dynamic, secrets) => {
       expect(policyIndex.get('production', workload)).toEqual({
         workload,
         environments: ['production'],
+        sharedFolder: '/workloads/kwf',
         identity: {
           kind: 'gcp-oidc',
           serviceAccountEmail: `${workload}@kilocode.iam.gserviceaccount.com`,
           subject,
         },
-        secrets: [],
+        secrets,
         audiences: scopes.length === 0 ? [] : ['uts'],
         scopes,
         dynamic,
@@ -2446,6 +2472,51 @@ describe('the shipped KWF security workload policies', () => {
       expect(policyIndex.get('development', workload)).toBeNull();
     }
   );
+
+  it('limits kwf-webhook to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'kwf-webhook')).toEqual({
+      workload: 'kwf-webhook',
+      environments: ['production'],
+      sharedFolder: undefined,
+      identity: {
+        kind: 'gcp-oidc',
+        serviceAccountEmail: 'kwf-webhook@kilocode.iam.gserviceaccount.com',
+        subject: '106228513654147855689',
+      },
+      secrets: ['KWF_GITHUB_WEBHOOK_SECRET'],
+      audiences: [],
+      scopes: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();
+  });
+
+  it('limits ci-kwf-infra-drift to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'ci-kwf-infra-drift')).toEqual({
+      workload: 'ci-kwf-infra-drift',
+      environments: ['production'],
+      identity: {
+        kind: 'github-oidc',
+        repository: 'Kilo-Org/kilo-workflow',
+        repositoryId: '1318016543',
+        repositoryOwnerId: '201822503',
+        environment: 'production',
+        refs: ['refs/heads/main'],
+        jobWorkflowRefs: [
+          'Kilo-Org/kilo-workflow/.github/workflows/infra-drift.yml@refs/heads/main',
+        ],
+        directWorkflow: true,
+        events: ['schedule', 'workflow_dispatch'],
+      },
+      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      audiences: [],
+      scopes: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'ci-kwf-infra-drift')).toBeNull();
+  });
 });
 
 describe('the shipped kilo-mcp policy', () => {

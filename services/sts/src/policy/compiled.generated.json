@@ -1943,6 +1943,33 @@
     ],
     "secrets": []
   },
+  "ci-kwf-infra-drift.yaml": {
+    "workload": "ci-kwf-infra-drift",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "github-oidc",
+      "repository": "Kilo-Org/kilo-workflow",
+      "repositoryId": "1318016543",
+      "repositoryOwnerId": "201822503",
+      "environment": "production",
+      "refs": [
+        "refs/heads/main"
+      ],
+      "jobWorkflowRefs": [
+        "Kilo-Org/kilo-workflow/.github/workflows/infra-drift.yml@refs/heads/main"
+      ],
+      "directWorkflow": true,
+      "events": [
+        "schedule",
+        "workflow_dispatch"
+      ]
+    },
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ]
+  },
   "ci-meta-janitor-approve.yaml": {
     "workload": "ci-meta-janitor-approve",
     "environments": [
@@ -2459,12 +2486,15 @@
     "environments": [
       "production"
     ],
+    "sharedFolder": "/workloads/kwf",
     "identity": {
       "kind": "gcp-oidc",
       "serviceAccountEmail": "kwf-fixer-launcher@kilocode.iam.gserviceaccount.com",
       "subject": "100757197578204354553"
     },
-    "secrets": [],
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ],
     "scopes": [],
     "dynamic": [
       {
@@ -2513,12 +2543,15 @@
     "environments": [
       "production"
     ],
+    "sharedFolder": "/workloads/kwf",
     "identity": {
       "kind": "gcp-oidc",
       "serviceAccountEmail": "kwf-fixer@kilocode.iam.gserviceaccount.com",
       "subject": "102614159542622075779"
     },
-    "secrets": [],
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ],
     "scopes": [
       "uts:bot-token.mint"
     ],
@@ -2569,12 +2602,17 @@
     "environments": [
       "production"
     ],
+    "sharedFolder": "/workloads/kwf",
     "identity": {
       "kind": "gcp-oidc",
       "serviceAccountEmail": "kwf-publisher@kilocode.iam.gserviceaccount.com",
       "subject": "105242345012212103847"
     },
-    "secrets": [],
+    "secrets": [
+      "KWF_GITHUB_PAT",
+      "KWF_GPG_SIGNING_KEY",
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ],
     "scopes": [
       "uts:bot-token.mint"
     ]
@@ -2584,12 +2622,15 @@
     "environments": [
       "production"
     ],
+    "sharedFolder": "/workloads/kwf",
     "identity": {
       "kind": "gcp-oidc",
       "serviceAccountEmail": "kwf-scanner@kilocode.iam.gserviceaccount.com",
       "subject": "106644449633204944029"
     },
-    "secrets": [],
+    "secrets": [
+      "KWF_SLACK_ALERT_WEBHOOK_URL"
+    ],
     "scopes": [
       "uts:bot-token.mint"
     ],
@@ -2634,6 +2675,21 @@
         "maxPerHour": 30
       }
     ]
+  },
+  "kwf-webhook.yaml": {
+    "workload": "kwf-webhook",
+    "environments": [
+      "production"
+    ],
+    "identity": {
+      "kind": "gcp-oidc",
+      "serviceAccountEmail": "kwf-webhook@kilocode.iam.gserviceaccount.com",
+      "subject": "106228513654147855689"
+    },
+    "secrets": [
+      "KWF_GITHUB_WEBHOOK_SECRET"
+    ],
+    "scopes": []
   },
   "latency-ingest.yaml": {
     "workload": "latency-ingest",

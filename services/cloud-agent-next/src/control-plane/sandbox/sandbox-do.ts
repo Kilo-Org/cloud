@@ -133,7 +133,13 @@ import {
   discardedWorkspaceDisk,
   type WorkspaceSnapshotSelectionReason,
 } from './workspace-snapshot.js';
-import { commandFailureNote, promptWithCommandFailureNote } from './command-failure-note.js';
+import {
+  consumeCommandFailureNote,
+  forgetCommandFailureNote,
+  pendingCommandFailureNote,
+  promptWithCommandFailureNote,
+  storeCommandFailureNote,
+} from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
   CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
@@ -709,10 +715,6 @@ const pendingWorkspaceStopRecordSchema = z.object({
 });
 
 type PendingWorkspaceStopRecord = z.infer<typeof pendingWorkspaceStopRecordSchema>;
-
-const COMMAND_FAILURE_NOTE_KEY_PREFIX = 'command_failure_note:';
-
-type PendingCommandFailureNote = { attemptId: string; note: string };
 
 const wrapperSocketAttachmentSchema = z.object({
   credential: z.string().nullable(),
@@ -2175,7 +2177,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   private async retireRoute(sessionId: string): Promise<void> {
     this.notifications.retire(sessionId);
-    await this.ctx.storage.delete(`${COMMAND_FAILURE_NOTE_KEY_PREFIX}${sessionId}`);
+    await forgetCommandFailureNote(this.ctx.storage, sessionId);
     this.fenceWorkspaceSnapshot('release', sessionId);
     const released = await readRoute(this.db, sessionId);
     if (released === null) {
@@ -5094,16 +5096,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (failures === undefined || failures.length === 0) return;
     const route = await readRoute(this.db, sessionId);
     if (route === null) return;
-    const key = `${COMMAND_FAILURE_NOTE_KEY_PREFIX}${sessionId}`;
-    const existing = await this.ctx.storage.get<PendingCommandFailureNote>(key);
-    // Repeated `session.ready` for the same attempt must not duplicate the note.
-    if (existing?.attemptId === route.attemptId) return;
-    const note = commandFailureNote(failures);
-    if (note.length === 0) return;
-    await this.ctx.storage.put(key, {
-      attemptId: route.attemptId,
-      note,
-    } satisfies PendingCommandFailureNote);
+    if (!(await storeCommandFailureNote(this.ctx.storage, sessionId, route.attemptId, failures)))
+      return;
     for (const failure of failures) {
       logControlDiagnostic('command_failure_noted', {
         sandboxId: this.sandboxId,
@@ -5116,23 +5110,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ...commandFailureDiagnostic(failure),
       });
     }
-  }
-
-  private async pendingCommandFailureNote(
-    sessionId: string,
-    attemptId: string
-  ): Promise<string | null> {
-    const pending = await this.ctx.storage.get<PendingCommandFailureNote>(
-      `${COMMAND_FAILURE_NOTE_KEY_PREFIX}${sessionId}`
-    );
-    return pending?.attemptId === attemptId ? pending.note : null;
-  }
-
-  private async consumeCommandFailureNote(sessionId: string, attemptId: string): Promise<void> {
-    const key = `${COMMAND_FAILURE_NOTE_KEY_PREFIX}${sessionId}`;
-    const pending = await this.ctx.storage.get<PendingCommandFailureNote>(key);
-    if (pending?.attemptId !== attemptId) return;
-    await this.ctx.storage.delete(key);
   }
 
   private async runDeliver(
@@ -5209,7 +5186,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // handle.
     if (adopted) await this.ensureRouteCredentialsCurrent(payload.sessionId, state);
 
-    let pendingNote = await this.pendingCommandFailureNote(payload.sessionId, route.attemptId);
+    let pendingNote = await pendingCommandFailureNote(
+      this.ctx.storage,
+      payload.sessionId,
+      route.attemptId
+    );
     for (const message of payload.messages) {
       this.fenceWorkspaceSnapshot('prompt', payload.sessionId);
       const withNote =
@@ -5225,7 +5206,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (!sent) return 'not_ready';
       if (withNote !== null) {
         // Consume only after a prompt carrying the note was handed off.
-        await this.consumeCommandFailureNote(payload.sessionId, route.attemptId);
+        await consumeCommandFailureNote(this.ctx.storage, payload.sessionId, route.attemptId);
         pendingNote = null;
       }
     }

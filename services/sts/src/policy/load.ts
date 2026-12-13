@@ -379,8 +379,11 @@ function rawCloudflareDeployGrant(document: object): RawCloudflareDeployGrant | 
     const maxActive: unknown = Reflect.get(entry, 'maxActive');
     const maxPerRun: unknown = Reflect.get(entry, 'maxPerRun');
     const scriptTagsRaw: unknown = Reflect.get(entry, 'scriptTags');
-    if (typeof maxActive !== 'number' || !Number.isFinite(maxActive)) return null;
-    if (maxPerRun !== undefined && (typeof maxPerRun !== 'number' || !Number.isFinite(maxPerRun))) {
+    if (typeof maxActive !== 'number' || !Number.isInteger(maxActive) || maxActive < 1) return null;
+    if (
+      maxPerRun !== undefined &&
+      (typeof maxPerRun !== 'number' || !Number.isInteger(maxPerRun) || maxPerRun < 1)
+    ) {
       return null;
     }
     let scriptTags: Record<string, string> | undefined;

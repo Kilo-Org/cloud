@@ -375,6 +375,21 @@ describe('lazy policy index', () => {
         { lazy: true }
       )
     ).toThrow(/above the environment's share/);
+
+    // 5. Negative maxActive/maxPerRun falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'neg-cap.yaml': {
+            ...o11yDoc,
+            workload: 'neg-cap',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: -10 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
   });
 });
 

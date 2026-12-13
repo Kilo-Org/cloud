@@ -2179,7 +2179,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
         let cancellationError: string | null = null;
         try {
-          await instance.cancel('superseded');
+          await instance.cancel('Cancelled by user', 'user_cancelled');
         } catch (error) {
           cancellationError = error instanceof Error ? error.message : String(error);
         }
@@ -2201,6 +2201,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(outcome.storedState).toMatchObject({
       status: 'cancelled',
       errorMessage: 'Review cancelled',
+      terminalReason: 'user_cancelled',
     });
     expect(outcome.alarm).toEqual(expect.any(Number));
     if (outcome.alarm === null) {
@@ -2210,12 +2211,17 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(fetchCalls(fetchMock, '/trpc/prepareSession')).toHaveLength(0);
 
     // The fallback recorded the cancellation through the backend, not just locally.
-    const cancelledPosts = fetchMock.mock.calls.filter(
-      ([request, init]) =>
-        String(request).includes('/api/internal/code-review-status/') &&
-        String((init as RequestInit | undefined)?.body).includes('"status":"cancelled"')
+    const cancelledPosts = fetchCalls(fetchMock, '/api/internal/code-review-status/').filter(
+      ([, init]) => String((init as RequestInit | undefined)?.body).includes('"status":"cancelled"')
     );
     expect(cancelledPosts).toHaveLength(2);
+    const recoveredBody = JSON.parse(
+      String((cancelledPosts.at(-1)?.[1] as RequestInit | undefined)?.body)
+    ) as Record<string, unknown>;
+    expect(recoveredBody).toMatchObject({
+      status: 'cancelled',
+      terminalReason: 'user_cancelled',
+    });
   });
 
   it('does not prepare a session when the review is cancelled during the first status update', async () => {

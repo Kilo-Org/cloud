@@ -190,6 +190,10 @@ app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
     // Never let free text reach the status callback's terminal_reason column. A
     // malformed value is a caller bug, so answer it instead of cancelling with
     // no reason and leaving the outcome unattributed.
+    console.warn('[POST /reviews/:reviewId/cancel] Rejected an invalid terminal reason', {
+      reviewId,
+      errorCode: 'invalid_terminal_reason',
+    });
     return c.json({ error: 'Invalid terminalReason' }, 400);
   }
 

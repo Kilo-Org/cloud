@@ -1716,6 +1716,67 @@ describe('sandbox v1 workspace spec', () => {
     if (readResult.ok) expect(Buffer.from(readResult.value).toString('utf8')).toBe('hello');
   });
 
+  it('credits exec output back to the socket that sent it', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const exec = stub.execWorkspaceCommand({ processId: 'p-credit', argv: ['echo', 'hello'] });
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('expected process start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: 'p-credit' },
+    });
+    wrapper.send({
+      type: 'sandbox.process.output',
+      processId: 'p-credit',
+      seq: 0,
+      stream: 'stdout',
+      data: Buffer.from('hello\n').toString('base64'),
+    });
+    // The start opens a credit window of its own; the output's credit comes after it.
+    let credit = await wrapper.nextSkipping(['heartbeat_ack']);
+    while (credit?.type === 'sandbox.process.credit' && credit.bytes !== 6)
+      credit = await wrapper.nextSkipping(['heartbeat_ack']);
+    expect(credit).toEqual({ type: 'sandbox.process.credit', processId: 'p-credit', bytes: 6 });
+    wrapper.send({ type: 'sandbox.process.exit', processId: 'p-credit', exitCode: 0 });
+    await expect(exec).resolves.toMatchObject({ ok: true, exitCode: 0, stdout: 'hello\n' });
+  });
+
+  it('ends an upload on a replaced connection and writes on the new one', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const stale = stub.writeWorkspaceFile('stale.txt', Buffer.from('old'));
+    const staleBegin = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (staleBegin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+
+    const { wrapper: replacement } = await connect(provider);
+    await replacement.hello({ wrapperId: 'wr_replacement', allocationId, sandboxV1: true });
+    await expect(wrapper.waitForClose()).resolves.toBe(1000);
+    await expect(stale).resolves.toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: 'Wrapper disconnected', retryable: true },
+    });
+
+    const write = stub.writeWorkspaceFile('fresh.txt', Buffer.from('new'));
+    const begin = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (begin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+    replacement.send({ type: 'sandbox.result', requestId: begin.requestId, ok: true, result: {} });
+    const chunk = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (chunk?.type !== 'sandbox.file.write.chunk') throw new Error('expected write chunk');
+    expect(chunk.requestId).toBe(begin.requestId);
+    const end = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (end?.type !== 'sandbox.file.write.end') throw new Error('expected write end');
+    replacement.send({
+      type: 'sandbox.result',
+      requestId: end.requestId,
+      ok: true,
+      result: { size: 3 },
+    });
+    await expect(write).resolves.toEqual({ ok: true, value: { size: 3 } });
+  });
+
   it('keeps a 30-minute lease and extends idle only after successful mutations', async () => {
     const idleTimeoutMs = 30 * 60_000;
     const leaseMs = idleTimeoutMs + DEADLINE_MS.idleStopLeaseMargin;

@@ -2423,21 +2423,40 @@ describe('the shipped KWF security workload policies', () => {
   );
 
   it.each([
-    ['kwf-fixer', '102614159542622075779', ['uts:bot-token.mint'], readOnlyGithubGrants],
-    ['kwf-publisher', '105242345012212103847', ['uts:bot-token.mint'], []],
-    ['kwf-fixer-launcher', '100757197578204354553', [], readOnlyGithubGrants],
+    [
+      'kwf-fixer',
+      '102614159542622075779',
+      ['uts:bot-token.mint'],
+      readOnlyGithubGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-publisher',
+      '105242345012212103847',
+      ['uts:bot-token.mint'],
+      [],
+      ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-fixer-launcher',
+      '100757197578204354553',
+      [],
+      readOnlyGithubGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
   ])(
     'limits %s to its own production identity and grants',
-    (workload, subject, scopes, dynamic) => {
+    (workload, subject, scopes, dynamic, secrets) => {
       expect(policyIndex.get('production', workload)).toEqual({
         workload,
         environments: ['production'],
+        sharedFolder: '/workloads/kwf',
         identity: {
           kind: 'gcp-oidc',
           serviceAccountEmail: `${workload}@kilocode.iam.gserviceaccount.com`,
           subject,
         },
-        secrets: [],
+        secrets,
         audiences: scopes.length === 0 ? [] : ['uts'],
         scopes,
         dynamic,

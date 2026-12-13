@@ -428,6 +428,31 @@ describe('session metrics RPC', () => {
     }
   });
 
+  it('replaces an identifier-shaped error name with a generic error class', async () => {
+    const pipelineSpy = makePipelineSpy();
+    const sendError = new Error('stream unavailable');
+    sendError.name = 'ses_01234567890123456789012345';
+    pipelineSpy.send.mockRejectedValueOnce(sendError);
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const env = makeTestEnv({
+      SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+    });
+    const ctx = createExecutionContext();
+    const scheduled = trackWaitUntil(ctx);
+    const instance = new Worker(ctx, env);
+
+    await instance.ingestSessionMetrics(makeValidSessionMetrics());
+    await Promise.all(scheduled);
+
+    const line = String(errorLog.mock.calls[0][0]);
+    expect(JSON.parse(line)).toMatchObject({
+      event: 'o11y_metrics_export_failed',
+      stream: 'session_metrics',
+      errorClass: 'Error',
+    });
+    expect(line).not.toContain('ses_01234567890123456789012345');
+  });
+
   it('logs a slow Pipeline send with its duration and no identifiers', async () => {
     const pipelineSpy = makePipelineSpy();
     let finishSend!: () => void;
@@ -457,6 +482,43 @@ describe('session metrics RPC', () => {
       stream: 'session_metrics',
       durationMs: 30_000,
     });
+  });
+
+  it('logs a slow Pipeline send that is still pending at the threshold, once', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const pipelineSpy = makePipelineSpy();
+      let finishSend!: () => void;
+      pipelineSpy.send.mockImplementationOnce(
+        () =>
+          new Promise<void>(resolve => {
+            finishSend = resolve;
+          })
+      );
+      const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const env = makeTestEnv({
+        SESSION_METRICS_STREAM: pipelineSpy as unknown as Env['SESSION_METRICS_STREAM'],
+      });
+      const ctx = createExecutionContext();
+      const scheduled = trackWaitUntil(ctx);
+      const instance = new Worker(ctx, env);
+
+      await instance.ingestSessionMetrics(makeValidSessionMetrics());
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect(JSON.parse(warnLog.mock.calls[0][0] as string)).toEqual({
+        event: 'o11y_metrics_export_slow',
+        stream: 'session_metrics',
+        durationMs: 5_000,
+      });
+      expect(scheduled).toHaveLength(1);
+
+      finishSend();
+      await Promise.all(scheduled);
+      expect(warnLog).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('writes session metrics to Analytics Engine and Pipeline', async () => {

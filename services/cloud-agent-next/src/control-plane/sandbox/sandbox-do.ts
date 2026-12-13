@@ -5302,12 +5302,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       at: Date.now(),
       allocationId,
       nextAllocationId: crypto.randomUUID(),
-      retryAllowed: retryable && (await this.retryAllowed()),
+      retryAllowed:
+        retryable &&
+        (await routeRetryAllowed(this.routeContext(await this.owners.allocation.read()))),
     });
-  }
-
-  private async retryAllowed(): Promise<boolean> {
-    return routeRetryAllowed(this.routeContext(await this.owners.allocation.read()));
   }
 
   async queueV1ReplayArtifactExpiry(input: {

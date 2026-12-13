@@ -606,6 +606,60 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+type AllocationDatabase = ReturnType<typeof drizzle>;
+
+/**
+ * The allocation row: its read and each write, by what the write is for. A write that moves the row
+ * to another allocation resets that allocation's runtime records in the same transaction, and a
+ * write a status viewer sees is passed to `changed`.
+ */
+function createAllocation(
+  db: AllocationDatabase,
+  kv: DurableObjectStorage['kv'],
+  changed: (state: AllocationState) => void
+) {
+  const read = () => readAllocationState(db);
+  const write = (state: AllocationState, previous?: AllocationState): void => {
+    db.transaction(tx => {
+      upsertAllocationState(tx, state);
+      if (previous !== undefined && previous.allocationId !== state.allocationId) {
+        resetRuntimeContract(kv, state.allocationId);
+        resetRuntimeIdentity(kv);
+        markRuntimeProxyOriginAllocation(kv, state.allocationId);
+      }
+    });
+    if (
+      previous?.kind === state.kind &&
+      previous.lastActivityAt === state.lastActivityAt &&
+      previous.unconfirmedProviderRef === state.unconfirmedProviderRef
+    )
+      return;
+    changed(state);
+  };
+  return {
+    read,
+    /** Stores the event reducer's next state; only the allocation event loop calls it. */
+    commit: async (state: AllocationState, previous: AllocationState): Promise<void> =>
+      write(state, previous),
+    /** Stores an adopted allocation as it is, without the event reducer. */
+    adopt: async (state: AllocationState): Promise<void> => write(state),
+    /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
+    clearLastFrame: async (state: AllocationState): Promise<void> =>
+      write({ ...state, lastFrameAt: null }, state),
+    /**
+     * Moves the idle clock of a connected allocation to `at` and returns what it stored; an
+     * allocation that is not connected has no idle clock and is left as it is.
+     */
+    async touch(at: number): Promise<AllocationState | null> {
+      const state = await read();
+      if (state.kind !== 'connected') return null;
+      const next: AllocationState = { ...state, lastActivityAt: at };
+      write(next, state);
+      return next;
+    },
+  };
+}
+
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -625,6 +679,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   readonly sandboxId = this.ctx.id.name ?? this.ctx.id.toString();
   private readonly db = drizzle(this.ctx.storage, { logger: false });
+  private readonly allocationRow = createAllocation(this.db, this.ctx.storage.kv, state =>
+    this.owners.status.broadcast(state)
+  );
   private readonly platform: Platform;
   private readonly alarmBackoff: SandboxAlarmBackoff = new Map();
   private readonly io: WorkspaceIo;
@@ -739,10 +796,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly owners = {
     allocation: {
       read: () => this.readAllocation(),
-      adopt: (state: AllocationState) => this.writeAllocation(state),
-      /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
-      clearLastFrame: (state: AllocationState) =>
-        this.writeAllocation({ ...state, lastFrameAt: null }, state),
+      adopt: (state: AllocationState) => this.allocationRow.adopt(state),
+      clearLastFrame: (state: AllocationState) => this.allocationRow.clearLastFrame(state),
       touch: (at: number) => this.touchActivity(at),
       /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
       touchWorkspace: (allocationId: string | null) => this.touchWorkspaceActivity(allocationId),
@@ -2681,7 +2736,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
       });
     }
-    await this.writeAllocation(state, previous);
+    await this.allocationRow.commit(state, previous);
     if (
       previous.kind !== state.kind ||
       previous.stopAttempt !== state.stopAttempt ||
@@ -4078,11 +4133,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * only refreshes the activity data it reads.
    */
   private async touchActivity(at: number): Promise<void> {
-    const state = await this.readAllocation();
-    if (state.kind !== 'connected') return;
-    const next: AllocationState = { ...state, lastActivityAt: at };
-    await this.writeAllocation(next, state);
-    await this.platform.reschedule(next);
+    const touched = await this.allocationRow.touch(at);
+    if (touched !== null) await this.platform.reschedule(touched);
   }
 
   private async touchWorkspaceActivity(allocationId: string | null): Promise<void> {
@@ -5533,25 +5585,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async readAllocation(): Promise<AllocationState> {
-    return readAllocationState(this.db);
-  }
-
-  private async writeAllocation(state: AllocationState, previous?: AllocationState): Promise<void> {
-    this.db.transaction(tx => {
-      upsertAllocationState(tx, state);
-      if (previous !== undefined && previous.allocationId !== state.allocationId) {
-        resetRuntimeContract(this.ctx.storage.kv, state.allocationId);
-        resetRuntimeIdentity(this.ctx.storage.kv);
-        markRuntimeProxyOriginAllocation(this.ctx.storage.kv, state.allocationId);
-      }
-    });
-    if (
-      previous?.kind === state.kind &&
-      previous.lastActivityAt === state.lastActivityAt &&
-      previous.unconfirmedProviderRef === state.unconfirmedProviderRef
-    )
-      return;
-    this.owners.status.broadcast(state);
+    return this.allocationRow.read();
   }
 
   async queueV1ReplayArtifactExpiry(input: {

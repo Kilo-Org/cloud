@@ -12,7 +12,6 @@ import {
   InternalReadProxyServiceSchema,
   type InternalReadProxyR2Bucket,
   type InternalReadProxyService,
-  type InternalReadProxyTokenSummary,
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -53,8 +52,6 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-
-type TokenListData = { tokens: InternalReadProxyTokenSummary[] };
 
 type RevealedToken = {
   token: string;
@@ -108,18 +105,16 @@ export default function AdminReadProxyPage() {
 
   const canUse = permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
 
-  const { data, isLoading, isError, error, refetch, isFetching } = useQuery({
+  const { data, isLoading, isSuccess, isError, error, refetch, isFetching } = useQuery({
     ...trpc.admin.readProxy.listTokens.queryOptions(),
     enabled: canUse,
     retry: false,
   });
-  const listTokensKey = trpc.admin.readProxy.listTokens.queryKey();
   const invalidate = () => {
-    void queryClient.invalidateQueries({ queryKey: listTokensKey });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.admin.readProxy.listTokens.queryKey(),
+    });
   };
-  // Only merge optimistic rows when the list query is currently in `success` state; calling
-  // `setQueryData` on an errored query clears its error and could re-expose hidden rows.
-  const canMergeListCache = () => queryClient.getQueryState(listTokensKey)?.status === 'success';
 
   const handleMutationError = (err: { message: string }) => {
     if (err.message === 'uts_step_up_required') {
@@ -152,23 +147,8 @@ export default function AdminReadProxyPage() {
       });
       return { summary: result.summary };
     },
-    onSuccess: async result => {
+    onSuccess: () => {
       setMutationStepUpRequired(false);
-      // Cancel any in-flight list refresh so an older response cannot overwrite this merge.
-      await queryClient.cancelQueries({ queryKey: listTokensKey });
-      if (canMergeListCache()) {
-        queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
-          if (cached === undefined) return cached;
-          return {
-            // Prepend newest token first to match the server's `createdAt DESC` order.
-            tokens: [
-              result.summary,
-              ...cached.tokens.filter(token => token.tokenId !== result.summary.tokenId),
-            ],
-          };
-        });
-      }
-      // Revalidate in the background so changes from another tab cannot leave a stale row count.
       invalidate();
       setMintOpen(false);
       setLabel('');
@@ -189,29 +169,8 @@ export default function AdminReadProxyPage() {
 
   const revokeMutation = useMutation(
     trpc.admin.readProxy.revokeToken.mutationOptions({
-      onSuccess: async (_result, variables) => {
+      onSuccess: () => {
         setMutationStepUpRequired(false);
-        // Cancel any in-flight list refresh so an older response cannot restore an active row.
-        await queryClient.cancelQueries({ queryKey: listTokensKey });
-        if (canMergeListCache()) {
-          const revokedAt = new Date().toISOString();
-          queryClient.setQueryData<TokenListData>(listTokensKey, cached => {
-            if (
-              cached === undefined ||
-              !cached.tokens.some(
-                token => token.tokenId === variables.tokenId && token.revokedAt === null
-              )
-            ) {
-              return cached;
-            }
-            return {
-              tokens: cached.tokens.map(token =>
-                token.tokenId === variables.tokenId ? { ...token, revokedAt } : token
-              ),
-            };
-          });
-        }
-        // Revalidate in the background so changes from another tab cannot leave a stale row count.
         invalidate();
         toast.success('Token revoked immediately.');
       },
@@ -255,17 +214,8 @@ export default function AdminReadProxyPage() {
 
   const isStepUpError =
     error?.message === 'uts_step_up_required' || mutationStepUpRequired || reauthRequired;
-  const isRetryableListError =
-    isError &&
-    !isStepUpError &&
-    (error?.data?.code === undefined ||
-      error?.data?.code === 'SERVICE_UNAVAILABLE' ||
-      error?.data?.code === 'TOO_MANY_REQUESTS' ||
-      error?.data?.code === 'TIMEOUT');
-  const hideCachedTokens = isStepUpError || (isError && !isRetryableListError);
   const nowMs = Date.now();
-  const hasTokens = data !== undefined;
-  const allTokens = data?.tokens ?? [];
+  const allTokens = isSuccess ? (data?.tokens ?? []) : [];
   const activeTokens = allTokens.filter(
     t => t.revokedAt === null && new Date(t.expiresAt).getTime() > nowMs
   );
@@ -315,7 +265,7 @@ export default function AdminReadProxyPage() {
           <Button
             size="sm"
             onClick={openMintDialog}
-            disabled={!hasTokens || hideCachedTokens || everyServiceAtCap}
+            disabled={!isSuccess || isStepUpError || everyServiceAtCap}
           >
             <Plus className="h-4 w-4 mr-2" />
             Mint Token
@@ -374,11 +324,11 @@ export default function AdminReadProxyPage() {
             </div>
           ) : !permissions.isPermissionResolved || isLoading ? (
             <p className="text-sm text-muted-foreground py-6 text-center">Loading tokens…</p>
-          ) : hideCachedTokens || (isError && !hasTokens) ? (
+          ) : isError ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
               Token list unavailable. Resolve the error above and retry.
             </p>
-          ) : hasTokens && allTokens.length === 0 ? (
+          ) : isSuccess && allTokens.length === 0 ? (
             <div className="py-8 text-center space-y-3">
               <p className="text-sm text-muted-foreground">
                 No tokens minted yet. Mint a 7-day token to start querying via{' '}
@@ -443,7 +393,7 @@ export default function AdminReadProxyPage() {
                           <Button
                             variant="destructive"
                             size="sm"
-                            disabled={revokeMutation.isPending || hideCachedTokens}
+                            disabled={revokeMutation.isPending}
                             onClick={() =>
                               revokeMutation.mutate({
                                 tokenId: token.tokenId,

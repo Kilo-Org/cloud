@@ -1399,11 +1399,12 @@ describe('readBrowserSessionForRequest', () => {
       session: { subject: SUBJECT },
     });
 
-    // Every other 5xx answers through the same short stale read.
+    // Other 5xx responses (indeterminate upstream errors) fail closed instead of serving grace.
     clock += BROWSER_SESSION_READ_REUSE_MS;
     uts.failNext(READ_PATH, 500, { error: 'server_error' });
     expect(await readBrowserSessionForRequest(setup, sessionCookie)).toMatchObject({
-      status: 'active',
+      status: 'unavailable',
+      reason: 'upstream_error',
     });
 
     // Past the bound the refusal stands and no cookie is cleared, so the next attempt after the
@@ -1431,7 +1432,6 @@ describe('readBrowserSessionForRequest', () => {
       status: 'unavailable',
       reason: 'upstream_error',
       retryAfterSeconds: null,
-      counted: true,
     });
   });
 

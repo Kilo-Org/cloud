@@ -19,18 +19,17 @@ export const preferredRegion = 'fra1';
  */
 export async function GET(request: Request) {
   const routeStartedAt = Date.now();
+  const authHeader = request.headers.get('authorization');
+  // Refuse absent/malformed credentials before any secret read, and answer every unauthenticated
+  // rejection quietly: per-request Sentry warnings here are unauthenticated log spam. Authorized
+  // drain failures below keep their alerts.
+  if (authHeader === null || !/^Bearer \S+$/.test(authHeader)) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
   const secretStartedAt = Date.now();
   const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const secretMs = Date.now() - secretStartedAt;
-  const authHeader = request.headers.get('authorization');
   if (!isCronAuthorizationValid(authHeader, cronSecret)) {
-    sentryLogger(
-      'cron',
-      'warning'
-    )(
-      'SECURITY: Invalid drain-read-proxy-revocations CRON authorization attempt: ' +
-        (authHeader ? 'Invalid authorization header' : 'Missing authorization header')
-    );
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   // Stop claiming new outbox rows at route start + 45s, leaving 15s of this route's 60s

@@ -1073,7 +1073,17 @@ export class SecretCrudDO extends DurableObject<Env> {
     if ('reason' in row) return { ok: false, reason: row.reason };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
-    this.#save(result.row, null);
+    await this.#commitAudit(
+      [
+        this.#rowRecord(
+          'production_delete_claim_released',
+          result.row.requesterSub,
+          result.row,
+          'success'
+        ),
+      ],
+      () => this.#save(result.row, null)
+    );
     return { ok: true, request: toView(result.row) };
   }
 

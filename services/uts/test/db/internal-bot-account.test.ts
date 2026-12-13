@@ -170,6 +170,16 @@ describe('uts.ensure_internal_bot_account', () => {
     ).toEqual([]);
   });
 
+  it('does not re-ensure a bot under a durable revoked_before cutoff (FIX-24)', async () => {
+    expect((await ensure(BENCHMARK.bot)).status).toBe(200);
+    await owner.query('UPDATE uts.accounts SET revoked_before = now() WHERE id = $1', [
+      BENCHMARK.userId,
+    ]);
+    const response = await ensure(BENCHMARK.bot);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'account_unusable' });
+  });
+
   it('refuses a canonical email that belongs to a different account', async () => {
     const otherSubject = 'fixture-other-account';
     const priorAudit = await auditTypes(BENCHMARK.userId);

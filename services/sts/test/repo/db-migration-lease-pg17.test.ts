@@ -1121,6 +1121,105 @@ describe.skipIf(!PG17_SUPER_URL)(
   () => {
     const pgClient = new PgDbMigrationClient();
 
+    it('Stage 2 refuses elevated runtime roles and never grants owner definer routines', async () => {
+      const dbName = 'sts_runtime_permissions_test';
+      const url = new URL(PG17_SUPER_URL!);
+      await withClient(url.href, async admin => {
+        await admin.query(`CREATE DATABASE ${dbName}`);
+        await admin.query(`
+          CREATE ROLE sts_fixture_owner NOLOGIN;
+          CREATE ROLE sts_fixture_web LOGIN BYPASSRLS;
+          CREATE ROLE sts_fixture_worker LOGIN;
+          GRANT sts_fixture_owner TO sts_fixture_web, sts_fixture_worker;
+        `);
+      });
+      try {
+        url.pathname = `/${dbName}`;
+        await withClient(url.href, async admin => {
+          await admin.query(`
+            ALTER SCHEMA public OWNER TO sts_fixture_owner;
+            CREATE SCHEMA drizzle AUTHORIZATION sts_fixture_owner;
+            CREATE SCHEMA web_uts_import AUTHORIZATION sts_fixture_owner;
+            CREATE SCHEMA web_uts_authority AUTHORIZATION sts_fixture_owner;
+            CREATE SCHEMA web_desktop_auth AUTHORIZATION sts_fixture_owner;
+            SET ROLE sts_fixture_owner;
+            CREATE TABLE drizzle.__drizzle_migrations (id text);
+            CREATE TABLE public.kilocode_users (id text, created_at text, blocked_reason text, personal_account_disabled text);
+            CREATE TABLE public.organizations (id text, created_at text, plan text, seat_count text, deleted_at text);
+            CREATE TABLE public.organization_memberships (organization_id text, kilo_user_id text);
+            CREATE TABLE public.credit_transactions (
+              id text, kilo_user_id text, organization_id text, amount_microdollars text,
+              created_at text, is_free text, paid_credit_policy text, credit_source text,
+              credit_category text, stripe_payment_id text, coinbase_credit_block_id text
+            );
+            CREATE TABLE public.payment_methods (user_id text, organization_id text, stripe_fingerprint text, deleted_at text);
+            CREATE TABLE public.kilo_pass_issuance_items (credit_transaction_id text, kilo_pass_issuance_id text, kind text);
+            CREATE TABLE public.kilo_pass_issuances (id text, kilo_pass_subscription_id text);
+            CREATE TABLE public.kilo_pass_subscriptions (id text, kilo_user_id text, payment_provider text, status text, created_at text);
+            CREATE TABLE public.kilo_pass_org_issuance_snapshots (
+              base_credit_transaction_id text, bonus_credit_transaction_id text, allocation_container_organization_id text
+            );
+            CREATE TABLE public.kilo_pass_org_agreements (
+              id text, parent_organization_id text, state text, paid_from text, paid_until text, created_at text
+            );
+            CREATE TABLE public.kilo_pass_store_purchases (
+              id text, kilo_user_id text, environment text, currency text, purchased_at text, amount_charged_minor_units text
+            );
+            CREATE TABLE public.stripe_dispute_cases (kilo_user_id text, organization_id text);
+            CREATE TABLE public.stripe_early_fraud_warning_cases (kilo_user_id text, organization_id text);
+            CREATE VIEW public.microdollar_usage_view AS SELECT 1 AS usage;
+            CREATE FUNCTION public.fixture_definer() RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 1';
+            CREATE FUNCTION public.fixture_invoker() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+            REVOKE EXECUTE ON FUNCTION public.fixture_definer(), public.fixture_invoker() FROM PUBLIC;
+            GRANT EXECUTE ON FUNCTION public.fixture_definer() TO sts_fixture_web;
+            RESET ROLE;
+          `);
+
+          const cutover = () =>
+            runPsqlFile(
+              {
+                host: url.hostname,
+                port: Number(url.port || '5432'),
+                database: dbName,
+                user: decodeURIComponent(url.username),
+                password: decodeURIComponent(url.password),
+              },
+              join(serviceRoot, 'sql', 'harden-runtime-db-roles.sql'),
+              {
+                owner_role: 'sts_fixture_owner',
+                web_role: 'sts_fixture_web',
+                worker_role: 'sts_fixture_worker',
+                readonly_role: 'sts_fixture_reader',
+                apply_runtime_strip: 'true',
+                runtime_ddl_relocated: 'true',
+              }
+            );
+          expect(cutover).toThrow(/runtime role sts_fixture_web holds privileged role attributes/);
+          await admin.query('ALTER ROLE sts_fixture_web NOBYPASSRLS');
+          cutover();
+
+          const { rows } = await admin.query(`
+            SELECT rolname,
+                   has_function_privilege(oid, 'public.fixture_invoker()', 'EXECUTE') AS invoker,
+                   has_function_privilege(oid, 'public.fixture_definer()', 'EXECUTE') AS definer
+            FROM pg_roles WHERE rolname IN ('sts_fixture_web', 'sts_fixture_worker')
+            ORDER BY rolname
+          `);
+          expect(rows).toEqual([
+            { rolname: 'sts_fixture_web', invoker: true, definer: false },
+            { rolname: 'sts_fixture_worker', invoker: true, definer: false },
+          ]);
+        });
+      } finally {
+        await withClient(PG17_SUPER_URL!, async admin => {
+          await admin.query(`DROP DATABASE ${dbName} WITH (FORCE)`);
+          await admin.query(
+            'DROP ROLE IF EXISTS sts_fixture_reader, sts_fixture_web, sts_fixture_worker, sts_fixture_owner'
+          );
+        });
+      }
+    });
+
     function pg17Parts() {
       const u = new URL(PG17_SUPER_URL!);
       return { host: u.hostname, port: Number(u.port || '5432') };
@@ -1362,7 +1461,33 @@ describe.skipIf(!PG17_SUPER_URL)(
 
       // Re-running setup must also remove the privileges assigned by the old UTS setup.
       const setupSql = join(serviceRoot, 'sql', 'setup-lease-issuer-uts.sql');
-      runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
+      const setup = () => runPsqlFile(nonSuperPsqlConn(dbName), setupSql);
+      await withClient(PG17_SUPER_URL!, async superAdmin => {
+        await superAdmin.query('ALTER ROLE uts_owner BYPASSRLS');
+        try {
+          expect(setup).toThrow(/uts_owner must be NOLOGIN/);
+        } finally {
+          await superAdmin.query('ALTER ROLE uts_owner NOBYPASSRLS');
+        }
+      });
+      await withClient(utsPgUrl, async admin => {
+        await admin.query(`
+          CREATE TABLE public.lease_acl_fixture (private_data text);
+          CREATE SEQUENCE public.lease_sequence_fixture;
+          GRANT SELECT (private_data) ON public.lease_acl_fixture TO PUBLIC;
+        `);
+        try {
+          expect(setup).toThrow(/PUBLIC holds column privilege/);
+          await admin.query('REVOKE SELECT (private_data) ON public.lease_acl_fixture FROM PUBLIC');
+          await admin.query('GRANT USAGE ON SEQUENCE public.lease_sequence_fixture TO PUBLIC');
+          expect(setup).toThrow(/PUBLIC holds sequence privilege/);
+        } finally {
+          await admin.query(
+            'DROP TABLE public.lease_acl_fixture; DROP SEQUENCE public.lease_sequence_fixture'
+          );
+        }
+      });
+      setup();
       const untrackedRole = newMigrationRoleName('420001', 'uts');
       await withClient(utsPgUrl, async admin => {
         await admin.query('ALTER ROLE kilo_lease_issuer CREATEROLE');
@@ -1462,6 +1587,27 @@ describe.skipIf(!PG17_SUPER_URL)(
         // Ephemeral login is NOCREATEROLE.
         await expect(utsMig.query('CREATE ROLE backdoor_login LOGIN')).rejects.toMatchObject({
           code: '42501',
+        });
+
+        // Put the lease in the state left by a committed block, but retain an unsignalable backend.
+        await withClient(PG17_SUPER_URL!, async superAdmin => {
+          await superAdmin.query(
+            `ALTER ROLE ${roleName} NOLOGIN; REVOKE pg_signal_backend FROM postgres`
+          );
+          try {
+            await withClient(issuerUrl, async client => {
+              const { rows } = await client.query(
+                'SELECT kilo_mig_lease.drop_lease($1) AS status',
+                [roleName]
+              );
+              expect(rows).toEqual([{ status: 'kept' }]);
+            });
+            expect((await utsMig.query('SELECT 1 AS alive')).rows).toEqual([{ alive: 1 }]);
+          } finally {
+            await superAdmin.query(
+              `GRANT pg_signal_backend TO postgres; ALTER ROLE ${roleName} LOGIN`
+            );
+          }
         });
       } finally {
         await utsMig.end().catch(() => undefined);

@@ -1263,7 +1263,12 @@ async function settleFailed(
   failureCode: string = result.status === 'refused' ? result.reason : result.status,
   mutationOutcome: 'not_applied' | 'unknown' = 'not_applied'
 ): Promise<SecretCrudResult> {
-  const settled = await ledger.markFailed({ requestId, requesterSub, failureCode, now: now() });
+  const settled = await ledger.markFailed({
+    requestId,
+    requesterSub,
+    failureCode: mutationOutcome === 'unknown' ? 'mutation_outcome_unknown' : failureCode,
+    now: now(),
+  });
   return mutationOutcome === 'not_applied' &&
     !settled.ok &&
     (settled.reason === 'not_staff' || settled.reason === 'not_configured')

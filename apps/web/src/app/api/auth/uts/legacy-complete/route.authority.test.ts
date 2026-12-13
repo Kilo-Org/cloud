@@ -305,6 +305,41 @@ test('a refusal once the provider is known writes a durable failed sign-in row',
   expect(createOrUpdateUser).not.toHaveBeenCalled();
 });
 
+test('attributes a provider collision to the target account in the sign-in audit', async () => {
+  const targetUserId = `legacy-collision-${crypto.randomUUID()}`;
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({ ...proof, user_id: null });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(createOrUpdateUser).mockResolvedValueOnce({
+    success: false,
+    error: 'DIFFERENT-OAUTH',
+    targetUserId,
+    accountHasVerifiedPrimaryAddress: false,
+    providerAlreadyPresent: true,
+  });
+  jest
+    .mocked(recordAuthEvent)
+    .mockImplementationOnce(
+      jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent
+    );
+
+  const response = await complete();
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'DIFFERENT-OAUTH' });
+  const rows = await db
+    .select()
+    .from(auth_audit_logs)
+    .where(eq(auth_audit_logs.user_id, targetUserId));
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'apple',
+      failure_reason: 'different_oauth',
+    })
+  );
+});
+
 test('the handler reserves the original stored generation before account effects or publication', async () => {
   const response = await complete();
   expect(response.status).toBe(200);

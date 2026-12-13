@@ -218,6 +218,13 @@ BEGIN
   IF pg_catalog.to_regrole('uts_owner') IS NULL THEN
     RAISE EXCEPTION 'uts_owner role does not exist; apply services/uts/migrations/0000_roles.sql first';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'uts_owner'
+      AND (rolcanlogin OR rolsuper OR rolbypassrls OR rolreplication OR rolcreaterole OR rolcreatedb)
+  ) THEN
+    RAISE EXCEPTION 'uts_owner must be NOLOGIN, NOSUPERUSER, NOBYPASSRLS, NOREPLICATION, NOCREATEROLE, NOCREATEDB';
+  END IF;
   SELECT rolsuper, rolcreaterole INTO STRICT admin
   FROM pg_catalog.pg_roles WHERE rolname = current_user;
   IF NOT (admin.rolsuper OR admin.rolcreaterole) THEN
@@ -345,6 +352,32 @@ BEGIN
   END IF;
   IF EXISTS (
     SELECT 1
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND acl.grantee = 0
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds column privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl
+    WHERE n.nspname = 'public'
+      AND c.relkind = 'S'
+      AND acl.grantee = 0
+      AND acl.privilege_type IN ('USAGE', 'SELECT', 'UPDATE')
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds sequence privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN LATERAL pg_catalog.aclexplode(
@@ -458,10 +491,11 @@ BEGIN
         AND (r.rolname = username OR NOT r.rolcanlogin OR r.rolvaliduntil < pg_catalog.now())))
       AND a.pid <> pg_catalog.pg_backend_pid()
   LOOP
-    IF pg_catalog.pg_terminate_backend(pid) THEN
+    IF pg_catalog.pg_terminate_backend(pid, 5000) THEN
       ended := ended + 1;
     END IF;
   END LOOP;
+  PERFORM pg_catalog.pg_stat_clear_snapshot();
   DELETE FROM kilo_mig_lease.lease_role l
   WHERE l.target = 'uts'
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = l.role)
@@ -553,6 +587,7 @@ LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   can_login boolean;
+  lease_oid oid;
   had_self_grant boolean;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
@@ -560,7 +595,7 @@ BEGIN
     PERFORM kilo_mig_lease.end_sessions(username);
     RETURN 'gone';
   END IF;
-  SELECT r.rolcanlogin INTO can_login
+  SELECT r.rolcanlogin, l.role INTO can_login, lease_oid
   FROM kilo_mig_lease.lease_role l
   JOIN pg_catalog.pg_roles r ON r.oid = l.role
   WHERE l.target = 'uts' AND r.rolname = username AND NOT r.rolsuper;
@@ -570,8 +605,11 @@ BEGIN
   IF can_login THEN
     RAISE EXCEPTION 'lease role % still has LOGIN: commit block_lease first', username;
   END IF;
-  PERFORM kilo_mig_lease.end_sessions(username);
   BEGIN
+    PERFORM kilo_mig_lease.end_sessions(username);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = lease_oid) THEN
+      RETURN 'kept';
+    END IF;
     EXECUTE pg_catalog.format('REVOKE uts_owner FROM %I', username);
     IF pg_ver >= 160000 THEN
       EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
@@ -599,13 +637,15 @@ BEGIN
       REVOKE uts_owner FROM postgres GRANTED BY postgres;
     END IF;
     EXECUTE pg_catalog.format('DROP OWNED BY %I', username);
-    PERFORM kilo_mig_lease.end_sessions(username);
     EXECUTE pg_catalog.format('DROP ROLE %I', username);
+    PERFORM kilo_mig_lease.end_sessions(username);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = lease_oid) THEN
+      RAISE EXCEPTION 'UTS migration lease role % still has a backend', username;
+    END IF;
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'UTS migration lease role % kept without login: %', username, SQLERRM;
     RETURN 'kept';
   END;
-  PERFORM kilo_mig_lease.end_sessions(username);
   RETURN 'dropped';
 END
 $$;

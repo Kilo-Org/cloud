@@ -6,6 +6,7 @@ import {
   type WebAuthorityHeartbeatRequest,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
+import { readBoundedAuthorityJson } from './web-authority-transport';
 
 const ready = z.strictObject({ outcome: z.literal('ready') });
 const READINESS_PATH = '/internal/authority/readiness/';
@@ -21,7 +22,8 @@ export function createUtsImportReadiness(issuer: string, mint: Mint, fetchImpl =
     (await post(
       signal,
       '{}',
-      async response => response.status === 200 && ready.safeParse(await response.json()).success
+      async response =>
+        response.status === 200 && ready.safeParse(await readBoundedAuthorityJson(response)).success
     )) === true;
 }
 
@@ -30,7 +32,9 @@ export function createUtsAuthorityHeartbeat(issuer: string, mint: Mint, fetchImp
   return (signal: AbortSignal, request: WebAuthorityHeartbeatRequest) =>
     post(signal, JSON.stringify(request), async response => {
       if (response.status !== 200 && response.status !== 409) return undefined;
-      const receipt = WebAuthorityHeartbeatAnswerSchema.safeParse(await response.json()).data;
+      const receipt = WebAuthorityHeartbeatAnswerSchema.safeParse(
+        await readBoundedAuthorityJson(response)
+      ).data;
       if (!receipt) return undefined;
       if (response.status === 409 && !receipt.ready) return 'refused' as const;
       if (

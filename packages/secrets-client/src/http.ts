@@ -3,13 +3,14 @@ import {
   STS_BUNDLE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_STALE_HEADER,
+  PendingIdentityDenialError,
   StsTransportError,
-  bodyReadError,
   bundleResultHttpStatus,
   classifyHttpFailure,
   identityWithin,
   isDeadlineAbort,
   postStsWithIdentityRetry,
+  readBoundedJson,
   type BundleRequest,
   type IdentityTokenSource,
 } from '@kilocode/sts-contracts';
@@ -17,9 +18,14 @@ import {
   FIRST_LOAD_DEADLINE_MS,
   createSecrets,
   type BundleAnswer,
+  type BundleHooks,
   type BundleTransport,
 } from './client';
+
 import type { Secrets } from './types';
+
+/** A bundle answer is small JSON; past this it is a broken contract, never buffered whole. */
+export const BUNDLE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * One HTTP request may outlive the attempt that sent it: a fill of an empty bundle object can
@@ -71,7 +77,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   const fetchFn = options.fetch ?? fetch;
   const identity = options.getIdentityToken;
 
-  const transport: BundleTransport = async request => {
+  const transport: BundleTransport = async (request, hooks?: BundleHooks) => {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
     const token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
     if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
@@ -98,6 +104,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
         return fresh;
       },
       secondRefusalPendingOnDrop: true,
+      onIdentityRejected: hooks?.onIdentityRejected,
     });
   };
   // Node and Vercel keep a promise alive across requests, so a waiting read wakes on the answer.
@@ -175,20 +182,28 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
   }
 
   // A contract answer explains itself; any other body is classified by the status it came with,
-  // so a 503 with a broken body stays an upstream failure instead of a contract breach.
+  // so a 503 with a broken body stays an upstream failure instead of a contract breach. A 401 or
+  // 403 whose body is unreadable or non-contract (an upstream Access/WAF refusal) is an identity
+  // denial, not an outage: it must drop the held bundle at once instead of serving it stale.
+  const denied401or403 = response.status === 401 || response.status === 403;
   let body: unknown;
   try {
-    body = await response.json();
+    body = await readBoundedJson(response, BUNDLE_RESPONSE_MAX_BYTES, 'bundle');
   } catch (cause) {
-    throw bodyReadError(response, cause, 'bundle');
+    if (denied401or403 && !(cause instanceof PendingIdentityDenialError)) {
+      throw new PendingIdentityDenialError(undefined);
+    }
+    throw cause;
   }
   const parsed = BundleResultSchema.safeParse(body);
   if (!parsed.success) {
+    if (denied401or403) throw new PendingIdentityDenialError(undefined);
     throw classifyHttpFailure(response, 'STS answered a body that does not match the contract');
   }
   const result = parsed.data;
   const expected = bundleResultHttpStatus(result);
   if (expected !== response.status) {
+    if (denied401or403) throw new PendingIdentityDenialError(undefined);
     throw classifyHttpFailure(
       response,
       `STS answered ${response.status} for a ${result.status} result`

@@ -538,6 +538,19 @@ export function identityStoreSignIn(
       sessionSsoOf(target?.connection ?? null),
     ]);
   };
+  /**
+   * The live authority of the session's stored WorkOS connection, resolved before the
+   * statement's transaction, for every session-authenticated method: a session signed in
+   * through a since-disabled or rotated connection proves nothing. Undefined without an SSO
+   * port, when no authority exists to check against.
+   */
+  const sessionSsoFor = async (
+    sessionTokenHash: Uint8Array | null
+  ): Promise<OrgAuthority | null | undefined> => {
+    if (sessionTokenHash === null || freshSso === null) return undefined;
+    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    return sessionSsoOf(target?.connection ?? null);
+  };
   return {
     readSession: async (sessionTokenHash, selectedOrganization, options) => {
       const [authority, sessionSso] = await sessionAuthorities(
@@ -587,44 +600,69 @@ export function identityStoreSignIn(
     endSession: (environment, sessionTokenHash) =>
       store.transaction(tx => endIssuerBrowserSession(tx, environment, sessionTokenHash)),
 
-    createChallenge: input => store.transaction(tx => createChallenge(tx, input)),
+    createChallenge: async input => {
+      const sessionSso =
+        input.ceremony === 'sign_in' ? undefined : await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => createChallenge(tx, input, sessionSso));
+    },
     createEmailChallenge: input => store.transaction(tx => createEmailChallenge(tx, input)),
     consumeEmailChallenge: input => store.transaction(tx => consumeEmailChallenge(tx, input)),
     countEmailNetworkStart: clientIp => store.drizzle(db => countEmailNetworkStart(db, clientIp)),
     countEmailStartAttestationAttempt: clientIp =>
       store.drizzle(db => countEmailStartAttestationAttempt(db, clientIp)),
-    readAssertion: input => store.drizzle(db => readAssertion(db, input)),
+    readAssertion: async input => {
+      const sessionSso =
+        input.ceremony === 'step_up' ? await sessionSsoFor(input.sessionTokenHash) : undefined;
+      return store.drizzle(db => readAssertion(db, input, sessionSso));
+    },
     completeSignIn: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'passkey', passkeyId: input.passkeyId })
       );
       return await store.transaction(tx => completeSignIn(tx, input, decision));
     },
-    completeStepUp: input => store.transaction(tx => completeStepUp(tx, input)),
-    createSecretCrudConfirmation: input =>
-      store.transaction(tx => createSecretCrudConfirmation(tx, input)),
-    readSecretCrudConfirmation: input =>
-      store.transaction(tx => readSecretCrudConfirmation(tx, input)),
-    completeSecretCrudConfirmation: input =>
-      store.transaction(tx => completeSecretCrudConfirmation(tx, input)),
+    completeStepUp: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => completeStepUp(tx, input, sessionSso));
+    },
+    createSecretCrudConfirmation: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => createSecretCrudConfirmation(tx, input, sessionSso));
+    },
+    readSecretCrudConfirmation: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => readSecretCrudConfirmation(tx, input, sessionSso));
+    },
+    completeSecretCrudConfirmation: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => completeSecretCrudConfirmation(tx, input, sessionSso));
+    },
     recordPasskeyFailure: (environment, id, ceremony, reason) =>
       store.transaction(tx => recordPasskeyFailure(tx, environment, id, ceremony, reason)),
-    registerPasskey: input => store.transaction(tx => registerPasskey(tx, input)),
+    registerPasskey: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => registerPasskey(tx, input, sessionSso));
+    },
 
     createDeviceCode: input => store.transaction(tx => createDeviceCode(tx, input)),
-    readDeviceEntrySession: (sessionTokenHash, rpId) =>
-      store.transaction(tx => readDeviceEntrySession(tx, sessionTokenHash, rpId)),
+    readDeviceEntrySession: async (sessionTokenHash, rpId) => {
+      const sessionSso = await sessionSsoFor(sessionTokenHash);
+      return store.transaction(tx =>
+        readDeviceEntrySession(tx, sessionTokenHash, rpId, sessionSso)
+      );
+    },
     readDeviceCode: async entry => {
       // A live page needs the code's organization; a terminal lookup (no session, expired,
       // unknown or attempt-limited) is decided by the statement without a Web authority read.
+      const sessionSso = await sessionSsoFor(entry.sessionTokenHash);
       const target = await store.drizzle(db => deviceCodeAuthorityTarget(db, entry));
       let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {
-        return await store.transaction(tx => readDeviceCode(tx, entry, authority));
+        return await store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
         authority = await authorityFor(error.accountId, error.orgId);
-        return store.transaction(tx => readDeviceCode(tx, entry, authority));
+        return store.transaction(tx => readDeviceCode(tx, entry, authority, sessionSso));
       }
     },
     decideDeviceCode: async input => {
@@ -643,12 +681,13 @@ export function identityStoreSignIn(
       const requireSso =
         input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
       let authority = await authorityFor(target?.accountId ?? null, orgId, requireSso);
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
       try {
-        return await store.transaction(tx => decideDeviceCode(tx, input, authority));
+        return await store.transaction(tx => decideDeviceCode(tx, input, authority, sessionSso));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
         authority = await authorityFor(error.accountId, error.orgId, error.requireSsoAuthority);
-        return store.transaction(tx => decideDeviceCode(tx, input, authority));
+        return store.transaction(tx => decideDeviceCode(tx, input, authority, sessionSso));
       }
     },
     exchangeDeviceCode: async input => {

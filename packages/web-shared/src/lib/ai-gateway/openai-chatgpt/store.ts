@@ -63,6 +63,15 @@ export function openAiChatGptSharedServicesOwner(organizationId: string): OpenAi
   return { organizationId, scope: 'shared_services' };
 }
 
+/**
+ * The server-derived personal owner for an ordinary sign-in. Callers must pass
+ * an explicit owner of this shape (or a locally role-verified organization
+ * owner) to every write: provider profile fields never select the owner.
+ */
+export function openAiChatGptPersonalOwner(kiloUserId: string): OpenAiChatGptOwner {
+  return { kiloUserId, organizationId: null };
+}
+
 /** Stable identity for per-owner state such as the in-flight refresh map. */
 export function openAiChatGptOwnerKey(owner: OpenAiChatGptOwner): string {
   if (owner.scope === 'shared_services') return `shared-services:${owner.organizationId}`;
@@ -483,8 +492,11 @@ export async function saveOpenAiChatGptConnection(
   return { credentialKeyId: sealingKey.keyId };
 }
 
-export async function clearOpenAiChatGptConnection(owner: OpenAiChatGptOwner): Promise<void> {
-  await db.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+export async function clearOpenAiChatGptConnection(
+  owner: OpenAiChatGptOwner,
+  executor: OpenAiChatGptDatabase = db
+): Promise<void> {
+  await executor.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
 }
 
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';

@@ -86,10 +86,12 @@ function signInCodeRowWhere({
   challengeId?: string;
   clauses?: SQL[];
 }) {
+  // The delivered address is always part of the identity, challenge or not:
+  // a caller holding only a challenge ID must not spend that challenge's
+  // budget against a different mailbox than the one it was delivered to.
   return and(
-    challengeId
-      ? eq(magic_link_tokens.challenge_id, challengeId)
-      : eq(magic_link_tokens.email, codeEmail),
+    eq(magic_link_tokens.email, codeEmail),
+    ...(challengeId ? [eq(magic_link_tokens.challenge_id, challengeId)] : []),
     eq(magic_link_tokens.purpose, 'sign_in_code'),
     isNull(magic_link_tokens.consumed_at),
     ...clauses
@@ -192,11 +194,19 @@ export async function verifyAndConsumeMagicLinkToken(
  * never the account that address belongs to.
  */
 export async function createSignInCode(
-  email: string
+  email: string,
+  options?: { decoy?: boolean }
 ): Promise<{ code: string; challengeId: string }> {
   const codeEmail = getDeliveredEmailAddress(email);
   const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  const token_hash = await hashSignInCode(codeEmail, code);
+  // A decoy row carries the normal attempt budget for its challenge but
+  // stores a random digest no presented six-digit code can ever hash to:
+  // the `decoy:` prefix keeps it structurally distinct from every keyed
+  // HMAC of a real code, so the undispatched code stays unredeemable while
+  // wrong guesses still spend the shared budget exactly like a real row.
+  const token_hash = options?.decoy
+    ? `decoy:${createHash('sha256').update(randomBytes(32)).digest('hex')}`
+    : await hashSignInCode(codeEmail, code);
   const challengeId = randomUUID();
   const expires_at = new Date(Date.now() + SIGN_IN_CODE_EXPIRY_MINUTES * 60 * 1000).toISOString();
 
@@ -259,18 +269,14 @@ export async function reserveSignInCode(
       return 'invalid';
     }
 
+    // One terminal budget, shared by both modes, is enforced before the
+    // presented secret can match: once the combined allowance is spent, no
+    // mode accepts the code, so exhaustion never leaks a match.
+    if (row.attempts + row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS) {
+      return 'too_many_attempts';
+    }
+
     const isCandidateCode = row.token_hash === token_hash;
-
-    // A wrong guess is refused once the allowance is spent, whichever mode
-    // spent it. The correct code is still accepted below unless the budget of
-    // the mode it arrives in is spent, so neither mode can deny the holder.
-    if (!isCandidateCode && row.attempts + row.legacy_attempts >= SIGN_IN_CODE_MAX_ATTEMPTS) {
-      return 'too_many_attempts';
-    }
-
-    if (row[attemptsKey] >= SIGN_IN_CODE_MAX_ATTEMPTS) {
-      return 'too_many_attempts';
-    }
 
     if (isCandidateCode) {
       const reserved = await tx
@@ -349,7 +355,13 @@ async function settleSignInCode({
         codeEmail,
         tokenHash,
         challengeId,
-        clauses: requireLiveReservation ? [sql`${magic_link_tokens.reserved_until} > NOW()`] : [],
+        // Settlement never lands after the code's own expiry, whatever the
+        // reservation state: the lease check alone let a commit settle an
+        // expired row after another request owned the lease.
+        clauses: [
+          sql`${magic_link_tokens.expires_at} > NOW()`,
+          ...(requireLiveReservation ? [sql`${magic_link_tokens.reserved_until} > NOW()`] : []),
+        ],
       })
     )
     .returning();

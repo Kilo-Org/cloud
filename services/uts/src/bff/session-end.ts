@@ -1,7 +1,9 @@
-import { and, eq, gt, ne, or, sql, type SQL } from 'drizzle-orm';
+import { UTS_FIRST_PARTY_CLIENTS } from '@kilocode/uts-contracts';
+import { and, eq, gt, inArray, ne, or, sql, type SQL } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   auditEvents,
+  authorizationCodes,
   browserSessions,
   deviceCodes,
   refreshGrants,
@@ -358,7 +360,27 @@ export async function endDeviceGrantsOf(
         codeScope === 'first_party' ? sql`${deviceCodes.clientId} NOT LIKE 'https://%'` : undefined
       )
     );
-  return { deviceGrants, deviceCodes: rowCount ?? 0 };
+  // Outstanding first-party native authorization codes die with device-grant sign-out;
+  // full-subject revocation (`codeScope === 'all'`) deletes all issued codes itself and
+  // also runs under `uts_import`, which holds no SELECT privilege on `client_kind`/`client_id`.
+  let deletedCodes = 0;
+  if (codeScope === 'first_party') {
+    const nativeClientIds = UTS_FIRST_PARTY_CLIENTS.filter(
+      client => client.kind === 'public_native'
+    ).map(client => client.clientId);
+    const codes = await tx
+      .delete(authorizationCodes)
+      .where(
+        and(
+          eq(authorizationCodes.accountId, subject),
+          eq(authorizationCodes.status, 'issued'),
+          eq(authorizationCodes.clientKind, 'first_party'),
+          inArray(authorizationCodes.clientId, nativeClientIds)
+        )
+      );
+    deletedCodes = codes.rowCount ?? 0;
+  }
+  return { deviceGrants, deviceCodes: rowCount ?? 0, authorizationCodes: deletedCodes };
 }
 
 async function endSubjectSessionGrants(

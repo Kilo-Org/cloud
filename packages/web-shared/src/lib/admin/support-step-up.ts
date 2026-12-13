@@ -78,9 +78,11 @@ export const supportStepUpPort: SupportStepUpPort = {
       target: {
         kind: 'organization',
         id:
-          params.approval === undefined
-            ? params.organizationId
-            : supportApprovalTargetId(params.organizationId, params.approval),
+          params.approval !== undefined
+            ? supportApprovalTargetId(params.organizationId, params.approval)
+            : params.durationSeconds !== undefined
+              ? `${params.organizationId}/duration/${params.durationSeconds}s`
+              : params.organizationId,
       },
       enabled: true,
       route: params.route ?? null,

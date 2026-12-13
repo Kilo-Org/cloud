@@ -4,6 +4,7 @@ import { withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  isInternalReadProxyR2RestrictedBucket,
   type InternalReadProxyR2Bucket,
   type InternalReadProxyR2GetRequest,
   type InternalReadProxyR2GetResult,
@@ -91,7 +92,9 @@ export async function connectR2(
   allowedBuckets: readonly InternalReadProxyR2Bucket[] | undefined,
   ctx: SecretsExecutionContext
 ): Promise<R2Client | RouteConnectionRefusal> {
-  if (!allowedBuckets?.includes(bucket)) {
+  // Restricted export/audit buckets are denied on the ordinary path even for a token minted
+  // before their exclusion and even if `allowedBuckets` still names one.
+  if (isInternalReadProxyR2RestrictedBucket(bucket) || !allowedBuckets?.includes(bucket)) {
     return { status: 'forbidden', reason: 'bucket_not_allowed', target: bucket };
   }
   try {

@@ -159,11 +159,11 @@ export async function exchangeDeviceCode(
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
-      // A live poll of a first-party code is a DPoP-bound request like the exchange itself: its
-      // proof is consumed here, after the code matched and before any poll state changes, so a
-      // replayed proof cannot advance the interval or the last-poll time. A third-party poll
-      // carries no DPoP proof, and an unknown or refused code spends nothing.
-      if (firstParty !== undefined) {
+      // An early poll answers `slow_down` before its proof is consumed: a client that polls
+      // ahead of its interval must not burn the proof its next in-interval poll needs. A
+      // consumed proof still guards every in-interval poll, so a replayed proof cannot pass
+      // as a live poll. A third-party poll carries no DPoP proof.
+      if (firstParty !== undefined && !stored.early) {
         if (!(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }

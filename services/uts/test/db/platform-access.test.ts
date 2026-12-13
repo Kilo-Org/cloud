@@ -138,6 +138,29 @@ describe('the platform access check', () => {
       ]);
     });
   });
+
+  it('report grants at every level of a sub-partitioned audit partition tree', async () => {
+    await inRolledBackTransaction(async () => {
+      await admin.query('SET LOCAL ROLE uts_owner');
+      await admin.query(
+        `CREATE TABLE uts.audit_events_t_acl PARTITION OF uts.audit_events
+           FOR VALUES FROM ('1999-01-01') TO ('1999-01-03')
+           PARTITION BY RANGE (created_at)`
+      );
+      await admin.query(
+        `CREATE TABLE uts.audit_events_t_acl_sub PARTITION OF uts.audit_events_t_acl
+           FOR VALUES FROM ('1999-01-01') TO ('1999-01-02')`
+      );
+      await admin.query('GRANT SELECT ON uts.audit_events_t_acl_sub TO uts_app');
+      await admin.query('GRANT INSERT (event) ON uts.audit_events_t_acl_sub TO anon');
+      await admin.query('RESET ROLE');
+
+      expect((await checkPlatformAccess(admin)).auditPartitionGrants).toEqual([
+        { partition: 'audit_events_t_acl_sub', grantee: 'anon', privilege: 'INSERT (event)' },
+        { partition: 'audit_events_t_acl_sub', grantee: 'uts_app', privilege: 'SELECT' },
+      ]);
+    });
+  });
 });
 
 describe('the kid revoker provisioning script', () => {
@@ -174,6 +197,24 @@ describe('the kid revoker provisioning script', () => {
     try {
       await admin.query(tamper);
       await expect(admin.query(await roleBlock())).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await admin.query('ROLLBACK');
+    }
+  });
+
+  it('refuses a pre-existing kid revoker login on first activation', async () => {
+    await admin.query('BEGIN');
+    try {
+      // Hide the template cluster's capability role inside this rolled-back transaction so
+      // `uts_kid_revoker` is absent while `uts_kid_revoker_a` already exists (first activation).
+      await admin.query('ALTER ROLE uts_kid_revoker RENAME TO uts_kid_revoker_test_absent');
+      await admin.query(
+        'REVOKE uts_kid_revoker_test_absent FROM uts_kid_revoker_a, uts_kid_revoker_b'
+      );
+      await expect(admin.query(await roleBlock())).rejects.toMatchObject({
+        code: '42501',
+        message: expect.stringContaining('unknown provenance'),
+      });
     } finally {
       await admin.query('ROLLBACK');
     }

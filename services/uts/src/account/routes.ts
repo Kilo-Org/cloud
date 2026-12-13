@@ -35,7 +35,21 @@ import {
   insufficientScope,
   methodNotAllowed,
 } from './responses';
+import { windowRetryAfter } from '../windows';
 import type { AccountAccess, RevokeBotKeyResult } from './store';
+
+/**
+ * Bounded per-account request quota, charged after the bearer check and before any primary
+ * database work: one leaked or looping token cannot flood the identity store (admissions and
+ * transactions) faster than this per isolate. Real account UI traffic is a handful of calls.
+ */
+const ACCOUNT_ROUTE_LIMIT_PER_MINUTE = 120;
+const accountRouteWindows = new Map<string, { startedAt: number; count: number }>();
+
+/** Seconds until the account's next route call, or null when it may proceed now. Exported for tests. */
+export function chargeAccountRouteQuota(accountId: string, now = Date.now()): number | null {
+  return windowRetryAfter(accountRouteWindows, ACCOUNT_ROUTE_LIMIT_PER_MINUTE, accountId, now);
+}
 
 /**
  * The account API for PATs and org bot keys (design 5.3, 5.5, 5.8, 5.11). Every route takes a UTS
@@ -479,6 +493,12 @@ export async function handleAccountRequest(
       return dependencyUnavailable(2);
     case 'ok':
       break;
+  }
+  const accountWait = chargeAccountRouteQuota(bearer.caller.accountId);
+  if (accountWait !== null) {
+    return accountError('too_many_requests', 429, 'too many account requests', {
+      'Retry-After': String(accountWait),
+    });
   }
   try {
     return route.kind === 'pats' || route.kind === 'pat'

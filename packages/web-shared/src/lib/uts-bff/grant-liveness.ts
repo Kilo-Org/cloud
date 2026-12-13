@@ -11,6 +11,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { utsDeploymentEnvironment } from '@kilocode/web-shared/lib/user/uts-environment-transport';
+import { readBoundedAuthorityJson } from './web-authority-transport';
 
 /**
  * Which of the exact (user, sid) pairs name a live `kilo-mobile` grant, from UTS
@@ -59,7 +60,7 @@ export function createUtsGrantLiveness({
         signal,
       });
       if (response.status !== 200) return null;
-      const parsed = GrantsLiveAnswerSchema.safeParse(await response.json().catch(() => null));
+      const parsed = GrantsLiveAnswerSchema.safeParse(await readBoundedAuthorityJson(response));
       if (!parsed.success) return null;
       const asked = new Set(pairs.map(grantPairKey));
       const live = new Set<string>();

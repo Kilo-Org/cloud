@@ -68,6 +68,8 @@ export type OperationInput = Caller & {
   reason: string;
   actor: string;
   sourceVersion: number;
+  /** Set only by web-mirror reconciliation sub-operations (see `beginAuthorityEffect`). */
+  mirrorReconciliation?: boolean;
 };
 
 export type OperationRow =
@@ -109,7 +111,11 @@ export type EmailSyncInput = SyncCommon & {
   move?: 'unconfirmed';
 };
 
-export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
+export type CredentialRemovalInput = Caller & {
+  request: CredentialRemovalRequest;
+  /** Set only by web-mirror reconciliation sub-operations (see `beginAuthorityEffect`). */
+  mirrorReconciliation?: boolean;
+};
 
 export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
 

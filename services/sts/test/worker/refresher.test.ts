@@ -8,7 +8,7 @@ import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../
 import { backoffDelayMs } from '../../src/dos/RefresherDO';
 import { BundleDO, RefresherDO } from '../fixtures/worker';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
-import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
+import { loadPolicies, policyIdentityDigest, type PolicyIndex } from '../../src/policy/load';
 import type {
   BuildBundleRequest,
   PutBundleResult,
@@ -21,7 +21,7 @@ import {
 } from '../fixtures/pre-alias-folder-reader';
 import { installManager, secret, stubOfflineNetwork, type MockSecret } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -72,7 +72,13 @@ function refresherEvents(): Promise<string[]> {
 }
 
 async function o11yBundle() {
-  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {});
+  const result = await getBundleStub(env, config, 'o11y').getBundle(
+    'o11y',
+    'development',
+    {},
+    null,
+    workerBindingDigest
+  );
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
 }
@@ -100,12 +106,14 @@ function withPolicy<R>(
   );
 }
 
-function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: string) {
+async function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: string) {
   class PolicyBundleDO extends BundleDO {
     static override readonly policies = policies;
   }
+  const policy = policies.get('development', workload);
+  const digest = policy === null ? workerBindingDigest : await policyIdentityDigest(policy);
   return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) =>
-    new PolicyBundleDO(state, env).getBundle(workload, 'development', { ifNoneMatch })
+    new PolicyBundleDO(state, env).getBundle(workload, 'development', { ifNoneMatch }, null, digest)
   );
 }
 
@@ -251,7 +259,9 @@ describe('manager reads', () => {
     const auditRelay = await getBundleStub(env, config, 'audit-relay').getBundle(
       'audit-relay',
       'development',
-      {}
+      {},
+      null,
+      workerBindingDigest
     );
     if (auditRelay.status !== 'ok') throw new Error('expected ok');
     expect(auditRelay.secrets).toEqual({
@@ -1062,9 +1072,15 @@ describe('manager reads', () => {
       const built = await buildBundle(base, 'o11y');
       if (built.status !== 'built') throw new Error('expected a fill from stored folders');
       expect(built.bundle.missing).toContain(name);
-      const reply = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {
-        ifNoneMatch: approved.etag,
-      });
+      const reply = await getBundleStub(env, config, 'o11y').getBundle(
+        'o11y',
+        'development',
+        {
+          ifNoneMatch: approved.etag,
+        },
+        null,
+        workerBindingDigest
+      );
       expect(manager.reads).toHaveLength(priorReads);
       if (reply.status !== 'ok') throw new Error('expected an updated bundle, not 304');
       expect(reply.secrets).not.toHaveProperty(name);

@@ -848,6 +848,7 @@ describe('org bot keys', () => {
       workosConnectionId: connection,
       workosOrganizationId: workosOrganization,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
       'org_sso_required'
@@ -885,6 +886,7 @@ describe('org-bound PAT admission', () => {
       workosConnectionId: connection,
       workosOrganizationId: workosOrganization,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     expect((await account.createPat(patInput(member, { orgId }).input)).outcome).toBe(
       'org_sso_required'

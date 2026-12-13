@@ -1,32 +1,51 @@
 /**
  * The body of `response`, at most `limit` bytes. A longer body cancels the stream and throws
  * before the rest arrives, so a misbehaving peer cannot make the reader buffer an unbounded body.
+ * Empty chunks are skipped, and bytes are copied into bounded slabs (each filled before the next
+ * starts) so a peer sending many tiny chunks cannot retain one heap object per chunk far above
+ * the byte cap. The reader is always released in `finally`.
  */
+const SLAB_BYTES = 64 * 1024;
+
 export async function readCapped(
   response: Response,
   limit: number
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (response.body === null) return new Uint8Array();
   const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
+  const slabs: { bytes: Uint8Array<ArrayBuffer>; used: number }[] = [];
   let size = 0;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      if (value.byteLength === 0) continue;
       size += value.byteLength;
       if (size > limit) throw new Error(`response body exceeds ${limit} bytes`);
-      chunks.push(value);
+      let offset = 0;
+      while (offset < value.byteLength) {
+        let slab = slabs[slabs.length - 1];
+        if (slab === undefined || slab.used === slab.bytes.byteLength) {
+          slab = { bytes: new Uint8Array(Math.min(SLAB_BYTES, limit)), used: 0 };
+          slabs.push(slab);
+        }
+        const count = Math.min(slab.bytes.byteLength - slab.used, value.byteLength - offset);
+        slab.bytes.set(value.subarray(offset, offset + count), slab.used);
+        slab.used += count;
+        offset += count;
+      }
     }
   } catch (error) {
     await reader.cancel().catch(() => {});
     throw error;
+  } finally {
+    reader.releaseLock();
   }
   const bytes = new Uint8Array(size);
   let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  for (const slab of slabs) {
+    bytes.set(slab.bytes.subarray(0, slab.used), offset);
+    offset += slab.used;
   }
   return bytes;
 }

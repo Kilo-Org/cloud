@@ -25,16 +25,12 @@ import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
-import {
-  githubAppTokenGrant,
-  type GithubAppTokenGrant,
-  type Policy,
-} from '../../src/policy/schema';
+import { githubAppTokenGrant, type GithubAppTokenGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetGithubAppTokenObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
-import { config, env } from './test-env';
+import { config, env, fixtureIdentityDigest } from './test-env';
 
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'acme/maintainer/.github/workflows';
@@ -396,13 +392,20 @@ beforeAll(async () => {
 });
 
 /** A policy index whose grant for `workload` is `grant`, for direct-object tests. */
-function grantIndex(workload: string, grant: GithubAppTokenGrant): PolicyIndex {
+function grantIndex(
+  workload: string,
+  grant: GithubAppTokenGrant,
+  base = authority.policies
+): PolicyIndex {
   return {
-    ...authority.policies,
-    get: (environment, name) =>
-      name === workload
-        ? ({ workload, dynamic: [grant] } as unknown as Policy)
-        : authority.policies.get(environment, name),
+    ...base,
+    get: (environment, name) => {
+      const policy = base.get(
+        workload === 'web' || workload === 'kwf-scanner' ? 'production' : environment,
+        name
+      );
+      return policy !== null && name === workload ? { ...policy, dynamic: [grant] } : policy;
+    },
   };
 }
 
@@ -729,8 +732,14 @@ describe('mint', () => {
     const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
+    const digest = await fixtureIdentityDigest(
+      authority.policies,
+      config.environment,
+      'ci-app-token'
+    );
     const request = (runId: string): GithubAppTokenMintRequest => ({
       environment: config.environment,
+      policyIdentityDigest: digest,
       caller: {
         workload: 'ci-app-token',
         identity: 'github',
@@ -783,8 +792,14 @@ describe('mint', () => {
     const policy = authority.policies.get('development', 'ci-app-token');
     const grant = policy === null ? undefined : githubAppTokenGrant(policy);
     if (grant === undefined) throw new Error('no grant');
+    const digest = await fixtureIdentityDigest(
+      authority.policies,
+      config.environment,
+      'ci-app-token'
+    );
     const request = (runId: string): GithubAppTokenMintRequest => ({
       environment: config.environment,
+      policyIdentityDigest: digest,
       caller: {
         workload: 'ci-app-token',
         identity: 'github',
@@ -902,8 +917,14 @@ describe('mint', () => {
       ...env,
       GITHUB_APP_RELAY_URL: 'https://github-app-relay.sts-test.invalid/sts-github-app',
     };
+    const digest = await fixtureIdentityDigest(
+      authority.policies,
+      config.environment,
+      'ci-app-token'
+    );
     const mintRequest = (runId: string): GithubAppTokenMintRequest => ({
       environment: config.environment,
+      policyIdentityDigest: digest,
       caller: {
         workload: 'ci-app-token',
         identity: 'github',
@@ -1000,6 +1021,11 @@ describe('mint', () => {
       async (_instance, state) =>
         await new GithubAppTokenDO(state, relayEnv).mint({
           environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            config.environment,
+            'ci-app-token'
+          ),
           caller: {
             workload: 'ci-app-token',
             identity: 'github',
@@ -1091,6 +1117,11 @@ describe('mint', () => {
     if (grant === undefined) throw new Error('no grant');
     const result = await getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
       caller: {
         workload: 'ci-app-token',
         identity: 'github',
@@ -1114,6 +1145,11 @@ describe('mint', () => {
     GithubAppTokenDO.policyIndexOverride = grantIndex('ci-app-token', widened);
     const result = await getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
       caller: {
         workload: 'ci-app-token',
         identity: 'github',
@@ -1156,6 +1192,11 @@ describe('mint', () => {
     if (grant === undefined) throw new Error('no grant');
     const request: GithubAppTokenMintRequest = {
       environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
       caller: {
         workload: 'ci-app-token',
         identity: 'github',
@@ -1421,9 +1462,10 @@ environmentGrants:
     };
   });
 
-  function mintVercel(overrides: Partial<GithubAppTokenMintRequest> = {}) {
+  async function mintVercel(overrides: Partial<GithubAppTokenMintRequest> = {}) {
     return getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(index, 'production', 'web'),
       caller,
       grant: grant(),
       repositories: ['Kilo-Org/kilocode'],
@@ -1497,6 +1539,7 @@ dynamic:
     } as const;
     const result = await getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(gcpIndex, 'production', 'kwf-scanner'),
       caller: gcpCaller,
       grant: gcpGrant,
       repositories: ['Kilo-Org/bouncer'],
@@ -1523,10 +1566,11 @@ dynamic:
       ...gcpGrant,
       permissions: { contents: 'write' },
     };
-    GithubAppTokenDO.policyIndexOverride = grantIndex('kwf-scanner', writingGcpGrant);
+    GithubAppTokenDO.policyIndexOverride = grantIndex('kwf-scanner', writingGcpGrant, gcpIndex);
     expect(
       await getGithubAppTokenStub(env, config).mint({
         environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(gcpIndex, 'production', 'kwf-scanner'),
         caller: gcpCaller,
         grant: writingGcpGrant,
         repositories: ['Kilo-Org/bouncer'],
@@ -1539,7 +1583,7 @@ dynamic:
   it('counts a runless caller against maxPerHour alone', async () => {
     fake();
     const limited = { ...grant(), maxPerHour: 1 };
-    GithubAppTokenDO.policyIndexOverride = grantIndex('web', limited);
+    GithubAppTokenDO.policyIndexOverride = grantIndex('web', limited, index);
     expect((await mintVercel({ grant: limited })).status).toBe('minted');
     expect(await mintVercel({ grant: limited })).toMatchObject({
       status: 'limited',
@@ -1550,7 +1594,7 @@ dynamic:
   it('refuses a run limit on a caller that names no run', async () => {
     fake();
     const runLimited = { ...grant(), maxPerRun: 4 };
-    GithubAppTokenDO.policyIndexOverride = grantIndex('web', runLimited);
+    GithubAppTokenDO.policyIndexOverride = grantIndex('web', runLimited, index);
     expect(await mintVercel({ grant: runLimited })).toEqual({
       status: 'denied',
       reason: 'request_exceeds_grant',
@@ -1563,7 +1607,7 @@ dynamic:
       ...grant(),
       permissions: { members: 'read', pull_requests: 'write' },
     };
-    GithubAppTokenDO.policyIndexOverride = grantIndex('web', writing);
+    GithubAppTokenDO.policyIndexOverride = grantIndex('web', writing, index);
     expect(
       await mintVercel({
         grant: writing,
@@ -1617,6 +1661,11 @@ dynamic:
     GithubAppTokenDO.policyIndexOverride = grantIndex('ci-app-token', limited);
     const result = await getGithubAppTokenStub(env, config).mint({
       environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        config.environment,
+        'ci-app-token'
+      ),
       caller: {
         workload: 'ci-app-token',
         identity: 'github',

@@ -16,7 +16,7 @@ import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } fro
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { cloudflareDeployGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -70,7 +70,7 @@ export async function serveDeployToken(
   }
   const policy = input.policies.get(config.environment, caller.workload);
   const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-  if (grant === undefined) {
+  if (policy === null || grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordDeployTokenDenial(env, config, caller, waitUntil, reason, 'create');
     return { status: 'denied', reason };
@@ -99,6 +99,7 @@ export async function serveDeployToken(
     call: async () =>
       await getDeployTokenStub(env, config).mint({
         environment: config.environment,
+        policyIdentityDigest: await policyIdentityDigest(policy),
         caller: auditCaller,
         grant,
         ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),

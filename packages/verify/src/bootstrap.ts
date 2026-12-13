@@ -1,4 +1,5 @@
 import {
+  WaiterGate,
   abandoned,
   liveness,
   retryAfterSeconds,
@@ -82,6 +83,8 @@ export function createBootstrap(
   keySet: KeySetCache,
   feed: RevocationFeed
 ): Bootstrap {
+  /** Bounds requests polling another request's bootstrap call; excess answers retryable 503. */
+  const waiters = new WaiterGate();
   let attempt: Attempt | null = null;
   let failure: Failure | null = null;
   let nextAttemptId = 1;
@@ -148,32 +151,46 @@ export function createBootstrap(
     return started;
   }
 
-  return {
-    async load(scope) {
-      let awaited: number | null = null;
-      for (;;) {
-        if (!needed()) return { status: 'ready' };
-        const now = Date.now();
-        if (
-          attempt !== null &&
-          (now >= attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
-        ) {
-          // Past its timeout, or its request was cancelled: a failed call, with the retry wait.
-          fail(attempt, Math.min(now, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS));
-          continue;
-        }
-        if (attempt !== null) {
-          awaited ??= attempt.id;
-          await sleep(scope, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS);
-          continue;
-        }
-        if (failure !== null && (failure.attemptId === awaited || now < failure.retryAt)) {
+  async function loadLoop(scope: CallScope): Promise<BootstrapRead> {
+    let awaited: number | null = null;
+    for (;;) {
+      if (!needed()) return { status: 'ready' };
+      const now = Date.now();
+      if (
+        attempt !== null &&
+        (now >= attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS || abandoned(attempt, scope, now))
+      ) {
+        // Past its timeout, or its request was cancelled: a failed call, with the retry wait.
+        fail(attempt, Math.min(now, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS));
+        continue;
+      }
+      if (attempt !== null) {
+        awaited ??= attempt.id;
+        if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
           return {
             status: 'unavailable',
-            retryAfterSeconds: retryAfterSeconds(failure.retryAt, now),
+            retryAfterSeconds: 1,
           };
         }
-        awaited = start(scope, now).id;
+        await sleep(scope, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS);
+        continue;
+      }
+      if (failure !== null && (failure.attemptId === awaited || now < failure.retryAt)) {
+        return {
+          status: 'unavailable',
+          retryAfterSeconds: retryAfterSeconds(failure.retryAt, now),
+        };
+      }
+      awaited = start(scope, now).id;
+    }
+  }
+
+  return {
+    async load(scope) {
+      try {
+        return await loadLoop(scope);
+      } finally {
+        waiters.release(scope);
       }
     },
     prefetch(scope) {

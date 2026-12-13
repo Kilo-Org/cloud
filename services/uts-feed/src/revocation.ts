@@ -1,9 +1,8 @@
 import {
-  FeedHeadPayloadSchema,
   FeedListHashSchema,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
-  decodeBase64Url,
+  encodeBase64Url,
   feedListHash,
   UTS_FEED_COUNT,
   type FeedReadsBinding,
@@ -111,13 +110,6 @@ function servable(issuedAt: number, now: number): boolean {
   return now - signedAt <= FEED_HEAD_MAX_SERVED_AGE_MS && signedAt - now <= FEED_HEAD_MAX_FUTURE_MS;
 }
 
-/**
- * The `iat` and `list_hash` a head's own payload states, or null for anything that is not a
- * compact JWS with that payload. A cached head is read this way, never through fields stored
- * beside it, so an entry in the cache cannot claim a fresher time than its head carries; the
- * signature is the verifier's check.
- */
-const headDecoder = new TextDecoder();
 const encoder = new TextEncoder();
 
 /** Encodes UTF-8 into an `ArrayBuffer`-backed `Uint8Array` without copying. */
@@ -130,25 +122,19 @@ function encodeUtf8(text: string): Uint8Array<ArrayBuffer> {
     : new Uint8Array(bytes);
 }
 
-function headClaims(head: string): { issuedAt: number; listHash: string } | null {
-  const parts = head.split('.');
-  if (parts.length !== 3) return null;
-  try {
-    const payload: unknown = JSON.parse(headDecoder.decode(decodeBase64Url(parts[1] ?? '')));
-    const parsed = FeedHeadPayloadSchema.safeParse(payload);
-    return parsed.success ? { issuedAt: parsed.data.iat, listHash: parsed.data.list_hash } : null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * The data-center cache key of one feed path. The Cache API is one cache per zone, shared by every
- * Worker on `kiloapps.io`, so the key carries this deployment's version id, which no other Worker
- * holds: another Worker can neither read the list nor plant a head under it (design 7, as for the
- * PAT cache). A new deployment starts with an empty cache.
+ * The data-center cache key of one feed path. Lists are content-addressed by their verified
+ * hash, so their zone-cache keys carry no deployment secret at all: a sibling Worker that
+ * plants bytes under a list key still cannot serve them, because every read re-hashes the
+ * bytes against the name. Heads are no longer zone-cached (the isolate L1 copy remains), so
+ * no cache entry relies on the deployment version id staying unknown.
  */
 export function feedCacheKey(config: FeedConfig, path: string): Request {
+  if (path.startsWith('list/')) {
+    return new Request(
+      `${config.endpoints.feedOrigin}/__feed-cache/${config.environment}/content/${path}`
+    );
+  }
   return new Request(
     `${config.endpoints.feedOrigin}/__feed-cache/${config.environment}/${config.cacheSegment}/${path}`
   );
@@ -160,8 +146,6 @@ const HTTPS_LIST_SLOTS = 32;
 /** The most list bytes this isolate holds or answers inline, in bytes (512 KiB). */
 export const HTTPS_MAX_HELD_LIST_BYTES = 512 * 1024;
 const HTTPS_POLL_MS = 5;
-/** Header a cached head carries so its reader knows when this deployment put it (design 7 key). */
-const HEAD_PUT_AT_HEADER = 'Kilo-Feed-Put-At';
 /** Isolate list cache bounds: at most this many lists, and at most the held-bytes aggregate. */
 const L1_LIST_MAX_ENTRIES = 8;
 const UNAVAILABLE = { status: 'unavailable' } as const;
@@ -170,8 +154,17 @@ const UPSTREAM_BUSY = { status: 'unavailable', retryAfterSeconds: 10 } as const;
 type ReadSlot<T> = {
   deadline: number;
   abandoned?: boolean;
+  /** The workload whose fill this slot is, for per-workload occupancy caps. */
+  workload?: string;
   result?: { value: T | FeedUnavailable; until: number };
 };
+
+/**
+ * At most this many fills one workload may hold in a transport's shared slot pool at once, so
+ * one admitted workload cannot monopolize the pool and starve peers (and current-head work
+ * keeps headroom in the 32-slot pool).
+ */
+export const MAX_LIST_SLOTS_PER_WORKLOAD = 8;
 type HttpsReadState = {
   environment: UtsEnvironment;
   cacheSegment: string;
@@ -286,8 +279,29 @@ function listL1Put(key: string, bytes: Uint8Array<ArrayBuffer>): void {
   listL1Bytes += bytes.byteLength;
 }
 
-/**
- * The isolate's verified list bytes for `listHash`, or null: the L1 copy only, never a cache
+/** Bounded cache of a verified list's base64url encoding by its hash: bootstrap hits reuse it
+ * instead of re-encoding the whole list on every response. */
+const encodedListL1 = new Map<string, string>();
+const ENCODED_LIST_MAX_ENTRIES = 4;
+
+export function encodedListForHash(hash: string, bytes: Uint8Array<ArrayBuffer>): string {
+  const held = encodedListL1.get(hash);
+  if (held !== undefined) {
+    encodedListL1.delete(hash);
+    encodedListL1.set(hash, held);
+    return held;
+  }
+  const encoded = encodeBase64Url(bytes);
+  while (encodedListL1.size >= ENCODED_LIST_MAX_ENTRIES) {
+    const [oldest] = encodedListL1.keys();
+    if (oldest === undefined) break;
+    encodedListL1.delete(oldest);
+  }
+  encodedListL1.set(hash, encoded);
+  return encoded;
+}
+
+/** The isolate's verified list bytes for `listHash`, or null: the L1 copy only, never a cache
  * or object read, so asking costs no round trip on a miss.
  */
 export function getHeldList(config: FeedConfig, listHash: string): Uint8Array<ArrayBuffer> | null {
@@ -349,7 +363,8 @@ async function coalesceRead<T extends HeadRead | ListRead>(
   maxSlots: number,
   ctx: ExecutionContext,
   admit: () => Promise<boolean>,
-  read: (deadline: number) => Promise<T>
+  read: (deadline: number) => Promise<T>,
+  workload?: string
 ): Promise<T | FeedUnavailable> {
   for (let attempt = 0; attempt < 4; attempt += 1) {
     const now = Date.now();
@@ -377,8 +392,23 @@ async function coalesceRead<T extends HeadRead | ListRead>(
       }
       if (slots.size >= maxSlots) return UPSTREAM_BUSY;
     }
+    if (workload !== undefined) {
+      // Per-workload occupancy is decided BEFORE reserving from the shared pool.
+      let held = 0;
+      for (const other of slots.values()) {
+        if (
+          other.workload === workload &&
+          other.result === undefined &&
+          !other.abandoned &&
+          now < other.deadline
+        ) {
+          held += 1;
+        }
+      }
+      if (held >= MAX_LIST_SLOTS_PER_WORKLOAD) return UPSTREAM_BUSY;
+    }
     // Reserve the slot synchronously before awaiting the limiter so concurrent misses coalesce.
-    const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS };
+    const slot: ReadSlot<T> = { deadline: now + HTTPS_READ_DEADLINE_MS, workload };
     slots.set(key, slot);
     const pending = (async () => {
       if (!(await admit())) {
@@ -507,17 +537,9 @@ async function fillHead(
       issuedAt: result.issuedAt,
       putAt,
     });
-    ctx.waitUntil(
-      caches.default.put(
-        feedCacheKey(config, 'head'),
-        new Response(result.head, {
-          headers: {
-            'Cache-Control': `max-age=${FEED_HEAD_CACHE_SECONDS}`,
-            [HEAD_PUT_AT_HEADER]: String(putAt),
-          },
-        })
-      )
-    );
+    // Heads are deliberately not zone-cached: a zone-cache entry's integrity cannot be
+    // authenticated here, and its key would have to rely on the deployment id as a secret.
+    // The isolate L1 copy above still serves the 5-second window per isolate.
   }
   return result;
 }
@@ -536,44 +558,35 @@ export async function serveHead(
   config: FeedConfig,
   ctx: ExecutionContext,
   https?: HttpsReadOptions,
-  options?: { list?: boolean }
+  options?: { list?: boolean; owner?: string }
 ): Promise<HeadRead> {
   const now = Date.now();
   const held = headL1Get(config, now);
   if (held !== null) {
     return { status: 'ok', head: held.head, listHash: held.listHash, issuedAt: held.issuedAt };
   }
-  const key = feedCacheKey(config, 'head');
-  const cached = await caches.default.match(key);
-  if (cached !== undefined) {
-    const head = await cached.text();
-    const claims = headClaims(head);
-    // Re-check servable after the async cache match/decode: the entry may have aged out in flight.
-    const afterIoNow = Date.now();
-    if (claims !== null && servable(claims.issuedAt, afterIoNow)) {
-      const rawPutAt = cached.headers.get(HEAD_PUT_AT_HEADER);
-      const parsedPutAt = rawPutAt === null ? Number.NaN : Number(rawPutAt);
-      const entry: HeadL1Entry = {
-        head,
-        ...claims,
-        putAt: Number.isFinite(parsedPutAt) ? Math.min(parsedPutAt, afterIoNow) : afterIoNow,
-      };
-      rememberHead(config, entry);
-      return { status: 'ok', head, ...claims };
-    }
-  }
+  // No zone-cache head read: see `fillHead`. The isolate copy is the only cached head.
   const read = (deadline?: number) =>
     fillHead(reads, config, ctx, https, deadline, options?.list === true);
   const result =
     https === undefined
-      ? await coalesceRead(rpcStateFor(config).head, 'head', 1, ctx, async () => true, read)
+      ? await coalesceRead(
+          rpcStateFor(config).head,
+          'head',
+          1,
+          ctx,
+          async () => true,
+          read,
+          options?.owner
+        )
       : await coalesceRead(
           httpsStateFor(config).head,
           'head',
           1,
           ctx,
           () => allowHttpsFill(config, https),
-          read
+          read,
+          https.workload
         );
   return result.status === 'ok' && !servable(result.issuedAt, Date.now()) ? UNAVAILABLE : result;
 }
@@ -589,7 +602,8 @@ export async function serveList(
   config: FeedConfig,
   listHash: unknown,
   ctx: ExecutionContext,
-  https?: HttpsReadOptions
+  https?: HttpsReadOptions,
+  owner?: string
 ): Promise<ListRead> {
   const hash = FeedListHashSchema.safeParse(listHash);
   if (!hash.success) return { status: 'not_found' };
@@ -615,7 +629,8 @@ export async function serveList(
       HTTPS_LIST_SLOTS,
       ctx,
       async () => true,
-      read
+      read,
+      owner
     );
   }
   return await coalesceRead(
@@ -624,7 +639,8 @@ export async function serveList(
     HTTPS_LIST_SLOTS,
     ctx,
     () => allowHttpsFill(config, https),
-    read
+    read,
+    https.workload
   );
 }
 
@@ -688,4 +704,5 @@ export function resetFeedFailures(): void {
   headL1 = null;
   listL1.clear();
   listL1Bytes = 0;
+  encodedListL1.clear();
 }

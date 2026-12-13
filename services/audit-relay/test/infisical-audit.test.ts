@@ -105,7 +105,20 @@ function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
       return Response.json({ ingested: body.length, failed: 0 });
     }
     if (!url.startsWith(INFISICAL_URL)) return new Response('unexpected', { status: 500 });
-    return Response.json({ auditLogs: logs });
+    const parsed = new URL(url);
+    const start = Date.parse(parsed.searchParams.get('startDate') ?? '');
+    const end = Date.parse(parsed.searchParams.get('endDate') ?? '');
+    const startParam = parsed.searchParams.get('startDate');
+    const adjusted =
+      startParam !== null && Number.isFinite(start) && Number.isFinite(end)
+        ? logs.map(item => {
+            if (typeof item !== 'object' || item === null || !('createdAt' in item)) return item;
+            const at = Date.parse(String(item.createdAt));
+            if (Number.isFinite(at) && at >= start && at <= end) return item;
+            return { ...item, createdAt: startParam };
+          })
+        : logs;
+    return Response.json({ auditLogs: adjusted });
   };
   return { impl, requests };
 }

@@ -146,7 +146,10 @@ export async function connectSentry<Payload>(
   request: SentryRequest,
   projection: z.ZodType<Payload>,
   buildResult: (data: Payload, metadata: SentryResponseMetadata) => SentryOk,
-  maxUpstreamBytes: number = SENTRY_MAX_BYTES
+  maxUpstreamBytes: number = SENTRY_MAX_BYTES,
+  // Server-owned scope gate on the projected payload (e.g. resolved issue project allowlist):
+  // a refused payload answers `not_found` without disclosing it.
+  options?: { accept?: (data: Payload) => boolean }
 ): Promise<RouteExecutor | InternalReadProxyServiceError> {
   const prepared = await prepareSentry(env, deps, waitUntil, request);
   if (!('url' in prepared)) return prepared;
@@ -159,6 +162,9 @@ export async function connectSentry<Payload>(
     }
     const parsed = projection.safeParse(value);
     if (!parsed.success) return encodeRouteOutput(UPSTREAM_UNAVAILABLE, SENTRY_MAX_BYTES);
+    if (options?.accept !== undefined && !options.accept(parsed.data)) {
+      return encodeRouteOutput({ status: 'not_found' }, SENTRY_MAX_BYTES);
+    }
     return encodeRouteOutput(
       buildResult(parsed.data, {
         status: 'ok',

@@ -344,6 +344,22 @@ describe('verifyNativeAppleIdToken', () => {
     expect(mockCaptureMessage).not.toHaveBeenCalled();
   });
 
+  it('refuses a nonce-bearing assertion presented without the nonce even during the transition', async () => {
+    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        sub: 'apple-sub-1',
+        email: 'user@example.com',
+        email_verified: true,
+        nonce: 'digest-the-client-never-sent',
+      })
+    );
+
+    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+    expect(redisClient.set).not.toHaveBeenCalled();
+  });
+
   it('allows requests before the transition closes', async () => {
     process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
@@ -590,9 +606,9 @@ describe('verifyNativeAppleIdToken', () => {
     await verifyNativeAppleIdToken('a-token', rawNonce);
 
     process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(
-      'Apple ID token already used'
-    );
+    // Every nonce-bearing Apple assertion now requires the caller's raw nonce even before the
+    // rollout deadline, so replaying it without a nonce fails closed immediately.
+    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow('Apple nonce missing');
   });
 });
 

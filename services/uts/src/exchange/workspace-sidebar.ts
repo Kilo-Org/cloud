@@ -10,12 +10,21 @@ import {
 } from '@kilocode/uts-contracts';
 import { withIdentityStore } from '../db/client';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { resolveOrgAuthorityOrNull } from '../sso-authority/ports';
+import {
+  resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type OrgAuthority,
+} from '../sso-authority/ports';
+import { browserSessionConnectionById, sidebarSessionConnection } from '../sso-authority/prefetch';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { verifySubject } from './endpoint';
 import { sidebarGrant } from './workspace-grant-store';
-import { readWorkspaceBrowserAdmission, type WorkspaceGrantDeps } from './worktree-runtime';
+import {
+  chargeWorkspaceBudget,
+  readWorkspaceBrowserAdmission,
+  type WorkspaceGrantDeps,
+} from './worktree-runtime';
 
 export async function handleWorkspaceSidebarGrant(
   request: Request,
@@ -35,11 +44,14 @@ export async function handleWorkspaceSidebarGrant(
     const parsed = SidebarGrantRequestSchema.safeParse(await readBoundedJson(request, 12 * 1024));
     if (!parsed.success) return oauthError('invalid_request', 400);
     const input = parsed.data;
+    const budget = chargeWorkspaceBudget(deps, caller.workload, input.action);
+    if (budget !== null) return budget;
     const { parent } = input;
     const now = Math.floor(Date.now() / 1000);
     let source: { id: string; issuedAt: Date; kid: string } | undefined;
     let proofExpiresAt: number | undefined;
     let proofKid: string | undefined;
+    let proofIssuedAt: number | undefined;
     if (input.action === 'register') {
       const verified = await readWorkspaceBrowserAdmission(
         deps,
@@ -79,6 +91,7 @@ export async function handleWorkspaceSidebarGrant(
       }
       proofExpiresAt = claims.exp;
       proofKid = checked.subject.kid;
+      proofIssuedAt = claims.iat;
     }
     if (
       'operation' in input &&
@@ -91,9 +104,28 @@ export async function handleWorkspaceSidebarGrant(
       parent.ownerId,
       parent.organizationId
     );
-    const row = await withIdentityStore(deps.connectionString, deps.ctx, store =>
-      sidebarGrant(store, deps.config.environment, input, source, authority, proofKid)
-    );
+    const row = await withIdentityStore(deps.connectionString, deps.ctx, async store => {
+      const target =
+        source !== undefined
+          ? await store.drizzle(db => browserSessionConnectionById(db, source.id))
+          : await store.drizzle(db => sidebarSessionConnection(db, parent.grantId));
+      const sessionSso: OrgAuthority | null | undefined =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(deps.ports.sso, target.connection);
+      return sidebarGrant(
+        store,
+        deps.config.environment,
+        input,
+        source,
+        authority,
+        proofKid,
+        proofIssuedAt,
+        sessionSso
+      );
+    });
     if (input.action === 'status')
       return jsonResponse({ allowed: row !== null && 'allowed' in row && row.allowed }, 200, {
         'Cache-Control': 'no-store',

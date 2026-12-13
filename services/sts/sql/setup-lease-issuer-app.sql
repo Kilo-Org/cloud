@@ -280,7 +280,7 @@ BEGIN
     RAISE EXCEPTION 'postgres must have CREATEROLE to own kilo_mig_lease SECURITY DEFINER helpers';
   END IF;
 
-  mig_oid := to_regrole(mig_role)::oid;
+  mig_oid := pg_catalog.to_regrole(mig_role)::oid;
   IF mig_oid IS NULL THEN
     RAISE EXCEPTION 'migration_role % does not exist', mig_role;
   END IF;
@@ -344,21 +344,21 @@ BEGIN
         AND grantor = 'postgres'::regrole
     ) INTO had_self_grant;
     IF had_self_grant THEN
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
       granted_inherit := true;
     ELSE
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
       granted_standalone := true;
     END IF;
   END IF;
-  EXECUTE format(
+  EXECUTE pg_catalog.format(
     'ALTER DEFAULT PRIVILEGES FOR ROLE %I REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC',
     mig_role
   );
   IF granted_standalone THEN
-    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
+    EXECUTE pg_catalog.format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
   ELSIF granted_inherit THEN
-    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
+    EXECUTE pg_catalog.format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
   END IF;
 END
 $$;
@@ -375,13 +375,13 @@ DECLARE
 BEGIN
   SELECT password INTO STRICT pw FROM kilo_mig_lease_secret;
   BEGIN
-    IF to_regrole('kilo_lease_issuer') IS NULL THEN
-      EXECUTE format(
+    IF pg_catalog.to_regrole('kilo_lease_issuer') IS NULL THEN
+      EXECUTE pg_catalog.format(
         'CREATE ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         pw
       );
     ELSE
-      EXECUTE format(
+      EXECUTE pg_catalog.format(
         'ALTER ROLE kilo_lease_issuer LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         pw
       );
@@ -410,7 +410,7 @@ BEGIN
   -- Ensure `kilo_lease_issuer` holds no membership in `migration_role` (even if re-run after an
   -- earlier setup).
   IF pg_catalog.pg_has_role('kilo_lease_issuer', mig_role, 'MEMBER') THEN
-    EXECUTE format('REVOKE %I FROM kilo_lease_issuer', mig_role);
+    EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', mig_role);
   END IF;
 END
 $$;
@@ -500,7 +500,7 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname = 'public' AND p.prosecdef
   LOOP
-    EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', fn.sig);
+    EXECUTE pg_catalog.format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', fn.sig);
   END LOOP;
 END
 $$;
@@ -687,10 +687,11 @@ BEGIN
     WHERE a.pid <> pg_catalog.pg_backend_pid()
       AND a.usesysid IN (SELECT role FROM leases)
   LOOP
-    IF pg_catalog.pg_terminate_backend(pid) THEN
+    IF pg_catalog.pg_terminate_backend(pid, 5000) THEN
       ended := ended + 1;
     END IF;
   END LOOP;
+  PERFORM pg_catalog.pg_stat_clear_snapshot();
   DELETE FROM kilo_mig_lease.lease_role l
   WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = l.role)
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = l.role);
@@ -739,7 +740,7 @@ BEGIN
     OR valid_until > pg_catalog.now() + interval '35 minutes' THEN
     RAISE EXCEPTION 'valid_until is outside allowed migration lease bounds';
   END IF;
-  IF to_regrole(username) IS NOT NULL THEN
+  IF pg_catalog.to_regrole(username) IS NOT NULL THEN
     RAISE EXCEPTION 'migration lease role % already exists', username
       USING ERRCODE = '42710';
   END IF;
@@ -749,7 +750,7 @@ BEGIN
 
   -- Empty NOLOGIN role with zero `migration_role` membership until `finalize_lease_role`.
   BEGIN
-    EXECUTE format(
+    EXECUTE pg_catalog.format(
       'CREATE ROLE %I NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 2 PASSWORD %L VALID UNTIL %L',
       username, password_verifier, valid_until
     );
@@ -759,9 +760,9 @@ BEGIN
   END;
 
   IF pg_ver >= 160000 THEN
-    EXECUTE format('GRANT %I TO kilo_lease_issuer WITH SET TRUE, INHERIT FALSE', username);
+    EXECUTE pg_catalog.format('GRANT %I TO kilo_lease_issuer WITH SET TRUE, INHERIT FALSE', username);
   ELSE
-    EXECUTE format('GRANT %I TO kilo_lease_issuer', username);
+    EXECUTE pg_catalog.format('GRANT %I TO kilo_lease_issuer', username);
   END IF;
 
   SELECT oid INTO STRICT lease_oid FROM pg_catalog.pg_roles WHERE rolname = username;
@@ -816,17 +817,17 @@ BEGIN
 
   -- 1. Sever issuer membership BEFORE granting `migration_role` or enabling `LOGIN`.
   IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
-    EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+    EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
   END IF;
 
   -- 2. The migration login is granted the owner role with SET only; its session role was set by
   --    `create_lease`.
   IF pg_ver >= 160000 THEN
-    EXECUTE format('GRANT %I TO %I WITH SET TRUE, INHERIT FALSE', mig_role, username);
+    EXECUTE pg_catalog.format('GRANT %I TO %I WITH SET TRUE, INHERIT FALSE', mig_role, username);
   ELSE
-    EXECUTE format('GRANT %I TO %I', mig_role, username);
+    EXECUTE pg_catalog.format('GRANT %I TO %I', mig_role, username);
   END IF;
-  EXECUTE format('ALTER ROLE %I LOGIN', username);
+  EXECUTE pg_catalog.format('ALTER ROLE %I LOGIN', username);
 
   UPDATE kilo_mig_lease.lease_role SET finalized = true WHERE role = tracked.role;
 END
@@ -842,9 +843,9 @@ DECLARE
   mig_role text;
 BEGIN
   mig_role := kilo_mig_lease.provision_lease_role(username, password_verifier, valid_until);
-  EXECUTE format('SET LOCAL ROLE %I', username);
-  EXECUTE format('ALTER ROLE %I SET role = %L', username, mig_role);
-  EXECUTE format('ALTER ROLE %I SET search_path = public', username);
+  EXECUTE pg_catalog.format('SET LOCAL ROLE %I', username);
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET role = %L', username, mig_role);
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET search_path = public', username);
   RESET ROLE;
   PERFORM kilo_mig_lease.finalize_lease_role(username);
 END
@@ -884,7 +885,7 @@ BEGIN
     RAISE EXCEPTION 'access_mode must be readonly or dml, not %', coalesce(access_mode, '<null>');
   END IF;
   expected_prefix := CASE access_mode WHEN 'readonly' THEN 'kilo_ro_' ELSE 'kilo_op_' END;
-  IF left(username, length(expected_prefix)) <> expected_prefix THEN
+  IF pg_catalog.left(username, pg_catalog.length(expected_prefix)) <> expected_prefix THEN
     RAISE EXCEPTION 'role % does not match operator access_mode %', username, access_mode;
   END IF;
   IF password_verifier IS NULL
@@ -901,7 +902,7 @@ BEGIN
     OR statement_timeout_ms > 1800000 THEN
     RAISE EXCEPTION 'statement_timeout_ms must be between 5000 and 1800000';
   END IF;
-  IF to_regrole(username) IS NOT NULL THEN
+  IF pg_catalog.to_regrole(username) IS NOT NULL THEN
     RAISE EXCEPTION 'operator lease role % already exists', username
       USING ERRCODE = '42710';
   END IF;
@@ -911,15 +912,15 @@ BEGIN
 
   -- The login stays NOLOGIN until the last statement, so an error anywhere below leaves nothing
   -- that can connect. It is NEVER granted to `kilo_lease_issuer`.
-  EXECUTE format(
+  EXECUTE pg_catalog.format(
     'CREATE ROLE %I NOLOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 4 PASSWORD %L VALID UNTIL %L',
     username, password_verifier, valid_until
   );
-  EXECUTE format('ALTER ROLE %I SET search_path = public', username);
-  EXECUTE format('ALTER ROLE %I SET statement_timeout = %L',
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET search_path = public', username);
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET statement_timeout = %L',
     username, statement_timeout_ms::text || 'ms');
   IF access_mode = 'readonly' THEN
-    EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', username);
+    EXECUTE pg_catalog.format('ALTER ROLE %I SET default_transaction_read_only = on', username);
   END IF;
 
   SELECT oid INTO STRICT lease_oid FROM pg_catalog.pg_roles WHERE rolname = username;
@@ -938,15 +939,15 @@ BEGIN
         AND grantor = 'postgres'::regrole
     ) INTO had_self_grant;
     IF had_self_grant THEN
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE', mig_role);
       granted_inherit := true;
     ELSE
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', mig_role);
       granted_standalone := true;
     END IF;
   END IF;
 
-  EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', username);
+  EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA public TO %I', username);
   FOR rel IN
     SELECT c.oid::regclass AS name
     FROM pg_catalog.pg_class c
@@ -961,9 +962,9 @@ BEGIN
     ORDER BY c.oid
   LOOP
     IF access_mode = 'readonly' THEN
-      EXECUTE format('GRANT SELECT ON TABLE %s TO %I', rel.name, username);
+      EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %s TO %I', rel.name, username);
     ELSE
-      EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO %I',
+      EXECUTE pg_catalog.format('GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE %s TO %I',
         rel.name, username);
     END IF;
   END LOOP;
@@ -976,17 +977,17 @@ BEGIN
       WHERE n.nspname = 'public' AND c.relkind = 'S'
       ORDER BY c.oid
     LOOP
-      EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO %I', rel.name, username);
+      EXECUTE pg_catalog.format('GRANT USAGE, SELECT ON SEQUENCE %s TO %I', rel.name, username);
     END LOOP;
   END IF;
 
   IF granted_standalone THEN
-    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
+    EXECUTE pg_catalog.format('REVOKE %I FROM postgres GRANTED BY postgres', mig_role);
   ELSIF granted_inherit THEN
-    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
+    EXECUTE pg_catalog.format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', mig_role);
   END IF;
 
-  EXECUTE format('ALTER ROLE %I LOGIN', username);
+  EXECUTE pg_catalog.format('ALTER ROLE %I LOGIN', username);
 END
 $$;
 
@@ -1013,10 +1014,10 @@ BEGIN
   END IF;
   UPDATE kilo_mig_lease.lease_role SET finalized = true WHERE role = tracked.role;
   IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
-    EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+    EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
   END IF;
   PERFORM kilo_mig_lease.end_sessions(username);
-  EXECUTE format('ALTER ROLE %I NOLOGIN VALID UNTIL ''-infinity''', username);
+  EXECUTE pg_catalog.format('ALTER ROLE %I NOLOGIN VALID UNTIL ''-infinity''', username);
   PERFORM kilo_mig_lease.end_sessions(username);
 END
 $$;
@@ -1039,7 +1040,7 @@ BEGIN
     RAISE EXCEPTION 'unauthorized caller for kilo_mig_lease.drop_lease';
   END IF;
   PERFORM kilo_mig_lease.check_username(username);
-  IF to_regrole(username) IS NULL THEN
+  IF pg_catalog.to_regrole(username) IS NULL THEN
     PERFORM kilo_mig_lease.end_sessions(username);
     RETURN 'gone';
   END IF;
@@ -1062,17 +1063,19 @@ BEGIN
   -- An operator login owns any temporary table or large object it created, and `DROP OWNED BY`
   -- destroys those along with every direct grant; only a migration lease reassigns its objects to
   -- the configured database owner.
-  PERFORM kilo_mig_lease.end_sessions(username);
-
   BEGIN
+    PERFORM kilo_mig_lease.end_sessions(username);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = tracked.role) THEN
+      RETURN 'kept';
+    END IF;
     IF tracked.target IN ('app-readonly', 'app-dml') THEN
       IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
-        EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+        EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
       END IF;
       IF pg_ver >= 160000 THEN
-        EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
+        EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
       ELSE
-        EXECUTE format('GRANT %I TO postgres', username);
+        EXECUTE pg_catalog.format('GRANT %I TO postgres', username);
       END IF;
       -- The login's ACL entries were granted by the owner role, so revoking them needs that
       -- role's privileges active. Setup may leave the membership INHERIT FALSE; inherit the
@@ -1087,32 +1090,30 @@ BEGIN
             AND grantor = 'postgres'::regrole
         ) INTO had_self_grant;
         IF had_self_grant THEN
-          EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', tracked.migration_role::text);
+          EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE', tracked.migration_role::text);
           granted_inherit := true;
         ELSE
-          EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE',
+          EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE',
             tracked.migration_role::text);
           granted_standalone := true;
         END IF;
       END IF;
-      EXECUTE format('DROP OWNED BY %I', username);
+      EXECUTE pg_catalog.format('DROP OWNED BY %I', username);
       IF granted_standalone THEN
-        EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres',
+        EXECUTE pg_catalog.format('REVOKE %I FROM postgres GRANTED BY postgres',
           tracked.migration_role::text);
       ELSIF granted_inherit THEN
-        EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
+        EXECUTE pg_catalog.format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
           tracked.migration_role::text);
       END IF;
-      PERFORM kilo_mig_lease.end_sessions(username);
-      EXECUTE format('DROP ROLE %I', username);
     ELSE
       granted_role := tracked.migration_role::text;
-      EXECUTE format('REVOKE %I FROM %I', granted_role, username);
-      EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
+      EXECUTE pg_catalog.format('REVOKE %I FROM %I', granted_role, username);
+      EXECUTE pg_catalog.format('REVOKE %I FROM kilo_lease_issuer', username);
       IF pg_ver >= 160000 THEN
-        EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
+        EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
       ELSE
-        EXECUTE format('GRANT %I TO postgres', username);
+        EXECUTE pg_catalog.format('GRANT %I TO postgres', username);
       END IF;
 
       SELECT migration_role::text INTO STRICT reassign_role
@@ -1132,15 +1133,15 @@ BEGIN
           ) INTO had_self_grant;
           IF had_self_grant THEN
             IF need_inherit THEN
-              EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', reassign_role);
+              EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE', reassign_role);
               granted_inherit := true;
             END IF;
             IF need_set THEN
-              EXECUTE format('GRANT %I TO postgres WITH SET TRUE', reassign_role);
+              EXECUTE pg_catalog.format('GRANT %I TO postgres WITH SET TRUE', reassign_role);
               granted_set := true;
             END IF;
           ELSE
-            EXECUTE format('GRANT %I TO postgres WITH INHERIT %s, SET %s',
+            EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT %s, SET %s',
               reassign_role,
               CASE WHEN need_inherit THEN 'TRUE' ELSE 'FALSE' END,
               CASE WHEN need_set THEN 'TRUE' ELSE 'FALSE' END);
@@ -1148,30 +1149,32 @@ BEGIN
           END IF;
         END IF;
       END IF;
-      EXECUTE format('REASSIGN OWNED BY %I TO %I', username, reassign_role);
+      EXECUTE pg_catalog.format('REASSIGN OWNED BY %I TO %I', username, reassign_role);
       IF granted_standalone THEN
-        EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', reassign_role);
+        EXECUTE pg_catalog.format('REVOKE %I FROM postgres GRANTED BY postgres', reassign_role);
       ELSE
         IF granted_set THEN
-          EXECUTE format('REVOKE SET OPTION FOR %I FROM postgres GRANTED BY postgres',
+          EXECUTE pg_catalog.format('REVOKE SET OPTION FOR %I FROM postgres GRANTED BY postgres',
             reassign_role);
         END IF;
         IF granted_inherit THEN
-          EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
+          EXECUTE pg_catalog.format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres',
             reassign_role);
         END IF;
       END IF;
 
-      EXECUTE format('DROP OWNED BY %I', username);
-      PERFORM kilo_mig_lease.end_sessions(username);
-      EXECUTE format('DROP ROLE %I', username);
+      EXECUTE pg_catalog.format('DROP OWNED BY %I', username);
+    END IF;
+    EXECUTE pg_catalog.format('DROP ROLE %I', username);
+    PERFORM kilo_mig_lease.end_sessions(username);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = tracked.role) THEN
+      RAISE EXCEPTION 'lease role % still has a backend', username;
     END IF;
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'lease role % kept without login: %', username, SQLERRM;
     RETURN 'kept';
   END;
 
-  PERFORM kilo_mig_lease.end_sessions(username);
   RETURN 'dropped';
 END
 $$;

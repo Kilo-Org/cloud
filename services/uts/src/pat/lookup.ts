@@ -187,8 +187,10 @@ async function lookupHash<Row>(
         await slept.promise;
       }
       if (target.done && target.outcome !== undefined) {
-        // The key names the credential kind and target, so the published outcome is this
-        // call's `Row`.
+        // A positive outcome is never shared: the owner's read may predate a revocation
+        // committed while this waiter queued, so the waiter runs its own lookup instead.
+        // Negative/unavailable outcomes (no credential to resurrect) may coalesce.
+        if (target.outcome.status === 'row') return null;
         return target.outcome as LookupOutcome<Row>;
       }
       return null;
@@ -209,7 +211,8 @@ async function lookupHash<Row>(
       const replacement = limiter.inflight.get(inflightKey);
       if (replacement !== undefined) {
         const shared = await waitOnSlot(replacement);
-        return shared ?? { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+        if (shared !== null) return shared;
+        if (limiter.inflight.get(inflightKey) === replacement) limiter.inflight.delete(inflightKey);
       }
     }
     const remainingMs = callerDeadline - currentTime();

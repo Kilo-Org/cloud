@@ -10,18 +10,24 @@ import {
   revocations,
   tickets,
 } from '../db/schema';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import type { RedeemTicketResult } from './store';
 
 type Ticket = typeof tickets.$inferSelect;
 
-async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthorityAnswer | null) {
+async function liveSourceExpiry(
+  tx: UtsDb,
+  ticket: Ticket,
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
+) {
   // The ticket names its organization: a pre-read that found none proves nothing, and a prepared
   // subject hold fences the redemption of a grant ticket as it does a browser-session one.
   if (ticket.orgId !== null) {
@@ -49,7 +55,14 @@ async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthori
           eq(accounts.status, 'active')
         )
       );
-    return live && selectedOrgAuthorityIsCurrent(authority, live) ? live.expiresAt : null;
+    return live &&
+      selectedOrgAuthorityIsCurrent(authority, live) &&
+      originalConnectionLive(sessionSso, {
+        connection: live.connection,
+        organization: live.organization,
+      })
+      ? live.expiresAt
+      : null;
   }
   const [live] = await tx
     .select({
@@ -87,7 +100,14 @@ async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthori
         )
       )
     );
-  return live && browserSessionSatisfiesOrgSso(authority, live) ? live.expiresAt : null;
+  return live &&
+    browserSessionSatisfiesOrgSso(authority, live) &&
+    originalConnectionLive(sessionSso, {
+      connection: live.ssoConnectionId,
+      organization: live.ssoOrganizationId,
+    })
+    ? live.expiresAt
+    : null;
 }
 
 export async function redeemTicket(
@@ -97,7 +117,8 @@ export async function redeemTicket(
   audience: string,
   purpose: UtsTicketPurpose,
   resource: string | null,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<RedeemTicketResult> {
   const match = eq(tickets.ticketHash, hash);
   const [locked] = await tx
@@ -164,7 +185,7 @@ export async function redeemTicket(
     if (updated) await audit('denied', mismatch);
     return { outcome: 'unknown' };
   }
-  const sourceExpiresAt = await liveSourceExpiry(tx, ticket, authority);
+  const sourceExpiresAt = await liveSourceExpiry(tx, ticket, authority, sessionSso);
   if (sourceExpiresAt === null) return { outcome: 'unknown' };
   if (grantId === null || ticket.clientId === null) throw new Error('incomplete ticket binding');
   await tx

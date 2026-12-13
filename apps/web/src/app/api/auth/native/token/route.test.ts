@@ -287,7 +287,7 @@ describe('POST /api/auth/native/token', () => {
     mockConsumeSignInTicket.mockResolvedValue(liveSignInTicket());
     mockIsNativeTokenAddressRateLimited.mockResolvedValue(false);
     mockIsNativeTokenUserRateLimited.mockResolvedValue(false);
-    mockRevokeDeviceSession.mockResolvedValue(undefined);
+    mockRevokeDeviceSession.mockResolvedValue(true);
     mockCreatePendingLink.mockResolvedValue(null);
     mockResolvePendingLink.mockResolvedValue(undefined);
   });
@@ -305,12 +305,14 @@ describe('POST /api/auth/native/token', () => {
           idToken: 'apple-id-token',
           fullName: 'Jane Doe',
           nonce: 'test-nonce',
+          pendingLinkToken: 'pending-secret',
         })
       );
       const data = await response.json();
 
       expect(response.status).toBe(200);
       expect(data).toEqual({ token: 'minted-jwt', created: false });
+      expect(mockResolvePendingLink).not.toHaveBeenCalled();
       expect(mockVerifyNativeAppleIdToken).toHaveBeenCalledWith('apple-id-token', 'test-nonce');
       expect(mockCreateOrUpdateUser).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -503,12 +505,17 @@ describe('POST /api/auth/native/token', () => {
       });
 
       const response = await POST(
-        createRequest({ provider: 'google', idToken: 'google-id-token' })
+        createRequest({
+          provider: 'google',
+          idToken: 'google-id-token',
+          pendingLinkToken: 'pending-secret',
+        })
       );
       const data = await response.json();
 
       expect(response.status).toBe(200);
       expect(data).toEqual({ token: 'minted-jwt', created: false });
+      expect(mockResolvePendingLink).not.toHaveBeenCalled();
       expect(mockCreateOrUpdateUser).toHaveBeenCalledWith(
         expect.objectContaining({
           google_user_email: 'googleuser@example.com',
@@ -921,9 +928,7 @@ describe('POST /api/auth/native/token', () => {
       expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
     });
 
-    it('returns 401 INVALID_CODE for a challengeId from an ineligible OTP response', async () => {
-      // The OTP route returns a fake challengeId for blocked or invalid
-      // addresses. Token verification must treat it as INVALID_CODE.
+    it('returns 401 INVALID_CODE when verification rejects an undelivered challenge guess', async () => {
       mockReserveSignInCode.mockResolvedValue('invalid');
 
       const response = await POST(
@@ -2537,13 +2542,7 @@ describe('POST /api/auth/native/token', () => {
       );
     });
 
-    it('resolves the pending link only after the redemption settles', async () => {
-      let pendingLinkAskedBeforeClaim = -1;
-      mockResolvePendingLink.mockImplementation(async () => {
-        pendingLinkAskedBeforeClaim = mockConsumeSignInTicket.mock.calls.length;
-        return undefined;
-      });
-
+    it('signs in with a passkey but does not complete a pending link', async () => {
       const response = await POST(
         createRequest({ ...ticketBody, pendingLinkToken: 'pending-secret', supportsRefresh: true })
       );
@@ -2555,16 +2554,11 @@ describe('POST /api/auth/native/token', () => {
         expiresIn: 3600,
         created: false,
       });
-      // The claim runs inside the helper's transaction before the helper
-      // reports a session, so by the time the route asks for the pending link
-      // the redemption has already settled.
-      expect(mockCreateDeviceSessionWithCredentials).toHaveBeenCalledTimes(1);
       expect(mockConsumeSignInTicket).toHaveBeenCalledTimes(1);
-      expect(pendingLinkAskedBeforeClaim).toBe(1);
-      expect(mockResolvePendingLink).toHaveBeenCalledWith('pending-secret', fakeUser.id);
+      expect(mockResolvePendingLink).not.toHaveBeenCalled();
     });
 
-    it('does not resolve the pending link when the redemption loses the race', async () => {
+    it('does not deliver credentials when the redemption loses the race', async () => {
       mockCreateDeviceSessionWithCredentials.mockResolvedValueOnce(null);
 
       const response = await POST(
@@ -2709,20 +2703,28 @@ describe('POST /api/auth/native/token', () => {
       expect(mockRevokeDeviceSession).not.toHaveBeenCalled();
     });
 
-    it('revokes the session when a later throw arrives after the session was assigned', async () => {
-      // Simulate the session helper succeeding, but a later step inside the
-      // try (pendingLink resolution) throwing.
-      mockResolvePendingLink.mockRejectedValueOnce(new Error('pending link db down'));
+    it('refuses an attested key owned by another user before spending the ticket', async () => {
+      mockVerifyAdmissionAsync.mockResolvedValueOnce({
+        ok: true,
+        platform: 'ios',
+        keyId: 'key1',
+        existingKeyUserId: 'another-user',
+      });
 
-      await expect(
-        POST(
-          createRequest({
-            ...ticketBody,
-            pendingLinkToken: 'pending-secret',
-            supportsRefresh: true,
-          })
-        )
-      ).rejects.toThrow('pending link db down');
+      const response = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
+
+      expect(response.status).toBe(403);
+      await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+      expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
+      expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+    });
+
+    it('revokes the session when a later throw arrives after the session was assigned', async () => {
+      jest.mocked(scheduleNewSignInCheck).mockRejectedValueOnce(new Error('sign-in check failed'));
+
+      await expect(POST(createRequest({ ...ticketBody, supportsRefresh: true }))).rejects.toThrow(
+        'sign-in check failed'
+      );
 
       expect(mockRevokeDeviceSession).toHaveBeenCalledWith(
         'refresh-session-1',

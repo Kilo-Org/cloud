@@ -16,7 +16,9 @@ import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
 import { handleAccountId } from '../sso-authority/prefetch';
+import type { OrgAuthority } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
+import { originalConnectionLive } from '../subjects/selected-sso';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -181,6 +183,13 @@ export type AssertionUse = { jkt: Uint8Array; jti: string; expiresAt: Date };
 export type WebSessionStateWithProof = {
   state: BrowserSessionState | undefined;
   proofAccepted: boolean;
+  /**
+   * Whether the session's original WorkOS connection is still live, where the caller resolved
+   * it (`sessionSso`); true when no connection check was resolved or none is needed. A failed
+   * resolution throws inside the caller's transaction (rolling the assertion spend back),
+   * except under the prepared-hold mask, whose retryable answer is unchanged.
+   */
+  connectionLive: boolean;
 };
 
 /**
@@ -221,7 +230,8 @@ async function sessionStateWithAssertion(
   db: UtsDb,
   handleHash: Uint8Array,
   assertion: AssertionUse,
-  consume: SQL
+  consume: SQL,
+  sessionSso?: OrgAuthority | null
 ): Promise<WebSessionStateWithProof> {
   const { rows } = await db.execute<SessionStateRow>(sql`
     WITH state AS (
@@ -280,7 +290,7 @@ async function sessionStateWithAssertion(
     row.idle_expires_at === null ||
     row.expires_at === null
   ) {
-    return { state: undefined, proofAccepted: row?.proof_accepted ?? false };
+    return { state: undefined, proofAccepted: row?.proof_accepted ?? false, connectionLive: true };
   }
   const session: BrowserSessionProjection = {
     id: row.id,
@@ -296,18 +306,28 @@ async function sessionStateWithAssertion(
     ssoOrganizationId: row.sso_organization_id,
     handleStepUpPurpose: row.handle_step_up_purpose,
   };
-  return {
-    state: {
-      session,
-      sessionLive: row.session_live ?? false,
-      accountActive: row.account_active ?? false,
-      accountHeld: row.account_held ?? false,
-      at: row.at ?? '',
-      needsTouch: row.needs_touch ?? false,
-      freshPasskey: row.fresh_passkey ?? false,
-    },
-    proofAccepted: row.proof_accepted,
+  const state = {
+    session,
+    sessionLive: row.session_live ?? false,
+    accountActive: row.account_active ?? false,
+    accountHeld: row.account_held ?? false,
+    at: row.at ?? '',
+    needsTouch: row.needs_touch ?? false,
+    freshPasskey: row.fresh_passkey ?? false,
   };
+  // A dead original connection reads as ended here exactly as the issuer read answers. The
+  // unresolved case throws (see `originalConnectionLive`) so this transaction rolls back and
+  // the caller's assertion survives for the retry; under the prepared-hold mask the held
+  // answer already wins, so the check is skipped there.
+  const heldMask = state.sessionLive && !state.accountActive && state.accountHeld;
+  const connectionLive =
+    heldMask || !state.sessionLive
+      ? true
+      : originalConnectionLive(sessionSso, {
+          connection: session.ssoConnectionId,
+          organization: session.ssoOrganizationId,
+        });
+  return { state, proofAccepted: row.proof_accepted, connectionLive };
 }
 
 /**
@@ -318,13 +338,15 @@ async function sessionStateWithAssertion(
 export async function readWebSessionWithAssertion(
   db: UtsDb,
   handleHash: Uint8Array,
-  assertion: AssertionUse
+  assertion: AssertionUse,
+  sessionSso?: OrgAuthority | null
 ): Promise<WebSessionStateWithProof> {
   return sessionStateWithAssertion(
     db,
     handleHash,
     assertion,
-    sql`NOT EXISTS (SELECT 1 FROM state WHERE session_live AND NOT account_active AND account_held)`
+    sql`NOT EXISTS (SELECT 1 FROM state WHERE session_live AND NOT account_active AND account_held)`,
+    sessionSso
   );
 }
 
@@ -335,13 +357,15 @@ export async function readWebSessionWithAssertion(
 export async function webSessionStateWithAssertion(
   db: UtsDb,
   handleHash: Uint8Array,
-  assertion: AssertionUse
+  assertion: AssertionUse,
+  sessionSso?: OrgAuthority | null
 ): Promise<WebSessionStateWithProof> {
   return sessionStateWithAssertion(
     db,
     handleHash,
     assertion,
-    sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`
+    sql`EXISTS (SELECT 1 FROM state WHERE session_live AND account_active AND handle_amr IS NOT NULL AND handle_auth_time IS NOT NULL)`,
+    sessionSso
   );
 }
 

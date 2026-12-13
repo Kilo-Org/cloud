@@ -160,8 +160,11 @@ export const InternalReadProxyMintRequestSchema = z
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
 /** Omitting `service` lists the caller's tokens across every known service. */
+export const INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY = 200;
 export const InternalReadProxyListRequestSchema = z.strictObject({
   service: InternalReadProxyKnownServiceSchema.optional(),
+  // Bounded history page: token churn must not expand management materialization without limit.
+  limit: z.number().int().min(1).max(INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY).optional(),
 });
 export type InternalReadProxyListRequest = z.infer<typeof InternalReadProxyListRequestSchema>;
 
@@ -409,7 +412,7 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
+  /kilo_irp_|kilo_pat_|kilo_bot_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
 // Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
 // in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =

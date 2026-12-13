@@ -155,7 +155,10 @@ export async function deletionFenceVerdict(params: {
   } catch (error) {
     if (error instanceof ActiveDeletionFenceError) return 'active';
     captureException(error, { tags: { source: 'deletion-identity-fence' } });
-    return 'clear';
+    // A database fault means the fence could not be evaluated. Failing open
+    // as `clear` would admit auth work for an identity whose deletion state
+    // is unknown, so the verdict is `unavailable` and callers must refuse.
+    return 'unavailable';
   }
 }
 

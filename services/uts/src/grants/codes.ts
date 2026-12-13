@@ -389,6 +389,23 @@ export async function exchangeCode(
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
+  // A code issued just before its browser session ended (sign-out, Apple consent revocation)
+  // must not redeem into a new long-lived grant: the issuing session must still be live.
+  if (!retry && code.browserSessionId !== null) {
+    const [liveSession] = await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(
+        and(
+          eq(browserSessions.id, code.browserSessionId),
+          eq(browserSessions.status, 'active'),
+          gt(browserSessions.expiresAt, sql`now()`),
+          gt(browserSessions.idleExpiresAt, sql`now()`)
+        )
+      )
+      .for('share');
+    if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&
@@ -491,11 +508,11 @@ export async function exchangeCode(
         code.browserSessionId !== null &&
         code.selectedSsoConnection !== null &&
         code.selectedSsoOrganization !== null;
+      // Emit the session's real SSO organization even without a selected-org proof, so a
+      // cross-organization token carries true provenance instead of an `amr`-only admission.
       ssoOrganizationId =
-        code.orgId !== null
-          ? codeOrgSso
-            ? code.selectedSsoOrganization
-            : null
+        codeOrgSso && code.orgId !== null
+          ? code.selectedSsoOrganization
           : code.browserSessionId === null
             ? null
             : await browserSessionSsoOrganization(tx, code.browserSessionId);

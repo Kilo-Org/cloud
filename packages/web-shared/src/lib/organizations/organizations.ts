@@ -629,6 +629,50 @@ export async function updateUserRoleInOrganization(
     member && canManageOrganization(member.role) && !canManageOrganization(role)
       ? { subject: userId, organizationId: member.orgId, change: 'demoted', actor }
       : undefined;
+  /**
+   * Child organizations whose effective authority fell with this demotion: a
+   * parent owner/admin role grants child-tenant credential management, so
+   * losing it must emit a removal for every live child where the user holds
+   * no direct managing role of their own. Direct roles are preserved.
+   */
+  const childDemotions = async (
+    tx: DrizzleTransaction,
+    parentRemoval: MembershipRemoval
+  ): Promise<MembershipRemoval[]> => {
+    const children = await tx
+      .select({ id: organizations.id, directRole: organization_memberships.role })
+      .from(organizations)
+      .leftJoin(
+        organization_memberships,
+        and(
+          eq(organization_memberships.organization_id, organizations.id),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      )
+      .where(
+        and(
+          eq(organizations.parent_organization_id, parentRemoval.organizationId),
+          isNull(organizations.deleted_at)
+        )
+      );
+    return children
+      .filter(child => !(child.directRole && canManageOrganization(child.directRole)))
+      .map(child => ({
+        subject: userId,
+        organizationId: child.id,
+        change: 'demoted' as const,
+        actor,
+      }));
+  };
+  const demotionEvents = async (
+    tx: DrizzleTransaction,
+    removal: MembershipRemoval
+  ): Promise<UserAuthorityEvent[]> => [
+    await membershipRemovedEvent(tx, removal),
+    ...(await Promise.all(
+      (await childDemotions(tx, removal)).map(child => membershipRemovedEvent(tx, child))
+    )),
+  ];
   const readLockedMember = async (tx: DrizzleTransaction) => {
     const authorization = options?.authorization;
     if (authorization) {
@@ -709,8 +753,13 @@ export async function updateUserRoleInOrganization(
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
       const removal = demotion(member);
-      if (removal && held) held.push(await membershipRemovedEvent(tx, removal));
-      else if (removal) await enqueueMembershipRemoved(tx, removal);
+      if (removal && held) held.push(...(await demotionEvents(tx, removal)));
+      else if (removal) {
+        await enqueueMembershipRemoved(tx, removal);
+        for (const child of await childDemotions(tx, removal)) {
+          await enqueueMembershipRemoved(tx, child);
+        }
+      }
       await options?.afterUpdate?.(tx);
       return successResult({ updated: 'membership' as const });
     }
@@ -771,9 +820,16 @@ export async function updateUserRoleInOrganization(
         const member = await readLockedMember(tx);
         const removal = demotion(member);
         if (!member || !removal) return null;
+        const childRemovals = await childDemotions(tx, removal);
         return {
-          mutation: ['membership-demoted', member.orgId, member.role, role],
-          effects: [await membershipRemovedEvent(tx, removal)],
+          mutation: [
+            'membership-demoted',
+            member.orgId,
+            member.role,
+            role,
+            ...childRemovals.map(child => child.organizationId),
+          ],
+          effects: await demotionEvents(tx, removal),
         };
       },
       async apply(tx) {

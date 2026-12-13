@@ -245,6 +245,7 @@ function keyStore(
       return true;
     },
     countEmailStartPlayDecode: async () => decodeBudget,
+    stopEmailStartAttestationsForDay: async () => undefined,
   };
   return { access: work => work(store), calls };
 }

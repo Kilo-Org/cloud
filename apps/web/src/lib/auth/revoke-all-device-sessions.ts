@@ -3,6 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions } from '@kilocode/db/schema';
 import { and, count, eq, inArray, isNull, isNotNull, lt, sql } from 'drizzle-orm';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { scheduleDeviceSessionRealtimeClose } from './device-session-realtime';
 
 /**
  * `revoked_reason` for sessions ended by a NEXTAUTH_SECRET rotation. The
@@ -99,13 +100,16 @@ export async function revokeAllLiveDeviceSessions(params: {
           )
         )
       )
-      .returning({ id: device_sessions.id });
+      .returning({ id: device_sessions.id, kiloUserId: device_sessions.kilo_user_id });
 
     if (rows.length === 0) break;
 
     for (const row of rows) {
       invalidateDeviceSession(row.id);
     }
+    await scheduleDeviceSessionRealtimeClose(
+      rows.map(row => ({ kiloUserId: row.kiloUserId, deviceSessionId: row.id }))
+    );
 
     batches += 1;
     revoked += rows.length;

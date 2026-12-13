@@ -222,7 +222,7 @@ function deniedFor<D extends Denial>(
 
 /**
  * `count` identical denials in the minute starting at `windowStart` (design 4.3: STS refuses and
- * audits any other read). `overflow` marks the row that counts denials past the per-minute
+ * audits any other read). `overflow` counts unknown workloads and denials past the per-minute
  * distinct limit; it carries no claims. One table entry per denial kind supplies its event type,
  * activity, actor kind and extra attributes, so every refusal audits through one shape.
  */
@@ -470,8 +470,8 @@ export function tokenKeyRotatedEvent(input: {
 
 /**
  * A key left the ring in an emergency: it never signs again and leaves the key set. `cause` is
- * `listed` for a kid in `TOKEN_SIGNING_KIDS_REVOKED`, or `same_ring` for the `next` key of a shard
- * whose current key was listed (one storage leak exposes both). A dropped current or next key is
+ * `listed` for a kid in `TOKEN_SIGNING_KIDS_REVOKED`, or `same_ring` for a key whose lifetime
+ * overlaps a listed key's. A dropped current or next key is
  * replaced by a freshly generated one at once.
  */
 export function tokenKeyRevokedEvent(input: {

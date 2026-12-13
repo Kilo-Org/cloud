@@ -105,6 +105,8 @@ export const legacyBrowserFactsSchema = z.strictObject({
     provider: providerSchema,
     provider_account_id: z.string(),
     display_name: z.string().nullable().optional(),
+    organization_id: z.string().nullable().optional(),
+    connection_id: z.string().nullable().optional(),
   }),
   verifiedEmail: z.boolean(),
   githubMailboxProof: z.boolean().nullable(),

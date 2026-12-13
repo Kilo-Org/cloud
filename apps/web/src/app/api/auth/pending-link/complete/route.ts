@@ -56,16 +56,7 @@ async function refuseUnprovenExistingAccountLink(
   webSessionId: string | undefined,
   attempt: AuthAuditAttempt
 ): Promise<NextResponse | null> {
-  if (sessionUser.id !== row.kilo_user_id) {
-    return NextResponse.json({ error: 'WRONG_ACCOUNT' }, { status: 403 });
-  }
   if (!webSessionId) return refused('sessionReauthRequired', 403);
-  const policyRefusal = await authorizeSignInMethodChange({
-    user: sessionUser,
-    change: 'link',
-    provider: row.provider,
-  });
-  if (policyRefusal) return refused(policyRefusal, 403);
 
   const proof = codeProofSchema.safeParse(await request.json().catch(() => undefined));
   if (!proof.success) return refused('codeInvalid', 400);
@@ -189,6 +180,16 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
   if (!sessionUser) {
     return NextResponse.json({ error: 'SESSION_REQUIRED' }, { status: 401 });
   }
+
+  if (sessionUser.id !== row.kilo_user_id) {
+    return NextResponse.json({ error: 'WRONG_ACCOUNT' }, { status: 403 });
+  }
+  const policyRefusal = await authorizeSignInMethodChange({
+    user: sessionUser,
+    change: 'link',
+    provider: row.provider,
+  });
+  if (policyRefusal) return refused(policyRefusal, 403);
 
   if (row.kind === 'existing_account') {
     const refusal = await refuseUnprovenExistingAccountLink(

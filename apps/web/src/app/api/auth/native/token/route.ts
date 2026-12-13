@@ -405,10 +405,9 @@ async function createNativeSignInSession(params: {
 
 /**
  * Delivers the credentials of a settled sign-in whose device session is
- * committed. The pending link is resolved only now, so it is claimed by the
- * request that owns the proof, and the new-sign-in check is scheduled for a
- * response that delivers credentials. A throw leaves the session to the
- * caller to revoke.
+ * committed. Only the email path proves the mailbox for a pending link. The
+ * new-sign-in check runs for a response that delivers credentials. A throw
+ * leaves the session to the caller to revoke.
  */
 async function deliverNativeSignIn(params: {
   request: Request;
@@ -426,7 +425,10 @@ async function deliverNativeSignIn(params: {
   if (params.deferredSignInEvent) {
     posthogClient.capture(params.deferredSignInEvent);
   }
-  const pendingLink = await resolvePendingLinkForUser(params.pendingLinkToken, user.id);
+  const pendingLink =
+    params.method === 'email'
+      ? await resolvePendingLinkForUser(params.pendingLinkToken, user.id)
+      : undefined;
   // Checks a sign-in whose credentials this response delivers for a new device
   // on a new network. The check runs after the response and never fails it.
   await scheduleNewSignInCheck({
@@ -659,6 +661,11 @@ async function passkeySignIn(
   attempt.email = user?.google_user_email ?? null;
   if (!user) {
     return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+  }
+  if (admission.existingKeyUserId && admission.existingKeyUserId !== user.id) {
+    captureMessage('native_attested_key_ownership_mismatch');
+    countAdmissionCondition('native_admission_refused');
+    return admissionRequiredResponse();
   }
 
   if (isBlockedAccount(user)) {

@@ -80,10 +80,14 @@ export class DenialDO extends DurableObject<Env> {
     const now = Date.now();
     for (const { denial, count, overflow, minute: claimed } of counts) {
       const minute = acceptedMinute(claimed, now);
+      if (overflow || denial.reason === 'unknown_workload') {
+        this.#addOverflow(minute, denial, count);
+        continue;
+      }
       const key = denialKey(denial);
       // One conditional write for a known denial; only a miss counts the minute's rows.
-      if (!overflow && this.#increment(minute, key, count)) continue;
-      if (!overflow && this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE) {
+      if (this.#increment(minute, key, count)) continue;
+      if (this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE) {
         this.#db.insert(schema.denialWindow).values({ minute, key, count, denial }).run();
       } else {
         this.#addOverflow(minute, denial, count);
@@ -190,7 +194,12 @@ export class DenialDO extends DurableObject<Env> {
       this.#db
         .select({ count: sql<number>`count(*)` })
         .from(schema.denialWindow)
-        .where(eq(schema.denialWindow.minute, minute))
+        .where(
+          and(
+            eq(schema.denialWindow.minute, minute),
+            sql`${schema.denialWindow.key} NOT GLOB 'overflow:*'`
+          )
+        )
         .get()?.count ?? 0
     );
   }

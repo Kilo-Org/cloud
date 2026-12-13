@@ -22,9 +22,13 @@ import {
 } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
-import { authorityForBoundRow, browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import {
+  authorityForBoundRow,
+  browserSessionSatisfiesOrgSso,
+  originalConnectionLive,
+} from '../subjects/selected-sso';
 
 type WorktreeRequest = z.output<typeof WorktreeGrantRequestSchema>;
 type Destination = z.output<typeof WorktreeGrantDestinationSchema>;
@@ -38,7 +42,8 @@ async function browserDeadline(
   id: string,
   issuedAt: string | Date,
   kid: string,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ) {
   const issued = sql`${issuedAt instanceof Date ? issuedAt.toISOString() : issuedAt}::timestamptz`;
   const session = browserSessions;
@@ -85,6 +90,15 @@ async function browserDeadline(
     !browserSessionSatisfiesOrgSso(authorityForBoundRow(orgId, authority), source)
   )
     return undefined;
+  // The parent session's original WorkOS connection must still be live, whatever the
+  // organization's SSO policy: a disabled or rotated connection ends derived grants from it.
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: source.ssoConnectionId,
+      organization: source.ssoOrganizationId,
+    })
+  )
+    return undefined;
   return source.deadline;
 }
 
@@ -123,7 +137,8 @@ export function worktreeGrant(
   input: Exclude<WorktreeRequest, { action: 'revoke' }>,
   destination: Destination,
   source: Admission | null,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ) {
   return store.transaction(async tx => {
     const { action, binding } = input;
@@ -148,7 +163,8 @@ export function worktreeGrant(
         source.id,
         source.issuedAt,
         source.kid,
-        authority
+        authority,
+        sessionSso
       );
       if (deadline === undefined) return null;
       const {
@@ -199,7 +215,8 @@ export function worktreeGrant(
         stored.browser_session_id,
         stored.subjectIssuedAt,
         stored.subjectKid,
-        authority
+        authority,
+        sessionSso
       )) === undefined
     )
       return null;
@@ -239,7 +256,9 @@ export function sidebarGrant(
   input: SidebarRequest,
   source: Admission | undefined,
   authority: OrgAuthorityAnswer | null,
-  proofKid?: string
+  proofKid?: string,
+  proofIssuedAt?: number,
+  sessionSso?: OrgAuthority | null
 ) {
   return store.transaction(async tx => {
     const { action, parent } = input;
@@ -271,7 +290,8 @@ export function sidebarGrant(
         source.id,
         source.issuedAt,
         source.kid,
-        authority
+        authority,
+        sessionSso
       );
       if (deadline === undefined) return null;
       const cutoff = sql`to_timestamp(${parent.deadline}::double precision)`;
@@ -353,13 +373,18 @@ export function sidebarGrant(
             stored.browserSessionId,
             stored.subjectIssuedAt,
             stored.subjectKid,
-            authority
+            authority,
+            sessionSso
           )) !== undefined,
       };
     }
     if (stored === undefined) return null;
     if (action === 'verify') {
-      if (proofKid === undefined) return null;
+      if (proofKid === undefined || proofIssuedAt === undefined) return null;
+      // The proof must not predate the live parent renewal (or, through it, the subject
+      // cut-off the renewal passed): an unexpired proof from before a renewal is refused
+      // even though the renewed parent itself is live.
+      if (proofIssuedAt < Math.floor(Date.parse(stored.subjectIssuedAt) / 1000)) return null;
       const [revokedKid] = await tx
         .select({ kid: runtimeDelegationRevokedKeys.kid })
         .from(runtimeDelegationRevokedKeys)
@@ -377,7 +402,8 @@ export function sidebarGrant(
         stored.browserSessionId,
         stored.subjectIssuedAt,
         stored.subjectKid,
-        authority
+        authority,
+        sessionSso
       )) === undefined
     )
       return null;

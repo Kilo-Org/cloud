@@ -21,10 +21,17 @@ const CHECKPOINT_KEYS_CACHE_TTL_MS = 60_000;
 type CheckpointKeysCache = { keys: CheckpointPublicKeys; cachedAt: number };
 
 let checkpointKeysCache: CheckpointKeysCache | null = null;
+/** One in-flight cold fill, shared by concurrent misses instead of one DO read per request. */
+let checkpointKeysFill: Promise<CheckpointPublicKeys> | null = null;
+/** A failed fill is not retried against the DO for this long; a stale copy still serves. */
+let checkpointKeysFailedAt = 0;
+const CHECKPOINT_KEYS_RETRY_MS = 5_000;
 
 /** The cache is module state, so tests that store a different key reset it first. */
 export function resetCheckpointKeysCacheForTest(): void {
   checkpointKeysCache = null;
+  checkpointKeysFill = null;
+  checkpointKeysFailedAt = 0;
 }
 
 /** Ages the cached copy, so a test can prove the response headers shrink as it ages. */
@@ -39,11 +46,36 @@ export function ageCheckpointKeysCacheForTest(byMs: number): void {
  */
 async function checkpointPublicKeys(env: Env): Promise<CheckpointKeysCache> {
   const cached = checkpointKeysCache;
-  if (cached !== null && Date.now() - cached.cachedAt < CHECKPOINT_KEYS_CACHE_TTL_MS) return cached;
-  const keys = await getSignerDOStub(env).publicKeys();
-  const stored: CheckpointKeysCache = { keys, cachedAt: Date.now() };
-  checkpointKeysCache = stored;
-  return stored;
+  const now = Date.now();
+  if (cached !== null && now - cached.cachedAt < CHECKPOINT_KEYS_CACHE_TTL_MS) return cached;
+  if (
+    cached !== null &&
+    checkpointKeysFill === null &&
+    now - checkpointKeysFailedAt < CHECKPOINT_KEYS_RETRY_MS
+  ) {
+    // A recent refresh just failed: serve the stale immutable copy rather than stampeding the DO.
+    return cached;
+  }
+  checkpointKeysFill ??= (async () => {
+    try {
+      const keys = await getSignerDOStub(env).publicKeys();
+      checkpointKeysCache = { keys, cachedAt: Date.now() };
+      checkpointKeysFailedAt = 0;
+      return keys;
+    } catch (error) {
+      checkpointKeysFailedAt = Date.now();
+      throw error;
+    } finally {
+      checkpointKeysFill = null;
+    }
+  })();
+  try {
+    const keys = await checkpointKeysFill;
+    return checkpointKeysCache ?? { keys, cachedAt: Date.now() };
+  } catch (error) {
+    if (checkpointKeysCache !== null) return checkpointKeysCache;
+    throw error;
+  }
 }
 
 export default {

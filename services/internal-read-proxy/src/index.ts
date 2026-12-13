@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES,
+  INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
@@ -275,14 +276,12 @@ export async function handleRequest(
     ) {
       return manageResponse({ status: 'identity_rejected' });
     }
-    authDeps.verifier.warm({ waitUntil });
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
     }
-    if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensMint) {
-      prefetchWebEligibilityToken(env, waitUntil);
-    }
+    // No verifier warm / eligibility prefetch yet: STS workload authentication runs first
+    // inside verifyManageRequest, and only an authorized mint may warm Web eligibility.
     const auth = await verifyManageRequest(request, authDeps.verifier, waitUntil);
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
@@ -300,6 +299,7 @@ export async function handleRequest(
       if (!isInternalReadProxyServiceEnabled(parsed.data.service)) {
         return manageResponse({ status: 'forbidden', reason: 'service_not_enabled' });
       }
+      prefetchWebEligibilityToken(env, waitUntil);
       const eligibility = await authDeps.checkWebEligibility(subject, waitUntil);
       if (!eligibility.ok) {
         const retryAfterSeconds = eligibility.retryAfterSeconds ?? 15;
@@ -352,7 +352,13 @@ export async function handleRequest(
       const results = await fanOutLedgers(
         targetServices(parsed.data.service),
         async (service): Promise<InternalReadProxyManageResult> =>
-          await plainRpcResult(tokenLedgerStub(env, config, service).list({ subject, service }))
+          await plainRpcResult(
+            tokenLedgerStub(env, config, service).list({
+              subject,
+              service,
+              ...(parsed.data.limit === undefined ? {} : { limit: parsed.data.limit }),
+            })
+          )
       );
       if (results === null) return manageResponse(LEDGER_UNAVAILABLE);
       const tokens: InternalReadProxyTokenSummary[] = [];
@@ -361,7 +367,10 @@ export async function handleRequest(
         tokens.push(...result.tokens);
       }
       tokens.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-      return manageResponse({ status: 'listed', tokens });
+      return manageResponse({
+        status: 'listed',
+        tokens: tokens.slice(0, parsed.data.limit ?? INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY),
+      });
     }
     if (url.pathname === INTERNAL_READ_PROXY_PATHS.tokensRevoke) {
       const parsed = InternalReadProxyRevokeRequestSchema.safeParse(bodyRead.value);
@@ -408,7 +417,6 @@ export async function handleRequest(
     if (extractBearer(request, 'authorization') === null) {
       return manageResponse({ status: 'identity_rejected' });
     }
-    authDeps.verifier.warm({ waitUntil, issuers: 'sts' });
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
@@ -427,6 +435,7 @@ export async function handleRequest(
           : { status: 'identity_rejected' };
       return jsonResponse(body, manageHttpStatus(body), auth.retryAfterSeconds);
     }
+    authDeps.verifier.warm({ waitUntil, issuers: 'sts' });
     const parsed = InternalReadProxyRevokeSubjectRequestSchema.safeParse(bodyRead.value);
     if (!parsed.success) {
       return invalidRequest('invalid revoke-subject request');
@@ -561,7 +570,10 @@ export async function handleRequest(
               ledger.releaseConcurrencyLease({
                 subject: authToken.subject,
                 leaseId: lease.leaseId,
-                ...(outcomeEvent === null ? {} : { service, outcomeEvent, ...clock }),
+                service,
+                tokenId: authToken.tokenId,
+                permissionGeneration: authToken.permissionGeneration,
+                ...(outcomeEvent === null ? {} : { outcomeEvent, ...clock }),
               })
             );
           } catch (error) {
@@ -687,9 +699,8 @@ export async function handleRequest(
 
     // Cold token, rate-limited hint, or a refused warm preparation: validate token liveness
     // and consume a rate slot before responding (including on authority denial or outage).
-    if (preparation === undefined && liveCachedMeta === undefined) {
-      prefetchWebEligibilityToken(env, waitUntil);
-    }
+    // The eligibility-token prefetch is deferred until this lookup hits, so unknown digests
+    // never contend at the STS mint or the real ledger for eligibility work.
     let authToken: AuthenticateTokenOutcome;
     try {
       authToken = await plainRpcResult(ledger.authenticateAndConsumeRate(lookup));
@@ -699,6 +710,7 @@ export async function handleRequest(
     if (authToken.status === 'unauthorized') return unauthorized();
     if (authToken.status === 'rate_limited') return rateLimited(authToken);
 
+    prefetchWebEligibilityToken(env, waitUntil);
     if (preparation === undefined) {
       rememberTokenMeta(tokenHash, authToken);
       preparation = await prepareQuery(authToken);

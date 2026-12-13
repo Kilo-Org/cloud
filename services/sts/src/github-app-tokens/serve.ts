@@ -13,7 +13,7 @@ import {
 } from '../constants';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -120,7 +120,7 @@ export async function serveGithubAppToken(
   if (!parsed.success) return { status: 'invalid_request' };
   const policy = input.policies.get(config.environment, caller.workload);
   const grants = policy === null ? [] : githubAppTokenGrants(policy);
-  if (grants.length === 0) {
+  if (policy === null || grants.length === 0) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordGithubAppTokenDenial(env, config, caller, waitUntil, reason);
     return { status: 'denied', reason };
@@ -144,6 +144,7 @@ export async function serveGithubAppToken(
     call: async () =>
       await getGithubAppTokenStub(env, config).mint({
         environment: config.environment,
+        policyIdentityDigest: await policyIdentityDigest(policy),
         caller: auditCaller,
         grant: matched.grant,
         repositories: matched.repositories,

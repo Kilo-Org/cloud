@@ -150,6 +150,8 @@ import {
   inferRowlessAuthProviders,
 } from '@/lib/user';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
@@ -176,7 +178,6 @@ import {
 } from '@/lib/auth/uts-sign-out-everywhere';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   kilo_pass_issuances,
   kilo_pass_issuance_items,
@@ -871,17 +872,45 @@ export const adminRouter = createTRPCRouter({
               id: kilocode_users.id,
               google_user_email: kilocode_users.google_user_email,
             });
+        // The pepper rotation evicts local device sessions in the same
+        // transaction: a refresh credential minted under the old pepper must
+        // not survive the reset on this service.
+        let revokedDeviceSessionIds: string[] = [];
         const target = webAuthorityEnabled()
           ? await withWebAuthorityWriter(async tx => {
               const [updated] = await update(tx);
-              if (updated)
+              if (updated) {
+                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+                  stepUp: 'staff_api_reset',
+                  deviceSession: 'staff_pepper_rotation',
+                });
                 await enqueueUserAuthority(tx, input.userId, {
                   kind: 'revoke-api-credentials',
                   body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
                 });
+              }
               return updated;
             })
-          : (await update(db))[0];
+          : await db.transaction(async tx => {
+              const [updated] = await update(tx);
+              if (updated) {
+                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+                  stepUp: 'staff_api_reset',
+                  deviceSession: 'staff_pepper_rotation',
+                });
+                // Disabled-authority branch: enqueueing only advances the
+                // read-proxy generation for this event kind.
+                await enqueueUserAuthority(tx, input.userId, {
+                  kind: 'revoke-api-credentials',
+                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+                });
+              }
+              return updated;
+            });
+        for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+        if (revokedDeviceSessionIds.length > 0) {
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        }
 
         // The owner learns that support reset the token, never from where.
         if (target) {
@@ -2498,8 +2527,12 @@ export const adminRouter = createTRPCRouter({
               }
             }
             // The session pepper and API pepper rotated above, so every step-up
-            // proof bound to the old credentials is no longer usable.
-            await revokeStepUpProofs(target.id, 'role_change', tx);
+            // proof bound to the old credentials is no longer usable, and the
+            // local device sessions minted under them are evicted with it.
+            const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+              stepUp: 'role_change',
+              deviceSession: 'staff_pepper_rotation',
+            });
             await enqueueUserAuthority(
               tx,
               target.id,
@@ -2526,6 +2559,7 @@ export const adminRouter = createTRPCRouter({
               result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
               previous: adminRoleSnapshot(target),
               revokedReadProxyRow,
+              revokedDeviceSessionIds,
             };
           });
 
@@ -2541,6 +2575,14 @@ export const adminRouter = createTRPCRouter({
         }
         const revokedRow =
           'revokedReadProxyRow' in attempt ? attempt.revokedReadProxyRow : undefined;
+        const attemptRevokedSessions =
+          'revokedDeviceSessionIds' in attempt ? (attempt.revokedDeviceSessionIds ?? []) : [];
+        if (attempt.result.changed && attemptRevokedSessions.length > 0) {
+          for (const sessionId of attemptRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
         if (attempt.result.changed && revokedRow) {
           try {
             after(async () => {
@@ -2695,7 +2737,10 @@ export const adminRouter = createTRPCRouter({
               grantKind: 'emergency',
             });
           }
-          await revokeStepUpProofs(target.id, 'permission_change', tx);
+          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+            stepUp: 'permission_change',
+            deviceSession: 'staff_pepper_rotation',
+          });
           await enqueueUserAuthority(
             tx,
             target.id,
@@ -2744,8 +2789,17 @@ export const adminRouter = createTRPCRouter({
             result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
             audit: { notes, changes, previous: adminRoleSnapshot(target) },
             revokedReadProxyRow,
+            revokedDeviceSessionIds,
           };
         });
+        const outcomeRevokedSessions =
+          'revokedDeviceSessionIds' in outcome ? (outcome.revokedDeviceSessionIds ?? []) : [];
+        if (outcome.result.changed && outcomeRevokedSessions.length > 0) {
+          for (const sessionId of outcomeRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
         const revokedRow = outcome.revokedReadProxyRow;
         if (
           outcome.result.changed &&

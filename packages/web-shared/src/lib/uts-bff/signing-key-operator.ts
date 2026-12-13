@@ -9,6 +9,7 @@ import {
 import { z } from 'zod';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { postUtsStaffRequest } from './uts-staff-post';
+import { readBoundedAuthorityJson } from './web-authority-transport';
 
 /**
  * The Web caller of the UTS emergency signing-key removal (`POST /internal/keys/revoke-kid`,
@@ -61,7 +62,7 @@ export function createUtsSigningKeyOperator({
       if (posted.kind !== 'response') return { outcome: 'unavailable' };
       const { response } = posted;
       if (response.status === 200) {
-        const answer = RevokeKidAnswerSchema.safeParse(await response.json().catch(() => null));
+        const answer = RevokeKidAnswerSchema.safeParse(await readBoundedAuthorityJson(response));
         // A malformed or mismatched success proves nothing was confirmed for this key.
         if (!answer.success || answer.data.kid !== request.data.kid) {
           return { outcome: 'unavailable' };
@@ -69,7 +70,7 @@ export function createUtsSigningKeyOperator({
         return { outcome: 'revoked', answer: answer.data };
       }
       if (REFUSAL_STATUSES.has(response.status)) {
-        const body = ErrorBodySchema.safeParse(await response.json().catch(() => null));
+        const body = ErrorBodySchema.safeParse(await readBoundedAuthorityJson(response));
         return {
           outcome: 'refused',
           error: body.success ? body.data.error : 'refused',

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS } from '@kilocode/sts-contracts';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import type {
@@ -1550,6 +1551,10 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
   'admin.supportAccess.emergencyIssue': 'organizationId',
+  'admin.supportAccess.deny': 'grantId',
+  'admin.supportAccess.cancel': 'grantId',
+  'admin.supportAccess.revoke': 'grantId',
+  'admin.supportAccess.review': 'grantId',
   'codingPlans.adminReplaceInventoryCredential': 'inventoryKeyId',
   'codingPlans.adminReplaceRevocationCredential': 'inventoryKeyId',
   'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
@@ -1581,7 +1586,29 @@ type DerivedTarget = { kind: PrivilegedTargetKind; id: (input: unknown) => strin
 
 const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
   'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
+  'admin.bulkUserCredits.grantBulkCredits': { kind: 'none', id: bulkCreditsDigest },
 };
+
+/**
+ * Canonical digest of the exact validated bulk-credit fields: the normalized
+ * recipient set, the amount, and the expiry. A proof confirmed for one digest
+ * covers no other recipients, amount, or expiration.
+ */
+function bulkCreditsDigest(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const record = input as Record<string, unknown>;
+  const emails = record.emails;
+  const amountUsd = record.amountUsd;
+  if (!Array.isArray(emails) || typeof amountUsd !== 'number' || !Number.isFinite(amountUsd)) {
+    return null;
+  }
+  if (emails.some(email => typeof email !== 'string')) return null;
+  const expirationDate = typeof record.expirationDate === 'string' ? record.expirationDate : null;
+  const recipients = [...new Set(emails.map(email => (email as string).toLowerCase()))].sort();
+  return createHash('sha256')
+    .update(JSON.stringify({ emails: recipients, amountUsd, expirationDate }))
+    .digest('hex');
+}
 
 /**
  * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
@@ -1625,6 +1652,7 @@ export function derivedTargetForAdminProcedure(path: string): DerivedTarget | nu
  * account, so it binds under `none`: the proof names that note and no entity.
  */
 const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
+  grantId: 'none',
   userId: 'user',
   targetUserId: 'user',
   kilo_user_id: 'user',

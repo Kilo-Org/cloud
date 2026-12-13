@@ -42,11 +42,6 @@ function baseProxy(request: NextRequestWithAuth) {
     },
   });
 
-  if (request.nextUrl.pathname === '/auth/verify-magic-link') {
-    response.headers.set('Cache-Control', 'no-store');
-    response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
-  }
-
   let decodedPath = request.nextUrl.pathname;
   try {
     decodedPath = decodeURIComponent(decodedPath);
@@ -54,6 +49,14 @@ function baseProxy(request: NextRequestWithAuth) {
     // Keep the raw pathname when percent-encoding is malformed.
   }
   const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
+
+  // Every magic-link privacy header keys on the one normalized path, so a
+  // trailing-slash or percent-encoded spelling of the verification page gets
+  // the same treatment as the canonical one.
+  if (normalizedPath === '/auth/verify-magic-link') {
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
+  }
   const isUtsSelfContained = Boolean(UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath]);
   const isCallbackPath = /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath);
   if (!isUtsSelfContained && !isCallbackPath) {

@@ -2,6 +2,7 @@ import type { KeySetAges } from '@kilocode/uts-contracts';
 import type { Env, FeedConfig } from './env';
 import { serveKeySet } from './jwks';
 import {
+  encodedListForHash,
   hasHeldList,
   serveHead,
   serveList,
@@ -26,6 +27,8 @@ export type BootstrapRead =
       /** The signers whose keys this set carries no fresh answer for; empty when complete. */
       incompleteSigners: number[];
       list: Uint8Array<ArrayBuffer>;
+      /** The list's base64url encoding, cached by its verified hash in this isolate. */
+      listEncoded?: string;
     }
   | FeedUnavailable
   | { status: 'misconfigured' };
@@ -34,7 +37,8 @@ export async function serveBootstrap(
   env: Env,
   config: FeedConfig,
   ctx: ExecutionContext,
-  https?: HttpsReadOptions
+  https?: HttpsReadOptions,
+  owner?: string
 ): Promise<BootstrapRead> {
   const keySetPromise = serveKeySet(env.UTS_MINT, config.environment, ctx);
   keySetPromise.catch(() => undefined);
@@ -44,7 +48,10 @@ export async function serveBootstrap(
   // data-center cache, with no redundant multi-megabyte list RPC. When the mint Worker sends
   // the list, `serveHead` verifies it against the head's hash and caches it; a mint Worker
   // that sends no list, or a list whose hash did not match, falls back to `serveList` below.
-  const head = await serveHead(env.UTS_FEED_READS, config, ctx, https, { list: !hasHeldList() });
+  const head = await serveHead(env.UTS_FEED_READS, config, ctx, https, {
+    list: !hasHeldList(),
+    owner: https?.workload ?? owner,
+  });
   // The list needs only the head's hash: fetch it in parallel with the key-set read instead of
   // waiting serially behind slow signer objects on a cold start. A verified list that arrived
   // with the head stands in for that fetch.
@@ -52,7 +59,7 @@ export async function serveBootstrap(
     head.status === 'ok' && head.listBytes !== undefined
       ? Promise.resolve({ status: 'ok' as const, bytes: head.listBytes })
       : head.status === 'ok'
-        ? serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https)
+        ? serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https, owner)
         : Promise.resolve(null);
   listPromise.catch(() => undefined);
   const keySet = await keySetPromise;
@@ -76,5 +83,6 @@ export async function serveBootstrap(
     headIssuedAt: head.issuedAt,
     incompleteSigners: keySet.incompleteSigners,
     list: list.bytes,
+    listEncoded: encodedListForHash(head.listHash, list.bytes),
   };
 }

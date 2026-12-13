@@ -83,7 +83,9 @@ type RunAdmittedQueryInput = {
   lease: { expiresAtMs: number; admittedRecorded?: true };
   dispatch: PreparedDispatch;
   recordAudit: (event: AuditEvent) => Promise<void>;
-  releaseLease: (outcomeEvent: AuditEvent | null) => Promise<{ outcomeRecorded: boolean }>;
+  releaseLease: (
+    outcomeEvent: AuditEvent | null
+  ) => Promise<{ outcomeRecorded: boolean; live?: boolean }>;
 };
 
 async function execute(
@@ -106,26 +108,32 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
   const { config, service, operation, actor, auditTokenId, lease, dispatch } = input;
   const attributes = { service, tokenId: auditTokenId, operation };
   let released = false;
-  const auditAndRelease = async (event: AuditEvent | null): Promise<boolean> => {
+  const auditAndRelease = async (
+    event: AuditEvent | null
+  ): Promise<{ auditOk: boolean; deliver: boolean }> => {
     released = true;
+    let live: boolean | undefined;
     try {
-      if ((await input.releaseLease(event)).outcomeRecorded) return true;
+      const releasedLease = await input.releaseLease(event);
+      live = releasedLease.live;
+      if (releasedLease.outcomeRecorded) return { auditOk: true, deliver: live !== false };
     } catch {
       // The lease expires on its own; a required outcome still needs a durable fallback write.
     }
-    if (event === null) return true;
+    if (event === null) return { auditOk: true, deliver: live !== false };
     try {
       await input.recordAudit(event);
     } catch {
-      return false;
+      return { auditOk: false, deliver: false };
     }
-    // Release the concurrency slot only after the fallback outcome audit is durable.
+    // Release the concurrency slot only after the fallback outcome audit is durable, and
+    // re-check liveness there: uncertainty on the fallback path refuses delivery.
     try {
-      await input.releaseLease(null);
+      const followUp = await input.releaseLease(null);
+      return { auditOk: true, deliver: followUp.live !== false };
     } catch {
-      // Bounded by lease TTL if the follow-up release RPC fails.
+      return { auditOk: true, deliver: false };
     }
-    return true;
   };
 
   try {
@@ -160,7 +168,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
 
     // The executor keeps only the encoded body and small audit/HTTP fields.
     const output = await execute(dispatch.executor, lease.expiresAtMs);
-    const auditOk = await auditAndRelease(
+    const { auditOk, deliver } = await auditAndRelease(
       buildQueryAuditEvent(
         config,
         output.status === 'ok'
@@ -182,6 +190,11 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
         }
       )
     );
+    // A token revoked (or generation-fenced) while the query ran loses its output even
+    // though the outcome audit is durable.
+    if (auditOk && output.status === 'ok' && !deliver) {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
     return auditOk
       ? serviceResponse(output)
       : jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);

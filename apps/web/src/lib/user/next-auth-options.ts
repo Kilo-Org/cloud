@@ -51,7 +51,7 @@ import {
 import { secondsInDay } from 'date-fns/constants';
 import type { AdapterUser } from 'next-auth/adapters';
 import assert from 'node:assert';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import type { User } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
@@ -115,6 +115,7 @@ import {
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
   markOpenAiChatGptNotEligible,
+  openAiChatGptPersonalOwner,
   openAiChatGptSharedServicesOwner,
   saveOpenAiChatGptConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
@@ -232,6 +233,8 @@ export function parseWorkOsProfile(profile: {
   email: string;
   first_name?: string | null;
   last_name?: string | null;
+  organization_id?: string | null;
+  connection_id?: string | null;
   raw_attributes?: Record<string, unknown> | null;
 }) {
   const fullName = [
@@ -248,12 +251,29 @@ export function parseWorkOsProfile(profile: {
         ? rawAttributes.displayName
         : '';
   const picture = typeof rawAttributes.picture === 'string' ? rawAttributes.picture : null;
+  // The authenticated WorkOS organization and connection ride along: SSO
+  // settlement binds local authority to the sign-in's connection, never to
+  // the asserted mailbox alone.
+  const organizationId =
+    typeof profile.organization_id === 'string' && profile.organization_id
+      ? profile.organization_id
+      : typeof rawAttributes.organization_id === 'string' && rawAttributes.organization_id
+        ? rawAttributes.organization_id
+        : null;
+  const connectionId =
+    typeof profile.connection_id === 'string' && profile.connection_id
+      ? profile.connection_id
+      : typeof rawAttributes.connection_id === 'string' && rawAttributes.connection_id
+        ? rawAttributes.connection_id
+        : null;
 
   return {
     id: profile.id,
     name: preferredProfileDisplayName(rawName, fullName, profile.email),
     email: profile.email,
     image: picture,
+    organization_id: organizationId,
+    connection_id: connectionId,
   };
 }
 
@@ -384,15 +404,11 @@ async function persistOpenAiChatGptConnection(
     if (!isOpenAiTokenSharingGrant(account)) return;
 
     const email = (profile as { email?: unknown } | undefined)?.email;
-    const extendedProfile = profile as ExtendedProfile | undefined;
-    const organizationId = extendedProfile?.openAiChatGptOrganizationId;
-    // A shared-services link stores the organization's single row instead of the
-    // linking person's own connection.
-    const owner: OpenAiChatGptOwner =
-      scopedOwner ??
-      (organizationId && extendedProfile?.openAiChatGptSharedServices === true
-        ? openAiChatGptSharedServicesOwner(organizationId)
-        : { kiloUserId: userId, organizationId: organizationId ?? null });
+    // The owner is server-derived only: an ordinary sign-in always writes the
+    // personal row, and an organization-scoped connect passes the owner its
+    // link authorization and live membership recheck established. Provider
+    // profile fields never select a shared or organization row.
+    const owner: OpenAiChatGptOwner = scopedOwner ?? openAiChatGptPersonalOwner(userId);
     const { credentialKeyId } = await saveOpenAiChatGptConnection(
       owner,
       {
@@ -684,10 +700,28 @@ function createFakeAccountInfo(
 function createSSOAccountInfo(
   account: Account,
   user: NextUser | AdapterUser,
-  _profile: Profile | undefined
+  profile: Profile | undefined
 ): CreateOrUpdateUserArgs | null {
   if (account.provider !== 'workos') return null;
   assert(user.email, 'User email is required for SSO auth');
+
+  const rawProfile = profile as { organization_id?: unknown; connection_id?: unknown } | undefined;
+  const profileWithIds = user as unknown as {
+    organization_id?: unknown;
+    connection_id?: unknown;
+  };
+  const organizationId =
+    typeof rawProfile?.organization_id === 'string' && rawProfile.organization_id
+      ? rawProfile.organization_id
+      : typeof profileWithIds.organization_id === 'string' && profileWithIds.organization_id
+        ? profileWithIds.organization_id
+        : null;
+  const connectionId =
+    typeof rawProfile?.connection_id === 'string' && rawProfile.connection_id
+      ? rawProfile.connection_id
+      : typeof profileWithIds.connection_id === 'string' && profileWithIds.connection_id
+        ? profileWithIds.connection_id
+        : null;
 
   return {
     google_user_email: user.email,
@@ -697,6 +731,8 @@ function createSSOAccountInfo(
     provider: account.provider,
     provider_account_id: account.providerAccountId,
     display_name: null, // WorkOS SSO does not provide an upstream IdP profile URL
+    organization_id: organizationId,
+    connection_id: connectionId,
   };
 }
 
@@ -1086,9 +1122,6 @@ export async function getImpactTrackingContextFromAuthFlow(requestHeaders?: Head
 
 type ExtendedProfile = Profile & {
   isNewUser?: boolean; // Add isNewUser to the user type
-  openAiChatGptOrganizationId?: string;
-  /** Set when the authorization connected the organization's shared services. */
-  openAiChatGptSharedServices?: boolean;
 };
 
 const posthogClient = PostHogClient();
@@ -1676,6 +1709,20 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               };
             }
           }
+          // Flag-off (non-scoped) organization OpenAI connects re-authorize live
+          // membership here, before any provider-link or connection write below:
+          // the link start's authorization can be revoked during the consent
+          // round-trip, and a committed link must not precede the refusal.
+          if (!scopedOpenAi && account.provider === 'openai' && linkingSession.organizationId) {
+            const allowed = await ensureMemberOrganizationAccess(
+              linkingPrincipal,
+              linkingSession.organizationId,
+              linkingSession.chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
+            ).catch(() => null);
+            if (allowed === null) {
+              return openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
+            }
+          }
         }
         if (account.provider === 'claude' && !isAccountLinking) {
           const claims = claudeEmailClaimSchema.safeParse(profile);
@@ -1791,23 +1838,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
           decision = { outcome: 'deferred' };
           return continuation;
-        }
-
-        // The linking session is consumed here, so it carries the organization
-        // through to the jwt callback on the profile, the same way `isNewUser`
-        // travels. Only an OpenAI link stores an organization-scoped
-        // connection, so the session must have targeted OpenAI.
-        if (
-          !scopedOpenAi &&
-          account.provider === 'openai' &&
-          linkingSession?.targetProvider === 'openai' &&
-          linkingSession.organizationId &&
-          profile
-        ) {
-          (profile as ExtendedProfile).openAiChatGptOrganizationId = linkingSession.organizationId;
-          if (linkingSession.chatGptScope === 'shared_services') {
-            (profile as ExtendedProfile).openAiChatGptSharedServices = true;
-          }
         }
 
         // if a user's email domain matches any organization's SSO domain and they are not logging in with SSO, force them to use SSO immediately
@@ -1993,6 +2023,20 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             ? githubCallbackProvesEmail.bind(null, account, accountInfo.google_user_email)
             : undefined;
         const autoLinkToExistingUser = isEmailAuth || isFakeLogin || oauthProvesEmailOwnership;
+        // Mailbox-control attestation for the settlement boundary: a new
+        // account may reserve its primary email only on verified control.
+        // Existing stable-subject links never consult it. GitHub has no
+        // profile claim, so a brand-new GitHub sign-in proves ownership from
+        // the emails API here; collisions keep the lazy proof below.
+        accountInfo.email_verified =
+          autoLinkToExistingUser ||
+          (account.provider === 'github' &&
+          !isAccountLinking &&
+          !existingUser &&
+          !existingProviderOwnerId &&
+          githubEmailProof !== undefined
+            ? await githubEmailProof()
+            : false);
         if (isAccountLinking) {
           logImpactReferralDebug('Auth flow skipped Impact tracking context extraction', {
             provider: accountInfo.provider,
@@ -2131,7 +2175,18 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (isAccountLinking) {
           if (account.provider === 'openai' && account.access_token) {
             if (!scopedOpenAi) {
-              await persistOpenAiChatGptConnection(result.user.id, account, profile);
+              // Server-derived owner from the link authorization (live membership
+              // rechecked above, shared-services role rechecked below in the
+              // sign-in path), never from provider profile fields. A personal
+              // link carries no organization and writes the personal row.
+              const { organizationId, chatGptScope } = linkingSession ?? {};
+              const owner =
+                organizationId && chatGptScope === 'shared_services'
+                  ? openAiChatGptSharedServicesOwner(organizationId)
+                  : organizationId
+                    ? { kiloUserId: result.user.id, organizationId }
+                    : openAiChatGptPersonalOwner(result.user.id);
+              await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
             } else if (openAiLink?.kind === 'connect' && linkingSession) {
               const { organizationId, chatGptScope } = linkingSession;
               const owner =
@@ -2161,7 +2216,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         }
         decision = { outcome: 'success' };
         return true;
-      } catch (error) {
+      } catch {
         if (scopedOpenAi) {
           warnInSentry('Scoped ChatGPT callback failed');
           const redirect = redirectUrlForCode('UNKNOWN-ERROR');
@@ -2169,27 +2224,25 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           return redirect;
         }
         const operation = isAccountLinking ? 'account_linking' : 'user_creation';
-        console.error(`[AUTH][${operation}] Unexpected error:`, error);
-        captureException(error, {
+        // Diagnostics carry fixed codes and the provider name only: raw
+        // errors and the linking objects can hold emails, names, and
+        // provider subject ids outside the sanitized audit path.
+        console.error(`[AUTH][${operation}] Unexpected error`);
+        captureException(new Error(`${operation} callback failed`), {
           tags: {
             operation,
             provider: accountInfo?.provider,
           },
           extra: {
-            ...accountInfo,
             isAccountLinking,
-            linkingSession,
           },
         });
         if (accountInfo)
           posthogClient.capture({
-            distinctId: accountInfo.google_user_email,
+            distinctId: createHash('sha256').update(accountInfo.google_user_email).digest('hex'),
             event: operation + '_failed',
             properties: {
-              error: error instanceof Error ? error.message : String(error),
-              email: accountInfo.google_user_email,
-              name: accountInfo.google_user_name,
-              hosted_domain: accountInfo.hosted_domain,
+              errorCode: 'unexpected_error',
               isAccountLinking,
             },
           });
@@ -2303,15 +2356,14 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         }
       } catch (error) {
         if (account) await discardUtsAuthHandoff(utsAuthReceiptHandoffId(account));
-        captureException(error, {
+        captureException(new Error('user_sync_jwt failed'), {
           tags: {
             operation: 'user_sync_jwt',
             provider: accountInfo?.provider,
           },
-          extra: accountInfo,
         });
 
-        console.error('Failed to create or update user JWT:', error);
+        console.error('Failed to create or update user JWT');
         // A sign-in the signIn callback accepted ends here without a session.
         if (account) {
           await recordSessionIssued(

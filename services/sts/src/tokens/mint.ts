@@ -1,4 +1,5 @@
 import {
+  MAX_AUDIENCES_PER_MINT,
   MintRequestSchema,
   STS_SCOPE_REGISTRY,
   isRegisteredStsScope,
@@ -18,7 +19,7 @@ import {
 import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
@@ -115,16 +116,31 @@ export async function serveMint(
     authority: MintAuthority;
   }
 ): Promise<MintResult> {
-  const { caller, waitUntil, authority } = input;
-  const parsed = MintRequestSchema.safeParse(input.request);
+  const { caller, request, waitUntil, authority } = input;
+  if (typeof request !== 'object' || request === null || !('tokens' in request)) {
+    return { status: 'invalid_request' };
+  }
+  const { tokens: entries } = request;
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > MAX_AUDIENCES_PER_MINT) {
+    return { status: 'invalid_request' };
+  }
+  const boundedEntries: readonly unknown[] = entries;
+  for (const entry of boundedEntries) {
+    if (
+      typeof entry !== 'object' ||
+      entry === null ||
+      !('audience' in entry) ||
+      typeof entry.audience !== 'string' ||
+      entry.audience.length > DENIAL_FIELD_MAX_LENGTH ||
+      !('scope' in entry) ||
+      typeof entry.scope !== 'string' ||
+      entry.scope.length > DENIAL_FIELD_MAX_LENGTH
+    ) {
+      return { status: 'invalid_request' };
+    }
+  }
+  const parsed = MintRequestSchema.safeParse(request);
   if (!parsed.success) return { status: 'invalid_request' };
-  // Longer than a denial row holds; no policy grants one that long. Refused whole, before any
-  // denial is recorded.
-  const oversized = parsed.data.tokens.some(
-    ({ audience, scope }) =>
-      audience.length > DENIAL_FIELD_MAX_LENGTH || scope.length > DENIAL_FIELD_MAX_LENGTH
-  );
-  if (oversized) return { status: 'invalid_request' };
 
   const policy = authority.policies.get(config.environment, caller.workload);
   const expiring =
@@ -138,7 +154,7 @@ export async function serveMint(
 
   let signed = new Map<string, IssuedToken>();
   let signerElapsedMs = 0;
-  if (allowed.length > 0) {
+  if (policy !== null && allowed.length > 0) {
     const rateLimit = authority.mintRateLimit?.limit ?? DEFAULT_MINT_RATE_LIMIT;
     const rateWindowMs = authority.mintRateLimit?.windowMs ?? DEFAULT_MINT_RATE_WINDOW_MS;
     if (
@@ -159,6 +175,7 @@ export async function serveMint(
         await getTokenSignerStub(env, config, shard).mint({
           environment: config.environment,
           workload: caller.workload,
+          policyIdentityDigest: await policyIdentityDigest(policy),
           identity: caller.identity,
           attestationExp: caller.attestationExp,
           request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },

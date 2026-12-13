@@ -143,6 +143,8 @@ describe('github-app-token grant schema', () => {
     'organization_custom_org_roles',
     'environments',
     'organization_self_hosted_runners',
+    'organization_hooks',
+    'repository_hooks',
   ])('refuses %s at write, which can outlive the token', name => {
     expect(
       problems(

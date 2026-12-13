@@ -292,4 +292,19 @@ describe('uts.mint_bot_token', () => {
     expect(rows).toEqual([{ status: 'active' }]);
     expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
   });
+
+  it('refuses a bot whose durable accounts.revoked_before cutoff stands, status still active (FIX-24)', async () => {
+    const accountId = await insertBot();
+    authorityFixture.member(accountId, ORG);
+    expect((await store.mint(input(accountId))).outcome).toBe('issued');
+    // No feed revocation row: the durable cutoff alone must refuse minting forever,
+    // even though the subject revocation kept the account status `active`.
+    await owner.query('UPDATE uts.accounts SET revoked_before = now() WHERE id = $1', [accountId]);
+    const { rows } = await owner.query<{ status: string }>(
+      'SELECT status::text FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
+    expect(rows).toEqual([{ status: 'active' }]);
+    expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
+  });
 });

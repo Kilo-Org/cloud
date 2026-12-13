@@ -107,6 +107,12 @@ export async function handleDiscordStream(
         if (!input.success) return oauthError('invalid_request', 400);
         const { ticket, runId } = input.data;
         const hash = byteaParameter(await sha256(ticket));
+        // A ticket no run holds refuses here, before any authority read or second
+        // transaction: garbage public tickets cost one bounded lookup, nothing more.
+        const knownRun = await withIdentityStore(connection, ctx, store =>
+          store.drizzle(db => discordRunIdOf(db, { ticketHash: hash, runId }))
+        );
+        if (knownRun === null) return invalid();
         const authority = await runAuthority(connection, ctx, ports, db =>
           discordRunIdOf(db, { ticketHash: hash, runId })
         );

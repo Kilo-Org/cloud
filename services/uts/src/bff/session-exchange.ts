@@ -5,12 +5,13 @@ import type { UtsDb } from '../db/client';
 import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
+  originalConnectionLive,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
@@ -107,7 +108,8 @@ async function accountStanding(
 export async function exchangeWebCode(
   tx: UtsDb,
   input: WebCodeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<WebCodeResult> {
   const codeHash = byteaParameter(input.codeHash);
   const handleHash = byteaParameter(input.handleHash);
@@ -209,6 +211,15 @@ export async function exchangeWebCode(
   if (!browserSessionSatisfiesOrgSso(authority, session)) {
     return { outcome: 'invalid_grant' };
   }
+  // The session's original WorkOS connection must still be live, whatever the code's
+  // organization policy: a disabled or rotated connection ends admissions from it.
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: session.ssoConnectionId,
+      organization: session.ssoOrganizationId,
+    })
+  )
+    return { outcome: 'invalid_grant' };
   if (!roleAllowsScopes(chosen.scopes, orgAuthorityRole(authority))) {
     return { outcome: 'invalid_scope' };
   }

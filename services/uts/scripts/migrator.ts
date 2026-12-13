@@ -54,6 +54,17 @@ export class MigrationLockTimeoutError extends Error {
   override name = 'MigrationLockTimeoutError';
 }
 
+/**
+ * Refuses a write once the approved window has ended. Rechecked immediately before the first
+ * write and before each migration transaction, so a long lock wait, main check, or earlier
+ * migration cannot carry later writes past the deadline the operator approved.
+ */
+function assertWithinWindow(deadline: number | undefined): void {
+  if (deadline !== undefined && Date.now() >= deadline) {
+    throw new MigrationStateError('The migration window has ended');
+  }
+}
+
 /** Takes the migration lock, waiting for it at most until `deadline` (epoch milliseconds). */
 async function takeLock(client: pg.Client, deadline: number | undefined): Promise<void> {
   if (deadline === undefined) {
@@ -298,6 +309,7 @@ export async function applyMigrations(
     if (!approved || pending.length === 0) {
       return { alreadyApplied, applied: [] };
     }
+    assertWithinWindow(lockDeadline);
 
     if (migrations.some(({ name }) => name.endsWith(BASELINE_MARKER))) {
       await assertOwnerDefaults(client, alreadyApplied.includes('0001_identity.sql'));
@@ -319,8 +331,10 @@ export async function applyMigrations(
       );
     }
     for (const migration of pending) {
+      assertWithinWindow(lockDeadline);
       await client.query('BEGIN');
       try {
+        assertWithinWindow(lockDeadline);
         if (migration.name.startsWith('drizzle/')) {
           await applyDrizzleMigration(client, migration.sql);
         } else {

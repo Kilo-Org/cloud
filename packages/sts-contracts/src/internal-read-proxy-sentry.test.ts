@@ -17,7 +17,7 @@ describe('Sentry request contracts', () => {
     expect(SentryProjectsListRequestSchema.parse({ cursor: '0:100:0' })).toEqual({
       cursor: '0:100:0',
     });
-    const issues = { project: 'my-app_v2', query: '', statsPeriod: '90d', limit: 100 };
+    const issues = { project: 'web_app', query: '', statsPeriod: '90d', limit: 100 };
     expect(SentryIssuesListRequestSchema.parse(issues)).toEqual(issues);
     expect(SentryIssuesGetRequestSchema.parse({ issueId: '00000000000000000042' })).toEqual({
       issueId: '00000000000000000042',
@@ -32,15 +32,13 @@ describe('Sentry request contracts', () => {
       issueId: '42',
       limit: 1,
     });
-    expect(SentryEventsGetRequestSchema.parse({ project: 'my-app', eventId })).toEqual({
-      project: 'my-app',
+    expect(SentryEventsGetRequestSchema.parse({ project: 'web', eventId })).toEqual({
+      project: 'web',
       eventId,
     });
-    for (const project of ['_web', '-web', 'a'.repeat(100)]) {
-      expect(SentryEventsGetRequestSchema.parse({ project, eventId })).toEqual({
-        project,
-        eventId,
-      });
+    // Only server-allowlisted slugs parse; any other caller-chosen slug is refused.
+    for (const project of ['_web', '-web', 'a'.repeat(100), 'my-app', 'other']) {
+      expect(SentryEventsGetRequestSchema.safeParse({ project, eventId }).success).toBe(false);
     }
   });
 

@@ -21,7 +21,7 @@ import { getBundleStub, getSecretCrudStub } from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
-import type { PolicyIndex } from './policy/load';
+import { policyIdentityDigest, type PolicyIndex } from './policy/load';
 import { callWithDeadline } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 
@@ -216,7 +216,7 @@ export async function serveWorkerCall(
       retryAfterSeconds: BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
     };
   }
-  return await serveBundle(env, config, caller, parsed.data, { channel });
+  return await serveBundle(env, config, caller, parsed.data, { channel, policies });
 }
 
 /**
@@ -239,19 +239,20 @@ export async function serveBundle(
     channel: BundleChannel;
     deadlineMs?: number;
     run?: GithubRun | null;
+    policies?: PolicyIndex;
   }
 ): Promise<BundleResult> {
   const started = performance.now();
-  const outcome = await callWithDeadline(
-    async () =>
-      await getBundleStub(env, config, workload).getBundle(
-        workload,
-        config.environment,
-        request,
-        options.run ?? null
-      ),
-    options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
-  );
+  const outcome = await callWithDeadline(async () => {
+    const policy = (options.policies ?? policyIndex).get(config.environment, workload);
+    return await getBundleStub(env, config, workload).getBundle(
+      workload,
+      config.environment,
+      request,
+      options.run ?? null,
+      policy === null ? undefined : await policyIdentityDigest(policy)
+    );
+  }, options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS);
   if (outcome.status === 'answered') return outcome.value;
   const elapsedMs = Math.round(performance.now() - started);
   if (outcome.status === 'failed') {

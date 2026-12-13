@@ -96,6 +96,55 @@ describe('identity-store migrations', () => {
     await expect(applyMigrations(admin, withInserted)).rejects.toThrow(/sorts before/);
   });
 
+  it('refuses to write once the approved window has ended, before the first migration', async () => {
+    const admin = await db.connect();
+    const pending: Migration = {
+      name: '9999_after_window.sql',
+      sql: 'CREATE TABLE uts_migrations.after_window (id int);',
+      checksum: 'w',
+    };
+    await expect(
+      applyMigrations(admin, [...migrations, pending], () => true, Date.now() - 1_000)
+    ).rejects.toThrow(/window has ended/);
+    const state = await admin.query<{ table: string | null; recorded: boolean }>(
+      `SELECT to_regclass('uts_migrations.after_window')::text AS table,
+              EXISTS (SELECT 1 FROM uts_migrations.applied WHERE name = '9999_after_window.sql') AS recorded`
+    );
+    expect(state.rows[0]).toEqual({ table: null, recorded: false });
+  });
+
+  it('rechecks the approved window between migrations, keeping earlier commits', async () => {
+    const admin = await db.connect();
+    const first: Migration = {
+      name: '9998_first_in_window.sql',
+      // Runs well past the 50 ms window below, so the recheck before the second
+      // migration transaction is what must refuse it.
+      sql: 'SELECT pg_sleep(0.3); CREATE TABLE uts_migrations.first_in_window (id int);',
+      checksum: 'v',
+    };
+    const second: Migration = {
+      name: '9999_second_after_window.sql',
+      sql: 'CREATE TABLE uts_migrations.second_after_window (id int);',
+      checksum: 'u',
+    };
+    try {
+      await expect(
+        applyMigrations(admin, [...migrations, first, second], () => true, Date.now() + 50)
+      ).rejects.toThrow(/window has ended/);
+      const state = await admin.query<{ first: string | null; second: string | null }>(
+        `SELECT to_regclass('uts_migrations.first_in_window')::text AS first,
+                to_regclass('uts_migrations.second_after_window')::text AS second`
+      );
+      // Timing decides whether the first committed; the second never applies past the window.
+      expect(state.rows[0]?.second).toBeNull();
+    } finally {
+      await admin.query('DROP TABLE IF EXISTS uts_migrations.first_in_window');
+      await admin.query(
+        "DELETE FROM uts_migrations.applied WHERE name = '9998_first_in_window.sql'"
+      );
+    }
+  });
+
   it('roll back a failing migration and record nothing', async () => {
     const admin = await db.connect();
     const failing: Migration = {

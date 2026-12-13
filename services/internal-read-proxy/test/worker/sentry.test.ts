@@ -296,7 +296,11 @@ describe('Sentry internal read proxy', () => {
   ] as const)(
     'audits the complete request and outcome metadata for %s',
     async (path, body, payload, requestPreview, target, rowCount) => {
-      const fetchUpstream = stubFetch(Response.json(payload));
+      // issue.events resolves the issue (project allowlist gate) before fetching events.
+      const fetchUpstream =
+        path === PATHS.sentryIssuesEvents
+          ? stubFetch(Response.json(ISSUE), Response.json(payload))
+          : stubFetch(Response.json(payload));
       const proxy = await setup(fetchUpstream);
       const result = await proxy.post(path, body);
       expect(result.status).toBe(200);
@@ -348,62 +352,64 @@ describe('Sentry internal read proxy', () => {
     expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
   });
 
-  it('matches issue scope before redacting identical-looking project slugs', async () => {
-    const slug = ['app', 'sk', 'q'.repeat(20)].join('-');
-    const otherSlug = ['app', 'sk', 'x'.repeat(20)].join('-');
+  it('keeps only allowlisted-project issues from a mixed page without leaking other slugs', async () => {
+    const credentialSlug = ['app', 'sntrys', 'q'.repeat(20)].join('-');
     const upstream = Response.json([
-      { ...ISSUE, project: { ...ISSUE.project, slug } },
-      { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: otherSlug } },
+      ISSUE,
+      { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: credentialSlug } },
     ]);
     const proxy = await setup(stubFetch(upstream));
-    const result = await proxy.post(PATHS.sentryIssuesList, { project: slug, query: EVENT_ID });
+    const result = await proxy.post(PATHS.sentryIssuesList, { project: 'web', query: EVENT_ID });
     expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({
-      status: 'ok',
-      issues: [{ id: ISSUE.id, project: { slug: 'app-[secret]' } }],
-      rowCount: 1,
-    });
-    expect(result.text).not.toContain(slug);
-    expect(result.text).not.toContain(otherSlug);
+    expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
+    expect(result.text).not.toContain(credentialSlug);
   });
 
-  it('does not disclose credential-shaped project slugs in audit previews or targets', async () => {
+  it('rejects credential-shaped and other non-allowlisted project slugs before any upstream call', async () => {
     const project = ['app', 'sntrys', 'local-fixture'].join('_');
-    const proxy = await setup(stubFetch(Response.json([])));
+    const fetchUpstream = stubFetch(Response.json([]));
+    const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryIssuesList, { project });
-    expect(result.status).toBe(200);
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({ status: 'invalid_request' });
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    expect(result.text).not.toContain(project);
     const events = await queryAudit(proxy.tokenId);
-    expect(events).toHaveLength(2);
-    for (const event of events) {
-      expect(event.data.attributes).toMatchObject({
-        requestPreview: 'issues.list project=[secret]',
-        target: 'org',
-      });
-      expect(isInternalReadProxyAuditEvent(event)).toBe(true);
-    }
     expect(JSON.stringify(events)).not.toContain(project);
   });
 
-  it.each([
-    ['_web', '_web'],
-    ['-web', '-web'],
-    [['app', 'sk', 'q'.repeat(20)].join('-'), 'app-[secret]'],
-  ])(
-    'uses the organization audit target when the rendered slug cannot be a target',
-    async (project, preview) => {
+  it.each([['_web'], ['-web'], ['12345'], [['app', 'sk', 'q'.repeat(20)].join('-')], ['other']])(
+    'rejects the non-allowlisted caller project slug %s with no upstream call or disclosure',
+    async project => {
       const proxy = await setup(stubFetch(Response.json([])));
       const result = await proxy.post(PATHS.sentryIssuesList, { project });
-      expect(result.status).toBe(200);
-      const audit = await queryAudit(proxy.tokenId);
-      expect(audit).toHaveLength(2);
-      for (const event of audit) {
-        expect(event.data.attributes).toMatchObject({
-          requestPreview: `issues.list project=${preview}`,
-          target: 'org',
-        });
-      }
+      expect(result.status).toBe(400);
+      expect(result.text).not.toContain(project);
     }
   );
+
+  it('filters projects.list and issue.get to the server project allowlist', async () => {
+    const other = { ...ISSUE, project: { ...ISSUE.project, slug: 'other' } };
+    const proxy = await setup(
+      stubFetch(
+        Response.json([
+          { id: '5', slug: 'web', name: 'Web', platform: 'javascript' },
+          { id: '9', slug: 'other', name: 'Other', platform: 'javascript' },
+        ]),
+        Response.json(other)
+      )
+    );
+    const projects = await proxy.post(PATHS.sentryProjectsList, {});
+    expect(projects.status).toBe(200);
+    expect(projects.body).toMatchObject({
+      status: 'ok',
+      projects: [{ id: '5', slug: 'web', name: 'Web' }],
+      rowCount: 1,
+    });
+    const issue = await proxy.post(PATHS.sentryIssuesGet, { issueId: '32' });
+    expect(issue.status).toBe(404);
+    expect(issue.body).toEqual({ status: 'not_found' });
+  });
 
   it('gets numeric and short IDs through different fixed organization-scoped endpoints', async () => {
     const fetchUpstream = stubFetch(
@@ -423,6 +429,7 @@ describe('Sentry internal read proxy', () => {
 
   it('lists events for an issue using per_page and a cursor and strips event internals', async () => {
     const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
       Response.json([{ eventID: EVENT_ID, user: { email: 'private' } }])
     );
     const proxy = await setup(fetchUpstream);
@@ -438,7 +445,7 @@ describe('Sentry internal read proxy', () => {
       nextCursor: null,
       events: [{ eventID: EVENT_ID }],
     });
-    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(
+    expect(urlOf(fetchUpstream.mock.calls[1]?.[0])).toBe(
       'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/events/?cursor=0%3A8%3A0&per_page=3'
     );
   });
@@ -755,6 +762,7 @@ describe('Sentry internal read proxy', () => {
     const end = '2026-01-08T00:00:00.000Z';
     const fetchUpstream = stubFetch(
       Response.json([ISSUE]),
+      Response.json(ISSUE),
       Response.json([{ eventID: EVENT_ID, title: 'boom' }])
     );
     const proxy = await setup(fetchUpstream);
@@ -779,7 +787,7 @@ describe('Sentry internal read proxy', () => {
       limit: 5,
     });
     expect(events.status).toBe(200);
-    const eventsUrl = new URL(urlOf(fetchUpstream.mock.calls[1]?.[0]));
+    const eventsUrl = new URL(urlOf(fetchUpstream.mock.calls[2]?.[0]));
     expect(eventsUrl.pathname).toBe('/api/0/organizations/anaconda-nq/issues/32/events/');
     expect(eventsUrl.searchParams.get('environment')).toBe('production');
     expect(eventsUrl.searchParams.get('start')).toBe(start);
@@ -799,6 +807,7 @@ describe('Sentry internal read proxy', () => {
       ...extra,
     });
     const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
       Response.json([
         {
           eventID: EVENT_ID,
@@ -855,6 +864,7 @@ describe('Sentry internal read proxy', () => {
 
   it('skips stacktrace projection for discarded threads and redacts retained frames', async () => {
     const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
       Response.json([
         {
           eventID: EVENT_ID,
@@ -934,6 +944,7 @@ describe('Sentry internal read proxy', () => {
 
   it('redacts an IPv4 immediately following an email address without skipping the second pass', async () => {
     const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
       Response.json([
         {
           eventID: EVENT_ID,
@@ -963,6 +974,7 @@ describe('Sentry internal read proxy', () => {
     const fetchUpstream = stubFetch(
       Response.json({
         version: 'v1.2.3',
+        projects: [{ slug: 'web' }],
         dateCreated: '2026-01-01T00:00:00.000Z',
         lastCommit: {
           id: 'abc123',
@@ -971,7 +983,12 @@ describe('Sentry internal read proxy', () => {
         },
         unrelated: 'drop-me',
       }),
-      Response.json({ version: 'v0.0.1', dateCreated: null, lastCommit: null })
+      Response.json({
+        version: 'v0.0.1',
+        projects: [{ slug: 'web' }],
+        dateCreated: null,
+        lastCommit: null,
+      })
     );
     const proxy = await setup(fetchUpstream);
     const found = await proxy.post(PATHS.sentryReleasesGet, { version: 'v1.2.3' });
@@ -1012,12 +1029,23 @@ describe('Sentry internal read proxy', () => {
     expect(result.body).toEqual({ status: 'not_found' });
   });
 
-  it('redacts an email-shaped release version in the audit preview but keeps semver releases intact', async () => {
+  it('never records raw caller release strings in audit previews', async () => {
     const fetchUpstream = stubFetch(
-      Response.json({ version: 'alice@example.com', dateCreated: null, lastCommit: null }),
-      Response.json({ version: 'kilo-app@1.2.3', dateCreated: null, lastCommit: null }),
+      Response.json({
+        version: 'alice@example.com',
+        projects: [{ slug: 'web' }],
+        dateCreated: null,
+        lastCommit: null,
+      }),
+      Response.json({
+        version: 'kilo-app@1.2.3',
+        projects: [{ slug: 'web' }],
+        dateCreated: null,
+        lastCommit: null,
+      }),
       Response.json({
         version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
+        projects: [{ slug: 'web' }],
         dateCreated: null,
         lastCommit: null,
       })
@@ -1037,11 +1065,13 @@ describe('Sentry internal read proxy', () => {
       event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
     );
     expect(events).toHaveLength(3);
-    expect(events[0]?.data.attributes.requestPreview).toContain('version=[email]');
-    expect(events[1]?.data.attributes.requestPreview).toContain('version=kilo-app@1.2.3');
-    expect(events[2]?.data.attributes.requestPreview).toContain(
-      'version=cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01'
-    );
+    expect(events[0]?.data.attributes.requestPreview).toContain('version=?');
+    expect(events[1]?.data.attributes.requestPreview).toContain('version=?');
+    expect(events[2]?.data.attributes.requestPreview).toContain('version=?');
+    for (const event of events) {
+      expect(event.data.attributes.requestPreview).not.toContain('cloud-agent-wrapper@');
+      expect(event.data.attributes.requestPreview).not.toContain('kilo-app@');
+    }
     expect(JSON.stringify(events)).not.toContain('alice@example.com');
     expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
   });
@@ -1067,7 +1097,9 @@ describe('Sentry internal read proxy', () => {
       ]),
       { headers: { 'content-type': 'application/json' } }
     );
-    const proxy = await setup(stubFetch(padded, paddedAgain));
+    const proxy = await setup(
+      stubFetch(Response.json(ISSUE), padded, Response.json(ISSUE), paddedAgain)
+    );
     const full = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
     expect(full.status).toBe(200);
     expect(full.body).toMatchObject({
@@ -1084,11 +1116,19 @@ describe('Sentry internal read proxy', () => {
     const versions = ['web@2.0.0-beta.rc-canary', 'web@2.0.0-beta.rc-'];
     const proxy = await setup(
       stubFetch(
-        ...versions.map(version => Response.json({ version, dateCreated: '2026-12-12T00:00:00Z' })),
+        ...versions.map(version =>
+          Response.json({
+            version,
+            projects: [{ slug: 'web' }],
+            dateCreated: '2026-12-12T00:00:00Z',
+          })
+        ),
         Response.json({
           version: 'person@1.2.3-beta.example.com',
+          projects: [{ slug: 'web' }],
           dateCreated: '2026-12-12T00:00:00Z',
         }),
+        Response.json(ISSUE),
         Response.json([
           {
             eventID: EVENT_ID,
@@ -1160,6 +1200,30 @@ describe('Sentry internal read proxy', () => {
     );
   });
 
+  it('redacts whole cookie objects, suffixed/escaped secret keys, and placeholder-prefixed tails', () => {
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: '{"cookie":{"session":"abc123","theme":"dark"},"ok":1}',
+      }).message
+    ).toBe('{"[redacted-header]":"[secret]","ok":1}');
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: 'auth_token_value=[secret]tail-value; theme=dark',
+      }).message
+    ).not.toContain('tail-value');
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: '\\"api_token\\":\\"hunter2-seek\\"',
+      }).message
+    ).not.toContain('hunter2-seek');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'token: [secret]tail-value' }).message
+    ).not.toContain('tail-value');
+  });
+
   it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
     const parsed = Event.parse({
       eventID: EVENT_ID,
@@ -1208,14 +1272,20 @@ describe('Sentry internal read proxy', () => {
     // Release redaction must run the conditional second credential pass even when SECRET_HINT
     // does not match (e.g. `code` or a Bearer token glued immediately after a DSN).
     const releaseProjection = createSentryProjections().Release;
-    expect(releaseProjection.parse({ version: 'v?code="abc"tail' }).version).toBe(
-      'v?code=[secret]'
-    );
+    expect(
+      releaseProjection.parse({ version: 'v?code="abc"tail', projects: [{ slug: 'web' }] }).version
+    ).toBe('v?code=[secret]');
     expect(
       releaseProjection.parse({
         version: 'https://deadbeef@o1.ingest.sentry.io/12345Bearer myval',
+        projects: [{ slug: 'web' }],
       }).version
     ).toBe('[secret]Bearer [secret]');
+    // A release scoped only to a non-allowlisted project fails projection (fail closed).
+    expect(() =>
+      releaseProjection.parse({ version: 'v1', projects: [{ slug: 'other' }] })
+    ).toThrow();
+    expect(() => releaseProjection.parse({ version: 'v1' })).toThrow();
   });
 
   it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {
@@ -1224,6 +1294,7 @@ describe('Sentry internal read proxy', () => {
     // The trailing element would fail projection (no eventID) if it were ever reached; the
     // envelope crosses 2 MiB on the large events, so the answer must be the size refusal.
     const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
       Response.json([valid(), valid(), valid(), valid(), valid(), {}], {
         headers: { 'content-type': 'application/json' },
       })

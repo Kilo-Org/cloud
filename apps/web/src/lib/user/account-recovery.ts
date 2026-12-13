@@ -1,6 +1,13 @@
 import { randomUUID } from 'crypto';
-import { eq } from 'drizzle-orm';
-import { kilocode_users, passkey_credentials, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull } from 'drizzle-orm';
+import {
+  kilocode_users,
+  magic_link_tokens,
+  passkey_credentials,
+  pending_auth_links,
+  user_auth_provider,
+} from '@kilocode/db/schema';
+import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
@@ -58,8 +65,27 @@ export async function resetAccountToMagicLink(
       .update(kilocode_users)
       .set({ web_session_pepper: webSessionRotation.pepper, api_token_pepper: randomUUID() })
       .where(eq(kilocode_users.id, kiloUserId))
-      .returning({ id: kilocode_users.id });
+      .returning({ id: kilocode_users.id, email: kilocode_users.google_user_email });
     if (!user) return null;
+    // Retire every pre-reset mailbox proof and pending link bound to this
+    // account, in the same transaction: an unspent sign-in code or pending
+    // link issued before the reset must not survive it as authority.
+    await tx
+      .delete(pending_auth_links)
+      .where(
+        and(eq(pending_auth_links.kilo_user_id, kiloUserId), isNull(pending_auth_links.consumed_at))
+      );
+    await tx
+      .delete(magic_link_tokens)
+      .where(
+        and(
+          inArray(magic_link_tokens.email, [
+            normalizeEmail(user.email),
+            getDeliveredEmailAddress(user.email),
+          ]),
+          isNull(magic_link_tokens.consumed_at)
+        )
+      );
     if (!webAuthorityEnabled()) {
       await revokeInternalReadProxyForSubjects(tx, [kiloUserId], 'permission_revoked');
     }

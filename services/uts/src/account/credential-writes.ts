@@ -154,14 +154,17 @@ export async function createPat(
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session' };
   if (orgId !== null && !bffOrgAuthority(holder)) return { outcome: 'org_denied' };
-  const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
-  if (!checks) return { outcome: 'invalid_session' };
   if (orgId !== null) await lockOrganizationAuthorityShared(tx, orgId);
   const [account] = await lockAccount(tx, accountId, 'no key update');
   if (account?.status !== 'active') return { outcome: 'invalid_session' };
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session' };
+  // The Tier B gate is read only after the blocking locks above, against the held session and
+  // the wall clock now: a check taken before a long lock wait could pass on a sign-in that has
+  // since aged out, or on a session revoked while this statement waited.
+  const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
+  if (!checks) return { outcome: 'invalid_session' };
   if (
     authority !== null &&
     !proofMatches(authority, {
@@ -171,7 +174,7 @@ export async function createPat(
   )
     return { outcome: 'org_sso_required' };
   if (checks.length === 0) {
-    await auditGateRefusal(tx, input, holder, 'pat_create');
+    await auditGateRefusal(tx, input, held, 'pat_create');
     return { outcome: 'gate_required' };
   }
   const [live] = await tx
@@ -184,14 +187,14 @@ export async function createPat(
     .from(pats)
     .where(and(eq(pats.accountId, accountId), gt(pats.createdAt, sql`now() - interval '1 hour'`)));
   if (recent.size >= 20) return { outcome: 'rate_limited' };
-  const gatePassId = await insertPass(tx, accountId, holder, 'pat_create', checks);
+  const gatePassId = await insertPass(tx, accountId, held, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${pats} (account_id, org_id, name, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
     values (${accountId}, ${orgId}, ${name}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
       ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
-  return recordCreate(tx, input, holder, 'pat', CreatedRow.parse(rows[0]), gatePassId, checks);
+  return recordCreate(tx, input, held, 'pat', CreatedRow.parse(rows[0]), gatePassId, checks);
 }
 
 export async function createBotKey(
@@ -204,13 +207,14 @@ export async function createBotKey(
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session' };
   if (!bffOrgAuthority(holder)) return { outcome: 'not_org_admin' };
-  const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
-  if (!checks) return { outcome: 'invalid_session' };
   await lockOrganizationAuthorityShared(tx, orgId);
   await lockAccount(tx, accountId, 'key share');
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return { outcome: 'invalid_session' };
+  // See `createPat`: the Tier B gate is read after the blocking locks, on the held session.
+  const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
+  if (!checks) return { outcome: 'invalid_session' };
   if (
     authority !== null &&
     !proofMatches(authority, {
@@ -220,7 +224,7 @@ export async function createBotKey(
   )
     return { outcome: 'org_sso_required' };
   if (checks.length === 0) {
-    await auditGateRefusal(tx, input, holder, 'bot_key_create');
+    await auditGateRefusal(tx, input, held, 'bot_key_create');
     return { outcome: 'gate_required' };
   }
   await tx.execute(
@@ -245,14 +249,14 @@ export async function createBotKey(
     .from(keys)
     .where(and(eq(keys.orgId, orgId), gt(keys.createdAt, sql`now() - interval '1 hour'`)));
   if (recent.size >= 20) return { outcome: 'rate_limited' };
-  const gatePassId = await insertPass(tx, accountId, holder, 'bot_key_create', checks);
+  const gatePassId = await insertPass(tx, accountId, held, 'bot_key_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
     values (${orgId}, ${name}, ${accountId}, ${byteaParameter(tokenHash)}, ${lastFour}, ${scope},
       ${scope.split(':', 1)[0]}, ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);
-  return recordCreate(tx, input, holder, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);
+  return recordCreate(tx, input, held, 'bot_key', CreatedRow.parse(rows[0]), gatePassId, checks);
 }
 
 async function recordRevocation(
@@ -292,6 +296,12 @@ async function recordRevocation(
 export async function revokePat(tx: UtsDb, input: RevokePatInput): Promise<RevokeResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
+  // Lock the account and the authorizing session, then recheck it under the locks: a session
+  // revoked concurrently with this delete must not still authorize it (as `revokeBotKey` does).
+  await lockAccount(tx, input.accountId, 'key share');
+  await lockAccountSession(tx, input);
+  const [held] = await accountSession(tx, input).limit(1);
+  if (!held) return { outcome: 'invalid_session', feedEntries: [] };
   const owns = and(
     eq(pats.id, input.patId),
     eq(pats.accountId, input.accountId),
@@ -393,6 +403,15 @@ export async function keepBotKey(
     })
   )
     return 'org_sso_required';
+  // The Tier B gate is re-read after every blocking lock, on the held session and the wall
+  // clock now (the early check above only keeps an ungated caller from learning key state):
+  // a gate that aged out while the key or session lock waited must not keep the key.
+  const freshChecks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
+  if (freshChecks === null) return 'invalid_session';
+  if (!freshChecks.length) {
+    await auditGateRefusal(tx, input, held, 'bot_key_keep');
+    return 'gate_required';
+  }
   // on the locks above never saves a key whose 168 hours ended meanwhile.
   const [kept] = await tx
     .update(keys)
@@ -420,7 +439,7 @@ export async function keepBotKey(
       createdBy: key.createdBy,
       grantId,
       clientId: await auditClientId(holder.clientId),
-      gateChecks: checks,
+      gateChecks: freshChecks,
     },
   });
   return 'kept';

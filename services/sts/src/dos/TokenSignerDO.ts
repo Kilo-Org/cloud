@@ -40,7 +40,7 @@ import {
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import { policyMembershipSets, type PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, policyMembershipSets, type PolicyIndex } from '../policy/load';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -63,6 +63,7 @@ const KEY_RING_NAME = 'token-key-ring';
 export type TokenSignRequest = {
   environment: string;
   workload: string;
+  policyIdentityDigest?: string;
   /** How the caller proved its identity: `worker-binding` or the OIDC provider. */
   identity: string;
   /** The source attestation's `exp` in seconds, or null for a worker binding (no attestation). */
@@ -73,6 +74,7 @@ export type TokenSignRequest = {
 const TokenSignRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
   workload: WorkloadNameSchema,
+  policyIdentityDigest: z.string().length(43).optional(),
   identity: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
   attestationExp: z.number().int().positive().nullable(),
   request: MintRequestSchema,
@@ -210,18 +212,19 @@ export class TokenSignerDO extends DurableObject<Env> {
       const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
       // `get` answers the policy as this environment applies it (its environment grants merged).
       const policy = activePolicies.get(this.#config.environment, input.workload);
+      if (policy === null || input.policyIdentityDigest !== (await policyIdentityDigest(policy))) {
+        return { status: 'unavailable' };
+      }
       // Membership sets precomputed on the cached effective policy view (`policyMembershipSets`):
       // O(1) per requested token with no per-mint allocation, and still validated here against
       // this signer's own policy index on every mint.
-      const membership = policy === null ? null : policyMembershipSets(policy);
-      const granted =
-        membership !== null &&
-        input.request.tokens.every(
-          entry =>
-            isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
-            membership.audiences.has(entry.audience) &&
-            membership.scopes.has(entry.scope)
-        );
+      const membership = policyMembershipSets(policy);
+      const granted = input.request.tokens.every(
+        entry =>
+          isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
+          membership.audiences.has(entry.audience) &&
+          membership.scopes.has(entry.scope)
+      );
       if (!granted) return { status: 'unavailable' };
     }
     if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {

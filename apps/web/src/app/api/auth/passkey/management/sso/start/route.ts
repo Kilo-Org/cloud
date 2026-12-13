@@ -43,6 +43,10 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
 
   const admission = await verifyNativeAdmissionOrRefuse(parsed.data);
   if (!admission.ok) return admission.response;
+  const { existingKeyUserId } = admission.verification;
+  if (existingKeyUserId && existingKeyUserId !== user.id) {
+    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+  }
 
   // SSO is a proof only for accounts that must sign in through it. Everyone
   // else proves this change with the email code or a passkey assertion.

@@ -85,7 +85,15 @@ function dynamicKey(entry: DynamicGrant): string {
           Object.entries(entry.scriptTags).sort(([left], [right]) => left.localeCompare(right))
         )}`;
   const allScripts = entry.allowAllScripts === true ? ':allScripts' : '';
-  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}`;
+  const routesByScript =
+    entry.intendedRoutesByScript === undefined
+      ? ''
+      : `:routesByScript:${JSON.stringify(
+          Object.entries(entry.intendedRoutesByScript)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([script, patterns]) => [script, [...patterns].sort()])
+        )}`;
+  return `${entry.grant}:${entry.permissionSet}:${entry.ttlSeconds}:${entry.maxActive}:${entry.maxPerHour}:${groups}:${zones}:${scripts}:${routes}${perRun}${tags}${allScripts}${routesByScript}`;
 }
 
 /**
@@ -181,6 +189,17 @@ function sortedAliases(aliases: Policy['aliases']): string[] | undefined {
   return Object.entries(aliases)
     .map(([name, target]) => `${name}:${target}`)
     .sort();
+}
+
+const identityDigests = new WeakMap<Policy, Promise<string>>();
+
+export function policyIdentityDigest(policy: Policy): Promise<string> {
+  let digest = identityDigests.get(policy);
+  if (digest === undefined) {
+    digest = sha256Base64Url(canonicalIdentity(policy));
+    identityDigests.set(policy, digest);
+  }
+  return digest;
 }
 
 function canonicalIdentity(policy: Policy): string {
@@ -486,10 +505,9 @@ export function loadPolicyDocuments(
       }
     }
 
-    // Every unexpired deploy token of an environment counts against its share of the account's
-    // tokens. If every policy held its most at once (maxActive, times maxPerRun under per-run
-    // limits), together they must still fit, so no deploy is refused with `account_limit` by
-    // another workload's legitimate tokens.
+    // Every unexpired deploy token counts against the environment's share. Per-run grants bound
+    // simultaneous active runs (including resumed runs) by maxActive, so the reservation is
+    // maxActive times maxPerRun. The hourly cap alone does not fit the production share.
     for (const environment of STS_ENVIRONMENTS) {
       const most = policies
         .filter(policy => policy.environments.includes(environment))

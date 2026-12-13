@@ -251,6 +251,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('deleted_user_email_tombstones'),
   -- Customer content: raw prompts/CLI output and bot messages/tool steps
   ('kiloclaw_cli_runs'),
+  ('cloud_agent_code_reviews'),
   ('slack_bot_requests'),
   ('bot_requests'),
   ('bot_request_cloud_agent_sessions'),
@@ -268,6 +269,13 @@ CREATE TEMP TABLE kilo_irp_excluded_columns (
 ) ON COMMIT DROP;
 INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('kilocode_users', 'api_token_pepper'),
+  ('kilocode_users', 'google_user_email'),
+  ('kilocode_users', 'google_user_name'),
+  ('kilocode_users', 'google_user_image_url'),
+  ('kilocode_users', 'hosted_domain'),
+  ('kilocode_users', 'normalized_email'),
+  ('kilocode_users', 'email_domain'),
+  ('kilocode_users', 'stripe_customer_id'),
   ('kilocode_users', 'web_session_pepper'),
   ('kilocode_users', 'app_store_account_token'),
   ('kilocode_users', 'anthropic_user_profile_id'),
@@ -278,6 +286,8 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('organizations', 'settings'),
   ('organizations', 'anthropic_user_profile_id'),
   ('auto_top_up_configs', 'stripe_payment_method_id'),
+  ('credit_transactions', 'stripe_payment_id'),
+  ('security_analysis_queue', 'claim_token'),
   ('cli_sessions_v2', 'public_id'),
   ('anthropic_user_profile_deletions', 'user_profile_id'),
   ('security_advisor_scans', 'public_ip'),

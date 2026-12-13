@@ -384,7 +384,7 @@ describe('Google service-account identity', () => {
 
   it('does not fetch Google keys when no policy trusts Google', async () => {
     const { fetcher, verify, sign } = await googleFixture('production', '');
-    expect(await verify(await sign())).toEqual({ status: 'denied', reason: 'unknown_workload' });
+    expect(await verify(await sign())).toEqual({ status: 'denied', reason: 'identity_rejected' });
     expect(fetcher).not.toHaveBeenCalled();
   });
 

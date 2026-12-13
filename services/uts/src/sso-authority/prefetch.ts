@@ -24,6 +24,8 @@ import {
   tickets,
   workflowGrants,
   workSources,
+  workspaceSidebarGrants,
+  worktreeRuntimeGrants,
 } from '../db/schema';
 
 /**
@@ -100,6 +102,143 @@ export async function liveHandleAccountId(
       )
     );
   return row?.accountId ?? null;
+}
+
+/**
+ * The account and original WorkOS connection a live browser handle names, before its
+ * transaction: the connection authority is resolved from this, so a handle whose sign-in
+ * connection has since been disabled or rotated reads as ended on every handle path.
+ */
+export async function liveHandleAuthorityTarget(db: UtsDb, handleHash: Uint8Array) {
+  const [row] = await db
+    .select({
+      accountId: browserSessions.accountId,
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.handleHash, bytes(handleHash)),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.idleExpiresAt, sql`now()`),
+        gt(browserSessions.expiresAt, sql`now()`)
+      )
+    );
+  return row ?? null;
+}
+
+/**
+ * The original WorkOS connection an account session (a refresh grant or a browser session)
+ * carries, before its transaction: the live connection authority is resolved from this, so
+ * derived credentials minted under a dead connection stop reading as live.
+ */
+export async function accountSessionTarget(
+  db: UtsDb,
+  input: { accountId: string; grantId: string }
+) {
+  const [browser] = await db
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(
+      and(eq(browserSessions.id, input.grantId), eq(browserSessions.accountId, input.accountId))
+    );
+  if (browser !== undefined) return browser;
+  const [grant] = await db
+    .select({
+      connection: refreshGrants.selectedSsoConnection,
+      organization: refreshGrants.selectedSsoOrganization,
+    })
+    .from(refreshGrants)
+    .where(and(eq(refreshGrants.id, input.grantId), eq(refreshGrants.accountId, input.accountId)));
+  return grant ?? null;
+}
+
+/** The session and original WorkOS connection an authorization code's browser session names. */
+export async function codeSessionTarget(db: UtsDb, codeHash: Uint8Array) {
+  const [row] = await db
+    .select({
+      accountId: browserSessions.accountId,
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(authorizationCodes)
+    .innerJoin(browserSessions, eq(browserSessions.id, authorizationCodes.browserSessionId))
+    .where(eq(authorizationCodes.codeHash, bytes(codeHash)));
+  return row ?? null;
+}
+
+/** The WorkOS connection a browser session carries, by its id, before a transaction. */
+export async function browserSessionConnectionById(db: UtsDb, sessionId: string) {
+  const [row] = await db
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(eq(browserSessions.id, sessionId));
+  return row ?? null;
+}
+
+/** The WorkOS connection a ticket's source (browser session or refresh grant) carries. */
+export async function ticketSessionConnection(db: UtsDb, ticketHash: Uint8Array) {
+  const [row] = await db
+    .select({
+      connection: sql<
+        string | null
+      >`coalesce(${browserSessions.ssoConnectionId}, ${refreshGrants.selectedSsoConnection})`,
+      organization: sql<
+        string | null
+      >`coalesce(${browserSessions.ssoOrganizationId}, ${refreshGrants.selectedSsoOrganization})`,
+    })
+    .from(tickets)
+    .leftJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
+    .leftJoin(refreshGrants, eq(refreshGrants.id, tickets.grantId))
+    .where(eq(tickets.ticketHash, bytes(ticketHash)));
+  return row ?? null;
+}
+
+/** The WorkOS connection a preview session's parent browser session carries. */
+export async function previewSessionConnection(db: UtsDb, credentialHash: Uint8Array) {
+  const [row] = await db
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(previewSessions)
+    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
+    .innerJoin(browserSessions, eq(browserSessions.id, tickets.webSessionId))
+    .where(eq(previewSessions.credentialHash, bytes(credentialHash)));
+  return row ?? null;
+}
+
+/** The WorkOS connection a worktree grant's browser session carries. */
+export async function worktreeSessionConnection(db: UtsDb, grantId: string) {
+  const [row] = await db
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(worktreeRuntimeGrants)
+    .innerJoin(browserSessions, eq(browserSessions.id, worktreeRuntimeGrants.browserSessionId))
+    .where(eq(worktreeRuntimeGrants.id, grantId));
+  return row ?? null;
+}
+
+/** The WorkOS connection a sidebar grant's browser session carries. */
+export async function sidebarSessionConnection(db: UtsDb, grantId: string) {
+  const [row] = await db
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(workspaceSidebarGrants)
+    .innerJoin(browserSessions, eq(browserSessions.id, workspaceSidebarGrants.browserSessionId))
+    .where(eq(workspaceSidebarGrants.id, grantId));
+  return row ?? null;
 }
 
 /** The account and organization a ticket binds. */
@@ -230,10 +369,19 @@ export async function workflowGrantBinding(db: UtsDb, grantId: string): Promise<
   return row ?? null;
 }
 
-/** The account and organization a Session Ingest runtime parent binds. */
+/**
+ * The account and organization a Session Ingest runtime parent binds, read only when the
+ * supplied tuple names that live parent: probing an unknown or mismatched parent id must
+ * not be distinguishable by the outbound authority read this binding gates.
+ */
 export async function runtimeParentBinding(
   db: UtsDb,
-  parentId: string
+  input: {
+    parentId: string;
+    environment: string;
+    rootSessionId: string;
+    orgId: string | null;
+  }
 ): Promise<OrgBinding | null> {
   const [row] = await db
     .select({
@@ -241,7 +389,16 @@ export async function runtimeParentBinding(
       orgId: sessionIngestRuntimeParents.orgId,
     })
     .from(sessionIngestRuntimeParents)
-    .where(eq(sessionIngestRuntimeParents.id, parentId));
+    .where(
+      and(
+        eq(sessionIngestRuntimeParents.id, input.parentId),
+        eq(sessionIngestRuntimeParents.environment, input.environment),
+        eq(sessionIngestRuntimeParents.rootSessionId, input.rootSessionId),
+        sql`${sessionIngestRuntimeParents.orgId} is not distinct from ${input.orgId}::uuid`,
+        sql`${sessionIngestRuntimeParents.endedAt} is null`,
+        sql`${sessionIngestRuntimeParents.expiresAt} > clock_timestamp()`
+      )
+    );
   return row ?? null;
 }
 

@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
+  INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
   INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   OCSF_API_ACTIVITY,
@@ -324,7 +325,12 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async list(input: {
     subject: string;
     service?: InternalReadProxyKnownService;
+    limit?: number;
   }): Promise<InternalReadProxyManageResult> {
+    const limit = Math.min(
+      Math.max(1, Math.floor(input.limit ?? INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY)),
+      INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY
+    );
     const rows =
       input.service === undefined
         ? this.#db
@@ -332,6 +338,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
             .from(schema.readProxyToken)
             .where(eq(schema.readProxyToken.subject, input.subject))
             .orderBy(desc(schema.readProxyToken.createdAt))
+            .limit(limit)
             .all()
         : this.#db
             .select()
@@ -343,6 +350,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
               )
             )
             .orderBy(desc(schema.readProxyToken.createdAt))
+            .limit(limit)
             .all();
     return {
       status: 'listed',
@@ -854,7 +862,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         needsAlarm = true;
         return { status: 'revoked_coverage_gap' };
       }
-      const rateLimit = this.#consumeRateWindowSync(row.tokenId, now);
+      // Persistent per-subject+service window: rotating to a fresh token must not reset the
+      // sustained query quota (the window row lives in the token_id column by design).
+      const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
       if (rateLimit !== null) return rateLimit;
 
       const lease = this.#acquireLeaseSync(`inflight:${row.subject}`, now);
@@ -912,7 +922,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         return { status: 'unauthorized' };
       }
 
-      const rateLimit = this.#consumeRateWindowSync(row.tokenId, now);
+      // Persistent per-subject+service window: rotating to a fresh token must not reset the
+      // sustained query quota (the window row lives in the token_id column by design).
+      const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
       if (rateLimit !== null) return rateLimit;
 
       this.#db
@@ -940,19 +952,41 @@ export class TokenLedgerDO extends DurableObject<Env> {
     leaseId: string;
     service?: InternalReadProxyKnownService;
     outcomeEvent?: AuditEvent;
+    // Optional delivery fence (backward-compatible: omitting it keeps the legacy answer):
+    // when supplied, completion re-checks live token/generation state and the caller must
+    // refuse the output unless `live` is true.
+    tokenId?: string;
+    permissionGeneration?: number;
     nowMs?: number;
-  }): Promise<{ outcomeRecorded: boolean }> {
+  }): Promise<{ outcomeRecorded: boolean; live?: boolean }> {
     const { service, outcomeEvent, leaseId } = input;
     const kvKey = `inflight:${input.subject}`;
+    const isLive = (): boolean | undefined => {
+      if (input.tokenId === undefined || service === undefined) return undefined;
+      const row = this.#liveTokenSync(
+        { by: 'id', tokenId: input.tokenId, service },
+        {
+          subject: input.subject,
+          ...(input.permissionGeneration === undefined
+            ? {}
+            : { permissionGeneration: input.permissionGeneration }),
+        },
+        input.nowMs ?? Date.now()
+      );
+      return row !== undefined;
+    };
     if (outcomeEvent === undefined || service === undefined) {
       this.#deleteLeaseSync(kvKey, leaseId);
-      return { outcomeRecorded: false };
+      const live = isLive();
+      return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
+    let live: boolean | undefined;
     try {
       this.#transactionSync(() => {
         this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
+        live = isLive();
       });
     } catch {
       // Retain the concurrency lease until the caller writes the fallback outcome audit and
@@ -960,7 +994,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { outcomeRecorded: false };
     }
     this.#scheduleRelay(input.nowMs ?? Date.now());
-    return { outcomeRecorded: true };
+    return live === undefined ? { outcomeRecorded: true } : { outcomeRecorded: true, live };
   }
 
   /**

@@ -1,15 +1,21 @@
 import { and, eq, gt, inArray, lt, sql } from 'drizzle-orm';
 import type { UtsDb } from '../../db/client';
 import { accounts, browserSessions, gatePasses, signInFlows, signInMethods } from '../../db/schema';
+import { subjectNotRevoked } from '../../bff/session-queries';
 import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
   type SsoAuthority,
+  browserSessionProofMatches,
   ssoAuthorityForConnection,
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
-import { localSsoActivation, selectedCliOrgAuthority } from '../../subjects/selected-sso';
+import {
+  localSsoActivation,
+  orgAuthorityUnavailable,
+  selectedCliOrgAuthority,
+} from '../../subjects/selected-sso';
 import { readDeviceRenewal } from '../device/continuation';
 import {
   addSignInMethod,
@@ -249,10 +255,17 @@ export async function startFlow(
 async function cliOrgSsoSource(
   tx: UtsDb,
   binding: NonNullable<CompleteFlowInput['cliOrgSso']>,
-  cliAuthority: OrgAuthorityAnswer | null
+  cliAuthority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ) {
-  const live = await liveBrowserSession(tx, binding.sessionTokenHash);
-  if (live?.id !== binding.sessionId) return;
+  const initial = await liveBrowserSession(tx, binding.sessionTokenHash, sessionSso);
+  if (initial?.id !== binding.sessionId) return;
+  // Lock the account, then re-read the session under the lock: a sign-out or subject
+  // revocation that committed between the first read and this lock must not let the
+  // completion land afterward.
+  if (!(await lockAccount(tx, initial.accountId))) return;
+  const live = await liveBrowserSession(tx, binding.sessionTokenHash, sessionSso);
+  if (!live || live.id !== initial.id || live.accountId !== initial.accountId) return;
   const authority = selectedCliOrgAuthority(cliAuthority);
   if (authority.kind !== 'required') return;
   // A session that already proved this organization answers its own marker; the start must echo
@@ -406,7 +419,7 @@ export async function completeFlow(
     expectedAccount = renewal.binding.accountId;
   }
   if (input.cliOrgSso !== undefined) {
-    const source = await cliOrgSsoSource(tx, input.cliOrgSso, cliAuthority);
+    const source = await cliOrgSsoSource(tx, input.cliOrgSso, cliAuthority, input.sessionSso);
     if (
       provider !== 'workos' ||
       flow.intent !== 'sign_in' ||
@@ -447,20 +460,43 @@ export async function completeFlow(
     if (flow.linkSessionId === null || flow.gatePassId === null)
       throw new Error('a link flow has no session or pass');
     const b = browserSessions;
+    const [candidate] = await tx
+      .select({ accountId: b.accountId })
+      .from(b)
+      .where(eq(b.id, flow.linkSessionId));
+    if (!candidate) return { outcome: 'no_session', returnTo };
+    // Lock the account, then re-read the linking session FOR SHARE under the lock with the
+    // subject-revocation predicate: a sign-out or revocation between the flow's start and
+    // this completion must not let the linked method land afterward.
+    if (!(await lockAccount(tx, candidate.accountId))) return { outcome: 'no_session', returnTo };
     const [live] = await tx
-      .select({ id: b.id, accountId: b.accountId, importedAt: accounts.importedAt })
+      .select({
+        id: b.id,
+        accountId: b.accountId,
+        importedAt: accounts.importedAt,
+        ssoConnectionId: b.ssoConnectionId,
+        ssoOrganizationId: b.ssoOrganizationId,
+      })
       .from(b)
       .innerJoin(accounts, eq(accounts.id, b.accountId))
       .where(
         and(
           eq(b.id, flow.linkSessionId),
+          eq(b.accountId, candidate.accountId),
           eq(b.status, 'active'),
           gt(b.idleExpiresAt, now),
           gt(b.expiresAt, now),
-          eq(accounts.status, 'active')
+          eq(accounts.status, 'active'),
+          subjectNotRevoked(tx, b.accountId, b.createdAt)
         )
-      );
+      )
+      .for('share');
     if (!live) return { outcome: 'no_session', returnTo };
+    const sessionSso = input.sessionSso;
+    if (sessionSso !== undefined && live.ssoConnectionId !== null) {
+      if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+      if (!browserSessionProofMatches(sessionSso, live)) return { outcome: 'no_session', returnTo };
+    }
     const m = signInMethods;
     const [owner] = await tx
       .select({ id: m.accountId })

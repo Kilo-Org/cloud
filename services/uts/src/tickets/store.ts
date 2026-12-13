@@ -4,8 +4,12 @@ import { type IdentityStore, type UtsDb, type WaitUntil, withIdentityStore } fro
 import { refreshGrants } from '../db/schema';
 import type { DpopProof } from '../oauth/dpop';
 import { byteaParameter } from '../bff/session-queries';
-import { ticketBinding } from '../sso-authority/prefetch';
-import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import { ticketBinding, ticketSessionConnection } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
+  type AuthorityPorts,
+} from '../sso-authority/ports';
 import { issueGrantTicket, issueScopedGrantTicket } from './issue';
 import { redeemTicket } from './redeem';
 
@@ -129,6 +133,13 @@ export function identityStoreTickets(store: IdentityStore, ports: AuthorityPorts
       const binding = await store.drizzle(db => ticketBinding(db, ticketHash));
       if (binding === null) return { outcome: 'unknown' };
       const authority = await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+      const target = await store.drizzle(db => ticketSessionConnection(db, ticketHash));
+      const sessionSso =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, target.connection);
       return store.transaction(tx =>
         redeemTicket(
           tx,
@@ -137,7 +148,8 @@ export function identityStoreTickets(store: IdentityStore, ports: AuthorityPorts
           audience,
           purpose,
           resource,
-          authority
+          authority,
+          sessionSso
         )
       );
     },

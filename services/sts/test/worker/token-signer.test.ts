@@ -18,7 +18,7 @@ import type { Policy } from '../../src/policy/schema';
 import type { KeyRing } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenSignerObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 type StoredEvent = { type: string; data: { attributes: Record<string, unknown> } };
 
@@ -71,6 +71,7 @@ function signRequest(overrides: Partial<TokenSignRequest> = {}): TokenSignReques
   return {
     environment: config.environment,
     workload: 'probe',
+    policyIdentityDigest: workerBindingDigest,
     identity: 'worker-binding',
     attestationExp: null,
     request: { tokens: entries(1) },
@@ -214,6 +215,15 @@ describe('token signer', () => {
           .count
       ).toBe(before);
     });
+  });
+
+  it('refuses a stale or missing policy identity even with current granted scopes', async () => {
+    for (const digest of [undefined, 'A'.repeat(43)]) {
+      expect(await signer().mint(signRequest({ policyIdentityDigest: digest }))).toEqual({
+        status: 'unavailable',
+      });
+    }
+    expect(await auditEvents()).toEqual([]);
   });
 
   it('refuses a call for another environment', async () => {

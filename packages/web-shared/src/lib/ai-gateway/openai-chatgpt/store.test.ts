@@ -25,6 +25,8 @@ import {
   clearOpenAiChatGptConnection,
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
+  openAiChatGptOwnerKey,
+  openAiChatGptPersonalOwner,
   readOpenAiChatGptStoredConnection,
   saveOpenAiChatGptConnection,
   setOpenAiChatGptConnectionEnabled,
@@ -544,6 +546,16 @@ describe('openai-chatgpt connection store', () => {
 
       await expect(getOpenAiChatGptConnection(USER_OWNER)).resolves.toEqual(buildConnection());
       expect(kms.requests.map(request => request.path)).toEqual(['/decrypt']);
+    });
+
+    it('derives the personal owner ordinary sign-in writes', () => {
+      expect(openAiChatGptPersonalOwner(TEST_USER_ID)).toEqual({
+        kiloUserId: TEST_USER_ID,
+        organizationId: null,
+      });
+      expect(openAiChatGptOwnerKey(openAiChatGptPersonalOwner(TEST_USER_ID))).toBe(
+        `${TEST_USER_ID}:personal`
+      );
     });
   });
 });

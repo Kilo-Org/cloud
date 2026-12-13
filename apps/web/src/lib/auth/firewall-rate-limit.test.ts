@@ -79,6 +79,54 @@ describe('checkFirewallRateLimit', () => {
     expect(mockCaptureMessage).not.toHaveBeenCalled();
   });
 
+  test('strips credential-bearing headers from a full request before the firewall call', async () => {
+    const request = new Request('https://app.kilo.ai/api/auth/native/token', {
+      headers: {
+        host: 'app.kilo.ai',
+        authorization: 'Bearer super-secret-token',
+        cookie: 'session=secret-cookie',
+        'x-real-ip': '203.0.113.7',
+        'x-forwarded-for': '203.0.113.7',
+      },
+    });
+
+    await checkFirewallRateLimit('test-rule', {
+      source: 'test_source',
+      request,
+      rateLimitKey: 'key-1',
+    });
+
+    expect(mockCheckRateLimit).toHaveBeenCalledWith('test-rule', {
+      rateLimitKey: 'key-1',
+      headers: {
+        host: 'app.kilo.ai',
+        'x-real-ip': '203.0.113.7',
+        'x-forwarded-for': '203.0.113.7',
+      },
+    });
+  });
+
+  test('strips credential-bearing headers from a bare header collection', async () => {
+    await checkFirewallRateLimit('test-rule', {
+      source: 'test_source',
+      headers: new Headers({
+        Authorization: 'Bearer super-secret-token',
+        Cookie: 'session=secret-cookie',
+        'X-Forwarded-For': '203.0.113.8',
+      }),
+      rateLimitKey: 'key-1',
+    });
+
+    expect(mockCheckRateLimit).toHaveBeenCalledWith('test-rule', {
+      rateLimitKey: 'key-1',
+      headers: {
+        host: '',
+        'x-real-ip': '',
+        'x-forwarded-for': '203.0.113.8',
+      },
+    });
+  });
+
   test('returns limited by default when firewall responds blocked with rateLimited true', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: true, error: 'blocked' });
 

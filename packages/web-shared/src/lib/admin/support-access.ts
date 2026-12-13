@@ -402,6 +402,12 @@ export type SupportStepUpPort = {
      * covers no other. Required for `support_approval`.
      */
     approval?: { grantId: string; durationSeconds: number };
+    /**
+     * The effective duration an emergency issue will write, after the default
+     * and cap. When present the proof binds it, so a proof confirmed for one
+     * duration issues no other.
+     */
+    durationSeconds?: number;
     credential?: SupportStepUpCredential;
     webSessionId?: string | null;
     utsPasskeyVerifiedAt?: Date | null;

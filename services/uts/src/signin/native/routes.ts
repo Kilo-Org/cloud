@@ -697,6 +697,7 @@ export async function handleNativeEmailStart(
           attestation: proof,
           challenge: read.challenge,
           deps: attestation.gate,
+          clientIp: network.clientIp,
         });
         if (verdict === 'retryable') return retryLater();
         if (verdict === 'rate_limited') {
@@ -953,6 +954,14 @@ async function settleIdentity(
           'that code is not right',
           verified.bound ? { entries_left: verified.entriesLeft } : {}
         );
+      }
+      // The app holds no browser binder, so a locked or stopped code reads exactly like an
+      // unbound wrong guess: it must not learn that a code waits for the address.
+      if (
+        (verified.outcome === 'code_locked' || verified.outcome === 'codes_stopped') &&
+        verified.bound === false
+      ) {
+        return refusal('invalid_code', 'that code is not right');
       }
       if (verified.outcome === 'code_locked') {
         return refusal('code_locked', 'the code is exhausted; request a new email', {

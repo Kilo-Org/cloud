@@ -319,11 +319,18 @@ export const adminSupportAccessRouter = createTRPCRouter({
       if (!(await dbUserIsSuperadmin(ctx.user.id))) {
         throw new TRPCError({ code: 'FORBIDDEN', message: 'Superadmin access required' });
       }
+      // The effective duration after the writer's default and cap: the proof
+      // binds this exact value and the grant writes it.
+      const effectiveDurationSeconds =
+        input.durationSeconds === undefined
+          ? SUPPORT_WRITE_MAX_DURATION_SECONDS
+          : Math.min(input.durationSeconds, SUPPORT_WRITE_MAX_DURATION_SECONDS);
       await supportStepUpPort.requireFresh({
         userId: ctx.user.id,
         action: 'support_emergency_issue',
         actionClass: 'support_write',
         organizationId: input.organizationId,
+        durationSeconds: effectiveDurationSeconds,
         credential: ctx.credential,
         webSessionId: ctx.webSessionId ?? null,
         utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
@@ -336,7 +343,7 @@ export const adminSupportAccessRouter = createTRPCRouter({
         organizationId: input.organizationId,
         reason: input.reason,
         ticketReference: input.ticketReference,
-        durationSeconds: input.durationSeconds,
+        durationSeconds: effectiveDurationSeconds,
       });
       await recordAdminAction(ctx, {
         action: 'support_access.emergency_issue',

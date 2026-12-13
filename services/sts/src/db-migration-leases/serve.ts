@@ -23,7 +23,7 @@ import {
 import type { DbMigrationLeaseRevokeOutcome } from '../dos/DbMigrationLeaseDO';
 import { getDbMigrationLeaseStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { dbMigrationLeaseGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -74,7 +74,7 @@ export async function serveDbMigrationLease(
 
   const policy = input.policies.get(config.environment, caller.workload);
   const grant = policy === null ? undefined : dbMigrationLeaseGrant(policy);
-  if (grant === undefined) {
+  if (policy === null || grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordDbMigrationLeaseDenial(env, config, caller, waitUntil, reason, 'create', {
       target: parsed.data.target,
@@ -119,6 +119,7 @@ export async function serveDbMigrationLease(
     call: async () =>
       await getDbMigrationLeaseStub(env, config).issue({
         environment: config.environment,
+        policyIdentityDigest: await policyIdentityDigest(policy),
         caller: auditCaller,
         grant,
         ttlSeconds,

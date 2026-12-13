@@ -163,7 +163,10 @@ export function hasUtsSessionCookie(header: string | null): boolean {
 /** The generation-addressed authority cookie the callback publishes beside the session cookie. */
 export const SCOPED_AUTHORITY_COOKIE_PREFIX = 'kilo-web-authority-';
 
-const SCOPED_AUTHORITY_PAIR = /^\s*(__Host-)?kilo-web-authority-/i;
+// Exact-case on purpose: the strict cookie parser accepts only the exact
+// `__Host-` prefix and lowercase name, so presence detection must agree with
+// it or a planted marker selects a refusal-only branch over a real session.
+const SCOPED_AUTHORITY_PAIR = /^\s*(__Host-)?kilo-web-authority-/;
 
 function cookieNamePrefix(environment: UtsEnvironment): string {
   return `${environment === 'development' ? '' : '__Host-'}${SCOPED_AUTHORITY_COOKIE_PREFIX}`;

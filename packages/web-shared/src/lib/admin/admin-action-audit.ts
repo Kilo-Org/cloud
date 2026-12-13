@@ -195,11 +195,24 @@ export async function recordAdminActions(
 }
 
 /**
- * PostgreSQL refuses U+0000 in `jsonb` and `text`, so one NUL in a staff-typed reason would
- * fail the insert and leave the action without its durable row. Every stored string drops it.
+ * PostgreSQL refuses U+0000 in `jsonb` and `text`, and lone surrogates are
+ * invalid JSONB Unicode, so one malformed staff-typed reason would fail the
+ * insert and leave the action without its durable row. Every stored string
+ * is normalized to well-formed Unicode with control characters dropped
+ * (tab and newline survive, as ordinary prose). Normalization runs before
+ * any redaction, so removal cannot reconstitute a redacted address.
  */
 function withoutNul(text: string): string {
-  return text.replaceAll('\u0000', '');
+  const wellFormed =
+    typeof text.toWellFormed === 'function'
+      ? text.toWellFormed()
+      : text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+  return (
+    wellFormed
+      .normalize('NFC')
+      // oxlint-disable-next-line no-control-regex -- intentionally stripping C0/C1 control chars before audit storage
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g, '')
+  );
 }
 
 /** Metadata nested deeper than this is not a value a handler meant to store; it is cut off. */
@@ -319,8 +332,9 @@ async function writeAdminActions(
             actor_email: ctx.user.google_user_email,
             actor_name: ctx.user.google_user_name,
             target_type: entry.target?.type ?? null,
-            target_id: entry.target?.id ?? null,
-            message: withoutNul(entry.message),
+            // An unvalidated target becomes a cleaned, bounded id or null; the row still persists.
+            target_id: entry.target?.id ? withoutNul(entry.target.id).slice(0, 256) : null,
+            message: withoutNul(entry.message).slice(0, MAX_AUDIT_TEXT_CHARS),
             metadata: storedMetadata(entry),
           }))
         )
@@ -476,7 +490,8 @@ function entryEvent(
     ...attribution,
     targetType: entry.target?.type ?? null,
     targetId: entry.target?.id ?? null,
-    message: entry.message,
+    // The event sink carries the exact normalized, bounded value the row stored.
+    message: withoutNul(entry.message).slice(0, MAX_AUDIT_TEXT_CHARS),
     metadata: storedMetadata(entry),
   };
 }
@@ -507,9 +522,12 @@ function bulkEvent(
       first.outcome === 'failure'
         ? listed.flatMap(entry => (entry.outcome === 'failure' ? [entry.errorCode] : []))
         : null,
-    message: sharedMessage ? first.message : null,
+    message: sharedMessage ? withoutNul(first.message).slice(0, MAX_AUDIT_TEXT_CHARS) : null,
     metadata: sharedMetadata ? storedMetadata(first) : null,
-    messages: persisted || sharedMessage ? null : listed.map(entry => entry.message),
+    messages:
+      persisted || sharedMessage
+        ? null
+        : listed.map(entry => withoutNul(entry.message).slice(0, MAX_AUDIT_TEXT_CHARS)),
     metadatas: persisted || sharedMetadata ? null : listed.map(storedMetadata),
   };
 }
@@ -545,8 +563,15 @@ const EMAIL_ADDRESS_PATTERN = /[\p{L}\p{N}][^\s@]*@[^\s@]+\.[\p{L}\p{M}]{2,}/gu;
  * bracketed IP literal, are not treated as customer addresses and stay in the
  * text.
  */
+/** Operator free text stored in an audit row is bounded before it is scanned or stored. */
+const MAX_AUDIT_TEXT_CHARS = 4096;
+
 export function redactEmailAddressesInAuditText(text: string): string {
-  return text.replace(EMAIL_ADDRESS_PATTERN, '[redacted-email]');
+  // Normalize and bound first: the bounded input keeps the address scan
+  // linear, and the normalized text is the exact value stored afterwards.
+  return withoutNul(text)
+    .slice(0, MAX_AUDIT_TEXT_CHARS)
+    .replace(EMAIL_ADDRESS_PATTERN, '[redacted-email]');
 }
 
 export function organizationActionTarget(organizationId: string): AdminActionTarget {

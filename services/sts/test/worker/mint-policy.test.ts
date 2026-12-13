@@ -480,6 +480,7 @@ describe('AI Attribution admin grants of the shipped web policy', () => {
       {
         environment: 'production',
         workload: 'web',
+        policyIdentityDigest: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
         identity: 'vercel',
         attestationExp: null,
         request: { tokens: [entry] },
@@ -623,7 +624,8 @@ describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and 
     expect(denials[0].data.attributes).toMatchObject({
       channel: 'http',
       reason: 'unknown_workload',
-      workload: `vercel:team_ItxRShuUkJaEd9GmXMEEgunb/${otherProjectId}`,
+      workload: 'overflow',
+      overflow: true,
     });
   });
 });

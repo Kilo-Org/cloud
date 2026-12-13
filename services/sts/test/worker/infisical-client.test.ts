@@ -73,6 +73,25 @@ describe('InfisicalClient redirects', () => {
     expect(calls[0]?.url.origin).toBe('https://manager.sts-test.invalid');
   });
 
+  it('refuses a recursive result that cannot identify the folder of a secret', async () => {
+    standInStep(() =>
+      Response.json({
+        secrets: [
+          {
+            id: 'key-1',
+            secretKey: 'DUMMY_KEY',
+            secretValue: 'dummy',
+            version: 1,
+            type: 'shared',
+            secretValueHidden: false,
+          },
+        ],
+      })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    expect(await client.readFolder('/shared', null)).toMatchObject({ status: 'unreachable' });
+  });
+
   it('refuses a folder-read redirect instead of re-sending the access token', async () => {
     const calls = standInStep(() => redirectTo('https://elsewhere.test/api/v4/secrets'));
     const client = new InfisicalClient(CONFIG, async () => 'login-jwt');

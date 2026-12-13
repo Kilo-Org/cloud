@@ -14,6 +14,7 @@ import { sendOrgSSOUserJoinedEmail } from '@kilocode/web-shared/lib/email';
 import { SSO_SIGNIN_PATH } from '@kilocode/web-shared/lib/auth/constants';
 import { authFailureRedirectUrl } from '@/lib/auth/redirect-urls';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
 async function processSSOInternal(
@@ -55,6 +56,23 @@ async function processSSOInternal(
     throw new Error(
       `WorkOS organization does not match the active SSO authority for ${userDomain}`
     );
+  }
+
+  // Settlement binds to the sign-in's authenticated WorkOS organization and
+  // connection, never to the asserted mailbox: another tenant's IdP can
+  // assert the same address, so the profile's organization must be the
+  // domain's WorkOS organization and its connection must belong to it live.
+  if (!args.organization_id || args.organization_id !== workOSOrg.id) {
+    throw new Error('SSO sign-in organization does not match the domain organization');
+  }
+  if (!args.connection_id) {
+    throw new Error('SSO sign-in connection is missing');
+  }
+  const connectionAuthority = await lookupWorkosConnection(orgExternalId, args.connection_id).catch(
+    () => null
+  );
+  if (!connectionAuthority || !connectionAuthority.connectionIds.includes(args.connection_id)) {
+    throw new Error('SSO sign-in connection does not belong to the domain organization');
   }
 
   const kiloOrg = await getOrganizationById(orgExternalId);
@@ -152,11 +170,12 @@ export async function processSSOUserLogin(
       trackingContext,
       invitationToken
     );
-  } catch (error) {
-    console.error('Error processing SSO login:', error);
-    captureException(error, {
-      tags: { source: 'sso-user' },
-      extra: { args },
+  } catch {
+    // Fixed diagnostics only: the raw error and args carry the user's email,
+    // name, and provider identity outside the sanitized audit path.
+    console.error('Error processing SSO login');
+    captureException(new Error('SSO login failed'), {
+      tags: { source: 'sso-user', provider: args.provider },
     });
     return `${SSO_SIGNIN_PATH}?error=OAUTH_ERROR`;
   }

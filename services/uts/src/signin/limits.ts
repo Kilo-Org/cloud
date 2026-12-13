@@ -58,6 +58,12 @@ const ALLOWANCES = {
   native_token: 10,
   secret_crud_lookup: 10,
   signup_card_read: 10,
+  // Refused token exchanges only: a successful exchange or an in-flight device poll never
+  // spends one. 120 a minute per writer bounds unauthenticated grant-probing load.
+  token_exchange: 120,
+  // Secret-CRUD confirmation page reads and starts, per writer: 60 a minute, apart from the
+  // session passkey verify window the finish shares with generic step-up verifications.
+  secret_crud_confirm: 60,
 } as const;
 const windows = new Map<string, Window>();
 
@@ -83,7 +89,9 @@ export type AnonymousWrite =
   | 'passkey_session_verify'
   | 'native_token'
   | 'secret_crud_lookup'
-  | 'signup_card_read';
+  | 'signup_card_read'
+  | 'token_exchange'
+  | 'secret_crud_confirm';
 
 const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_sign_in_challenge: 'passkey',
@@ -108,7 +116,27 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   native_token: 'native_token',
   secret_crud_lookup: 'secret_crud_lookup',
   signup_card_read: 'signup_card_read',
+  token_exchange: 'token_exchange',
+  secret_crud_confirm: 'secret_crud_confirm',
 };
+
+/**
+ * The seconds until this writer's token-exchange refusal window ends, without counting this
+ * request; null while the writer may still exchange. A refusal window of 120 refused exchanges
+ * a minute per writer refuses the next exchange before any grant statement runs.
+ */
+export function tokenExchangeRetryAfter(address: string | null, now = Date.now()): number | null {
+  const key = `token_exchange:${anonymousWriter(address) ?? 'unknown'}`;
+  const current = windows.get(key);
+  if (current === undefined || now - current.startedAt >= 60_000) return null;
+  if (current.count < ALLOWANCES.token_exchange) return null;
+  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + 60_000 - now) / 1000)));
+}
+
+/** Charges one refused token exchange (`invalid_grant` or `invalid_client`) to its writer. */
+export function chargeTokenExchangeRefusal(address: string | null, now = Date.now()): void {
+  anonymousWriteRetryAfter(address, 'token_exchange', now);
+}
 
 /**
  * Null when the writer of `address` may write now (and counts the write); otherwise the seconds

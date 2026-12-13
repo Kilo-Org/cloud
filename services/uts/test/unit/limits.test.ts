@@ -2,7 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   anonymousWriteRefusal,
   anonymousWriteRetryAfter,
+  chargeTokenExchangeRefusal,
   emailStartPlayDecodeAllowed,
+  tokenExchangeRetryAfter,
 } from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
 import { ticketIssueRetryAfter } from '../../src/tickets/routes';
@@ -252,6 +254,23 @@ describe('anonymous sign-in write limit', () => {
       ).toBeNull();
     }
     expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
+  });
+});
+
+describe('token exchange refusal limit', () => {
+  it('B3-C12: peeks without counting, then refuses a writer past 120 charged refusals', () => {
+    const start = 7_000_000;
+    const office = '198.51.14.14';
+    // Peeking never spends the window.
+    for (let peek = 0; peek < 200; peek++) {
+      expect(tokenExchangeRetryAfter(office, start + peek)).toBeNull();
+    }
+    for (let refusal = 0; refusal < 120; refusal++) {
+      chargeTokenExchangeRefusal(office, start + refusal);
+    }
+    expect(tokenExchangeRetryAfter(office, start + 30_000)).toBe(30);
+    expect(tokenExchangeRetryAfter('198.51.14.15', start + 30_000)).toBeNull();
+    expect(tokenExchangeRetryAfter(office, start + 60_000)).toBeNull();
   });
 });
 

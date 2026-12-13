@@ -139,6 +139,12 @@ function askedHeldListHash(options: unknown): string | undefined {
  * the HTTPS routes answer 503 (design 7: a missing feed blocks only requests that need it).
  */
 export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBinding {
+  /** The admitted caller's workload name, charged with per-caller fill occupancy. */
+  #caller(): string {
+    const props = CallerPropsSchema.safeParse(this.ctx.props);
+    return props.success ? props.data.caller : 'unknown';
+  }
+
   #admitted(method: string): boolean {
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success) {
@@ -178,7 +184,9 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
   async head(options?: unknown): Promise<FeedReaderHead> {
     if (!this.#admitted('head')) return { status: 'refused' };
     const config = readConfig(this.env);
-    const read = await serveHead(this.env.UTS_FEED_READS, config, this.ctx);
+    const read = await serveHead(this.env.UTS_FEED_READS, config, this.ctx, undefined, {
+      owner: this.#caller(),
+    });
     if (read.status !== 'ok') return UNAVAILABLE;
     // The changed list rides beside the head only for a caller that named the list it
     // holds and only from bytes this isolate already holds verified: no list read happens
@@ -192,7 +200,14 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
 
   async list(listHash: unknown): Promise<FeedReaderList> {
     if (!this.#admitted('list')) return { status: 'refused' };
-    const read = await serveList(this.env.UTS_FEED_READS, readConfig(this.env), listHash, this.ctx);
+    const read = await serveList(
+      this.env.UTS_FEED_READS,
+      readConfig(this.env),
+      listHash,
+      this.ctx,
+      undefined,
+      this.#caller()
+    );
     if (read.status === 'ok') return { status: 'ok', list: read.bytes };
     return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
   }
@@ -221,7 +236,13 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
   async bootstrap(options?: unknown): Promise<FeedReaderBootstrap> {
     if (!this.#admitted('bootstrap')) return { status: 'refused' };
     const withIncompleteSigners = askedForIncompleteSigners(options);
-    const read = await serveBootstrap(this.env, readConfig(this.env), this.ctx);
+    const read = await serveBootstrap(
+      this.env,
+      readConfig(this.env),
+      this.ctx,
+      undefined,
+      this.#caller()
+    );
     return read.status === 'ok'
       ? {
           status: 'ok',

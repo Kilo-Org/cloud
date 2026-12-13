@@ -19,6 +19,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -776,6 +778,7 @@ async function resolveScopedBrowserSession(
         pepper: user.web_session_pepper ?? null,
         authenticatedAt: token.data.authenticatedAt,
         ssoSourceOrganizationId: token.data.ssoSourceOrganizationId,
+        legacy: true,
       },
     }),
     family: 'nextauth',
@@ -2599,6 +2602,7 @@ async function resolveNextAuthSession(
       pepper: session.webSessionPepper,
       authenticatedAt: session.authenticatedAt,
       ssoSourceOrganizationId: session.ssoSourceOrganizationId,
+      legacy: true,
     },
   });
 }
@@ -2735,6 +2739,8 @@ type UserAuthorizationRequest = {
     authenticatedAt?: number;
     authTimeFromStepUp?: boolean;
     ssoSourceOrganizationId?: string;
+    /** A legacy NextAuth credential (scoped bridge or bare cookie), not a UTS browser session. */
+    legacy?: boolean;
   };
 };
 
@@ -2784,6 +2790,42 @@ async function validateUserAuthorization({
         tokenSource,
         cloudAgentAuthority,
       });
+    }
+  }
+
+  // Legacy NextAuth sessions (scoped bridge and bare cookie) answer to the
+  // account domain's live SSO authority: a session minted before SSO was
+  // required, or through another authority, does not survive the policy
+  // change. Non-SSO domains admit every legacy session, and Gmail stays
+  // exempt as at sign-in. UTS browser sessions already pass this decision at
+  // admission and do not set `legacy`.
+  if (webSession?.legacy === true) {
+    const domain = getLowerDomainFromEmail(user.google_user_email);
+    if (domain && domain !== 'gmail.com') {
+      let authority: SsoDomainAuthority;
+      try {
+        authority = await resolveSsoAuthorityForDomain(domain);
+      } catch {
+        return authError(503, 'Access denied (sso_policy_unavailable)', loggedUserId, {
+          authorizationRefused: true,
+          sessionCheckUnavailable: { retryAfterSeconds: null },
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority,
+        });
+      }
+      if (
+        authority.status !== 'not_required' &&
+        (authority.status !== 'required' ||
+          webSession.ssoSourceOrganizationId !== authority.sourceOrganizationId)
+      ) {
+        return authError(403, 'Access denied (sso_required)', loggedUserId, {
+          authorizationRefused: true,
+          internalApiUse,
+          tokenSource,
+          cloudAgentAuthority,
+        });
+      }
     }
   }
 

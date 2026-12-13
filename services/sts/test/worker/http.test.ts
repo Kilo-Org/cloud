@@ -3,6 +3,7 @@ import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
+import { TOKEN_KEY_SET_DEADLINE_MS } from '../../src/constants';
 import { getBundleStub, getDenialStub, getRefresherStub } from '../../src/dos/stubs';
 import {
   bundleResponse,
@@ -34,6 +35,31 @@ afterEach(() => {
 const ETAG = `"${'e'.repeat(43)}"`;
 
 describe('manager login key set', () => {
+  it('bounds a stuck manager signer request and does not cache the failure', async () => {
+    vi.useFakeTimers();
+    try {
+      const stalled = Promise.withResolvers<never>();
+      const read = vi.fn(() => stalled.promise);
+      const namespace = new Proxy(env.STS_SIGNER_DO, {
+        get(target, property): unknown {
+          if (property === 'getByName') return () => ({ getJwks: read });
+          return Reflect.get(target, property);
+        },
+      });
+      const request = new Request(`${config.issuer}/manager-auth/.well-known/jwks.json`);
+      const result = handleRequest(
+        request,
+        { ...env, STS_SIGNER_DO: namespace },
+        createExecutionContext()
+      );
+      await vi.advanceTimersByTimeAsync(TOKEN_KEY_SET_DEADLINE_MS);
+      expect((await result).status).toBe(503);
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('serves one public ES256 key and no private material', async () => {
     const response = await SELF.fetch(`${config.issuer}/manager-auth/.well-known/jwks.json`);
     expect(response.status).toBe(200);
@@ -71,8 +97,8 @@ describe('bundle HTTP route', () => {
         })}`,
       },
     });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ status: 'denied', reason: 'unknown_workload' });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
   });
 
   it('answers each 401 OIDC result with a Bearer challenge', () => {
@@ -94,8 +120,8 @@ describe('bundle HTTP route', () => {
         authorization: `Bearer ${unsignedToken({ iss: 'https://oidc.fly.io/acme', aud: config.issuer })}`,
       },
     });
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ status: 'denied', reason: 'unknown_workload' });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'denied', reason: 'identity_rejected' });
   });
 
   it('refuses a request whose attestation expires while the body is read', async () => {
@@ -144,7 +170,7 @@ describe('bundle HTTP route', () => {
   it('recognizes a Vercel team slug issuer that no policy names and refuses the team id form', async () => {
     // `kilocode` is named by the web policy, so the slug here is one no policy names.
     for (const [team, status, reason] of [
-      ['acme', 403, 'unknown_workload'],
+      ['acme', 401, 'identity_rejected'],
       ['team_ItxRShuUkJaEd9GmXMEEgunb', 401, 'identity_rejected'],
     ] as const) {
       const response = await SELF.fetch(`${config.issuer}/v1/bundle`, {
@@ -324,7 +350,7 @@ describe('worker-binding entry', () => {
     ).toEqual({ status: 'denied', reason: 'unknown_workload' });
     await Promise.all(pending);
     expect(await pendingDenials()).toEqual([
-      { key: expect.stringContaining('unknown-worker'), count: 1 },
+      { key: 'overflow:worker-binding:unknown_workload', count: 1 },
     ]);
 
     // Repeats in the same minute are counted in the isolate and cost no denial-object hop.

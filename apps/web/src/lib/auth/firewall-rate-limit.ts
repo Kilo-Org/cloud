@@ -47,10 +47,35 @@ export function firewallRateLimitHeaders(request: Request): {
   'x-real-ip': string;
   'x-forwarded-for': string;
 } {
+  return firewallRateLimitHeadersFrom(request.headers, new URL(request.url).host);
+}
+
+/**
+ * The same routing-header allowlist for a caller that holds bare headers
+ * instead of a `Request`. Credential-bearing headers never cross into the
+ * firewall SDK through either entry point.
+ */
+export function firewallRateLimitHeadersFrom(
+  headers: Headers | Record<string, string | string[] | undefined>,
+  fallbackHost = ''
+): {
+  host: string;
+  'x-real-ip': string;
+  'x-forwarded-for': string;
+} {
+  const get = (name: string): string => {
+    if (headers instanceof Headers) return headers.get(name) ?? '';
+    for (const [key, value] of Object.entries(headers)) {
+      if (key.toLowerCase() === name) {
+        return Array.isArray(value) ? (value[0] ?? '') : (value ?? '');
+      }
+    }
+    return '';
+  };
   return {
-    host: request.headers.get('host') || new URL(request.url).host,
-    'x-real-ip': request.headers.get('x-real-ip') ?? '',
-    'x-forwarded-for': request.headers.get('x-forwarded-for') ?? '',
+    host: get('host') || fallbackHost,
+    'x-real-ip': get('x-real-ip'),
+    'x-forwarded-for': get('x-forwarded-for'),
   };
 }
 
@@ -95,12 +120,25 @@ export async function checkFirewallRateLimit(
     blockedMessage,
     unavailableOnThrow = false,
     unavailableOnBlocked = false,
+    request,
+    headers,
     ...options
   }: CheckOptions
 ): Promise<FirewallRateLimitResult> {
+  // The allowlist is enforced here, at the one boundary every caller crosses:
+  // a full `Request` or header collection handed in by a caller can never
+  // forward credential-bearing headers to the firewall endpoint.
+  const safeHeaders = request
+    ? firewallRateLimitHeaders(request)
+    : headers
+      ? firewallRateLimitHeadersFrom(headers)
+      : undefined;
   let result: Awaited<ReturnType<typeof checkRateLimit>>;
   try {
-    result = await checkRateLimit(rateLimitId, options);
+    result = await checkRateLimit(rateLimitId, {
+      ...options,
+      ...(safeHeaders ? { headers: safeHeaders } : {}),
+    });
   } catch (error) {
     if (!unavailableOnThrow) {
       throw error;

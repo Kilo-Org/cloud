@@ -366,6 +366,7 @@ type DenialSend = (counts: DenialCount[]) => Promise<void>;
  */
 export class DenialBuffer {
   private readonly pending = new Map<string, Pending>();
+  private pendingNamed = 0;
   /** Ended or returned counts for the next hop, keyed by minute and denial. */
   private retry = new Map<string, DenialCount>();
   private failures = 0;
@@ -388,18 +389,21 @@ export class DenialBuffer {
       if (entry.minute === minute) continue;
       if (entry.unsent > 0) this.keep(this.countOf(entry));
       this.pending.delete(key);
+      if (!entry.overflow) this.pendingNamed -= 1;
     }
 
     for (const denial of denials) {
+      const namedKey = denial.reason === 'unknown_workload' ? null : denialKey(denial);
       const overflow =
-        !this.pending.has(denialKey(denial)) &&
-        this.pending.size >= MAX_ISOLATE_DISTINCT_PER_MINUTE;
-      const key = overflow ? overflowKey(denial) : denialKey(denial);
+        namedKey === null ||
+        (!this.pending.has(namedKey) && this.pendingNamed >= MAX_ISOLATE_DISTINCT_PER_MINUTE);
+      const key = overflow || namedKey === null ? overflowKey(denial) : namedKey;
       let entry = this.pending.get(key);
       if (entry === undefined) {
         const recorded = overflow ? overflowDenial(denial) : denial;
         entry = { minute, denial: recorded, overflow, unsent: 0, sent: false };
         this.pending.set(key, entry);
+        if (!overflow) this.pendingNamed += 1;
       }
       entry.unsent += 1;
     }
@@ -431,8 +435,10 @@ export class DenialBuffer {
   private async dispatch(send: DenialSend, batch: DenialCount[]): Promise<void> {
     try {
       await send(batch);
-      this.failures = 0;
-      this.holdUntil = 0;
+      if (this.now() >= this.holdUntil) {
+        this.failures = 0;
+        this.holdUntil = 0;
+      }
     } catch (error) {
       this.failures += 1;
       this.holdUntil =

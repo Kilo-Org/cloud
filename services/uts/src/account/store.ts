@@ -14,7 +14,9 @@ import {
   type SsoAuthority,
   orgAuthorityOf,
   orgMembershipOf,
+  ssoAuthorityForConnection,
 } from '../sso-authority/ports';
+import { accountSessionTarget } from '../sso-authority/prefetch';
 import { readBotKeys, readPats } from './credential-reads';
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
 
@@ -247,7 +249,14 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     },
 
     async listPats(session) {
-      const row = await store.drizzle(db => readPats(db, session));
+      const target = await store.drizzle(db => accountSessionTarget(db, session));
+      const sessionSso =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, target.connection);
+      const row = await store.drizzle(db => readPats(db, session, sessionSso));
       return row === undefined
         ? { outcome: 'invalid_session' }
         : { outcome: 'listed', pats: PatListSchema.parse(row.pats) };
@@ -264,7 +273,16 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async listBotKeys(session) {
       const admission = await botKeyAdmission(ports, session.accountId, session.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const row = await store.transaction(tx => readBotKeys(tx, session, admission.sso));
+      const target = await store.drizzle(db => accountSessionTarget(db, session));
+      const sessionSso =
+        target === null
+          ? undefined
+          : target.connection === null
+            ? null
+            : await ssoAuthorityForConnection(ports.sso, target.connection);
+      const row = await store.transaction(tx =>
+        readBotKeys(tx, session, admission.sso, sessionSso)
+      );
       return row.outcome === 'listed'
         ? { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) }
         : row;

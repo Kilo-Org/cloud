@@ -5,11 +5,11 @@ import {
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { sendMagicLinkEmail } from '@kilocode/web-shared/lib/email';
 import { findUserByNormalizedEmail, getWorkOSOrganization } from '@/lib/user';
-import { MAGIC_LINK_EMAIL_ERRORS } from '@/lib/schemas/email';
 import { checkRateLimit } from '@vercel/firewall';
 import { NextResponse } from 'next/server';
 import { NextRequest } from 'next/server';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 
 jest.mock('@vercel/firewall');
 jest.mock('@/lib/auth/verify-turnstile-jwt');
@@ -17,6 +17,7 @@ jest.mock('@kilocode/web-shared/lib/auth/magic-link-tokens');
 jest.mock('@kilocode/web-shared/lib/email');
 jest.mock('@/lib/user');
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy');
+jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({ isBlockedTLD: jest.fn() }));
 
 import { POST } from './route';
 
@@ -29,11 +30,11 @@ const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
 
 describe('POST /api/auth/magic-link', () => {
-  const createRequest = (body: unknown) =>
+  const createRequest = (body: unknown, origin = 'http://localhost:3000') =>
     new NextRequest('http://localhost:3000/api/auth/magic-link', {
       method: 'POST',
       body: JSON.stringify(body),
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Origin: origin, Host: 'localhost:3000' },
     });
 
   const mockMagicLinkToken: MagicLinkTokenWithPlaintext = {
@@ -66,6 +67,7 @@ describe('POST /api/auth/magic-link', () => {
 
     // Default: User does not exist (new user signup)
     mockFindUserByNormalizedEmail.mockResolvedValue(undefined);
+    jest.mocked(isBlockedTLD).mockImplementation(async email => email.endsWith('.zzz'));
 
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
     mockResolveSsoAuthorityForDomain.mockImplementation(async domain => ({
@@ -90,11 +92,21 @@ describe('POST /api/auth/magic-link', () => {
 
     expect(mockVerifyTurnstileJWT).toHaveBeenCalledWith('magic-link');
     expect(mockCheckRateLimit).toHaveBeenCalledWith('magic-link-email', {
-      request,
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: expect.stringMatching(/^magic-link-email:[A-Za-z0-9_-]+$/),
     });
     expect(mockCreateMagicLinkToken).toHaveBeenCalledWith('user@example.com');
     expect(mockSendMagicLinkEmail).toHaveBeenCalledWith(mockMagicLinkToken, undefined);
+  });
+
+  it('refuses a cross-origin request before checking Turnstile or sending an email', async () => {
+    const response = await POST(
+      createRequest({ email: 'user@example.com' }, 'https://other.example')
+    );
+
+    expect(response.status).toBe(403);
+    expect(mockVerifyTurnstileJWT).not.toHaveBeenCalled();
+    expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
   });
 
   describe('while email signups are disabled', () => {
@@ -105,13 +117,13 @@ describe('POST /api/auth/magic-link', () => {
       process.env.EMAIL_SIGNUPS_ENABLED = 'true';
     });
 
-    it('refuses a new user before creating a token', async () => {
+    it('masks the disabled signup without creating a token', async () => {
       const response = await POST(createRequest({ email: 'new@example.com' }));
 
-      expect(response.status).toBe(403);
+      expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({
-        success: false,
-        error: 'EMAIL-SIGNUP-DISABLED',
+        success: true,
+        message: 'Magic link sent to your email',
       });
       expect(mockCreateMagicLinkToken).not.toHaveBeenCalled();
       expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
@@ -287,7 +299,11 @@ describe('POST /api/auth/magic-link', () => {
     const request = new NextRequest('http://localhost:3000/api/auth/magic-link', {
       method: 'POST',
       body: 'not-json{',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: 'http://localhost:3000',
+        Host: 'localhost:3000',
+      },
     });
     const response = await POST(request);
     const data = await response.json();
@@ -320,27 +336,20 @@ describe('POST /api/auth/magic-link', () => {
   });
 
   describe('magic link signup email validation', () => {
-    it('should reject uppercase email for new users', async () => {
-      mockFindUserByNormalizedEmail.mockResolvedValue(undefined); // New user
+    it.each(['User@Example.com', 'user+tag@example.com', 'user@example.zzz'])(
+      'masks signup rejection for %s without sending',
+      async email => {
+        const response = await POST(createRequest({ email }));
 
-      const response = await POST(createRequest({ email: 'User@Example.com' }));
-      const data = await response.json();
-
-      expect(response.status).toBe(400);
-      expect(data).toEqual({ success: false, error: MAGIC_LINK_EMAIL_ERRORS.LOWERCASE });
-      expect(mockCreateMagicLinkToken).not.toHaveBeenCalled();
-    });
-
-    it('should reject email with + for new users', async () => {
-      mockFindUserByNormalizedEmail.mockResolvedValue(undefined); // New user
-
-      const response = await POST(createRequest({ email: 'user+tag@example.com' }));
-      const data = await response.json();
-
-      expect(response.status).toBe(400);
-      expect(data).toEqual({ success: false, error: MAGIC_LINK_EMAIL_ERRORS.NO_PLUS });
-      expect(mockCreateMagicLinkToken).not.toHaveBeenCalled();
-    });
+        expect(response.status).toBe(200);
+        await expect(response.json()).resolves.toEqual({
+          success: true,
+          message: 'Magic link sent to your email',
+        });
+        expect(mockCreateMagicLinkToken).not.toHaveBeenCalled();
+        expect(mockSendMagicLinkEmail).not.toHaveBeenCalled();
+      }
+    );
 
     it('should allow uppercase email for existing users (sign-in)', async () => {
       mockFindUserByNormalizedEmail.mockResolvedValue({

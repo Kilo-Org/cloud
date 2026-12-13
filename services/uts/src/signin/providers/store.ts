@@ -149,6 +149,11 @@ export type CompleteFlowInput = {
    * organization, read from Web's live organization list before the transaction.
    */
   membership?: MembershipCheck | null;
+  /**
+   * The live authority of the linking (or CLI-org) session's stored WorkOS connection,
+   * resolved by the wrapper before the transaction; undefined without an SSO port.
+   */
+  sessionSso?: OrgAuthority | null;
 };
 
 /** A sign-in that ended in a new browser session. */
@@ -264,10 +269,15 @@ export type VerifyCodeResult =
    * learn the entries left; false for every other browser and when no code was waiting.
    */
   | { outcome: 'invalid_code'; entriesLeft: number; returnTo: string | null; bound: boolean }
-  | { outcome: 'codes_stopped' }
+  /**
+   * `bound` names whether this browser holds the start's binder. A caller without it must read
+   * `codes_stopped` and `code_locked` exactly like an unbound `invalid_code`: neither outcome
+   * may tell it that a sign-in is pending or stopped for the address.
+   */
+  | { outcome: 'codes_stopped'; bound?: boolean }
   /** The client network entered 30 wrong codes this hour (design 5.3); nothing was counted. */
   | { outcome: 'network_limited' }
-  | { outcome: 'code_locked'; returnTo: string }
+  | { outcome: 'code_locked'; returnTo: string; bound?: boolean }
   | { outcome: AccountRefusal; returnTo: string };
 
 export type EmailLinkInput = {
@@ -540,11 +550,20 @@ export function identityStoreProviderSignIn(
       store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
     consumeFlow: (state, binder, provider) =>
       store.transaction(tx => consumeFlow(tx, state, binder, provider)),
-    readRenewalSession: async tokenHash =>
-      await store.transaction(async tx => {
-        const live = await liveBrowserSession(tx, tokenHash);
+    readRenewalSession: async tokenHash => {
+      const sessionTarget =
+        freshSso === null ? null : await store.drizzle(db => sessionAuthorityTarget(db, tokenHash));
+      const sessionSso =
+        freshSso === null
+          ? undefined
+          : sessionTarget?.connection == null
+            ? null
+            : await ssoAuthorityForConnection(freshSso, sessionTarget.connection);
+      return store.transaction(async tx => {
+        const live = await liveBrowserSession(tx, tokenHash, sessionSso);
         return live === undefined ? null : { sessionId: live.id, accountId: live.accountId };
-      }),
+      });
+    },
     completeFlow: async input => {
       const authority =
         input.provider === 'workos' &&
@@ -564,8 +583,24 @@ export function identityStoreProviderSignIn(
           ? await importedMembership(store, orgs, input, authority)
           : null;
       const cliAuthority = await cliAuthorityOf(input.cliOrgSso);
+      const sessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? input.sessionTokenHash;
+      const sessionTarget =
+        freshSso === null || sessionTokenHash === null
+          ? null
+          : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+      const sessionConnection = sessionTarget?.connection ?? null;
+      const sessionSso =
+        freshSso === null || sessionTokenHash === null
+          ? undefined
+          : sessionConnection === null
+            ? null
+            : await ssoAuthorityForConnection(freshSso, sessionConnection);
       return store.transaction(tx =>
-        completeFlow(tx, { ...input, authority, sso: ssoDecision, membership }, cliAuthority)
+        completeFlow(
+          tx,
+          { ...input, authority, sso: ssoDecision, membership, sessionSso },
+          cliAuthority
+        )
       );
     },
     localSignInOwner: (provider, subject) =>

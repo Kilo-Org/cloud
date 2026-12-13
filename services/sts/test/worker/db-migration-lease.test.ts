@@ -40,7 +40,7 @@ import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDbMigrationLeaseObject, resetDenialObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
-import { config, env } from './test-env';
+import { config, env, fixtureIdentityDigest } from './test-env';
 
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
@@ -1073,6 +1073,7 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
   });
 
   it('retries a transient connection failure on a drop before scheduling the alarm', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
     const claims = makeClaims({ run_id: '779002' });
     const issued = await postJson<DbMigrationLeaseResult>(
       STS_DB_MIGRATION_LEASE_HTTP_PATH,
@@ -1095,6 +1096,9 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
     expect(failed.status).toBe(503);
     expect(fakePg.dropped).toHaveLength(3);
 
+    const retryAt = (await leaseRow()).drop_retry_at;
+    if (retryAt === null) throw new Error('expected a scheduled retry');
+    vi.setSystemTime(retryAt);
     fakePg.dropResult = { status: 'dropped' };
     const revoked = await postJson<DbMigrationLeaseRevokeResult>(
       STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
@@ -1315,6 +1319,11 @@ describe('POST /v1/ci/db-migration-lease and /revoke', () => {
         const hdObject = new DbMigrationLeaseDO(state, hyperdriveEnv);
         return await hdObject.issue({
           environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            config.environment,
+            'ci-db-migrate-app-test'
+          ),
           caller: {
             workload: 'ci-db-migrate-app-test',
             identity: 'github',
@@ -1561,7 +1570,21 @@ describe('db migration lease drop and create races', () => {
     });
     expect(fakePg.dropped.length).toBe(dropsBefore + 1);
 
-    // Postgres confirms the drop: now the lease answers revoked, once.
+    const inBackoff = await postJson<DbMigrationLeaseRevokeResult>(
+      STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
+      { leaseId: issued.body.leaseId },
+      claims
+    );
+    const retryAt = (await leaseRow()).drop_retry_at;
+    if (retryAt === null) throw new Error('expected a scheduled retry');
+    expect(inBackoff.body).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: Math.ceil((retryAt - Date.now()) / 1_000),
+    });
+    expect(fakePg.dropped.length).toBe(dropsBefore + 1);
+
+    // Postgres confirms the drop when the retry comes due.
+    vi.setSystemTime(retryAt);
     fakePg.dropResult = { status: 'dropped' };
     const revoked = await postJson<DbMigrationLeaseRevokeResult>(
       STS_DB_MIGRATION_LEASE_REVOKE_HTTP_PATH,
@@ -1639,6 +1662,11 @@ describe('db migration lease drop and create races', () => {
         };
         return await instance.issue({
           environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            config.environment,
+            'ci-db-migrate-app-test'
+          ),
           caller: directCaller('990001'),
           grant,
           ttlSeconds: grant.ttlSeconds,
@@ -1670,6 +1698,11 @@ describe('db migration lease drop and create races', () => {
       async instance =>
         await instance.issue({
           environment: config.environment,
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            config.environment,
+            'ci-db-migrate-app-test'
+          ),
           caller: directCaller('889210'),
           grant,
           ttlSeconds: grant.ttlSeconds,

@@ -57,6 +57,10 @@ describe('TokenLedgerDO', () => {
     if (listed.status !== 'listed') throw new Error('expected listed');
     expect(listed.tokens).toHaveLength(2);
     expect(JSON.stringify(listed)).not.toContain(m1.token);
+    const limitedList = await stub.list({ subject: 'user-a', service: 'db', limit: 1 });
+    expect(limitedList.status).toBe('listed');
+    if (limitedList.status !== 'listed') throw new Error('expected listed');
+    expect(limitedList.tokens).toHaveLength(1);
 
     // Authenticate works for 60 requests in one minute, then rate-limits the 61st.
     const hash1 = await sha256Hex(m1.token);
@@ -74,6 +78,15 @@ describe('TokenLedgerDO', () => {
       nowMs: now + 4000,
     });
     expect(limited).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    if (m2.status !== 'minted') throw new Error('expected minted');
+    // Rotating to the second token does not reset the sustained per-subject+service quota.
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: await sha256Hex(m2.token),
+        service: 'db',
+        nowMs: now + 4000,
+      })
+    ).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
     expect(
       await stub.authenticateAndConsumeRate({
         tokenHash: hash1,
@@ -468,6 +481,65 @@ describe('TokenLedgerDO', () => {
       })
     ).toEqual({ status: 'unauthorized' });
     expect(await inflight('user-admit-stale')).toBeUndefined();
+
+    // Lease completion re-checks liveness: a token revoked mid-query loses delivery.
+    const mLive = await stub.mint({
+      subject: 'user-admit-live',
+      service: 'db',
+      name: 'Admit Live',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (mLive.status !== 'minted') throw new Error('expected minted');
+    const liveA = await stub.admitExecution({
+      tokenId: mLive.summary.tokenId,
+      subject: 'user-admit-live',
+      service: 'db',
+      verifiedPermissionGeneration: 1,
+      verifiedAtMs: now + 1_000,
+      nowMs: now + 1_000,
+    });
+    expect(liveA.status).toBe('acquired');
+    if (liveA.status === 'acquired') {
+      expect(
+        await stub.releaseConcurrencyLease({
+          subject: 'user-admit-live',
+          leaseId: liveA.leaseId,
+          service: 'db',
+          tokenId: mLive.summary.tokenId,
+          permissionGeneration: 1,
+          nowMs: now + 2_000,
+        })
+      ).toEqual({ outcomeRecorded: false, live: true });
+    }
+    const liveB = await stub.admitExecution({
+      tokenId: mLive.summary.tokenId,
+      subject: 'user-admit-live',
+      service: 'db',
+      verifiedPermissionGeneration: 1,
+      verifiedAtMs: now + 3_000,
+      nowMs: now + 3_000,
+    });
+    expect(liveB.status).toBe('acquired');
+    await stub.revoke({
+      subject: 'user-admit-live',
+      tokenId: mLive.summary.tokenId,
+      service: 'db',
+      nowMs: now + 4_000,
+    });
+    if (liveB.status === 'acquired') {
+      expect(
+        await stub.releaseConcurrencyLease({
+          subject: 'user-admit-live',
+          leaseId: liveB.leaseId,
+          service: 'db',
+          tokenId: mLive.summary.tokenId,
+          permissionGeneration: 1,
+          nowMs: now + 5_000,
+        })
+      ).toEqual({ outcomeRecorded: false, live: false });
+    }
 
     // Coverage gap revokes durably, denies, and takes no slot.
     const m4 = await stub.mint({

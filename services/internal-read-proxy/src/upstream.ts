@@ -162,6 +162,9 @@ const SECRET = '[secret]';
 const IP = '[ip]';
 
 type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
+const SECRET_HINT_RE = /token|secret|password|passwd|key|authorization|cookie|credential/i;
+const JSON_SECRET_KEY =
+  '[A-Za-z0-9_.-]*(?:token|secret|password|passwd|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|cookie|credential|session[_-]?id)[A-Za-z0-9_.-]*';
 const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   {
     guard: text =>
@@ -174,9 +177,44 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
+    // UTS PATs and org bot keys (`services/uts/src/pat/format.ts`): prefix + 43-char body +
+    // 6-char checksum. The prefix alone is distinctive enough to match partial forms.
+    guard: text => text.indexOf('kilo_pat_') !== -1 || text.indexOf('kilo_bot_') !== -1,
+    pattern: /kilo_(?:pat|bot)_[A-Za-z0-9_-]+/g,
+    replacement: SECRET,
+  },
+  {
     guard: text => text.indexOf('sk-') !== -1,
     pattern: /sk-[A-Za-z0-9_-]{16,}/g,
     replacement: SECRET,
+  },
+  {
+    // Quoted/serialized JSON credential fields (`"token":"…"`, `\"password\":\"…\"`, and bare
+    // `token: …`): the value is consumed whole (escapes included) so serialized JSON nested in
+    // a telemetry string under an innocent key cannot smuggle credentials past the scrubber.
+    guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
+    pattern: new RegExp(`"(${JSON_SECRET_KEY})"\\s*:\\s*"(?:[^"\\\\]|\\\\[\\s\\S])*?"`, 'gi'),
+    replacement: `"$1":"${SECRET}"`,
+  },
+  {
+    guard: text =>
+      text.indexOf(':') !== -1 && text.indexOf('\\"') !== -1 && SECRET_HINT_RE.test(text),
+    pattern: new RegExp(
+      `\\\\"(${JSON_SECRET_KEY})\\\\"\\s*:\\s*\\\\"(?:[^"\\\\]|\\\\[\\s\\S])*?\\\\"`,
+      'gi'
+    ),
+    replacement: `\\"$1\\":\\"${SECRET}\\"`,
+  },
+  {
+    guard: text => text.indexOf(':') !== -1 && SECRET_HINT_RE.test(text),
+    // Lookaheads keep the dedicated auth-scheme tier (`Authorization: Bearer …`, handled
+    // below) and already-complete placeholders (`[secret]` as the whole value) intact;
+    // a placeholder with a tail (`[secret]tail`) is still consumed whole.
+    pattern: new RegExp(
+      `\\b(${JSON_SECRET_KEY})\\s*:\\s*(?!(?:Bearer|Basic)\\s)(?!\\[(?:secret|email|ip)\\](?![A-Za-z0-9_-]))(?:"(?:[^"\\\\]|\\\\[\\s\\S])*?"|'(?:[^'\\\\]|\\\\[\\s\\S])*?'|\\[[^\\]]*\\][^\\s,;}]*|[^\\s,;}\\]]+)`,
+      'gi'
+    ),
+    replacement: `$1:${SECRET}`,
   },
   {
     guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
@@ -202,7 +240,11 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   },
   {
     guard: text => text.indexOf('.') !== -1 && /\d/.test(text),
-    pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    // No \b anchors: an address embedded against word characters (`x1.2.3.4y`) is still an
+    // address. Digit/dot lookarounds keep longer dotted runs and version-like tails intact
+    // unless the whole run is exactly an IPv4 (octet range checked in the replacer below via
+    // the dedicated pass in `redactCredentials`).
+    pattern: /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g,
     replacement: IP,
   },
   {
@@ -211,7 +253,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
       return firstColon !== -1 && text.indexOf(':', firstColon + 1) !== -1;
     },
     pattern:
-      /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,
+      /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,7}:|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){3,6}(?:\d{1,3}\.){3}\d{1,3})(?![0-9A-Za-z:])/gi,
     replacement: IP,
   },
 ];
@@ -331,7 +373,9 @@ function redactUrlUserinfo(text: string): string {
   }
   return out + text.slice(cursor);
 }
-const LOCAL_CHAR_RE = /^[\p{L}\p{N}\p{M}._%+-]$/u;
+// RFC dot-atom atext specials plus the historical set, so valid local parts whose first or
+// only characters are punctuation (`!#$%&'*+/=?^_`{|}~-`) are scanned instead of skipped.
+const LOCAL_CHAR_RE = /^[\p{L}\p{N}\p{M}._%+\-!#$%&'*+/?^_`{|}~]$/u;
 const DOMAIN_STICKY_RE = /[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/uy;
 
 const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
@@ -435,7 +479,20 @@ export function redactEmailAddresses(
     const sepLen = encodedAt ? 3 : 1;
     const domainStart = sepPos + sepLen;
 
-    const localStart = findLocalStart(value, boundary, sepPos);
+    let localStart = findLocalStart(value, boundary, sepPos);
+    // Quoted local part (`"user name"@host`, `"user@host"@host`): extend the span to the
+    // opening quote (honoring `\"` escapes) when one closes exactly at the separator.
+    if (sepPos > cursor && value[sepPos - 1] === '"') {
+      let quoteStart = -1;
+      for (let i = sepPos - 2; i >= cursor; i -= 1) {
+        if (value[i] === '"' && value[i - 1] !== '\\') {
+          quoteStart = i;
+          break;
+        }
+        if (value[i] === '\n' || value[i] === '\r') break;
+      }
+      if (quoteStart >= cursor && quoteStart < sepPos - 1) localStart = quoteStart;
+    }
     if (localStart === sepPos) {
       scanFrom = domainStart;
       boundary = domainStart;
@@ -546,6 +603,31 @@ export function redactSensitive(text: string): string {
 
 const MAX_REDACT_DEPTH = 32;
 
+/** Key-aware credential test shared by the telemetry scrubbers (object keys, parsed or not). */
+const SENSITIVE_FIELD_KEY_RE =
+  /(?:token|secret|password|passwd|passphrase|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|authorization|auth[_-]?header|cookie|set[_-]?cookie|credential|jwt|session[_-]?id|connection[_-]?string|database[_-]?url|dsn)/i;
+export function isSensitiveFieldKey(key: string): boolean {
+  if (!SENSITIVE_FIELD_KEY_RE.test(key)) return false;
+  // Count/total metrics (`token_count`, `secret_total` is still secret-bearing) stay visible:
+  // a trailing count segment with no harder secret segment is a measurement, not a credential.
+  const lower = key.toLowerCase();
+  if (
+    /(?:^|[_-])(?:count|total|sum|avg|number)$/.test(lower) &&
+    !/(?:secret|password|passwd|credential|authorization|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(
+      lower
+    )
+  )
+    return false;
+  if (/^(?:prompt|completion|cached|input|output|reasoning|total)[_-]tokens$/.test(lower))
+    return false;
+  if (
+    /(?:^|[_-])mode$/.test(lower) &&
+    !/(?:secret|password|passwd|credential|cookie|jwt|dsn|[_-]?key(?:$|[_-]))/.test(lower)
+  )
+    return false;
+  return true;
+}
+
 /**
  * Applies `redactSensitive` to every string (keys included) of a parsed JSON value. Values nested
  * deeper than 32 levels are replaced rather than returned unredacted.
@@ -561,7 +643,10 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
     assignRedactedProperty(
       out,
       redactSensitive(key),
-      redactSensitiveDeep(item, depth + 1),
+      isSensitiveFieldKey(key) &&
+        (typeof item === 'string' || (item !== null && typeof item === 'object'))
+        ? SECRET
+        : redactSensitiveDeep(item, depth + 1),
       nextSuffix
     );
   }

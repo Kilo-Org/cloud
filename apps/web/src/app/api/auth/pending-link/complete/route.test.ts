@@ -296,6 +296,19 @@ describe('/api/auth/pending-link/complete', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
+  it('POST refuses an explicit link when SSO became required after the link started', async () => {
+    mockGetPending.mockResolvedValue(explicitRow);
+    mockAuthorize.mockResolvedValue('ssoLinkNotAllowed');
+
+    const response = await postComplete();
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({
+      error: SIGN_IN_METHOD_CHANGE_REFUSAL_CODES.ssoLinkNotAllowed,
+    });
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
   it('POST attaches an explicit link without a code, which its start spent', async () => {
     mockGetPending.mockResolvedValue(explicitRow);
     mockComplete.mockResolvedValue({ status: 'linked', provider: 'apple' });

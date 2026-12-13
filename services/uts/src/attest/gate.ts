@@ -197,6 +197,8 @@ export type AttestedCode = {
   redirectUri: string;
   codeChallenge: string;
   dpopJkt: Uint8Array;
+  /** The connecting address, for the per-network Play decode budget; null without one. */
+  clientIp?: string | null;
 };
 
 /** `exchange`: run the exchange statement; otherwise the answer. */
@@ -404,7 +406,7 @@ async function runGate(
     // refunded, so a decode that fails or is refused still counts.
     if (
       proof.type === 'play_integrity' &&
-      !(await deps.store(store => store.reservePlayDecode(claim.accountId)))
+      !(await deps.store(store => store.reservePlayDecode(claim.accountId, code.clientIp ?? null)))
     ) {
       await release();
       console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
@@ -498,6 +500,8 @@ export async function attestEmailStart(input: {
   attestation: EmailStartAttestation;
   challenge: string;
   deps: AttestationGateDeps;
+  /** The connecting address, so a refused verdict stops this network's decodes for its day. */
+  clientIp?: string | null;
 }): Promise<EmailStartAttestationOutcome> {
   const { deps } = input;
   const proof = proofOf(
@@ -526,6 +530,19 @@ export async function attestEmailStart(input: {
     if (verdict.kind === 'released') return 'retryable';
     if (verdict.kind !== 'play_integrity') {
       logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
+      if (verdict.kind === 'refused') {
+        // A refused verdict stops this network's decodes for the rest of its day window.
+        try {
+          await deps.store(store => store.stopEmailStartAttestationsForDay(input.clientIp ?? null));
+        } catch (stopError) {
+          console.error(
+            JSON.stringify({
+              event: 'uts.attestation.stop_network_failed',
+              error: stopError instanceof Error ? stopError.name : 'unknown',
+            })
+          );
+        }
+      }
       return 'refused';
     }
     return 'attested';

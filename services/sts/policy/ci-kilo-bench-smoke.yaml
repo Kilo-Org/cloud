@@ -19,3 +19,4 @@ dynamic:
     permissions:
       contents: read
     maxPerHour: 4
+    maxPerRun: 2

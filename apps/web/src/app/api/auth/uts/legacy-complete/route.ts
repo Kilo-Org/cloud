@@ -322,6 +322,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
     );
     if (!result.success) {
+      if (result.error === 'DIFFERENT-OAUTH') failedSignIn.userId = result.targetUserId;
       const pending =
         result.error === 'DIFFERENT-OAUTH'
           ? await createPendingLinkForDifferentOAuth(

@@ -14,7 +14,11 @@ import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { authorityForBoundRow, orgAuthorityIsMember } from '../subjects/selected-sso';
+import {
+  authorityForBoundRow,
+  orgAuthorityIsMember,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 
 /** The account and its revocation cut-off still admit the handle's grant. */
 function liveSubject(db: UtsDb) {
@@ -78,6 +82,7 @@ export async function issueRuntimeHandle(
   if (!live) return null;
   authorityForBoundRow(grant.orgId, authority);
   if (!orgAuthorityIsMember(authority)) return null;
+  if (selectedOrgSsoRequirement(authority) === 'required') return null;
 
   const json = sql`${JSON.stringify(binding)}::jsonb`;
   const newExpiry = sql`least(${runtimeHandles.expiresAt}, ${grant.expiry}::timestamptz)`;
@@ -167,5 +172,6 @@ export async function verifyRuntimeHandle(
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(and(eq(runtimeHandles.credentialHash, hash), livePredicates));
   if (live === undefined) return null;
+  if (selectedOrgSsoRequirement(authority) === 'required') return null;
   return orgAuthorityIsMember(authority) ? claims(live.binding, row.accountId, row.orgId) : null;
 }

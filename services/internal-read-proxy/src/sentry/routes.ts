@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAuditTargetSchema,
+  isAllowedSentryProjectSlug,
   SentryEventsGetRequestSchema,
   SentryIssuesEventsRequestSchema,
   SentryIssuesGetRequestSchema,
@@ -29,7 +30,7 @@ const SentryAuditTargetSchema = InternalReadProxyAuditTargetSchema.regex(/^[a-z0
 
 // Even a syntactically valid slug or short ID can start with a credential prefix.
 function auditId(value: string): string {
-  if (/kilo_irp_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
+  if (/kilo_irp_|kilo_pat_|kilo_bot_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
   // Email-shaped values (a release version may be one) must not land verbatim in the preview;
   // semver/SHA release identifiers keep their shape via the shared real-domain rule.
   return redactSensitive(value);
@@ -61,7 +62,9 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
   if (shortId !== undefined) preview.push(`shortId=${auditId(shortId)}`);
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
   if (environment !== undefined) preview.push(`environment=${auditId(environment)}`);
-  if (version !== undefined) preview.push(`version=${auditId(version)}`);
+  // Caller-supplied release strings are never recorded raw in the preview (a release-shaped
+  // PAT/bot key must not reach audit text); the request hash still binds the exact value.
+  if (version !== undefined) preview.push('version=?');
   if (query !== undefined) preview.push('query=?');
   const request = JSON.stringify({
     operation,
@@ -116,6 +119,15 @@ export function sentryRoutes(
     issue,
   });
 
+  const acceptAllowedIssue = (issue: SentryIssueProjection): boolean =>
+    issue.project !== undefined && isAllowedSentryProjectSlug(issue.project.slug);
+  const allowedProjectFilter = (raw: unknown): boolean =>
+    raw !== null &&
+    typeof raw === 'object' &&
+    'slug' in raw &&
+    typeof raw.slug === 'string' &&
+    isAllowedSentryProjectSlug(raw.slug);
+
   return [
     [
       INTERNAL_READ_PROXY_PATHS.sentryProjectsList,
@@ -130,7 +142,8 @@ export function sentryRoutes(
             query: { ...body, collapse: ['latestDeploys', 'unusedFeatures'] },
           },
           projections.Project,
-          'projects'
+          'projects',
+          { filter: allowedProjectFilter }
         );
       }),
     ],
@@ -164,7 +177,9 @@ export function sentryRoutes(
               waitUntil,
               { segments: [...ORGANIZATION, 'shortids', body.shortId] },
               z.object({ group: projections.Issue }).transform(response => response.group),
-              issueResult
+              issueResult,
+              undefined,
+              { accept: acceptAllowedIssue }
             )
           : connectSentry(
               env,
@@ -175,7 +190,9 @@ export function sentryRoutes(
                 query: { collapse: ['release', 'tags', 'stats'] },
               },
               projections.Issue,
-              issueResult
+              issueResult,
+              undefined,
+              { accept: acceptAllowedIssue }
             );
       }),
     ],
@@ -184,9 +201,25 @@ export function sentryRoutes(
       route(
         'issue.events',
         SentryIssuesEventsRequestSchema,
-        (env, deps, { issueId, cursor, limit, environment, start, end, full }, waitUntil) => {
+        async (env, deps, { issueId, cursor, limit, environment, start, end, full }, waitUntil) => {
           const projections = createSentryProjections();
-          return connectSentryArray(
+          // Events carry no project slug, so resolve the issue first and disclose its events
+          // only when the issue's own project is server-allowlisted.
+          const issueExecutor = await connectSentry(
+            env,
+            deps,
+            waitUntil,
+            {
+              segments: [...ORGANIZATION, 'issues', issueId],
+              query: { collapse: ['release', 'tags', 'stats'] },
+            },
+            projections.Issue,
+            issueResult,
+            undefined,
+            { accept: acceptAllowedIssue }
+          );
+          if (typeof issueExecutor !== 'function') return issueExecutor;
+          const eventsExecutor = await connectSentryArray(
             env,
             deps,
             waitUntil,
@@ -207,6 +240,12 @@ export function sentryRoutes(
               maxUpstreamBytes: full === true ? SENTRY_FULL_UPSTREAM_MAX_BYTES : undefined,
             }
           );
+          if (typeof eventsExecutor !== 'function') return eventsExecutor;
+          return async ({ hardDeadlineMs }) => {
+            const issueOutput = await issueExecutor({ hardDeadlineMs });
+            if (issueOutput.status !== 'ok') return issueOutput;
+            return await eventsExecutor({ hardDeadlineMs });
+          };
         }
       ),
     ],

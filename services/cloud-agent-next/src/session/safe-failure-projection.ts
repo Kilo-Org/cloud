@@ -35,11 +35,11 @@ export type SafeFailureProjectionSource = {
   attempts?: number;
   safeFailureMessage?: string;
   /**
-   * Both are already resolved by classifyAssistantFailure and persisted on the
-   * session message state (providerOwnership via resolveTerminalProviderOwnership,
-   * which upgrades 'unknown' to 'managed' when the session used an admitted
-   * model). Forwarding them lets receivers classify assistant failures from
-   * structured values rather than matching the safe message text.
+   * Both are already resolved on the settled path: classifyAssistantFailure
+   * supplies the reason, and the terminal failure projection resolves ownership
+   * from it and the admitted model. Forwarding them lets receivers classify
+   * assistant failures from structured values rather than matching the safe
+   * message text.
    */
   assistantFailureReason?: CloudAgentAssistantFailureReason;
   providerOwnership?: CloudAgentProviderOwnership;

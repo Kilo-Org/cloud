@@ -18,6 +18,7 @@ import {
   workspaceFailureMessage,
   type SafeFailureProjection,
 } from '../../session/safe-failure-projection.js';
+import { resolveAssistantProviderOwnership } from '../../shared/assistant-failure.js';
 import {
   failedRunDiagnosticMessage,
   buildRunStateReport,
@@ -111,12 +112,21 @@ export function projectSettledMessageFailure(
 ): SettledMessageFailure | undefined {
   if (message.state !== 'failed' && message.state !== 'cancelled') return undefined;
   const classification = classifySettledMessageFailure(message, facts);
+  // The wrapper leaves ownership unknown unless it saw a BYOK marker. The
+  // callback reports an admitted model as managed so a receiver separates a
+  // Kilo-side rate limit from a BYOK one; the receiver does not get the
+  // admitted model and so cannot make that distinction itself.
+  const providerOwnership = resolveAssistantProviderOwnership(
+    facts.providerOwnership,
+    facts.assistantReason,
+    message.intent.agent.model
+  );
   const projected = projectSafeFailure({
     failureStage: classification.stage,
     failureCode: classification.code,
     failureSubtype: facts.workspaceSubtype,
     assistantFailureReason: facts.assistantReason,
-    providerOwnership: facts.providerOwnership,
+    providerOwnership,
   });
   const publicSubtype =
     projected?.subtype === undefined

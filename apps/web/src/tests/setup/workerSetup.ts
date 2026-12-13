@@ -139,7 +139,7 @@ afterEach(() => {
   globalThis.__kilocodeStsServiceTokenClients?.clear();
   globalThis.__kilocodeStsSecretBundleClients?.clear();
   globalThis.__kilocodeStsDeploymentIdentities?.clear();
-  globalThis.__kiloVercelWifCaches?.tokenCache.clear();
+  globalThis.__kiloVercelWifCaches?.accessTokenCache.clear();
   globalThis.__kiloVercelWifCaches?.inflightExchanges.clear();
 });
 

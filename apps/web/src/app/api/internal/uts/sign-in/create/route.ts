@@ -18,11 +18,15 @@ import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { kilocode_users as users, user_auth_provider as methods } from '@kilocode/db/schema';
 import {
+  UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_SIGN_IN_CREATE_SCOPE,
   UtsSignInCreateRequestSchema,
   type UtsSignInCreateRequest,
   type UtsSignInCreateResponse,
 } from '@kilocode/uts-contracts';
+import { primeBouncerAuth } from '@kilocode/web-shared/lib/bouncer/sts-auth';
+import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -303,6 +307,10 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = UtsSignInCreateRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
+  // The request is authenticated, valid, and enabled: warm the three cold STS mints this signup
+  // may need (Bouncer signup-decide inside createOrUpdateUser, and UTS account check/import).
+  primeBouncerAuth('bouncer:signup.decide');
+  webMirrorAccountOperator()?.prime([UTS_ACCOUNT_CHECK_SCOPE, UTS_ACCOUNT_IMPORT_SCOPE]);
   try {
     return Response.json(await create(parsed.data, admission.deployment.environment), {
       headers,

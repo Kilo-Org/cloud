@@ -26,6 +26,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { backfillSearchableDisplayName, validHttpsImageUrl } from './profile-image-url';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { runAfterResponse } from '@/lib/after-response';
 import { addSsoUserToOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
@@ -443,10 +444,23 @@ export async function findExistingUserByAuthProvider(
 export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const timer = createTimer();
 
-  const existingUser = await findExistingUserByAuthProvider(args);
-  if (!existingUser || args.provider === 'passkey') {
-    return existingUser;
+  if (args.provider === 'passkey') {
+    return (await findUserById(args.provider_account_id)) ?? null;
   }
+
+  const providerRow = await db.query.user_auth_provider.findFirst({
+    where: and(
+      eq(user_auth_provider.provider, args.provider),
+      eq(user_auth_provider.provider_account_id, args.provider_account_id)
+    ),
+    columns: { kilo_user_id: true, display_name: true, avatar_url: true },
+  });
+  if (!providerRow) {
+    return null;
+  }
+
+  const existingUser = await findUserById(providerRow.kilo_user_id);
+  assert(existingUser, `User not found for kiloUserId: ${providerRow.kilo_user_id}`);
 
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
@@ -482,13 +496,18 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
     }
   }
 
-  // Sync display_name and validated avatar_url from OAuth on every sign-in
-  if (args.display_name || validatedImageUrl !== null) {
+  // Sync display_name and avatar_url against the provider row itself so empty/divergent
+  // provider rows self-heal while repeat sign-ins with unchanged metadata skip the write.
+  const providerDisplayNameChanged =
+    Boolean(args.display_name) && providerRow.display_name !== args.display_name;
+  const providerAvatarChanged =
+    validatedImageUrl !== null && providerRow.avatar_url !== validatedImageUrl;
+  if (providerDisplayNameChanged || providerAvatarChanged) {
     await db
       .update(user_auth_provider)
       .set({
-        ...(args.display_name ? { display_name: args.display_name } : {}),
-        ...(validatedImageUrl !== null ? { avatar_url: validatedImageUrl } : {}),
+        ...(providerDisplayNameChanged ? { display_name: args.display_name } : {}),
+        ...(providerAvatarChanged ? { avatar_url: validatedImageUrl } : {}),
       })
       .where(
         and(
@@ -1085,6 +1104,16 @@ export async function createOrUpdateUser(
   }
   const bouncerIp = bareIpLiteral(signupIp ?? undefined);
 
+  // Start the UTS email-exists check beside Bouncer's verdict; it is awaited only at its
+  // existing check point below, so Bouncer's refusal keeps its exact precedence and Stripe
+  // still starts only after both admissions pass. The catch keeps the null (unavailable)
+  // shape, so an early Bouncer return can never leave an unhandled rejection.
+  const pendingEmailExists = webAccountCopyEnabled()
+    ? Promise.resolve(
+        webMirrorAccountOperator()?.emailExists(getDeliveredEmailAddress(args.google_user_email))
+      ).catch(() => null)
+    : undefined;
+
   // A preview or staging deployment calls no Bouncer, so it admits signups as development does.
   if (!IS_DEVELOPMENT && bouncerEnabledForDeployment() && !options.skipSignupAdmission) {
     // Subdomains of one registrable domain share Bouncer's domain counter.
@@ -1135,9 +1164,7 @@ export async function createOrUpdateUser(
     });
   }
   if (webAccountCopyEnabled()) {
-    const exists = await webMirrorAccountOperator()?.emailExists(
-      getDeliveredEmailAddress(args.google_user_email)
-    );
+    const exists = await pendingEmailExists;
     if (exists === true) return failureResult('EMAIL-ALREADY-USED');
     if (exists !== false) return failureResult('SIGNUP-UNAVAILABLE');
   }
@@ -1319,15 +1346,16 @@ export async function createOrUpdateUser(
     alias: savedUser.id,
   });
 
-  // Start Discord guild verification only after commit succeeds, overlapping post-commit tracking.
-  await Promise.all([
-    recordSignupImpactTracking({
-      user: savedUser,
-      affiliateTrackingId,
-      trackingContext,
-    }),
-    tryVerifyDiscordGuildMembership(args.provider, args.provider_account_id, savedUser.id),
-  ]);
+  // Discord guild verification is best-effort (it swallows its own failures) and nothing reads
+  // its result here, so it runs after the response instead of holding the signup on it.
+  await runAfterResponse(() =>
+    tryVerifyDiscordGuildMembership(args.provider, args.provider_account_id, savedUser.id)
+  );
+  await recordSignupImpactTracking({
+    user: savedUser,
+    affiliateTrackingId,
+    trackingContext,
+  });
 
   return successResult({ user: savedUser, isNew: true });
 }

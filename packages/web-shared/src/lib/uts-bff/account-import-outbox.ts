@@ -1,15 +1,21 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  user_deletion_requests,
   uts_account_import_drain_state as drainState,
   uts_account_import_outbox as outbox,
   uts_web_authority_intents,
   uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  ACTIVE_DELETION_REQUEST_STATUSES,
+  DELETION_REQUEST_HOLD_MS,
+} from '@kilocode/web-shared/lib/user/account-status';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
 import {
   isUtsAccountImportScrubEnabled,
@@ -19,6 +25,7 @@ import {
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import { webCopySubject } from './account-import-marker';
 import type { SourceRefusal } from './account-snapshot';
+import { webAuthorityEnabled } from './web-authority-events';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -42,6 +49,59 @@ export async function enqueueUtsAccountImport(
   const subjects = await keyUtsImportSubjects([userId]);
   if (tx) await admitUtsImportPage(tx, subjects);
   else await db.transaction(connection => admitUtsImportPage(connection, subjects));
+}
+
+/**
+ * Completes the pending, unclaimed, exact-version import row an immediate delivery already
+ * satisfied, so the cron drain never has to claim and rebuild it. Only runs when monotonic web
+ * authority versioning is enabled (so every mirror mutation advances `source_version` via
+ * `markUtsAccountCopy`), and atomically verifies both the outbox row and live authority version
+ * with zero pending authority intents/outbox so a racing account change can never be erased.
+ * The caller swallows errors; the cron retry path stays the backstop.
+ */
+export async function acknowledgeImmediateUtsAccountImport(
+  userId: string,
+  sourceVersion: number
+): Promise<boolean> {
+  if (!webAuthorityEnabled()) return false;
+  const [row] = await db
+    .update(outbox)
+    .set({
+      status: 'completed',
+      available_at: clock,
+      claim_id: null,
+      signaled_during_claim: false,
+      last_outcome: 'imported',
+    })
+    .where(
+      and(
+        eq(outbox.user_id, userId),
+        eq(outbox.status, 'pending'),
+        isNull(outbox.claim_id),
+        eq(outbox.source_version, sourceVersion),
+        sql`EXISTS (
+          SELECT 1 FROM ${uts_web_authority_versions}
+          WHERE ${uts_web_authority_versions.stream} = 'user'
+            AND ${uts_web_authority_versions.subject} = ${userId}
+            AND ${uts_web_authority_versions.source_version} = ${sourceVersion}
+            AND NOT ${uts_web_authority_versions.deleted}
+            AND NOT ${uts_web_authority_versions.mailbox_unconfirmed}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${uts_web_authority_intents}
+          WHERE ${uts_web_authority_intents.subject} = ${userId}
+        )`,
+        sql`NOT EXISTS (
+          SELECT 1 FROM ${uts_web_authority_outbox}
+          WHERE ${uts_web_authority_outbox.stream} = 'user'
+            AND ${uts_web_authority_outbox.subject} = ${userId}
+            AND ${uts_web_authority_outbox.kind} <> 'membership'
+            AND ${uts_web_authority_outbox.dead_reason} IS NULL
+        )`
+      )
+    )
+    .returning({ status: outbox.status });
+  return row !== undefined;
 }
 
 /** Isolate an absent import table without permitting erasure to skip an existing row. */
@@ -262,6 +322,19 @@ export async function claimUtsImportBatch(
                     WHERE intent.subject = ${outbox.user_id}
                   )`
                 : undefined,
+              // An account with a live deletion request or pending deletion hold cannot import
+              // cleanly through the backfill outbox (deletion completion reaches UTS via the
+              // authority outbox instead); skip claiming it so the cron does not burn retries.
+              sql`NOT EXISTS (
+                  SELECT 1 FROM ${user_deletion_requests}
+                  WHERE ${user_deletion_requests.user_id} = ${outbox.user_id}
+                    AND ${inArray(user_deletion_requests.status, ACTIVE_DELETION_REQUEST_STATUSES)}
+                ) AND NOT EXISTS (
+                  SELECT 1 FROM ${kilocode_users}
+                  WHERE ${kilocode_users.id} = ${outbox.user_id}
+                    AND ${kilocode_users.account_deletion_requested_at} IS NOT NULL
+                    AND ${kilocode_users.account_deletion_requested_at} > ${clock} - (${DELETION_REQUEST_HOLD_MS} * interval '1 millisecond')
+                )`,
               exists(
                 db
                   .select({ singleton: drainState.singleton })

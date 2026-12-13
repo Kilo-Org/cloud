@@ -20,7 +20,10 @@ import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
@@ -648,12 +651,17 @@ export type BrowserSessionSsoDecision =
 
 export async function browserSessionSsoDecision(
   user: Pick<User, 'google_user_email'>,
-  session: Pick<BrowserSession, 'amr' | 'sso_organization'>
+  session: Pick<BrowserSession, 'amr' | 'sso_organization'>,
+  /** Live authority read beside the user row this request; trusted only for its own domain. */
+  preloadedAuthority?: SsoDomainAuthority
 ): Promise<BrowserSessionSsoDecision> {
   const domain = getLowerDomainFromEmail(user.google_user_email);
   if (!domain) return { decision: 'refuse', reason: 'email_domain_invalid' };
   if (domain === 'gmail.com') return { decision: 'admit' };
-  const authority = await resolveSsoAuthorityForDomain(domain);
+  const authority =
+    preloadedAuthority?.domain === domain
+      ? preloadedAuthority
+      : await resolveSsoAuthorityForDomain(domain);
   if (authority.status === 'misconfigured')
     return { decision: 'refuse', reason: 'sso_misconfigured' };
   if (authority.status === 'not_required') return { decision: 'admit' };

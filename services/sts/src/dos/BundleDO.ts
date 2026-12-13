@@ -19,6 +19,7 @@ import {
   AlarmTracker,
   AuditLog,
   BUNDLE_DELIVERED_KEY_CHECKPOINT,
+  bundleDeliveredKeyValuesJson,
   type BundleDeliveredKeyProjection,
   type DeliveryTail,
 } from '../audit/log';
@@ -94,7 +95,13 @@ type CachedOpened = {
   missing: string[];
   delivered: Readonly<Record<string, BundleSecret>>;
   auditSecrets: AuditSecret[];
-  projectedKeys: readonly BundleDeliveredKeyProjection[] | undefined;
+  /**
+   * `bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets))`, serialized once beside the
+   * opened bundle and reused by every delivery of it. The cache key (`iv`/`etag`/`policyHash`,
+   * cleared on every content-changing write) is its invalidation: a new row generation, ETag or
+   * policy hash opens a fresh copy. Event id, time, stale flag and run stay dynamic per delivery.
+   */
+  deliveredKeyValuesJson: string;
 };
 
 /** The audit naming of `secrets`, in bundle order. */
@@ -425,7 +432,7 @@ export class BundleDO extends DurableObject<Env> {
     }
 
     let auditSecrets: AuditSecret[];
-    let projectedKeys: readonly BundleDeliveredKeyProjection[] | undefined;
+    let deliveredKeyValuesJson: string;
     let missing: string[];
     let delivered: Readonly<Record<string, BundleSecret>>;
     if (served.kind === 'stored') {
@@ -438,12 +445,12 @@ export class BundleDO extends DurableObject<Env> {
         };
       }
       auditSecrets = opened.auditSecrets;
-      projectedKeys = opened.projectedKeys;
+      deliveredKeyValuesJson = opened.deliveredKeyValuesJson;
       missing = opened.missing;
       delivered = opened.delivered;
     } else {
       auditSecrets = auditSecretsOf(served.secrets);
-      projectedKeys = projectedKeysOf(auditSecrets);
+      deliveredKeyValuesJson = bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets));
       missing = served.missing;
       delivered = deliveredOf(served.secrets);
     }
@@ -471,7 +478,7 @@ export class BundleDO extends DurableObject<Env> {
         }),
         kv,
         {
-          ...(projectedKeys !== undefined ? { precomputedKeys: projectedKeys } : {}),
+          precomputedKeyValuesJson: deliveredKeyValuesJson,
           onCommit: (_seq, now) => {
             kv.put('producer_last_event_at', now);
             committedAt = now;
@@ -955,7 +962,7 @@ export class BundleDO extends DurableObject<Env> {
         missing: row.missing,
         delivered: deliveredOf(secrets),
         auditSecrets,
-        projectedKeys: projectedKeysOf(auditSecrets),
+        deliveredKeyValuesJson: bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets)),
       };
       // A write committed while the decrypt was in flight holds newer content: serve this
       // row's copy to this caller, but never let it replace the newer cache.
@@ -1020,17 +1027,17 @@ export class BundleDO extends DurableObject<Env> {
     if (existing !== undefined) return await existing;
     const pending = (async (): Promise<'recorded' | 'throttled' | 'failed'> => {
       let auditSecrets: AuditSecret[];
-      let projectedKeys: readonly BundleDeliveredKeyProjection[] | undefined;
+      let deliveredKeyValuesJson: string;
       let missing: string[];
       if (served.kind === 'stored') {
         const opened = await this.#open(row);
         if (opened === null) return 'failed';
         auditSecrets = opened.auditSecrets;
-        projectedKeys = opened.projectedKeys;
+        deliveredKeyValuesJson = opened.deliveredKeyValuesJson;
         missing = opened.missing;
       } else {
         auditSecrets = auditSecretsOf(served.secrets);
-        projectedKeys = projectedKeysOf(auditSecrets);
+        deliveredKeyValuesJson = bundleDeliveredKeyValuesJson(projectedKeysOf(auditSecrets));
         missing = served.missing;
       }
       if (Date.now() - this.#lastRevalidationAuditedAt(etag) < REVALIDATION_AUDIT_INTERVAL_MS) {
@@ -1051,7 +1058,7 @@ export class BundleDO extends DurableObject<Env> {
           }),
           kv,
           {
-            ...(projectedKeys !== undefined ? { precomputedKeys: projectedKeys } : {}),
+            precomputedKeyValuesJson: deliveredKeyValuesJson,
             onCommit: (_seq, commitNow) => {
               kv.put(key, commitNow);
               kv.put('producer_last_event_at', commitNow);

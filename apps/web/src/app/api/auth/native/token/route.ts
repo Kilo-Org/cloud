@@ -239,7 +239,14 @@ async function checkProviderIdentity(
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
-  const accountEligibility = await checkDomainSignInEligibility(user.google_user_email);
+  // Exact-address match (case-insensitive) already passed domain/SSO eligibility above;
+  // distinct addresses/domains (e.g. `googlemail.com` vs `gmail.com`) are checked live.
+  if (user.google_user_email.toLowerCase() === verified.email.toLowerCase()) {
+    return undefined;
+  }
+  const accountEligibility = await checkDomainSignInEligibility(user.google_user_email, {
+    knownExistingUser: { google_user_email: user.google_user_email },
+  });
   return accountEligibility.ok ? undefined : eligibilityResponse(accountEligibility);
 }
 
@@ -281,7 +288,11 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
 
-  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email);
+  // Always evaluate resolved-account eligibility fresh after settlement (passing the already-loaded
+  // user row so the redundant user lookup is skipped while domain/SSO policy is re-checked live).
+  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email, {
+    knownExistingUser: { google_user_email: result.user.google_user_email },
+  });
   if (!resolvedEligibility.ok) {
     return { ok: false, response: eligibilityResponse(resolvedEligibility) };
   }
@@ -605,7 +616,9 @@ async function passkeySignIn(
   }
 
   // Same forced-SSO and blacklist gate every other native provider passes.
-  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
+  const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
+    knownExistingUser: { google_user_email: user.google_user_email },
+  });
   if (!eligibility.ok) {
     return eligibilityResponse(eligibility);
   }
@@ -695,7 +708,11 @@ async function emailCodeSignIn(
   let preparedSessionId: string | undefined;
 
   try {
-    const eligibility = await checkDomainSignInEligibility(email);
+    const eligibility = existingUser
+      ? await checkDomainSignInEligibility(email, {
+          knownExistingUser: { google_user_email: existingUser.google_user_email },
+        })
+      : await checkDomainSignInEligibility(email);
     if (!eligibility.ok) {
       phase = 'release';
       return eligibilityResponse(eligibility);

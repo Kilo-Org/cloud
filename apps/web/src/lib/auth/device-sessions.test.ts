@@ -34,6 +34,8 @@ import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 import type * as TokensModule from '@/lib/auth/kilo-token-signing';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import type * as WebSharedTokensModule from '@kilocode/web-shared/lib/tokens';
 import { getWorkOSOrganization } from '@/lib/user';
 
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
@@ -58,12 +60,21 @@ jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/tokens', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/tokens') as object),
+  readNextAuthSecret: jest.fn(),
+}));
+
 const actualTokens = jest.requireActual<typeof TokensModule>('@/lib/auth/kilo-token-signing');
+const actualWebSharedTokens = jest.requireActual<typeof WebSharedTokensModule>(
+  '@kilocode/web-shared/lib/tokens'
+);
 
 const mockIsEmailBlacklisted = jest.mocked(isEmailBlacklisted);
 const mockIsBlockedTLD = jest.mocked(isBlockedTLD);
 const mockGetWorkOSOrganization = jest.mocked(getWorkOSOrganization);
 const mockGenerateApiToken = jest.mocked(generateApiToken);
+const mockReadNextAuthSecret = jest.mocked(readNextAuthSecret);
 
 describe('device-sessions', () => {
   const testUserId = 'test-user-ds-' + Date.now();
@@ -75,6 +86,7 @@ describe('device-sessions', () => {
     mockIsEmailBlacklisted.mockResolvedValue(false);
     mockIsBlockedTLD.mockResolvedValue(false);
     mockGetWorkOSOrganization.mockResolvedValue(null);
+    mockReadNextAuthSecret.mockImplementation(actualWebSharedTokens.readNextAuthSecret);
     mockGenerateApiToken.mockImplementation(actualTokens.generateApiToken);
 
     await db.insert(kilocode_users).values({
@@ -545,6 +557,46 @@ describe('device-sessions', () => {
       const next = await rotateRefreshToken(retry.refreshToken);
       expect(next.ok).toBe(true);
       expect((await readSession(sessionId)).revoked_at).toBeNull();
+    });
+
+    test('a slow secret prefetch crossing the 24-hour grace cutoff still recovers a lost rotation', async () => {
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
+
+      const lost = await rotateRefreshToken(refreshToken);
+      expect(lost.ok).toBe(true);
+
+      // Position consumed_at 500 ms before the 24-hour grace cutoff.
+      const baseNow = Date.now();
+      const consumedAt = new Date(baseNow - 24 * 60 * 60 * 1000 + 500).toISOString();
+      await db
+        .update(device_refresh_tokens)
+        .set({ consumed_at: consumedAt })
+        .where(
+          eq(
+            device_refresh_tokens.token_hash,
+            createHash('sha256').update(refreshToken).digest('hex')
+          )
+        );
+
+      let simulatedNow = baseNow;
+      const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => simulatedNow);
+      mockReadNextAuthSecret.mockImplementationOnce(async () => {
+        const secret = await actualWebSharedTokens.readNextAuthSecret();
+        // Advance the clock 2 s past the 24-hour cutoff while the secret prefetch runs.
+        simulatedNow = baseNow + 2_000;
+        return secret;
+      });
+
+      try {
+        const retry = await rotateRefreshToken(refreshToken);
+        expect(retry.ok).toBe(true);
+        expect((await readSession(sessionId)).revoked_at).toBeNull();
+      } finally {
+        nowSpy.mockRestore();
+      }
     });
 
     test('a use of the retired pair from a lost rotation revokes the session', async () => {

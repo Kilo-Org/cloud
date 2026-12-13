@@ -16,6 +16,7 @@ import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { createHash, randomBytes } from 'node:crypto';
 import { persistAttestedKey, type VerifyAdmissionOk } from './native-admission';
 import { checkDomainSignInEligibility } from './email-signin-eligibility';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { scheduleDeviceSessionRealtimeClose } from './device-session-realtime';
 
 const REFRESH_TOKEN_BYTES = 32;
@@ -31,8 +32,8 @@ type SessionCredentialPair = { token: string; refreshToken: string; expiresIn: n
  */
 const LOST_ROTATION_GRACE_MS = 24 * 60 * 60 * 1000;
 
-function isWithinLostRotationGrace(consumedAt: string): boolean {
-  return Date.now() - new Date(consumedAt).getTime() < LOST_ROTATION_GRACE_MS;
+function isWithinLostRotationGrace(consumedAt: string, atMs = Date.now()): boolean {
+  return atMs - new Date(consumedAt).getTime() < LOST_ROTATION_GRACE_MS;
 }
 
 async function revokeForReuse(deviceSessionId: string, revokedAt: string): Promise<void> {
@@ -61,7 +62,9 @@ async function evaluateRenewalDomainPolicy(user: {
   id: string;
   google_user_email: string;
 }): Promise<RenewalDomainPolicy> {
-  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
+  const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
+    knownExistingUser: { google_user_email: user.google_user_email },
+  });
   if (eligibility.ok) {
     return 'allow';
   }
@@ -290,12 +293,13 @@ export async function createDeviceSession(
 async function mintSessionCredentials(
   executor: typeof db | DrizzleTransaction,
   user: User,
-  deviceSessionId: string
+  deviceSessionId: string,
+  secret?: string
 ): Promise<SessionCredentialPair> {
   const token = await generateApiToken(
     user,
     { deviceSessionId },
-    { expiresIn: TOKEN_EXPIRY.oneHour }
+    { expiresIn: TOKEN_EXPIRY.oneHour, secret }
   );
   const refreshToken = generateRefreshToken();
 
@@ -423,6 +427,19 @@ export async function rotateRefreshToken(
     return { ok: false, error: 'USER_BLOCKED' };
   }
 
+  // Anchor the lost-rotation grace check before waiting on STS secret revalidation so a slow
+  // prefetch right at the 24-hour boundary never turns an eligible retry into reuse revocation.
+  const graceCheckAtMs = Date.now();
+  // Prefetch the signing secret outside the row-locked transaction so STS revalidation never
+  // stalls under the session lock, while deferring any read error until Step 7 so non-minting
+  // outcomes (`reuse_detected` revocation, `session_revoked`, `invalid_token`, `stale_request`)
+  // still execute even during a secret outage.
+  const prefetchedSecret: { ok: true; value: string } | { ok: false; error: unknown } =
+    await readNextAuthSecret().then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
+
   // Steps 4-7:
   const outcome = await db.transaction(async tx => {
     // Step 4: Lock the parent session row and recheck revoked_at INSIDE the
@@ -488,7 +505,7 @@ export async function rotateRefreshToken(
         )
         .limit(1);
 
-      if (matchingConsume || !isWithinLostRotationGrace(consumedAt)) {
+      if (matchingConsume || !isWithinLostRotationGrace(consumedAt, graceCheckAtMs)) {
         return { kind: 'reuse_detected' } as const;
       }
 
@@ -533,7 +550,10 @@ export async function rotateRefreshToken(
       .where(eq(device_sessions.id, lockedSession.id));
 
     // Step 7: Issue the replacement pair in the same transaction.
-    const pair = await mintSessionCredentials(tx, user, lockedSession.id);
+    if (!prefetchedSecret.ok) {
+      throw prefetchedSecret.error;
+    }
+    const pair = await mintSessionCredentials(tx, user, lockedSession.id, prefetchedSecret.value);
 
     return { kind: 'ok', pair } as const;
   });
@@ -581,6 +601,7 @@ export async function createDeviceSessionWithAttestedKey(params: {
   user: User;
   verification: VerifyAdmissionOk;
 }): Promise<SessionCredentialPair & { sessionId: string }> {
+  const secret = await readNextAuthSecret();
   const { credentials, evictedSessionIds } = await db.transaction(async tx => {
     await persistAttestedKey(params.user.id, params.verification, tx);
 
@@ -590,7 +611,7 @@ export async function createDeviceSessionWithAttestedKey(params: {
     });
 
     const credentials = {
-      ...(await mintSessionCredentials(tx, params.user, sessionId)),
+      ...(await mintSessionCredentials(tx, params.user, sessionId, secret)),
       sessionId,
     };
 
@@ -642,6 +663,13 @@ export async function createDeviceSessionWithCredentials(
   // throw; the catch returns before the locals are read.
   let credentials!: SessionCredentialPair & { sessionId: string };
   let evictedSessionIds!: string[];
+  // Prefetch outside the transaction so STS revalidation never holds row locks, while deferring
+  // any error until after `runSessionClaim` so a lost claim still returns `null` (401).
+  const prefetchedSecret: { ok: true; value: string } | { ok: false; error: unknown } =
+    await readNextAuthSecret().then(
+      value => ({ ok: true as const, value }),
+      error => ({ ok: false as const, error })
+    );
   try {
     ({ credentials, evictedSessionIds } = await db.transaction(async tx => {
       const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {
@@ -652,9 +680,12 @@ export async function createDeviceSessionWithCredentials(
 
       await runSessionClaim(tx, params.claim);
 
+      if (!prefetchedSecret.ok) {
+        throw prefetchedSecret.error;
+      }
       return {
         credentials: {
-          ...(await mintSessionCredentials(tx, params.user, sessionId)),
+          ...(await mintSessionCredentials(tx, params.user, sessionId, prefetchedSecret.value)),
           sessionId,
         },
         evictedSessionIds,

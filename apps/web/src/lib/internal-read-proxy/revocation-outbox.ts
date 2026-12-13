@@ -2,13 +2,16 @@ import 'server-only';
 import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
 
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
 /** Distinct subject queues a drain runs concurrently; per-subject order stays sequential. */
 export const DRAIN_CONCURRENCY = 8;
+
+/** Attempt threshold above which pending rows are reported in the `stalled` observability metric. */
+export const STALLED_REVOCATION_ATTEMPTS = 50;
 
 export type ReadProxyRevocationRow = {
   id: string;
@@ -57,6 +60,22 @@ async function recordDeliveredBatch(ids: readonly string[]): Promise<void> {
       delivered_at: new Date().toISOString(),
       attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
       last_error: null,
+    })
+    .where(
+      and(
+        inArray(internal_read_proxy_revocations.id, [...ids]),
+        isNull(internal_read_proxy_revocations.delivered_at)
+      )
+    );
+}
+
+/** Persists one delivery-attempt failure for a batch of rows sharing an error, in one UPDATE. */
+async function recordFailedBatch(ids: readonly string[], lastError: string): Promise<void> {
+  await db
+    .update(internal_read_proxy_revocations)
+    .set({
+      attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
+      last_error: lastError,
     })
     .where(
       and(
@@ -151,16 +170,43 @@ export async function deliverReadProxyRevocationRow(
  * the shared STS service-token client (which handles caching, mint coalescing,
  * renewal, and denial invalidation). Rows the proxy confirms are persisted with a
  * single batched `delivered_at` UPDATE; if that UPDATE fails those rows count as
- * `'failed'`, matching the single-row contract.
+ * `'failed'`, matching the single-row contract. Failed rows are likewise persisted
+ * with one batched UPDATE per distinct error. Ordering by `attempt_count ASC, created_at ASC`
+ * prevents failing rows from starving newer revocations without ever abandoning rows after
+ * a sustained outage; rows at or past `STALLED_REVOCATION_ATTEMPTS` are reported in `stalled`.
  */
-export async function drainPendingReadProxyRevocations(
-  limit = 20,
-  options: { deadlineMs?: number } = {}
-): Promise<{
+export type DrainReadProxyRevocationsSummary = {
   attempted: number;
   delivered: number;
   failed: number;
-}> {
+  stalled: number;
+  selectMs: number;
+  deliverMs: number;
+  totalMs: number;
+};
+
+export async function drainPendingReadProxyRevocations(
+  limit = 20,
+  options: { deadlineMs?: number } = {}
+): Promise<DrainReadProxyRevocationsSummary> {
+  const totalStartedAt = Date.now();
+  const selectStartedAt = Date.now();
+  // Start stalled-row observability count beside the bounded pending query, but never let
+  // telemetry failure or latency gate revocation dispatch: only `pending` is awaited before
+  // delivery starts, and the telemetry promise settles fail-soft at summary time.
+  const stalledPromise: Promise<number | null> = db
+    .select({ value: sql<number>`count(*)` })
+    .from(internal_read_proxy_revocations)
+    .where(
+      and(
+        isNull(internal_read_proxy_revocations.delivered_at),
+        gte(internal_read_proxy_revocations.attempt_count, STALLED_REVOCATION_ATTEMPTS)
+      )
+    )
+    .then(
+      rows => Number(rows[0]?.value ?? 0),
+      () => null
+    );
   const pending = await db
     .select()
     .from(internal_read_proxy_revocations)
@@ -170,9 +216,26 @@ export async function drainPendingReadProxyRevocations(
       asc(internal_read_proxy_revocations.created_at)
     )
     .limit(limit);
+  const selectMs = Date.now() - selectStartedAt;
   if (pending.length === 0) {
-    return { attempted: 0, delivered: 0, failed: 0 };
+    const stalled = (await stalledPromise) ?? 0;
+    if (stalled > 0) {
+      console.warn(
+        JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
+      );
+    }
+    return {
+      attempted: 0,
+      delivered: 0,
+      failed: 0,
+      stalled,
+      selectMs,
+      deliverMs: 0,
+      totalMs: Date.now() - totalStartedAt,
+    };
   }
+
+  const deliverStartedAt = Date.now();
 
   const queuesBySubject = new Map<string, ReadProxyRevocationRow[]>();
   for (const row of pending) {
@@ -188,6 +251,7 @@ export async function drainPendingReadProxyRevocations(
   let attempted = 0;
   let failed = 0;
   const deliveredIds: string[] = [];
+  const failedRows: Array<{ id: string; lastError: string }> = [];
 
   let nextQueue = 0;
   async function runSubjectQueue(): Promise<void> {
@@ -219,11 +283,7 @@ export async function drainPendingReadProxyRevocations(
           deliveredIds.push(row.id);
         } else {
           failed += 1;
-          try {
-            await recordAttempt(row.id, { lastError: attempt.lastError });
-          } catch {
-            // The delivery already failed; a failed attempt record does not change that.
-          }
+          failedRows.push({ id: row.id, lastError: attempt.lastError });
         }
       }
     }
@@ -244,5 +304,38 @@ export async function drainPendingReadProxyRevocations(
       failed += deliveredIds.length;
     }
   }
-  return { attempted, delivered, failed };
+  if (failedRows.length > 0) {
+    const failedIdsByError = new Map<string, string[]>();
+    for (const failedRow of failedRows) {
+      const ids = failedIdsByError.get(failedRow.lastError);
+      if (ids) {
+        ids.push(failedRow.id);
+      } else {
+        failedIdsByError.set(failedRow.lastError, [failedRow.id]);
+      }
+    }
+    for (const [lastError, ids] of failedIdsByError) {
+      try {
+        await recordFailedBatch(ids, lastError);
+      } catch {
+        // The delivery already failed; a failed attempt record does not change that.
+      }
+    }
+  }
+  const deliverMs = Date.now() - deliverStartedAt;
+  const stalled = (await stalledPromise) ?? 0;
+  if (stalled > 0) {
+    console.warn(
+      JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
+    );
+  }
+  return {
+    attempted,
+    delivered,
+    failed,
+    stalled,
+    selectMs,
+    deliverMs,
+    totalMs: Date.now() - totalStartedAt,
+  };
 }

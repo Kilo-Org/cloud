@@ -72,7 +72,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       const scopeMatches = (row: BrowserContinuation) =>
         row.facts === null && row.user_id === reauthSubject;
       const consumed = await consumeBrowserContinuation(state, authority, 'uts_start', 'issue', {
-        pending: operation,
         onClaim: row => (scopeMatches(row) ? operation : null),
       });
       if (consumed === undefined) {

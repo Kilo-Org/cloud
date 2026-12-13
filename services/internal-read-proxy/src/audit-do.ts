@@ -13,6 +13,7 @@ import * as schema from './audit/sqlite-schema';
 import { readConfig, type Env, type ProxyConfig } from './env';
 
 const SHARD_KEY = 'audit-shard';
+const SCHEMA_MIGRATION_COUNT_KEY = 'schema-migration-count';
 
 export class AuditDO extends DurableObject<Env> {
   readonly #config: ProxyConfig;
@@ -24,7 +25,13 @@ export class AuditDO extends DurableObject<Env> {
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
     const db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {
+      const migrationCount = migrations.journal.entries.length;
+      const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
+      if (typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount) {
+        return;
+      }
       await migrate(db, migrations);
+      ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
     });
   }
 

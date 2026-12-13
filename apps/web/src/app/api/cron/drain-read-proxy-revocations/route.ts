@@ -14,7 +14,9 @@ export const maxDuration = 60;
  * when `internal-read-proxy` was transiently unreachable during the original request.
  */
 export async function GET(request: Request) {
+  const secretStartedAt = Date.now();
   const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+  const secretMs = Date.now() - secretStartedAt;
   const authHeader = request.headers.get('authorization');
   if (!isCronAuthorizationValid(authHeader, cronSecret)) {
     sentryLogger(
@@ -27,15 +29,33 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   // Stop claiming new outbox rows after 40s so this 60s route always finishes and reports cleanly.
+  const drainStartedAt = Date.now();
   const summary = await drainPendingReadProxyRevocations(DRAIN_LIMIT, {
     deadlineMs: Date.now() + 40_000,
   });
+  const drainMs = Date.now() - drainStartedAt;
   const hasFailures = summary.failed > 0;
-  if (hasFailures) {
+  if (summary.failed > 0) {
     sentryLogger('cron', 'error')('Read proxy revocation drain completed with failures', {
       attempted: summary.attempted,
       delivered: summary.delivered,
       failed: summary.failed,
+      stalled: summary.stalled,
+      secretMs,
+      drainMs,
+      selectMs: summary.selectMs,
+      deliverMs: summary.deliverMs,
+      totalMs: summary.totalMs,
+    });
+  }
+  if (summary.stalled > 0) {
+    sentryLogger('cron', 'warning')('Read proxy revocation drain has stalled rows', {
+      stalled: summary.stalled,
+      secretMs,
+      drainMs,
+      selectMs: summary.selectMs,
+      deliverMs: summary.deliverMs,
+      totalMs: summary.totalMs,
     });
   }
 
@@ -46,6 +66,12 @@ export async function GET(request: Request) {
         attempted: summary.attempted,
         delivered: summary.delivered,
         failed: summary.failed,
+        stalled: summary.stalled,
+        secretMs,
+        drainMs,
+        selectMs: summary.selectMs,
+        deliverMs: summary.deliverMs,
+        totalMs: summary.totalMs,
       },
       timestamp: new Date().toISOString(),
     },

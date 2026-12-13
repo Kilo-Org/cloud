@@ -104,6 +104,29 @@ export type PolicyIndex = {
 // re-projects every stored bundle on its next read even when its policy file did not change.
 const BUNDLE_POLICY_VERSION = 2;
 
+/** Precomputed token-grant membership for one effective policy: one set per list, built once. */
+export type PolicyMembershipSets = {
+  audiences: ReadonlySet<string>;
+  scopes: ReadonlySet<string>;
+};
+
+const membershipSetsByPolicy = new WeakMap<Policy, PolicyMembershipSets>();
+
+/**
+ * The membership sets of `policy`, built once per policy object. Each environment view caches its
+ * effective policies (`viewOf` below) and precomputes these sets when the view is built, so a
+ * mint reuses them instead of allocating two sets per call; the signer still re-validates every
+ * requested token against them on each mint.
+ */
+export function policyMembershipSets(policy: Policy): PolicyMembershipSets {
+  let sets = membershipSetsByPolicy.get(policy);
+  if (sets === undefined) {
+    sets = { audiences: new Set(policy.audiences), scopes: new Set(policy.scopes) };
+    membershipSetsByPolicy.set(policy, sets);
+  }
+  return sets;
+}
+
 /** Prefix kept outside the digest so BundleDO can verify the source even across policy edits. */
 export function bundlePolicyHashPrefix(policy: Policy): string {
   return `${bundleFolder(policy).path}:`;
@@ -367,6 +390,9 @@ export function loadPolicyDocuments(
       served,
       servedByWorkload: new Map(served.map(policy => [policy.workload, policy])),
     };
+    // Precompute each served policy's grant membership sets with the view, so no mint against
+    // this view allocates them.
+    for (const policy of served) policyMembershipSets(policy);
     views.set(environment, view);
     return view;
   };

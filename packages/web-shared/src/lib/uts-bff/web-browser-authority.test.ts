@@ -822,11 +822,11 @@ test('proof loss rolls back the authority-first claim transaction', async () => 
   const operations: string[] = [];
   let held = false;
   const tx = {
-    update: () => ({
-      set: () => ({
+    select: () => ({
+      from: () => ({
         where: () => ({
-          returning: async () => {
-            operations.push('reserve authority');
+          for: async () => {
+            operations.push('lock authority');
             held = true;
             return [{ generation: row.generation }];
           },
@@ -858,7 +858,7 @@ test('proof loss rolls back the authority-first claim transaction', async () => 
   await expect(
     consumeBrowserContinuation('stale-receipt', row, 'legacy_sign_in', 'issue')
   ).resolves.toBeUndefined();
-  expect(operations).toEqual(['reserve authority', 'proof missing', 'rollback']);
+  expect(operations).toEqual(['lock authority', 'proof missing', 'rollback']);
   expect(held).toBe(false);
 });
 
@@ -875,16 +875,22 @@ test.each([null, 'subject-bound-operation'])(
     const events: string[] = [];
     const mockCommitClaim = jest.fn<(update: Partial<BrowserAuthority>) => void>();
     const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: async () => {
+              events.push('lock');
+              return [{ generation: row.generation }];
+            },
+          }),
+        }),
+      }),
       update: () => ({
         set: (update: Partial<BrowserAuthority>) => ({
           where: () => {
-            if (update.reservation_action === 'issue') {
-              events.push('reserve');
-              return { returning: async () => [{ generation: row.generation }] };
-            }
             events.push('bind');
             mockCommitClaim(update);
-            return undefined;
+            return { returning: async () => [{ generation: row.generation }] };
           },
         }),
       }),
@@ -911,7 +917,6 @@ test.each([null, 'subject-bound-operation'])(
     }) as never);
 
     const result = await consumeBrowserContinuation('state', row, 'uts_start', 'issue', {
-      pending: 'ordinary-operation',
       onClaim: proof => {
         expect(proof).toBe(continuation);
         return claimedOperation;
@@ -919,13 +924,15 @@ test.each([null, 'subject-bound-operation'])(
     });
     if (claimedOperation === null) {
       expect(result).toBeUndefined();
-      expect(events).toEqual(['reserve', 'consume', 'rollback']);
+      expect(events).toEqual(['lock', 'consume', 'rollback']);
       expect(mockCommitClaim).not.toHaveBeenCalled();
     } else {
       expect(result).toBe(continuation);
-      expect(events).toEqual(['reserve', 'consume', 'bind', 'commit']);
+      expect(events).toEqual(['lock', 'consume', 'bind', 'commit']);
       expect(mockCommitClaim).toHaveBeenCalledWith({
         reservation_hash: createHash('sha256').update(claimedOperation).digest('hex'),
+        reservation_action: 'issue',
+        reservation_rotated: false,
         reservation_expires_at: continuation.expires_at,
       });
     }

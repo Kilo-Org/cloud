@@ -22,6 +22,33 @@ import {
 
 export * from '@kilocode/app-shared/organizations/sso-policy';
 
+/** ASCII-only normalized domains whose PostgreSQL `lower()` matches JavaScript `toLowerCase()`. */
+export const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
+
+/** Maps live organization claim rows for `normalizedDomain` into one `SsoDomainAuthority`. */
+export function domainAuthorityFromClaims(
+  normalizedDomain: string,
+  claims: readonly SsoAuthorityRow[]
+): SsoDomainAuthority {
+  const match = decideDomainAuthority(claims);
+  return match.status === 'unmatched'
+    ? { status: 'not_required', domain: normalizedDomain }
+    : match.status === 'ambiguous'
+      ? { status: 'misconfigured', domain: normalizedDomain, reason: 'ambiguous_domain' }
+      : match.status === 'conflicting_child_policy'
+        ? {
+            status: 'misconfigured',
+            domain: normalizedDomain,
+            reason: 'conflicting_child_policy',
+          }
+        : {
+            status: 'required',
+            domain: normalizedDomain,
+            sourceOrganizationId: match.sourceOrganizationId,
+            workosOrganizationId: match.workosOrganizationId,
+          };
+}
+
 const parentOrganizations = alias(organizations, 'sso_policy_parent_organizations');
 
 /**
@@ -117,20 +144,7 @@ export async function resolveSsoAuthoritiesForDomains(
     matchesByDomain.set(row.matchedDomain, matches);
   }
   for (const [normalized, raws] of rawByNormalized) {
-    const match = decideDomainAuthority(matchesByDomain.get(normalized) ?? []);
-    const authority: SsoDomainAuthority =
-      match.status === 'unmatched'
-        ? { status: 'not_required', domain: normalized }
-        : match.status === 'ambiguous'
-          ? { status: 'misconfigured', domain: normalized, reason: 'ambiguous_domain' }
-          : match.status === 'conflicting_child_policy'
-            ? { status: 'misconfigured', domain: normalized, reason: 'conflicting_child_policy' }
-            : {
-                status: 'required',
-                domain: normalized,
-                sourceOrganizationId: match.sourceOrganizationId,
-                workosOrganizationId: match.workosOrganizationId,
-              };
+    const authority = domainAuthorityFromClaims(normalized, matchesByDomain.get(normalized) ?? []);
     for (const raw of raws) authorities.set(raw, authority);
   }
   return authorities;

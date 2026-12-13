@@ -253,4 +253,51 @@ describe('signed key-set snapshot', () => {
     expect(payload.jwks.keys.map(key => key.kid)).not.toContain(revoked);
     expect(payload.jwks.keys.map(key => key.kid)).toEqual(current.slice(1).map(key => key.kid));
   });
+
+  it('coalesces concurrent signSnapshot builds into one key-set read', async () => {
+    const revoked = [unusedKid()];
+    await runInDurableObject(keySet(), async instance => {
+      const originalRead = TokenKeySetDO.prototype.read;
+      let reads = 0;
+      const gate = Promise.withResolvers<void>();
+      vi.spyOn(TokenKeySetDO.prototype, 'read').mockImplementation(async function (
+        this: TokenKeySetDO,
+        revokedKids: readonly string[]
+      ) {
+        reads += 1;
+        await gate.promise;
+        return await originalRead.call(this, revokedKids);
+      });
+      const burst = Promise.all([
+        instance.signSnapshot(KEY_VERSION, revoked),
+        instance.signSnapshot(KEY_VERSION, revoked),
+        instance.signSnapshot(KEY_VERSION, revoked),
+      ]);
+      // Wait until the shared build reaches its key-set read, then release it: every caller has
+      // joined by then, and a build per caller would show up as more reads after the release.
+      await vi.waitFor(() => {
+        expect(reads).toBe(1);
+      });
+      gate.resolve();
+      const results = await burst;
+      expect(reads).toBe(1);
+      expect(results[0].jws).not.toBeNull();
+      expect(results[1].jws).toBe(results[0].jws);
+      expect(results[2].jws).toBe(results[0].jws);
+    });
+  });
+
+  it('coalesces a concurrent snapshot burst into one key-set build', async () => {
+    const revoked = unusedKid();
+    const read = vi.spyOn(TokenKeySetDO.prototype, 'read');
+    const responses = await Promise.all([
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+    ]);
+    const bodies = await Promise.all(responses.map(response => response.text()));
+    expect(responses.map(response => response.status)).toEqual([200, 200, 200]);
+    expect(new Set(bodies).size).toBe(1);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
 });

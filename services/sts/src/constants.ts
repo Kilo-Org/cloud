@@ -164,10 +164,20 @@ export const TOKEN_KEY_RETIRED_GRACE_MS = TOKEN_CLOCK_SKEW_SECONDS * 1000;
 export const TOKEN_JWKS_CACHE_MS = 5 * 60 * 1000;
 
 /**
- * An isolate serves its last signed JWKS snapshot this long while the key-set object keeps its
- * own copy: short enough that an emergency kid removal reaches verifiers quickly.
+ * The key-set object reuses its last signed JWKS snapshot this long. 60 s leaves at least 220 s
+ * of the snapshot JWS's 280 s lifetime valid, and `TokenKeySetDO.invalidate` clears the object's
+ * copy synchronously on ring rotation while `revokedTokenKids` keys the cache for emergency kid
+ * removal.
  */
-export const JWKS_SNAPSHOT_CACHE_MS = 5_000;
+export const JWKS_SNAPSHOT_CACHE_MS = 60_000;
+
+/**
+ * Each HTTP isolate reuses a signed JWKS snapshot at most this long before consulting the
+ * key-set object again. Keeping this at 5 s preserves the pre-existing mixed-rollout revocation
+ * bound even when an isolate still carries an older `TOKEN_SIGNING_KIDS_REVOKED` config and
+ * cannot observe `TokenKeySetDO.invalidate` directly.
+ */
+export const JWKS_SNAPSHOT_HTTP_CACHE_MS = 5_000;
 
 /** While reads arrive, the key-set object rebuilds its document this long before it expires. */
 export const TOKEN_KEY_SET_REFRESH_AHEAD_MS = 60 * 1000;

@@ -420,6 +420,7 @@ export async function handleRequest(
     if (extractBearer(request, 'authorization') === null) {
       return manageResponse({ status: 'identity_rejected' });
     }
+    authDeps.verifier.warm({ waitUntil });
     const bodyRead = await readBoundedJson(request);
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);

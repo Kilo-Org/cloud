@@ -9,7 +9,10 @@ import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { StsSecretReadConfigError } from '@kilocode/web-shared/lib/sts-secret-read-failure';
 import type { VercelRuntime } from '@kilocode/web-shared/lib/service-sender-auth';
 import { waitUntil } from '@vercel/functions';
-import { deploymentStsIdentity } from './sts-deployment-identity';
+import {
+  deploymentStsIdentity,
+  resetDeploymentStsIdentityCacheForTest,
+} from './sts-deployment-identity';
 import { stsIssuerOfDeployment } from './sts-deployment';
 
 /**
@@ -58,9 +61,10 @@ function bundleClientFor(issuer: string): Secrets {
   return client;
 }
 
-/** Test-only: forget the memoized clients so a test starts from an empty bundle cache. */
+/** Test-only: forget the memoized clients and deployment identities so a test starts clean. */
 export function resetStsSecretClientsForTest(): void {
   bundleClients.clear();
+  resetDeploymentStsIdentityCacheForTest();
 }
 
 /**

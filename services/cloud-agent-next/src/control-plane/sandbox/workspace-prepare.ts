@@ -58,26 +58,7 @@ import {
   workspacePrepareGrantExpired,
 } from './workspace-grant.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-
-/**
- * A start the caller can act on, such as a workspace that is still stopping or a preparation that
- * needs a fresh credential. Wake and the v1 prepare answer it as their `error`, so it reaches the
- * route as a coded refusal instead of an RPC exception.
- */
-export class WorkspaceStartRefusal extends Error {
-  constructor(readonly refusal: ControlPlaneRequestError) {
-    super(refusal.message);
-    this.name = 'WorkspaceStartRefusal';
-  }
-}
-
-export function startRefusal(
-  code: string,
-  message: string,
-  retryable: boolean
-): WorkspaceStartRefusal {
-  return new WorkspaceStartRefusal({ code, message, retryable });
-}
+import { startRefusal, WorkspaceStartRefusal } from './launch.js';
 
 /** The coded refusal a start failed with; anything else is a fault and is thrown on. */
 function refusalOf(error: unknown): ControlPlaneRequestError {

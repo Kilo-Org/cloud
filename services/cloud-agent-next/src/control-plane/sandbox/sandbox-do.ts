@@ -318,7 +318,13 @@ import { mergeWorkspaceEnsure, workspaceDirectory } from './workspace-placement.
 import { parsePersistedPrepareSpec, workspaceGitUrls } from './prepare-spec.js';
 import { WorkspaceProcesses } from './workspace-processes.js';
 import type { Platform } from './platform.js';
-import { createLaunchState, ensureCompute, reconcileLaunch, runCreate } from './launch.js';
+import {
+  createLaunchState,
+  ensureCompute,
+  reconcileLaunch,
+  runCreate,
+  WorkspaceStartRefusal,
+} from './launch.js';
 import {
   createWorkspaceLeaseState,
   recheckWorkspaceLease,
@@ -448,7 +454,6 @@ import {
   createWorkspacePrepareState,
   startWorkspacePrepare,
   wakeWorkspace,
-  WorkspaceStartRefusal,
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {

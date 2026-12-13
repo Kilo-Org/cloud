@@ -35,7 +35,10 @@ import {
 import { buildControlWrapperLaunchEnv } from '../../sandbox-control/wrapper-launch-env.js';
 import { VercelScmContainmentError } from '../../scm-broker/vercel-identity.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
-import { CONTROL_PLANE_ALLOCATION_ID_ENV } from '../../shared/control-plane-protocol.js';
+import {
+  CONTROL_PLANE_ALLOCATION_ID_ENV,
+  type ControlPlaneRequestError,
+} from '../../shared/control-plane-protocol.js';
 import type { RuntimeHarness } from '../../shared/control-plane-runtime-contract.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
@@ -86,11 +89,7 @@ import {
 } from './snapshot-start.js';
 import { workspaceComputeAdmission, type WorkspaceLeaseState } from './workspace-lease.js';
 import { mergeWorkspaceEnsure } from './workspace-placement.js';
-import {
-  startRefusal,
-  WorkspaceStartRefusal,
-  type WorkspacePrepareState,
-} from './workspace-prepare.js';
+import type { WorkspacePrepareState } from './workspace-prepare.js';
 import {
   clearWorkspaceSnapshotAllocation,
   readWorkspaceSnapshotAllocation,
@@ -109,6 +108,26 @@ import {
 import type { WorkspaceStopState } from './workspace-stop.js';
 import type { WorkspaceTeardownState } from './workspace-teardown.js';
 import type { WrapperLink } from './wrapper-link.js';
+
+/**
+ * A start the caller can act on, such as a workspace that is still stopping or a preparation that
+ * needs a fresh credential. Wake and the v1 prepare answer it as their `error`, so it reaches the
+ * route as a coded refusal instead of an RPC exception.
+ */
+export class WorkspaceStartRefusal extends Error {
+  constructor(readonly refusal: ControlPlaneRequestError) {
+    super(refusal.message);
+    this.name = 'WorkspaceStartRefusal';
+  }
+}
+
+export function startRefusal(
+  code: string,
+  message: string,
+  retryable: boolean
+): WorkspaceStartRefusal {
+  return new WorkspaceStartRefusal({ code, message, retryable });
+}
 
 /**
  * The create attempt in flight: from the start of a create or of a launch reconciliation until it

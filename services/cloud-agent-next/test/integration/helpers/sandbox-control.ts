@@ -5,14 +5,19 @@ import { expect, onTestFinished, vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
 import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
 import {
+  markSandboxProcessRunning,
   readSandboxProcess,
+  recordSandboxProcessSignal,
   recordSandboxProcessStart,
 } from '../../../src/control-plane/sandbox/sandbox-processes.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../../../src/control-plane/socket-alarm.js';
 import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import type { createAwsSandboxEgress } from '../../../src/egress/aws-sandbox-context.js';
 import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
-import { CONTROL_PLANE_PROTOCOL_VERSION } from '../../../src/shared/control-plane-protocol.js';
+import {
+  CONTROL_PLANE_PROTOCOL_VERSION,
+  type ControlPlaneWorkspaceStoppedPayload,
+} from '../../../src/shared/control-plane-protocol.js';
 import { resolveControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import { waitFor } from '../wait-for.js';
 import {
@@ -381,21 +386,87 @@ export function readProcess(state: DurableObjectState, pid: string) {
   return readSandboxProcess(sandboxDb(state), pid);
 }
 
+/** Gives a running process `pid` a signal the wrapper has not confirmed by `expiresAt`. */
+export function seedProcessSignal(
+  state: DurableObjectState,
+  pid: string,
+  allocationId: string,
+  expiresAt: number
+): void {
+  seedProcess(state, pid, allocationId);
+  const db = sandboxDb(state);
+  markSandboxProcessRunning(db, pid, allocationId);
+  recordSandboxProcessSignal(db, {
+    pid,
+    signal: 'SIGTERM',
+    expiresAt,
+    requestId: `signal-${pid}`,
+    allocationId,
+  });
+}
+
+/** Stores a workspace stop the chat's Session DO has not acknowledged, sent again at `dueAt`. */
+export function seedPendingWorkspaceStop(
+  state: DurableObjectState,
+  sessionId: string,
+  payload: ControlPlaneWorkspaceStoppedPayload,
+  dueAt: number
+): void {
+  state.storage.kv.put(`control_plane_pending_workspace_stop/${sessionId}`, { payload, dueAt });
+}
+
+type RetainedDeletion = { generation: string; allocationId: string | null; retryAt: number };
+const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
+
+/** Stores a retained provider disk still to destroy, tried again at `retryAt`. */
+export function seedRetainedDeletion(state: DurableObjectState, deletion: RetainedDeletion): void {
+  state.storage.kv.put(RETAINED_WORKSPACE_DELETION_KEY, deletion);
+}
+
+/** The retained provider disk still to destroy, if any. */
+export function readRetainedDeletion(state: DurableObjectState): RetainedDeletion | undefined {
+  return state.storage.kv.get<RetainedDeletion>(RETAINED_WORKSPACE_DELETION_KEY);
+}
+
+/**
+ * Makes the next read of every socket (no tag) throw once. In an alarm run that read is the sweep
+ * that closes wrapper candidates past their hello deadline.
+ */
+export function failFirstSocketSweep(state: DurableObjectState): void {
+  const getWebSockets = state.getWebSockets;
+  let failed = false;
+  Object.assign(state, {
+    getWebSockets: (tag?: string) => {
+      if (tag === undefined && !failed) {
+        failed = true;
+        throw new Error('socket sweep unavailable');
+      }
+      return Reflect.apply(getWebSockets, state, [tag]) as WebSocket[];
+    },
+  });
+  onTestFinished(() => {
+    Object.assign(state, { getWebSockets });
+  });
+}
+
 const SANDBOX_OWNER = 'user_123';
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
 
 /**
- * A sandbox with one preparing route for `sessionId`, on a fake provider. Returns once the route
- * is prepared; the launch follows in the background.
+ * A sandbox with one preparing route for `sessionId`, on a fake provider whose `create` is
+ * `create` when given. Returns once the route is prepared; the launch follows in the background.
+ * The adapter can still be changed, since the DO holds this object.
  */
-async function startSandbox(sandboxId: string, sessionId: string) {
+export async function startSandbox(
+  sandboxId: string,
+  sessionId: string,
+  create?: ProviderAdapter['create']
+) {
   const launchEnvs: Record<string, string>[] = [];
   const adapter: ProviderAdapter = {
     async ensureBillingAdmission() {},
-    async create(intent) {
-      return { providerRef: `mem_${intent.intentId}` };
-    },
+    create: create ?? (async intent => ({ providerRef: `mem_${intent.intentId}` })),
     async launch(_ref, { env: launchEnv }) {
       launchEnvs.push({ ...launchEnv });
       return { startSource: 'image' as const };

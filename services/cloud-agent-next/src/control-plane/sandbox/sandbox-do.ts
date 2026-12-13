@@ -472,6 +472,7 @@ import {
   routeView,
   writeRoute,
   type RouteContext,
+  type RouteDatabase,
   type RouteGrantIssue,
   type RoutePreparationProgress,
   type RouteRecord,
@@ -1241,6 +1242,170 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+/**
+ * The workspace disk snapshot's one idle capture in flight. A fence cancels it, so a capture that
+ * overlapped admitted work is never published.
+ */
+function createWorkspaceSnapshotState(db: RouteDatabase) {
+  let capture: AbortController | null = null;
+  return {
+    capturing: (): boolean => capture !== null,
+    /** Starts the capture flight; the caller has checked that none is in flight. */
+    beginCapture(): AbortSignal {
+      capture = new AbortController();
+      return capture.signal;
+    },
+    endCapture(): void {
+      capture = null;
+    },
+    abortCapture(): void {
+      capture?.abort();
+    },
+    /** Cancels the capture in flight and fences the disk: the workspace is about to change. */
+    fence(reason = 'mutation', sessionId?: string): void {
+      capture?.abort();
+      fenceWorkspaceSnapshot(db, reason, sessionId);
+    },
+  };
+}
+
+type WorkspaceSnapshotState = ReturnType<typeof createWorkspaceSnapshotState>;
+
+/** The owners the idle capture asks. Each answer is read when it is used. */
+type CaptureOwners = {
+  snapshots: WorkspaceSnapshotState;
+  allocation: { read(): Promise<AllocationState> };
+  wrapper: {
+    bound(state: AllocationState): WebSocket | null;
+    capturesWorkspace(socket: WebSocket): boolean;
+  };
+  pending: { requests(): number };
+  stop: { inFlight(): boolean };
+  provider: { adapter(): ProviderAdapter; pin(): StoredProviderPin | null };
+  /** Whether the stored workspace is a sandbox v1 workspace. */
+  workspace: { v1(): boolean };
+  wakeup: {
+    /** Whether a cloud wakeup asks for the disk to be captured before the usual idle time. */
+    earlyCapture(): boolean;
+    /** How long the workspace must be idle before a capture. */
+    snapshotIdleMs(): number;
+  };
+  /** Sends the status snapshot to every status socket that may receive it. */
+  status: { broadcast(state: AllocationState): void };
+};
+
+/** Whether this route's sessions may use the workspace disk snapshot; logs why not. */
+function workspaceSnapshotRouteEligible(
+  platform: Platform,
+  owners: Pick<CaptureOwners, 'provider' | 'workspace'>,
+  route: RouteRecord
+): boolean {
+  const result = (reason: string) => {
+    logControlDiagnostic(
+      'workspace_snapshot_eligibility',
+      {
+        sandboxId: platform.sandboxId,
+        workspaceId: route.credentialSource?.workspaceId,
+        sessionId: route.sessionId,
+        reason,
+        configured: Boolean(platform.env().WORKSPACE_SNAPSHOT_IDS?.trim()),
+      },
+      'info',
+      {
+        coalesceIdentity: `workspace_snapshot_eligibility:${platform.sandboxId}:${route.sessionId}`,
+      }
+    );
+    return reason === 'eligible';
+  };
+  if (owners.provider.adapter().workspaceSnapshots === undefined)
+    return result('unsupported_provider');
+  // A sandbox_v1 workspace owns its snapshot identity through its persisted
+  // spec, so eligibility does not depend on a chat route's credentials.
+  if (owners.workspace.v1()) return result('eligible');
+  if (route.credentialSource === null) return result('missing_credentials');
+  if (!workspaceSnapshotsEnabled(platform.env(), route.credentialSource))
+    return result('not_allowlisted');
+  if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
+    return result('non_interactive');
+  if (route.credentialSource.workspaceId === undefined) return result('unregistered_workspace');
+  if (
+    workspaceSnapshotIdentity(platform.sandboxId, route.spec.directory, route.credentialSource) ===
+    null
+  )
+    return result('scope_mismatch');
+  try {
+    const kind = resolveSandboxIdClass({
+      sandboxId: platform.sandboxId,
+      sandboxKind: owners.provider.pin()?.sandboxKind,
+    });
+    return result(
+      kind === 'isolated-small' || kind === 'isolated-standard' ? 'eligible' : 'unsupported_class'
+    );
+  } catch {
+    return result('invalid_class');
+  }
+}
+
+/**
+ * Captures the workspace disk once it has been idle long enough, unless a capture or a stop is in
+ * flight. Rearms the alarm when it ends, whatever the outcome.
+ */
+async function runIdleSnapshotCapture(
+  platform: Platform,
+  db: RouteDatabase,
+  owners: CaptureOwners
+): Promise<void> {
+  const provider = owners.provider.adapter().workspaceSnapshots;
+  if (!provider?.capture || owners.snapshots.capturing() || owners.stop.inFlight()) return;
+  const signal = owners.snapshots.beginCapture();
+  try {
+    await captureIdleWorkspaceSnapshot({
+      db,
+      sandboxId: platform.sandboxId,
+      provider,
+      signal,
+      idleMs: () => owners.wakeup.snapshotIdleMs(),
+      enqueue: operation =>
+        platform.enqueue(async () => {
+          const result = await operation();
+          await platform.reschedule();
+          return result;
+        }),
+      eligible: route => workspaceSnapshotRouteEligible(platform, owners, route),
+      allowNoRoutes: owners.workspace.v1(),
+      stored: async () => {
+        if (owners.wakeup.earlyCapture() && !owners.workspace.v1()) {
+          await platform.dispatch({
+            type: 'stop-requested',
+            at: Date.now(),
+            reason: 'sandbox_stopped',
+          });
+        } else owners.status.broadcast(await owners.allocation.read());
+      },
+      read: async () => {
+        const state = await owners.allocation.read();
+        const socket = owners.wrapper.bound(state);
+        return {
+          state,
+          routes: await listRoutes(db),
+          capable:
+            owners.pending.requests() === 0 &&
+            socket !== null &&
+            owners.wrapper.capturesWorkspace(socket),
+        };
+      },
+    });
+  } catch (error) {
+    logControlDiagnostic('workspace_snapshot_capture_failed', {
+      sandboxId: platform.sandboxId,
+      error: error instanceof Error ? error.name : 'unknown',
+    });
+  } finally {
+    owners.snapshots.endCapture();
+    await platform.enqueue(async () => platform.reschedule());
+  }
+}
+
 const statusUtsRechecks = new WeakMap<WebSocket, Promise<unknown>>();
 
 export class SandboxControlV2 extends DurableObject<Env> {
@@ -1316,7 +1481,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     input: Parameters<typeof admitWorkspaceCompute>[0]
   ) => ReturnType<typeof admitWorkspaceCompute> = async input =>
     (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
-  private workspaceSnapshotCapturePending: AbortController | null = null;
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
 
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
@@ -1451,10 +1615,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.stopProviderConfirmed(providerRef, allocationId),
     },
     snapshots: {
-      fence: (reason?: string, sessionId?: string) =>
-        this.fenceWorkspaceSnapshot(reason, sessionId),
-      abortCapture: () => this.workspaceSnapshotCapturePending?.abort(),
-      routeEligible: (route: RouteRecord) => this.workspaceSnapshotRouteEligible(route),
+      ...createWorkspaceSnapshotState(this.db),
+      routeEligible: (route: RouteRecord): boolean =>
+        workspaceSnapshotRouteEligible(this.platform, this.owners, route),
     },
     status: {
       broadcast: (state: AllocationState) => this.broadcastStatusSnapshots(state),
@@ -1485,6 +1648,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     workspace: {
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
+      v1: () => requiresSandboxV1(this.db),
+    },
+    wakeup: {
+      earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
+      snapshotIdleMs: () => this.snapshotIdleForWakeup(),
     },
   };
 
@@ -1787,50 +1955,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.enqueue(() => this.runDeliver(parsed));
   }
 
-  private workspaceSnapshotRouteEligible(route: RouteRecord): boolean {
-    const result = (reason: string) => {
-      logControlDiagnostic(
-        'workspace_snapshot_eligibility',
-        {
-          sandboxId: this.sandboxId,
-          workspaceId: route.credentialSource?.workspaceId,
-          sessionId: route.sessionId,
-          reason,
-          configured: Boolean(this.env.WORKSPACE_SNAPSHOT_IDS?.trim()),
-        },
-        'info',
-        { coalesceIdentity: `workspace_snapshot_eligibility:${this.sandboxId}:${route.sessionId}` }
-      );
-      return reason === 'eligible';
-    };
-    if (this.provider.workspaceSnapshots === undefined) return result('unsupported_provider');
-    // A sandbox_v1 workspace owns its snapshot identity through its persisted
-    // spec, so eligibility does not depend on a chat route's credentials.
-    if (isSandboxV1Workspace(readWorkspaceSpec(this.db))) return result('eligible');
-    if (route.credentialSource === null) return result('missing_credentials');
-    if (!workspaceSnapshotsEnabled(this.env, route.credentialSource))
-      return result('not_allowlisted');
-    if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
-      return result('non_interactive');
-    if (route.credentialSource.workspaceId === undefined) return result('unregistered_workspace');
-    if (
-      workspaceSnapshotIdentity(this.sandboxId, route.spec.directory, route.credentialSource) ===
-      null
-    )
-      return result('scope_mismatch');
-    try {
-      const kind = resolveSandboxIdClass({
-        sandboxId: this.sandboxId,
-        sandboxKind: this.providerPin?.sandboxKind,
-      });
-      return result(
-        kind === 'isolated-small' || kind === 'isolated-standard' ? 'eligible' : 'unsupported_class'
-      );
-    } catch {
-      return result('invalid_class');
-    }
-  }
-
   private wakeupEligibility(
     route: RouteRecord,
     socket: WebSocket
@@ -1841,7 +1965,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       wrapper: this.readAttachment(socket),
       provider: this.currentProvider(),
       route,
-      snapshotEligible: () => this.workspaceSnapshotRouteEligible(route),
+      snapshotEligible: () => workspaceSnapshotRouteEligible(this.platform, this.owners, route),
     });
   }
 
@@ -1869,60 +1993,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       : this.workspaceSnapshotIdleMs();
   }
 
-  private async captureIdleWorkspaceSnapshot(): Promise<void> {
-    const provider = this.provider.workspaceSnapshots;
-    if (!provider?.capture || this.workspaceSnapshotCapturePending || this.owners.stop.inFlight())
-      return;
-    const capture = new AbortController();
-    this.workspaceSnapshotCapturePending = capture;
-    try {
-      await captureIdleWorkspaceSnapshot({
-        db: this.db,
-        sandboxId: this.sandboxId,
-        provider,
-        signal: capture.signal,
-        idleMs: () => this.snapshotIdleForWakeup(),
-        enqueue: operation =>
-          this.enqueue(async () => {
-            const result = await operation();
-            await this.armAlarm(await this.readAllocation());
-            return result;
-          }),
-        eligible: route => this.workspaceSnapshotRouteEligible(route),
-        allowNoRoutes: isSandboxV1Workspace(readWorkspaceSpec(this.db)),
-        stored: async () => {
-          if (this.wakeupPolicy().read(Date.now()).earlyCapture && !requiresSandboxV1(this.db)) {
-            await this.applyEvent({
-              type: 'stop-requested',
-              at: Date.now(),
-              reason: 'sandbox_stopped',
-            });
-          } else this.broadcastStatusSnapshots(await this.readAllocation());
-        },
-        read: async () => {
-          const state = await this.readAllocation();
-          const socket = this.boundWrapperSocket(state);
-          return {
-            state,
-            routes: await listRoutes(this.db),
-            capable:
-              this.owners.pending.requests() === 0 &&
-              socket !== null &&
-              this.workspaceCaptureCapable(socket),
-          };
-        },
-      });
-    } catch (error) {
-      logControlDiagnostic('workspace_snapshot_capture_failed', {
-        sandboxId: this.sandboxId,
-        error: error instanceof Error ? error.name : 'unknown',
-      });
-    } finally {
-      this.workspaceSnapshotCapturePending = null;
-      await this.enqueue(async () => this.armAlarm(await this.readAllocation()));
-    }
-  }
-
   private workspaceCaptureCapable(socket: WebSocket): boolean {
     return this.readAttachment(socket)?.workspaceSnapshots === true;
   }
@@ -1931,7 +2001,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const parsed = controlPlaneSessionRefPayloadSchema.parse(payload);
     return this.enqueue(() => {
-      this.fenceWorkspaceSnapshot('abort', parsed.sessionId);
+      this.owners.snapshots.fence('abort', parsed.sessionId);
       return this.dispatchToWrapper({ type: 'session.abort', sessionId: parsed.sessionId });
     });
   }
@@ -1979,7 +2049,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           payload,
         });
       }
-      this.fenceWorkspaceSnapshot('abort');
+      this.owners.snapshots.fence('abort');
       const remaining = await listRoutes(this.db);
       if (remaining.some(route => route.state === 'preparing' || route.state === 'ready')) {
         // A newer chat already started new work on this sandbox; do not stop it.
@@ -2124,7 +2194,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async retireRoute(sessionId: string): Promise<void> {
     this.notifications.retire(sessionId);
     await forgetCommandFailureNote(this.ctx.storage, sessionId);
-    this.fenceWorkspaceSnapshot('release', sessionId);
+    this.owners.snapshots.fence('release', sessionId);
     const released = await readRoute(this.db, sessionId);
     if (released === null) {
       // The session holds no route here (never registered, or already
@@ -2188,7 +2258,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       deleteWorkspaceSnapshot(this.db, owner.workspaceId, 'user_removed', parsed.sessionId);
       // The explicit action is also the recovery acknowledgement: a later start
       // must not keep offering "Start fresh" for the discarded snapshot.
-      this.fenceWorkspaceSnapshot('user_removed', parsed.sessionId);
+      this.owners.snapshots.fence('user_removed', parsed.sessionId);
       const disk = readWorkspaceSnapshotAllocation(this.db);
       if (disk !== undefined)
         writeWorkspaceSnapshotAllocation(this.db, discardedWorkspaceDisk(disk));
@@ -2512,7 +2582,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async beginTerminalRequest(
     input: ControlPlaneTerminalInput
   ): Promise<ControlRequestHandoff> {
-    this.fenceWorkspaceSnapshot('terminal', input.session.sessionId);
+    this.owners.snapshots.fence('terminal', input.session.sessionId);
     return this.beginWrapperControlRequest(terminalRequestFrame(crypto.randomUUID(), input));
   }
 
@@ -2683,7 +2753,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return {
           error: controlRequestFailure('not_ready', 'The workspace is not available', true),
         };
-      this.fenceWorkspaceSnapshot('workspace_mutation');
+      this.owners.snapshots.fence('workspace_mutation');
     }
     const refusal = validateDispatch?.(state, socket);
     if (refusal !== undefined)
@@ -3953,7 +4023,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         )
       );
       this.ctx.waitUntil(
-        this.captureIdleWorkspaceSnapshot().catch(error =>
+        runIdleSnapshotCapture(this.platform, this.db, this.owners).catch(error =>
           this.logAlarmObligationFailure(SANDBOX_ALARM_OBLIGATIONS.workspaceSnapshotCapture, error)
         )
       );
@@ -4222,7 +4292,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         owner === null || specOwned
           ? 'missing_descriptor'
           : workspaceSnapshotRestoreSkip(this.db, owner, routes, route =>
-              this.workspaceSnapshotRouteEligible(route)
+              workspaceSnapshotRouteEligible(this.platform, this.owners, route)
             );
       const workspaceTail =
         owner !== null &&
@@ -4243,7 +4313,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (requiresSandboxV1(this.db) && previous.kind === 'stopped' && state.kind === 'creating')
       this.owners.lease.scheduleFirstCheck(event.at);
     if (state.kind !== 'connected' || state.connectionId !== previous.connectionId)
-      this.workspaceSnapshotCapturePending?.abort();
+      this.owners.snapshots.abortCapture();
     if (
       state.kind === 'creating' &&
       state.allocationId !== null &&
@@ -4477,7 +4547,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initializeOwner(source.userId);
     let state = await this.readAllocation();
     if (state.kind === 'connected' || state.kind === 'disconnected')
-      this.fenceWorkspaceSnapshot('preparation', spec.sessionId);
+      this.owners.snapshots.fence('preparation', spec.sessionId);
     // A sandbox_v1 attachment never re-decides the workspace's admitted
     // placement. The chat's selection is merged only to detect a conflict.
     const workspace = readWorkspaceSpec(this.db);
@@ -5070,7 +5140,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       route.attemptId
     );
     for (const message of payload.messages) {
-      this.fenceWorkspaceSnapshot('prompt', payload.sessionId);
+      this.owners.snapshots.fence('prompt', payload.sessionId);
       const withNote =
         pendingNote === null ? null : promptWithCommandFailureNote(message, pendingNote);
       const prompt = { ...(withNote ?? message) };
@@ -5695,7 +5765,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return 'not_connected';
     const socket = this.boundWrapperSocket(state);
     if (socket === null) return 'not_connected';
-    this.fenceWorkspaceSnapshot(
+    this.owners.snapshots.fence(
       frame.type === 'session.answer' ? 'answer' : 'abort',
       'sessionId' in frame ? frame.sessionId : undefined
     );
@@ -5957,11 +6027,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     } else {
       logger.withFields(fields).warn('GitHub review publication not verified');
     }
-  }
-
-  private fenceWorkspaceSnapshot(reason = 'mutation', sessionId?: string): void {
-    this.workspaceSnapshotCapturePending?.abort();
-    fenceWorkspaceSnapshot(this.db, reason, sessionId);
   }
 
   private forwardOutcome(
@@ -7936,7 +8001,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         workspaceId,
         reason,
       });
-    const eligible = (route: RouteRecord) => this.workspaceSnapshotRouteEligible(route);
+    const eligible = (route: RouteRecord) =>
+      workspaceSnapshotRouteEligible(this.platform, this.owners, route);
     const candidate = await this.enqueue(async () => {
       const current = await this.readAllocation();
       const routes = await listRoutes(this.db);
@@ -9213,7 +9279,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         active: frame.active || (requiresSandboxV1(this.db) && processBusy),
       });
       if (frame.active || frame.workspaceBusy === true || processBusy)
-        this.fenceWorkspaceSnapshot(frame.active ? 'active' : 'workspace_busy');
+        this.owners.snapshots.fence(frame.active ? 'active' : 'workspace_busy');
       const disk = readWorkspaceSnapshotAllocation(this.db);
       if (
         !frame.active &&
@@ -10133,7 +10199,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     let snapshotAt: number | null = null;
     let snapshotReason: string;
     if (!this.provider.workspaceSnapshots?.capture) snapshotReason = 'no_live_capture';
-    else if (this.workspaceSnapshotCapturePending) snapshotReason = 'capture_pending';
+    else if (this.owners.snapshots.capturing()) snapshotReason = 'capture_pending';
     else if (this.owners.pending.requests() !== 0) snapshotReason = 'control_pending';
     else if (state.kind !== 'connected') snapshotReason = 'not_connected';
     else if (state.lastActivityAt === null) snapshotReason = 'no_activity';
@@ -10146,7 +10212,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       snapshotReason = 'route_not_ready';
     else if (
       !workspaceSnapshotRoutesEligible(snapshotRoutes, route =>
-        this.workspaceSnapshotRouteEligible(route)
+        workspaceSnapshotRouteEligible(this.platform, this.owners, route)
       )
     )
       snapshotReason = 'route_ineligible';

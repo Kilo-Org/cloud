@@ -116,11 +116,11 @@ export type MigrateGitForgeGrantInput = {
 
 export type MigrateGitForgeGrantResult =
   | { outcome: 'created'; grantId: string }
+  | { outcome: 'subject_not_found'; absent?: boolean }
   | {
       outcome:
         | 'invalid_scopes'
         | 'invalid_request'
-        | 'subject_not_found'
         | 'subject_revoked'
         | 'org_denied'
         | 'sso_required';
@@ -332,7 +332,10 @@ export async function migrateGitForgeGrant(
     LEFT JOIN ${accounts} ON ${accounts.id} = ${input.accountId}`);
   const subject = rows[0];
   if (subject?.held === true) orgAuthorityUnavailable();
-  if (subject?.account_status !== 'active') return { outcome: 'subject_not_found' };
+  if (subject?.account_status === null || subject?.account_status === undefined) {
+    return { outcome: 'subject_not_found', absent: true };
+  }
+  if (subject.account_status !== 'active') return { outcome: 'subject_not_found' };
   // No grant may outlive a revocation that fell after the connection was authorized.
   if (!subject.not_revoked) return { outcome: 'subject_revoked' };
   let role: UtsOrgRole | null = null;

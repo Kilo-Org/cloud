@@ -1122,18 +1122,16 @@ async function claimMigrationIntent(input: {
   environment: UtsEnvironment;
   base: Omit<GitForgeMigrationIntent, 'idempotencyKey' | 'state' | 'createdAt' | 'grantId'>;
 }): Promise<ClaimedMigrationIntent> {
-  // Prioritize any existing pending intent over a cooldown marker: if an overlapping tick already
-  // claimed K2 (or left a retiring intent to drain), replay/reconcile it instead of deferring it
-  // behind a stale K1 cooldown. Only when no intent exists does the cooldown skip fresh claims.
-  const existing = await input.store.read(input.base.connectionKey);
-  if (existing.kind === 'unavailable') return { kind: 'deferred' };
+  // Check the cooldown first so ordinary non-cooled-down rows stay at two Redis round trips
+  // (cooldown check + claim). Only when a cooldown marker is present do we check for an existing
+  // pending intent (K2 or retiring), letting it replay/reconcile ahead of a stale cooldown marker.
   if (
-    existing.kind === 'missing' &&
-    (await input.cooldownStore.isCoolingDown(
+    await input.cooldownStore.isCoolingDown(
       subjectNotFoundCooldownKey(input.environment, input.base)
-    ))
+    )
   ) {
-    return { kind: 'deferred' };
+    const existing = await input.store.read(input.base.connectionKey);
+    if (existing.kind !== 'found') return { kind: 'deferred' };
   }
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const idempotencyKey = `${input.base.connectionKey}:${randomUUID()}`;

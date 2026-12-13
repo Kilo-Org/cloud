@@ -804,6 +804,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
       { outcome: 'org_denied' },
       { outcome: 'sso_required' },
       { outcome: 'subject_not_found' },
+      { outcome: 'subject_not_found', absent: true },
       { outcome: 'subject_revoked' },
       { outcome: 'invalid_scopes' },
       { outcome: 'invalid_request' },
@@ -821,6 +822,9 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
             ? 400
             : 403;
       expect(response.status, refusal.outcome).toBe(expected);
+      expect(response.headers.get('X-Kilo-Subject-Absent')).toBe(
+        refusal.outcome === 'subject_not_found' && refusal.absent === true ? '1' : null
+      );
     }
     const off = await handleWorkflowGrantMigrateGitForgeRequest(
       migrationRequest(body, token),

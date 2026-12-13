@@ -816,8 +816,8 @@ async function handleMintRequest(
       secrets
     ));
   // The non-OAuth routes' ports: the same isolate-wide memo the OAuth service reads, without
-  // constructing the OAuth service (and its secret deps) for a Discord stream, selected-org
-  // current, workflow, sandbox, runtime-handle, preview or work-grant request.
+  // constructing the OAuth service (and its secret deps) for a selected-org current, workflow,
+  // sandbox, runtime-handle, preview or work-grant request.
   let light: AuthorityPorts | null = null;
   const lightPorts = (): AuthorityPorts =>
     (light ??= memoizedAuthorityPorts(env, ctx, config, mintOf()));

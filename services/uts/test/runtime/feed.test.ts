@@ -4,7 +4,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import {
-  FEED_INLINE_LIST_MAX_CHARS,
+  FEED_INLINE_LIST_MAX_BYTES,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   feedOfFeedKid,
@@ -189,7 +189,7 @@ describe('feed objects', () => {
   });
 
   it('head({ list: true }) omits an over-cap list and still answers the head alone', async () => {
-    const oversized = 'x'.repeat(FEED_INLINE_LIST_MAX_CHARS + 1);
+    const oversized = 'x'.repeat(FEED_INLINE_LIST_MAX_BYTES + 1);
     await feedStub(0).publicKeys();
     await runInDurableObject(feedStub(0), async (instance: UtsFeedDO) => {
       const signed = vi.spyOn(FeedLedger.prototype, 'head').mockResolvedValue({
@@ -199,7 +199,7 @@ describe('feed objects', () => {
       const listed = vi.spyOn(FeedLedger.prototype, 'list').mockReturnValue({
         text: oversized,
         hash: 'A'.repeat(43),
-        bytes: FEED_INLINE_LIST_MAX_CHARS + 1,
+        bytes: FEED_INLINE_LIST_MAX_BYTES + 1,
       });
       try {
         const answer = await instance.head({ list: true });
@@ -224,13 +224,13 @@ describe('feed objects', () => {
         });
         // A list at the UTF-8 byte cap still rides beside the head in the same call.
         listed.mockReturnValue({
-          text: 'x'.repeat(FEED_INLINE_LIST_MAX_CHARS),
+          text: 'x'.repeat(FEED_INLINE_LIST_MAX_BYTES),
           hash: 'A'.repeat(43),
-          bytes: FEED_INLINE_LIST_MAX_CHARS,
+          bytes: FEED_INLINE_LIST_MAX_BYTES,
         });
         const atCap = await instance.head({ list: true });
         if (atCap.status !== 'ok') throw new Error(`head answered ${atCap.status}`);
-        expect(atCap.list?.length).toBe(FEED_INLINE_LIST_MAX_CHARS);
+        expect(atCap.list?.length).toBe(FEED_INLINE_LIST_MAX_BYTES);
       } finally {
         signed.mockRestore();
         listed.mockRestore();

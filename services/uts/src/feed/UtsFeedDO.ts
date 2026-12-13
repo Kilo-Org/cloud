@@ -1,5 +1,5 @@
 import {
-  FEED_INLINE_LIST_MAX_CHARS,
+  FEED_INLINE_LIST_MAX_BYTES,
   type FeedHeadOptions,
   type FeedPublicKeys,
   type FeedReadsHead,
@@ -146,8 +146,8 @@ export class UtsFeedDO extends DurableObject<Env> {
 
   /**
    * The signed head, with the exact list it covers beside it only when the caller asks
-   * (`options.list === true`) and the list fits the inline cap
-   * (`FEED_INLINE_LIST_MAX_CHARS`): the list is read from the ledger synchronously after the
+   * (`options.list === true`) and the list fits the inline UTF-8 byte cap
+   * (`FEED_INLINE_LIST_MAX_BYTES`): the list is read from the ledger synchronously after the
    * head is signed, under the claim that head just made, so it is the list `listHash` names.
    * Above the cap, or when the caller does not ask, it gets the head alone in the exact shape
    * every release sends, so an oversized list never breaks the wire schema or the head.
@@ -169,7 +169,7 @@ export class UtsFeedDO extends DurableObject<Env> {
     };
     if (options?.list !== true) return base;
     const listed = this.#ledger.list(head.listHash, Date.now());
-    return listed !== null && listed.bytes <= FEED_INLINE_LIST_MAX_CHARS
+    return listed !== null && listed.bytes <= FEED_INLINE_LIST_MAX_BYTES
       ? { ...base, list: listed.text }
       : base;
   }

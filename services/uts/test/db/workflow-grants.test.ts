@@ -727,7 +727,10 @@ describe('the audited git-forge migration mint', () => {
     const accountId = await member();
     expect(await migrate(accountId, ORG, [SCOPE])).toEqual({ outcome: 'invalid_scopes' });
     expect(await migrate(accountId, ORG, [])).toEqual({ outcome: 'invalid_scopes' });
-    expect(await migrate(`missing-${randomUUID()}`)).toEqual({ outcome: 'subject_not_found' });
+    expect(await migrate(`missing-${randomUUID()}`)).toEqual({
+      outcome: 'subject_not_found',
+      absent: true,
+    });
     const outsider = await insertAccount(owner);
     expect(await migrate(outsider)).toEqual({ outcome: 'org_denied' });
     const ssoOrg = randomUUID();

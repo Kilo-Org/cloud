@@ -139,11 +139,11 @@ export const FEED_READS_LIST_MAX_LENGTH = 16 * 1024 * 1024;
 /**
  * The most list text one combined `head({ list: true })` answer carries inline: the same
  * 512 KiB bound the feed Worker's isolate holds a list under (`HTTPS_MAX_HELD_LIST_BYTES` in
- * `services/uts-feed`), applied to characters. The wire schema keeps the larger
+ * `services/uts-feed`), applied to UTF-8 bytes. The wire schema keeps the larger
  * `FEED_READS_LIST_MAX_LENGTH` bound so accepting lists stays compatible; a feed object omits
  * `list` above this cap instead of sending a list the caller would only drop.
  */
-export const FEED_INLINE_LIST_MAX_CHARS = 512 * 1024;
+export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 
 /**
  * What one feed object answers through `FeedReads`: its current head with the list hash it

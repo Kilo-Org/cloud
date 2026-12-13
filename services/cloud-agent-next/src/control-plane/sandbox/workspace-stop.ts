@@ -11,7 +11,8 @@ import type {
 } from '../../shared/control-plane-protocol.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
-import { listRoutes, type RouteRecord } from './routes.js';
+import type { StoredProviderPin } from './provider-adapters.js';
+import { listRoutes } from './routes.js';
 import { abandonSandboxProcesses, liveSandboxProcesses } from './sandbox-processes.js';
 import {
   captureIdleWorkspaceSnapshot,
@@ -20,6 +21,7 @@ import {
   readWorkspaceSnapshotAllocation,
   sameWorkspaceSnapshotIdentity,
   WORKSPACE_SNAPSHOT_TTL_MS,
+  workspaceSnapshotRouteEligible,
   type WorkspaceSnapshotAllocation,
   type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
@@ -136,9 +138,13 @@ export type StopOwners = {
     capturesWorkspace(socket: WebSocket): boolean;
   };
   pending: { requests(): number; uploads(): number };
-  provider: { adapter(): ProviderAdapter; durable(): boolean };
-  snapshots: { abortCapture(): void; routeEligible(route: RouteRecord): boolean };
-  workspace: { idleTimeoutMs(state: AllocationState): number };
+  provider: { adapter(): ProviderAdapter; durable(): boolean; pin(): StoredProviderPin | null };
+  snapshots: { abortCapture(): void };
+  workspace: {
+    idleTimeoutMs(state: AllocationState): number;
+    /** Whether the stored workspace is a sandbox v1 workspace. */
+    v1(): boolean;
+  };
 };
 
 /** Why compute is being released; each reason has its own checks in the stop gate. */
@@ -540,7 +546,7 @@ async function captureAndStopWorkspace(
         stopCapture: true,
         allowNoRoutes: true,
         enqueue: operation => platform.enqueue(operation),
-        eligible: route => owners.snapshots.routeEligible(route),
+        eligible: route => workspaceSnapshotRouteEligible(platform, owners, route),
         stored: () => commitWorkspaceStop(platform, db, owners),
         read: current,
       })) === 'stored'

@@ -428,6 +428,33 @@ export function readRetainedDeletion(state: DurableObjectState): RetainedDeletio
   return state.storage.kv.get<RetainedDeletion>(RETAINED_WORKSPACE_DELETION_KEY);
 }
 
+const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
+
+/** Stores when the alarm next retries a workspace deletion that has not finished. */
+export function seedWorkspaceDeletionRetry(state: DurableObjectState, retryAt: number): void {
+  state.storage.kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, retryAt);
+}
+
+/** When the alarm next retries a workspace deletion, if one is recorded. */
+export function readWorkspaceDeletionRetry(state: DurableObjectState): number | undefined {
+  return state.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
+}
+
+/** Calls `observe` each time the DO writes the alarm, until the test ends. */
+export function observeAlarmWrites(state: DurableObjectState, observe: () => void): void {
+  const storage = state.storage;
+  const setAlarm = storage.setAlarm;
+  Object.assign(storage, {
+    setAlarm: (...args: Parameters<DurableObjectStorage['setAlarm']>) => {
+      observe();
+      return Reflect.apply(setAlarm, storage, args) as Promise<void>;
+    },
+  });
+  onTestFinished(() => {
+    Object.assign(storage, { setAlarm });
+  });
+}
+
 /**
  * Makes the next read of every socket (no tag) throw once. In an alarm run that read is the sweep
  * that closes wrapper candidates past their hello deadline.

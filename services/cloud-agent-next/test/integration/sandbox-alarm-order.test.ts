@@ -10,6 +10,8 @@ import {
   defaultTimers,
   failFirstSocketSweep,
   maintenanceAlarmAt,
+  observeAlarmWrites,
+  readWorkspaceDeletionRetry,
   readRetainedDeletion,
   rearm,
   seedAlarm,
@@ -17,6 +19,7 @@ import {
   seedPendingWorkspaceStop,
   seedProcessSignal,
   seedRetainedDeletion,
+  seedWorkspaceDeletionRetry,
   startConnectedSandbox,
   startSandbox,
 } from './helpers/sandbox-control.js';
@@ -212,6 +215,43 @@ describe('one alarm run', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('moves a due workspace deletion retry one backoff out', async () => {
+    const sandbox = await start();
+    const at = Date.now() + FUTURE_MS;
+    await runInDurableObject(sandbox.stub, (_instance, state) =>
+      seedWorkspaceDeletionRetry(state, at)
+    );
+    await alarmAt(sandbox.stub, at);
+    expect(
+      await runInDurableObject(sandbox.stub, (_i, state) => readWorkspaceDeletionRetry(state))
+    ).toBe(at + ALARM_FAILURE_BACKOFF_MS);
+  });
+
+  it('arms the alarm before it destroys a due retained disk', async () => {
+    // With a create in flight the run skips the tick, so its closing arm is the only one.
+    const sandbox = await startSandbox(SANDBOX_ID, SESSION, () => new Promise(() => {}));
+    await waitFor(async () =>
+      expect((await sandbox.stub.getAllocationState()).kind).toBe('creating')
+    );
+    const order: string[] = [];
+    const retainedWorkspace: NonNullable<ProviderAdapter['retainedWorkspace']> = {
+      available: async () => true,
+      generation: async () => 'gen-1',
+      destroy: async generation => {
+        order.push(`destroy ${generation}`);
+        return 'terminal';
+      },
+    };
+    Object.assign(sandbox.adapter, { retainedWorkspace });
+    const retryAt = Date.now() + FUTURE_MS;
+    await runInDurableObject(sandbox.stub, (_instance, state) => {
+      seedRetainedDeletion(state, { generation: 'gen-1', allocationId: null, retryAt });
+      observeAlarmWrites(state, () => order.push('arm'));
+    });
+    await alarmAt(sandbox.stub, retryAt);
+    expect(order).toEqual(['arm', 'destroy gen-1']);
   });
 });
 

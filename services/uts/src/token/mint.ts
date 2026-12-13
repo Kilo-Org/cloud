@@ -6,8 +6,10 @@ import {
   UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
   UtsAccessTokenClaimsSchema,
   audienceOfScope,
+  plainRpcResult,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -89,12 +91,22 @@ export type SignerAccess = (
   claims: readonly UtsAccessTokenClaims[]
 ) => Promise<SignOutcome>;
 
+/** Each signing call, retries included, ends by this deadline (the signer-read bound). */
+export const SIGNER_SIGN_DEADLINE_MS = 5 * 1000;
+
 export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
   return async (grantId, claims) => {
     const signer = signerForGrant(grantId);
     let result: SignManyResult;
     try {
-      result = await getSignerStub(env, config, signer).signMany(claims);
+      const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+      result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(
+          getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }).signMany(
+            claims
+          )
+        )
+      );
     } catch (error) {
       console.error(
         JSON.stringify({ event: 'uts.mint.sign_failed', signer, error: String(error) })

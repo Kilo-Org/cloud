@@ -39,6 +39,7 @@ import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SignInDeps } from '../signin/deps';
+import type { SignInAccess } from '../signin/store';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
 import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
@@ -160,6 +161,11 @@ export type OAuthDeps = {
    * introspection, ticket and browser-session routes never wait for STS.
    */
   secretDeps: () => Promise<SecretDeps>;
+  /**
+   * The sign-in store alone, for the passkey-options route, which reads the secret-built
+   * sign-in methods only for the device step-up's `no_passkey` answer and so loads them lazily.
+   */
+  signInStore: SignInAccess;
 };
 
 /** The OAuth endpoints are served only where the identity store is bound. */
@@ -378,6 +384,7 @@ export function oauthService(
         secretDeps ??= buildSecretDeps();
         return secretDeps;
       },
+      signInStore,
     },
   };
   if (options.recordMintCompletion !== undefined) {
@@ -479,6 +486,16 @@ export async function handleOAuthRequest(
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);
   }
+  // A passkey-options request needs only the challenge store: its handler reads the sign-in
+  // methods solely for a device step-up `no_passkey` recovery (src/signin/passkey/ceremonies.ts),
+  // so the secret deps load only there.
+  if (pathname === UTS_PASSKEY_OPTIONS_PATH) {
+    return await handlePasskeyOptions(request, {
+      config: deps.config,
+      signIn: deps.signInStore,
+      methods: () => deps.secretDeps().then(secret => secret.signIn.methods),
+    });
+  }
   const secret = await deps.secretDeps();
   const { signIn } = secret;
   const native = await handleNativeSignInRequest(request, pathname, {
@@ -501,8 +518,6 @@ export async function handleOAuthRequest(
       return await handleSignedInPage(request, signIn);
     case UTS_AUTHORIZE_PATH:
       return await handleAuthorize(request, { ...deps, ...secret });
-    case UTS_PASSKEY_OPTIONS_PATH:
-      return await handlePasskeyOptions(request, signIn);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

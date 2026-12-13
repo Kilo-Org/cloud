@@ -456,7 +456,14 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
     case 'invalid_request':
       return oauthError('invalid_request', 400, 'authorized_at must be a past instant');
     case 'subject_not_found':
-      return jsonResponse({ error: 'subject_not_found' }, 404);
+      // Signals a hold-fenced genuine absence (no account row): blocked accounts and older UTS
+      // releases omit this header so Web never records a long cooldown for them, while keeping
+      // the 404 `{ error: 'subject_not_found' }` wire body unchanged.
+      return jsonResponse(
+        { error: 'subject_not_found' },
+        404,
+        result.absent === true ? { 'X-Kilo-Subject-Absent': '1' } : {}
+      );
     case 'subject_revoked':
       return jsonResponse({ error: 'subject_revoked' }, 403);
     case 'org_denied':

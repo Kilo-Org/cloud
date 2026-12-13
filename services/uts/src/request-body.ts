@@ -1,4 +1,7 @@
-import { readBoundedBody } from '@kilocode/worker-utils';
+import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
+
+/** One decoder for the isolate: decoding is stateless without `{ stream: true }`. */
+const TEXT_DECODER = new TextDecoder();
 
 /**
  * The body as UTF-8 text, read to its byte cap by `readBoundedBody`: null as soon as the
@@ -14,7 +17,7 @@ export async function readBoundedText(
   if (body === null) return '';
   signal?.throwIfAborted();
   const result = await readBoundedBody(body, max, { signal });
-  if (result.ok) return new TextDecoder().decode(result.bytes);
+  if (result.ok) return TEXT_DECODER.decode(result.bytes);
   if (result.reason === 'too_large') return null;
   if (result.reason === 'aborted') signal?.throwIfAborted();
   throw new Error('failed to read body');
@@ -22,11 +25,6 @@ export async function readBoundedText(
 
 /** How long a route waits for its whole body: a caller that stalls it gets no admission later. */
 export const BODY_DEADLINE_MS = 5000;
-
-/** The request's own abort, or the body deadline, whichever comes first. */
-export function deadlineSignal(request: Request, deadlineMs = BODY_DEADLINE_MS): AbortSignal {
-  return AbortSignal.any([request.signal, AbortSignal.timeout(deadlineMs)]);
-}
 
 export type MediaBodyRead =
   | { status: 'ok'; text: string }
@@ -41,7 +39,13 @@ async function readBody(
 ): Promise<Exclude<MediaBodyRead, { status: 'wrong_type' }>> {
   if (Number(request.headers.get('Content-Length')) > maxBytes) return { status: 'too_large' };
   try {
-    const text = await readBoundedText(request.body, maxBytes, deadlineSignal(request, deadlineMs));
+    // The request's own abort or the deadline, whichever comes first, on a clearable timer
+    // (never `AbortSignal.timeout`, whose timer stays pinned open after a fast read).
+    const text = await withTimeoutSignal(
+      deadlineMs ?? BODY_DEADLINE_MS,
+      signal => readBoundedText(request.body, maxBytes, signal),
+      request.signal
+    );
     return text === null ? { status: 'too_large' } : { status: 'ok', text };
   } catch {
     return { status: 'unreadable' };

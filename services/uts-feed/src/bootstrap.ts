@@ -1,7 +1,13 @@
 import type { KeySetAges } from '@kilocode/uts-contracts';
 import type { Env, FeedConfig } from './env';
 import { serveKeySet } from './jwks';
-import { serveHead, serveList, type FeedUnavailable, type HttpsReadOptions } from './revocation';
+import {
+  hasHeldList,
+  serveHead,
+  serveList,
+  type FeedUnavailable,
+  type HttpsReadOptions,
+} from './revocation';
 
 /**
  * One cold-start answer (design 7): the UTS key set with its two ages, the current head and the
@@ -32,13 +38,22 @@ export async function serveBootstrap(
 ): Promise<BootstrapRead> {
   const keySetPromise = serveKeySet(env.UTS_MINT, config.environment, ctx);
   keySetPromise.catch(() => undefined);
-  const head = await serveHead(env.UTS_FEED_READS, config, ctx, https);
+  // On a head cache miss, ask for the list beside the head in the same call only while this
+  // isolate holds no list: a cold isolate gets head and list in one round trip, while a warm
+  // isolate's head stays a tiny head-only call and `serveList` below answers from its L1 or
+  // data-center cache, with no redundant multi-megabyte list RPC. When the mint Worker sends
+  // the list, `serveHead` verifies it against the head's hash and caches it; a mint Worker
+  // that sends no list, or a list whose hash did not match, falls back to `serveList` below.
+  const head = await serveHead(env.UTS_FEED_READS, config, ctx, https, { list: !hasHeldList() });
   // The list needs only the head's hash: fetch it in parallel with the key-set read instead of
-  // waiting serially behind slow signer objects on a cold start.
+  // waiting serially behind slow signer objects on a cold start. A verified list that arrived
+  // with the head stands in for that fetch.
   const listPromise =
-    head.status === 'ok'
-      ? serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https)
-      : Promise.resolve(null);
+    head.status === 'ok' && head.listBytes !== undefined
+      ? Promise.resolve({ status: 'ok' as const, bytes: head.listBytes })
+      : head.status === 'ok'
+        ? serveList(env.UTS_FEED_READS, config, head.listHash, ctx, https)
+        : Promise.resolve(null);
   listPromise.catch(() => undefined);
   const keySet = await keySetPromise;
   if (keySet.status === 'misconfigured' || head.status === 'misconfigured') {

@@ -1,4 +1,4 @@
-import { encodeAuditBatch } from '@kilocode/sts-contracts';
+import { encodePrevalidatedAuditBatchJson } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { z } from 'zod';
 import { identityStoreOutbox } from '../audit/outbox';
@@ -189,7 +189,17 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
         shard: phase.shard,
         stream: phase.stream,
         send: async batch => {
-          await queue.send(await encodeAuditBatch(batch), { contentType: 'bytes' });
+          // The outbox read validated every event envelope once at the DB boundary, so the
+          // relay encodes the prevalidated events without a second Zod pass over the batch.
+          await queue.send(
+            await encodePrevalidatedAuditBatchJson({
+              stream: batch.stream,
+              fromSeq: batch.fromSeq,
+              toSeq: batch.toSeq,
+              rawEventJsons: batch.events.map(event => JSON.stringify(event)),
+            }),
+            { contentType: 'bytes' }
+          );
         },
       })
     );

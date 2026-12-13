@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { SignJWT, importPKCS8 } from 'jose';
 import { z } from 'zod';
 
@@ -80,15 +81,24 @@ export type PlayDecodeResult =
 
 export type PlayDecode = (integrityToken: string) => Promise<PlayDecodeResult>;
 
-type CachedToken =
-  | { state: 'ready'; token: string; refreshAt: number }
-  | { state: 'pending'; promise: Promise<string> };
+/**
+ * One request is exchanging. Plain data, never a promise: another request must not await this
+ * request's I/O, which a cancelled request leaves unsettled for good. The owner stamps `aliveAt`
+ * while it runs, so a waiter sees a cancelled owner go stale.
+ */
+type PendingToken = { state: 'pending'; aliveAt: number };
+type CachedToken = { state: 'ready'; token: string; refreshAt: number } | PendingToken;
 
 /**
  * Access tokens per isolate, by token endpoint and key id. Concurrent cold requests share one
  * exchange; a failed exchange leaves no entry, so the next request tries again.
  */
 const accessTokens = new Map<string, CachedToken>();
+/** How often a running owner stamps its entry, and how old a stamp counts as an abandoned owner. */
+const OWNER_HEARTBEAT_MS = 250;
+const OWNER_STALE_MS = 1_000;
+/** How often a waiter looks at the entry again. */
+const WAITER_POLL_MS = 5;
 
 async function exchangeAccessToken(
   key: ServiceAccountKey,
@@ -103,16 +113,23 @@ async function exchangeAccessToken(
     .setIssuedAt(Math.floor(nowMs / 1000))
     .setExpirationTime(Math.floor(nowMs / 1000) + 3600)
     .sign(await importPKCS8(key.privateKeyPem, 'RS256'));
-  const response = await fetcher(endpoints.tokenUri, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    }),
-    signal: AbortSignal.timeout(GOOGLE_CALL_TIMEOUT_MS),
-  });
-  if (!response.ok) throw new Error(`token endpoint answered ${response.status}`);
+  const response = await fetchWithTimeout(
+    fetcher,
+    endpoints.tokenUri,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+        assertion,
+      }),
+    },
+    GOOGLE_CALL_TIMEOUT_MS
+  );
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`token endpoint answered ${response.status}`);
+  }
   const body = AccessTokenResponseSchema.parse(await response.json());
   return {
     token: body.access_token,
@@ -124,28 +141,48 @@ async function accessToken(
   key: ServiceAccountKey,
   endpoints: PlayIntegrityEndpoints,
   fetcher: typeof fetch,
-  nowMs: number
+  now: () => number
 ): Promise<string> {
   const cacheKey = `${endpoints.tokenUri} ${key.privateKeyId}`;
-  const cached = accessTokens.get(cacheKey);
-  if (cached?.state === 'ready' && cached.refreshAt > nowMs) return cached.token;
-  if (cached?.state === 'pending') return await cached.promise;
-  const promise = exchangeAccessToken(key, endpoints, fetcher, nowMs).then(
-    fresh => {
-      // A later exchange that replaced this one keeps its own result.
-      if (accessTokens.get(cacheKey) === entry) {
-        accessTokens.set(cacheKey, { state: 'ready', ...fresh });
-      }
-      return fresh.token;
-    },
-    (error: unknown) => {
-      if (accessTokens.get(cacheKey) === entry) accessTokens.delete(cacheKey);
-      throw error;
+  // A waiter polls a running owner's entry until it turns ready. It runs the exchange itself only
+  // when the entry is gone (the owner failed) or its owner went stale (cancelled); if its own
+  // deadline expires while a live owner is still heartbeating, it fails retryably instead of
+  // overwriting the live owner and starting a duplicate exchange.
+  const deadline = now() + GOOGLE_CALL_TIMEOUT_MS;
+  for (;;) {
+    const nowMs = now();
+    const cached = accessTokens.get(cacheKey);
+    if (cached?.state === 'ready' && cached.refreshAt > nowMs) return cached.token;
+    if (cached?.state !== 'pending' || nowMs - cached.aliveAt >= OWNER_STALE_MS) {
+      break;
     }
-  );
-  const entry: CachedToken = { state: 'pending', promise };
+    if (nowMs >= deadline) throw new Error('token exchange timed out');
+    await scheduler.wait(WAITER_POLL_MS);
+  }
+  const startedAt = now();
+  const entry: PendingToken = { state: 'pending', aliveAt: startedAt };
   accessTokens.set(cacheKey, entry);
-  return await promise;
+  const heartbeat = setInterval(() => {
+    const tickNow = now();
+    if (accessTokens.get(cacheKey) !== entry || tickNow >= startedAt + GOOGLE_CALL_TIMEOUT_MS) {
+      clearInterval(heartbeat);
+      return;
+    }
+    entry.aliveAt = tickNow;
+  }, OWNER_HEARTBEAT_MS);
+  try {
+    const fresh = await exchangeAccessToken(key, endpoints, fetcher, startedAt);
+    // A waiter that took over keeps its own result.
+    if (accessTokens.get(cacheKey) === entry) {
+      accessTokens.set(cacheKey, { state: 'ready', ...fresh });
+    }
+    return fresh.token;
+  } catch (error) {
+    if (accessTokens.get(cacheKey) === entry) accessTokens.delete(cacheKey);
+    throw error;
+  } finally {
+    clearInterval(heartbeat);
+  }
 }
 
 /** Drops a cached token Google refused, unless a newer one replaced it already. */
@@ -186,7 +223,7 @@ export function playIntegrityDecoder(deps: {
     }
     let token: string;
     try {
-      token = await accessToken(deps.key, deps.endpoints, deps.fetcher, deps.now());
+      token = await accessToken(deps.key, deps.endpoints, deps.fetcher, deps.now);
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -198,12 +235,16 @@ export function playIntegrityDecoder(deps: {
     }
     let response: Response;
     try {
-      response = await deps.fetcher(url, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ integrityToken }),
-        signal: AbortSignal.timeout(GOOGLE_CALL_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        deps.fetcher,
+        url,
+        {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ integrityToken }),
+        },
+        GOOGLE_CALL_TIMEOUT_MS
+      );
     } catch (error) {
       console.error(
         JSON.stringify({
@@ -213,8 +254,14 @@ export function playIntegrityDecoder(deps: {
       );
       return { status: 'unavailable', reason: 'upstream' };
     }
-    if (response.status === 400) return { status: 'invalid_token' };
+    // Every non-200 answer is decided by its status alone: cancel the unread body before
+    // returning so the call timeout clears instead of pinning for the full bound.
+    if (response.status === 400) {
+      await response.body?.cancel().catch(() => undefined);
+      return { status: 'invalid_token' };
+    }
     if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
       console.error(
         JSON.stringify({ event: 'uts.attestation.play_decode_status', status: response.status })
       );

@@ -10,6 +10,7 @@ import {
   type Liveness,
   type WaitUntil,
 } from './flight';
+import { withTimeoutSignal } from './timeout';
 
 /** One encoder and one decoder for the isolate: both are stateless after construction. */
 const PAT_TEXT_ENCODER = new TextEncoder();
@@ -424,7 +425,9 @@ export function createCredentialResolver<R>(
     startOwned(request.scope, started, PAT_LOOKUP_TIMEOUT_MS, async answered => {
       let result: CredentialLookupResult<R>;
       try {
-        result = await options.lookup(hash, AbortSignal.timeout(PAT_LOOKUP_TIMEOUT_MS));
+        result = await withTimeoutSignal(PAT_LOOKUP_TIMEOUT_MS, signal =>
+          options.lookup(hash, signal)
+        );
         if (result.status === 'found') {
           result = { status: 'found', record: options.parse(result.record) };
         }

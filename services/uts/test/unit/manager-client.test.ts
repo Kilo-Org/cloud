@@ -74,6 +74,30 @@ describe('ManagerClient', () => {
     expect(describe?.url.searchParams.get('viewSecretValue')).toBe('false');
   });
 
+  it('cancels the unread describe body instead of leaving its timeout pinned', async () => {
+    let cancelled = 0;
+    const tracked = (status: number) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            // Never yields: describe decides by status alone.
+          },
+          cancel() {
+            cancelled += 1;
+          },
+        }),
+        { status }
+      );
+    const manager = standIn(() => tracked(200));
+    const client = new ManagerClient(CONFIG, signed, manager.fetcher);
+    expect(await client.describeIdentityStoreSecret(NAME)).toEqual({ status: 'present' });
+    expect(cancelled).toBe(1);
+    const missing = standIn(() => tracked(404));
+    const missingClient = new ManagerClient(CONFIG, signed, missing.fetcher);
+    expect(await missingClient.describeIdentityStoreSecret(NAME)).toEqual({ status: 'missing' });
+    expect(cancelled).toBe(2);
+  });
+
   it('reports a write that waits for approval, and a secret that does not exist yet', async () => {
     const manager = standIn(call =>
       call.method === 'POST'

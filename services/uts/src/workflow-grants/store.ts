@@ -19,6 +19,7 @@ import {
 import {
   accounts,
   auditEvents,
+  authorityHolds,
   retiredWorkflowMigrations,
   revocations,
   workflowGrants,
@@ -37,6 +38,7 @@ import {
   browserSessionSatisfiesOrgSso,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
@@ -114,11 +116,11 @@ export type MigrateGitForgeGrantInput = {
 
 export type MigrateGitForgeGrantResult =
   | { outcome: 'created'; grantId: string }
+  | { outcome: 'subject_not_found'; absent?: boolean }
   | {
       outcome:
         | 'invalid_scopes'
         | 'invalid_request'
-        | 'subject_not_found'
         | 'subject_revoked'
         | 'org_denied'
         | 'sso_required';
@@ -310,16 +312,32 @@ export async function migrateGitForgeGrant(
     idempotencyKey: input.idempotencyKey,
   });
   await lockSubject(tx, input.accountId);
-  const [subject] = await tx
-    .select({
-      status: accounts.status,
-      notRevoked: subjectNotRevoked(sql`${input.authorizedAt}::timestamptz`),
-    })
-    .from(accounts)
-    .where(eq(accounts.id, input.accountId));
-  if (subject?.status !== 'active') return { outcome: 'subject_not_found' };
+  // One statement after the subject lock reads the account standing, its revocation cutoff and
+  // any prepared authority hold together: the anchor keeps the row when the account is absent, so
+  // a prepared hold still answers the retryable refusal below instead of `subject_not_found`.
+  // `accounts` carries no alias here, so `subjectNotRevoked`'s qualified `"uts"."accounts"`
+  // references stay valid; only the holds subquery takes an alias.
+  const { rows } = await tx.execute<{
+    account_status: string | null;
+    not_revoked: boolean | null;
+    held: boolean;
+  }>(sql`
+    SELECT ${accounts.status} AS account_status,
+      (${subjectNotRevoked(sql`${input.authorizedAt}::timestamptz`)}) AS not_revoked,
+      EXISTS (
+        SELECT 1 FROM ${authorityHolds} AS h
+        WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
+      ) AS held
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN ${accounts} ON ${accounts.id} = ${input.accountId}`);
+  const subject = rows[0];
+  if (subject?.held === true) orgAuthorityUnavailable();
+  if (subject?.account_status === null || subject?.account_status === undefined) {
+    return { outcome: 'subject_not_found', absent: true };
+  }
+  if (subject.account_status !== 'active') return { outcome: 'subject_not_found' };
   // No grant may outlive a revocation that fell after the connection was authorized.
-  if (!subject.notRevoked) return { outcome: 'subject_revoked' };
+  if (!subject.not_revoked) return { outcome: 'subject_revoked' };
   let role: UtsOrgRole | null = null;
   if (input.org !== null) {
     const requirement = selectedOrgSsoRequirement(authority);

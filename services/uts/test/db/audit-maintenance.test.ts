@@ -176,15 +176,23 @@ describe('audit reads at volume', () => {
     // the read may wait up to 30 seconds.
     await vi.waitFor(
       async () => {
-        const read = await owner.query<{ shard: number; created_at: Date }>(RELAY_READ, [
+        const read = await owner.query<{ id: string; txid: string; event: unknown }>(RELAY_READ, [
           3,
           AUDIT_BATCH_MAX_EVENTS,
         ]);
         expect(read.rows).toHaveLength(AUDIT_BATCH_MAX_EVENTS);
-        for (const row of read.rows) {
-          expect(row.shard).toBe(3);
-          expect(row.created_at.getTime()).toBeGreaterThan(now.getTime() - DAY_MS);
-        }
+        // Exactly the shard's first unrelayed rows in (txid, id) order, read independently.
+        const expected = await owner.query<{ id_text: string }>(
+          `SELECT id::text AS id_text FROM uts.audit_events
+           WHERE shard = $1
+             AND (txid, id) > (SELECT last_txid, last_id FROM uts.audit_relay_watermarks
+                               WHERE shard = $1)
+           ORDER BY txid, id
+           LIMIT $2`,
+          [3, AUDIT_BATCH_MAX_EVENTS]
+        );
+        expect(read.rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
+        for (const row of read.rows) expect(row.event).toBeTypeOf('object');
       },
       { timeout: 30_000, interval: 100 }
     );

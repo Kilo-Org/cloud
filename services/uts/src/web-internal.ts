@@ -1,5 +1,6 @@
 import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
 import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { UtsConfig } from './env';
 
@@ -69,13 +70,17 @@ export async function postWeb(
   try {
     return {
       status: 'sent',
-      response: await fetch(url, {
-        method: 'POST',
-        body: JSON.stringify(call.body),
-        headers,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(call.timeoutMs ?? 8_000),
-      }),
+      response: await fetchWithTimeout(
+        (input, init) => fetch(input, init),
+        url,
+        {
+          method: 'POST',
+          body: JSON.stringify(call.body),
+          headers,
+          redirect: 'manual',
+        },
+        call.timeoutMs ?? 8_000
+      ),
     };
   } catch (error) {
     return {

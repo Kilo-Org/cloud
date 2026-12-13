@@ -14,6 +14,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
+import { memoizePolicy } from '../policy-cache';
 import type { ScopeRegistry } from '../scopes/policy';
 import {
   BUNDLED_PRODUCTION_POLICIES_SELECTOR,
@@ -116,8 +117,21 @@ export type BotTokenPolicies =
   | { status: 'misconfigured'; problems: string[] }
   | { status: 'on'; policies: readonly BotTokenPolicy[] };
 
-/** Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`. */
+const cachedBotTokenPolicies = memoizePolicy<ScopeRegistry, BotTokenPolicies>();
+
+/**
+ * Validates `BOT_TOKEN_POLICIES` against the scope registry `scopes`, once per registry, raw var
+ * and environment (src/policy-cache.ts).
+ */
 export function botTokenPolicies(
+  env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
+  scopes: ScopeRegistry
+): BotTokenPolicies {
+  const cacheKey = `${env.BOT_TOKEN_POLICIES ?? ''}\u0000${env.UTS_ENVIRONMENT ?? ''}`;
+  return cachedBotTokenPolicies(scopes, cacheKey, () => loadBotTokenPolicies(env, scopes));
+}
+
+function loadBotTokenPolicies(
   env: Pick<Env, 'BOT_TOKEN_POLICIES'> & { UTS_ENVIRONMENT?: string },
   scopes: ScopeRegistry
 ): BotTokenPolicies {

@@ -14,7 +14,13 @@ import {
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, subjectNotRevoked } from './session-queries';
+import {
+  acceptClientAssertion,
+  browserSessionColumns,
+  byteaParameter,
+  subjectNotRevoked,
+  type BrowserSessionProjection,
+} from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
 
 /** The current handle's sign-in facts of a stored browser session, built once for the isolate. */
@@ -24,7 +30,7 @@ const CurrentHandleSessionSchema = z.object({
   handleAmr: z.array(z.string()).min(1),
 });
 
-export function currentHandleSession(row: typeof browserSessions.$inferSelect): WebSession {
+export function currentHandleSession(row: BrowserSessionProjection): WebSession {
   const current = CurrentHandleSessionSchema.parse(row);
   return {
     sessionId: row.id,
@@ -41,11 +47,7 @@ export function currentHandleSession(row: typeof browserSessions.$inferSelect): 
   };
 }
 
-async function tokenDetails(
-  row: typeof browserSessions.$inferSelect,
-  scopes: string[],
-  at: string
-) {
+async function tokenDetails(row: BrowserSessionProjection, scopes: string[], at: string) {
   const session = currentHandleSession(row);
   const mintTime = new Date(at);
   const tokenIds = scopes.map(() => crypto.randomUUID());
@@ -179,7 +181,7 @@ export async function exchangeWebCode(
   // second `SELECT now()` is unnecessary.
   const [locked] = await tx
     .select({
-      session: browserSessions,
+      session: browserSessionColumns(browserSessions),
       at: sql<string>`now()::text`,
       handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
     })
@@ -253,7 +255,7 @@ export async function exchangeWebCode(
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })
       .where(eq(browserSessions.id, session.id))
-      .returning();
+      .returning(browserSessionColumns(browserSessions));
     live = updated;
   }
   const { attributes, minted } = await tokenDetails(live, chosen.scopes, locked.at);

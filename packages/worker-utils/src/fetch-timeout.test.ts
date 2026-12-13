@@ -1,19 +1,20 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fetchWithTimeout, withTimeoutSignal } from '../../src/fetch-timeout';
+import { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout';
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
 /** A fetch double that rejects with the signal's reason when the signal aborts. */
-function abortRejectingFetch(onSignal?: (signal: AbortSignal) => void): typeof fetch {
-  return ((_input: unknown, init?: RequestInit) => {
-    const signal = init?.signal;
-    onSignal?.(signal as AbortSignal);
-    const pending = Promise.withResolvers<Response>();
-    signal?.addEventListener('abort', () => pending.reject(signal.reason), { once: true });
-    return pending.promise;
-  }) as typeof fetch;
+const abortRejectingFetch: typeof fetch = async (_input: unknown, init?: RequestInit) => {
+  const signal = init?.signal;
+  const pending = Promise.withResolvers<Response>();
+  signal?.addEventListener('abort', () => pending.reject(signal.reason), { once: true });
+  return pending.promise;
+};
+
+function respondWith(response: Response): typeof fetch {
+  return async () => response;
 }
 
 describe('withTimeoutSignal', () => {
@@ -60,9 +61,7 @@ describe('withTimeoutSignal', () => {
     );
     outer.abort(new Error('outer stopped'));
     await expect(result).rejects.toMatchObject({ message: 'outer stopped' });
-
-    const settledInner = inner as AbortSignal | undefined;
-    expect(settledInner?.aborted).toBe(true);
+    expect(inner?.aborted).toBe(true);
     // A settled call removed its outer listener: aborting again cannot touch the result.
     outer.abort();
     await expect(result).rejects.toMatchObject({ message: 'outer stopped' });
@@ -98,10 +97,11 @@ describe('withTimeoutSignal', () => {
 });
 
 describe('fetchWithTimeout', () => {
-  it('clears its timer only after the response body is consumed', async () => {
+  it('clears its timer and unlocks the source only after a fast body is consumed', async () => {
     const clear = vi.spyOn(globalThis, 'clearTimeout');
+    const upstream = new Response('hello');
     const response = await fetchWithTimeout(
-      (async () => new Response('hello')) as typeof fetch,
+      respondWith(upstream),
       'https://example.invalid/data',
       undefined,
       1_000
@@ -109,12 +109,13 @@ describe('fetchWithTimeout', () => {
     expect(clear).not.toHaveBeenCalled();
     await expect(response.text()).resolves.toBe('hello');
     expect(clear).toHaveBeenCalled();
+    expect(upstream.body?.locked).toBe(false);
   });
 
   it('clears its timer when the response body is cancelled', async () => {
     const clear = vi.spyOn(globalThis, 'clearTimeout');
     const response = await fetchWithTimeout(
-      (async () => new Response('hello')) as typeof fetch,
+      respondWith(new Response('hello')),
       'https://example.invalid/data',
       undefined,
       1_000
@@ -123,10 +124,38 @@ describe('fetchWithTimeout', () => {
     expect(clear).toHaveBeenCalled();
   });
 
+  it('cancels without waiting on a source whose cancel never settles', async () => {
+    let cancelReason: unknown;
+    const upstream = new Response(
+      new ReadableStream<Uint8Array>({
+        pull() {
+          // Never yields: the caller decides by status alone and cancels.
+        },
+        cancel(reason) {
+          cancelReason = reason;
+          // A source stuck in its own cancel: the promise never settles.
+          return Promise.withResolvers<void>().promise;
+        },
+      })
+    );
+    const clear = vi.spyOn(globalThis, 'clearTimeout');
+    const response = await fetchWithTimeout(
+      respondWith(upstream),
+      'https://example.invalid/stuck',
+      undefined,
+      10_000
+    );
+    // Awaiting the source's cancel would hang here until the test times out.
+    await response.body?.cancel('caller done');
+    expect(cancelReason).toBe('caller done');
+    expect(clear).toHaveBeenCalled();
+    expect(upstream.body?.locked).toBe(false);
+  });
+
   it('clears its timer at once for a bodyless response', async () => {
     const clear = vi.spyOn(globalThis, 'clearTimeout');
     const response = await fetchWithTimeout(
-      (async () => new Response(null, { status: 204 })) as typeof fetch,
+      respondWith(new Response(null, { status: 204 })),
       'https://example.invalid/data',
       undefined,
       1_000
@@ -138,23 +167,23 @@ describe('fetchWithTimeout', () => {
   it('rejects with a TimeoutError when the request stalls, and clears its timer', async () => {
     const clear = vi.spyOn(globalThis, 'clearTimeout');
     await expect(
-      fetchWithTimeout(abortRejectingFetch(), 'https://example.invalid/slow', undefined, 10)
+      fetchWithTimeout(abortRejectingFetch, 'https://example.invalid/slow', undefined, 10)
     ).rejects.toMatchObject({ name: 'TimeoutError' });
     expect(clear).toHaveBeenCalled();
   });
 
   it('times out a stalled response body, not only the headers', async () => {
-    const stalled = (async (_input: unknown, init?: RequestInit) => {
-      const signal = init?.signal as AbortSignal;
+    const stalled: typeof fetch = async (_input: unknown, init?: RequestInit) => {
+      const signal = init?.signal;
       const body = new ReadableStream<Uint8Array>({
         start(streamController) {
-          signal.addEventListener('abort', () => streamController.error(signal.reason), {
+          signal?.addEventListener('abort', () => streamController.error(signal.reason), {
             once: true,
           });
         },
       });
       return new Response(body, { status: 200 });
-    }) as typeof fetch;
+    };
     const response = await fetchWithTimeout(
       stalled,
       'https://example.invalid/slow-body',
@@ -166,11 +195,12 @@ describe('fetchWithTimeout', () => {
 
   it('preserves status and headers across the body wrap', async () => {
     const response = await fetchWithTimeout(
-      (async () =>
+      respondWith(
         new Response('{"ok":true}', {
           status: 201,
           headers: { 'content-type': 'application/json', 'x-test': 'kept' },
-        })) as typeof fetch,
+        })
+      ),
       'https://example.invalid/data',
       undefined,
       1_000
@@ -183,7 +213,7 @@ describe('fetchWithTimeout', () => {
   it('forwards an outer signal passed as init.signal', async () => {
     const outer = new AbortController();
     const pending = fetchWithTimeout(
-      abortRejectingFetch(),
+      abortRejectingFetch,
       'https://example.invalid/slow',
       { signal: outer.signal },
       1_000
@@ -195,7 +225,7 @@ describe('fetchWithTimeout', () => {
   it('forwards Request.signal when input is a Request', async () => {
     const reqAbort = new AbortController();
     const request = new Request('https://example.invalid/req', { signal: reqAbort.signal });
-    const pending = fetchWithTimeout(abortRejectingFetch(), request, undefined, 1_000);
+    const pending = fetchWithTimeout(abortRejectingFetch, request, undefined, 1_000);
     reqAbort.abort(new Error('request aborted'));
     await expect(pending).rejects.toMatchObject({ message: 'request aborted' });
   });
@@ -206,7 +236,7 @@ describe('fetchWithTimeout', () => {
     const removeInit = vi.spyOn(initAbort.signal, 'removeEventListener');
     const removeOuter = vi.spyOn(outerAbort.signal, 'removeEventListener');
     const pending = fetchWithTimeout(
-      abortRejectingFetch(),
+      abortRejectingFetch,
       'https://example.invalid/dual',
       { signal: initAbort.signal },
       1_000,

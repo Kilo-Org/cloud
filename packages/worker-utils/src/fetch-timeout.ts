@@ -49,6 +49,8 @@ export async function withTimeoutSignal<T>(
  * soon as the body is fully read, cancelled or errored (or at once when the response
  * has no body). Every supplied abort signal (`outerSignal`, `init.signal`, and
  * `input.signal` when `input` is a `Request`) is forwarded and unwired on settle.
+ * Cancelling the returned body never waits on the source's own `cancel()`: a source
+ * that never settles it cannot stall the caller.
  */
 export async function fetchWithTimeout(
   fetchImpl: typeof fetch,
@@ -104,27 +106,41 @@ export async function fetchWithTimeout(
     return response;
   }
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  const release = () => {
+    try {
+      reader?.releaseLock();
+    } catch {
+      // Already released, or a test double without a real lock.
+    }
+  };
   try {
     reader = body.getReader();
     const activeReader = reader;
+    const settle = () => {
+      cleanup();
+      release();
+    };
     const stream = new ReadableStream<Uint8Array>({
       async pull(streamController) {
         try {
           const { done, value } = await activeReader.read();
           if (done) {
-            cleanup();
+            settle();
             streamController.close();
           } else if (value !== undefined) {
             streamController.enqueue(value);
           }
         } catch (error) {
-          cleanup();
+          settle();
           streamController.error(error);
         }
       },
-      async cancel(reason) {
-        cleanup();
-        await activeReader.cancel(reason).catch(() => undefined);
+      cancel(reason) {
+        // Starting the cancel reaches the source synchronously; its promise is not awaited,
+        // so a source whose `cancel()` never settles cannot stall the caller's cancel.
+        const cancelled = activeReader.cancel(reason);
+        settle();
+        void cancelled.catch(() => undefined);
       },
     });
     return new Response(stream, {
@@ -133,12 +149,9 @@ export async function fetchWithTimeout(
       headers: response.headers,
     });
   } catch {
-    // A body that cannot be wrapped (a test double): unlock if locked, clear timer, serve as-is.
-    try {
-      reader?.releaseLock();
-    } catch {
-      // Ignore unlock errors on test doubles.
-    }
+    // A body that cannot be wrapped (a test double, or one without a body stream at all):
+    // unlock if locked, clear the timer, and serve the response as-is.
+    release();
     cleanup();
     return response;
   }

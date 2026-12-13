@@ -238,6 +238,7 @@ export function oauthDeps(
     thirdParty: unexpectedStore,
     exchange: null,
     secretDeps: async () => secretDeps,
+    signInStore: secretDeps.signIn.signIn,
     web: {
       config,
       keys: async () => ({ status: 'unconfigured' }),

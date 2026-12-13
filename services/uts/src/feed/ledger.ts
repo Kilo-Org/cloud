@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import { FeedListHashSchema } from '@kilocode/uts-contracts';
 import {
   dropExpired,
@@ -65,7 +64,7 @@ export type HeadAnswer = { status: 'signed'; head: SignedHead } | { status: 'ref
 
 type Backfill = { status: 'idle' } | { status: 'reading'; startedAt: number };
 
-type OldList = { list: SerializedList; replacedAt: number; bytes: number };
+type OldList = { list: SerializedList; replacedAt: number };
 
 /**
  * The list the object vouches for under one head date (`iat`, whole seconds). Once a head of that
@@ -227,15 +226,11 @@ export class FeedLedger {
   #rebuildList(now: number): boolean {
     const list = serializeList(this.#entries.values());
     if (list.hash === this.#list.hash) return false;
-    const replaced: OldList = {
-      list: this.#list,
-      replacedAt: now,
-      bytes: Buffer.byteLength(this.#list.text, 'utf8'),
-    };
+    const replaced: OldList = { list: this.#list, replacedAt: now };
     const kept = [replaced, ...this.#oldLists];
-    let bytes = kept.reduce((total, old) => total + old.bytes, 0);
+    let bytes = kept.reduce((total, old) => total + old.list.bytes, 0);
     while (bytes > FEED_MAX_OLD_LIST_BYTES && kept.length > 0) {
-      bytes -= kept.pop()?.bytes ?? 0;
+      bytes -= kept.pop()?.list.bytes ?? 0;
     }
     this.#oldLists = kept;
     this.#list = list;

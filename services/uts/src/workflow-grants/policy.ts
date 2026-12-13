@@ -7,6 +7,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from '../env';
+import { memoizePolicy } from '../policy-cache';
 import type { ScopeRegistry } from '../scopes/policy';
 
 /**
@@ -73,8 +74,22 @@ export type WorkflowTokenPolicies =
   | { status: 'misconfigured'; problems: string[] }
   | { status: 'on'; policies: readonly WorkflowTokenPolicy[] };
 
-/** Validates `WORKFLOW_TOKEN_POLICIES` against the scope registry `scopes`. */
+const cachedWorkflowTokenPolicies = memoizePolicy<ScopeRegistry, WorkflowTokenPolicies>();
+
+/**
+ * Validates `WORKFLOW_TOKEN_POLICIES` against the scope registry `scopes`, once per registry and
+ * raw var (src/policy-cache.ts).
+ */
 export function workflowTokenPolicies(
+  env: Pick<Env, 'WORKFLOW_TOKEN_POLICIES'>,
+  scopes: ScopeRegistry
+): WorkflowTokenPolicies {
+  return cachedWorkflowTokenPolicies(scopes, env.WORKFLOW_TOKEN_POLICIES ?? '', () =>
+    loadWorkflowTokenPolicies(env, scopes)
+  );
+}
+
+function loadWorkflowTokenPolicies(
   env: Pick<Env, 'WORKFLOW_TOKEN_POLICIES'>,
   scopes: ScopeRegistry
 ): WorkflowTokenPolicies {

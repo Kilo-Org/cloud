@@ -1,6 +1,8 @@
 import {
   AuditBatchTooLargeError,
+  decodeAuditBatch,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
   OCSF_API_ACTIVITY,
   OCSF_CLASS,
   type AuditBatch,
@@ -252,6 +254,38 @@ describe('UTS audit outbox relay', () => {
       relayShard({ outbox, shard: SHARD, stream: STREAM, send: refuse })
     ).rejects.toThrow(AuditRowTooLargeError);
     expect(outbox.watermark.seq).toBe(0n);
+  });
+
+  it('the prevalidated encoder (the relay DO path) carries the same events and splits alike', async () => {
+    const events = Array.from({ length: 40 }, (_, index) =>
+      event({ filler: `${index}:${randomText(300)}` })
+    );
+    const batch: AuditBatch = {
+      schemaVersion: 1,
+      stream: STREAM,
+      fromSeq: 1,
+      toSeq: events.length,
+      events,
+    };
+    const viaPrevalidated = await encodePrevalidatedAuditBatchJson({
+      stream: batch.stream,
+      fromSeq: batch.fromSeq,
+      toSeq: batch.toSeq,
+      rawEventJsons: batch.events.map(item => JSON.stringify(item)),
+    });
+    expect(await decodeAuditBatch(viaPrevalidated)).toEqual(batch);
+    expect(await decodeAuditBatch(await encodeAuditBatch(batch))).toEqual(batch);
+    // The split contract is unchanged: an oversized batch still raises the error the
+    // relay halves on, and a single oversized row still stops the run.
+    const big = Array.from({ length: RELAY_READ_LIMIT }, () => event({ filler: randomText(400) }));
+    await expect(
+      encodePrevalidatedAuditBatchJson({
+        stream: STREAM,
+        fromSeq: 1,
+        toSeq: big.length,
+        rawEventJsons: big.map(item => JSON.stringify(item)),
+      })
+    ).rejects.toThrow(AuditBatchTooLargeError);
   });
 
   it('stops when another runner moved the watermark', async () => {

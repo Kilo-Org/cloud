@@ -129,11 +129,31 @@ const Unavailable = z.strictObject({
 });
 
 /**
+ * The most list text one `FeedReads` answer carries: the same 16 MiB bound the HTTPS feed reads
+ * a list body under (`LIST_BODY_LIMIT` below), applied to the list's characters. A list a head
+ * covers is a few megabytes at the entry cap, so the bound leaves headroom and still stops an
+ * answer from handing one isolate more than a list body may hold.
+ */
+export const FEED_READS_LIST_MAX_LENGTH = 16 * 1024 * 1024;
+
+/**
+ * The most list text one combined `head({ list: true })` answer carries inline: the same
+ * 512 KiB bound the feed Worker's isolate holds a list under (`HTTPS_MAX_HELD_LIST_BYTES` in
+ * `services/uts-feed`), applied to UTF-8 bytes. The wire schema keeps the larger
+ * `FEED_READS_LIST_MAX_LENGTH` bound so accepting lists stays compatible; a feed object omits
+ * `list` above this cap instead of sending a list the caller would only drop.
+ */
+export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
+
+/**
  * What one feed object answers through `FeedReads`: its current head with the list hash it
  * covers and its signing time (NumericDate seconds); `unavailable` while the object holds no
  * fresh backfill (it never signs a list it cannot vouch for) or its call failed; `misconfigured`
  * when the object refused to load under its name or jurisdiction; `refused` when the binding's
- * `props.caller` is not the feed Worker of the mint Worker's own environment.
+ * `props.caller` is not the feed Worker's own environment. The `ok` answer carries the list text
+ * itself only when the caller asked for it (`FeedHeadOptions`): an older feed Worker never
+ * asks, so an older mint Worker never sends a field its strict schema would refuse, and a newer
+ * caller against an older mint Worker simply gets no `list` and reads the list separately.
  */
 export const FeedReadsHeadSchema = z.discriminatedUnion('status', [
   z.strictObject({
@@ -141,12 +161,21 @@ export const FeedReadsHeadSchema = z.discriminatedUnion('status', [
     head: z.string().min(1),
     listHash: FeedListHashSchema,
     issuedAt: z.number().int().nonnegative(),
+    list: z.string().min(1).max(FEED_READS_LIST_MAX_LENGTH).optional(),
   }),
   z.strictObject({ status: z.literal('unavailable') }),
   z.strictObject({ status: z.literal('misconfigured') }),
   Refused,
 ]);
 export type FeedReadsHead = z.infer<typeof FeedReadsHeadSchema>;
+
+/**
+ * The options of one `FeedReads.head` read: `list: true` asks the feed object for the exact
+ * list its returned head covers (`head.list_hash`) in the same call, so a cold bootstrap skips
+ * the second round trip. Absent or false, the answer is the head alone, as every earlier
+ * release sends and accepts.
+ */
+export type FeedHeadOptions = { list?: boolean };
 
 /** The list text of one of the object's recent lists, by hash, or `not_found`. */
 export const FeedReadsListSchema = z.discriminatedUnion('status', [
@@ -160,7 +189,7 @@ export type FeedReadsList = z.infer<typeof FeedReadsListSchema>;
 
 /** The `FeedReads` entrypoint as the feed Worker's binding exposes it; results are validated. */
 export type FeedReadsBinding = {
-  head(feed: number): Promise<unknown>;
+  head(feed: number, options?: FeedHeadOptions): Promise<unknown>;
   list(feed: number, listHash: string): Promise<unknown>;
 };
 

@@ -13,7 +13,8 @@ import type { FeedPublicKeysResult } from '../../src/feed/UtsFeedDO';
 import {
   combineSignerKeys,
   HELD_KEYS_STORE_MS,
-  heldKeysToStore,
+  heldKindEntriesToStore,
+  KEY_SET_ACTIVE_SHARD_COUNT,
   newSignerKeysCache,
   readThroughIsolateShard,
   readStoredFeedKeys,
@@ -317,28 +318,39 @@ describe('signerKeysAnswer', () => {
   });
 });
 
-describe('heldKeysToStore', () => {
+describe('heldKindEntriesToStore', () => {
   it('stores nothing while no keys are held, then the first held keys', async () => {
-    expect(heldKeysToStore(cache, T0)).toBeNull();
+    expect(heldKindEntriesToStore(null, cache.held.signers, T0)).toBe(false);
+    expect(heldKindEntriesToStore(null, cache.held.feeds, T0)).toBe(false);
     await answerAt(
       T0,
       reader(async () => all())
     );
-    expect(heldKeysToStore(cache, T0)).toBe(cache.held);
+    expect(heldKindEntriesToStore(null, cache.held.signers, T0)).toBe(true);
+    expect(heldKindEntriesToStore(null, cache.held.feeds, T0)).toBe(true);
   });
 
   it('stores again when a signer changes its kids, or once the stored copy is 10 minutes old', async () => {
     let answers = all();
     const read = reader(async () => answers);
     await answerAt(T0, read);
-    cache.stored = { held: cache.held, at: T0 };
+    cache.stored = {
+      signers: { entries: cache.held.signers, at: T0 },
+      feeds: { entries: cache.held.feeds, at: T0 },
+    };
     await answerAt(T0 + SIGNER_KEYS_COPY_MS, read);
-    expect(heldKeysToStore(cache, T0 + SIGNER_KEYS_COPY_MS)).toBeNull();
-    expect(heldKeysToStore(cache, T0 + HELD_KEYS_STORE_MS)).toBe(cache.held);
+    expect(
+      heldKindEntriesToStore(cache.stored.signers, cache.held.signers, T0 + SIGNER_KEYS_COPY_MS)
+    ).toBe(false);
+    expect(
+      heldKindEntriesToStore(cache.stored.signers, cache.held.signers, T0 + HELD_KEYS_STORE_MS)
+    ).toBe(true);
     answers = all();
     answers[5] = answer(5, 1);
     await answerAt(T0 + 2 * SIGNER_KEYS_COPY_MS, read);
-    expect(heldKeysToStore(cache, T0 + 2 * SIGNER_KEYS_COPY_MS)).toBe(cache.held);
+    expect(
+      heldKindEntriesToStore(cache.stored.signers, cache.held.signers, T0 + 2 * SIGNER_KEYS_COPY_MS)
+    ).toBe(true);
   });
 
   it('stores the feed keys beside the signer keys, and writes the signer array alone to held-keys', async () => {
@@ -349,11 +361,10 @@ describe('heldKeysToStore', () => {
     const { signers, feeds } = cache.held;
     // The `held-keys` entry is the base release's signer array, so a rollback of the mint Worker
     // parses it with the schema the release before feed keys used.
-    const stored = heldKeysToStore(cache, T0);
-    expect(stored).toBe(cache.held);
-    expect(StoredSignerKeysSchema.parse(stored?.signers)).toEqual(signers);
-    expect(Array.isArray(StoredSignerKeysSchema.parse(stored?.signers))).toBe(true);
-    expect(JSON.stringify(stored?.signers)).not.toContain('feeds');
+    expect(heldKindEntriesToStore(null, signers, T0)).toBe(true);
+    expect(StoredSignerKeysSchema.parse(signers)).toEqual(signers);
+    expect(Array.isArray(StoredSignerKeysSchema.parse(signers))).toBe(true);
+    expect(JSON.stringify(signers)).not.toContain('feeds');
     const swapped = [...signers];
     [swapped[1], swapped[2]] = [swapped[2] ?? null, swapped[1] ?? null];
     expect(StoredSignerKeysSchema.safeParse(swapped).success).toBe(false);
@@ -371,6 +382,96 @@ describe('heldKeysToStore', () => {
     expect(readStoredFeedKeys(signers)).toBeNull();
     expect(readStoredSignerKeys(feeds)).toBeNull();
     expect(readStoredSignerKeys({ signers, feeds })).toBeNull();
+  });
+});
+
+describe('heldKindEntriesToStore per kind', () => {
+  const heldAll = (readAt = T0, generation = 0) => ({
+    signers: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => ({
+      keys: keysOf(signer, generation),
+      readAt,
+    })),
+    feeds: Array.from({ length: UTS_FEED_COUNT }, (_, feed) => ({
+      keys: feedKeysOf(feed, generation),
+      readAt,
+    })),
+  });
+
+  it('stores a kind with no stored mark, never an all-null kind, and neither kind when a fresh copy lists the same kids', () => {
+    expect(heldKindEntriesToStore(null, heldAll().signers, T0)).toBe(true);
+    expect(heldKindEntriesToStore(null, heldAll().feeds, T0)).toBe(true);
+    expect(
+      heldKindEntriesToStore(
+        null,
+        Array.from({ length: UTS_SIGNER_COUNT }, () => null),
+        T0
+      )
+    ).toBe(false);
+    const fresh = heldAll();
+    const storedSigners = { entries: fresh.signers, at: T0 };
+    const storedFeeds = { entries: fresh.feeds, at: T0 };
+    // A newer read time for the same kids is not yet a store for either kind.
+    expect(heldKindEntriesToStore(storedSigners, heldAll(T0 + 5_000).signers, T0 + 5_000)).toBe(
+      false
+    );
+    expect(heldKindEntriesToStore(storedFeeds, heldAll(T0 + 5_000).feeds, T0 + 5_000)).toBe(false);
+  });
+
+  it('stores only the kind whose kids changed, never the unchanged kind beside it', () => {
+    const base = heldAll();
+    const storedSigners = { entries: base.signers, at: T0 };
+    const storedFeeds = { entries: base.feeds, at: T0 };
+    const signerChanged = heldAll(T0 + 5_000);
+    signerChanged.signers[0] = { keys: keysOf(0, 1), readAt: T0 + 5_000 };
+    expect(heldKindEntriesToStore(storedSigners, signerChanged.signers, T0 + 5_000)).toBe(true);
+    expect(heldKindEntriesToStore(storedFeeds, signerChanged.feeds, T0 + 5_000)).toBe(false);
+    const feedChanged = heldAll(T0 + 5_000);
+    feedChanged.feeds[1] = { keys: feedKeysOf(1, 1), readAt: T0 + 5_000 };
+    expect(heldKindEntriesToStore(storedSigners, feedChanged.signers, T0 + 5_000)).toBe(false);
+    expect(heldKindEntriesToStore(storedFeeds, feedChanged.feeds, T0 + 5_000)).toBe(true);
+  });
+
+  it('stores a kind whose read time changed under a baseline or aged mark, and an identical copy never', () => {
+    const base = heldAll();
+    const baselineFeeds = { entries: base.feeds, at: T0, baseline: true };
+    expect(heldKindEntriesToStore(baselineFeeds, heldAll().feeds, T0)).toBe(false);
+    expect(heldKindEntriesToStore(baselineFeeds, heldAll(T0 + 5_000).feeds, T0 + 5_000)).toBe(true);
+    const agedSigners = { entries: base.signers, at: T0 };
+    expect(heldKindEntriesToStore(agedSigners, heldAll().signers, T0 + HELD_KEYS_STORE_MS)).toBe(
+      false
+    );
+    expect(
+      heldKindEntriesToStore(
+        agedSigners,
+        heldAll(T0 + HELD_KEYS_STORE_MS).signers,
+        T0 + HELD_KEYS_STORE_MS
+      )
+    ).toBe(true);
+    // An aged mark stores only an advanced read time, never an older one.
+    expect(
+      heldKindEntriesToStore(agedSigners, heldAll(T0 - 5_000).signers, T0 + HELD_KEYS_STORE_MS)
+    ).toBe(false);
+  });
+
+  it('keeps the feed mark at t=0 through a signer-only write at 5 minutes, so the fresher feed read stores at 11 minutes', () => {
+    const stored = {
+      signers: { entries: heldAll().signers, at: T0 },
+      feeds: { entries: heldAll().feeds, at: T0 },
+    };
+    const at5m = heldAll(T0 + 5 * 60_000);
+    at5m.signers[0] = { keys: keysOf(0, 1), readAt: T0 + 5 * 60_000 };
+    // Signers rotate at 5 minutes: signers store, feeds (same kids, newer readAt) do not.
+    expect(heldKindEntriesToStore(stored.signers, at5m.signers, T0 + 5 * 60_000)).toBe(true);
+    expect(heldKindEntriesToStore(stored.feeds, at5m.feeds, T0 + 5 * 60_000)).toBe(false);
+    // Only the signers mark advances; the feeds mark stays at t=0.
+    stored.signers = { entries: at5m.signers, at: T0 + 5 * 60_000 };
+    expect(stored.feeds.at).toBe(T0);
+    // Feed 0 then fails, so its held entry keeps the fresher 5-minute read time; at 11 minutes
+    // the aged feed mark stores it (feed 1 read at 11 minutes beside it).
+    const at11m = heldAll(T0 + 11 * 60_000);
+    at11m.feeds[0] = { keys: feedKeysOf(0), readAt: T0 + 5 * 60_000 };
+    expect(heldKindEntriesToStore(stored.feeds, at11m.feeds, T0 + 11 * 60_000)).toBe(true);
+    expect(at11m.feeds[0]?.readAt).toBe(T0 + 5 * 60_000);
   });
 });
 
@@ -395,29 +496,27 @@ describe('readThroughIsolateShard', () => {
       })
     ).rejects.toThrow('overloaded');
 
-  it('keeps a shard while it answers, and moves to another shard after a failed call', async () => {
+  it('draws its initial shard from the active cohort, keeps it while it answers, fails over to the cohort peer first, and spills only when the peer also fails', async () => {
     const first = await currentShard();
+    // The first draw in this isolate comes from the active cohort (shards 0 and 1), not all 8.
+    expect(KEY_SET_ACTIVE_SHARD_COUNT).toBe(2);
+    expect(first).toBeGreaterThanOrEqual(0);
+    expect(first).toBeLessThan(KEY_SET_ACTIVE_SHARD_COUNT);
     expect(await currentShard()).toBe(first);
     await failOnce();
-    const next = await currentShard();
-    expect(next).not.toBe(first);
-    expect(next).toBeGreaterThanOrEqual(0);
-    expect(next).toBeLessThan(KEY_SET_SHARD_COUNT);
-  });
-
-  it('spreads the isolates of a failing shard evenly over the 7 others', async () => {
-    const offsets = Array.from({ length: KEY_SET_SHARD_COUNT }, () => 0);
-    for (let failure = 0; failure < 7000; failure += 1) {
-      const before = await currentShard();
-      await failOnce();
-      const offset = ((await currentShard()) - before + KEY_SET_SHARD_COUNT) % KEY_SET_SHARD_COUNT;
-      offsets[offset] = (offsets[offset] ?? 0) + 1;
-    }
-    expect(offsets[0]).toBe(0);
-    for (const count of offsets.slice(1)) {
-      expect(count).toBeGreaterThan(850);
-      expect(count).toBeLessThan(1150);
-    }
+    // First failure in the cohort moves to the peer cohort shard, deterministically.
+    expect(await currentShard()).toBe(first ^ 1);
+    await failOnce();
+    // The peer also failed, so the isolate spills to a parked shard, never back to `first`.
+    const spilled = await currentShard();
+    expect(spilled).toBeGreaterThanOrEqual(KEY_SET_ACTIVE_SHARD_COUNT);
+    expect(spilled).toBeLessThan(KEY_SET_SHARD_COUNT);
+    await failOnce();
+    // A failure outside the cohort moves to a different one of all 8 shards, as before.
+    const outside = await currentShard();
+    expect(outside).not.toBe(spilled);
+    expect(outside).toBeGreaterThanOrEqual(0);
+    expect(outside).toBeLessThan(KEY_SET_SHARD_COUNT);
   });
 
   it('moves once when concurrent reads fail on the same shard', async () => {
@@ -436,7 +535,11 @@ describe('readThroughIsolateShard', () => {
     const settled = await Promise.allSettled(reads);
     expect(settled.every(outcome => outcome.status === 'rejected')).toBe(true);
     expect(asked).toEqual([failed, failed, failed, failed]);
-    expect(draws).toHaveBeenCalledTimes(1);
-    expect(await currentShard()).not.toBe(failed);
+    // One move only: a cohort failure moves deterministically to the peer (no draw), a
+    // failure outside the cohort draws once from the other 7.
+    expect(draws.mock.calls.length).toBeLessThanOrEqual(1);
+    const moved = await currentShard();
+    expect(moved).not.toBe(failed);
+    if (failed < KEY_SET_ACTIVE_SHARD_COUNT) expect(moved).toBe(failed ^ 1);
   });
 });

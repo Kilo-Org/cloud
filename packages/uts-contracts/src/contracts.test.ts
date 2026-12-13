@@ -69,7 +69,9 @@ import {
   disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_READS_LIST_MAX_LENGTH,
   FeedHeadPayloadSchema,
+  FeedReadsHeadSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
@@ -533,6 +535,24 @@ describe('revocation feed shapes', () => {
     expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: 'x' }).success).toBe(false);
     expect(RevocationListWireSchema.parse(list)).toEqual(list);
     expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
+  });
+
+  it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {
+    const headOnly = { status: 'ok', head: 'a.b.c', listHash: THUMBPRINT, issuedAt: 1 };
+    // The shape every earlier release sends and accepts: no `list` field at all.
+    expect(FeedReadsHeadSchema.parse(headOnly)).toEqual(headOnly);
+    expect(FeedReadsHeadSchema.parse({ ...headOnly, list: '{"revoked_before":{}}' })).toEqual({
+      ...headOnly,
+      list: '{"revoked_before":{}}',
+    });
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: atBound }).success).toBe(true);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: `${atBound}x` }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: '' }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, extra: true }).success).toBe(false);
+    expect(FeedReadsHeadSchema.parse({ status: 'unavailable' })).toEqual({
+      status: 'unavailable',
+    });
   });
 
   it('hash and encode list bytes as base64url without padding', async () => {

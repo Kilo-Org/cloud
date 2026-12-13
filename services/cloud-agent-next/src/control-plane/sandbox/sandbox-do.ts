@@ -639,7 +639,6 @@ import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-releas
 import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
-  beginControlRequest,
   createPendingRequests,
   requestKilo,
   requestTerminal,
@@ -1072,24 +1071,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     pending: createPendingRequests(
       () => this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS
     ),
-    control: {
-      begin: (
-        frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
-        timeoutMs?: number,
-        timeoutFailure?: ControlPlaneControlResult,
-        validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
-        onWrapperReply?: () => void
-      ) =>
-        beginControlRequest(
-          this.db,
-          this.owners,
-          frame,
-          timeoutMs,
-          timeoutFailure,
-          validateDispatch,
-          onWrapperReply
-        ),
-    },
     provider: {
       adapter: () => this.provider,
       pin: () => this.providerPin,

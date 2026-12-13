@@ -28,7 +28,6 @@ import {
   WRAPPER_NOT_CONNECTED,
   WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
-  type ControlRequestHandoff,
 } from './wrapper-control-errors.js';
 import { requiresSandboxV1, workspaceMutable } from './workspace-spec.js';
 
@@ -207,10 +206,18 @@ function terminalRequestFrame(
 
 type PendingRequests = ReturnType<typeof createPendingRequests>;
 
+/**
+ * Result of the queued half of a control request: either an early failure, or
+ * the wrapper-reply promise the caller awaits outside the queue.
+ */
+type ControlRequestHandoff =
+  | { promise: Promise<ControlPlaneControlResult> }
+  | { error: ControlPlaneControlResult };
+
 type ControlDatabase = ReturnType<typeof drizzle>;
 
 /** The owners a control request asks. Each answer is read when it is used. */
-type ControlOwners = {
+export type ControlOwners = {
   allocation: { read(): Promise<AllocationState> };
   wrapper: {
     bound(state: AllocationState): WebSocket | null;

@@ -27,6 +27,7 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
+import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import type { EnsureAllocationInput } from './provider-pin.js';
 import { mergeWorkspaceEnsure } from './workspace-placement.js';
 import {
@@ -57,7 +58,6 @@ import {
   workspacePrepareGrantExpired,
 } from './workspace-grant.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import type { ControlRequests } from './wrapper-control-errors.js';
 
 /**
  * A start the caller can act on, such as a workspace that is still stopping or a preparation that
@@ -126,7 +126,11 @@ export function createWorkspacePrepareState(db: ReturnType<typeof drizzle>) {
 
 type PrepareDatabase = ReturnType<typeof drizzle>;
 
-/** The owners the v1 workspace preparation and wake ask. Each answer is read when it is used. */
+/**
+ * The owners the v1 workspace preparation and wake ask, besides those the prepare request asks.
+ * Each answer is read when it is used. Its own members come before the control owners because a
+ * call to `wrapper.attachment`, declared in both, is typed by the first.
+ */
 type PrepareOwners = {
   prepare: ReturnType<typeof createWorkspacePrepareState>;
   stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
@@ -139,7 +143,6 @@ type PrepareOwners = {
     bound(state: AllocationState): WebSocket | null;
     attachment(socket: WebSocket): { allocationId?: string; connectionId?: string } | null;
   };
-  control: ControlRequests;
   /** Fences the workspace disk snapshot: the disk is about to change. */
   snapshots: { fence(reason?: string): void };
   provider: {
@@ -151,7 +154,7 @@ type PrepareOwners = {
   /** Starts compute from the stored pin, admitted, for the preparation in flight. */
   launch: { ensureCompute(input: EnsureAllocationInput): Promise<void> };
   workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
-};
+} & ControlOwners;
 
 const WORKSPACE_STOPPING: ControlPlaneRequestError = {
   code: 'workspace_stopping',
@@ -659,7 +662,9 @@ async function runSandboxPrepare(
     input.workspaceId
   );
   const handoff = await platform.enqueue(() =>
-    owners.control.begin(
+    beginControlRequest(
+      db,
+      owners,
       {
         type: 'sandbox.prepare',
         requestId: crypto.randomUUID(),

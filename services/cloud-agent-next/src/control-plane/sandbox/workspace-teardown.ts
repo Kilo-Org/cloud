@@ -16,6 +16,7 @@ import type { AgentSandboxProvider } from '../../types.js';
 import { getWorktreeWorkspacePath } from '../../workspace.js';
 import { ALARM_FAILURE_BACKOFF_MS } from '../alarm-failure-backoff.js';
 import type { AllocationState } from './allocation.js';
+import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { Platform } from './platform.js';
 import { deleteRoute, listRoutes } from './routes.js';
@@ -43,7 +44,6 @@ import {
   type ControlPlaneWorktreeDeletionInput,
   type WorktreeDeletionPlan,
 } from './worktree-deletion.js';
-import type { ControlRequests } from './wrapper-control-errors.js';
 
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
@@ -111,12 +111,14 @@ type WorkspaceTeardownState = ReturnType<typeof createWorkspaceTeardownState>;
 
 type TeardownDatabase = ReturnType<typeof drizzle>;
 
-/** The owners a workspace teardown asks. Each answer is read when it is used. */
-type TeardownOwners = {
+/**
+ * The owners a workspace teardown asks, besides those its worktree deletion requests ask. Each
+ * answer is read when it is used.
+ */
+type TeardownOwners = ControlOwners & {
   teardown: WorkspaceTeardownState;
   allocation: { read(): Promise<AllocationState> };
   wrapper: { bound(state: AllocationState): WebSocket | null };
-  control: ControlRequests;
   provider: {
     adapter(): ProviderAdapter;
     kind(): AgentSandboxProvider;
@@ -361,6 +363,7 @@ export async function deleteWorktree(
     const cleanup = await runSharedWorktreeCleanup(
       platform,
       storage,
+      db,
       owners,
       parsed.worktreeId,
       handoff.directory,
@@ -428,6 +431,7 @@ export async function deleteWorktree(
 async function runSharedWorktreeCleanup(
   platform: Platform,
   storage: DurableObjectStorage,
+  db: TeardownDatabase,
   owners: TeardownOwners,
   worktreeId: string,
   directory: string,
@@ -436,6 +440,7 @@ async function runSharedWorktreeCleanup(
   try {
     const discovery = await forwardWorktreeDeletion(
       platform,
+      db,
       owners,
       worktreeId,
       directory,
@@ -454,6 +459,7 @@ async function runSharedWorktreeCleanup(
     );
     const deleted = await forwardWorktreeDeletion(
       platform,
+      db,
       owners,
       worktreeId,
       directory,
@@ -482,6 +488,7 @@ async function runSharedWorktreeCleanup(
  */
 async function forwardWorktreeDeletion(
   platform: Platform,
+  db: TeardownDatabase,
   owners: TeardownOwners,
   worktreeId: string,
   directory: string,
@@ -499,7 +506,7 @@ async function forwardWorktreeDeletion(
       ? { type: 'worktree.prepareDeletion', requestId, payload }
       : { type: 'worktree.delete', requestId, payload };
   const handoff = await platform.enqueue(() =>
-    owners.control.begin(frame, SANDBOX_CONTROL_ATTACH_TIMEOUT_MS)
+    beginControlRequest(db, owners, frame, SANDBOX_CONTROL_ATTACH_TIMEOUT_MS)
   );
   const result = 'error' in handoff ? handoff.error : await handoff.promise;
   return result.ok ? result.result : null;

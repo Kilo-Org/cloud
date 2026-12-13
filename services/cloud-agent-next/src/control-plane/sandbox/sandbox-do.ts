@@ -16,11 +16,9 @@ import { type RuntimeHarness } from '../../shared/control-plane-runtime-contract
 import {
   canShareLegacyRepositoryCredentials,
   readRuntimeContract,
-  resetRuntimeContract,
   runtimeSpecForContract,
 } from './runtime-contract.js';
 import {
-  markRuntimeProxyOriginAllocation,
   runtimeProxyOriginAdmitted,
   runtimeProxyOriginStatus,
 } from './runtime-proxy-origin-gate.js';
@@ -59,8 +57,6 @@ import {
   writeWorkspaceSnapshotAllocation,
   pendingWorkspaceRestore,
   deleteWorkspaceSnapshot,
-  snapshotOwner,
-  workspaceSnapshotRestoreSkip,
   discardedWorkspaceDisk,
 } from './workspace-snapshot.js';
 import {
@@ -98,7 +94,6 @@ import {
   parseSandboxLaunchBearer,
   verifySandboxLaunchCredential,
 } from '../../sandbox-control/credential.js';
-import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { ProviderCreationError, type ProviderAdapter } from '../../sandbox-control/provider.js';
 import {
   STARTUP_FAILURES,
@@ -279,8 +274,6 @@ import {
   type OrganizationMembershipReader,
 } from './organization-membership.js';
 import {
-  reduceAllocation,
-  type AllocationEffect,
   type AllocationEvent,
   type AllocationState,
   type AllocationView,
@@ -312,7 +305,6 @@ import {
   type RoutePreparationProgress,
   type RouteRecord,
 } from './routes.js';
-import { readAllocationState, upsertAllocationState } from './allocation-store.js';
 import { pinFromInput, type EnsureAllocationInput } from './provider-pin.js';
 import { mergeWorkspaceEnsure, workspaceDirectory } from './workspace-placement.js';
 import { parsePersistedPrepareSpec, workspaceGitUrls } from './prepare-spec.js';
@@ -322,32 +314,18 @@ import {
   createLaunchState,
   ensureCompute,
   reconcileLaunch,
-  runCreate,
   WorkspaceStartRefusal,
-  type LaunchOwners,
 } from './launch.js';
 import {
-  createWorkspaceLeaseState,
-  recheckWorkspaceLease,
-  renewWorkspaceLease,
-  workspaceComputeAdmission,
-  workspaceTick,
-  type LeaseOwners,
-} from './workspace-lease.js';
-import {
-  createWorkspaceStopState,
-  startWorkspaceStop,
-  stopWorkspace,
-  workspaceIdleDue,
-  workspaceReconnectAt,
-} from './workspace-stop.js';
-import {
-  createProviderRuntime,
-  renewProviderLease,
-  runProviderStop,
-  type ProviderLeaseOwners,
-  type ProviderRuntimeOwners,
-} from './provider-runtime.js';
+  applyAllocationEvent,
+  createAllocation,
+  touchActivity,
+  touchWorkspaceActivity,
+  type AllocationEventOwners,
+} from './allocation-events.js';
+import { createWorkspaceLeaseState, workspaceComputeAdmission } from './workspace-lease.js';
+import { createWorkspaceStopState, stopWorkspace } from './workspace-stop.js';
+import { createProviderRuntime } from './provider-runtime.js';
 import {
   credentialRenewalDueAt,
   nextCredentialRenewalAt,
@@ -384,11 +362,9 @@ import {
 import { createStatusSockets, openStatusSocket, readStatusSnapshot } from './status-sockets.js';
 import {
   acceptWrapperSocket,
-  closeWrapperConnection,
   createWrapperLink,
   runtimeHarnessField,
   validateAllocationCredential,
-  type WrapperLink,
 } from './wrapper-link.js';
 import {
   finishWrapperHello,
@@ -403,7 +379,6 @@ import {
   type SandboxAlarmBackoff,
 } from './sandbox-alarm.js';
 import { initializeStorage, type StorageInitOwners } from './storage-init.js';
-import { resetRuntimeIdentity } from './runtime-identity.js';
 import {
   hasPreviewWorkspaceBinding,
   resolvePreviewTarget,
@@ -614,333 +589,6 @@ type RouteRenewal =
   | { kind: 'ready'; route: RouteRecord }
   | { kind: 'released' }
   | { kind: 'failed' };
-
-type AllocationDatabase = ReturnType<typeof drizzle>;
-
-/**
- * The allocation row: its read and each write, by what the write is for. A write that moves the row
- * to another allocation resets that allocation's runtime records in the same transaction, and a
- * write a status viewer sees is passed to `changed`.
- */
-export function createAllocation(
-  db: AllocationDatabase,
-  kv: DurableObjectStorage['kv'],
-  changed: (state: AllocationState) => void
-) {
-  const read = () => readAllocationState(db);
-  const write = (state: AllocationState, previous?: AllocationState): void => {
-    db.transaction(tx => {
-      upsertAllocationState(tx, state);
-      if (previous !== undefined && previous.allocationId !== state.allocationId) {
-        resetRuntimeContract(kv, state.allocationId);
-        resetRuntimeIdentity(kv);
-        markRuntimeProxyOriginAllocation(kv, state.allocationId);
-      }
-    });
-    if (
-      previous?.kind === state.kind &&
-      previous.lastActivityAt === state.lastActivityAt &&
-      previous.unconfirmedProviderRef === state.unconfirmedProviderRef
-    )
-      return;
-    changed(state);
-  };
-  return {
-    read,
-    /** Stores the event reducer's next state; only the allocation event loop calls it. */
-    commit: async (state: AllocationState, previous: AllocationState): Promise<void> =>
-      write(state, previous),
-    /** Stores an adopted allocation as it is, without the event reducer. */
-    adopt: async (state: AllocationState): Promise<void> => write(state),
-    /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
-    clearLastFrame: async (state: AllocationState): Promise<void> =>
-      write({ ...state, lastFrameAt: null }, state),
-    /**
-     * Moves the idle clock of a connected allocation to `at` and returns what it stored; an
-     * allocation that is not connected has no idle clock and is left as it is.
-     */
-    async touch(at: number): Promise<AllocationState | null> {
-      const state = await read();
-      if (state.kind !== 'connected') return null;
-      const next: AllocationState = { ...state, lastActivityAt: at };
-      write(next, state);
-      return next;
-    },
-  };
-}
-
-/** The allocation's owner: the row's read and its named writes. */
-export type Allocation = ReturnType<typeof createAllocation>;
-
-/** The owners a renewal of the allocation's provider lease asks. */
-type AllocationLeaseOwners = LeaseOwners & ProviderLeaseOwners;
-
-/** The owners a workspace activity touch asks, with the lease renewal it may start. */
-export type WorkspaceTouchOwners = AllocationLeaseOwners & {
-  allocation: Pick<Allocation, 'touch'>;
-  provider: { kind(): AgentSandboxProvider };
-};
-
-/** The owners the allocation event loop asks. Each answer is read when it is used. */
-export type AllocationEventOwners = LaunchOwners &
-  AllocationLeaseOwners &
-  ProviderRuntimeOwners & {
-    allocation: Pick<Allocation, 'read' | 'commit'>;
-    wrapper: WrapperLink;
-    pending: { disconnect(socket: WebSocket): void };
-    routes: {
-      /** Fails every preparing route with one reason; call it on the serial queue. */
-      failPreparing(reason: ControlPlaneFailureReason, stage: string): Promise<void>;
-      /** What a transition does to the routes; call it on the serial queue. */
-      applyEffects(
-        previous: AllocationState,
-        next: AllocationState,
-        event: AllocationEvent,
-        stopReason: ControlPlaneFailureReason | undefined
-      ): Promise<void>;
-    };
-  };
-
-/**
- * Applies an event to the allocation: the v1 workspace's tick decision, the reducer, the write,
- * then what the transition does to the alarm and the routes, and the effects it asks for. Call it
- * on the serial queue.
- */
-export async function applyAllocationEvent(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  db: AllocationDatabase,
-  owners: AllocationEventOwners,
-  event: AllocationEvent
-): Promise<AllocationState> {
-  const previous = await owners.allocation.read();
-  const timers = { ...platform.timers() };
-  if (requiresSandboxV1(db)) {
-    if (
-      !workspaceMutable(db) &&
-      (event.type === 'ensure' || (event.type === 'tick' && previous.kind === 'creating'))
-    )
-      return previous;
-    if (event.type === 'ensure' && previous.unconfirmedProviderRef !== null) return previous;
-    timers.idleMs = owners.workspace.idleTimeoutMs(previous);
-    if (event.type === 'tick' && workspaceMutable(db)) {
-      const tick = workspaceTick({
-        state: previous,
-        at: event.at,
-        now: Date.now(),
-        durable: owners.provider.durable(),
-        reconnectAt: workspaceReconnectAt(platform, owners, previous),
-        checkAt: owners.lease.nextCheckAt(),
-        stopping: owners.stop.inFlight(),
-        idleDue: workspaceIdleDue(db, owners, previous, event.at),
-      });
-      if (tick.kind === 'hold') {
-        if (tick.reconnectStop)
-          platform.waitUntil(
-            startWorkspaceStop(platform, db, owners, {
-              kind: 'reconnect',
-              expired: previous,
-            })
-          );
-        return previous;
-      }
-      if (tick.kind === 'connected') {
-        if (tick.scheduleCheckAt !== undefined) owners.lease.scheduleCheck(tick.scheduleCheckAt);
-        if (tick.recheckLease)
-          platform.waitUntil(recheckWorkspaceLease(platform, db, owners, previous));
-        if (tick.idleStop)
-          platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'idle' }));
-        // Keep heartbeat liveness checks. The workspace owns idle release.
-        timers.idleMs = Infinity;
-      }
-    }
-  }
-  if (
-    (owners.provider.adapter().environmentSnapshots !== undefined ||
-      (requiresSandboxV1(db) && owners.provider.adapter().workspaceSnapshots !== undefined)) &&
-    (event.type === 'ensure' || event.type === 'tick')
-  ) {
-    const routes = await listRoutes(db);
-    const owner = snapshotOwner(db, platform.sandboxId, routes);
-    const workspace = readWorkspaceSpec(db);
-    const specOwned = isSandboxV1Workspace(workspace);
-    const skip =
-      owner === null || specOwned
-        ? 'missing_descriptor'
-        : workspaceSnapshotRestoreSkip(db, owner, routes, route =>
-            workspaceSnapshotRouteEligible(platform, db, owners, route)
-          );
-    const workspaceTail =
-      owner !== null &&
-      (skip === undefined ||
-        (skip === 'missing_descriptor' &&
-          readWorkspaceSnapshotRaw(db, owner.workspaceId) !== undefined));
-    const environmentRequired = specOwned
-      ? (workspace?.spec.environmentSetupCommandCount ?? 0) > 0
-      : routes.some(
-          route => route.state === 'preparing' && (route.spec.environmentSetupCommandCount ?? 0) > 0
-        );
-    if (workspaceTail || environmentRequired) {
-      timers.providerCreateMs = DEADLINE_MS.repositoryStartup;
-    }
-  }
-  const { state, effects, stopReason, routeFailure } = reduceAllocation(previous, event, timers);
-  if (requiresSandboxV1(db) && previous.kind === 'stopped' && state.kind === 'creating')
-    owners.lease.scheduleFirstCheck(event.at);
-  if (state.kind !== 'connected' || state.connectionId !== previous.connectionId)
-    owners.snapshots.abortCapture();
-  const pinned = owners.provider.pin();
-  if (
-    state.kind === 'creating' &&
-    state.allocationId !== null &&
-    state.allocationId !== previous.allocationId &&
-    pinned !== null &&
-    PROVIDER_DESCRIPTORS[pinned.provider].uniqueAllocationName
-  ) {
-    // Vercel retains stopped names. Pin a unique physical name before create,
-    // so retries and reconstruction address this allocation's exact resource.
-    await owners.provider.bind({
-      ...pinned,
-      allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
-    });
-  }
-  await owners.allocation.commit(state, previous);
-  if (
-    previous.kind !== state.kind ||
-    previous.stopAttempt !== state.stopAttempt ||
-    (previous.unconfirmedProviderRef === null) !== (state.unconfirmedProviderRef === null)
-  ) {
-    logControlDiagnostic('allocation_transition', {
-      allocationName: owners.provider.allocationName(),
-      event: event.type,
-      origin: event.type === 'socket-closed' ? event.origin : undefined,
-      from: previous.kind,
-      to: state.kind,
-      fromAllocationId: previous.allocationId,
-      toAllocationId: state.allocationId,
-      stopAttempt: state.stopAttempt,
-      stopReason: stopReason ?? 'none',
-      routeFailure: routeFailure ?? 'none',
-      unconfirmedProviderRef: state.unconfirmedProviderRef !== null,
-    });
-  }
-  await platform.reschedule(state);
-  // Fail the routes before the stopped sweep: a failed route has no attempt
-  // time left, so nothing else retries a create that just spent its budget.
-  if (routeFailure !== undefined) {
-    if (event.type === 'create-failed' && event.launchFailure !== undefined) {
-      logControlDiagnostic(
-        'native_startup_exhausted',
-        {
-          sandboxId: platform.sandboxId,
-          allocationId: event.allocationId,
-          attempt: previous.createAttempt,
-          reason: event.launchFailure,
-        },
-        'error'
-      );
-    }
-    if (event.type === 'startup-failed') {
-      logControlDiagnostic(
-        'runtime_startup_exhausted',
-        {
-          sandboxId: platform.sandboxId,
-          allocationId: event.allocationId,
-          code: event.code,
-          attempts: (previous.startupFailureRetry?.attempts ?? 0) + 1,
-        },
-        'warn'
-      );
-    }
-    await owners.routes.failPreparing(
-      routeFailure,
-      event.type === 'provider-failed'
-        ? 'provider_failed'
-        : event.type === 'startup-failed'
-          ? 'runtime_startup_failed'
-          : 'create_exhausted'
-    );
-  }
-  await owners.routes.applyEffects(previous, state, event, stopReason);
-  for (const effect of effects) {
-    await runAllocationEffect(platform, storage, db, owners, effect, state);
-  }
-  return state;
-}
-
-async function runAllocationEffect(
-  platform: Platform,
-  storage: DurableObjectStorage,
-  db: AllocationDatabase,
-  owners: AllocationEventOwners,
-  effect: AllocationEffect,
-  state: AllocationState
-): Promise<void> {
-  switch (effect.type) {
-    case 'create':
-      if (owners.launch.busy()) return;
-      // The provider call runs off the serialized queue; its result
-      // re-enters through dispatch fenced on allocationId.
-      platform.waitUntil(runCreate(platform, storage, db, owners, effect.allocationId));
-      return;
-    case 'stop':
-      platform.waitUntil(runProviderStop(platform, owners, effect.stopAttempt));
-      return;
-    case 'lease':
-      platform.waitUntil(renewAllocationLease(platform, db, owners));
-      return;
-    case 'close-socket':
-      await closeWrapperConnection(platform, owners, state);
-      return;
-  }
-}
-
-/** Renews the provider lease of the connected allocation, of `allocationId` when one is given. */
-async function renewAllocationLease(
-  platform: Platform,
-  db: AllocationDatabase,
-  owners: AllocationLeaseOwners,
-  allocationId?: string | null
-): Promise<void> {
-  const state = await owners.allocation.read();
-  if (
-    state.kind !== 'connected' ||
-    state.providerRef === null ||
-    (allocationId !== undefined && state.allocationId !== allocationId)
-  )
-    return;
-  if (requiresSandboxV1(db)) {
-    await renewWorkspaceLease(platform, db, owners, state);
-    return;
-  }
-  await renewProviderLease(platform, owners, state.allocationId, state.providerRef);
-}
-
-/**
- * Delivery is sandbox activity (spec §6 "Activity"): move the idle clock and
- * re-arm the alarm. The allocation reducer still owns every transition; this
- * only refreshes the activity data it reads.
- */
-export async function touchActivity(
-  platform: Platform,
-  owners: { allocation: Pick<Allocation, 'touch'> },
-  at: number
-): Promise<void> {
-  const touched = await owners.allocation.touch(at);
-  if (touched !== null) await platform.reschedule(touched);
-}
-
-/** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
-export async function touchWorkspaceActivity(
-  platform: Platform,
-  db: AllocationDatabase,
-  owners: WorkspaceTouchOwners,
-  allocationId: string | null
-): Promise<void> {
-  await touchActivity(platform, owners, Date.now());
-  if (requiresSandboxV1(db) && owners.provider.kind() === 'cloudflare-containers')
-    platform.waitUntil(renewAllocationLease(platform, db, owners, allocationId));
-}
 
 export class SandboxControlV2 extends DurableObject<Env> {
   static {

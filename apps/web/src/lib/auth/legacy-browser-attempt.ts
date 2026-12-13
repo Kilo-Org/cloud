@@ -411,7 +411,9 @@ async function runLegacyBrowserAttempt(
       settlement.readCookies = staleBrowserAuthorityCookies(selected, cookieHeader, secure);
       if (selected.kind === 'unavailable') return unavailable();
       const response = await handle();
-      if (!response.ok || selected.kind !== 'unbound') return response;
+      if (!response.ok || (selected.kind !== 'unbound' && selected.kind !== 'stale')) {
+        return response;
+      }
       if (
         !request.headers.has('authorization') &&
         cookieValues(cookieHeader, setup.cookies.session).length === 0 &&
@@ -437,6 +439,7 @@ async function runLegacyBrowserAttempt(
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
+        selected.kind === 'stale' ||
         selected.kind === 'missing_credential'
       )
         return unavailable();
@@ -647,6 +650,7 @@ async function runLegacyBrowserAttempt(
       if (
         selected.kind === 'unbound' ||
         selected.kind === 'unavailable' ||
+        selected.kind === 'stale' ||
         selected.kind === 'missing_credential'
       )
         return unavailable();

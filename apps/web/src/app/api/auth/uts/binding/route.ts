@@ -37,7 +37,8 @@ export async function POST(request: Request): Promise<Response> {
         ? browserSessionResponse({ status: 503, setCookies })
         : browserSessionResponse({ status: 204, setCookies: recovered.setCookies });
     }
-    if (selected.kind !== 'unbound') return browserSessionResponse({ status: 204, setCookies });
+    if (selected.kind !== 'unbound' && selected.kind !== 'stale')
+      return browserSessionResponse({ status: 204, setCookies });
     return browserSessionResponse({
       status: 204,
       setCookies: [...setCookies, await createBrowserBinding(secure)],

@@ -133,6 +133,28 @@ test('an unknown binding fails closed and gives an unavailable status without le
   expect(mockGetServerSession).not.toHaveBeenCalled();
 });
 
+test('stale authority cookies are signed out, not a retry', async () => {
+  mockHeaders.mockResolvedValue(
+    new Headers({
+      cookie: 'kilo-web-authority-00000000-0000-4000-8000-000000000001=fixture; ' + bindingOnly,
+    })
+  );
+  mockReadBrowserAuthority.mockResolvedValue({ kind: 'stale' });
+  expect(await server.getUserFromSession()).toBeNull();
+  expect(await server.getBrowserSessionState()).toEqual({ status: 'signed_out' });
+  expect(mockGetServerSession).not.toHaveBeenCalled();
+});
+
+test('an untagged stale binding falls back to the legacy read', async () => {
+  // Only the binding and the older NextAuth cookie: no scoped generation claims the browser, so
+  // the stale read must not refuse it before the unscoped session is read.
+  mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
+  mockReadBrowserAuthority.mockResolvedValue({ kind: 'stale' });
+  mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
+  expect(await server.getUserFromSession()).toEqual({ id: 'legacy-fixture' });
+  expect(mockGetServerSession).toHaveBeenCalled();
+});
+
 test('a never-established untagged browser keeps the switch-off legacy read', async () => {
   resetReportWindowsForTest();
   resetRetiredNextAuthCookieReportForTest();

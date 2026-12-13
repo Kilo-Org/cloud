@@ -676,7 +676,8 @@ async function resolveScopedBrowserSession(
     : await readBrowserAuthority(cookieHeader, secure).then(read =>
         read.kind === 'current' ? { ...read, user: undefined } : read
       );
-  if (authority.kind === 'initial' || authority.kind === 'unbound') {
+  if (authority.kind === 'initial' || authority.kind === 'unbound' || authority.kind === 'stale') {
+    // Stale cookies name no session that could exist: the browser is signed out, not unchecked.
     return tagged
       ? {
           auth: authError(401, 'Reauthentication required', '?', { credentialsRejected: true }),

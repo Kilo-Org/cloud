@@ -1679,6 +1679,33 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect(await readState(stub)).toMatchObject({ kind: 'disconnected' });
   });
 
+  it('names the sandbox on queued and direct Sandbox DO log records', async () => {
+    const provider = createFakeProvider();
+    const stub = await startAllocation(provider);
+    await awaitStarting(provider, stub);
+    const records: Record<string, unknown>[] = [];
+    const log = vi.spyOn(console, 'log').mockImplementation((record: unknown) => {
+      if (typeof record === 'object' && record !== null) {
+        records.push(record as Record<string, unknown>);
+      }
+    });
+    try {
+      // The expiry runs on the serial queue; the tunnel admission is a direct RPC read.
+      await expireAllocation(stub);
+      await stub.admitPreviewTunnel('alloc-unknown', 'credential-unknown');
+    } finally {
+      log.mockRestore();
+    }
+    const transition = records.find(record => record.diagnosticEvent === 'allocation_transition');
+    expect(transition?.tags).toMatchObject({ sandboxId: SANDBOX_ID });
+    const admission = records.find(record => record.diagnosticEvent === 'preview_tunnel_admission');
+    expect(admission).toMatchObject({
+      sandboxId: SANDBOX_ID,
+      accepted: false,
+      reason: 'allocation_stopped',
+    });
+  });
+
   it('does not accept a late hello after its deadline or move allocation and route state', async () => {
     const provider = createFakeProvider();
     const stub = await startAllocation(provider);

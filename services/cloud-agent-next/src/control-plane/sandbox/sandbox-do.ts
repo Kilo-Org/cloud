@@ -110,7 +110,7 @@ import {
 } from '../../shared/sandbox-provider.js';
 import { classifySandboxId } from '../../sandbox-id.js';
 import type { SessionSyncLeaseBindResult } from '../../session-sync-hosted-lease.js';
-import { logger } from '../../logger.js';
+import { logger, withLogTags } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { type CredentialContainmentRequirements } from '../../sandbox-control/credential-containment.js';
@@ -595,11 +595,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
     this.allOwners = { ...this.owners, io: this.io, processes: this.processes };
     this.initialized = ctx.blockConcurrencyWhile(() =>
-      initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners)
+      this.inLogContext(() =>
+        initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners)
+      )
     );
     ctx.waitUntil(
       this.initialized.then(() =>
-        reconcileLaunch(this.platform, this.ctx.storage, this.db, this.owners)
+        this.inLogContext(() =>
+          reconcileLaunch(this.platform, this.ctx.storage, this.db, this.owners)
+        )
       )
     );
   }
@@ -2144,87 +2148,93 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async fetch(request: Request): Promise<Response> {
-    await this.initialized;
-    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
-      return new Response('Expected WebSocket upgrade', { status: 426 });
-    }
-    const url = new URL(request.url);
-    // Only the authorized Session DO forwards this internal path, using stored ownership.
-    if (url.pathname === '/status-stream')
-      return openStatusSocket(this.platform, this.owners, request, url);
-    const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
-    if (token === null)
-      return new Response('Invalid or missing Authorization header', { status: 401 });
-    const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
-      () => null
-    );
-    if (!secret) return new Response('Authentication unavailable', { status: 503 });
-    const launch = verifySandboxLaunchCredential(token, secret);
-    return this.enqueue(() => acceptWrapperSocket(this.platform, this.owners, request, launch));
+    return this.inLogContext(async () => {
+      await this.initialized;
+      if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+        return new Response('Expected WebSocket upgrade', { status: 426 });
+      }
+      const url = new URL(request.url);
+      // Only the authorized Session DO forwards this internal path, using stored ownership.
+      if (url.pathname === '/status-stream')
+        return openStatusSocket(this.platform, this.owners, request, url);
+      const token = parseSandboxLaunchBearer(request.headers.get('Authorization'));
+      if (token === null)
+        return new Response('Invalid or missing Authorization header', { status: 401 });
+      const secret = await readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).catch(
+        () => null
+      );
+      if (!secret) return new Response('Authentication unavailable', { status: 503 });
+      const launch = verifySandboxLaunchCredential(token, secret);
+      return this.enqueue(() => acceptWrapperSocket(this.platform, this.owners, request, launch));
+    });
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    await this.initialized;
-    if (this.owners.status.is(ws)) return;
-    // Bulk data frames never enter the serial lifecycle queue: a long stdout or
-    // file transfer must not delay a heartbeat, a grant renewal or a prepare.
-    // The bound socket is resolved from the durable allocation and attachment,
-    // not an in-memory field that a hibernation clears.
-    if (
-      this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
-      handleSandboxDataFrame(this.db, this.allOwners, ws, message)
-    )
-      return;
-    // Resolve an outstanding control request before the serial queue so the
-    // queued request that awaits it cannot block its own reply.
-    resolveControlReply(this.owners.pending, ws, message);
-    const admission = await this.enqueue(() =>
-      handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.allOwners, ws, message)
-    );
-    if (!admission) return;
-    try {
-      const decision = await validateProviderHello(
-        admission,
-        this.sandboxTimers().providerStopAttemptMs
+    return this.inLogContext(async () => {
+      await this.initialized;
+      if (this.owners.status.is(ws)) return;
+      // Bulk data frames never enter the serial lifecycle queue: a long stdout or
+      // file transfer must not delay a heartbeat, a grant renewal or a prepare.
+      // The bound socket is resolved from the durable allocation and attachment,
+      // not an in-memory field that a hibernation clears.
+      if (
+        this.owners.wrapper.bound(await this.owners.allocation.read()) === ws &&
+        handleSandboxDataFrame(this.db, this.allOwners, ws, message)
+      )
+        return;
+      // Resolve an outstanding control request before the serial queue so the
+      // queued request that awaits it cannot block its own reply.
+      resolveControlReply(this.owners.pending, ws, message);
+      const admission = await this.enqueue(() =>
+        handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.allOwners, ws, message)
       );
-      await this.enqueue(() =>
-        finishWrapperHello(
-          this.platform,
-          this.ctx.storage,
-          this.db,
-          this.allOwners,
-          ws,
+      if (!admission) return;
+      try {
+        const decision = await validateProviderHello(
           admission,
-          decision
-        )
-      );
-    } finally {
-      this.owners.wrapper.releaseHello(ws);
-    }
+          this.sandboxTimers().providerStopAttemptMs
+        );
+        await this.enqueue(() =>
+          finishWrapperHello(
+            this.platform,
+            this.ctx.storage,
+            this.db,
+            this.allOwners,
+            ws,
+            admission,
+            decision
+          )
+        );
+      } finally {
+        this.owners.wrapper.releaseHello(ws);
+      }
+    });
   }
 
   async webSocketClose(ws: WebSocket): Promise<void> {
-    await this.initialized;
-    this.owners.pending.dropUploadsOn(ws);
-    if (this.owners.status.is(ws)) {
-      ws.close();
-      return;
-    }
-    // Fail every request bound to this socket at once; do not wait the timeout.
-    this.owners.pending.disconnect(ws);
-    await this.enqueue(async () => {
-      const attachment = this.owners.wrapper.attachment(ws);
-      if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
-        this.owners.wrapper.write(ws, { credential: null });
-        await this.platform.reschedule();
+    return this.inLogContext(async () => {
+      await this.initialized;
+      this.owners.pending.dropUploadsOn(ws);
+      if (this.owners.status.is(ws)) {
+        ws.close();
         return;
       }
-      await this.platform.dispatch({
-        type: 'socket-closed',
-        at: Date.now(),
-        allocationId: attachment.allocationId,
-        connectionId: attachment.connectionId,
-        origin: 'peer',
+      // Fail every request bound to this socket at once; do not wait the timeout.
+      this.owners.pending.disconnect(ws);
+      await this.enqueue(async () => {
+        const attachment = this.owners.wrapper.attachment(ws);
+        if (attachment?.allocationId === undefined || attachment.connectionId === undefined) {
+          this.owners.wrapper.write(ws, { credential: null });
+          await this.platform.reschedule();
+          return;
+        }
+        await this.platform.dispatch({
+          type: 'socket-closed',
+          at: Date.now(),
+          allocationId: attachment.allocationId,
+          connectionId: attachment.connectionId,
+          origin: 'peer',
+        });
       });
     });
   }
@@ -2234,14 +2244,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
-    await this.initialized;
-    await runSandboxAlarm(
-      this.platform,
-      this.ctx.storage,
-      this.db,
-      this.allOwners,
-      this.alarmBackoff
-    );
+    return this.inLogContext(async () => {
+      await this.initialized;
+      await runSandboxAlarm(
+        this.platform,
+        this.ctx.storage,
+        this.db,
+        this.allOwners,
+        this.alarmBackoff
+      );
+    });
   }
 
   private allocationView(state: AllocationState): AllocationView {
@@ -2285,7 +2297,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const reason = await runtimeProxyOriginStatus(input);
       if (reason === 'verified') return { verifiedAllocationId: allocationId };
       logger
-        .withFields({ logTag: 'runtime_proxy_origin_unverified', reason })
+        .withFields({
+          logTag: 'runtime_proxy_origin_unverified',
+          sandboxId: this.sandboxId,
+          reason,
+        })
         .warn('Runner origin proof rejected');
       return null;
     }
@@ -2549,8 +2565,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     );
   }
 
+  /**
+   * Runs `work` in a log context that names this sandbox, so a record written in it, here or in
+   * shared code, carries `tags.sandboxId`. A Durable Object event starts with no log context: the
+   * serial queue, the alarm, fetch, the socket handlers and start each set this one.
+   */
+  private inLogContext<T>(work: () => T): T {
+    return withLogTags({ source: 'SandboxControlV2', tags: { sandboxId: this.sandboxId } }, work);
+  }
+
   private enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = this.operations.tail.then(task, task);
+    const logged = () => this.inLogContext(task);
+    const run = this.operations.tail.then(logged, logged);
     this.operations.tail = run.then(
       () => undefined,
       () => undefined

@@ -273,6 +273,7 @@ export async function validateAllocationCredential(
 ): Promise<boolean> {
   const state = await owners.allocation.read();
   const admission = {
+    sandboxId: platform.sandboxId,
     allocationName: owners.provider.pin()?.allocationName ?? platform.sandboxId,
     runtimeHarness,
     allocationKind: state.kind,

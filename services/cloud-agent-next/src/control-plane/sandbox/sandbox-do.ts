@@ -109,6 +109,7 @@ import {
   workspaceSnapshotIdentity,
   workspaceSnapshotIdentitySchema,
   workspaceSnapshotStatus,
+  type WorkspaceSnapshotAllocation,
   type WorkspaceSnapshotIdentity,
   type WorkspaceSnapshotStatus,
   workspaceSnapshotsEnabled,
@@ -1060,6 +1061,104 @@ async function quiesceWorkspaceLeaseStop(
   }
 }
 
+/** What the stop gate reads of the workspace record. */
+type GateWorkspace = Pick<WorkspaceSpecRecord, 'workspaceId' | 'desiredState' | 'lastError'> & {
+  spec: Pick<WorkspaceSpecRecord['spec'], 'directory'>;
+};
+
+/**
+ * Whether a stop for `facts.reason` may release compute now, and how. In order: refuse a missing
+ * or deleted workspace and a stop whose allocation moved on; resume a verified stop that was
+ * never confirmed (explicit Stop only); answer an allocation already stopping; refuse an idle
+ * stop that is not due; stop at once what has no disk to keep (ephemeral compute, or an
+ * allocation not yet opened for writes); stop on disk proof without the wrapper (an expired
+ * reconnect, or a failed preparation); otherwise capture the disk through an idle wrapper first.
+ */
+function stopGate<W extends GateWorkspace>(facts: {
+  reason: StopReason;
+  state: AllocationState;
+  workspace: W | null;
+  /** The disk the last verified stop retained; read only for an unconfirmed provider stop. */
+  retainedDisk: WorkspaceStop['retainedDisk'];
+  /** The workspace disk record of the current allocation. */
+  disk:
+    | (Pick<WorkspaceSnapshotAllocation, 'allocationId' | 'prepared'> & {
+        owner: Pick<WorkspaceSnapshotIdentity, 'workspaceId' | 'directory'>;
+      })
+    | undefined;
+  now: number;
+  reconnectMs: number;
+  /** An idle stop is due; false for every other reason. */
+  idleDue: boolean;
+  /** The provider keeps the workspace disk across a stop. */
+  durable: boolean;
+  /** The provider can stop a retained disk it verified. */
+  stopsVerified: boolean;
+  pendingRequests: number;
+  uploads: number;
+  liveProcesses: number;
+}):
+  | { kind: 'refused' | 'stopped' | 'commit' }
+  | { kind: 'resume'; disk: NonNullable<WorkspaceStop['retainedDisk']> }
+  | { kind: 'verify' | 'capture'; workspace: W } {
+  const { reason, state, workspace, disk } = facts;
+  const idle = reason.kind === 'idle';
+  if (
+    !workspace ||
+    workspace.desiredState === 'deleted' ||
+    (reason.kind === 'reconnect' && !sameDisconnection(state, reason.expired)) ||
+    (reason.kind === 'lease' && state.allocationId !== reason.allocationId)
+  )
+    return { kind: 'refused' };
+  if (state.unconfirmedProviderRef !== null) {
+    if (idle || reason.kind === 'reconnect' || !facts.stopsVerified) return { kind: 'refused' };
+    const retained = facts.retainedDisk;
+    if (
+      state.kind !== 'stopped' ||
+      retained?.providerRef !== state.unconfirmedProviderRef ||
+      disk?.allocationId !== retained.allocationId ||
+      disk.owner.workspaceId !== workspace.workspaceId ||
+      disk.owner.directory !== workspace.spec.directory
+    )
+      return { kind: 'refused' };
+    return { kind: 'resume', disk: retained };
+  }
+  if (state.kind === 'stopped' || state.kind === 'stopping') return { kind: 'stopped' };
+  if (idle && !facts.idleDue) return { kind: 'refused' };
+  if (!facts.durable) return { kind: 'commit' };
+  // Before a wrapper connects, a new allocation has not been opened for writes.
+  if (
+    (state.kind === 'creating' || state.kind === 'starting') &&
+    workspace.desiredState === 'preparing' &&
+    state.providerRef === null &&
+    facts.pendingRequests === 0 &&
+    disk?.prepared !== true
+  )
+    return { kind: 'commit' };
+  if (
+    state.providerRef !== null &&
+    !idle &&
+    ((state.kind === 'disconnected' &&
+      (state.lastFrameAt === null || facts.now >= state.lastFrameAt + facts.reconnectMs)) ||
+      (state.kind === 'connected' &&
+        workspace.desiredState === 'stopped' &&
+        workspace.lastError !== null &&
+        facts.pendingRequests === 0 &&
+        facts.uploads === 0))
+  )
+    return { kind: 'verify', workspace };
+  if (
+    state.kind !== 'connected' ||
+    state.providerRef === null ||
+    facts.liveProcesses > 0 ||
+    facts.pendingRequests > 0 ||
+    facts.uploads > 0 ||
+    workspace.desiredState !== 'ready'
+  )
+    return { kind: 'refused' };
+  return { kind: 'capture', workspace };
+}
+
 /** The stop fence covers capture, its confirmation and the stopping transition. */
 async function captureAndStopWorkspace(
   platform: Platform,
@@ -1073,78 +1172,43 @@ async function captureAndStopWorkspace(
   const admission = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
     const workspace = owners.workspace.spec();
-    if (
-      !workspace ||
-      workspace.desiredState === 'deleted' ||
-      (reason.kind === 'reconnect' && !sameDisconnection(state, reason.expired)) ||
-      (reason.kind === 'lease' && state.allocationId !== reason.allocationId)
-    )
-      return { kind: 'refused' as const };
-    if (state.unconfirmedProviderRef !== null) {
-      if (
-        idle ||
-        reason.kind === 'reconnect' ||
-        !owners.provider.adapter().retainedWorkspace?.stopVerified
-      )
-        return { kind: 'refused' as const };
-      const disk = (await owners.stop.read()).retainedDisk;
-      const current = readWorkspaceSnapshotAllocation(db);
-      if (
-        state.kind !== 'stopped' ||
-        disk?.providerRef !== state.unconfirmedProviderRef ||
-        current?.allocationId !== disk.allocationId ||
-        current.owner.workspaceId !== workspace.workspaceId ||
-        current.owner.directory !== workspace.spec.directory
-      )
-        return { kind: 'refused' as const };
-      const at = Date.now();
-      // A late result from the old stop ladder must not settle this retry.
-      await owners.stop.bumpEpoch(at);
-      await platform.dispatch({ type: 'resume-verified-stop', at, ...disk });
-      return { kind: 'stopped' as const };
+    const retainedDisk =
+      state.unconfirmedProviderRef === null ? undefined : (await owners.stop.read()).retainedDisk;
+    const now = Date.now();
+    const decision = stopGate({
+      reason,
+      state,
+      workspace,
+      retainedDisk,
+      disk: readWorkspaceSnapshotAllocation(db),
+      now,
+      reconnectMs: platform.timers().reconnectMs,
+      idleDue: idle && workspaceIdleDue(db, owners, state, now),
+      durable: owners.provider.durable(),
+      stopsVerified: owners.provider.adapter().retainedWorkspace?.stopVerified !== undefined,
+      pendingRequests: owners.pending.requests(),
+      uploads: owners.pending.uploads(),
+      liveProcesses: liveSandboxProcesses(db).length,
+    });
+    switch (decision.kind) {
+      case 'resume': {
+        const at = Date.now();
+        // A late result from the old stop ladder must not settle this retry.
+        await owners.stop.bumpEpoch(at);
+        await platform.dispatch({ type: 'resume-verified-stop', at, ...decision.disk });
+        return { kind: 'stopped' as const };
+      }
+      case 'commit':
+        await commitWorkspaceStop(platform, db, owners);
+        return { kind: 'stopped' as const };
+      case 'capture':
+        owners.snapshots.abortCapture();
+        return { kind: 'capture' as const, state, workspace: decision.workspace };
+      case 'verify':
+        return { kind: 'verify' as const, state, workspace: decision.workspace };
+      default:
+        return decision;
     }
-    if (state.kind === 'stopped' || state.kind === 'stopping') return { kind: 'stopped' as const };
-    if (idle && !workspaceIdleDue(db, owners, state, Date.now()))
-      return { kind: 'refused' as const };
-    if (!owners.provider.durable()) {
-      await commitWorkspaceStop(platform, db, owners);
-      return { kind: 'stopped' as const };
-    }
-    // Before a wrapper connects, a new allocation has not been opened for writes.
-    if (
-      (state.kind === 'creating' || state.kind === 'starting') &&
-      workspace.desiredState === 'preparing' &&
-      state.providerRef === null &&
-      !owners.pending.requests() &&
-      readWorkspaceSnapshotAllocation(db)?.prepared !== true
-    ) {
-      await commitWorkspaceStop(platform, db, owners);
-      return { kind: 'stopped' as const };
-    }
-    if (
-      state.providerRef !== null &&
-      !idle &&
-      ((state.kind === 'disconnected' &&
-        (state.lastFrameAt === null ||
-          Date.now() >= state.lastFrameAt + platform.timers().reconnectMs)) ||
-        (state.kind === 'connected' &&
-          workspace.desiredState === 'stopped' &&
-          workspace.lastError !== null &&
-          owners.pending.requests() === 0 &&
-          owners.pending.uploads() === 0))
-    )
-      return { kind: 'verify' as const, state, workspace };
-    if (
-      state.kind !== 'connected' ||
-      state.providerRef === null ||
-      liveSandboxProcesses(db).length > 0 ||
-      owners.pending.requests() > 0 ||
-      owners.pending.uploads() > 0 ||
-      workspace.desiredState !== 'ready'
-    )
-      return { kind: 'refused' as const };
-    owners.snapshots.abortCapture();
-    return { kind: 'capture' as const, state, workspace };
   });
   if (admission.kind === 'verify')
     return stopWithExistingWorkspaceDisk(

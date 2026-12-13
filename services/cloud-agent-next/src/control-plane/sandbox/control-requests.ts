@@ -205,7 +205,7 @@ function terminalRequestFrame(
   }
 }
 
-type PendingRequests = ReturnType<typeof createPendingRequests>;
+export type PendingRequests = ReturnType<typeof createPendingRequests>;
 
 /**
  * Result of the queued half of a control request: either an early failure, or

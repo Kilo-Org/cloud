@@ -570,6 +570,9 @@ export function createSessionPeers(
     },
     /** The sandbox owner, the first half of every Session DO name; null before the first claim. */
     owner: (): Promise<string | null> => readStoredOwner(storage),
+    /** The chat's Session DO, or null when this Worker has no binding for it. */
+    peer: (ownerId: string, sessionId: string): ControlPlaneSessionPeer | null =>
+      reads.peerFor(ownerId, sessionId),
     notify: (sessionId: string, notification: SandboxNotification): void =>
       notifications.enqueue(sessionId, notification),
     /** Drops what is still queued for a chat that leaves this sandbox. */
@@ -597,6 +600,8 @@ export function createSessionPeers(
     leaseFor: ensureSessionSyncLeaseForSession,
   };
 }
+
+export type SessionPeers = ReturnType<typeof createSessionPeers>;
 
 /** The chat's Session DO, named `ownerId:sessionId`, or null when this Worker has no binding. */
 export function resolveSessionPeer(

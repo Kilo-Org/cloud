@@ -134,7 +134,8 @@ import {
 import { errorLogFields } from './error-log-fields.js';
 import { getWorkspaceStub } from '../workspace/workspace-stub.js';
 import { NATIVE_WAKEUP_DENIALS } from '../../shared/control-plane-permission.js';
-import { type CloudWakeupReply } from '../../shared/cloud-wakeup.js';
+import { type CloudWakeup, type CloudWakeupReply } from '../../shared/cloud-wakeup.js';
+import { isRecord } from '../../shared/kilo-event.js';
 import { createSandboxWakeupPolicy, wakeupEligibility } from './wakeup-policy.js';
 import { isCloudWakeupEnabledForOrg } from '../../cloud-wakeup-rollout.js';
 import { getContainerCapacityFailureReason } from '../../container-concurrency.js';
@@ -439,6 +440,7 @@ import {
   stopWorkspace,
   workspaceIdleDue,
   workspaceReconnectAt,
+  type StopOwners,
 } from './workspace-stop.js';
 import {
   credentialRenewalDueAt,
@@ -497,6 +499,7 @@ import {
   type ControlPlaneSessionPeer,
   type ControlRuntimeCredentialProxyFence,
   type ControlRuntimeCredentialProxyFenceScope,
+  type SessionPeers,
 } from './session-peers.js';
 import { createStatusSockets, openStatusSocket, readStatusSnapshot } from './status-sockets.js';
 import {
@@ -505,6 +508,7 @@ import {
   createWrapperLink,
   runtimeHarnessField,
   validateAllocationCredential,
+  type WrapperOwners,
 } from './wrapper-link.js';
 import { resetRuntimeIdentity, writeRuntimeIdentity } from './runtime-identity.js';
 import {
@@ -627,6 +631,7 @@ import {
   requestWorktreeGit,
   resolveControlReply,
   scanPreviewServices,
+  type PendingRequests,
 } from './control-requests.js';
 import {
   confirmValidatorStopped,
@@ -800,10 +805,6 @@ type ScopeHandleClaim =
   | { kind: 'per-session' }
   | { kind: 'fail' };
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null;
-}
-
 /**
  * Frames from the old (protocol version 1) wrapper use `request`/`event`
  * envelopes. V2 has no backward compatibility, so the socket is closed.
@@ -838,6 +839,895 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+type FrameDatabase = ReturnType<typeof drizzle>;
+
+/**
+ * The owners a wrapper frame fans out to, besides those an idle stop and hello admission ask.
+ * Each answer is read when it is used.
+ */
+export type FrameOwners = StopOwners &
+  WrapperOwners & {
+    allocation: {
+      read(): Promise<AllocationState>;
+      /** Moves the idle clock of a connected allocation and rearms the alarm. */
+      touch(at: number): Promise<void>;
+      /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
+      touchWorkspace(allocationId: string | null): Promise<void>;
+    };
+    pending: PendingRequests;
+    provider: { adapter(): ProviderAdapter; kind(): AgentSandboxProvider };
+    snapshots: { fence(reason?: string): void };
+    sessions: Pick<
+      SessionPeers,
+      'owner' | 'peer' | 'forwardEvents' | 'forwardOutcome' | 'wrapperDropped'
+    >;
+    routes: { context(state: AllocationState): RouteContext };
+    credentials: {
+      /** Resends a route's credentials when the ones the wrapper last got are not current. */
+      ensureCurrent(sessionId: string, state: AllocationState): Promise<void>;
+    };
+    launch: {
+      /** Ends a launch whose workspace restore cannot go on; false when there is none. */
+      failPendingRestore(state: AllocationState, reason: 'transient'): Promise<boolean>;
+      /** Fails the routes waiting on a workspace snapshot this wrapper cannot restore. */
+      failSnapshotStart(allocationId: string, reason: 'unsupported'): Promise<void>;
+    };
+    wakeup: {
+      eligibility(route: RouteRecord, socket: WebSocket): ControlPlaneRouteSpec['cloudWakeup'];
+      add(sessionId: string, orgId: string, wakeup: CloudWakeup): void;
+    };
+    processes: Pick<
+      WorkspaceProcesses,
+      'reconcileWorkspaceProcessSignals' | 'acceptExit' | 'acceptOutput'
+    >;
+    io: Pick<WorkspaceIo, 'acceptData'>;
+  };
+
+/**
+ * Frames that carry bulk data bypass the serial lifecycle queue: a busy
+ * stdout or file transfer must never delay a heartbeat, a grant renewal or a
+ * prepare. They only append to bounded buffers and are safe out of order.
+ */
+function handleSandboxDataFrame(
+  db: FrameDatabase,
+  owners: Pick<FrameOwners, 'io' | 'processes'>,
+  ws: WebSocket,
+  message: string | ArrayBuffer
+): boolean {
+  let parsed: unknown;
+  try {
+    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
+    parsed = JSON.parse(text);
+  } catch {
+    return false;
+  }
+  if (!isRecord(parsed)) return false;
+  const type = parsed.type;
+  if (type !== 'sandbox.process.output' && type !== 'sandbox.file.data') return false;
+  const frame = controlPlaneWrapperFrameSchema.safeParse(parsed);
+  if (!frame.success) return false;
+  const data = frame.data;
+  if (data.type === 'sandbox.file.data') {
+    owners.io.acceptData(data);
+    return true;
+  }
+  if (data.type === 'sandbox.process.output') {
+    recordSandboxProcessOutput(db, { pid: data.processId, seq: data.seq });
+    owners.processes.acceptOutput(data, ws);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Handles one wrapper frame; call it on the serial queue. A hello that passes admission is held
+ * and returned, for the caller to validate with the provider off the queue, finish with
+ * `finishWrapperHello` and then release.
+ */
+async function handleWrapperFrame(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: FrameDatabase,
+  owners: FrameOwners,
+  ws: WebSocket,
+  message: string | ArrayBuffer
+): Promise<ProviderHelloAdmission | void> {
+  if (ws.readyState !== WebSocket.OPEN) return;
+  const deadline = owners.wrapper.attachment(ws)?.helloDeadlineAt;
+  if (deadline !== undefined && deadline <= Date.now()) {
+    owners.wrapper.expireUnbound(Date.now());
+    await platform.reschedule();
+    return;
+  }
+  let parsedMessage: unknown;
+  try {
+    const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
+    parsedMessage = JSON.parse(text);
+  } catch {
+    return;
+  }
+  if (isLegacyWrapperFrame(parsedMessage)) {
+    ws.close(1008, 'Unsupported protocol');
+    return;
+  }
+  if (
+    isRecord(parsedMessage) &&
+    parsedMessage.type === 'hello' &&
+    parsedMessage.protocolVersion !== CONTROL_PLANE_PROTOCOL_VERSION
+  ) {
+    owners.wrapper.send(ws, { type: 'shutdown', reason: 'unsupported_protocol_version' });
+    ws.close(1008, 'Unsupported protocol');
+    return;
+  }
+  const result = controlPlaneWrapperFrameSchema.safeParse(parsedMessage);
+  if (!result.success) return;
+  const frame = result.data;
+  const attachment = owners.wrapper.attachment(ws);
+
+  if (frame.type === 'hello') {
+    if (attachment?.connectionId !== undefined || owners.wrapper.helloPending(ws)) return;
+    const credential = typeof attachment?.credential === 'string' ? attachment.credential : null;
+    const accepted = await validateAllocationCredential(
+      platform,
+      owners,
+      frame.allocationId,
+      credential,
+      attachment?.runtimeHarness
+    );
+    if (!accepted) {
+      owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
+      ws.close(1008, 'shutdown');
+      return;
+    }
+    if (requiresSandboxV1(db) && frame.sandboxV1 !== true) {
+      if (readWorkspaceSpec(db)?.desiredState === 'preparing')
+        markWorkspacePrepareFailed(db, { error: 'sandbox_runtime_outdated' });
+      logControlDiagnostic(
+        'sandbox_v1_runtime_outdated',
+        { sandboxId: platform.sandboxId, wrapperId: frame.wrapperId, reason: 'capability_missing' },
+        'warn'
+      );
+      owners.wrapper.send(ws, { type: 'shutdown', reason: 'sandbox_runtime_outdated' });
+      ws.close(1008, 'sandbox_runtime_outdated');
+      return;
+    }
+    const admittedAllocation = await owners.allocation.read();
+    owners.wrapper.holdHello(ws);
+    return {
+      frame,
+      provider: owners.provider.adapter(),
+      providerRef: admittedAllocation.providerRef,
+      connectionId: admittedAllocation.connectionId,
+      credential,
+      deadlineAt: attachment?.helloDeadlineAt,
+    };
+  }
+
+  // Frames from an unbound or superseded socket are ignored: a heartbeat
+  // before `hello`, or a late frame from a replaced connection, cannot move
+  // the allocation.
+  if (
+    attachment?.allocationId === undefined ||
+    attachment.connectionId === undefined ||
+    attachment.wrapperId === undefined
+  ) {
+    return;
+  }
+
+  const currentState = await owners.allocation.read();
+  const current = connectionMatches(currentState, attachment.allocationId, attachment.connectionId);
+  const now = Date.now();
+  if (current && now - (attachment.billingCheckedAt ?? 0) >= WRAPPER_BILLING_CHECK_MS) {
+    const blocked = await withTimeout(
+      readWrapperBillingBlock(owners, currentState),
+      billingReadTimeoutMs(platform.env()),
+      'Sandbox billing state read timed out'
+    ).catch(() => false);
+    if (blocked) {
+      await platform.dispatch({ type: 'stop-requested', at: now, reason: 'billing_blocked' });
+      owners.pending.disconnect(ws);
+      ws.close(4402, 'Container billing blocked');
+      return;
+    }
+    owners.wrapper.write(ws, { ...attachment, billingCheckedAt: now });
+  }
+
+  if (frame.type === 'heartbeat') {
+    const state = currentState;
+    if (!connectionMatches(state, attachment.allocationId, attachment.connectionId)) return;
+    const at = Date.now();
+    owners.processes.reconcileWorkspaceProcessSignals(state);
+    if (frame.processes !== undefined) {
+      const reconciliation = reconcileSandboxProcesses(
+        db,
+        frame.processes,
+        at,
+        attachment.allocationId
+      );
+      if (reconciliation.adopted.length > 0 || reconciliation.lost.length > 0)
+        logControlDiagnostic('sandbox_v1_inventory_reconciled', {
+          sandboxId: platform.sandboxId,
+          adopted: reconciliation.adopted.length,
+          lost: reconciliation.lost.length,
+          exited: reconciliation.exited.length,
+          source: 'heartbeat',
+        });
+    }
+    const processBusy = liveSandboxProcesses(db).length > 0;
+    await platform.dispatch({
+      type: 'heartbeat',
+      at,
+      allocationId: attachment.allocationId,
+      connectionId: attachment.connectionId,
+      active: frame.active || (requiresSandboxV1(db) && processBusy),
+    });
+    if (frame.active || frame.workspaceBusy === true || processBusy)
+      owners.snapshots.fence(frame.active ? 'active' : 'workspace_busy');
+    const disk = readWorkspaceSnapshotAllocation(db);
+    if (
+      !frame.active &&
+      frame.workspaceBusy !== true &&
+      !processBusy &&
+      disk?.allocationId === state.allocationId &&
+      state.connectionId !== null
+    ) {
+      writeWorkspaceSnapshotAllocation(db, {
+        ...disk,
+        idleConnectionId: state.connectionId,
+      });
+    }
+    await platform.reschedule();
+    if (
+      !frame.active &&
+      frame.workspaceBusy !== true &&
+      !processBusy &&
+      state.lastActivityAt !== null &&
+      at >= state.lastActivityAt + owners.workspace.idleTimeoutMs(state)
+    ) {
+      if (requiresSandboxV1(db))
+        platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'idle' }));
+      else
+        await platform.dispatch({
+          type: 'stop-requested',
+          at,
+          reason: 'sandbox_stopped',
+          trigger: 'idle-heartbeat',
+        });
+    }
+    if (
+      attachment.heartbeatAck &&
+      connectionMatches(
+        await owners.allocation.read(),
+        attachment.allocationId,
+        attachment.connectionId
+      ) &&
+      ws.readyState === WebSocket.OPEN &&
+      owners.wrapper.attachment(ws)?.connectionId === attachment.connectionId
+    ) {
+      owners.wrapper.send(ws, { type: 'heartbeat_ack' });
+    }
+    return;
+  }
+
+  // Every other frame means only that the socket is alive; the heartbeat
+  // persists that liveness. Session frames also drive routes and are forwarded
+  // to the session.
+  // A superseded socket can stay open (the DO does not close it on
+  // `stopping`), so only the current connection may move a route or forward.
+  const ctx = owners.routes.context(currentState);
+  switch (frame.type) {
+    case 'sandbox.result': {
+      // The process ID also correlates a start acknowledgement that arrives
+      // after the waiting RPC is gone. Only the current allocation can confirm it.
+      if (
+        current &&
+        frame.ok &&
+        currentState.allocationId !== null &&
+        typeof frame.result === 'object' &&
+        frame.result !== null &&
+        'processId' in frame.result &&
+        frame.result.processId === frame.requestId &&
+        readSandboxProcess(db, frame.requestId)?.allocationGeneration === currentState.allocationId
+      ) {
+        markSandboxProcessRunning(db, frame.requestId, currentState.allocationId);
+      }
+      if (
+        current &&
+        frame.ok &&
+        currentState.allocationId !== null &&
+        acknowledgeSandboxProcessSignal(db, frame.requestId, currentState.allocationId)
+      ) {
+        await platform.reschedule(currentState);
+      }
+      return;
+    }
+    case 'sandbox.process.exit': {
+      // The wrapper replays retained terminal results as soon as it sees the
+      // welcome, which can precede this DO's hello-accepted commit. An exit
+      // only mutates the process table, so a frame from the same allocation is
+      // accepted; a row from another allocation is ignored.
+      if (!current && attachment.allocationId !== currentState.allocationId) return;
+      const existing = readSandboxProcess(db, frame.processId);
+      if (
+        existing !== null &&
+        existing.allocationGeneration !== null &&
+        existing.allocationGeneration !== currentState.allocationId
+      )
+        return;
+      recordSandboxProcessExit(db, {
+        pid: frame.processId,
+        exitCode: frame.exitCode ?? null,
+        signal: frame.signal ?? null,
+        timedOut: frame.timedOut === true,
+        error: frame.error ?? null,
+        endedAt: Date.now(),
+      });
+      owners.processes.acceptExit(frame);
+      if (current && existing !== null) {
+        if (!requiresSandboxV1(db)) await owners.allocation.touch(Date.now());
+        else if (existing.status !== 'exited' && workspaceMutable(db))
+          await owners.allocation.touchWorkspace(currentState.allocationId);
+      }
+      logControlDiagnostic('sandbox_v1_process_exited', {
+        sandboxId: platform.sandboxId,
+        processId: frame.processId,
+        exitCode: frame.exitCode ?? null,
+        timedOut: frame.timedOut === true,
+      });
+      return;
+    }
+    case 'session.restore_attempt': {
+      if (!current) return;
+      const route = await readRoute(db, frame.sessionId);
+      if (route?.state !== 'preparing') return;
+      const { type: _type, ...timings } = frame;
+      logControlDiagnostic('snapshot_restore_attempt_finished', {
+        ...timings,
+        sandboxId: platform.sandboxId,
+        allocationId: currentState.allocationId,
+        attemptId: route.attemptId,
+        provider: owners.provider.kind(),
+        stage: 'wrapper_restore',
+        snapshotKind: 'session',
+      });
+      return;
+    }
+    case 'session.progress':
+      await onRouteProgress(
+        ctx,
+        frame.sessionId,
+        {
+          step: frame.step,
+          ...(frame.detail === undefined ? {} : { detail: frame.detail }),
+        },
+        current
+      );
+      return;
+    case 'session.ready':
+      if (frame.workspace !== undefined || frame.reviewCheckout !== undefined) {
+        logger
+          .withFields({
+            sessionId: frame.sessionId,
+            ...(frame.workspace === undefined ? {} : { workspace: frame.workspace }),
+            ...(frame.reviewCheckout ?? {}),
+          })
+          .info('Control-plane workspace ready');
+      }
+      // Reconcile credentials for an adopted route that missed a fanout before
+      // it is published ready. This handler already runs on the serial queue,
+      // so a rotation cannot land between the resend and the transition.
+      if (current) {
+        await owners.credentials.ensureCurrent(frame.sessionId, currentState);
+        await captureCommandFailureNote(
+          platform,
+          storage,
+          db,
+          frame.sessionId,
+          frame.commandFailures
+        );
+        markWorkspaceSnapshotPrepared(
+          db,
+          currentState.allocationId,
+          await readRoute(db, frame.sessionId)
+        );
+      }
+      await onRouteReady(ctx, frame.sessionId, current, frame.reviewCheckout);
+      return;
+    case 'workspace.capture':
+      // Legacy template capture cannot create private session checkpoints.
+      if (current) {
+        owners.wrapper.send(ws, {
+          type: 'workspace.captured',
+          sessionId: frame.sessionId,
+          ok: false,
+        });
+      }
+      return;
+    case 'session.failed':
+      logger
+        .withFields({
+          sessionId: frame.sessionId,
+          step: frame.step ?? 'unknown',
+          reason: frame.reason,
+          ...(frame.subtype === undefined ? {} : { subtype: frame.subtype }),
+          ...(frame.reviewCheckout ?? {}),
+        })
+        .warn('Control-plane prepare failed');
+      if (frame.reason === 'workspace_setup_failed' && frame.step === 'restore') {
+        if (!current) return;
+        const route = await readRoute(db, frame.sessionId);
+        const disk = readWorkspaceSnapshotAllocation(db);
+        if (
+          route?.state === 'preparing' &&
+          currentState.allocationId !== null &&
+          disk?.allocationId === currentState.allocationId &&
+          disk.restore !== undefined
+        ) {
+          // A wrapper-side tail failure is permanent: the descriptor is kept
+          // for an explicit "Start fresh" and this attempt never relaunches
+          // from an image.
+          writeWorkspaceSnapshotAllocation(db, {
+            ...disk,
+            recovery: {
+              allocationId: currentState.allocationId,
+              reason: 'workspace_wrapper_failed',
+              failedAt: Date.now(),
+            },
+          });
+          if (current) {
+            // A retained disk has no capture time; an older descriptor is not its source.
+            const capturedAt =
+              disk.restore.retained === true
+                ? undefined
+                : readWorkspaceSnapshot(db, disk.owner.workspaceId)?.capturedAt;
+            await notifyPreparingRoutes(ctx, {
+              step: 'restore',
+              detail: `Could not restore the workspace snapshot. ${
+                capturedAt === undefined
+                  ? 'Start fresh to discard it and start again.'
+                  : `Start fresh discards changes since ${new Date(capturedAt).toISOString()}.`
+              }`,
+            });
+          }
+          // The wrapper's HEAD read can time out inside the restore step. Keep
+          // its specific cause through this handler; the recovery record and
+          // the "Start fresh" behavior stay unchanged.
+          await onRouteFailed(
+            ctx,
+            frame.sessionId,
+            'workspace_setup_failed',
+            frame.subtype === 'commit_read_timeout'
+              ? 'commit_read_timeout'
+              : 'workspace_snapshot_start_failed',
+            current,
+            frame.reviewCheckout,
+            undefined,
+            {
+              ...(frame.step === undefined ? {} : { step: frame.step }),
+              ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+            }
+          );
+          return;
+        }
+      }
+      await onRouteFailed(
+        ctx,
+        frame.sessionId,
+        frame.reason,
+        frame.subtype,
+        current,
+        frame.reviewCheckout,
+        frame.remoteBranchRefCount,
+        {
+          ...(frame.step === undefined ? {} : { step: frame.step }),
+          ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+        }
+      );
+      return;
+    case 'session.events':
+      owners.sessions.forwardEvents(frame, current);
+      return;
+    case 'session.outcome':
+      owners.sessions.forwardOutcome(frame, current);
+      return;
+    case 'events_dropped':
+      if (current) owners.sessions.wrapperDropped(frame.dropped);
+      return;
+    case 'wakeup.request': {
+      if (!current) return;
+      const route = await readRoute(db, frame.sessionId);
+      const eligible = route && owners.wakeup.eligibility(route, ws);
+      const owner = route?.credentialSource?.userId;
+      const orgId = route?.credentialSource?.orgId;
+      const reply = (result: CloudWakeupReply) =>
+        owners.wrapper.send(ws, {
+          type: 'wakeup.result',
+          requestId: frame.requestId,
+          result,
+        });
+      if (
+        !route ||
+        route.state !== 'ready' ||
+        route.spec.kiloSessionId !== frame.kiloSessionId ||
+        !eligible ||
+        orgId == null ||
+        owner === undefined
+      ) {
+        logControlDiagnostic('cloud_wakeup_rejected', {
+          sessionId: frame.sessionId,
+          reason: 'ineligible_route',
+        });
+        reply({ ok: false, error: 'Cloud wakeups are unavailable for this chat.' });
+        return;
+      }
+      platform.waitUntil(
+        (async () => {
+          try {
+            const scope = {
+              sandboxId: platform.sandboxId,
+              kiloSessionId: frame.kiloSessionId,
+              directory: route.spec.directory,
+              capability: eligible,
+            };
+            const sessionPeer = owners.sessions.peer(owner, frame.sessionId);
+            if (!sessionPeer) throw new Error('Session unavailable');
+            if (!sessionPeer.changeWakeup) {
+              logControlDiagnostic('cloud_wakeup_rejected', {
+                sessionId: frame.sessionId,
+                reason: 'unsupported_session_peer',
+              });
+              reply({ ok: false, error: 'The session does not support Cloud wakeups.' });
+              return;
+            }
+            const result = await sessionPeer.changeWakeup(frame.command, scope);
+            if (result.ok && result.wakeup.state === 'pending') {
+              await platform.enqueue(async () => {
+                owners.wakeup.add(frame.sessionId, orgId, result.wakeup);
+                await platform.reschedule();
+              });
+            }
+            reply(result);
+          } catch {
+            logControlDiagnostic(
+              'cloud_wakeup_request_failed',
+              { sessionId: frame.sessionId, action: frame.command.action },
+              'warn'
+            );
+            reply({ ok: false, error: 'Could not confirm the Cloud wakeup.' });
+          }
+        })()
+      );
+      return;
+    }
+    case 'history.recent':
+      if (current)
+        platform.waitUntil(
+          serveRecentHistory({
+            frame,
+            readRoute: sessionId => readRoute(db, sessionId),
+            readRecent: route => workspaceHistoryReader(platform, ws).readRecent(route),
+            send: result => owners.wrapper.send(ws, result),
+          })
+        );
+      return;
+    case 'transfer.grant':
+      if (current && attachment.transferGrants === true)
+        void readCloudAgentNextSecret(platform.env(), 'NEXTAUTH_SECRET', platform).then(
+          signingSecret =>
+            serveTransferGrant({
+              frame,
+              sandboxId: platform.sandboxId,
+              state: currentState,
+              signingSecret,
+              send: result => owners.wrapper.send(ws, result),
+            }),
+          () =>
+            serveTransferGrant({
+              frame,
+              sandboxId: platform.sandboxId,
+              state: currentState,
+              signingSecret: null,
+              send: result => owners.wrapper.send(ws, result),
+            })
+        );
+      return;
+    case 'history.page':
+      // Off the serial queue: a Session DO read must not hold other frames.
+      if (current)
+        platform.waitUntil(
+          serveHistoryPage({
+            frame,
+            readRoute: sessionId => readRoute(db, sessionId),
+            authorizeWorkspaceSession: (route, target) =>
+              withTimeout(
+                workspaceHistoryReader(platform, ws).authorize(route, target),
+                10_000,
+                'Workspace history authorization timed out'
+              ),
+            session: async sessionId => {
+              const owner = await owners.sessions.owner();
+              return owner === null ? null : owners.sessions.peer(owner, sessionId);
+            },
+            send: result => owners.wrapper.send(ws, result),
+          })
+        );
+      return;
+    default:
+      return;
+  }
+}
+
+/**
+ * Binds a hello the provider validated off the queue, unless its socket, the allocation or the
+ * provider changed meanwhile; call it on the serial queue.
+ */
+async function finishWrapperHello(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: FrameDatabase,
+  owners: FrameOwners,
+  ws: WebSocket,
+  admission: ProviderHelloAdmission,
+  decision: ProviderHelloDecision
+): Promise<void> {
+  const { frame, credential } = admission;
+  const attachment = owners.wrapper.attachment(ws);
+  if (ws.readyState !== WebSocket.OPEN || attachment?.connectionId !== undefined) return;
+  if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
+    owners.wrapper.expireUnbound(Date.now());
+    await platform.reschedule();
+    return;
+  }
+  const admittedAllocation = await owners.allocation.read();
+  if (
+    owners.provider.adapter() !== admission.provider ||
+    admittedAllocation.providerRef !== admission.providerRef ||
+    admittedAllocation.connectionId !== admission.connectionId ||
+    attachment?.credential !== credential ||
+    attachment?.helloDeadlineAt !== admission.deadlineAt ||
+    !(await validateAllocationCredential(
+      platform,
+      owners,
+      frame.allocationId,
+      credential,
+      attachment?.runtimeHarness
+    ))
+  ) {
+    ws.close(1008, 'Provider admission changed');
+    return;
+  }
+  if (decision.kind === 'stop') {
+    ws.close(1008, 'Provider launch validation failed');
+    if (
+      decision.reason === 'sandbox_lost' &&
+      (await owners.launch.failPendingRestore(admittedAllocation, 'transient'))
+    )
+      return;
+    await platform.dispatch({ type: 'provider-failed', at: Date.now(), reason: decision.reason });
+    return;
+  }
+  if (decision.kind === 'retry') {
+    ws.close(1013, 'Provider validation is temporarily unavailable');
+    return;
+  }
+  const disk = readWorkspaceSnapshotAllocation(db);
+  if (
+    disk?.allocationId === frame.allocationId &&
+    disk.restore !== undefined &&
+    (frame.workspaceSnapshots !== true ||
+      (disk.restore.confirmation === 'hello' &&
+        (disk.restore.retryAfterStop || frame.snapshotRestoreConfirmed !== true)))
+  ) {
+    logControlDiagnostic('workspace_snapshot_capability', {
+      sandboxId: platform.sandboxId,
+      workspaceId: disk.owner.workspaceId,
+      allocationId: frame.allocationId,
+      wrapperId: frame.wrapperId,
+      advertised: frame.workspaceSnapshots === true,
+      accepted: false,
+      reason: 'restore_requires_capability',
+    });
+    owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
+    ws.close(1008, 'Workspace snapshot capability required');
+    if (disk.restore.retryAfterStop) {
+      await owners.launch.failPendingRestore(admittedAllocation, 'transient');
+      return;
+    }
+    platform.waitUntil(owners.launch.failSnapshotStart(frame.allocationId, 'unsupported'));
+    return;
+  }
+  if (!acceptRuntimeContract(storage.kv, frame.allocationId, attachment?.runtimeCapability)) {
+    owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
+    ws.close(1008, 'Runtime contract mismatch');
+    return;
+  }
+  if (
+    disk?.allocationId === frame.allocationId &&
+    disk.restore?.confirmation === 'hello' &&
+    !disk.restore.confirmed
+  ) {
+    writeWorkspaceSnapshotAllocation(db, {
+      ...disk,
+      restore: { ...disk.restore, confirmed: true },
+      recovery: undefined,
+    });
+    logControlDiagnostic('workspace_snapshot_restore', {
+      sandboxId: platform.sandboxId,
+      workspaceId: disk.owner.workspaceId,
+      allocationId: frame.allocationId,
+      sourceAllocationId: disk.restore.sourceAllocationId,
+      reason: 'confirmed',
+    });
+  }
+  const connectionId = owners.wrapper.bind(
+    ws,
+    {
+      credential,
+      allocationId: frame.allocationId,
+      wrapperId: frame.wrapperId,
+      ...(attachment?.runtimeCapability ? { runtimeCapability: attachment.runtimeCapability } : {}),
+      ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
+      ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+      ...(frame.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
+      ...(frame.installsSkillsSh ? { installsSkillsSh: true } : {}),
+      ...(frame.startCommands ? { startCommands: true } : {}),
+      ...(frame.worktreeGit ? { worktreeGit: true } : {}),
+      ...(frame.transferGrants ? { transferGrants: true } : {}),
+      ...(frame.previewTunnel ? { previewTunnel: true } : {}),
+      ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
+      ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
+      ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
+      ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
+      ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
+      ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
+      ...runtimeHarnessField(attachment?.runtimeHarness),
+    },
+    platform.env().RUNTIME_HANDLE_ISSUER === 'uts',
+    other => owners.pending.disconnect(other)
+  );
+  owners.pending.keepUploadsOn(ws);
+  logControlDiagnostic('workspace_snapshot_capability', {
+    sandboxId: platform.sandboxId,
+    workspaceId: disk?.owner.workspaceId,
+    allocationId: frame.allocationId,
+    wrapperId: frame.wrapperId,
+    connectionId,
+    advertised: frame.workspaceSnapshots === true,
+    accepted: frame.workspaceSnapshots === true,
+    reason: frame.workspaceSnapshots === true ? 'accepted' : 'not_advertised',
+  });
+  // Welcome first, then route effects: a re-prepared route resends
+  // `session.prepare`, which must not arrive before the welcome.
+  owners.wrapper.send(ws, {
+    type: 'welcome',
+    protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+    ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
+    ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
+    ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
+    ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
+    ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
+  });
+  if (frame.processes !== undefined) {
+    const reconciliation = reconcileSandboxProcesses(
+      db,
+      frame.processes,
+      Date.now(),
+      frame.allocationId
+    );
+    if (
+      reconciliation.adopted.length > 0 ||
+      reconciliation.lost.length > 0 ||
+      reconciliation.exited.length > 0
+    ) {
+      logControlDiagnostic('sandbox_v1_inventory_reconciled', {
+        sandboxId: platform.sandboxId,
+        adopted: reconciliation.adopted.length,
+        lost: reconciliation.lost.length,
+        exited: reconciliation.exited.length,
+        source: 'hello',
+      });
+    }
+  }
+  writeRuntimeIdentity(storage.kv, frame.allocationId, {
+    kiloCliVersion: attachment?.kiloCliVersion ?? null,
+    wrapperVersion: attachment?.wrapperVersion ?? null,
+  });
+  await platform.dispatch({
+    type: 'hello-accepted',
+    at: Date.now(),
+    allocationId: frame.allocationId,
+    connectionId,
+    wrapperId: frame.wrapperId,
+  });
+  if (requiresSandboxV1(db) && liveSandboxProcesses(db).length > 0)
+    await owners.allocation.touch(Date.now());
+  // Only after the connection is committed may the DO send frames that can
+  // produce an immediate reply (a signal can exit the process).
+  owners.processes.reconcileWorkspaceProcessSignals(await owners.allocation.read());
+  await confirmRepositoryLaunch(storage, frame.allocationId);
+  const provider = owners.provider.adapter();
+  if (admittedAllocation.providerRef !== null && provider.confirmAdmission) {
+    platform.waitUntil(
+      provider.confirmAdmission(admittedAllocation.providerRef).catch(() => {
+        logControlDiagnostic(
+          'provider_admission_cleanup_failed',
+          { sandboxId: platform.sandboxId, allocationId: frame.allocationId },
+          'warn'
+        );
+      })
+    );
+  }
+  return;
+}
+
+async function readWrapperBillingBlock(
+  owners: Pick<FrameOwners, 'provider'>,
+  state: AllocationState
+): Promise<boolean> {
+  return (await owners.provider.adapter().isBillingBlocked?.(state.providerRef)) ?? false;
+}
+
+/**
+ * Bounds the stored-policy read inside the wrapper's heartbeat
+ * acknowledgement deadline. The read runs on the serial queue, so a read that
+ * outlived the deadline would hold back the acknowledgement the wrapper
+ * watchdog waits for and reconnect a healthy socket. Half the deadline leaves
+ * room for the queued acknowledgement itself; a timed-out read stays
+ * non-enforcing and is retried on the next cadence.
+ */
+function billingReadTimeoutMs(env: Env): number {
+  const timers = resolveControlPlaneTimers(env as unknown as Record<string, string | undefined>);
+  return Math.max(
+    1,
+    Math.min(
+      timers.sandbox.providerStopAttemptMs,
+      Math.floor(timers.wrapper.heartbeatAckTimeoutMs / 2)
+    )
+  );
+}
+
+async function captureCommandFailureNote(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: FrameDatabase,
+  sessionId: string,
+  failures: readonly ControlPlaneCommandFailure[] | undefined
+): Promise<void> {
+  if (failures === undefined || failures.length === 0) return;
+  const route = await readRoute(db, sessionId);
+  if (route === null) return;
+  if (!(await storeCommandFailureNote(storage, sessionId, route.attemptId, failures))) return;
+  for (const failure of failures) {
+    logControlDiagnostic('command_failure_noted', {
+      sandboxId: platform.sandboxId,
+      sessionId,
+      kind: failure.kind,
+      index: failure.index,
+      exitCode: failure.exitCode,
+      terminationReason: failure.terminationReason,
+      elapsedMs: failure.elapsedMs,
+      ...commandFailureDiagnostic(failure),
+    });
+  }
+}
+
+/** Each wrapper socket's history reader; its discovery cache must never serve another socket. */
+const workspaceHistoryReaders = new WeakMap<
+  WebSocket,
+  ReturnType<typeof createWorkspaceHistoryReader>
+>();
+
+function workspaceHistoryReader(platform: Platform, ws: WebSocket) {
+  let reader = workspaceHistoryReaders.get(ws);
+  if (!reader) {
+    reader = createWorkspaceHistoryReader((route, target) =>
+      readWorkspaceHistorySessions(getPgDb(platform.env()), route, target)
+    );
+    workspaceHistoryReaders.set(ws, reader);
+  }
+  return reader;
+}
+
 export class SandboxControlV2 extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
@@ -862,6 +1752,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private readonly platform: Platform;
   private readonly io: WorkspaceIo;
   private readonly processes: WorkspaceProcesses;
+  /** The owners plus the process and file APIs, which are built from the owners. */
+  private readonly frameOwners: FrameOwners;
   private readonly initialized: Promise<void>;
   private readonly operations: { tail: Promise<unknown> } = { tail: Promise.resolve() };
   private provider: ProviderAdapter;
@@ -915,10 +1807,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
   private readonly credentialRenewalRetryAt: CredentialRenewalRetries = new Map();
   private readyRuntimeRetryFlight: string | null = null;
-  private readonly workspaceHistoryReaders = new WeakMap<
-    WebSocket,
-    ReturnType<typeof createWorkspaceHistoryReader>
-  >();
   /**
    * Notification factory for the V2 Session DO. The default resolves the
    * `ownerId:sessionId` name through the shared binding accessor; tests inject a
@@ -998,6 +1886,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
       clearLastFrame: (state: AllocationState) =>
         this.writeAllocation({ ...state, lastFrameAt: null }, state),
+      touch: (at: number) => this.touchActivity(at),
       /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
       touchWorkspace: (allocationId: string | null) => this.touchWorkspaceActivity(allocationId),
     },
@@ -1005,6 +1894,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     routes: {
       dispatch: (frame: ControlPlaneWrapperFrame, expectedAllocationId?: string) =>
         this.dispatchToWrapper(frame, expectedAllocationId),
+      context: (state: AllocationState) => this.routeContext(state),
+    },
+    credentials: {
+      ensureCurrent: (sessionId: string, state: AllocationState) =>
+        this.ensureRouteCredentialsCurrent(sessionId, state),
     },
     pending: createPendingRequests(
       () => this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS
@@ -1047,6 +1941,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }),
     launch: {
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
+      failPendingRestore: (state: AllocationState, reason: SnapshotStartFailureReason) =>
+        this.failPendingWorkspaceRestore(state, reason),
+      failSnapshotStart: (allocationId: string, reason: WorkspaceSnapshotFailureReason) =>
+        this.failWorkspaceSnapshotStart(
+          allocationId,
+          reason,
+          workspaceSnapshotFailureDetail(reason)
+        ),
     },
     stop: createWorkspaceStopState(this.ctx.storage),
     prepare: createWorkspacePrepareState(this.db),
@@ -1059,6 +1961,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     wakeup: {
       earlyCapture: () => this.wakeupPolicy().read(Date.now()).earlyCapture,
       snapshotIdleMs: () => this.snapshotIdleForWakeup(),
+      eligibility: (route: RouteRecord, socket: WebSocket) => this.wakeupEligibility(route, socket),
+      add: (sessionId: string, orgId: string, wakeup: CloudWakeup) =>
+        this.wakeupPolicy().add(sessionId, orgId, wakeup),
     },
   };
 
@@ -1071,7 +1976,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       waitUntil: work => this.ctx.waitUntil(work),
       enqueue: task => this.enqueue(task),
       dispatch: event => this.applyEvent(event),
-      reschedule: async () => this.armAlarm(await this.readAllocation()),
+      reschedule: async state => this.armAlarm(state ?? (await this.readAllocation())),
       armBy: at => this.armAlarmBy(at),
     };
     this.io = new WorkspaceIo(this.platform, this.db, this.owners);
@@ -1079,6 +1984,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...this.owners,
       io: this.io,
     });
+    this.frameOwners = { ...this.owners, io: this.io, processes: this.processes };
     this.provider = this.providerFor(defaultPin(this.sandboxId, 'cloudflare-containers'));
     this.initialized = ctx.blockConcurrencyWhile(() => this.initializeStorage());
     ctx.waitUntil(this.initialized.then(() => this.reconcileProviderLaunch()));
@@ -2794,20 +3700,32 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // not an in-memory field that a hibernation clears.
     if (
       this.owners.wrapper.bound(await this.readAllocation()) === ws &&
-      this.handleSandboxDataFrame(ws, message)
+      handleSandboxDataFrame(this.db, this.frameOwners, ws, message)
     )
       return;
     // Resolve an outstanding control request before the serial queue so the
     // queued request that awaits it cannot block its own reply.
     resolveControlReply(this.owners.pending, ws, message);
-    const admission = await this.enqueue(() => this.handleFrame(ws, message));
+    const admission = await this.enqueue(() =>
+      handleWrapperFrame(this.platform, this.ctx.storage, this.db, this.frameOwners, ws, message)
+    );
     if (!admission) return;
     try {
       const decision = await validateProviderHello(
         admission,
         this.sandboxTimers().providerStopAttemptMs
       );
-      await this.enqueue(() => this.finishHello(ws, admission, decision));
+      await this.enqueue(() =>
+        finishWrapperHello(
+          this.platform,
+          this.ctx.storage,
+          this.db,
+          this.frameOwners,
+          ws,
+          admission,
+          decision
+        )
+      );
     } finally {
       this.owners.wrapper.releaseHello(ws);
     }
@@ -3994,29 +4912,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(spec.roots === undefined ? {} : { roots: spec.roots }),
       kilo: payload.kilo,
     };
-  }
-
-  private async captureCommandFailureNote(
-    sessionId: string,
-    failures: readonly ControlPlaneCommandFailure[] | undefined
-  ): Promise<void> {
-    if (failures === undefined || failures.length === 0) return;
-    const route = await readRoute(this.db, sessionId);
-    if (route === null) return;
-    if (!(await storeCommandFailureNote(this.ctx.storage, sessionId, route.attemptId, failures)))
-      return;
-    for (const failure of failures) {
-      logControlDiagnostic('command_failure_noted', {
-        sandboxId: this.sandboxId,
-        sessionId,
-        kind: failure.kind,
-        index: failure.index,
-        exitCode: failure.exitCode,
-        terminationReason: failure.terminationReason,
-        elapsedMs: failure.elapsedMs,
-        ...commandFailureDiagnostic(failure),
-      });
-    }
   }
 
   private async runDeliver(
@@ -7553,755 +8448,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.enqueue(() => this.applyEvent(event));
   }
 
-  private async readWrapperBillingBlock(state: AllocationState): Promise<boolean> {
-    return (await this.provider.isBillingBlocked?.(state.providerRef)) ?? false;
-  }
-
-  private async finishHello(
-    ws: WebSocket,
-    admission: ProviderHelloAdmission,
-    decision: ProviderHelloDecision
-  ): Promise<void> {
-    const { frame, credential } = admission;
-    const attachment = this.owners.wrapper.attachment(ws);
-    if (ws.readyState !== WebSocket.OPEN || attachment?.connectionId !== undefined) return;
-    if (admission.deadlineAt !== undefined && admission.deadlineAt <= Date.now()) {
-      this.owners.wrapper.expireUnbound(Date.now());
-      await this.armAlarm(await this.readAllocation());
-      return;
-    }
-    const admittedAllocation = await this.readAllocation();
-    if (
-      this.provider !== admission.provider ||
-      admittedAllocation.providerRef !== admission.providerRef ||
-      admittedAllocation.connectionId !== admission.connectionId ||
-      attachment?.credential !== credential ||
-      attachment?.helloDeadlineAt !== admission.deadlineAt ||
-      !(await validateAllocationCredential(
-        this.platform,
-        this.owners,
-        frame.allocationId,
-        credential,
-        attachment?.runtimeHarness
-      ))
-    ) {
-      ws.close(1008, 'Provider admission changed');
-      return;
-    }
-    if (decision.kind === 'stop') {
-      ws.close(1008, 'Provider launch validation failed');
-      if (
-        decision.reason === 'sandbox_lost' &&
-        (await this.failPendingWorkspaceRestore(admittedAllocation, 'transient'))
-      )
-        return;
-      await this.applyEvent({ type: 'provider-failed', at: Date.now(), reason: decision.reason });
-      return;
-    }
-    if (decision.kind === 'retry') {
-      ws.close(1013, 'Provider validation is temporarily unavailable');
-      return;
-    }
-    const disk = readWorkspaceSnapshotAllocation(this.db);
-    if (
-      disk?.allocationId === frame.allocationId &&
-      disk.restore !== undefined &&
-      (frame.workspaceSnapshots !== true ||
-        (disk.restore.confirmation === 'hello' &&
-          (disk.restore.retryAfterStop || frame.snapshotRestoreConfirmed !== true)))
-    ) {
-      logControlDiagnostic('workspace_snapshot_capability', {
-        sandboxId: this.sandboxId,
-        workspaceId: disk.owner.workspaceId,
-        allocationId: frame.allocationId,
-        wrapperId: frame.wrapperId,
-        advertised: frame.workspaceSnapshots === true,
-        accepted: false,
-        reason: 'restore_requires_capability',
-      });
-      this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
-      ws.close(1008, 'Workspace snapshot capability required');
-      if (disk.restore.retryAfterStop) {
-        await this.failPendingWorkspaceRestore(admittedAllocation, 'transient');
-        return;
-      }
-      this.ctx.waitUntil(
-        this.failWorkspaceSnapshotStart(
-          frame.allocationId,
-          'unsupported',
-          workspaceSnapshotFailureDetail('unsupported')
-        )
-      );
-      return;
-    }
-    if (
-      !acceptRuntimeContract(this.ctx.storage.kv, frame.allocationId, attachment?.runtimeCapability)
-    ) {
-      this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
-      ws.close(1008, 'Runtime contract mismatch');
-      return;
-    }
-    if (
-      disk?.allocationId === frame.allocationId &&
-      disk.restore?.confirmation === 'hello' &&
-      !disk.restore.confirmed
-    ) {
-      writeWorkspaceSnapshotAllocation(this.db, {
-        ...disk,
-        restore: { ...disk.restore, confirmed: true },
-        recovery: undefined,
-      });
-      logControlDiagnostic('workspace_snapshot_restore', {
-        sandboxId: this.sandboxId,
-        workspaceId: disk.owner.workspaceId,
-        allocationId: frame.allocationId,
-        sourceAllocationId: disk.restore.sourceAllocationId,
-        reason: 'confirmed',
-      });
-    }
-    const connectionId = this.owners.wrapper.bind(
-      ws,
-      {
-        credential,
-        allocationId: frame.allocationId,
-        wrapperId: frame.wrapperId,
-        ...(attachment?.runtimeCapability
-          ? { runtimeCapability: attachment.runtimeCapability }
-          : {}),
-        ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
-        ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
-        ...(frame.redactsNamedSecrets ? { redactsNamedSecrets: true } : {}),
-        ...(frame.installsSkillsSh ? { installsSkillsSh: true } : {}),
-        ...(frame.startCommands ? { startCommands: true } : {}),
-        ...(frame.worktreeGit ? { worktreeGit: true } : {}),
-        ...(frame.transferGrants ? { transferGrants: true } : {}),
-        ...(frame.previewTunnel ? { previewTunnel: true } : {}),
-        ...(frame.supportsGitSigning ? { supportsGitSigning: true } : {}),
-        ...(attachment?.workspaceConfiguration ? { workspaceConfiguration: true } : {}),
-        ...(attachment?.runtimeInstructions ? { runtimeInstructions: true } : {}),
-        ...(attachment?.runtimeWebSearch ? { runtimeWebSearch: true } : {}),
-        ...(attachment?.reviewPublication ? { reviewPublication: true } : {}),
-        ...(attachment?.cloudWakeups ? { cloudWakeups: true } : {}),
-        ...runtimeHarnessField(attachment?.runtimeHarness),
-      },
-      this.env.RUNTIME_HANDLE_ISSUER === 'uts',
-      other => this.owners.pending.disconnect(other)
-    );
-    this.owners.pending.keepUploadsOn(ws);
-    logControlDiagnostic('workspace_snapshot_capability', {
-      sandboxId: this.sandboxId,
-      workspaceId: disk?.owner.workspaceId,
-      allocationId: frame.allocationId,
-      wrapperId: frame.wrapperId,
-      connectionId,
-      advertised: frame.workspaceSnapshots === true,
-      accepted: frame.workspaceSnapshots === true,
-      reason: frame.workspaceSnapshots === true ? 'accepted' : 'not_advertised',
-    });
-    // Welcome first, then route effects: a re-prepared route resends
-    // `session.prepare`, which must not arrive before the welcome.
-    this.owners.wrapper.send(ws, {
-      type: 'welcome',
-      protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
-      ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
-      ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
-      ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
-      ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
-      ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
-    });
-    if (frame.processes !== undefined) {
-      const reconciliation = reconcileSandboxProcesses(
-        this.db,
-        frame.processes,
-        Date.now(),
-        frame.allocationId
-      );
-      if (
-        reconciliation.adopted.length > 0 ||
-        reconciliation.lost.length > 0 ||
-        reconciliation.exited.length > 0
-      ) {
-        logControlDiagnostic('sandbox_v1_inventory_reconciled', {
-          sandboxId: this.sandboxId,
-          adopted: reconciliation.adopted.length,
-          lost: reconciliation.lost.length,
-          exited: reconciliation.exited.length,
-          source: 'hello',
-        });
-      }
-    }
-    writeRuntimeIdentity(this.ctx.storage.kv, frame.allocationId, {
-      kiloCliVersion: attachment?.kiloCliVersion ?? null,
-      wrapperVersion: attachment?.wrapperVersion ?? null,
-    });
-    await this.applyEvent({
-      type: 'hello-accepted',
-      at: Date.now(),
-      allocationId: frame.allocationId,
-      connectionId,
-      wrapperId: frame.wrapperId,
-    });
-    if (requiresSandboxV1(this.db) && liveSandboxProcesses(this.db).length > 0)
-      await this.touchActivity(Date.now());
-    // Only after the connection is committed may the DO send frames that can
-    // produce an immediate reply (a signal can exit the process).
-    this.processes.reconcileWorkspaceProcessSignals(await this.readAllocation());
-    await confirmRepositoryLaunch(this.ctx.storage, frame.allocationId);
-    if (admittedAllocation.providerRef !== null && this.provider.confirmAdmission) {
-      this.ctx.waitUntil(
-        this.provider.confirmAdmission(admittedAllocation.providerRef).catch(() => {
-          logControlDiagnostic(
-            'provider_admission_cleanup_failed',
-            { sandboxId: this.sandboxId, allocationId: frame.allocationId },
-            'warn'
-          );
-        })
-      );
-    }
-    return;
-  }
-
-  private async handleFrame(
-    ws: WebSocket,
-    message: string | ArrayBuffer
-  ): Promise<ProviderHelloAdmission | void> {
-    if (ws.readyState !== WebSocket.OPEN) return;
-    const deadline = this.owners.wrapper.attachment(ws)?.helloDeadlineAt;
-    if (deadline !== undefined && deadline <= Date.now()) {
-      this.owners.wrapper.expireUnbound(Date.now());
-      await this.armAlarm(await this.readAllocation());
-      return;
-    }
-    let parsedMessage: unknown;
-    try {
-      const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-      parsedMessage = JSON.parse(text);
-    } catch {
-      return;
-    }
-    if (isLegacyWrapperFrame(parsedMessage)) {
-      ws.close(1008, 'Unsupported protocol');
-      return;
-    }
-    if (
-      isRecord(parsedMessage) &&
-      parsedMessage.type === 'hello' &&
-      parsedMessage.protocolVersion !== CONTROL_PLANE_PROTOCOL_VERSION
-    ) {
-      this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'unsupported_protocol_version' });
-      ws.close(1008, 'Unsupported protocol');
-      return;
-    }
-    const result = controlPlaneWrapperFrameSchema.safeParse(parsedMessage);
-    if (!result.success) return;
-    const frame = result.data;
-    const attachment = this.owners.wrapper.attachment(ws);
-
-    if (frame.type === 'hello') {
-      if (attachment?.connectionId !== undefined || this.owners.wrapper.helloPending(ws)) return;
-      const credential = typeof attachment?.credential === 'string' ? attachment.credential : null;
-      const accepted = await validateAllocationCredential(
-        this.platform,
-        this.owners,
-        frame.allocationId,
-        credential,
-        attachment?.runtimeHarness
-      );
-      if (!accepted) {
-        this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
-        ws.close(1008, 'shutdown');
-        return;
-      }
-      if (requiresSandboxV1(this.db) && frame.sandboxV1 !== true) {
-        if (readWorkspaceSpec(this.db)?.desiredState === 'preparing')
-          markWorkspacePrepareFailed(this.db, { error: 'sandbox_runtime_outdated' });
-        logControlDiagnostic(
-          'sandbox_v1_runtime_outdated',
-          { sandboxId: this.sandboxId, wrapperId: frame.wrapperId, reason: 'capability_missing' },
-          'warn'
-        );
-        this.owners.wrapper.send(ws, { type: 'shutdown', reason: 'sandbox_runtime_outdated' });
-        ws.close(1008, 'sandbox_runtime_outdated');
-        return;
-      }
-      const admittedAllocation = await this.readAllocation();
-      this.owners.wrapper.holdHello(ws);
-      return {
-        frame,
-        provider: this.provider,
-        providerRef: admittedAllocation.providerRef,
-        connectionId: admittedAllocation.connectionId,
-        credential,
-        deadlineAt: attachment?.helloDeadlineAt,
-      };
-    }
-
-    // Frames from an unbound or superseded socket are ignored: a heartbeat
-    // before `hello`, or a late frame from a replaced connection, cannot move
-    // the allocation.
-    if (
-      attachment?.allocationId === undefined ||
-      attachment.connectionId === undefined ||
-      attachment.wrapperId === undefined
-    ) {
-      return;
-    }
-
-    const currentState = await this.readAllocation();
-    const current = connectionMatches(
-      currentState,
-      attachment.allocationId,
-      attachment.connectionId
-    );
-    const now = Date.now();
-    if (current && now - (attachment.billingCheckedAt ?? 0) >= WRAPPER_BILLING_CHECK_MS) {
-      const blocked = await withTimeout(
-        this.readWrapperBillingBlock(currentState),
-        this.billingReadTimeoutMs(),
-        'Sandbox billing state read timed out'
-      ).catch(() => false);
-      if (blocked) {
-        await this.applyEvent({ type: 'stop-requested', at: now, reason: 'billing_blocked' });
-        this.owners.pending.disconnect(ws);
-        ws.close(4402, 'Container billing blocked');
-        return;
-      }
-      this.owners.wrapper.write(ws, { ...attachment, billingCheckedAt: now });
-    }
-
-    if (frame.type === 'heartbeat') {
-      const state = currentState;
-      if (!connectionMatches(state, attachment.allocationId, attachment.connectionId)) return;
-      const at = Date.now();
-      this.processes.reconcileWorkspaceProcessSignals(state);
-      if (frame.processes !== undefined) {
-        const reconciliation = reconcileSandboxProcesses(
-          this.db,
-          frame.processes,
-          at,
-          attachment.allocationId
-        );
-        if (reconciliation.adopted.length > 0 || reconciliation.lost.length > 0)
-          logControlDiagnostic('sandbox_v1_inventory_reconciled', {
-            sandboxId: this.sandboxId,
-            adopted: reconciliation.adopted.length,
-            lost: reconciliation.lost.length,
-            exited: reconciliation.exited.length,
-            source: 'heartbeat',
-          });
-      }
-      const processBusy = liveSandboxProcesses(this.db).length > 0;
-      await this.applyEvent({
-        type: 'heartbeat',
-        at,
-        allocationId: attachment.allocationId,
-        connectionId: attachment.connectionId,
-        active: frame.active || (requiresSandboxV1(this.db) && processBusy),
-      });
-      if (frame.active || frame.workspaceBusy === true || processBusy)
-        this.owners.snapshots.fence(frame.active ? 'active' : 'workspace_busy');
-      const disk = readWorkspaceSnapshotAllocation(this.db);
-      if (
-        !frame.active &&
-        frame.workspaceBusy !== true &&
-        !processBusy &&
-        disk?.allocationId === state.allocationId &&
-        state.connectionId !== null
-      ) {
-        writeWorkspaceSnapshotAllocation(this.db, {
-          ...disk,
-          idleConnectionId: state.connectionId,
-        });
-      }
-      await this.armAlarm(await this.readAllocation());
-      if (
-        !frame.active &&
-        frame.workspaceBusy !== true &&
-        !processBusy &&
-        state.lastActivityAt !== null &&
-        at >= state.lastActivityAt + this.sandboxIdleTimeoutMs(state)
-      ) {
-        if (requiresSandboxV1(this.db))
-          this.ctx.waitUntil(
-            startWorkspaceStop(this.platform, this.db, this.owners, { kind: 'idle' })
-          );
-        else
-          await this.applyEvent({
-            type: 'stop-requested',
-            at,
-            reason: 'sandbox_stopped',
-            trigger: 'idle-heartbeat',
-          });
-      }
-      if (
-        attachment.heartbeatAck &&
-        connectionMatches(
-          await this.readAllocation(),
-          attachment.allocationId,
-          attachment.connectionId
-        ) &&
-        ws.readyState === WebSocket.OPEN &&
-        this.owners.wrapper.attachment(ws)?.connectionId === attachment.connectionId
-      ) {
-        this.owners.wrapper.send(ws, { type: 'heartbeat_ack' });
-      }
-      return;
-    }
-
-    // Every other frame means only that the socket is alive; the heartbeat
-    // persists that liveness. Session frames also drive routes and are forwarded
-    // to the session.
-    // A superseded socket can stay open (the DO does not close it on
-    // `stopping`), so only the current connection may move a route or forward.
-    const ctx = this.routeContext(currentState);
-    switch (frame.type) {
-      case 'sandbox.result': {
-        // The process ID also correlates a start acknowledgement that arrives
-        // after the waiting RPC is gone. Only the current allocation can confirm it.
-        if (
-          current &&
-          frame.ok &&
-          currentState.allocationId !== null &&
-          typeof frame.result === 'object' &&
-          frame.result !== null &&
-          'processId' in frame.result &&
-          frame.result.processId === frame.requestId &&
-          readSandboxProcess(this.db, frame.requestId)?.allocationGeneration ===
-            currentState.allocationId
-        ) {
-          markSandboxProcessRunning(this.db, frame.requestId, currentState.allocationId);
-        }
-        if (
-          current &&
-          frame.ok &&
-          currentState.allocationId !== null &&
-          acknowledgeSandboxProcessSignal(this.db, frame.requestId, currentState.allocationId)
-        ) {
-          await this.armAlarm(currentState);
-        }
-        return;
-      }
-      case 'sandbox.process.exit': {
-        // The wrapper replays retained terminal results as soon as it sees the
-        // welcome, which can precede this DO's hello-accepted commit. An exit
-        // only mutates the process table, so a frame from the same allocation is
-        // accepted; a row from another allocation is ignored.
-        if (!current && attachment.allocationId !== currentState.allocationId) return;
-        const existing = readSandboxProcess(this.db, frame.processId);
-        if (
-          existing !== null &&
-          existing.allocationGeneration !== null &&
-          existing.allocationGeneration !== currentState.allocationId
-        )
-          return;
-        recordSandboxProcessExit(this.db, {
-          pid: frame.processId,
-          exitCode: frame.exitCode ?? null,
-          signal: frame.signal ?? null,
-          timedOut: frame.timedOut === true,
-          error: frame.error ?? null,
-          endedAt: Date.now(),
-        });
-        this.processes.acceptExit(frame);
-        if (current && existing !== null) {
-          if (!requiresSandboxV1(this.db)) await this.touchActivity(Date.now());
-          else if (existing.status !== 'exited' && workspaceMutable(this.db))
-            await this.touchWorkspaceActivity(currentState.allocationId);
-        }
-        logControlDiagnostic('sandbox_v1_process_exited', {
-          sandboxId: this.sandboxId,
-          processId: frame.processId,
-          exitCode: frame.exitCode ?? null,
-          timedOut: frame.timedOut === true,
-        });
-        return;
-      }
-      case 'session.restore_attempt': {
-        if (!current) return;
-        const route = await readRoute(this.db, frame.sessionId);
-        if (route?.state !== 'preparing') return;
-        const { type: _type, ...timings } = frame;
-        logControlDiagnostic('snapshot_restore_attempt_finished', {
-          ...timings,
-          sandboxId: this.sandboxId,
-          allocationId: currentState.allocationId,
-          attemptId: route.attemptId,
-          provider: this.currentProvider(),
-          stage: 'wrapper_restore',
-          snapshotKind: 'session',
-        });
-        return;
-      }
-      case 'session.progress':
-        await onRouteProgress(
-          ctx,
-          frame.sessionId,
-          {
-            step: frame.step,
-            ...(frame.detail === undefined ? {} : { detail: frame.detail }),
-          },
-          current
-        );
-        return;
-      case 'session.ready':
-        if (frame.workspace !== undefined || frame.reviewCheckout !== undefined) {
-          logger
-            .withFields({
-              sessionId: frame.sessionId,
-              ...(frame.workspace === undefined ? {} : { workspace: frame.workspace }),
-              ...(frame.reviewCheckout ?? {}),
-            })
-            .info('Control-plane workspace ready');
-        }
-        // Reconcile credentials for an adopted route that missed a fanout before
-        // it is published ready. This handler already runs on the serial queue,
-        // so a rotation cannot land between the resend and the transition.
-        if (current) {
-          await this.ensureRouteCredentialsCurrent(frame.sessionId, currentState);
-          await this.captureCommandFailureNote(frame.sessionId, frame.commandFailures);
-          markWorkspaceSnapshotPrepared(
-            this.db,
-            currentState.allocationId,
-            await readRoute(this.db, frame.sessionId)
-          );
-        }
-        await onRouteReady(ctx, frame.sessionId, current, frame.reviewCheckout);
-        return;
-      case 'workspace.capture':
-        // Legacy template capture cannot create private session checkpoints.
-        if (current) {
-          this.owners.wrapper.send(ws, {
-            type: 'workspace.captured',
-            sessionId: frame.sessionId,
-            ok: false,
-          });
-        }
-        return;
-      case 'session.failed':
-        logger
-          .withFields({
-            sessionId: frame.sessionId,
-            step: frame.step ?? 'unknown',
-            reason: frame.reason,
-            ...(frame.subtype === undefined ? {} : { subtype: frame.subtype }),
-            ...(frame.reviewCheckout ?? {}),
-          })
-          .warn('Control-plane prepare failed');
-        if (frame.reason === 'workspace_setup_failed' && frame.step === 'restore') {
-          if (!current) return;
-          const route = await readRoute(this.db, frame.sessionId);
-          const disk = readWorkspaceSnapshotAllocation(this.db);
-          if (
-            route?.state === 'preparing' &&
-            currentState.allocationId !== null &&
-            disk?.allocationId === currentState.allocationId &&
-            disk.restore !== undefined
-          ) {
-            // A wrapper-side tail failure is permanent: the descriptor is kept
-            // for an explicit "Start fresh" and this attempt never relaunches
-            // from an image.
-            writeWorkspaceSnapshotAllocation(this.db, {
-              ...disk,
-              recovery: {
-                allocationId: currentState.allocationId,
-                reason: 'workspace_wrapper_failed',
-                failedAt: Date.now(),
-              },
-            });
-            if (current) {
-              // A retained disk has no capture time; an older descriptor is not its source.
-              const capturedAt =
-                disk.restore.retained === true
-                  ? undefined
-                  : readWorkspaceSnapshot(this.db, disk.owner.workspaceId)?.capturedAt;
-              await notifyPreparingRoutes(ctx, {
-                step: 'restore',
-                detail: `Could not restore the workspace snapshot. ${
-                  capturedAt === undefined
-                    ? 'Start fresh to discard it and start again.'
-                    : `Start fresh discards changes since ${new Date(capturedAt).toISOString()}.`
-                }`,
-              });
-            }
-            // The wrapper's HEAD read can time out inside the restore step. Keep
-            // its specific cause through this handler; the recovery record and
-            // the "Start fresh" behavior stay unchanged.
-            await onRouteFailed(
-              ctx,
-              frame.sessionId,
-              'workspace_setup_failed',
-              frame.subtype === 'commit_read_timeout'
-                ? 'commit_read_timeout'
-                : 'workspace_snapshot_start_failed',
-              current,
-              frame.reviewCheckout,
-              undefined,
-              {
-                ...(frame.step === undefined ? {} : { step: frame.step }),
-                ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
-              }
-            );
-            return;
-          }
-        }
-        await onRouteFailed(
-          ctx,
-          frame.sessionId,
-          frame.reason,
-          frame.subtype,
-          current,
-          frame.reviewCheckout,
-          frame.remoteBranchRefCount,
-          {
-            ...(frame.step === undefined ? {} : { step: frame.step }),
-            ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
-          }
-        );
-        return;
-      case 'session.events':
-        this.owners.sessions.forwardEvents(frame, current);
-        return;
-      case 'session.outcome':
-        this.owners.sessions.forwardOutcome(frame, current);
-        return;
-      case 'events_dropped':
-        if (current) this.owners.sessions.wrapperDropped(frame.dropped);
-        return;
-      case 'wakeup.request': {
-        if (!current) return;
-        const route = await readRoute(this.db, frame.sessionId);
-        const eligible = route && this.wakeupEligibility(route, ws);
-        const owner = route?.credentialSource?.userId;
-        const orgId = route?.credentialSource?.orgId;
-        const reply = (result: CloudWakeupReply) =>
-          this.owners.wrapper.send(ws, {
-            type: 'wakeup.result',
-            requestId: frame.requestId,
-            result,
-          });
-        if (
-          !route ||
-          route.state !== 'ready' ||
-          route.spec.kiloSessionId !== frame.kiloSessionId ||
-          !eligible ||
-          orgId == null ||
-          owner === undefined
-        ) {
-          logControlDiagnostic('cloud_wakeup_rejected', {
-            sessionId: frame.sessionId,
-            reason: 'ineligible_route',
-          });
-          reply({ ok: false, error: 'Cloud wakeups are unavailable for this chat.' });
-          return;
-        }
-        this.ctx.waitUntil(
-          (async () => {
-            try {
-              const scope = {
-                sandboxId: this.sandboxId,
-                kiloSessionId: frame.kiloSessionId,
-                directory: route.spec.directory,
-                capability: eligible,
-              };
-              const sessionPeer = this.sessionPeerFor(owner, frame.sessionId);
-              if (!sessionPeer) throw new Error('Session unavailable');
-              if (!sessionPeer.changeWakeup) {
-                logControlDiagnostic('cloud_wakeup_rejected', {
-                  sessionId: frame.sessionId,
-                  reason: 'unsupported_session_peer',
-                });
-                reply({ ok: false, error: 'The session does not support Cloud wakeups.' });
-                return;
-              }
-              const result = await sessionPeer.changeWakeup(frame.command, scope);
-              if (result.ok && result.wakeup.state === 'pending') {
-                await this.enqueue(async () => {
-                  this.wakeupPolicy().add(frame.sessionId, orgId, result.wakeup);
-                  await this.armAlarm(await this.readAllocation());
-                });
-              }
-              reply(result);
-            } catch {
-              logControlDiagnostic(
-                'cloud_wakeup_request_failed',
-                { sessionId: frame.sessionId, action: frame.command.action },
-                'warn'
-              );
-              reply({ ok: false, error: 'Could not confirm the Cloud wakeup.' });
-            }
-          })()
-        );
-        return;
-      }
-      case 'history.recent':
-        if (current)
-          this.ctx.waitUntil(
-            serveRecentHistory({
-              frame,
-              readRoute: sessionId => readRoute(this.db, sessionId),
-              readRecent: route => this.workspaceHistoryReader(ws).readRecent(route),
-              send: result => this.owners.wrapper.send(ws, result),
-            })
-          );
-        return;
-      case 'transfer.grant':
-        if (current && attachment.transferGrants === true)
-          void readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx).then(
-            signingSecret =>
-              serveTransferGrant({
-                frame,
-                sandboxId: this.sandboxId,
-                state: currentState,
-                signingSecret,
-                send: result => this.owners.wrapper.send(ws, result),
-              }),
-            () =>
-              serveTransferGrant({
-                frame,
-                sandboxId: this.sandboxId,
-                state: currentState,
-                signingSecret: null,
-                send: result => this.owners.wrapper.send(ws, result),
-              })
-          );
-        return;
-      case 'history.page':
-        // Off the serial queue: a Session DO read must not hold other frames.
-        if (current)
-          this.ctx.waitUntil(
-            serveHistoryPage({
-              frame,
-              readRoute: sessionId => readRoute(this.db, sessionId),
-              authorizeWorkspaceSession: (route, target) =>
-                withTimeout(
-                  this.workspaceHistoryReader(ws).authorize(route, target),
-                  10_000,
-                  'Workspace history authorization timed out'
-                ),
-              session: async sessionId => {
-                const owner = await this.owners.sessions.owner();
-                return owner === null ? null : this.sessionPeerFor(owner, sessionId);
-              },
-              send: result => this.owners.wrapper.send(ws, result),
-            })
-          );
-        return;
-      default:
-        return;
-    }
-  }
-
-  private workspaceHistoryReader(ws: WebSocket) {
-    let reader = this.workspaceHistoryReaders.get(ws);
-    if (!reader) {
-      reader = createWorkspaceHistoryReader((route, target) =>
-        readWorkspaceHistorySessions(getPgDb(this.env), route, target)
-      );
-      this.workspaceHistoryReaders.set(ws, reader);
-    }
-    return reader;
-  }
-
   private async wrapperLaunchEnv(
     credential: string,
     allocationId: string,
@@ -8789,27 +8935,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.timerOverrides?.workspaceSnapshotIdleMs ?? WORKSPACE_SNAPSHOT_IDLE_MS;
   }
 
-  /**
-   * Bounds the stored-policy read inside the wrapper's heartbeat
-   * acknowledgement deadline. The read runs on the serial queue, so a read that
-   * outlived the deadline would hold back the acknowledgement the wrapper
-   * watchdog waits for and reconnect a healthy socket. Half the deadline leaves
-   * room for the queued acknowledgement itself; a timed-out read stays
-   * non-enforcing and is retried on the next cadence.
-   */
-  private billingReadTimeoutMs(): number {
-    const timers = resolveControlPlaneTimers(
-      this.env as unknown as Record<string, string | undefined>
-    );
-    return Math.max(
-      1,
-      Math.min(
-        timers.sandbox.providerStopAttemptMs,
-        Math.floor(timers.wrapper.heartbeatAckTimeoutMs / 2)
-      )
-    );
-  }
-
   // ---------------------------------------------------------------------------
   // Workspace-first runtime (`sandbox_v1`): a sandbox can exist with no chat.
   // ---------------------------------------------------------------------------
@@ -9033,37 +9158,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       'The workspace is not entitled to sandbox compute',
       false
     );
-  }
-
-  /**
-   * Frames that carry bulk data bypass the serial lifecycle queue: a busy
-   * stdout or file transfer must never delay a heartbeat, a grant renewal or a
-   * prepare. They only append to bounded buffers and are safe out of order.
-   */
-  private handleSandboxDataFrame(ws: WebSocket, message: string | ArrayBuffer): boolean {
-    let parsed: unknown;
-    try {
-      const text = typeof message === 'string' ? message : new TextDecoder().decode(message);
-      parsed = JSON.parse(text);
-    } catch {
-      return false;
-    }
-    if (!isRecord(parsed)) return false;
-    const type = parsed.type;
-    if (type !== 'sandbox.process.output' && type !== 'sandbox.file.data') return false;
-    const frame = controlPlaneWrapperFrameSchema.safeParse(parsed);
-    if (!frame.success) return false;
-    const data = frame.data;
-    if (data.type === 'sandbox.file.data') {
-      this.io.acceptData(data);
-      return true;
-    }
-    if (data.type === 'sandbox.process.output') {
-      recordSandboxProcessOutput(this.db, { pid: data.processId, seq: data.seq });
-      this.processes.acceptOutput(data, ws);
-      return true;
-    }
-    return false;
   }
 
   private sandboxIdleTimeoutMs(state: AllocationState | null): number {

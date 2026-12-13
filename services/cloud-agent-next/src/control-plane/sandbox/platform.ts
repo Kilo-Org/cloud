@@ -18,9 +18,10 @@ export type Platform = {
   dispatch(event: AllocationEvent): Promise<AllocationState>;
   /**
    * "One of my deadlines changed." Rearms the alarm from the stored allocation, so write the
-   * allocation first. Does not enqueue, so a queued task may call it.
+   * allocation first, or from `state` when the caller already holds the stored one. Does not
+   * enqueue, so a queued task may call it.
    */
-  reschedule(): Promise<void>;
+  reschedule(state?: AllocationState): Promise<void>;
   /**
    * "I am about to store a deadline at `at`." Makes the alarm fire no later than `at` before that
    * write, so the deadline is kept even when the caller fails or the object is evicted before its

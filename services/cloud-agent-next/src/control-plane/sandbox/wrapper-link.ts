@@ -251,7 +251,7 @@ export function createWrapperLink(ctx: DurableObjectState) {
 export type WrapperLink = ReturnType<typeof createWrapperLink>;
 
 /** The owners hello admission asks. Each answer is read when it is used. */
-type WrapperOwners = {
+export type WrapperOwners = {
   wrapper: WrapperLink;
   allocation: { read(): Promise<AllocationState> };
   provider: { pin(): StoredProviderPin | null; kind(): AgentSandboxProvider };

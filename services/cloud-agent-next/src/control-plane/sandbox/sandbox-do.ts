@@ -743,8 +743,8 @@ function createWorkspaceLeaseState(kv: DurableObjectStorage['kv']) {
     scheduleCheck,
     /**
      * Schedules the first check one interval after `from` and returns its time. A new allocation
-     * schedules it when it starts; a connected workspace found without one schedules it when it
-     * ticks or arms its alarm, so its check comes an interval later instead of never.
+     * schedules it when it starts, and a connected workspace found without one when it arms its
+     * alarm or ticks, so its check comes an interval later instead of never.
      */
     scheduleFirstCheck(from: number): number {
       const at = from + COMPUTE_ADMISSION_INTERVAL_MS;
@@ -782,6 +782,54 @@ function createWorkspaceLeaseState(kv: DurableObjectStorage['kv']) {
       flight = started;
       return started.promise;
     },
+  };
+}
+
+/**
+ * What a tick does for a v1 workspace that is not deleted, before the allocation reducer sees it.
+ * A durable allocation waiting for its wrapper is held from the reducer, and stopped once its
+ * reconnect window has passed. A connected one rechecks compute admission when the check is due,
+ * stops when idle, and leaves the reducer only the heartbeat liveness checks. A due check moves
+ * out by the retry pause even while a stop runs, which only skips the recheck. Anything else goes
+ * to the reducer as it is.
+ */
+function workspaceTick(facts: {
+  state: AllocationState;
+  at: number;
+  /** Schedules the first check of a connected workspace that has none. */
+  now: number;
+  /** The provider keeps the workspace disk across a stop. */
+  durable: boolean;
+  reconnectAt: number | null;
+  checkAt: number | undefined;
+  /** A workspace stop is in flight. */
+  stopping: boolean;
+  idleDue: boolean;
+}):
+  | { kind: 'reduce' }
+  | { kind: 'hold'; reconnectStop: boolean }
+  | {
+      kind: 'connected';
+      /** The next admission check time to store, if it changes. */
+      scheduleCheckAt: number | undefined;
+      recheckLease: boolean;
+      idleStop: boolean;
+    } {
+  const { state, at } = facts;
+  if (state.kind === 'disconnected' && facts.durable)
+    return { kind: 'hold', reconnectStop: facts.reconnectAt !== null && at >= facts.reconnectAt };
+  if (state.kind !== 'connected') return { kind: 'reduce' };
+  const checkAt = facts.checkAt ?? facts.now + COMPUTE_ADMISSION_INTERVAL_MS;
+  const due = at >= checkAt;
+  return {
+    kind: 'connected',
+    scheduleCheckAt: due
+      ? at + COMPUTE_ADMISSION_RETRY_MS
+      : facts.checkAt === undefined
+        ? checkAt
+        : undefined,
+    recheckLease: due && !facts.stopping,
+    idleStop: facts.idleDue,
   };
 }
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
@@ -4696,9 +4744,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (event.type === 'ensure' && previous.unconfirmedProviderRef !== null) return previous;
       timers.idleMs = this.sandboxIdleTimeoutMs(previous);
       if (event.type === 'tick' && this.workspaceMutable()) {
-        if (previous.kind === 'disconnected' && this.workspaceComputeIsDurable()) {
-          const reconnectAt = workspaceReconnectAt(this.platform, this.owners, previous);
-          if (reconnectAt !== null && event.at >= reconnectAt)
+        const tick = workspaceTick({
+          state: previous,
+          at: event.at,
+          now: Date.now(),
+          durable: this.workspaceComputeIsDurable(),
+          reconnectAt: workspaceReconnectAt(this.platform, this.owners, previous),
+          checkAt: this.owners.lease.nextCheckAt(),
+          stopping: this.owners.stop.inFlight(),
+          idleDue: workspaceIdleDue(this.db, this.owners, previous, event.at),
+        });
+        if (tick.kind === 'hold') {
+          if (tick.reconnectStop)
             this.ctx.waitUntil(
               startWorkspaceStop(this.platform, this.db, this.owners, {
                 kind: 'reconnect',
@@ -4707,15 +4764,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
             );
           return previous;
         }
-        if (previous.kind === 'connected') {
-          const checkAt =
-            this.owners.lease.nextCheckAt() ?? this.owners.lease.scheduleFirstCheck(Date.now());
-          if (event.at >= checkAt) {
-            this.owners.lease.scheduleCheck(event.at + COMPUTE_ADMISSION_RETRY_MS);
-            if (!this.owners.stop.inFlight())
-              this.ctx.waitUntil(this.recheckWorkspaceLease(previous));
-          }
-          if (workspaceIdleDue(this.db, this.owners, previous, event.at))
+        if (tick.kind === 'connected') {
+          if (tick.scheduleCheckAt !== undefined)
+            this.owners.lease.scheduleCheck(tick.scheduleCheckAt);
+          if (tick.recheckLease) this.ctx.waitUntil(this.recheckWorkspaceLease(previous));
+          if (tick.idleStop)
             this.ctx.waitUntil(
               startWorkspaceStop(this.platform, this.db, this.owners, { kind: 'idle' })
             );

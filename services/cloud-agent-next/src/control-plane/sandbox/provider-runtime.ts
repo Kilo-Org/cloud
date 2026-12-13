@@ -198,11 +198,17 @@ export function createProviderRuntime(
 
 export type ProviderRuntime = ReturnType<typeof createProviderRuntime>;
 
-/** The owners a provider stop and a provider lease renewal ask. Each answer is read when it is used. */
-type ProviderRuntimeOwners = {
+/** The owners a provider stop asks. Each answer is read when it is used. */
+export type ProviderRuntimeOwners = {
   allocation: { read(): Promise<AllocationState> };
   stop: Pick<WorkspaceStopState, 'read'>;
   provider: ProviderRuntime;
+};
+
+/** The owners a provider lease renewal asks. Each answer is read when it is used. */
+export type ProviderLeaseOwners = {
+  allocation: { read(): Promise<AllocationState> };
+  provider: Pick<ProviderRuntime, 'adapter' | 'allocationName'>;
 };
 
 /**
@@ -270,7 +276,7 @@ export async function runProviderStop(
  */
 export async function renewProviderLease(
   platform: Platform,
-  owners: Pick<ProviderRuntimeOwners, 'allocation' | 'provider'>,
+  owners: ProviderLeaseOwners,
   allocationId: string | null,
   ref: string
 ): Promise<void> {

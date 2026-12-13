@@ -140,7 +140,7 @@ export type WorkspaceLeaseState = ReturnType<typeof createWorkspaceLeaseState>;
 type LeaseDatabase = ReturnType<typeof drizzle>;
 
 /** The owners a lease check asks, besides those the stop it may start asks. */
-type LeaseOwners = StopOwners & {
+export type LeaseOwners = StopOwners & {
   lease: WorkspaceLeaseState;
   provider: { adapter(): ProviderAdapter; leaseMs(): number };
 };

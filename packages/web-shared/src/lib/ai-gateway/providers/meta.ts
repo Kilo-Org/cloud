@@ -30,7 +30,11 @@ export function normalizeMuseToolChoice(request: GatewayRequest) {
   if (!isMuseModel(body.model?.toLowerCase() ?? '')) {
     return;
   }
-  const label = museToolChoiceLabel(body.tool_choice);
+  const { tool_choice: toolChoice } = body;
+  if (toolChoice === undefined) {
+    return;
+  }
+  const label = museToolChoiceLabel(toolChoice);
   if (label === 'auto') {
     return;
   }

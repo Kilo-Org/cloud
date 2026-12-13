@@ -2171,15 +2171,24 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
     return request.body;
   }
 
-  function makeMuseRequest(
-    requestModel = model,
-    requestTools: OpenRouterChatCompletionRequest['tools'] = tools
-  ) {
+  function makeMuseRequest(requestModel = model) {
     const request = makeRequest(requestModel);
-    request.body.tools = requestTools;
+    request.body.tools = tools;
     request.body.messages = structuredClone(toolHistory);
     request.body.temperature = 0.2;
     return request;
+  }
+
+  async function normalizeLogLines(run: () => Promise<unknown>) {
+    const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+    try {
+      await run();
+      return debugSpy.mock.calls.filter(
+        ([message]) => message === '[normalizeMuseToolChoice] found an unsupported Muse tool choice'
+      );
+    } finally {
+      debugSpy.mockRestore();
+    }
   }
 
   it('drops a none choice together with the tool definitions and keeps tool history', async () => {
@@ -2199,18 +2208,37 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
     });
   });
 
-  it.each([
-    { name: 'empty tools', tools: [] },
-    { name: 'no tools', tools: undefined },
-  ])('drops a none choice with $name', async ({ tools: requestTools }) => {
-    const request = makeMuseRequest(model, requestTools);
+  it('drops a none choice when the tools list is empty', async () => {
+    const request = makeMuseRequest();
+    request.body.tools = [];
     request.body.tool_choice = 'none';
 
     const body = await apply(request);
 
-    expect(body.tool_choice).toBeUndefined();
-    expect(body.tools).toBeUndefined();
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
     expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('drops a none choice when the request has no tools', async () => {
+    const request = makeMuseRequest();
+    delete request.body.tools;
+    request.body.tool_choice = 'none';
+
+    const lines = await normalizeLogLines(async () => {
+      const body = await apply(request);
+
+      expect(body).not.toHaveProperty('tool_choice');
+      expect(body).not.toHaveProperty('tools');
+      expect(body.messages).toEqual(toolHistory);
+    });
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.[1]).toMatchObject({
+      toolChoice: 'none',
+      normalized: true,
+      removedToolCount: 0,
+    });
   });
 
   it('drops a none choice for the model a latest alias is pinned to', async () => {
@@ -2224,17 +2252,25 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
     expect(body.model).toBe(model);
   });
 
-  it('keeps tools when the request sends no choice or auto', async () => {
-    for (const toolChoice of [undefined, 'auto' as const]) {
-      const request = makeMuseRequest();
-      request.body.tool_choice = toolChoice;
+  it('keeps tools and logs nothing when the request sends no choice or auto', async () => {
+    const lines = await normalizeLogLines(async () => {
+      for (const toolChoice of [undefined, 'auto' as const]) {
+        const request = makeMuseRequest();
+        if (toolChoice === undefined) {
+          delete request.body.tool_choice;
+        } else {
+          request.body.tool_choice = toolChoice;
+        }
 
-      const body = await apply(request);
+        const body = await apply(request);
 
-      expect(body.tool_choice).toBe(toolChoice);
-      expect(body.tools).toEqual(tools);
-      expect(body.messages).toEqual(toolHistory);
-    }
+        expect(body.tool_choice).toBe(toolChoice);
+        expect(body.tools).toEqual(tools);
+        expect(body.messages).toEqual(toolHistory);
+      }
+    });
+
+    expect(lines).toHaveLength(0);
   });
 
   it.each([
@@ -2252,19 +2288,10 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
   });
 
   it('logs a bounded choice label without the client function name', async () => {
-    const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
     const request = makeMuseRequest();
     request.body.tool_choice = { type: 'function', function: { name: 'internal_secret_tool' } };
 
-    let lines: Parameters<typeof console.debug>[] = [];
-    try {
-      await apply(request);
-      lines = debugSpy.mock.calls.filter(
-        ([message]) => message === '[normalizeMuseToolChoice] found an unsupported Muse tool choice'
-      );
-    } finally {
-      debugSpy.mockRestore();
-    }
+    const lines = await normalizeLogLines(() => apply(request));
 
     expect(lines).toHaveLength(1);
     expect(lines[0]?.[1]).toMatchObject({ toolChoice: 'named', normalized: false });

@@ -83,6 +83,7 @@ import {
   holdQueue,
   installUtsFixture,
   maintenanceAlarmAt,
+  seedAlarm,
   sandboxDb,
   seedAllocation,
   startQueued,
@@ -2245,6 +2246,69 @@ describe('sandbox v1 lifecycle and eviction', () => {
       clock.mockRestore();
     }
   });
+
+  // The stored alarm before the deletion, its maintenance pass, and both once the tombstone is
+  // written. `retry` is the deletion's first retry, one backoff after it starts.
+  it.each([
+    { alarm: 'none', pass: 'unset', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'none', pass: 'none', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'later', pass: 'unset', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'later', pass: 'alarm', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'earlier', pass: 'unset', expected: { alarm: 'earlier', pass: 'earlier' } },
+    { alarm: 'earlier', pass: 'none', expected: { alarm: 'earlier', pass: 'retry' } },
+    { alarm: 'earlier', pass: 'alarm', expected: { alarm: 'earlier', pass: 'earlier' } },
+  ] as const)(
+    'arms the deletion retry over $alarm alarm with $pass pass',
+    async ({ alarm, pass, expected }) => {
+      const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+      retainDisk(provider);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        const times = {
+          retry: now + ALARM_FAILURE_BACKOFF_MS,
+          earlier: now + 1_000,
+          later: now + ALARM_FAILURE_BACKOFF_MS + 60_000,
+        };
+        const stored = alarm === 'none' ? null : times[alarm];
+        await runInDurableObject(stub, async (instance, state) => {
+          await seedAlarm(
+            state,
+            stored,
+            pass === 'unset' ? undefined : pass === 'none' ? null : stored
+          );
+          // The deletion waits on the provider after its tombstone, before it rearms the alarm.
+          const entered = Promise.withResolvers<void>();
+          const held = Promise.withResolvers<void>();
+          const retained = provider.adapter.retainedWorkspace!;
+          const generation = retained.generation;
+          retained.generation = async () => {
+            entered.resolve();
+            await held.promise;
+            return generation();
+          };
+          const deleted = instance.deleteWorkspaceSandbox({
+            workspaceId: WORKSPACE_ID,
+            kiloUserId: USER_ID,
+          });
+          await entered.promise;
+          try {
+            expect({
+              alarm: await state.storage.getAlarm(),
+              pass: maintenanceAlarmAt(state),
+            }).toEqual({ alarm: times[expected.alarm], pass: times[expected.pass] });
+          } finally {
+            held.resolve();
+            // The deletion finishes inside the test either way; a failed check stays the result.
+            await deleted.catch(() => undefined);
+          }
+          await deleted;
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
 
   it.each(['direct', 'alarm'])(
     'purges process rows before %s exclusive deletion completes',

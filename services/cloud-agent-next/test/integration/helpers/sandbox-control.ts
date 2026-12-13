@@ -263,6 +263,18 @@ export function maintenanceAlarmAt(state: DurableObjectState): number | null | u
   return state.storage.kv.get<number | null>(MAINTENANCE_ALARM_AT_KEY);
 }
 
+/** Stores the alarm and the maintenance pass it owes, as an earlier arm left them. */
+export async function seedAlarm(
+  state: DurableObjectState,
+  alarm: number | null,
+  maintenanceAt: number | null | undefined
+): Promise<void> {
+  if (alarm === null) await state.storage.deleteAlarm();
+  else await state.storage.setAlarm(alarm);
+  if (maintenanceAt === undefined) state.storage.kv.delete(MAINTENANCE_ALARM_AT_KEY);
+  else state.storage.kv.put(MAINTENANCE_ALARM_AT_KEY, maintenanceAt);
+}
+
 /**
  * Delivers the alarm as the runtime does (the stored alarm is cleared first), with the clock at
  * `at` when given, and waits for the background work the handler started. Pass `'none'` when the

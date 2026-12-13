@@ -1,7 +1,7 @@
 import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
-import type { CodeReviewTerminalReason } from '@kilocode/db/schema-types';
+import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -270,7 +270,7 @@ class CodeReviewWorkerClient {
     reviewId: string,
     reason?: string,
     attemptId?: string,
-    terminalReason?: CodeReviewTerminalReason
+    terminalReason?: CancelReviewTerminalReason
   ): Promise<CancelReviewResponse> {
     return await this.fetchWorker(
       this.buildReviewUrl(reviewId, 'cancel', attemptId),

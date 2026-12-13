@@ -1182,7 +1182,9 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   allocation frames are not acknowledged. Negotiation lives in the socket attachment across hibernation.
 - Only a negotiated welcome starts the wrapper's 15 s acknowledgement deadline. Each acknowledgement
   resets it; other frames do not. Expiry detaches/fences the socket and schedules the existing
-  reconnect backoff independently of close delivery. Old socket messages and callbacks cannot affect
+  reconnect backoff independently of close delivery. When the wrapper's own event loop did not run
+  for over two heartbeat intervals (a local capture pauses the container), it sends a heartbeat and
+  re-arms the deadline once instead, so a frozen wrapper does not void the capture that froze it. Old socket messages and callbacks cannot affect
   the replacement. Explicit recycle clears timers, detaches the old socket and reconnects immediately
   without waiting for close. Shutdown cancels all timers permanently. This does not restart Kilo or change billing.
 - Older v2 DOs strictly reject the capability-bearing hello. If still awaiting welcome after 1 s,

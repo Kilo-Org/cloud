@@ -265,6 +265,8 @@ export function createControlPlaneConnection(
   let negotiationTimer: ReturnType<typeof setTimeout> | undefined;
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
   let heartbeatAck = false;
+  /** When the heartbeat interval last ran, on the monotonic clock. */
+  let lastTickAt = 0;
   let helloTransferGrants = false;
   let transferGrantsSupported = false;
   let sandboxV1Supported = false;
@@ -433,9 +435,29 @@ export function createControlPlaneConnection(
     const deadline = setTimeout(() => {
       if (ackTimer !== deadline || socket !== target || phase !== 'connected' || !heartbeatAck)
         return;
+      if (stalled()) {
+        resumeAfterStall(target);
+        return;
+      }
       reconnectSocket(target, 'heartbeat acknowledgement timeout');
     }, options.timers.wrapper.heartbeatAckTimeoutMs);
     ackTimer = deadline;
+  }
+
+  /**
+   * The wrapper's own event loop did not run for over two heartbeat intervals: the container was
+   * paused (a local snapshot freezes it) or the process was blocked. No heartbeat went out in that
+   * time, so a missing acknowledgement says nothing about the peer, and reconnecting would void a
+   * capture that is about to finish.
+   */
+  function stalled(): boolean {
+    return performance.now() - lastTickAt > options.timers.wrapper.heartbeatIntervalMs * 2;
+  }
+
+  function resumeAfterStall(target: WebSocket): void {
+    lastTickAt = performance.now();
+    log('control-plane event loop stalled; the peer gets a fresh acknowledgement window');
+    armAckDeadline(target);
   }
 
   function startHeartbeat(
@@ -446,11 +468,13 @@ export function createControlPlaneConnection(
   ): void {
     stopHeartbeat();
     heartbeatAck = acknowledged;
+    lastTickAt = performance.now();
     if (heartbeatAck) armAckDeadline(target);
     heartbeatTimer = setInterval(() => {
       if (socket !== target || phase !== 'connected') return;
+      const resumed = heartbeatAck && stalled();
       const heartbeat = options.getHeartbeat?.() ?? { active: false, degraded: false };
-      writeRaw(target, {
+      const sent = writeRaw(target, {
         type: 'heartbeat',
         active: heartbeat.active,
         ...(workspaceSnapshots ? { workspaceBusy: heartbeat.workspaceBusy ?? false } : {}),
@@ -459,6 +483,9 @@ export function createControlPlaneConnection(
           : {}),
         degraded: heartbeat.degraded,
       });
+      // A failed write has already scheduled a reconnect, so the old socket gets no new window.
+      if (resumed && sent) resumeAfterStall(target);
+      else lastTickAt = performance.now();
     }, options.timers.wrapper.heartbeatIntervalMs);
   }
 

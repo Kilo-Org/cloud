@@ -81,6 +81,7 @@ import {
   WRAPPER_NOT_CONNECTED,
   WRAPPER_REQUEST_TIMED_OUT,
   WRAPPER_WRITE_FAILED,
+  type ControlRequestHandoff,
 } from './wrapper-control-errors.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
@@ -402,6 +403,7 @@ import {
   type ControlPlaneOutcomeDiagnostic,
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
+  type ControlPlaneSandboxFileDataFrame,
   type ControlPlaneSandboxRequestFrame,
   sandboxPrepareResultSchema,
   sandboxPrepareSpecSchema,
@@ -1121,14 +1123,6 @@ const PREVIEW_SERVICES_CONTROL_TIMEOUT_MS = 6_000;
 
 const PRE_SEND_NOT_READY_MESSAGES = new Set([WRAPPER_NOT_CONNECTED, WRAPPER_WRITE_FAILED]);
 
-/**
- * Result of the queued half of a control request: either an early failure, or
- * the wrapper-reply promise the caller awaits outside the queue.
- */
-type ControlRequestHandoff =
-  | { promise: Promise<ControlPlaneControlResult> }
-  | { error: ControlPlaneControlResult };
-
 function controlRequestFailure(
   code: string,
   message: string,
@@ -1374,8 +1368,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
   private workspaceSnapshotCapturePending: AbortController | null = null;
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
-  /** Assembled read frames and bounded write windows for the workspace file API. */
-  private sandboxFileTransfersInstance: SandboxFileTransfers | null = null;
   /** The preparation attempt currently dispatching to the wrapper, if any. */
   private workspacePrepareFlight: {
     attempt: number;
@@ -1471,6 +1463,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       /** Consumes a reconnect deadline: the next authenticated hello opens a new window. */
       clearLastFrame: (state: AllocationState) =>
         this.writeAllocation({ ...state, lastFrameAt: null }, state),
+      /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
+      touchWorkspace: (allocationId: string | null) => this.touchWorkspaceActivity(allocationId),
     },
     wrapper: {
       bound: (state: AllocationState) => this.boundWrapperSocket(state),
@@ -1482,6 +1476,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.dispatchToWrapper(frame, expectedAllocationId),
     },
     pending: createPendingRequests(),
+    control: {
+      begin: (
+        frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
+        timeoutMs?: number,
+        timeoutFailure?: ControlPlaneControlResult,
+        validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
+        onWrapperReply?: () => void
+      ) =>
+        this.beginWrapperControlRequest(
+          frame,
+          timeoutMs,
+          timeoutFailure,
+          validateDispatch,
+          onWrapperReply
+        ),
+    },
     provider: {
       adapter: () => this.provider,
       pin: () => this.providerPin,
@@ -1514,7 +1524,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         frame: ControlPlaneSandboxRequestFrame,
         timeoutMs?: number,
         onWrapperReply?: () => void
-      ) => this.requestSandbox(frame, timeoutMs, onWrapperReply),
+      ) => this.request(frame, timeoutMs, onWrapperReply),
     },
     workspace: {
       spec: () => this.workspaceSpec(),
@@ -1523,6 +1533,23 @@ export class SandboxControlV2 extends DurableObject<Env> {
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
     },
   };
+
+  /**
+   * The workspace file API, confined by the wrapper to the workspace root: assembled read frames
+   * and bounded write windows. A chunk goes out only on the connection that opened its upload.
+   */
+  private readonly sandboxFileTransfers = new SandboxFileTransfers({
+    send: frame => {
+      const socket = this.owners.pending.uploadSocket(frame.requestId);
+      if (socket === undefined || !this.owners.workspace.mutable() || this.owners.stop.inFlight()) {
+        this.owners.pending.dropUpload(frame.requestId);
+        return false;
+      }
+      return this.owners.wrapper.send(socket, frame);
+    },
+    request: (frame, timeoutMs) => this.request(frame, timeoutMs),
+    finishWrite: requestId => this.owners.pending.dropUpload(requestId),
+  });
 
   private readonly notifications = createSandboxNotificationDispatcher({
     budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
@@ -11014,24 +11041,23 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * One `sandbox.*` request to the wrapper. The reply is resolved on the raw
    * socket path, so the caller awaits it outside the serial queue.
    */
-  private async requestSandbox(
+  private async request(
     frame: ControlPlaneSandboxRequestFrame,
     timeoutMs: number = CONTROL_PLANE_REQUEST_TIMEOUT_MS,
     onWrapperReply?: () => void
   ): Promise<ControlPlaneControlResult> {
-    await this.initialized;
-    const expected = await this.readAllocation();
-    const generation = this.workspaceSpec()?.allocationGeneration;
-    const handoff = await this.enqueue(() =>
-      this.beginWrapperControlRequest(
+    const expected = await this.owners.allocation.read();
+    const generation = this.owners.workspace.spec()?.allocationGeneration;
+    const handoff = await this.platform.enqueue(() =>
+      this.owners.control.begin(
         frame,
         timeoutMs,
         undefined,
         (state, socket) => {
-          const workspace = this.workspaceSpec();
+          const workspace = this.owners.workspace.spec();
           if (workspace?.desiredState === 'deleted') return 'workspace_deleted';
           if (
-            this.requiresSandboxV1() &&
+            isSandboxV1Workspace(workspace) &&
             (workspace?.desiredState !== 'ready' || workspace.allocationGeneration !== generation)
           )
             return 'workspace_not_ready';
@@ -11045,14 +11071,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
             const record = readSandboxProcess(this.db, frame.processId);
             if (record?.status !== 'starting' || record.allocationGeneration !== state.allocationId)
               return 'allocation_changed';
-            this.fenceWorkspaceSnapshot('process_start');
+            this.owners.snapshots.fence('process_start');
           }
           if (
             frame.type === 'sandbox.file.write.begin' ||
             frame.type === 'sandbox.file.write.end' ||
             (frame.type === 'sandbox.file.op' && frame.op !== 'read' && frame.op !== 'list')
           )
-            this.fenceWorkspaceSnapshot('file_mutation');
+            this.owners.snapshots.fence('file_mutation');
           if (
             frame.type === 'sandbox.file.write.end' &&
             this.owners.pending.uploadSocket(frame.requestId) !== socket
@@ -11078,20 +11104,20 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const result = await handoff.promise;
     if (
       result.ok &&
-      this.requiresSandboxV1() &&
+      isSandboxV1Workspace(this.owners.workspace.spec()) &&
       (frame.type === 'sandbox.file.write.end' ||
         (frame.type === 'sandbox.file.op' && frame.op !== 'read' && frame.op !== 'list'))
     ) {
-      await this.enqueue(async () => {
-        const state = await this.readAllocation();
-        const workspace = this.workspaceSpec();
+      await this.platform.enqueue(async () => {
+        const state = await this.owners.allocation.read();
+        const workspace = this.owners.workspace.spec();
         if (
           workspace?.desiredState === 'ready' &&
           workspace.allocationGeneration === generation &&
           state.allocationId === expected.allocationId &&
           state.connectionId === expected.connectionId
         ) {
-          await this.touchWorkspaceActivity(state.allocationId);
+          await this.owners.allocation.touchWorkspace(state.allocationId);
         }
       });
     }
@@ -11650,58 +11676,52 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.processes.exec(input);
   }
 
-  /** The workspace file API, confined by the wrapper to the workspace root. */
-  private sandboxFiles(): SandboxFileTransfers | null {
-    if (this.sandboxFileTransfersInstance !== null) return this.sandboxFileTransfersInstance;
-    this.sandboxFileTransfersInstance = new SandboxFileTransfers({
-      send: frame => {
-        const socket = this.owners.pending.uploadSocket(frame.requestId);
-        if (socket === undefined || !this.workspaceMutable() || this.owners.stop.inFlight()) {
-          this.owners.pending.dropUpload(frame.requestId);
-          return false;
-        }
-        return this.trySendFrame(socket, frame);
-      },
-      request: (frame, timeoutMs) => this.requestSandbox(frame, timeoutMs),
-      finishWrite: requestId => this.owners.pending.dropUpload(requestId),
-    });
-    return this.sandboxFileTransfersInstance;
+  private readFile(path: string) {
+    return this.sandboxFileTransfers.readFile(path);
   }
 
-  private fileRefusal(
-    reason:
-      | 'sandbox_not_running'
-      | 'invalid_path'
-      | 'payload_too_large'
-      | 'busy'
-      | 'workspace_deleted'
-  ): { ok: false; error: ControlPlaneRequestError } {
-    logControlDiagnostic('sandbox_v1_file_refused', { sandboxId: this.sandboxId, reason });
-    const messages = {
-      sandbox_not_running: 'The sandbox is not running',
-      invalid_path: 'The path is not allowed',
-      payload_too_large: 'Files are at most 10 MiB',
-      busy: 'Too many file transfers are in progress',
-      workspace_deleted: 'The workspace is being deleted',
-    } as const;
+  private async writeFile(
+    path: string,
+    content: Uint8Array,
+    mode?: number,
+    fileMode?: 'create' | 'append'
+  ) {
+    if (!this.owners.workspace.mutable()) return this.workspaceDeletedRefusal();
+    return this.sandboxFileTransfers.writeFile(path, content, mode, fileMode);
+  }
+
+  private listFiles(path: string, cursor?: string, limit?: number) {
+    return this.sandboxFileTransfers.list(path, cursor, limit);
+  }
+
+  private async removePath(path: string) {
+    if (!this.owners.workspace.mutable()) return this.workspaceDeletedRefusal();
+    return this.sandboxFileTransfers.remove(path);
+  }
+
+  /** Captures a `sandbox.file.data` frame for the read that requested it. */
+  private acceptData(frame: ControlPlaneSandboxFileDataFrame): void {
+    this.sandboxFileTransfers.acceptData(frame);
+  }
+
+  private workspaceDeletedRefusal(): { ok: false; error: ControlPlaneRequestError } {
+    logControlDiagnostic('sandbox_v1_file_refused', {
+      sandboxId: this.platform.sandboxId,
+      reason: 'workspace_deleted',
+    });
     return {
       ok: false,
       error: {
-        code: reason,
-        message: messages[reason],
-        retryable: reason === 'sandbox_not_running' || reason === 'busy',
+        code: 'workspace_deleted',
+        message: 'The workspace is being deleted',
+        retryable: false,
       },
     };
   }
 
   async readWorkspaceFile(path: string) {
-    const files = this.sandboxFiles();
-    if (files === null)
-      return {
-        ok: false as const,
-        error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
-      };
-    return files.readFile(path);
+    await this.initialized;
+    return this.readFile(path);
   }
 
   async writeWorkspaceFile(
@@ -11710,35 +11730,18 @@ export class SandboxControlV2 extends DurableObject<Env> {
     mode?: number,
     fileMode?: 'create' | 'append'
   ) {
-    if (!this.workspaceMutable()) return this.fileRefusal('workspace_deleted');
-    const files = this.sandboxFiles();
-    if (files === null)
-      return {
-        ok: false as const,
-        error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
-      };
-    return files.writeFile(path, content, mode, fileMode);
+    await this.initialized;
+    return this.writeFile(path, content, mode, fileMode);
   }
 
   async listWorkspaceFiles(path: string, cursor?: string, limit?: number) {
-    const files = this.sandboxFiles();
-    if (files === null)
-      return {
-        ok: false as const,
-        error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
-      };
-    return files.list(path, cursor, limit);
+    await this.initialized;
+    return this.listFiles(path, cursor, limit);
   }
 
   async removeWorkspacePath(path: string) {
-    if (!this.workspaceMutable()) return this.fileRefusal('workspace_deleted');
-    const files = this.sandboxFiles();
-    if (files === null)
-      return {
-        ok: false as const,
-        error: { code: 'not_ready', message: 'Sandbox not ready', retryable: true },
-      };
-    return files.remove(path);
+    await this.initialized;
+    return this.removePath(path);
   }
 
   /** Stops compute and keeps the workspace record and its disk identity. */
@@ -12073,7 +12076,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (!frame.success) return false;
     const data = frame.data;
     if (data.type === 'sandbox.file.data') {
-      this.sandboxFileTransfersInstance?.acceptData(data);
+      this.acceptData(data);
       return true;
     }
     if (data.type === 'sandbox.process.output') {

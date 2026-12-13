@@ -217,16 +217,21 @@ describe('one alarm run', () => {
     }
   });
 
-  it('moves a due workspace deletion retry one backoff out', async () => {
-    const sandbox = await start();
-    const at = Date.now() + FUTURE_MS;
-    await runInDurableObject(sandbox.stub, (_instance, state) =>
-      seedWorkspaceDeletionRetry(state, at)
+  it('moves a due workspace deletion retry one backoff out before it arms the alarm', async () => {
+    // With a create in flight the run skips the tick, so its closing arm is the only one.
+    const sandbox = await startSandbox(SANDBOX_ID, SESSION, () => new Promise(() => {}));
+    await waitFor(async () =>
+      expect((await sandbox.stub.getAllocationState()).kind).toBe('creating')
     );
+    const at = Date.now() + FUTURE_MS;
+    // The retry each arm reads: an arm that read the due one would fire the alarm again at once.
+    const retriesSeenByArms: (number | undefined)[] = [];
+    await runInDurableObject(sandbox.stub, (_instance, state) => {
+      seedWorkspaceDeletionRetry(state, at);
+      observeAlarmWrites(state, () => retriesSeenByArms.push(readWorkspaceDeletionRetry(state)));
+    });
     await alarmAt(sandbox.stub, at);
-    expect(
-      await runInDurableObject(sandbox.stub, (_i, state) => readWorkspaceDeletionRetry(state))
-    ).toBe(at + ALARM_FAILURE_BACKOFF_MS);
+    expect(retriesSeenByArms).toEqual([at + ALARM_FAILURE_BACKOFF_MS]);
   });
 
   it('arms the alarm before it destroys a due retained disk', async () => {

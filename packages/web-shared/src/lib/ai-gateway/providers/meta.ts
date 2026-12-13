@@ -1,7 +1,51 @@
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export function isMuseModel(model: string) {
   return model.includes('muse-');
+}
+
+/** The shapes a Muse request's `tool_choice` can have, for a bounded log label. */
+function museToolChoiceLabel(toolChoice: unknown) {
+  if (toolChoice === 'auto') return 'auto';
+  if (toolChoice === 'none') return 'none';
+  if (toolChoice === 'required') return 'required';
+  if (isRecord(toolChoice) && toolChoice.type === 'function') return 'named';
+  return 'other';
+}
+
+/**
+ * Meta rejects every `tool_choice` other than `"auto"` with HTTP 400. A client that sends `"none"`
+ * asks for no tool call, so the choice is dropped together with the tool definitions: dropping
+ * only the choice would default it to `"auto"` and let the model call a tool the client ruled out.
+ * Tool history in `messages` is kept, because it records calls that already happened. A
+ * `"required"` or named choice is left as sent, since rewriting it to `"auto"` would relax a
+ * restriction the client set.
+ */
+export function normalizeMuseToolChoice(request: GatewayRequest) {
+  if (request.kind !== 'chat_completions') {
+    return;
+  }
+  const { body } = request;
+  if (!isMuseModel(body.model?.toLowerCase() ?? '')) {
+    return;
+  }
+  const label = museToolChoiceLabel(body.tool_choice);
+  if (label === 'auto') {
+    return;
+  }
+  const normalizes = label === 'none';
+  const removedToolCount = normalizes && Array.isArray(body.tools) ? body.tools.length : 0;
+  if (normalizes) {
+    delete body.tool_choice;
+    delete body.tools;
+  }
+  console.debug('[normalizeMuseToolChoice] found an unsupported Muse tool choice', {
+    model: body.model,
+    toolChoice: label,
+    normalized: normalizes,
+    removedToolCount,
+  });
 }
 
 /**

@@ -2115,6 +2115,226 @@ describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
   });
 });
 
+describe('applyProviderSpecificLogic Muse tool_choice', () => {
+  const model = 'meta/muse-ember-1.1:free';
+
+  const tools = [
+    {
+      type: 'function' as const,
+      function: {
+        name: 'read',
+        description: 'Read a file.',
+        parameters: {
+          type: 'object' as const,
+          properties: { path: { type: 'string' } },
+          required: ['path'],
+        },
+      },
+    },
+  ];
+
+  const toolHistory = [
+    { role: 'user' as const, content: 'hello' },
+    {
+      role: 'assistant' as const,
+      content: 'Reading.',
+      tool_calls: [
+        {
+          id: 'call-1',
+          type: 'function' as const,
+          function: { name: 'read', arguments: '{"path":"a.txt"}' },
+        },
+      ],
+    },
+    { role: 'tool' as const, tool_call_id: 'call-1', content: 'file contents' },
+  ];
+
+  async function apply<Request extends GatewayRequest>(
+    request: Request,
+    provider: Provider = OPENROUTER,
+    requestedModel: string = request.body.model ?? model
+  ): Promise<Request['body']> {
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body;
+  }
+
+  function makeMuseRequest(
+    requestModel = model,
+    requestTools: OpenRouterChatCompletionRequest['tools'] = tools
+  ) {
+    const request = makeRequest(requestModel);
+    request.body.tools = requestTools;
+    request.body.messages = structuredClone(toolHistory);
+    request.body.temperature = 0.2;
+    return request;
+  }
+
+  it('drops a none choice together with the tool definitions and keeps tool history', async () => {
+    const request = makeMuseRequest();
+    request.body.tool_choice = 'none';
+    request.body.reasoning_effort = 'low';
+
+    const body = await apply(request);
+
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body).toMatchObject({
+      model,
+      messages: toolHistory,
+      temperature: 0.2,
+      reasoning_effort: 'low',
+    });
+  });
+
+  it.each([
+    { name: 'empty tools', tools: [] },
+    { name: 'no tools', tools: undefined },
+  ])('drops a none choice with $name', async ({ tools: requestTools }) => {
+    const request = makeMuseRequest(model, requestTools);
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request);
+
+    expect(body.tool_choice).toBeUndefined();
+    expect(body.tools).toBeUndefined();
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('drops a none choice for the model a latest alias is pinned to', async () => {
+    const request = makeMuseRequest('~meta/muse-ember-latest');
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request, OPENROUTER, '~meta/muse-ember-latest');
+
+    expect(body.tool_choice).toBeUndefined();
+    expect(body.tools).toBeUndefined();
+    expect(body.model).toBe(model);
+  });
+
+  it('keeps tools when the request sends no choice or auto', async () => {
+    for (const toolChoice of [undefined, 'auto' as const]) {
+      const request = makeMuseRequest();
+      request.body.tool_choice = toolChoice;
+
+      const body = await apply(request);
+
+      expect(body.tool_choice).toBe(toolChoice);
+      expect(body.tools).toEqual(tools);
+      expect(body.messages).toEqual(toolHistory);
+    }
+  });
+
+  it.each([
+    ['required', 'required' as const],
+    ['a named function', { type: 'function' as const, function: { name: 'read' } }],
+  ])('leaves %s unchanged', async (_name, toolChoice) => {
+    const request = makeMuseRequest();
+    request.body.tool_choice = toolChoice;
+
+    const body = await apply(request);
+
+    expect(body.tool_choice).toEqual(toolChoice);
+    expect(body.tools).toEqual(tools);
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('logs a bounded choice label without the client function name', async () => {
+    const debugSpy = jest.spyOn(console, 'debug').mockImplementation(() => undefined);
+    const request = makeMuseRequest();
+    request.body.tool_choice = { type: 'function', function: { name: 'internal_secret_tool' } };
+
+    let lines: Parameters<typeof console.debug>[] = [];
+    try {
+      await apply(request);
+      lines = debugSpy.mock.calls.filter(
+        ([message]) => message === '[normalizeMuseToolChoice] found an unsupported Muse tool choice'
+      );
+    } finally {
+      debugSpy.mockRestore();
+    }
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.[1]).toMatchObject({ toolChoice: 'named', normalized: false });
+    expect(JSON.stringify(lines[0])).not.toContain('internal_secret_tool');
+  });
+
+  it('leaves a none choice unchanged for a model that is not Muse', async () => {
+    const request = makeMuseRequest('openai/gpt-5.6-sol');
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request, OPENROUTER, 'openai/gpt-5.6-sol');
+
+    expect(body).toMatchObject({ model: 'openai/gpt-5.6-sol', tool_choice: 'none', tools });
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it.each([
+    { name: 'Muse on Vercel', provider: VERCEL_AI_GATEWAY },
+    {
+      name: 'Muse on a direct provider',
+      provider: { ...makeProvider(null), type: 'custom' as const },
+    },
+  ])('leaves a none choice unchanged for $name', async ({ provider }) => {
+    const request = makeMuseRequest();
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request, provider);
+
+    expect(body.tool_choice).toBe('none');
+    expect(body.tools).toEqual(tools);
+    expect(body.messages).toEqual(toolHistory);
+  });
+
+  it('leaves Muse Responses and Messages requests unchanged', async () => {
+    const responsesRequest: Extract<GatewayRequest, { kind: 'responses' }> = {
+      kind: 'responses',
+      body: {
+        model,
+        input: 'hello',
+        tools: [
+          {
+            type: 'function',
+            name: 'read',
+            description: 'Read a file.',
+            parameters: { type: 'object', properties: { path: { type: 'string' } } },
+            strict: false,
+          },
+        ],
+        tool_choice: 'none',
+      },
+    };
+    const messagesRequest = makeMessagesRequest(model);
+    messagesRequest.body.tool_choice = { type: 'none' };
+    messagesRequest.body.tools = [
+      {
+        name: 'read',
+        description: 'Read a file.',
+        input_schema: { type: 'object', properties: {} },
+      },
+    ];
+
+    const responsesBody = await apply(responsesRequest);
+    const messagesBody = await apply(messagesRequest);
+
+    expect(responsesBody).toMatchObject({ tool_choice: 'none' });
+    expect(messagesBody).toMatchObject({ tool_choice: { type: 'none' } });
+    expect(messagesBody).toHaveProperty('tools');
+  });
+});
+
 describe('withIgnoredProviders', () => {
   it('returns the provider unchanged when nothing is ignored', () => {
     const provider = { order: ['openai'] };

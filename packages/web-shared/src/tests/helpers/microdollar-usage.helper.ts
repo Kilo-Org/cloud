@@ -62,6 +62,7 @@ function defineDefaultContextInfo(): UsageContextInfo {
     auto_model: null,
     reasoning_setting: null,
     inference_region: null,
+    is_model_explicitly_selected: null,
     ttfb_ms: null,
     routing: { parent_session_id: null },
   };
@@ -114,6 +115,7 @@ export function createMockUsageContext(
     auto_model: null,
     reasoning_setting: null,
     inference_region: null,
+    is_model_explicitly_selected: null,
     ttfb_ms: null,
   };
 }

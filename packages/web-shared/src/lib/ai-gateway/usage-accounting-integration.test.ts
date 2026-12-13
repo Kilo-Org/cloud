@@ -187,6 +187,7 @@ const context: MicrodollarUsageContext = {
   ttfb_ms: null,
   reasoning_setting: 'medium',
   inference_region: 'eu',
+  is_model_explicitly_selected: null,
 };
 let sent: UsageRecordRequest[];
 let info: jest.MockedFunction<typeof console.info>;

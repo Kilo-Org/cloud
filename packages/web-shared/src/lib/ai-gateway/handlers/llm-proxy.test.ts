@@ -81,6 +81,7 @@ import {
 import { findCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { findDecisionPool } from '@kilocode/web-shared/lib/ai-gateway/auto-model/decision-pool';
 import {
+  BENCHMARK_PLATFORM_PROJECT_ID,
   signAutoDecision,
   type AutoDecisionPayload,
   type AutoRoutingDecision,
@@ -542,6 +543,13 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   decide: jest.fn(async () => null),
   reportUsageEvent: jest.fn(async () => undefined),
   releaseDecideLease: jest.fn(async () => undefined),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission', () => ({
+  ...(jest.requireActual('@kilocode/web-shared/lib/ai-gateway/benchmark-case-admission') as Record<
+    string,
+    unknown
+  >),
+  requestBenchmarkAdmission: jest.fn(async () => null),
 }));
 
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
@@ -3019,6 +3027,42 @@ describe('POST /api/v1/chat/completions request handling', () => {
       // A null decide verdict (the mock) is not a spend watch.
       spendWatch: false,
     });
+  });
+
+  it('records a concrete model the client named as explicitly selected', async () => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('openai/gpt-4o')) as never);
+
+    expect(response.status).toBe(200);
+    const usageContext = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1];
+    expect(usageContext?.is_model_explicitly_selected).toBe(true);
+  });
+
+  it('records a benchmark signed assignment of a concrete model as not explicitly selected', async () => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    jest.mocked(findUserById).mockResolvedValueOnce({
+      id: 'user-123',
+      microdollars_used: 0,
+      blocked_reason: null,
+    } as User);
+    jest.mocked(isUserBlacklistedByDomain).mockResolvedValueOnce(false);
+    const assignment = {
+      model: 'openai/gpt-4o',
+      usageId: crypto.randomUUID(),
+      payer: null,
+      actorUserId: 'user-123',
+      platformOrganizationId: crypto.randomUUID(),
+      projectId: BENCHMARK_PLATFORM_PROJECT_ID,
+    };
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('openai/gpt-4o')) as never, {
+      benchmark: { assignment: assignment as never, state: { admitted: false } },
+    });
+
+    expect(response.status).toBe(200);
+    const usageContext = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1];
+    expect(usageContext?.is_model_explicitly_selected).toBe(false);
   });
 
   it.each<{ headers: Record<string, string>; feature: string; clientAttributed: boolean }>([
@@ -5990,6 +6034,23 @@ describe('kilo-auto/efficient classifier billing', () => {
     expect(mockedIsReleaseToggleEnabled).not.toHaveBeenCalled();
     expect(mockedFetchEfficientAutoDecision).toHaveBeenCalledTimes(1);
     expect(mockedFetchEfficientAutoDecision.mock.calls[0]?.[0]).not.toHaveProperty('router');
+  });
+
+  it('records an Auto request as not explicitly selected after it rewrites the model', async () => {
+    mockedFetchEfficientAutoDecision.mockResolvedValue({
+      decision: null,
+      costUsd: 0,
+      routingUsage: NO_ROUTING_USAGE,
+    });
+
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/efficient')));
+
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(
+      'anthropic/claude-haiku-4'
+    );
+    const usageContext = mockedAccountForMicrodollarUsage.mock.calls[0]?.[1];
+    expect(usageContext?.is_model_explicitly_selected).toBe(false);
   });
 
   it('normalizes privacy before Auto resolution and decision hints', async () => {

@@ -201,6 +201,36 @@ describe('UsageRecordRequestSchema', () => {
     expect(UsageRecordRequestSchema.parse(request).metadata.reasoning_setting).toBeNull();
   });
 
+  describe('is_model_explicitly_selected', () => {
+    test.each([
+      ['a direct pick', true, true],
+      ['an evaluated request that was not a direct pick', false, false],
+      ['an unknown or inapplicable row', null, null],
+      ['a string', 'true', null],
+      ['a number', 1, null],
+      ['an object', { selected: true }, null],
+    ])('reads %s and keeps the billing record', (_name, value, expected) => {
+      const request = {
+        ...validRequest(),
+        metadata: { ...validMetadata(), is_model_explicitly_selected: value },
+      };
+      const parsed = UsageRecordRequestSchema.parse(request);
+      expect(parsed.metadata.is_model_explicitly_selected).toBe(expected);
+      expect(parsed.core).toEqual(validCore());
+      // The queue and Frankfurt handoff re-parse the wire body.
+      const wire = UsageRecordRequestSchema.parse(
+        JSON.parse(JSON.stringify(toUsageRecordWireBody(parsed)))
+      );
+      expect(wire.metadata.is_model_explicitly_selected).toBe(expected);
+    });
+
+    test('defaults the field from older senders to null', () => {
+      expect(
+        UsageRecordRequestSchema.parse(validRequest()).metadata.is_model_explicitly_selected
+      ).toBeNull();
+    });
+  });
+
   // Required by packages/db/AGENTS.md "Timestamp boundaries": PostgreSQL
   // timestamptz text is not strict ISO 8601, and must never enter this contract.
   test.each([

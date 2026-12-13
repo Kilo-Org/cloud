@@ -447,7 +447,11 @@ describe('POST /api/fim/completions', () => {
       expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
       expect(mockedLogMicrodollarUsage).toHaveBeenCalledWith(
         expect.objectContaining({ hasError: true, cost_mUsd: 0, inputTokens: 0, outputTokens: 0 }),
-        expect.objectContaining({ api_kind: 'fim_completions', status_code: 200 })
+        expect.objectContaining({
+          api_kind: 'fim_completions',
+          status_code: 200,
+          is_model_explicitly_selected: true,
+        })
       );
       expect(emitGatewayApiMetrics).not.toHaveBeenCalled();
       expect(emitApiMetricsForResponse).toHaveBeenCalledTimes(1);

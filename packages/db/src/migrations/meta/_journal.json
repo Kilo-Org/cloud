@@ -3375,6 +3375,13 @@
       "when": 1797375226434,
       "tag": "0481_manual_request_labels",
       "breakpoints": true
+    },
+    {
+      "idx": 482,
+      "version": "7",
+      "when": 1797375255444,
+      "tag": "0482_usage_metadata_is_model_explicitly_selected",
+      "breakpoints": true
     }
   ]
 }

@@ -113,6 +113,7 @@ function createRequest(
     auto_model: null,
     reasoning_setting: null,
     inference_region: null,
+    is_model_explicitly_selected: null,
     ttfb_ms: null,
     usageId: USAGE_ID,
     providerMetadataCapture: capture,

@@ -3357,6 +3357,15 @@ export const microdollar_usage_metadata = pgTable(
     non_inference_cost: bigint({ mode: 'number' }),
     is_free: boolean(),
     system_prompt_kind_id: integer(),
+    // Set by the gateway from the incoming model and its resolution, never from a client header.
+    // True: the client chose a concrete model directly. False: evaluated and not a direct pick
+    // (Auto, custom routers, signed assignments, upstream routers). Null: unknown or not
+    // applicable (non-answer rows, other writers, older senders, every row before the column).
+    // Rows from background features the client sends on the user's behalf are recorded like
+    // foreground rows; use feature or api_kind to separate them.
+    // Direct picks of openrouter/ ids, including concrete stealth models, record false under the
+    // rewrite-exempt rule.
+    is_model_explicitly_selected: boolean(),
   },
   table => [
     index('idx_microdollar_usage_metadata_created_at').on(table.created_at),

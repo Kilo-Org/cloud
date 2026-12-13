@@ -137,6 +137,12 @@ export type SharedUsageRecordFields = {
   reasoning_setting: string | null;
   /** The Vercel AI Gateway inference region the request was pinned to, or null for global routing. */
   inference_region: string | null;
+  /**
+   * Derived by the gateway from the incoming model and its resolution, never from the client.
+   * True: the client chose a concrete model directly. False: evaluated, not a direct pick.
+   * Null: unknown or not applicable, the default for every writer that does not derive it.
+   */
+  is_model_explicitly_selected: boolean | null;
 };
 
 export type MicrodollarUsageContext = SharedUsageRecordFields & {

@@ -107,6 +107,7 @@ describe('terminal no-charge receipt through the real native writer', () => {
         auto_model: null,
         reasoning_setting: null,
         inference_region: null,
+        is_model_explicitly_selected: null,
         ttfb_ms: null,
         usageId: NO_CHARGE_USAGE_ID,
       },

@@ -74,6 +74,7 @@ const payload: LlmUsageQueueMessage = {
     auto_model: null,
     reasoning_setting: 'medium',
     inference_region: 'eu',
+    is_model_explicitly_selected: null,
     market_cost: null,
     non_inference_cost: null,
     is_free: null,

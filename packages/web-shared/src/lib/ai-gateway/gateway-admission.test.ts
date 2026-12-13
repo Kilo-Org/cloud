@@ -460,6 +460,8 @@ describe('gatewayUsageContextBase', () => {
       promptInfo: { system_prompt_kind: null },
       reasoning_setting: null,
       inference_region: null,
+      // Only the chat proxy and FIM derive it; embeddings, transcription and System One keep null.
+      is_model_explicitly_selected: null,
       status_code: null,
       auto_model: null,
       ttfb_ms: null,

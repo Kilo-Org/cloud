@@ -92,6 +92,7 @@ import {
 import {
   autoRoutingFailureResponse,
   billLegacyClassifierCost,
+  isModelExplicitlySelected,
   resolveModel,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-model-resolution';
 import { resolveProviderAndPolicy } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-provider-policy';
@@ -381,10 +382,11 @@ export async function handleLlmProxyRequest(
   // Snapshot normalized privacy before model-specific provider transforms.
   const autoRoutingProviderHints = redactProviderHints(requestBodyParsed.body);
 
+  const autoDecisionToken = request.headers.get(AUTO_DECISION_HEADER);
   const modelResolution = await resolveModel({
     request: requestBodyParsed,
     requestBodyText,
-    autoDecisionToken: request.headers.get(AUTO_DECISION_HEADER),
+    autoDecisionToken,
     ipAddress,
     headers,
     providerHints: autoRoutingProviderHints,
@@ -612,6 +614,13 @@ export async function handleLlmProxyRequest(
     has_tools: (requestBodyParsed.body.tools?.length ?? 0) > 0,
     feature,
     auto_model: autoModel,
+    // `requestedModel` was read before resolution rewrote the body's model.
+    is_model_explicitly_selected: isModelExplicitlySelected({
+      incomingModel: requestedModel,
+      autoDecisionToken,
+      benchmarkAssignment: Boolean(benchmark),
+      resolution: modelResolution,
+    }),
     routing_usage: modelResolution.kind === 'routed' ? modelResolution.routingUsage : null,
     clientRequestId: headers.clientRequestId,
     usageId,

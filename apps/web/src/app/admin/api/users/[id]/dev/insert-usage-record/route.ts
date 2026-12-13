@@ -105,6 +105,7 @@ export const POST = auditedAdminRoute(
       auto_model: null,
       reasoning_setting: null,
       inference_region: null,
+      is_model_explicitly_selected: null,
       market_cost: cost_mUsd,
       non_inference_cost: null,
       is_free: false,

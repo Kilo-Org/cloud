@@ -159,6 +159,19 @@ test('queue writer resolves opaque routing keys and bills replay once with indep
   }
 });
 
+test('the writer stores whether the client chose the model explicitly', async () => {
+  const payload = await fixture();
+  payload.metadata.is_model_explicitly_selected = true;
+
+  expect((await write(payload)).status).toBe('recorded');
+
+  const [stored] = await db
+    .select({ selected: microdollar_usage_metadata.is_model_explicitly_selected })
+    .from(microdollar_usage_metadata)
+    .where(eq(microdollar_usage_metadata.id, payload.core.id));
+  expect(stored?.selected).toBe(true);
+});
+
 describe('usage writer post-commit Bouncer delivery', () => {
   test('the writer delivers immediately with committed usage, balance and outbox visible', async () => {
     const payload = await fixture();

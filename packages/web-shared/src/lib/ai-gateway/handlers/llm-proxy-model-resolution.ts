@@ -27,6 +27,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import type { AutoFreeStickiness } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { gatewaySessionId } from '@kilocode/web-shared/lib/ai-gateway/session-cache';
+import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { decideCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
@@ -673,6 +674,32 @@ export async function resolveModel(ctx: ModelResolutionContext): Promise<ModelRe
     if (catalogModelId) ctx.request.body.model = catalogModelId;
   }
   return resolution;
+}
+
+/**
+ * The usage row's `is_model_explicitly_selected`. True only when the client named a concrete
+ * model that resolution served as is: not an Auto id (served or not), not a signed Auto decision,
+ * not a benchmark's signed assignment, and not an id that routes upstream. Every other admitted
+ * request is false. A rejected resolution never answers, so it is null.
+ *
+ * `incomingModel` is the body's model before resolution rewrites it.
+ */
+export function isModelExplicitlySelected(input: {
+  incomingModel: string;
+  autoDecisionToken: string | null;
+  benchmarkAssignment: boolean;
+  resolution: ModelResolution;
+}): boolean | null {
+  if (input.resolution.kind === 'rejected') return null;
+  const model = input.incomingModel.trim().toLowerCase();
+  return (
+    input.resolution.kind === 'direct' &&
+    input.autoDecisionToken === null &&
+    !input.benchmarkAssignment &&
+    model !== '' &&
+    !isVirtualAutoModelId(model) &&
+    !isModelRewriteExempt(model)
+  );
 }
 
 export function autoRoutingFailureResponse(failure: AutoRoutingFailure, requestedModel: string) {

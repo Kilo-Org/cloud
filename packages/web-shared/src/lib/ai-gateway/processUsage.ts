@@ -212,6 +212,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     auto_model: usageContext.auto_model,
     reasoning_setting: usageContext.reasoning_setting,
     inference_region: usageContext.inference_region,
+    is_model_explicitly_selected: usageContext.is_model_explicitly_selected ?? null,
     ttfb_ms: usageContext.ttfb_ms,
     routing: {
       ...usageContext.routing_usage,
@@ -1221,7 +1222,8 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               picked_model_id,
               picked_variant_id,
               routing_table_version_id,
-              parent_session_id
+              parent_session_id,
+              is_model_explicitly_selected
             )
             SELECT
               ${metadataFields.id},
@@ -1277,7 +1279,8 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_model`, routingKeys.picked_model)},
               ${routingLookupId(sql`routing_variant`, routingKeys.picked_variant)},
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
-              ${metadataFields.parent_session_id ?? null}
+              ${metadataFields.parent_session_id ?? null},
+              ${metadataFields.is_model_explicitly_selected ?? null}
           )
           -- Probes for earlier usage only until the user's flag is set. Every CTE reads the
           -- statement's snapshot, so this sees neither this insert nor the flag that balance_update

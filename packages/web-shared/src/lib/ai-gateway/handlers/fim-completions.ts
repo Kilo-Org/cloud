@@ -232,6 +232,8 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     user_byok: !!userByokEntry,
     has_tools: false,
     feature,
+    // Only a concrete supported FIM model gets here: autocomplete has no Auto alias.
+    is_model_explicitly_selected: true,
   };
   const bouncerUsageFields = {
     occurredAt: new Date(requestStartedAtMs),

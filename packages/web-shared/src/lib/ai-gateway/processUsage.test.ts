@@ -11,7 +11,15 @@ import type {
   MicrodollarUsageStats,
   MicrodollarUsageContext,
 } from './processUsage.types';
-import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { customRouterModelId } from '@kilocode/auto-routing-contracts';
+import {
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FREE_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+  KILO_AUTO_SMALL_MODEL,
+  ORG_AUTO_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { isModelExplicitlySelected } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-model-resolution';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import {
   extractPromptInfo,
@@ -1062,6 +1070,7 @@ describe('usage accounting error reports', () => {
       auto_model: null,
       reasoning_setting: null,
       inference_region: null,
+      is_model_explicitly_selected: null,
       ttfb_ms: null,
       custom_llm_pricing: null,
       organizationId: undefined,
@@ -1275,6 +1284,7 @@ describe('logMicrodollarUsage', () => {
       auto_model: null,
       reasoning_setting: null,
       inference_region: null,
+      is_model_explicitly_selected: null,
       ttfb_ms: null,
     }) satisfies MicrodollarUsageContext;
 
@@ -2044,6 +2054,96 @@ describe('logMicrodollarUsage', () => {
     const metadataRecord = await findMetadataByUser(user.id);
     expect(metadataRecord).toBeTruthy();
     expect(metadataRecord?.client_request_id).toBeNull();
+  });
+
+  describe('is_model_explicitly_selected', () => {
+    const readSelection = async (usageId: string) =>
+      (
+        await db.query.microdollar_usage_metadata.findFirst({
+          where: eq(microdollar_usage_metadata.id, usageId),
+        })
+      )?.is_model_explicitly_selected;
+
+    test.each([
+      ['a direct pick', true],
+      ['an evaluated request that was not a direct pick', false],
+      ['an unknown or inapplicable row', null],
+    ])('stores %s without changing billing', async (_name, selected) => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const result = await logMicrodollarUsage(
+        { ...BASE_USAGE_STATS, messageId: `selection-${crypto.randomUUID()}` },
+        { ...createBaseUsageContext(user), is_model_explicitly_selected: selected }
+      );
+
+      assert(result);
+      expect(await readSelection(result.usageId)).toBe(selected);
+      const usage = await db.query.microdollar_usage.findFirst({
+        where: eq(microdollar_usage.id, result.usageId),
+      });
+      expect(usage?.cost).toBe(BASE_USAGE_STATS.cost_mUsd);
+    });
+
+    test('records an anonymous caller', () => {
+      const info = extractUsageContextInfo({
+        ...createBaseUsageContext({
+          id: 'anon:192.0.2.1',
+          microdollars_used: 0,
+          google_user_email: null,
+        }),
+        is_model_explicitly_selected: true,
+      });
+      expect(info.is_model_explicitly_selected).toBe(true);
+    });
+
+    test('stores null for a context from a writer that does not set it', async () => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const { is_model_explicitly_selected: _omitted, ...olderContext } =
+        createBaseUsageContext(user);
+      const result = await logMicrodollarUsage(
+        { ...BASE_USAGE_STATS, messageId: `selection-${crypto.randomUUID()}` },
+        olderContext as MicrodollarUsageContext
+      );
+
+      assert(result);
+      expect(await readSelection(result.usageId)).toBeNull();
+    });
+
+    test.each([true, false, null])('persists %s through the queued wire body', async selected => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const fixture = await defineMicrodollarUsage();
+      const body = UsageRecordRequestSchema.parse(
+        JSON.parse(
+          JSON.stringify(
+            toUsageRecordWireBody({
+              core: { ...fixture.core, kilo_user_id: user.id },
+              metadata: { ...fixture.metadata, is_model_explicitly_selected: selected },
+              prior_microdollar_usage: 0,
+              posthog_distinct_id: null,
+            })
+          )
+        )
+      );
+
+      expect(await insertUsageRecord(body.core, body.metadata)).not.toBeNull();
+      expect(await readSelection(body.core.id)).toBe(selected);
+    });
+
+    test('keeps the first stored value when the same usage id is replayed', async () => {
+      const user = await insertTestUser({ microdollars_used: 0 });
+      const fixture = await defineMicrodollarUsage();
+      const core = { ...fixture.core, kilo_user_id: user.id };
+
+      expect(
+        await insertUsageRecord(core, { ...fixture.metadata, is_model_explicitly_selected: true })
+      ).not.toBeNull();
+      await insertUsageRecord(core, { ...fixture.metadata, is_model_explicitly_selected: false });
+
+      expect(await readSelection(core.id)).toBe(true);
+      const usage = await db.query.microdollar_usage.findFirst({
+        where: eq(microdollar_usage.id, core.id),
+      });
+      expect(usage?.cost).toBe(core.cost);
+    });
   });
 
   test('stores the usage and metadata rows under the id chosen before the request', async () => {
@@ -3827,6 +3927,7 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       auto_model: null,
       reasoning_setting: null,
       inference_region: null,
+      is_model_explicitly_selected: null,
       ttfb_ms: null,
       ...overrides,
     }) satisfies MicrodollarUsageContext;
@@ -4033,6 +4134,7 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     auto_model: null,
     reasoning_setting: null,
     inference_region: null,
+    is_model_explicitly_selected: null,
     ttfb_ms: null,
   });
 
@@ -4171,4 +4273,81 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     expect(await insertUsageRecord(core, metadata)).not.toBeNull();
     expect((await findUserById(user.id))?.microdollars_used).toBe(500);
   });
+});
+
+describe('is_model_explicitly_selected derivation over request paths', () => {
+  const direct = { kind: 'direct' } as const;
+  const routed = (autoModel: string, poolRouted = false) =>
+    ({
+      kind: 'routed',
+      autoModel,
+      routingTarget: null,
+      poolRouted,
+      classifierCostUsd: 0,
+      routingUsage: null,
+    }) as const;
+  const rejected = {
+    kind: 'rejected',
+    failure: { kind: 'unavailable' },
+    autoModel: KILO_AUTO_EFFICIENT_MODEL.id,
+    classifierCostUsd: 0,
+  } as const;
+  const model = 'anthropic/claude-sonnet-4.5';
+  const token = 'signed-auto-decision';
+  const efficient = KILO_AUTO_EFFICIENT_MODEL.id;
+  const frontier = KILO_AUTO_FRONTIER_MODEL.id;
+  const free = KILO_AUTO_FREE_MODEL.id;
+  const small = KILO_AUTO_SMALL_MODEL.id;
+  const orgRouter = customRouterModelId('org', 'team-pool');
+  const userRouter = customRouterModelId('user', 'my-pool');
+
+  // [path, incoming model, signed decision header, benchmark assignment, resolution, expected]
+  test.each([
+    // True: the client named a concrete model that was served as is.
+    ['a concrete model', model, null, false, direct, true],
+    [
+      'a concrete model in another case with padding',
+      ' Anthropic/Claude ',
+      null,
+      false,
+      direct,
+      true,
+    ],
+    ['an organization custom LLM', 'acme-coder-v2', null, false, direct, true],
+    ['a BYOK private provider model', 'private-a1b2c3d4e5/my-model', null, false, direct, true],
+    // False: evaluated, not a direct pick.
+    ['Auto Efficient', efficient, null, false, routed(efficient, true), false],
+    ['Auto Frontier', frontier, null, false, routed(frontier, true), false],
+    ['Auto Free', free, null, false, routed(free), false],
+    ['kilo-auto/small and its fixed target', small, null, false, routed(small), false],
+    ['Organization Auto', ORG_AUTO_MODEL.id, null, false, routed(ORG_AUTO_MODEL.id), false],
+    ['an organization custom router', orgRouter, null, false, routed(orgRouter, true), false],
+    ['a personal custom router', userRouter, null, false, routed(userRouter, true), false],
+    ['an Auto id this gateway does not serve', 'kilo-auto/retired', null, false, direct, false],
+    ['a signed decision with a concrete body model', model, token, false, routed(efficient), false],
+    // Unreachable today: a signed decision always resolves as routed. Kept as a guard.
+    ['a signed decision header on a direct resolution', model, token, false, direct, false],
+    ['the benchmark signed assignment', model, null, true, direct, false],
+    ['the OpenRouter upstream router', 'openrouter/auto', null, false, direct, false],
+    ['the OpenRouter upstream router in mixed case', 'OpenRouter/Auto', null, false, direct, false],
+    ['an OpenRouter alias', '~anthropic/claude-sonnet-latest', null, false, direct, false],
+    ['the Typesafe router', 'typesafe/jev-router', null, false, direct, false],
+    ['the Switchyard router', 'nvidia/switchyard', null, false, direct, false],
+    ['a blank model', '   ', null, false, direct, false],
+    // Null: a rejected resolution never answers.
+    ['a rejected Auto resolution', efficient, null, false, rejected, null],
+    ['a rejected signed decision', model, token, false, rejected, null],
+  ] as const)(
+    '%s',
+    (_path, incomingModel, autoDecisionToken, benchmarkAssignment, resolution, expected) => {
+      expect(
+        isModelExplicitlySelected({
+          incomingModel,
+          autoDecisionToken,
+          benchmarkAssignment,
+          resolution,
+        })
+      ).toBe(expected);
+    }
+  );
 });

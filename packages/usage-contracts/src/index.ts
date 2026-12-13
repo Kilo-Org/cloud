@@ -111,6 +111,11 @@ const UsageMetadataSchema = z.object({
   // Additive like reasoning_setting: older senders omit it. Plain text rather than an enum, so a
   // kind added on a newer sender never rejects the record on an older receiver.
   system_prompt_kind: z.string().nullable().default(null),
+  // Derived by the gateway, never by the client. True: a concrete model was chosen directly.
+  // False: evaluated, not a direct pick (Auto, custom routers, signed assignments, upstream
+  // routers). Null: unknown or not applicable. Additive and reporting-only: absent from older
+  // senders or invalid, it becomes null and never rejects the billing record.
+  is_model_explicitly_selected: z.boolean().nullable().default(null).catch(null),
 });
 
 /**

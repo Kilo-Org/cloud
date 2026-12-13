@@ -267,15 +267,16 @@ it('creates a Google account, stores its proof, and mirrors the verified identit
   const response = await callJson(input);
   expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
   users.push(response.accountId);
-  // One HMAC guards the signup write and pre-delivery read. The post-delivery
-  // fence must recompute even though the same email is still current.
-  expect(precomputeDeletionEmailHmac).toHaveBeenCalledTimes(2);
+  // Signup write, pre-delivery fence, and post-delivery fence each compute a fresh HMAC so
+  // a key rotation between signup and settlement cannot be missed.
+  expect(precomputeDeletionEmailHmac).toHaveBeenCalledTimes(3);
   expect(precomputeDeletionEmailHmac).toHaveBeenNthCalledWith(1, input.email);
   expect(precomputeDeletionEmailHmac).toHaveBeenNthCalledWith(2, input.email);
-  expect(jest.mocked(precomputeDeletionEmailHmac).mock.invocationCallOrder[0]).toBeLessThan(
+  expect(precomputeDeletionEmailHmac).toHaveBeenNthCalledWith(3, input.email);
+  expect(jest.mocked(precomputeDeletionEmailHmac).mock.invocationCallOrder[1]).toBeLessThan(
     mockSend.mock.invocationCallOrder[0]
   );
-  expect(jest.mocked(precomputeDeletionEmailHmac).mock.invocationCallOrder[1]).toBeGreaterThan(
+  expect(jest.mocked(precomputeDeletionEmailHmac).mock.invocationCallOrder[2]).toBeGreaterThan(
     mockSend.mock.invocationCallOrder[0]
   );
   expect(mockSend).toHaveBeenCalledWith(

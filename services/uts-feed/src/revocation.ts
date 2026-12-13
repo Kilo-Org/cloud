@@ -408,6 +408,12 @@ async function headFromObjects(
       // head's `list_hash` before they are trusted, cached or served. A mismatch drops the
       // list (the head still answers) and the caller reads the list separately.
       const { list: listText, ...headOnly } = answer;
+      // UTF-8 byte length is always >= UTF-16 code-unit length, so reject an obviously over-cap
+      // list before allocating and encoding its UTF-8 bytes.
+      if (listText.length > HTTPS_MAX_HELD_LIST_BYTES) {
+        console.error(JSON.stringify({ event: 'uts_feed.head.list_too_large', feed }));
+        return headOnly;
+      }
       const bytes = encodeUtf8(listText);
       if (
         bytes.byteLength <= HTTPS_MAX_HELD_LIST_BYTES &&

@@ -347,6 +347,56 @@ describe('playIntegrityDecoder', () => {
     expect(tokenCalls).toBe(2);
   });
 
+  it('fails retryably without overwriting a live owner and self-stops an abandoned heartbeat', async () => {
+    const { key } = await serviceAccount();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let now = NOW;
+      let tokenCalls = 0;
+      const held = Promise.withResolvers<Response>();
+      const fetcher: typeof fetch = async input => {
+        const url = input instanceof Request ? input.url : input.toString();
+        if (url === endpoints.tokenUri) {
+          tokenCalls += 1;
+          return held.promise;
+        }
+        return Response.json({ tokenPayloadExternal: rawVerdict() });
+      };
+      const decode = playIntegrityDecoder({
+        key,
+        packageName: PACKAGE,
+        endpoints,
+        fetcher,
+        now: () => now,
+      });
+      const owner = decode(playIntegrityToken());
+      await vi.waitFor(() => expect(tokenCalls).toBe(1));
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Start a waiter while the owner is live, then keep the owner's heartbeat fresh up to
+      // t = 3 500 ms before crossing the waiter's 4 000 ms deadline at t = 4 100 ms.
+      const waiter = decode(playIntegrityToken());
+      for (let step = 0; step < 7; step += 1) {
+        now += 500;
+        vi.advanceTimersByTime(250);
+      }
+      now += 600;
+      await expect(waiter).resolves.toEqual({ status: 'unavailable', reason: 'credential' });
+      expect(tokenCalls).toBe(1);
+
+      // Past the owner's 4 s bound the heartbeat interval self-clears even while `held` is
+      // still unsettled (cancelled-request premise), leaving zero leaked intervals.
+      vi.advanceTimersByTime(250);
+      expect(vi.getTimerCount()).toBe(0);
+
+      held.resolve(Response.json({ access_token: 'live-owner', expires_in: 3599 }));
+      await expect(owner).resolves.toMatchObject({ status: 'decoded' });
+      expect(tokenCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers a failed token exchange as a credential failure and keeps no entry', async () => {
     const { key } = await serviceAccount();
     const calls: string[] = [];

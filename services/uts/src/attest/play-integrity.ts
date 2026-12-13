@@ -144,28 +144,31 @@ async function accessToken(
   now: () => number
 ): Promise<string> {
   const cacheKey = `${endpoints.tokenUri} ${key.privateKeyId}`;
-  // A waiter polls a running owner's entry until it turns ready. It runs the exchange itself once
-  // the entry is gone (the owner failed), its owner went stale (cancelled), or its own deadline
-  // passed.
+  // A waiter polls a running owner's entry until it turns ready. It runs the exchange itself only
+  // when the entry is gone (the owner failed) or its owner went stale (cancelled); if its own
+  // deadline expires while a live owner is still heartbeating, it fails retryably instead of
+  // overwriting the live owner and starting a duplicate exchange.
   const deadline = now() + GOOGLE_CALL_TIMEOUT_MS;
   for (;;) {
     const nowMs = now();
     const cached = accessTokens.get(cacheKey);
     if (cached?.state === 'ready' && cached.refreshAt > nowMs) return cached.token;
-    if (
-      cached?.state !== 'pending' ||
-      nowMs - cached.aliveAt >= OWNER_STALE_MS ||
-      nowMs >= deadline
-    ) {
+    if (cached?.state !== 'pending' || nowMs - cached.aliveAt >= OWNER_STALE_MS) {
       break;
     }
+    if (nowMs >= deadline) throw new Error('token exchange timed out');
     await scheduler.wait(WAITER_POLL_MS);
   }
   const startedAt = now();
   const entry: PendingToken = { state: 'pending', aliveAt: startedAt };
   accessTokens.set(cacheKey, entry);
   const heartbeat = setInterval(() => {
-    entry.aliveAt = now();
+    const tickNow = now();
+    if (accessTokens.get(cacheKey) !== entry || tickNow >= startedAt + GOOGLE_CALL_TIMEOUT_MS) {
+      clearInterval(heartbeat);
+      return;
+    }
+    entry.aliveAt = tickNow;
   }, OWNER_HEARTBEAT_MS);
   try {
     const fresh = await exchangeAccessToken(key, endpoints, fetcher, startedAt);

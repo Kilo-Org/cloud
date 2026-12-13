@@ -803,6 +803,49 @@ describe('runGitForgeGrantsBackfill — subject_not_found cooldown', () => {
     );
   });
 
+  it('keeps cooldown active when the stored intent belongs to a different identity', async () => {
+    const { row } = await insertGithubAuthorization();
+    const cooldown = testCooldownStore();
+    const { store, entries } = testIntentStore();
+    const dependencies = { ...testDependencies(cooldown.store), intentStore: store };
+    // Tick 1 hits subject_not_found and records the cooldown for this identity.
+    mockMigrateGitForgeGrant.mockResolvedValueOnce({ kind: 'denied', reason: 'subject_not_found' });
+    await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+    expect(cooldown.records).toHaveLength(1);
+    const connectionKey = `github:${row.id}:v1`;
+    // Another actor's pending intent occupies the same connection slot.
+    entries.set(connectionKey, {
+      connectionKey,
+      idempotencyKey: `${connectionKey}:other-actor`,
+      grantId: '00000000-0000-0000-0000-000000000001',
+      platform: 'github',
+      resourceId: row.id,
+      userId: 'other-user',
+      org: null,
+      scopes: ['git-token-service:github-user-authorizations.read'],
+      state: 'in_flight',
+      createdAt: Date.now(),
+    });
+    mockMigrateGitForgeGrant.mockClear();
+    mockRevokeMigratedGitForgeGrant.mockClear();
+
+    const second = await runGitForgeGrantsBackfill({
+      deadlineAt: Number.POSITIVE_INFINITY,
+      batchSizes: only.github,
+      dependencies,
+    });
+
+    // Mismatched intent must NOT bypass cooldown, must NOT mint, and must NOT be revoked here.
+    expect(second.github.deferred).toBe(1);
+    expect(mockMigrateGitForgeGrant).not.toHaveBeenCalled();
+    expect(mockRevokeMigratedGitForgeGrant).not.toHaveBeenCalled();
+    expect(entries.get(connectionKey)?.userId).toBe('other-user');
+  });
+
   it('fails open when the cooldown store is unavailable', async () => {
     await insertGithubAuthorization();
     // The Redis store's unavailable contract: answer not cooling down and drop the marker.

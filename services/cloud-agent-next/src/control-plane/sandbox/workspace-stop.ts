@@ -23,7 +23,12 @@ import {
   type WorkspaceSnapshotAllocation,
   type WorkspaceSnapshotIdentity,
 } from './workspace-snapshot.js';
-import { markWorkspaceStopped, type WorkspaceSpecRecord } from './workspace-spec.js';
+import {
+  markWorkspaceStopped,
+  type WorkspaceSpecRecord,
+  readWorkspaceSpec,
+  workspaceMutable,
+} from './workspace-spec.js';
 
 const WORKSPACE_STOP_KEY = 'control_plane_workspace_stop';
 const WORKSPACE_RECONNECT_RETRY_KEY = 'control_plane_workspace_reconnect_retry';
@@ -133,11 +138,7 @@ export type StopOwners = {
   pending: { requests(): number; uploads(): number };
   provider: { adapter(): ProviderAdapter; durable(): boolean };
   snapshots: { abortCapture(): void; routeEligible(route: RouteRecord): boolean };
-  workspace: {
-    spec(): WorkspaceSpecRecord | null;
-    mutable(): boolean;
-    idleTimeoutMs(state: AllocationState): number;
-  };
+  workspace: { idleTimeoutMs(state: AllocationState): number };
 };
 
 /** Why compute is being released; each reason has its own checks in the stop gate. */
@@ -159,7 +160,7 @@ export async function stopWorkspace(
   db: StopDatabase,
   owners: StopOwners
 ): Promise<{ stopRequested: boolean; error?: ControlPlaneRequestError }> {
-  const workspace = owners.workspace.spec();
+  const workspace = readWorkspaceSpec(db);
   if (workspace === null)
     return {
       stopRequested: false,
@@ -216,7 +217,7 @@ export function startWorkspaceStop(
             stopped !== true &&
             reason.kind === 'reconnect' &&
             sameDisconnection(state, reason.expired) &&
-            owners.workspace.mutable() &&
+            workspaceMutable(db) &&
             state.lastFrameAt !== null
           ) {
             const retries = owners.stop.reconnectRetry(state)?.retries ?? 0;
@@ -456,7 +457,7 @@ async function captureAndStopWorkspace(
     await quiesceWorkspaceLeaseStop(platform, db, owners, reason.allocationId);
   const admission = await platform.enqueue(async () => {
     const state = await owners.allocation.read();
-    const workspace = owners.workspace.spec();
+    const workspace = readWorkspaceSpec(db);
     const retainedDisk =
       state.unconfirmedProviderRef === null ? undefined : (await owners.stop.read()).retainedDisk;
     const now = Date.now();
@@ -516,7 +517,7 @@ async function captureAndStopWorkspace(
         socket !== null &&
         state.allocationId === expected.allocationId &&
         state.connectionId === expected.connectionId &&
-        owners.workspace.mutable() &&
+        workspaceMutable(db) &&
         disk?.allocationId === state.allocationId &&
         disk.prepared === true &&
         disk.owner.workspaceId === workspace.workspaceId &&
@@ -644,7 +645,7 @@ async function stopWithExistingWorkspaceDisk(
 
   return platform.enqueue(async () => {
     const state = await owners.allocation.read();
-    const current = owners.workspace.spec();
+    const current = readWorkspaceSpec(db);
     const latest = readWorkspaceSnapshotAllocation(db);
     if (
       state.kind !== expected.kind ||

@@ -150,10 +150,7 @@ type PrepareOwners = {
   };
   /** Starts compute from the stored pin, admitted, for the preparation in flight. */
   launch: { ensureCompute(input: EnsureAllocationInput): Promise<void> };
-  workspace: {
-    spec(): WorkspaceSpecRecord | null;
-    networkSecretGrants(): readonly NetworkSecretGrant[] | undefined;
-  };
+  workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
 };
 
 const WORKSPACE_STOPPING: ControlPlaneRequestError = {
@@ -397,13 +394,13 @@ export async function startWorkspacePrepare(
   validateWorkspaceGitUrls(spec);
   if (spec.workspaceSnapshot !== undefined || spec.retainedAllocationId !== undefined)
     throw new Error('The preparation spec must not carry disk provenance');
-  const workspace = requireLiveWorkspace(owners.workspace.spec());
+  const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
   const allocation = await owners.allocation.read();
   const refused = prepareRefusal({
     spec,
     workspace,
     allocation,
-    v1: isSandboxV1Workspace(owners.workspace.spec()),
+    v1: isSandboxV1Workspace(readWorkspaceSpec(db)),
   });
   if (refused !== null) return answerRefusal(platform, workspace, refused);
   // Only a stopped workspace without a Git credential to clone with asks the provider about its
@@ -414,7 +411,7 @@ export async function startWorkspacePrepare(
     !(await workspaceDiskCanRestore(platform, db, owners, workspace))
   )
     return { error: GIT_CREDENTIAL_REQUIRED };
-  const ensure = mergeWorkspaceEnsure(owners.workspace.spec(), platform.sandboxId);
+  const ensure = mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId);
   const credentialRefused = prepareCredentialRefusal({
     provider: ensure.provider ?? owners.provider.kind(),
     credentials,
@@ -434,12 +431,12 @@ export async function startWorkspacePrepare(
   });
   const queued = await platform.enqueue(
     async (): Promise<{ attempt: number } | { error: ControlPlaneRequestError }> => {
-      const current = requireLiveWorkspace(owners.workspace.spec());
+      const current = requireLiveWorkspace(readWorkspaceSpec(db));
       const state = await owners.allocation.read();
       if (
         owners.stop.inFlight() ||
         state.kind === 'stopping' ||
-        (isSandboxV1Workspace(owners.workspace.spec()) && state.unconfirmedProviderRef !== null)
+        (isSandboxV1Workspace(readWorkspaceSpec(db)) && state.unconfirmedProviderRef !== null)
       )
         return { error: WORKSPACE_STOPPING };
       if (
@@ -672,7 +669,7 @@ async function runSandboxPrepare(
       Math.max(1, input.deadlineAt - Date.now()),
       undefined,
       (state, currentSocket) => {
-        const current = owners.workspace.spec();
+        const current = readWorkspaceSpec(db);
         if (
           current?.desiredState !== 'preparing' ||
           current.workspaceId !== input.workspaceId ||
@@ -760,9 +757,9 @@ async function waitForWrapperSocket(
 export function reconcileWorkspacePrepareDeadline(
   platform: Platform,
   db: PrepareDatabase,
-  owners: Pick<PrepareOwners, 'prepare' | 'workspace'>
+  owners: Pick<PrepareOwners, 'prepare'>
 ): void {
-  const workspace = owners.workspace.spec();
+  const workspace = readWorkspaceSpec(db);
   const deadline = workspacePrepareDeadlineAt(workspace);
   if (deadline === null || workspace === null || Date.now() < deadline) return;
   if (owners.prepare.dispatching(workspace.prepareAttempt)) return;
@@ -829,7 +826,7 @@ export async function wakeWorkspace(
     preparing: false,
     error,
   });
-  const workspace = requireLiveWorkspace(owners.workspace.spec());
+  const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
   const allocation = await owners.allocation.read();
   const decision = wakeDecision({
     durable: owners.provider.durable(),
@@ -879,7 +876,7 @@ async function workspaceDiskCanRestore(
   owners: PrepareOwners,
   workspace: WorkspaceSpecRecord
 ): Promise<boolean> {
-  const stop = isSandboxV1Workspace(owners.workspace.spec()) ? await owners.stop.read() : undefined;
+  const stop = isSandboxV1Workspace(readWorkspaceSpec(db)) ? await owners.stop.read() : undefined;
   const snapshot = readWorkspaceSnapshot(db, workspace.workspaceId);
   if (
     stop?.retainedDisk === undefined &&

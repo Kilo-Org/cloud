@@ -26,7 +26,7 @@ import {
   type SandboxProcessRecord,
 } from './sandbox-processes.js';
 import { workspaceCwd } from './workspace-placement.js';
-import type { WorkspaceSpecRecord } from './workspace-spec.js';
+import { readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
 
 /**
  * The owners the Sandbox v1 process API asks. Each answer is read when it is used, so the DO's own
@@ -54,12 +54,7 @@ type ProcessOwners = {
       onWrapperReply?: () => void
     ): Promise<ControlPlaneControlResult>;
   };
-  workspace: {
-    spec(): WorkspaceSpecRecord | null;
-    /** False once the workspace is being deleted. */
-    mutable(): boolean;
-    networkSecretGrants(): readonly NetworkSecretGrant[] | undefined;
-  };
+  workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
 };
 
 type ExecCollector = {
@@ -123,8 +118,8 @@ export class WorkspaceProcesses {
     | { ok: true; processId: string; replayed: boolean }
     | { ok: false; error: ControlPlaneRequestError }
   > {
-    const workspace = this.owners.workspace.spec();
-    if (!this.owners.workspace.mutable())
+    const workspace = readWorkspaceSpec(this.db);
+    if (!workspaceMutable(this.db))
       return {
         ok: false,
         error: {
@@ -278,7 +273,7 @@ export class WorkspaceProcesses {
     return this.platform.enqueue(async () => {
       const state = await this.owners.allocation.read();
       if (
-        !this.owners.workspace.mutable() ||
+        !workspaceMutable(this.db) ||
         this.owners.stop.inFlight() ||
         expected.allocationId !== state.allocationId ||
         expected.connectionId !== state.connectionId
@@ -521,7 +516,7 @@ export class WorkspaceProcesses {
     if (
       socket === null ||
       record === null ||
-      !this.owners.workspace.mutable() ||
+      !workspaceMutable(this.db) ||
       (record.allocationGeneration !== null && record.allocationGeneration !== state.allocationId)
     )
       return;
@@ -580,7 +575,7 @@ export class WorkspaceProcesses {
    * this, so an eviction cannot leave a stop request undelivered.
    */
   reconcileWorkspaceProcessSignals(state: AllocationState): void {
-    if (!this.owners.workspace.mutable() || this.owners.stop.inFlight()) return;
+    if (!workspaceMutable(this.db) || this.owners.stop.inFlight()) return;
     const socket = this.owners.wrapper.bound(state);
     const now = Date.now();
     for (const record of pendingSandboxProcessSignals(this.db)) {

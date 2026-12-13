@@ -26,6 +26,7 @@ import {
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   type WorkspaceSpecRecord,
+  readWorkspaceSpec,
 } from './workspace-spec.js';
 import {
   beginWorktreeDeletion,
@@ -132,7 +133,6 @@ type TeardownOwners = {
   artifacts: { clearForDeletion(): Promise<void> };
   /** Drops the cached worktree changes of a deleted worktree. */
   worktreeChanges: { purge(worktreeId: string): void };
-  workspace: { spec(): WorkspaceSpecRecord | null };
 };
 
 /**
@@ -148,7 +148,7 @@ export async function deleteWorkspace(
   owners: TeardownOwners,
   input: { workspaceId: string; kiloUserId: string }
 ): Promise<{ deleted: true; cleanup: 'complete' | 'pending' }> {
-  const workspace = owners.workspace.spec();
+  const workspace = readWorkspaceSpec(db);
   if (workspace === null) throw new Error('The sandbox has no workspace record');
   if (workspace.workspaceId !== input.workspaceId)
     throw new Error('The stored workspace does not match the deleted workspace');
@@ -156,7 +156,7 @@ export async function deleteWorkspace(
   // disable the workspace on its way to a rejected request.
   await owners.sessions.claimOwner(input.kiloUserId);
   await platform.enqueue(async () => {
-    if (owners.workspace.spec()?.desiredState === 'deleted') return;
+    if (readWorkspaceSpec(db)?.desiredState === 'deleted') return;
     // The tombstone is also the durable cleanup intent, and its retry is an alarm deadline. The
     // alarm is armed for that retry before the tombstone is written: once it is, a deletion that
     // fails or is evicted anywhere after it, even before its provider journal, is retried.
@@ -193,9 +193,10 @@ async function workspaceDeletionPending(
 /** When the alarm retries a deletion that has not finished; null while none is pending. */
 export async function workspaceDeletionRetryAt(
   storage: DurableObjectStorage,
+  db: TeardownDatabase,
   owners: TeardownOwners
 ): Promise<number | null> {
-  return (await workspaceDeletionPending(storage, owners.workspace.spec()))
+  return (await workspaceDeletionPending(storage, readWorkspaceSpec(db)))
     ? (owners.teardown.retryAt() ?? owners.teardown.nextRetryAt())
     : null;
 }
@@ -279,7 +280,7 @@ export async function deleteWorktree(
     // Prove the stored binding before any snapshot, secret or compute
     // cleanup. `routes.length === 0` alone cannot show which workspace a
     // zero-chat sandbox serves.
-    const workspace = owners.workspace.spec();
+    const workspace = readWorkspaceSpec(db);
     if (workspace !== null && workspace.workspaceId !== parsed.worktreeId) {
       logControlDiagnostic(
         'worktree_deletion_refused',
@@ -597,7 +598,7 @@ export async function resumeWorkspaceTeardown(
   db: TeardownDatabase,
   owners: TeardownOwners
 ): Promise<void> {
-  const workspace = owners.workspace.spec();
+  const workspace = readWorkspaceSpec(db);
   if (workspace?.desiredState === 'deleted' && (await workspaceDeletionPending(storage, workspace)))
     platform.waitUntil(finishWorkspaceDeletion(platform, storage, db, owners, workspace));
   if (owners.teardown.retained()) {

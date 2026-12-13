@@ -12,7 +12,7 @@ import type { Platform } from './platform.js';
 import { SandboxFileTransfers } from './sandbox-files.js';
 import { readSandboxProcess, type SandboxProcessDatabase } from './sandbox-processes.js';
 import type { ControlRequests } from './wrapper-control-errors.js';
-import { isSandboxV1Workspace, type WorkspaceSpecRecord } from './workspace-spec.js';
+import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
 
 /** The owners Sandbox v1 workspace I/O asks. Each answer is read when it is used. */
 type IoOwners = {
@@ -34,11 +34,6 @@ type IoOwners = {
   prepare: { ready(generation: string | null | undefined): boolean };
   /** Fences the workspace disk snapshot: the disk is about to change. */
   snapshots: { fence(reason?: string): void };
-  workspace: {
-    spec(): WorkspaceSpecRecord | null;
-    /** False once the workspace is being deleted. */
-    mutable(): boolean;
-  };
 };
 
 /**
@@ -53,7 +48,7 @@ export class WorkspaceIo {
   private readonly sandboxFileTransfers = new SandboxFileTransfers({
     send: frame => {
       const socket = this.owners.pending.uploadSocket(frame.requestId);
-      if (socket === undefined || !this.owners.workspace.mutable() || this.owners.stop.inFlight()) {
+      if (socket === undefined || !workspaceMutable(this.db) || this.owners.stop.inFlight()) {
         this.owners.pending.dropUpload(frame.requestId);
         return false;
       }
@@ -79,14 +74,14 @@ export class WorkspaceIo {
     onWrapperReply?: () => void
   ): Promise<ControlPlaneControlResult> {
     const expected = await this.owners.allocation.read();
-    const generation = this.owners.workspace.spec()?.allocationGeneration;
+    const generation = readWorkspaceSpec(this.db)?.allocationGeneration;
     const handoff = await this.platform.enqueue(() =>
       this.owners.control.begin(
         frame,
         timeoutMs,
         undefined,
         (state, socket) => {
-          const workspace = this.owners.workspace.spec();
+          const workspace = readWorkspaceSpec(this.db);
           if (workspace?.desiredState === 'deleted') return 'workspace_deleted';
           if (isSandboxV1Workspace(workspace) && !this.owners.prepare.ready(generation))
             return 'workspace_not_ready';
@@ -133,7 +128,7 @@ export class WorkspaceIo {
     const result = await handoff.promise;
     if (
       result.ok &&
-      isSandboxV1Workspace(this.owners.workspace.spec()) &&
+      isSandboxV1Workspace(readWorkspaceSpec(this.db)) &&
       (frame.type === 'sandbox.file.write.end' ||
         (frame.type === 'sandbox.file.op' && frame.op !== 'read' && frame.op !== 'list'))
     ) {
@@ -161,7 +156,7 @@ export class WorkspaceIo {
     mode?: number,
     fileMode?: 'create' | 'append'
   ) {
-    if (!this.owners.workspace.mutable()) return this.workspaceDeletedRefusal();
+    if (!workspaceMutable(this.db)) return this.workspaceDeletedRefusal();
     return this.sandboxFileTransfers.writeFile(path, content, mode, fileMode);
   }
 
@@ -170,7 +165,7 @@ export class WorkspaceIo {
   }
 
   async removePath(path: string) {
-    if (!this.owners.workspace.mutable()) return this.workspaceDeletedRefusal();
+    if (!workspaceMutable(this.db)) return this.workspaceDeletedRefusal();
     return this.sandboxFileTransfers.remove(path);
   }
 

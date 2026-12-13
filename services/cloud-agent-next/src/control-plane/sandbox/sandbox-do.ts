@@ -124,7 +124,6 @@ import {
   deleteWorkspaceSnapshot,
   fenceWorkspaceSnapshot,
   workspaceSnapshotIdleAt,
-  workspaceSnapshotOwner,
   workspaceSnapshotRestoreSkip,
   workspaceSnapshotRoutesEligible,
   liveWorkspaceRoutes,
@@ -621,7 +620,9 @@ import {
   requireLiveWorkspace,
   workspaceIdleTimeoutMs,
   workspacePrepareDeadlineAt,
-  workspaceSpecSnapshotOwner,
+  requiresSandboxV1,
+  snapshotOwner,
+  workspaceMutable,
   workspaceSpecPayloadSchema,
   patchWorkspaceLabel,
   type WorkspaceSpecPayload,
@@ -1471,8 +1472,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     lease: createWorkspaceLeaseState(this.ctx.storage.kv, input => this.computeAdmissionFor(input)),
     teardown: createWorkspaceTeardownState(this.ctx.storage.kv),
     workspace: {
-      spec: () => this.workspaceSpec(),
-      mutable: () => this.workspaceMutable(),
       idleTimeoutMs: (state: AllocationState) => this.sandboxIdleTimeoutMs(state),
       networkSecretGrants: () => this.workspaceNetworkSecretAuthority()?.grants,
     },
@@ -1589,9 +1588,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     await this.enqueue(async () => {
       const state = await this.readAllocation();
-      if (this.requiresSandboxV1()) {
+      if (requiresSandboxV1(this.db)) {
         await this.assertV1ComputeAdmission();
-        const workspace = requireLiveWorkspace(this.workspaceSpec());
+        const workspace = requireLiveWorkspace(readWorkspaceSpec(this.db));
         if (
           state.kind === 'stopped' &&
           (workspace.desiredState !== 'preparing' ||
@@ -1601,12 +1600,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (this.owners.stop.inFlight()) throw new Error('The workspace is stopping');
       }
       if (state.kind === 'stopped') {
-        const workspace = this.workspaceSpec();
+        const workspace = readWorkspaceSpec(this.db);
         const workspaceOwned = isSandboxV1Workspace(workspace);
         const pin = pinFromInput(
           { sandboxId: this.sandboxId, env: this.env },
           workspaceOwned
-            ? mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId, input)
+            ? mergeWorkspaceEnsure(readWorkspaceSpec(this.db), this.sandboxId, input)
             : input,
           workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
           workspaceOwned ? (this.workspaceNetworkSecretAuthority()?.grants ?? []) : []
@@ -1857,7 +1856,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (this.provider.workspaceSnapshots === undefined) return result('unsupported_provider');
     // A sandbox_v1 workspace owns its snapshot identity through its persisted
     // spec, so eligibility does not depend on a chat route's credentials.
-    if (isSandboxV1Workspace(this.workspaceSpec())) return result('eligible');
+    if (isSandboxV1Workspace(readWorkspaceSpec(this.db))) return result('eligible');
     if (route.credentialSource === null) return result('missing_credentials');
     if (!workspaceSnapshotsEnabled(this.env, route.credentialSource))
       return result('not_allowlisted');
@@ -1949,9 +1948,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
             return result;
           }),
         eligible: route => this.workspaceSnapshotRouteEligible(route),
-        allowNoRoutes: isSandboxV1Workspace(this.workspaceSpec()),
+        allowNoRoutes: isSandboxV1Workspace(readWorkspaceSpec(this.db)),
         stored: async () => {
-          if (this.wakeupPolicy().read(Date.now()).earlyCapture && !this.requiresSandboxV1()) {
+          if (this.wakeupPolicy().read(Date.now()).earlyCapture && !requiresSandboxV1(this.db)) {
             await this.applyEvent({
               type: 'stop-requested',
               at: Date.now(),
@@ -2002,7 +2001,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneCancelWorkspaceResult> {
     await this.initialized;
     const parsed = controlPlaneCancelWorkspacePayloadSchema.parse(payload);
-    if (this.requiresSandboxV1()) {
+    if (requiresSandboxV1(this.db)) {
       const stopped = await this.stopWorkspaceSandbox();
       if (!stopped.stopRequested)
         throw new Error(stopped.error?.message ?? 'The workspace could not stop');
@@ -2519,7 +2518,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     parameters: string[];
   }> {
     await this.initialized;
-    const workspace = this.workspaceSpec();
+    const workspace = readWorkspaceSpec(this.db);
     const environmentId = workspace?.spec.environmentId ?? null;
     return { environmentId, parameters: networkSecretAwsParameters(this.db) };
   }
@@ -2641,7 +2640,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async previewTarget(scope: PreviewSandboxScope): Promise<PreviewTargetResult> {
     await this.initialized;
     if ((await this.requireOwner()) !== scope.ownerId) return { status: 'not_running' };
-    const workspace = this.workspaceSpec();
+    const workspace = readWorkspaceSpec(this.db);
     const workspaceOwned = workspace !== null && isSandboxV1Workspace(workspace);
     if (workspaceOwned) {
       if (
@@ -2649,7 +2648,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         workspace.spec.owner.userId !== scope.ownerId ||
         workspace.spec.owner.orgId !== scope.organizationId ||
         workspace.desiredState !== 'ready' ||
-        !(await workspaceComputeAdmission(this.platform, this.owners)).ok
+        !(await workspaceComputeAdmission(this.platform, this.db, this.owners)).ok
       )
         return { status: 'not_running' };
     } else if (!hasPreviewWorkspaceBinding(await listRoutes(this.db), scope)) {
@@ -2768,10 +2767,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return { error: controlRequestFailure('not_ready', WRAPPER_NOT_CONNECTED, true) };
     }
     if (
-      this.requiresSandboxV1() &&
+      requiresSandboxV1(this.db) &&
       (frame.type === 'worktree.git' || frame.type.startsWith('terminal.'))
     ) {
-      if (!this.workspaceMutable() || this.owners.stop.inFlight())
+      if (!workspaceMutable(this.db) || this.owners.stop.inFlight())
         return {
           error: controlRequestFailure('not_ready', 'The workspace is not available', true),
         };
@@ -3006,7 +3005,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     memberId: string;
     grants: NetworkSecretGrant[];
   } | null {
-    const workspace = this.workspaceSpec();
+    const workspace = readWorkspaceSpec(this.db);
     if (workspace === null || workspace.desiredState === 'deleted') return null;
     const grant = readWorkspacePrepareGrant(this.db);
     if (grant === null || grant.workspaceId !== workspace.workspaceId) return null;
@@ -4256,15 +4255,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async applyEvent(event: AllocationEvent): Promise<AllocationState> {
     const previous = await this.readAllocation();
     const timers = { ...this.sandboxTimers() };
-    if (this.requiresSandboxV1()) {
+    if (requiresSandboxV1(this.db)) {
       if (
-        !this.workspaceMutable() &&
+        !workspaceMutable(this.db) &&
         (event.type === 'ensure' || (event.type === 'tick' && previous.kind === 'creating'))
       )
         return previous;
       if (event.type === 'ensure' && previous.unconfirmedProviderRef !== null) return previous;
       timers.idleMs = this.sandboxIdleTimeoutMs(previous);
-      if (event.type === 'tick' && this.workspaceMutable()) {
+      if (event.type === 'tick' && workspaceMutable(this.db)) {
         const tick = workspaceTick({
           state: previous,
           at: event.at,
@@ -4303,12 +4302,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     if (
       (this.provider.environmentSnapshots !== undefined ||
-        (this.requiresSandboxV1() && this.provider.workspaceSnapshots !== undefined)) &&
+        (requiresSandboxV1(this.db) && this.provider.workspaceSnapshots !== undefined)) &&
       (event.type === 'ensure' || event.type === 'tick')
     ) {
       const routes = await listRoutes(this.db);
-      const owner = this.snapshotOwner(routes);
-      const workspace = this.workspaceSpec();
+      const owner = snapshotOwner(this.db, this.sandboxId, routes);
+      const workspace = readWorkspaceSpec(this.db);
       const specOwned = isSandboxV1Workspace(workspace);
       const skip =
         owner === null || specOwned
@@ -4332,7 +4331,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
     }
     const { state, effects, stopReason, routeFailure } = reduceAllocation(previous, event, timers);
-    if (this.requiresSandboxV1() && previous.kind === 'stopped' && state.kind === 'creating')
+    if (requiresSandboxV1(this.db) && previous.kind === 'stopped' && state.kind === 'creating')
       this.owners.lease.scheduleFirstCheck(event.at);
     if (state.kind !== 'connected' || state.connectionId !== previous.connectionId)
       this.workspaceSnapshotCapturePending?.abort();
@@ -4549,7 +4548,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<ControlPlaneRouteView> {
     // Stale preparation (work created before the Stop) must not revive the sandbox.
     const stop = await this.owners.stop.read();
-    if (!this.workspaceMutable() || this.owners.stop.inFlight())
+    if (!workspaceMutable(this.db) || this.owners.stop.inFlight())
       return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
     if (
       stop.epoch > 0 &&
@@ -4572,7 +4571,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.fenceWorkspaceSnapshot('preparation', spec.sessionId);
     // A sandbox_v1 attachment never re-decides the workspace's admitted
     // placement. The chat's selection is merged only to detect a conflict.
-    const workspace = this.workspaceSpec();
+    const workspace = readWorkspaceSpec(this.db);
     const workspaceOwned = isSandboxV1Workspace(workspace);
     if (workspace !== null && workspaceOwned) {
       const prepared =
@@ -4643,7 +4642,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       environment = workspace.spec.environment ?? undefined;
     }
     const selection: EnsureAllocationInput | undefined = workspaceOwned
-      ? mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId, sandboxSelection)
+      ? mergeWorkspaceEnsure(readWorkspaceSpec(this.db), this.sandboxId, sandboxSelection)
       : sandboxSelection;
     if (
       PROVIDER_DESCRIPTORS[selection?.provider ?? this.currentProvider()]
@@ -5085,11 +5084,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async runDeliver(
     payload: ControlPlaneDeliverPayload
   ): Promise<ControlPlaneDeliverResult> {
-    if (!this.workspaceMutable() || this.owners.stop.inFlight()) return 'not_ready';
+    if (!workspaceMutable(this.db) || this.owners.stop.inFlight()) return 'not_ready';
     const state = await this.readAllocation();
     if (state.kind !== 'connected') return 'not_ready';
-    if (this.requiresSandboxV1()) {
-      const admission = await workspaceComputeAdmission(this.platform, this.owners);
+    if (requiresSandboxV1(this.db)) {
+      const admission = await workspaceComputeAdmission(this.platform, this.db, this.owners);
       if (!admission.ok) return admission.retryable ? 'not_ready' : 'compute_not_entitled';
     }
     let route = await readRoute(this.db, payload.sessionId);
@@ -5250,8 +5249,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const route = await readRoute(this.db, listed.sessionId);
       if (route?.state !== 'ready' || route.grant === null) continue;
       const { scopeId, expiresAt } = route.grant;
-      if (this.requiresSandboxV1()) {
-        admission ??= await workspaceComputeAdmission(this.platform, this.owners);
+      if (requiresSandboxV1(this.db)) {
+        admission ??= await workspaceComputeAdmission(this.platform, this.db, this.owners);
         if (!admission.ok) {
           if (admission.retryable && Date.now() < expiresAt) {
             retries.set(scopeId, Date.now() + this.sandboxTimers().credentialGrantRenewalRetryMs);
@@ -5777,7 +5776,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     frame: ControlPlaneWrapperFrame,
     expectedAllocationId?: string
   ): Promise<ControlPlaneDispatchResult> {
-    if (!this.workspaceMutable() || (this.owners.stop.inFlight() && frame.type !== 'session.abort'))
+    if (
+      !workspaceMutable(this.db) ||
+      (this.owners.stop.inFlight() && frame.type !== 'session.abort')
+    )
       return 'not_connected';
     const state = await this.readAllocation();
     if (expectedAllocationId !== undefined && state.allocationId !== expectedAllocationId)
@@ -5807,7 +5809,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async touchWorkspaceActivity(allocationId: string | null): Promise<void> {
     await this.touchActivity(Date.now());
-    if (this.requiresSandboxV1() && this.currentProvider() === 'cloudflare-containers')
+    if (requiresSandboxV1(this.db) && this.currentProvider() === 'cloudflare-containers')
       this.ctx.waitUntil(this.runLease(allocationId));
   }
 
@@ -6722,7 +6724,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
 
-    const workspaceOwned = this.requiresSandboxV1();
+    const workspaceOwned = requiresSandboxV1(this.db);
     const dispatch = async () => {
       const gitSigning = await this.workspaceGitSigning();
       const sendState = await this.readAllocation();
@@ -6737,7 +6739,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       if (
         workspaceOwned &&
-        (this.workspaceSpec()?.desiredState !== 'ready' ||
+        (readWorkspaceSpec(this.db)?.desiredState !== 'ready' ||
           this.owners.stop.inFlight() ||
           sendRoute.attemptDeadlineAt <= Date.now())
       )
@@ -7509,7 +7511,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           throw new ProviderCreationError('stopping');
         }
         const verifiedDisk =
-          retainedWorkspace && this.requiresSandboxV1()
+          retainedWorkspace && requiresSandboxV1(this.db)
             ? (await this.owners.stop.read()).retainedDisk
             : undefined;
         const retainedAvailable =
@@ -7558,7 +7560,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const pendingCreate = await this.enqueue(async () => {
           const afterPreflight = await this.readAllocation();
           if (
-            !this.workspaceMutable() ||
+            !workspaceMutable(this.db) ||
             this.owners.stop.inFlight() ||
             afterPreflight.kind !== 'creating' ||
             afterPreflight.allocationId !== allocationId
@@ -7589,8 +7591,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
               throw new Error('Native billing admission deadline reached');
             }
           }
-          const workspace = this.requiresSandboxV1()
-            ? requireLiveWorkspace(this.workspaceSpec())
+          const workspace = requiresSandboxV1(this.db)
+            ? requireLiveWorkspace(readWorkspaceSpec(this.db))
             : null;
           if (
             workspace !== null &&
@@ -7726,7 +7728,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ...launch.options,
           deadlineAt: launchDeadline,
           nativeImage: selection.image,
-          ...(this.requiresSandboxV1() ? { leaseAtLeastMs: this.workspaceLeaseMs() } : {}),
+          ...(requiresSandboxV1(this.db) ? { leaseAtLeastMs: this.workspaceLeaseMs() } : {}),
         };
         this.launchInFlightAllocationId = allocationId;
         let launched: { result: ProviderLaunchResult; owned: boolean };
@@ -7970,7 +7972,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   ): Promise<RuntimeHarness> {
     // The workspace spec pins the harness. A sandbox_v1 workspace must never fall
     // back to Kilo v1 because it has no chat yet.
-    if (this.workspaceSpec()?.harness === 'kilo2') return 'kilo2';
+    if (readWorkspaceSpec(this.db)?.harness === 'kilo2') return 'kilo2';
     const stored = await this.storedRuntimeHarness();
     if (stored !== undefined) return stored;
     return (await this.ctx.storage.get(CREDENTIAL_HASH_KEY)) === undefined
@@ -7982,12 +7984,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.enqueue(async () => {
       const current = await this.readAllocation();
       if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
-      const owner = this.snapshotOwner(await listRoutes(this.db));
+      const owner = snapshotOwner(this.db, this.sandboxId, await listRoutes(this.db));
       if (owner === null) {
         clearWorkspaceSnapshotAllocation(this.db);
         return;
       }
-      const stop = this.requiresSandboxV1() ? await this.owners.stop.read() : undefined;
+      const stop = requiresSandboxV1(this.db) ? await this.owners.stop.read() : undefined;
       const previous = readWorkspaceSnapshotAllocation(this.db);
       const retainedAllocationId = stop?.retainedDisk?.allocationId;
       const restore = retainedWorkspaceRestore(previous, owner, retainedAllocationId);
@@ -8035,8 +8037,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         return null;
       }
       const previousDisk = readWorkspaceSnapshotAllocation(this.db);
-      const owner = this.snapshotOwner(routes);
-      const specOwned = isSandboxV1Workspace(this.workspaceSpec());
+      const owner = snapshotOwner(this.db, this.sandboxId, routes);
+      const specOwned = isSandboxV1Workspace(readWorkspaceSpec(this.db));
       if (owner === null || (route === undefined && !specOwned)) {
         clearWorkspaceSnapshotAllocation(this.db);
         log(
@@ -8150,7 +8152,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         disk?.allocationId !== allocationId
           ? 'allocation_changed'
           : candidate.specOwned
-            ? this.workspaceMutable() && sameWorkspaceSnapshotIdentity(disk.owner, candidate.owner)
+            ? workspaceMutable(this.db) &&
+              sameWorkspaceSnapshotIdentity(disk.owner, candidate.owner)
               ? undefined
               : 'workspace_changed'
             : !workspaceSnapshotRoutesEligible(routes, eligible)
@@ -8242,7 +8245,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     launchDeadlineAt: number
   ): Promise<{ options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }> {
     const routes = await listRoutes(this.db);
-    const workspace = this.workspaceSpec();
+    const workspace = readWorkspaceSpec(this.db);
     // A sandbox_v1 workspace keeps its admitted environment and profile for the
     // first chat; a route may add work but never replace that pin.
     const specOwned = isSandboxV1Workspace(workspace);
@@ -8435,7 +8438,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         timers: () => this.sandboxTimers(),
         enqueue: task => this.enqueue(task),
         readAllocation: () => this.readAllocation(),
-        workspaceAcceptsLaunch: () => this.workspaceMutable() && !this.owners.stop.inFlight(),
+        workspaceAcceptsLaunch: () => workspaceMutable(this.db) && !this.owners.stop.inFlight(),
         stopRef: (ref, allocationId) => this.stopRef(ref, allocationId),
         startSnapshotRetry: (allocationId, createDeadlineAt, step) =>
           this.startSnapshotRetry(allocationId, createDeadlineAt, step),
@@ -8858,7 +8861,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       (allocationId !== undefined && state.allocationId !== allocationId)
     )
       return;
-    if (this.requiresSandboxV1()) {
+    if (requiresSandboxV1(this.db)) {
       await renewWorkspaceLease(this.platform, this.db, this.owners, state);
       return;
     }
@@ -9142,7 +9145,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       connectionId,
       wrapperId: frame.wrapperId,
     });
-    if (this.requiresSandboxV1() && liveSandboxProcesses(this.db).length > 0)
+    if (requiresSandboxV1(this.db) && liveSandboxProcesses(this.db).length > 0)
       await this.touchActivity(Date.now());
     // Only after the connection is committed may the DO send frames that can
     // produce an immediate reply (a signal can exit the process).
@@ -9211,8 +9214,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ws.close(1008, 'shutdown');
         return;
       }
-      if (this.requiresSandboxV1() && frame.sandboxV1 !== true) {
-        if (this.workspaceSpec()?.desiredState === 'preparing')
+      if (requiresSandboxV1(this.db) && frame.sandboxV1 !== true) {
+        if (readWorkspaceSpec(this.db)?.desiredState === 'preparing')
           markWorkspacePrepareFailed(this.db, { error: 'sandbox_runtime_outdated' });
         logControlDiagnostic(
           'sandbox_v1_runtime_outdated',
@@ -9298,7 +9301,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         at,
         allocationId: attachment.allocationId,
         connectionId: attachment.connectionId,
-        active: frame.active || (this.requiresSandboxV1() && processBusy),
+        active: frame.active || (requiresSandboxV1(this.db) && processBusy),
       });
       if (frame.active || frame.workspaceBusy === true || processBusy)
         this.fenceWorkspaceSnapshot(frame.active ? 'active' : 'workspace_busy');
@@ -9323,7 +9326,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         state.lastActivityAt !== null &&
         at >= state.lastActivityAt + this.sandboxIdleTimeoutMs(state)
       ) {
-        if (this.requiresSandboxV1())
+        if (requiresSandboxV1(this.db))
           this.ctx.waitUntil(
             startWorkspaceStop(this.platform, this.db, this.owners, { kind: 'idle' })
           );
@@ -9406,8 +9409,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
         this.processes.acceptExit(frame);
         if (current && existing !== null) {
-          if (!this.requiresSandboxV1()) await this.touchActivity(Date.now());
-          else if (existing.status !== 'exited' && this.workspaceMutable())
+          if (!requiresSandboxV1(this.db)) await this.touchActivity(Date.now());
+          else if (existing.status !== 'exited' && workspaceMutable(this.db))
             await this.touchWorkspaceActivity(currentState.allocationId);
         }
         logControlDiagnostic('sandbox_v1_process_exited', {
@@ -9832,7 +9835,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const state = await this.readAllocation();
     if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
     if (!retryable) {
-      if (reason === 'container_limit_reached' && this.requiresSandboxV1()) {
+      if (reason === 'container_limit_reached' && requiresSandboxV1(this.db)) {
         markWorkspacePrepareFailed(this.db, { error: 'quota_exceeded' });
       }
       await clearNativeBillingAdmissionDeadline(this.ctx.storage);
@@ -10189,7 +10192,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }): Promise<string> {
     await this.initialized;
     return this.enqueue(async () => {
-      const workspace = requireLiveWorkspace(this.workspaceSpec());
+      const workspace = requireLiveWorkspace(readWorkspaceSpec(this.db));
       if (
         !isSandboxV1Workspace(workspace) ||
         workspace.workspaceId !== input.worktreeId ||
@@ -10207,7 +10210,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async clearWorkspaceArtifactsForDeletion(): Promise<void> {
-    const workspace = this.workspaceSpec();
+    const workspace = readWorkspaceSpec(this.db);
     if (workspace?.desiredState === 'deleted') {
       deleteSandboxProcesses(this.db);
       if (isSandboxV1Workspace(workspace)) {
@@ -10243,7 +10246,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * attempt's own bound is the backstop instead.
    */
   private allocationAlarmAt(state: AllocationState): number | null {
-    const workspaceOwned = this.requiresSandboxV1() && this.workspaceMutable();
+    const workspaceOwned = requiresSandboxV1(this.db) && workspaceMutable(this.db);
     if (workspaceOwned && this.workspaceComputeIsDurable() && state.kind === 'disconnected') {
       const reconnectAt = workspaceReconnectAt(this.platform, this.owners, state);
       return reconnectAt !== null && this.owners.stop.inFlight()
@@ -10302,7 +10305,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         : null;
     const disk = readWorkspaceSnapshotAllocation(this.db);
     const snapshotRoutes = disk === undefined ? [] : liveWorkspaceRoutes(await listRoutes(this.db));
-    const workspaceOwned = isSandboxV1Workspace(this.workspaceSpec());
+    const workspaceOwned = isSandboxV1Workspace(readWorkspaceSpec(this.db));
     const snapshotSocket = this.boundWrapperSocket(state);
     let snapshotAt: number | null = null;
     let snapshotReason: string;
@@ -10400,7 +10403,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceDeletion],
-        at: await workspaceDeletionRetryAt(this.ctx.storage, this.owners),
+        at: await workspaceDeletionRetryAt(this.ctx.storage, this.db, this.owners),
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.retainedWorkspaceDeletion],
@@ -10421,7 +10424,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspacePrepareDeadline],
-        at: workspacePrepareDeadlineAt(this.workspaceSpec()),
+        at: workspacePrepareDeadlineAt(readWorkspaceSpec(this.db)),
       },
       {
         obligations: [SANDBOX_ALARM_OBLIGATIONS.workspaceProcessSignals],
@@ -10535,22 +10538,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   // Workspace-first runtime (`sandbox_v1`): a sandbox can exist with no chat.
   // ---------------------------------------------------------------------------
 
-  private workspaceSpec(): WorkspaceSpecRecord | null {
-    return readWorkspaceSpec(this.db);
-  }
-
-  /**
-   * The workspace snapshot identity. A zero-chat workspace has no route, so the
-   * persisted workspace spec owns the identity; routes remain the fallback for a
-   * legacy workspace written before the spec table existed.
-   */
-  private snapshotOwner(routes: RouteRecord[]): WorkspaceSnapshotIdentity | null {
-    return (
-      workspaceSpecSnapshotOwner(this.sandboxId, this.workspaceSpec()) ??
-      workspaceSnapshotOwner(this.sandboxId, routes)
-    );
-  }
-
   /** Persists the admitted placement for a workspace that may have no chat. */
   async adoptWorkspace(input: {
     workspaceId: string;
@@ -10562,7 +10549,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const parsed = workspaceSpecPayloadSchema.parse(input.spec);
     await this.initializeOwner(parsed.owner.userId);
     return this.enqueue(async () => {
-      if (!this.workspaceMutable()) throw new Error('The workspace is deleted');
+      if (!workspaceMutable(this.db)) throw new Error('The workspace is deleted');
       if (
         parsed.directory !== workspaceDirectory(input.workspaceId, parsed.owner, parsed.environment)
       ) {
@@ -10603,10 +10590,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         throw error;
       }
     });
-  }
-
-  private workspaceMutable(): boolean {
-    return this.workspaceSpec()?.desiredState !== 'deleted';
   }
 
   private workspaceComputeIsDurable(): boolean {
@@ -10736,12 +10719,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   async getV1WorkspaceSummary() {
     const snapshot = await this.getStatusSnapshot(null);
-    return { workspace: this.workspaceSpec(), status: snapshot.status };
+    return { workspace: readWorkspaceSpec(this.db), status: snapshot.status };
   }
 
   async patchV1WorkspaceSpec(label: string | null): Promise<boolean> {
     await this.initialized;
-    return this.enqueue(async () => this.workspaceMutable() && patchWorkspaceLabel(this.db, label));
+    return this.enqueue(
+      async () => workspaceMutable(this.db) && patchWorkspaceLabel(this.db, label)
+    );
   }
 
   /** Passive status for a workspace that may have no chat route. */
@@ -10756,20 +10741,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const billing = await this.getWorkspaceBillingProjection();
     return {
       runtime: { sandbox: snapshot, billing },
-      workspace: this.workspaceSpec(),
+      workspace: readWorkspaceSpec(this.db),
       persistence: this.workspaceComputeIsDurable() ? 'durable' : 'ephemeral',
       processes: listSandboxProcesses(this.db),
     };
   }
 
-  /** True when this sandbox must refuse a wrapper without the sandbox-v1 runtime. */
-  private requiresSandboxV1(): boolean {
-    const workspace = this.workspaceSpec();
-    return workspace !== null && isSandboxV1Workspace(workspace);
-  }
-
   private async assertV1ComputeAdmission(): Promise<void> {
-    const admission = await workspaceComputeAdmission(this.platform, this.owners);
+    const admission = await workspaceComputeAdmission(this.platform, this.db, this.owners);
     if (admission.ok) return;
     if (admission.retryable)
       throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
@@ -10815,7 +10794,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const timers = this.sandboxTimers();
     // The workspace's own timeout wins over every origin-derived default, down
     // to the stopped state: a caller that asked for 30 minutes keeps it.
-    const configured = workspaceIdleTimeoutMs(this.workspaceSpec());
+    const configured = workspaceIdleTimeoutMs(readWorkspaceSpec(this.db));
     if (state?.kind !== 'connected') return configured ?? timers.idleMs;
     const interactive = routesKeepInteractiveIdle(this.db);
     const normal = configured ?? (interactive ? timers.idleMs : timers.unattendedIdleMs);

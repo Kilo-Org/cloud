@@ -7,7 +7,7 @@ import type { admitWorkspaceCompute } from '../../v1/admission.js';
 import type { AllocationState } from './allocation.js';
 import type { Platform } from './platform.js';
 import { startWorkspaceStop, type StopOwners } from './workspace-stop.js';
-import { isSandboxV1Workspace } from './workspace-spec.js';
+import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './workspace-spec.js';
 
 const COMPUTE_ADMISSION_CHECK_KEY = 'workspace_compute_admission_check';
 const COMPUTE_ADMISSION_INTERVAL_MS = 60_000;
@@ -153,9 +153,10 @@ type LeaseOwners = StopOwners & {
  */
 export async function workspaceComputeAdmission(
   platform: Platform,
-  owners: Pick<LeaseOwners, 'lease' | 'workspace'>
+  db: LeaseDatabase,
+  owners: Pick<LeaseOwners, 'lease'>
 ) {
-  const workspace = owners.workspace.spec();
+  const workspace = readWorkspaceSpec(db);
   if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true } as const;
   const result = await owners.lease.admit({
     env: platform.env(),
@@ -238,7 +239,7 @@ async function checkWorkspaceLease(
   const stopBy =
     lease.expiresAt === undefined ? Infinity : lease.expiresAt - DEADLINE_MS.idleStopLeaseMargin;
   const admission = await withTimeout(
-    workspaceComputeAdmission(platform, owners),
+    workspaceComputeAdmission(platform, db, owners),
     COMPUTE_ADMISSION_TIMEOUT_MS,
     'Compute admission timed out'
   ).catch(() => {
@@ -293,7 +294,7 @@ async function checkWorkspaceLease(
       latest.kind !== 'connected' ||
       latest.allocationId !== allocationId ||
       latest.providerRef !== providerRef ||
-      !owners.workspace.mutable()
+      !workspaceMutable(db)
     )
       return;
     const now = Date.now();

@@ -42,6 +42,8 @@ type IoOwners = {
     ): Promise<ControlRequestHandoff>;
   };
   stop: { inFlight(): boolean };
+  /** Whether the stored workspace is still ready on the allocation generation a request began on. */
+  prepare: { ready(generation: string | null | undefined): boolean };
   /** Fences the workspace disk snapshot: the disk is about to change. */
   snapshots: { fence(reason?: string): void };
   workspace: {
@@ -98,10 +100,7 @@ export class WorkspaceIo {
         (state, socket) => {
           const workspace = this.owners.workspace.spec();
           if (workspace?.desiredState === 'deleted') return 'workspace_deleted';
-          if (
-            isSandboxV1Workspace(workspace) &&
-            (workspace?.desiredState !== 'ready' || workspace.allocationGeneration !== generation)
-          )
+          if (isSandboxV1Workspace(workspace) && !this.owners.prepare.ready(generation))
             return 'workspace_not_ready';
           if (
             state.allocationId !== expected.allocationId ||
@@ -152,10 +151,8 @@ export class WorkspaceIo {
     ) {
       await this.platform.enqueue(async () => {
         const state = await this.owners.allocation.read();
-        const workspace = this.owners.workspace.spec();
         if (
-          workspace?.desiredState === 'ready' &&
-          workspace.allocationGeneration === generation &&
+          this.owners.prepare.ready(generation) &&
           state.allocationId === expected.allocationId &&
           state.connectionId === expected.connectionId
         ) {

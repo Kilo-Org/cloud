@@ -41,6 +41,10 @@ type ProcessOwners = {
     /** True while a workspace stop is in flight. */
     inFlight(): boolean;
   };
+  prepare: {
+    /** True while the stored workspace is ready on `generation`. */
+    ready(generation: string | null | undefined): boolean;
+  };
   io: {
     request(
       frame: ControlPlaneSandboxRequestFrame,
@@ -164,11 +168,9 @@ export class WorkspaceProcesses {
         liveSandboxProcesses(this.db).length >= SANDBOX_PROCESS_INVENTORY_MAX
       )
         return { kind: 'capacity' as const };
-      const current = this.owners.workspace.spec();
       if (
         existing === null &&
-        (current?.desiredState !== 'ready' ||
-          current.allocationGeneration !== workspace?.allocationGeneration ||
+        (!this.owners.prepare.ready(workspace?.allocationGeneration) ||
           this.owners.stop.inFlight() ||
           allocation.kind !== 'connected')
       )

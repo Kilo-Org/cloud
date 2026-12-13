@@ -1214,6 +1214,45 @@ function createPendingRequests() {
 }
 
 /**
+ * The v1 workspace preparation: the one attempt between its journal entry and the end of its
+ * dispatch to the wrapper, which alone may start compute for its allocation generation, and
+ * whether the stored workspace is ready on a generation. In memory: an eviction ends the flight,
+ * and the journaled attempt then fails at its deadline.
+ */
+function createWorkspacePrepareState(db: ReturnType<typeof drizzle>) {
+  let flight: { attempt: number; generation: string; cloneAuthorizedUntil: number } | null = null;
+  return {
+    /** `attempt` is journaled; until its dispatch ends it may start compute for `generation`. */
+    begin(attempt: number, generation: string, cloneAuthorizedUntil: number): void {
+      flight = { attempt, generation, cloneAuthorizedUntil };
+    },
+    /** Compute for `generation` did not start, so its attempt will not dispatch. */
+    abandon(generation: string): void {
+      if (flight?.generation === generation) flight = null;
+    },
+    /** The dispatch of `attempt` ended, however it went. */
+    finish(attempt: number): void {
+      if (flight?.attempt === attempt) flight = null;
+    },
+    /** True while `attempt` is still dispatching, so its deadline is that dispatch's to enforce. */
+    dispatching: (attempt: number): boolean => flight?.attempt === attempt,
+    /** True while the preparation in flight is for `generation`, so compute may start for it. */
+    authorizes: (generation: string | null): boolean => flight?.generation === generation,
+    /** As `authorizes`, and the preparation's Git credentials may still clone. */
+    authorizesClone: (generation: string | null): boolean =>
+      flight?.generation === generation && flight.cloneAuthorizedUntil > Date.now(),
+    /**
+     * True while the stored workspace is ready on `generation`. Work that began on a generation
+     * asks again before it acts, so a stop, a new preparation or a deletion in between refuses it.
+     */
+    ready(generation: string | null | undefined): boolean {
+      const workspace = readWorkspaceSpec(db);
+      return workspace?.desiredState === 'ready' && workspace.allocationGeneration === generation;
+    },
+  };
+}
+
+/**
  * The wrapper result frames that answer a correlated control request. Kept as
  * one list so a new request kind cannot be registered without its reply being
  * resolvable (spec §10).
@@ -1311,7 +1350,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   readonly sandboxId: string;
   /** Retry instants for obligations that failed and have not succeeded since. */
   private readonly alarmBackoffUntil = new Map<SandboxAlarmObligation, number>();
-  private readonly db: ReturnType<typeof drizzle>;
+  private readonly db = drizzle(this.ctx.storage, { logger: false });
   private readonly platform: Platform;
   private readonly io: WorkspaceIo;
   private readonly processes: WorkspaceProcesses;
@@ -1367,12 +1406,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
   private workspaceSnapshotCapturePending: AbortController | null = null;
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
-  /** The preparation attempt currently dispatching to the wrapper, if any. */
-  private workspacePrepareFlight: {
-    attempt: number;
-    generation: string;
-    cloneAuthorizedUntil: number;
-  } | null = null;
   private workspaceDeletionFlight: Promise<'complete' | 'pending'> | null = null;
 
   /** Earliest retry per grant scope after a failed renewal; in memory, so eviction retries once. */
@@ -1448,11 +1481,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
 
   /**
-   * The owners, by name. `stop`, `lease` and `pending` are their owners' own state; the others are
-   * stand-ins for owners that still live in this class. A stand-in holds the questions its owner
-   * answers once it is a module, answered by today's private methods, and goes with the move that
-   * brings that owner. Every answer reads the fields when it is called: init, launch and tests
-   * replace the provider after construction.
+   * The owners, by name. `stop`, `lease`, `prepare` and `pending` are their owners' own state; the
+   * others are stand-ins for owners that still live in this class. A stand-in holds the questions
+   * its owner answers once it is a module, answered by today's private methods, and goes with the
+   * move that brings that owner. Every answer reads the fields when it is called: init, launch and
+   * tests replace the provider after construction.
    */
   private readonly owners = {
     allocation: {
@@ -1517,6 +1550,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
     },
     stop: createWorkspaceStopState(this.ctx.storage),
+    prepare: createWorkspacePrepareState(this.db),
     lease: createWorkspaceLeaseState(this.ctx.storage.kv, input => this.computeAdmissionFor(input)),
     workspace: {
       spec: () => this.workspaceSpec(),
@@ -1550,7 +1584,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sandboxId = ctx.id.name ?? ctx.id.toString();
-    this.db = drizzle(ctx.storage, { logger: false });
     this.platform = {
       sandboxId: this.sandboxId,
       env: () => this.env,
@@ -1643,7 +1676,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (
           state.kind === 'stopped' &&
           (workspace.desiredState !== 'preparing' ||
-            this.workspacePrepareFlight?.generation !== workspace.allocationGeneration)
+            !this.owners.prepare.authorizes(workspace.allocationGeneration))
         )
           throw new Error('The workspace has no active preparation');
         if (this.owners.stop.inFlight()) throw new Error('The workspace is stopping');
@@ -7994,8 +8027,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             !restoringRetainedDisk &&
             intent.snapshot?.kind !== 'workspace' &&
             selectedLaunch?.selection?.source !== 'workspace' &&
-            (this.workspacePrepareFlight?.generation !== workspace.allocationGeneration ||
-              this.workspacePrepareFlight.cloneAuthorizedUntil <= Date.now())
+            !this.owners.prepare.authorizesClone(workspace.allocationGeneration)
           ) {
             throw new ProviderCreationError('invalid_configuration');
           }
@@ -11193,16 +11225,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       if (record === null)
         throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
-      this.workspacePrepareFlight = {
-        attempt: record.prepareAttempt,
+      this.owners.prepare.begin(
+        record.prepareAttempt,
         generation,
-        cloneAuthorizedUntil: workspaceCloneCredentialsAvailable(spec, credentials)
+        workspaceCloneCredentialsAvailable(spec, credentials)
           ? Math.min(
               credentials?.expiresAt ?? Infinity,
               Date.now() + this.sandboxTimers().credentialGrantMs
             )
-          : 0,
-      };
+          : 0
+      );
       await this.armAlarm(state);
       return record.prepareAttempt;
     });
@@ -11210,8 +11242,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       try {
         await this.ensureAllocation(ensure);
       } catch (error) {
-        if (this.workspacePrepareFlight?.generation === generation)
-          this.workspacePrepareFlight = null;
+        this.owners.prepare.abandon(generation);
         await this.enqueue(async () => {
           failWorkspacePrepare(this.db, {
             attempt,
@@ -11247,10 +11278,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     workspaceId: string;
   }): void {
     this.ctx.waitUntil(
-      this.runSandboxPrepare(input).finally(() => {
-        if (this.workspacePrepareFlight?.attempt === input.attempt)
-          this.workspacePrepareFlight = null;
-      })
+      this.runSandboxPrepare(input).finally(() => this.owners.prepare.finish(input.attempt))
     );
   }
 
@@ -11417,11 +11445,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const workspace = this.workspaceSpec();
     const deadline = workspacePrepareDeadlineAt(workspace);
     if (deadline === null || workspace === null || Date.now() < deadline) return;
-    if (
-      this.workspacePrepareFlight !== null &&
-      this.workspacePrepareFlight.attempt === workspace.prepareAttempt
-    )
-      return;
+    if (this.owners.prepare.dispatching(workspace.prepareAttempt)) return;
     failWorkspacePrepare(this.db, {
       attempt: workspace.prepareAttempt,
       allocationGeneration: workspace.allocationGeneration ?? '',

@@ -124,6 +124,8 @@ export function createWorkspacePrepareState(db: ReturnType<typeof drizzle>) {
   };
 }
 
+export type WorkspacePrepareState = ReturnType<typeof createWorkspacePrepareState>;
+
 type PrepareDatabase = ReturnType<typeof drizzle>;
 
 /**
@@ -131,7 +133,7 @@ type PrepareDatabase = ReturnType<typeof drizzle>;
  * Each answer is read when it is used.
  */
 export type PrepareOwners = ControlOwners & {
-  prepare: ReturnType<typeof createWorkspacePrepareState>;
+  prepare: WorkspacePrepareState;
   stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
   allocation: {
     read(): Promise<AllocationState>;

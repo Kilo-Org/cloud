@@ -371,6 +371,7 @@ import {
   renewWorkspaceLease,
   workspaceComputeAdmission,
   workspaceTick,
+  type WorkspaceLeaseState,
 } from './workspace-lease.js';
 import {
   createWorkspaceStopState,
@@ -378,8 +379,14 @@ import {
   stopWorkspace,
   workspaceIdleDue,
   workspaceReconnectAt,
+  type WorkspaceStopState,
 } from './workspace-stop.js';
-import { createProviderRuntime, renewProviderLease, runProviderStop } from './provider-runtime.js';
+import {
+  createProviderRuntime,
+  renewProviderLease,
+  runProviderStop,
+  type ProviderRuntime,
+} from './provider-runtime.js';
 import {
   credentialRenewalDueAt,
   nextCredentialRenewalAt,
@@ -414,6 +421,7 @@ import {
   SandboxLaunchDeadlineError,
   snapshotStartFailure,
   SnapshotStartFailureError,
+  type SnapshotLaunchDeps,
   type SnapshotStartSelection,
 } from './snapshot-start.js';
 import {
@@ -444,6 +452,7 @@ import {
   createWrapperLink,
   runtimeHarnessField,
   validateAllocationCredential,
+  type WrapperLink,
 } from './wrapper-link.js';
 import {
   finishWrapperHello,
@@ -514,6 +523,7 @@ import {
   startWorkspacePrepare,
   wakeWorkspace,
   WorkspaceStartRefusal,
+  type WorkspacePrepareState,
 } from './workspace-prepare.js';
 import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
@@ -521,6 +531,7 @@ import {
   deleteWorkspace,
   deleteWorktree,
   scheduleRetainedWorkspaceDeletion,
+  type WorkspaceTeardownState,
 } from './workspace-teardown.js';
 import {
   createSharedWorktreeChanges,
@@ -581,75 +592,6 @@ class PrepareFrameMaterializationError extends Error {
 type MaterializedPrepareFrame =
   | { type: 'session.prepare'; spec: ControlPlaneRouteSpec }
   | { type: 'session.attach'; spec: AttachmentSpec; workspace: WorkspaceConfig };
-
-/** A workspace tail descriptor exists but cannot be used. The descriptor is retained. */
-type WorkspaceSnapshotFailureReason =
-  | Exclude<WorkspaceSnapshotSelectionReason, 'missing' | 'selected'>
-  | 'unsupported';
-
-class WorkspaceSnapshotLaunchError extends Error {
-  constructor(
-    readonly reason: WorkspaceSnapshotFailureReason,
-    readonly detail: string
-  ) {
-    super('Workspace snapshot cannot start');
-    this.name = 'WorkspaceSnapshotLaunchError';
-  }
-}
-
-/** A required environment snapshot is missing, building, failed or unsupported. */
-class EnvironmentSnapshotRequiredError extends Error {
-  constructor(readonly block: EnvironmentSnapshotBlock) {
-    super('Environment snapshot required');
-    this.name = 'EnvironmentSnapshotRequiredError';
-  }
-}
-
-type EnvironmentSnapshotUnusableReason =
-  | 'provider_no_snapshots'
-  | 'not_isolated'
-  | 'provider_mismatch';
-
-const ENVIRONMENT_SNAPSHOT_UNUSABLE_DETAIL: Record<EnvironmentSnapshotUnusableReason, string> = {
-  provider_no_snapshots: ENVIRONMENT_SNAPSHOT_MESSAGES.unsupported,
-  not_isolated: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
-  provider_mismatch: ENVIRONMENT_SNAPSHOT_MESSAGES.providerMismatch,
-};
-
-/**
- * No environment snapshot can ever serve this start, so a rebuild cannot help.
- * The start fails at the sandbox step, not the environment snapshot step, so
- * clients do not offer the environment build.
- */
-class EnvironmentSnapshotUnusableError extends Error {
-  constructor(
-    readonly reason: EnvironmentSnapshotUnusableReason,
-    readonly detail: string,
-    readonly environmentId: string
-  ) {
-    super('Environment snapshot unusable');
-    this.name = 'EnvironmentSnapshotUnusableError';
-  }
-}
-
-function environmentBuildIdOfLookup(lookup: EnvironmentLookup): string | null {
-  if (lookup.kind !== 'resolved') return null;
-  const admission = lookup.resolution.admission;
-  if (admission.status === 'admitted' || admission.status === 'active') return admission.buildId;
-  return lookup.resolution.build?.buildId ?? null;
-}
-
-function workspaceSnapshotFailureDetail(
-  reason: WorkspaceSnapshotFailureReason,
-  capturedAt?: number
-): string {
-  const since =
-    capturedAt === undefined
-      ? 'Start fresh to discard this workspace snapshot.'
-      : `Start fresh discards changes since ${new Date(capturedAt).toISOString()}.`;
-  const retry = reason === 'image_unavailable' ? ' Send a message to retry.' : '';
-  return `Could not restore the workspace snapshot.${retry} ${since}`;
-}
 
 function errorClassName(error: unknown): string {
   return error instanceof Error ? error.name : 'unknown';
@@ -746,12 +688,809 @@ type RouteRenewal =
   | { kind: 'released' }
   | { kind: 'failed' };
 
+/** A workspace tail descriptor exists but cannot be used. The descriptor is retained. */
+export type WorkspaceSnapshotFailureReason =
+  | Exclude<WorkspaceSnapshotSelectionReason, 'missing' | 'selected'>
+  | 'unsupported';
+
+export class WorkspaceSnapshotLaunchError extends Error {
+  constructor(
+    readonly reason: WorkspaceSnapshotFailureReason,
+    readonly detail: string
+  ) {
+    super('Workspace snapshot cannot start');
+    this.name = 'WorkspaceSnapshotLaunchError';
+  }
+}
+
+/** A required environment snapshot is missing, building, failed or unsupported. */
+export class EnvironmentSnapshotRequiredError extends Error {
+  constructor(readonly block: EnvironmentSnapshotBlock) {
+    super('Environment snapshot required');
+    this.name = 'EnvironmentSnapshotRequiredError';
+  }
+}
+
+type EnvironmentSnapshotUnusableReason =
+  | 'provider_no_snapshots'
+  | 'not_isolated'
+  | 'provider_mismatch';
+
+const ENVIRONMENT_SNAPSHOT_UNUSABLE_DETAIL: Record<EnvironmentSnapshotUnusableReason, string> = {
+  provider_no_snapshots: ENVIRONMENT_SNAPSHOT_MESSAGES.unsupported,
+  not_isolated: ENVIRONMENT_SNAPSHOT_MESSAGES.newSession,
+  provider_mismatch: ENVIRONMENT_SNAPSHOT_MESSAGES.providerMismatch,
+};
+
+/**
+ * No environment snapshot can ever serve this start, so a rebuild cannot help.
+ * The start fails at the sandbox step, not the environment snapshot step, so
+ * clients do not offer the environment build.
+ */
+export class EnvironmentSnapshotUnusableError extends Error {
+  constructor(
+    readonly reason: EnvironmentSnapshotUnusableReason,
+    readonly detail: string,
+    readonly environmentId: string
+  ) {
+    super('Environment snapshot unusable');
+    this.name = 'EnvironmentSnapshotUnusableError';
+  }
+}
+
+function environmentBuildIdOfLookup(lookup: EnvironmentLookup): string | null {
+  if (lookup.kind !== 'resolved') return null;
+  const admission = lookup.resolution.admission;
+  if (admission.status === 'admitted' || admission.status === 'active') return admission.buildId;
+  return lookup.resolution.build?.buildId ?? null;
+}
+
+export function workspaceSnapshotFailureDetail(
+  reason: WorkspaceSnapshotFailureReason,
+  capturedAt?: number
+): string {
+  const since =
+    capturedAt === undefined
+      ? 'Start fresh to discard this workspace snapshot.'
+      : `Start fresh discards changes since ${new Date(capturedAt).toISOString()}.`;
+  const retry = reason === 'image_unavailable' ? ' Send a message to retry.' : '';
+  return `Could not restore the workspace snapshot.${retry} ${since}`;
+}
+
+type SnapshotStartDatabase = ReturnType<typeof drizzle>;
+
+/** The owners a snapshot start asks. Each answer is read when it is used. */
+export type SnapshotStartOwners = {
+  allocation: { read(): Promise<AllocationState> };
+  provider: Pick<ProviderRuntime, 'adapter' | 'kind' | 'pin' | 'stopRef'>;
+  stop: { inFlight(): boolean };
+  routes: {
+    context(state: AllocationState): RouteContext;
+    /** Fails the routes of a create attempt and ends the attempt; enqueues itself. */
+    failCreation(
+      allocationId: string,
+      retryable: boolean,
+      reason: ControlPlaneFailureReason,
+      subtype?: ControlPlaneWorkspaceFailureSubtype,
+      billingFailure?: CustomerBillingFailure
+    ): Promise<void>;
+  };
+};
+
+/**
+ * Resolve the authoritative workspace tail for this allocation. `null` means
+ * no tail applies (feature gate off or no descriptor); a descriptor that
+ * exists but cannot start throws and is retained for "Start fresh".
+ */
+export async function workspaceSnapshotLaunch(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  runtimeIdentity: string,
+  image: 'all-in-one' | 'runtime-free',
+  launchDeadline: number
+): Promise<{ request: SnapshotRestoreRequest; capturedAt: number } | null> {
+  const log = (reason: string, sessionId?: string, workspaceId?: string) =>
+    logControlDiagnostic('workspace_snapshot_launch', {
+      sandboxId: platform.sandboxId,
+      allocationId,
+      sessionId,
+      workspaceId,
+      reason,
+    });
+  const eligible = (route: RouteRecord) =>
+    workspaceSnapshotRouteEligible(platform, db, owners, route);
+  const candidate = await platform.enqueue(async () => {
+    const current = await owners.allocation.read();
+    const routes = await listRoutes(db);
+    const route = liveWorkspaceRoutes(routes)[0];
+    if (current.kind !== 'creating' || current.allocationId !== allocationId) {
+      log('allocation_changed', route?.sessionId);
+      return null;
+    }
+    const previousDisk = readWorkspaceSnapshotAllocation(db);
+    const owner = snapshotOwner(db, platform.sandboxId, routes);
+    const specOwned = isSandboxV1Workspace(readWorkspaceSpec(db));
+    if (owner === null || (route === undefined && !specOwned)) {
+      clearWorkspaceSnapshotAllocation(db);
+      log(
+        route?.credentialSource ? 'not_workspace_scope' : 'missing_route_credentials',
+        route?.sessionId
+      );
+      return null;
+    }
+    const previousRestore = previousDisk?.restore;
+    const retry =
+      previousDisk &&
+      sameWorkspaceSnapshotIdentity(previousDisk.owner, owner) &&
+      (previousRestore?.retryAfterStop ||
+        (previousDisk.allocationId === allocationId && previousRestore?.attempt === 2))
+        ? previousRestore.selected
+        : undefined;
+    writeWorkspaceSnapshotAllocation(db, {
+      allocationId,
+      runtimeIdentity,
+      owner,
+      ...(retry
+        ? {
+            restore: {
+              sourceAllocationId: retry.sourceAllocationId,
+              confirmed: false,
+              confirmation: 'hello',
+              selected: retry,
+              attempt: 2,
+            },
+          }
+        : {}),
+    });
+    log('tracking_initialized', route?.sessionId, owner.workspaceId);
+    const skip = specOwned
+      ? readWorkspaceSnapshotRaw(db, owner.workspaceId) === undefined
+        ? 'missing_descriptor'
+        : undefined
+      : workspaceSnapshotRestoreSkip(db, owner, routes, eligible);
+    const sessionLabel = route?.sessionId ?? owner.workspaceId;
+    if (skip === 'missing_descriptor') {
+      // A malformed descriptor reads as missing. Keep it authoritative: the
+      // selection below fails instead of silently starting another source.
+      if (!retry && readWorkspaceSnapshotRaw(db, owner.workspaceId) === undefined) {
+        log(skip, sessionLabel, owner.workspaceId);
+        return null;
+      }
+    } else if (skip !== undefined) {
+      log(skip, sessionLabel, owner.workspaceId);
+      return null;
+    }
+    return { owner, sessionId: sessionLabel, retry, specOwned };
+  });
+  if (candidate === null) return null;
+  const snapshots = owners.provider.adapter().workspaceSnapshots;
+  if (snapshots === undefined) {
+    log('unsupported_provider', candidate.sessionId, candidate.owner.workspaceId);
+    if (readWorkspaceSnapshotRaw(db, candidate.owner.workspaceId) === undefined) return null;
+    throw new WorkspaceSnapshotLaunchError(
+      'unsupported',
+      workspaceSnapshotFailureDetail('unsupported')
+    );
+  }
+  const select = () =>
+    selectWorkspaceSnapshotResult(
+      db,
+      candidate.owner,
+      runtimeIdentity,
+      snapshots.provider,
+      candidate.sessionId
+    );
+  const selection = select();
+  if (selection.kind === 'missing') {
+    if (!candidate.retry) return null;
+    throw new WorkspaceSnapshotLaunchError(
+      'invalid_descriptor',
+      workspaceSnapshotFailureDetail('invalid_descriptor', candidate.retry.capturedAt)
+    );
+  }
+  if (selection.kind === 'unusable') {
+    log(selection.reason, candidate.sessionId, candidate.owner.workspaceId);
+    throw new WorkspaceSnapshotLaunchError(
+      selection.reason,
+      workspaceSnapshotFailureDetail(
+        selection.reason,
+        readWorkspaceSnapshot(db, candidate.owner.workspaceId)?.capturedAt
+      )
+    );
+  }
+  const descriptor = selection.descriptor;
+  if (candidate.retry && JSON.stringify(candidate.retry) !== JSON.stringify(descriptor)) {
+    throw new WorkspaceSnapshotLaunchError(
+      'invalid_descriptor',
+      workspaceSnapshotFailureDetail('invalid_descriptor', descriptor.capturedAt)
+    );
+  }
+  // Read provider state outside the queue. Recheck the selected tail and route
+  // cohort after the provider returns.
+  const compatibility = await workspaceBaseWithinDeadline(
+    snapshots,
+    descriptor.baseImage,
+    image,
+    launchDeadline
+  );
+  return platform.enqueue(async () => {
+    const current = await owners.allocation.read();
+    const disk = readWorkspaceSnapshotAllocation(db);
+    const routes = await listRoutes(db);
+    const skip =
+      current.kind !== 'creating' ||
+      current.allocationId !== allocationId ||
+      disk?.allocationId !== allocationId
+        ? 'allocation_changed'
+        : candidate.specOwned
+          ? workspaceMutable(db) && sameWorkspaceSnapshotIdentity(disk.owner, candidate.owner)
+            ? undefined
+            : 'workspace_changed'
+          : !workspaceSnapshotRoutesEligible(routes, eligible)
+            ? 'route_ineligible'
+            : undefined;
+    if (skip !== undefined) {
+      log(skip, candidate.sessionId, candidate.owner.workspaceId);
+      return null;
+    }
+    const latest = readWorkspaceSnapshot(db, candidate.owner.workspaceId);
+    if (JSON.stringify(latest) !== JSON.stringify(descriptor)) {
+      const reason = 'invalid_descriptor';
+      log(reason, candidate.sessionId, candidate.owner.workspaceId);
+      throw new WorkspaceSnapshotLaunchError(
+        reason,
+        workspaceSnapshotFailureDetail(reason, latest?.capturedAt)
+      );
+    }
+    if ('reason' in compatibility) {
+      log(compatibility.reason, candidate.sessionId, candidate.owner.workspaceId);
+      throw new WorkspaceSnapshotLaunchError(
+        compatibility.reason,
+        workspaceSnapshotFailureDetail(compatibility.reason, descriptor.capturedAt)
+      );
+    }
+    writeWorkspaceSnapshotAllocation(db, {
+      ...disk,
+      restore: {
+        sourceAllocationId: descriptor.sourceAllocationId,
+        confirmed: false,
+        confirmation: snapshots.confirmation,
+        ...(snapshots.confirmation === 'hello'
+          ? { selected: descriptor, attempt: candidate.retry ? 2 : 1 }
+          : {}),
+      },
+    });
+    log('selected', candidate.sessionId, candidate.owner.workspaceId);
+    await notifyPreparingRoutes(owners.routes.context(current), {
+      step: 'restore',
+      detail: 'Using workspace snapshot',
+      snapshotCapturedAt: descriptor.capturedAt,
+    });
+    return {
+      request: {
+        kind: 'workspace',
+        provider: descriptor.provider,
+        snapshotId: descriptor.snapshotId,
+        baseImage: descriptor.baseImage,
+        currentBaseImage: compatibility.currentBaseImage,
+        workspace: candidate.owner,
+        sourceAllocationId: descriptor.sourceAllocationId,
+        captureId: descriptor.captureId,
+      },
+      capturedAt: descriptor.capturedAt,
+    };
+  });
+}
+
+async function workspaceBaseWithinDeadline(
+  snapshots: NonNullable<ProviderAdapter['workspaceSnapshots']>,
+  capturedBase: string,
+  image: 'all-in-one' | 'runtime-free',
+  launchDeadline: number
+): Promise<{ currentBaseImage: string } | { reason: 'image_unavailable' | 'image_mismatch' }> {
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    const budget = Math.min(1_000, launchDeadline - Date.now() - 1_000);
+    if (budget <= 0) break;
+    try {
+      return await withTimeout(
+        snapshots.compatibleBase(capturedBase, image),
+        budget,
+        'Snapshot image lookup timed out'
+      );
+    } catch {
+      if (attempt === 2) break;
+    }
+  }
+  return { reason: 'image_unavailable' };
+}
+
+/**
+ * An environment that supplies build commands may only start from its own
+ * snapshot. An environment without build commands starts from the base image
+ * per the startup table, even if an older snapshot exists.
+ */
+export async function environmentSnapshotLaunch(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  owners: SnapshotStartOwners,
+  state: AllocationState,
+  allocationId: string,
+  launchDeadlineAt: number
+): Promise<{ options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }> {
+  const routes = await listRoutes(db);
+  const workspace = readWorkspaceSpec(db);
+  // A sandbox_v1 workspace keeps its admitted environment and profile for the
+  // first chat; a route may add work but never replace that pin.
+  const specOwned = isSandboxV1Workspace(workspace);
+  const selected = specOwned
+    ? workspaceEnvironmentLaunchCandidate(workspace)
+    : environmentLaunchCandidate(routes);
+  const log = (fields: Record<string, string | number | boolean | undefined>) =>
+    logControlDiagnostic('snapshot_launch', {
+      sandboxId: platform.sandboxId,
+      allocationId,
+      ...fields,
+    });
+  const environmentId = specOwned
+    ? (workspace?.spec.environment?.environmentId ?? undefined)
+    : routes.find(route => route.state === 'preparing')?.environment?.environmentId;
+  const buildCommands = specOwned
+    ? (workspace?.spec.environmentSetupCommandCount ?? 0)
+    : routes
+        .filter(route => route.state === 'preparing')
+        .reduce((max, route) => Math.max(max, route.spec.environmentSetupCommandCount ?? 0), 0);
+  if (buildCommands > 0) {
+    // Build commands run only in an environment build. When no environment
+    // snapshot can serve this start, rebuilding cannot help: fail at once.
+    const unusable =
+      owners.provider.adapter().environmentSnapshots === undefined
+        ? 'provider_no_snapshots'
+        : 'reason' in selected && selected.reason === 'not_isolated'
+          ? 'not_isolated'
+          : null;
+    if (unusable !== null) {
+      log({ reason: unusable });
+      throw new EnvironmentSnapshotUnusableError(
+        unusable,
+        ENVIRONMENT_SNAPSHOT_UNUSABLE_DETAIL[unusable],
+        environmentId ?? ''
+      );
+    }
+  }
+  if (!('candidate' in selected)) {
+    log({ reason: selected.reason });
+    // An environment with build commands may not fall back to the image.
+    if (buildCommands > 0) {
+      throw new EnvironmentSnapshotRequiredError(
+        environmentRequiredBlock(selected.reason, environmentId)
+      );
+    }
+    return { options: {}, selection: null };
+  }
+  const { candidate } = selected;
+  if (candidate.buildCommands === 0) {
+    log({ reason: 'no_build_commands' });
+    return { options: {}, selection: null };
+  }
+  const snapshots = owners.provider.adapter().environmentSnapshots;
+  if (snapshots === undefined) throw new ProviderCreationError('invalid_configuration');
+  const lookup = await lookupEnvironmentSnapshot({
+    namespace: platform.env().ENVIRONMENT_BUILD,
+    candidate,
+    provider: snapshots.provider,
+    launchDeadlineAt,
+  });
+  if (lookup.kind === 'resolved' && lookup.resolution.reason === 'provider_mismatch') {
+    log({ reason: 'provider_mismatch' });
+    throw new EnvironmentSnapshotUnusableError(
+      'provider_mismatch',
+      ENVIRONMENT_SNAPSHOT_UNUSABLE_DETAIL.provider_mismatch,
+      candidate.reference.environmentId
+    );
+  }
+  const decision = environmentSnapshotDecision(candidate, lookup);
+  if (decision.kind === 'blocked') {
+    log({
+      reason: decision.block.reason,
+      buildId: decision.block.buildId ?? undefined,
+      environmentId: decision.block.environmentId,
+    });
+    await notifyPreparingRoutes(owners.routes.context(state), {
+      step: 'environment_snapshot',
+      detail: decision.block.detail,
+    });
+    throw new EnvironmentSnapshotRequiredError(decision.block);
+  }
+  log({
+    reason: lookup.kind === 'resolved' ? lookup.resolution.reason : lookup.kind,
+    admission: lookup.kind === 'resolved' ? lookup.resolution.admission.status : undefined,
+    sessionRevision: candidate.reference.configurationRevision,
+    snapshotRevision:
+      lookup.kind === 'resolved' ? (lookup.resolution.snapshot?.revision ?? undefined) : undefined,
+    stale:
+      lookup.kind === 'resolved' ? (lookup.resolution.snapshot?.stale ?? undefined) : undefined,
+  });
+  if (decision.snapshot !== undefined) {
+    await notifyPreparingRoutes(owners.routes.context(state), {
+      step: 'environment_snapshot',
+      detail: 'Using environment snapshot',
+      ...(lookup.kind === 'resolved' && lookup.resolution.snapshot !== null
+        ? { snapshotCapturedAt: lookup.resolution.snapshot.capturedAt }
+        : {}),
+    });
+  }
+  return {
+    options: decision.snapshot === undefined ? {} : { snapshot: decision.snapshot },
+    selection:
+      decision.snapshot === undefined
+        ? null
+        : {
+            source: 'environment',
+            candidate,
+            buildId: environmentBuildIdOfLookup(lookup),
+          },
+  };
+}
+
+function environmentRequiredBlock(
+  reason: string,
+  environmentId: string | undefined
+): EnvironmentSnapshotBlock {
+  const blockedEnvironmentId = environmentId ?? '';
+  switch (reason) {
+    case 'multiple_environments':
+      return {
+        reason: 'environment_snapshot_unavailable',
+        detail: 'Sessions use different environment settings. Use matching settings and retry.',
+        environmentId: blockedEnvironmentId,
+        buildId: null,
+      };
+    case 'no_actor':
+      return {
+        reason: 'environment_snapshot_unavailable',
+        detail: 'Could not verify the snapshot owner. Sign in again and retry.',
+        environmentId: blockedEnvironmentId,
+        buildId: null,
+      };
+    default:
+      return {
+        reason: 'environment_not_built',
+        detail: 'No environment is selected. Choose an environment to start.',
+        environmentId: blockedEnvironmentId,
+        buildId: null,
+      };
+  }
+}
+
+/** What `launchWithSnapshotRetry` reads, answered by the platform and the owners. */
+export function snapshotLaunchDeps(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  owners: SnapshotStartOwners
+): SnapshotLaunchDeps {
+  return {
+    sandboxId: platform.sandboxId,
+    provider: () => owners.provider.adapter(),
+    providerName: () => owners.provider.kind(),
+    timers: () => platform.timers(),
+    enqueue: task => platform.enqueue(task),
+    readAllocation: () => owners.allocation.read(),
+    workspaceAcceptsLaunch: () => workspaceMutable(db) && !owners.stop.inFlight(),
+    stopRef: (ref, allocationId) => owners.provider.stopRef(ref, allocationId),
+    startSnapshotRetry: (allocationId, createDeadlineAt, step) =>
+      startSnapshotRetry(platform, owners, allocationId, createDeadlineAt, step),
+    notifySnapshotStartStep: (allocationId, step, detail) =>
+      notifySnapshotStartStep(platform, owners, allocationId, step, detail),
+    failPendingWorkspaceRestore: (state, reason) =>
+      failPendingWorkspaceRestore(platform, db, owners, state, reason),
+  };
+}
+
+/**
+ * Gives a snapshot launch retry its own bound by moving the create deadline,
+ * and tells the preparing routes that the start is retried. Returns false
+ * when the allocation is no longer this creating attempt.
+ */
+async function startSnapshotRetry(
+  platform: Platform,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  createDeadlineAt: number,
+  step: 'restore' | 'environment_snapshot'
+): Promise<boolean> {
+  return platform.enqueue(async () => {
+    await platform.dispatch({
+      type: 'snapshot-retry',
+      at: Date.now(),
+      allocationId,
+      createDeadlineAt,
+    });
+    const state = await owners.allocation.read();
+    if (state.kind !== 'creating' || state.allocationId !== allocationId) return false;
+    await notifyPreparingRoutes(owners.routes.context(state), {
+      step,
+      detail: 'Retrying the snapshot start',
+    });
+    return true;
+  });
+}
+
+export async function failWorkspaceSnapshotStart(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  reason: WorkspaceSnapshotFailureReason,
+  detail: string
+): Promise<void> {
+  await recordWorkspaceSnapshotRecovery(platform, db, allocationId, reason);
+  await notifySnapshotStartStep(platform, owners, allocationId, 'restore', detail);
+  await owners.routes.failCreation(
+    allocationId,
+    false,
+    'workspace_setup_failed',
+    'workspace_snapshot_start_failed'
+  );
+}
+
+/** End the current launch before retrying with a new allocation and credential. Runs in the queue. */
+export async function failPendingWorkspaceRestore(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  owners: SnapshotStartOwners,
+  state: AllocationState,
+  reason: SnapshotStartFailureReason
+): Promise<boolean> {
+  if (state.kind !== 'creating' && state.kind !== 'starting') return false;
+  const disk = pendingWorkspaceRestore(db, state.allocationId);
+  if (!disk) return false;
+  if (
+    reason === 'transient' &&
+    disk.restore.attempt === 1 &&
+    (await routeRetryAllowed(owners.routes.context(state)))
+  ) {
+    writeWorkspaceSnapshotAllocation(db, {
+      ...disk,
+      restore: { ...disk.restore, retryAfterStop: true },
+    });
+    await notifyPreparingRoutes(owners.routes.context(state), {
+      step: 'restore',
+      detail: 'Waiting for the failed sandbox to stop',
+    });
+  } else {
+    await failWorkspaceRestoreRoutes(db, owners, state, disk, reason);
+  }
+  await platform.dispatch({
+    type: 'snapshot-cleanup',
+    allocationId: disk.allocationId,
+    at: Date.now(),
+  });
+  return true;
+}
+
+export async function failWorkspaceRestoreRoutes(
+  db: SnapshotStartDatabase,
+  owners: Pick<SnapshotStartOwners, 'routes'>,
+  state: AllocationState,
+  disk: NonNullable<ReturnType<typeof pendingWorkspaceRestore>>,
+  reason: SnapshotStartFailureReason
+): Promise<void> {
+  writeWorkspaceSnapshotAllocation(db, {
+    ...disk,
+    restore: { ...disk.restore, retryAfterStop: undefined },
+    recovery: { allocationId: disk.allocationId, reason, failedAt: Date.now() },
+  });
+  const ctx = owners.routes.context(state);
+  await notifyPreparingRoutes(ctx, {
+    step: 'restore',
+    detail: snapshotStartFailure(
+      { source: 'workspace', capturedAt: disk.restore.selected.capturedAt },
+      reason
+    ).detail,
+  });
+  for (const route of await listRoutes(db)) {
+    if (route.state === 'preparing')
+      await failCurrentAttempt(
+        ctx,
+        route.sessionId,
+        route.attemptId,
+        'workspace_setup_failed',
+        'workspace_snapshot_start_failed',
+        'workspace_snapshot_start_failed'
+      );
+  }
+}
+
+export async function failEnvironmentSnapshotRequired(
+  platform: Platform,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  block: EnvironmentSnapshotBlock
+): Promise<void> {
+  await notifySnapshotStartStep(
+    platform,
+    owners,
+    allocationId,
+    'environment_snapshot',
+    block.detail
+  );
+  await owners.routes.failCreation(
+    allocationId,
+    false,
+    'workspace_setup_failed',
+    'environment_snapshot_required'
+  );
+  logControlDiagnostic('snapshot_start_blocked', {
+    sandboxId: platform.sandboxId,
+    allocationId,
+    source: 'environment',
+    failureStage: 'environment_selection',
+    reason: block.reason,
+    environmentId: block.environmentId,
+    buildId: block.buildId ?? undefined,
+  });
+}
+
+export async function failEnvironmentSnapshotUnusable(
+  platform: Platform,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  error: EnvironmentSnapshotUnusableError
+): Promise<void> {
+  await notifySnapshotStartStep(platform, owners, allocationId, 'sandbox_create', error.detail);
+  await owners.routes.failCreation(
+    allocationId,
+    false,
+    'workspace_setup_failed',
+    'environment_snapshot_required'
+  );
+  logControlDiagnostic('snapshot_start_blocked', {
+    sandboxId: platform.sandboxId,
+    allocationId,
+    source: 'environment',
+    failureStage: 'environment_selection',
+    reason: error.reason,
+    environmentId: error.environmentId,
+  });
+}
+
+export async function failSnapshotStart(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  error: SnapshotStartFailureError
+): Promise<void> {
+  if (error.source === 'workspace') {
+    await recordWorkspaceSnapshotRecovery(platform, db, allocationId, error.reason);
+    await notifySnapshotStartStep(platform, owners, allocationId, 'restore', error.detail);
+    await owners.routes.failCreation(
+      allocationId,
+      false,
+      'workspace_setup_failed',
+      'workspace_snapshot_start_failed'
+    );
+    return;
+  }
+  const block = error.environmentBlock ?? {
+    reason: 'environment_snapshot_start_failed',
+    detail: error.detail,
+    environmentId: '',
+    buildId: null,
+  };
+  await notifySnapshotStartStep(
+    platform,
+    owners,
+    allocationId,
+    'environment_snapshot',
+    block.detail
+  );
+  await owners.routes.failCreation(
+    allocationId,
+    false,
+    'workspace_setup_failed',
+    'environment_snapshot_required'
+  );
+  logControlDiagnostic('snapshot_start_blocked', {
+    sandboxId: platform.sandboxId,
+    allocationId,
+    ...error.diagnostic,
+    failureReason: error.diagnostic?.reason,
+    reason: block.reason,
+    environmentId: block.environmentId,
+    buildId: block.buildId ?? undefined,
+  });
+}
+
+/**
+ * A wrapper connected while a snapshot launch was in flight, and the provider
+ * then reported the image. The preparing routes fail with the snapshot's
+ * reason and the allocation stops, so the next start selects the snapshot again
+ * instead of continuing on the image. Runs on the serial queue.
+ */
+export async function failConnectedSnapshotMiss(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  owners: SnapshotStartOwners,
+  state: AllocationState,
+  selection: SnapshotStartSelection,
+  reason: SnapshotStartFailureReason
+): Promise<void> {
+  const failure = snapshotStartFailure(selection, reason);
+  const ctx = owners.routes.context(state);
+  if (failure.source === 'workspace') {
+    const disk = readWorkspaceSnapshotAllocation(db);
+    if (disk?.allocationId === state.allocationId && state.allocationId !== null)
+      writeWorkspaceSnapshotAllocation(db, {
+        ...disk,
+        restore: undefined,
+        recovery: {
+          allocationId: state.allocationId,
+          reason,
+          failedAt: Date.now(),
+        },
+      });
+  }
+  const step = failure.source === 'workspace' ? 'restore' : 'environment_snapshot';
+  const detail = failure.environmentBlock?.detail ?? failure.detail;
+  await notifyPreparingRoutes(ctx, { step, detail });
+  for (const route of await listRoutes(db)) {
+    if (route.state !== 'preparing') continue;
+    await onRouteFailed(
+      ctx,
+      route.sessionId,
+      'workspace_setup_failed',
+      failure.source === 'workspace'
+        ? 'workspace_snapshot_start_failed'
+        : 'environment_snapshot_required',
+      true
+    );
+  }
+  await platform.dispatch({
+    type: 'stop-requested',
+    at: Date.now(),
+    reason: 'workspace_setup_failed',
+  });
+}
+
+async function notifySnapshotStartStep(
+  platform: Platform,
+  owners: SnapshotStartOwners,
+  allocationId: string,
+  step: 'restore' | 'environment_snapshot' | 'sandbox_create',
+  detail: string
+): Promise<void> {
+  await platform.enqueue(async () => {
+    const state = await owners.allocation.read();
+    if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
+    await notifyPreparingRoutes(owners.routes.context(state), { step, detail });
+  });
+}
+
+async function recordWorkspaceSnapshotRecovery(
+  platform: Platform,
+  db: SnapshotStartDatabase,
+  allocationId: string,
+  reason: string
+): Promise<void> {
+  await platform.enqueue(async () => {
+    const disk = readWorkspaceSnapshotAllocation(db);
+    if (disk?.allocationId !== allocationId) return;
+    writeWorkspaceSnapshotAllocation(db, {
+      ...disk,
+      recovery: { allocationId, reason, failedAt: Date.now() },
+    });
+  });
+}
+
 /**
  * The create attempt in flight: from the start of a create or of a launch reconciliation until it
  * settles, and within it whether its provider launch has returned. In memory: an eviction ends it,
  * and reconciliation then resumes an issued launch.
  */
-function createLaunchState() {
+export function createLaunchState() {
   let flight: { allocationId: string; launching: boolean } | null = null;
   return {
     /** Whether a create attempt is in flight; it owns the create deadline and dispatches its result. */
@@ -777,6 +1516,915 @@ function createLaunchState() {
       flight = null;
     },
   };
+}
+
+type LaunchDatabase = ReturnType<typeof drizzle>;
+
+/** The owners a create attempt and a launch reconciliation ask. Each answer is read when it is used. */
+export type LaunchOwners = SnapshotStartOwners & {
+  launch: ReturnType<typeof createLaunchState>;
+  lease: WorkspaceLeaseState;
+  provider: Pick<
+    ProviderRuntime,
+    'allocationName' | 'bind' | 'build' | 'containment' | 'harness' | 'leaseMs' | 'setHarness'
+  >;
+  wrapper: Pick<WrapperLink, 'expect' | 'expected'>;
+  stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
+  prepare: Pick<WorkspacePrepareState, 'authorizes' | 'authorizesClone'>;
+  teardown: Pick<WorkspaceTeardownState, 'retained'>;
+  routes: {
+    /** Sends a preparing route its preparation, unless a launch or a snapshot restore holds it back. */
+    sendPrepare(state: AllocationState, route: RouteRecord): void;
+  };
+  workspace: { networkSecretGrants(): readonly NetworkSecretGrant[] | undefined };
+};
+
+/**
+ * Admits compute and starts the allocation, from the pin `input` sets when the sandbox is
+ * stopped. Enqueues itself.
+ */
+export async function ensureCompute(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  input: EnsureAllocationInput
+): Promise<void> {
+  await platform.enqueue(async () => {
+    const state = await owners.allocation.read();
+    if (requiresSandboxV1(db)) {
+      await assertV1ComputeAdmission(platform, db, owners);
+      const workspace = requireLiveWorkspace(readWorkspaceSpec(db));
+      if (
+        state.kind === 'stopped' &&
+        (workspace.desiredState !== 'preparing' ||
+          !owners.prepare.authorizes(workspace.allocationGeneration))
+      )
+        throw new Error('The workspace has no active preparation');
+      if (owners.stop.inFlight()) throw new Error('The workspace is stopping');
+    }
+    if (state.kind === 'stopped') {
+      const workspace = readWorkspaceSpec(db);
+      const workspaceOwned = isSandboxV1Workspace(workspace);
+      const pin = pinFromInput(
+        { sandboxId: platform.sandboxId, env: platform.env() },
+        workspaceOwned
+          ? mergeWorkspaceEnsure(readWorkspaceSpec(db), platform.sandboxId, input)
+          : input,
+        workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
+        workspaceOwned ? (owners.workspace.networkSecretGrants() ?? []) : []
+      );
+      const provider = owners.provider.build(pin);
+      // The native meter can reuse this admitted start when the provider creates the container.
+      if (workspaceOwned && provider.admitStart !== undefined) {
+        try {
+          await withTimeout(
+            provider.admitStart(pin.billing ?? undefined),
+            5_000,
+            'Container billing admission timed out'
+          );
+        } catch (error) {
+          if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
+            throw startRefusal(
+              'quota_exceeded',
+              'The account holds the maximum active containers',
+              false
+            );
+          }
+          throw startRefusal(
+            'compute_admission_unavailable',
+            'Compute admission is unavailable',
+            true
+          );
+        }
+      }
+      await owners.provider.bind(pin, provider);
+    }
+    await platform.dispatch({
+      type: 'ensure',
+      at: Date.now(),
+      allocationId: crypto.randomUUID(),
+    });
+  });
+}
+
+async function assertV1ComputeAdmission(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners
+): Promise<void> {
+  const admission = await workspaceComputeAdmission(platform, db, owners);
+  if (admission.ok) return;
+  if (admission.retryable)
+    throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
+  throw startRefusal(
+    'compute_not_entitled',
+    'The workspace is not entitled to sandbox compute',
+    false
+  );
+}
+
+export async function runCreate(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  allocationId: string
+): Promise<void> {
+  owners.launch.begin(allocationId);
+  try {
+    const state = await owners.allocation.read();
+    if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
+    let createdRef: string | null = null;
+    let billingAdmissionDeadlineAt: number | undefined;
+    let billingAdmissionTimedOut = false;
+    let logSnapshotCreateFailure: ((willRetry: boolean) => void) | undefined;
+    let willRetrySnapshotCreate = false;
+    let selectedLaunch:
+      | { options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }
+      | undefined;
+    try {
+      const pin = owners.provider.pin();
+      if (pin === null) throw new ProviderCreationError('invalid_configuration');
+      const cohort = {
+        preparingRoutes: (await listRoutes(db))
+          .filter(route => route.state === 'preparing')
+          .map(route => ({
+            orgId: route.credentialSource?.orgId,
+            billingOrigin: route.credentialSource?.billingOrigin,
+          })),
+        sandboxKind: pin.sandboxKind,
+        sandboxId: platform.sandboxId,
+      };
+      const harness = await runtimeHarness(platform, db, owners, pin.provider, cohort);
+      const credential = generateSandboxCredential();
+      const selection = selectStartup(platform.env(), pin.provider, cohort, harness);
+      const createDeadline =
+        state.createDeadlineAt ?? Date.now() + platform.timers().providerCreateMs;
+      const startupCommandFor = (launchDeadline: number) =>
+        withTimeout(
+          downloadedStartup({
+            env: platform.env(),
+            ctx: platform,
+            descriptor: selection.descriptor,
+            harness,
+            sandboxId: platform.sandboxId,
+            allocationId,
+            deadlineAt: launchDeadline + platform.timers().wrapperFirstConnectMs,
+          }),
+          remainingMs(launchDeadline),
+          'Runtime preflight timed out'
+        );
+      const startupCommand = await startupCommandFor(createDeadline);
+      const launchEnv = await wrapperLaunchEnv(platform, credential, allocationId, pin.provider);
+      if (pin.billing) await assertContainerAccountAvailable(platform.env(), pin.billing);
+      await assertV1ComputeAdmission(platform, db, owners);
+      const retainedWorkspace = owners.provider.adapter().retainedWorkspace;
+      let restoringRetainedDisk = false;
+      if (retainedWorkspace && owners.teardown.retained()) {
+        throw new ProviderCreationError('stopping');
+      }
+      const verifiedDisk =
+        retainedWorkspace && requiresSandboxV1(db)
+          ? (await owners.stop.read()).retainedDisk
+          : undefined;
+      const retainedAvailable =
+        retainedWorkspace &&
+        (await withTimeout(
+          retainedWorkspace.available(verifiedDisk?.providerRef),
+          remainingMs(createDeadline),
+          'Retained workspace lookup timed out'
+        ));
+      if (verifiedDisk !== undefined && !retainedAvailable)
+        throw new ProviderCreationError('stopping');
+      if (retainedAvailable) {
+        await trackRetainedWorkspace(platform, db, owners, allocationId, JSON.stringify(selection));
+        const disk = readWorkspaceSnapshotAllocation(db);
+        restoringRetainedDisk =
+          disk?.allocationId === allocationId && disk.restore?.confirmed === true;
+        selectedLaunch = { options: {}, selection: null };
+      } else {
+        const workspaceSnapshot = await workspaceSnapshotLaunch(
+          platform,
+          db,
+          owners,
+          allocationId,
+          JSON.stringify(selection),
+          selection.image,
+          createDeadline
+        );
+        selectedLaunch =
+          workspaceSnapshot !== null
+            ? {
+                options: { snapshot: workspaceSnapshot.request },
+                selection: { source: 'workspace', capturedAt: workspaceSnapshot.capturedAt },
+              }
+            : owners.provider.adapter().environmentSnapshots?.phase === 'create'
+              ? await environmentSnapshotLaunch(
+                  platform,
+                  db,
+                  owners,
+                  state,
+                  allocationId,
+                  createDeadline
+                )
+              : undefined;
+      }
+      const snapshot = selectedLaunch?.options.snapshot;
+      const intent: ProviderCreateIntent = {
+        intentId: allocationId,
+        createdAt: Date.now(),
+        allocationName: pin.allocationName ?? platform.sandboxId,
+        containment: owners.provider.containment(),
+        ...(snapshot && snapshotStartsDuringCreate(owners.provider.adapter(), snapshot)
+          ? { snapshot }
+          : {}),
+        ...(pin.billing === null ? {} : { billing: pin.billing }),
+      };
+      // Serialize admission setup with alarm failure notifications. Start the RPC
+      // here, but await its result off the queue so an outage cannot block alarms.
+      const pendingCreate = await platform.enqueue(async () => {
+        const afterPreflight = await owners.allocation.read();
+        if (
+          !workspaceMutable(db) ||
+          owners.stop.inFlight() ||
+          afterPreflight.kind !== 'creating' ||
+          afterPreflight.allocationId !== allocationId
+        )
+          return undefined;
+
+        // Preflight failures must not pin a harness or mark this sandbox as legacy v1.
+        await storage.put({
+          ...owners.provider.setHarness(harness),
+          ...owners.wrapper.expect(await hashSandboxCredential(credential)),
+        });
+        if (providerSupports(pin.provider, 'meteredBilling')) {
+          billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
+            storage,
+            await listRoutes(db),
+            allocationId,
+            platform.timers(),
+            Date.now()
+          );
+        }
+        if (billingAdmissionDeadlineAt !== undefined) {
+          await platform.reschedule(state);
+          if (
+            billingAdmissionDeadlineAt - Date.now() <
+            platform.timers().billingAdmissionMinimumMs
+          ) {
+            billingAdmissionTimedOut = true;
+            throw new Error('Native billing admission deadline reached');
+          }
+        }
+        const workspace = requiresSandboxV1(db)
+          ? requireLiveWorkspace(readWorkspaceSpec(db))
+          : null;
+        if (
+          workspace !== null &&
+          workspace.spec.repositories.length > 0 &&
+          !restoringRetainedDisk &&
+          intent.snapshot?.kind !== 'workspace' &&
+          selectedLaunch?.selection?.source !== 'workspace' &&
+          !owners.prepare.authorizesClone(workspace.allocationGeneration)
+        ) {
+          throw new ProviderCreationError('invalid_configuration');
+        }
+        // Create and launch share one bound (the create deadline).
+        const startedAt = Date.now();
+        const result = withTimeout(
+          owners.provider.adapter().create(intent),
+          remainingMs(Math.min(createDeadline, billingAdmissionDeadlineAt ?? createDeadline)),
+          'Sandbox create timed out',
+          () => {
+            billingAdmissionTimedOut =
+              billingAdmissionDeadlineAt !== undefined &&
+              billingAdmissionDeadlineAt <= createDeadline;
+          }
+        );
+        if (intent.snapshot === undefined) return { result };
+        const log = (outcome: 'restored' | 'failed', reason?: string) => {
+          const fields = {
+            sandboxId: platform.sandboxId,
+            allocationId,
+            provider: pin.provider,
+            stage: 'provider_create',
+            snapshotKind: intent.snapshot?.kind,
+            attempt: afterPreflight.createAttempt,
+            durationMs: Math.max(0, Date.now() - startedAt),
+            outcome,
+            reason,
+          };
+          if (outcome === 'failed') {
+            logSnapshotCreateFailure = willRetry =>
+              logControlDiagnostic('snapshot_restore_attempt_finished', { ...fields, willRetry });
+          } else {
+            logControlDiagnostic('snapshot_restore_attempt_finished', {
+              ...fields,
+              willRetry: false,
+            });
+          }
+        };
+        return {
+          result: result.then(
+            created => {
+              if ('unresolved' in created) log('failed', 'provider_create_unresolved');
+              else log('restored');
+              return created;
+            },
+            (error: unknown) => {
+              log(
+                'failed',
+                error instanceof ProviderCreationError ? error.code : 'provider_create_failed'
+              );
+              throw error;
+            }
+          ),
+        };
+      });
+      if (!pendingCreate) return;
+      const created = await pendingCreate.result;
+      if (billingAdmissionDeadlineAt !== undefined) {
+        await clearNativeBillingAdmissionDeadline(storage);
+        billingAdmissionDeadlineAt = undefined;
+      }
+      if ('unresolved' in created) {
+        willRetrySnapshotCreate = await dispatchCreateFailed(platform, db, owners, allocationId);
+        return;
+      }
+      // Persist the ref before launch so an accepted `hello` never sees null.
+      createdRef = created.providerRef;
+      if (pin.provider === 'cloudflare-containers') {
+        try {
+          const containerInstanceId = platform
+            .env()
+            .SANDBOX_CONTAINERS.idFromName(platform.sandboxId)
+            .toString();
+          logControlDiagnostic('container_launch_identity', {
+            sandboxId: platform.sandboxId,
+            allocationId,
+            allocationName: intent.allocationName,
+            provider: pin.provider,
+            containerInstanceId,
+          });
+        } catch {
+          // Observability cannot turn a successful provider create into a failed allocation.
+        }
+      }
+      await dispatchResult(platform, {
+        type: 'provider-ref',
+        at: Date.now(),
+        allocationId,
+        providerRef: createdRef,
+      });
+      const current = await owners.allocation.read();
+      if (current.kind !== 'creating' || current.allocationId !== allocationId) {
+        await owners.provider.stopRef(createdRef, allocationId);
+        return;
+      }
+      const launchDeadline = current.createDeadlineAt ?? createDeadline;
+      const launch =
+        selectedLaunch ??
+        (await environmentSnapshotLaunch(
+          platform,
+          db,
+          owners,
+          current,
+          allocationId,
+          launchDeadline
+        ));
+      // Persist a placeholder before the launch so a `hello` accepted while it
+      // runs confirms this allocation, and that confirmation outlives the
+      // allocation stopping before the launch resolves.
+      await beginRepositoryLaunch(storage, allocationId, selection.mode);
+      if (Date.now() >= launchDeadline) {
+        const error = new SandboxLaunchDeadlineError();
+        if (launch.options.snapshot !== undefined) {
+          logControlDiagnostic(
+            'snapshot_launch_failed',
+            {
+              sandboxId: platform.sandboxId,
+              allocationId,
+              source: launch.selection?.source ?? 'image',
+              failureStage: 'launch_deadline',
+              reason: 'launch_deadline',
+              errorName: diagnosticCause(error.name),
+              cause: diagnosticCause(error.message),
+              attempt: 1,
+              elapsedMs: 0,
+            },
+            'warn'
+          );
+        }
+        throw error;
+      }
+      const launchOptions: ProviderLaunchOptions = {
+        ...launch.options,
+        deadlineAt: launchDeadline,
+        nativeImage: selection.image,
+        ...(requiresSandboxV1(db) ? { leaseAtLeastMs: owners.provider.leaseMs() } : {}),
+      };
+      owners.launch.launchStarted(allocationId);
+      let launched: { result: ProviderLaunchResult; owned: boolean };
+      try {
+        launched = await launchWithSnapshotRetry(snapshotLaunchDeps(platform, db, owners), {
+          allocationId,
+          createdRef,
+          launchDeadline,
+          selection: launch.selection,
+          launchEnv,
+          startupCommand,
+          startupCommandFor,
+          launchOptions,
+        });
+      } finally {
+        owners.launch.launchReturned(allocationId);
+      }
+      const snapshotMissed =
+        launch.selection !== null &&
+        (launched.result.snapshotFailed === true || launched.result.startSource !== 'repository');
+      await platform.enqueue(async () => {
+        const disk = readWorkspaceSnapshotAllocation(db);
+        if (
+          disk?.allocationId === allocationId &&
+          disk.restore?.confirmed === false &&
+          disk.restore.confirmation !== 'hello'
+        ) {
+          writeWorkspaceSnapshotAllocation(db, {
+            ...disk,
+            restore: snapshotMissed ? disk.restore : { ...disk.restore, confirmed: true },
+            recovery: undefined,
+          });
+          logControlDiagnostic('workspace_snapshot_restore', {
+            sandboxId: platform.sandboxId,
+            workspaceId: disk.owner.workspaceId,
+            allocationId,
+            sourceAllocationId: disk.restore.sourceAllocationId,
+            reason: snapshotMissed ? 'unexpected_image_start' : 'confirmed',
+          });
+        }
+        const latest = await owners.allocation.read();
+        if (latest.allocationId !== allocationId || latest.kind !== 'connected') return;
+        if (snapshotMissed && launch.selection !== null) {
+          // Only a wrapper that connected during the launch reaches here: the
+          // retry loop fails an unowned allocation. It must not prepare the
+          // image as if it were the requested snapshot.
+          await failConnectedSnapshotMiss(
+            platform,
+            db,
+            owners,
+            latest,
+            launch.selection,
+            launched.result.snapshotFailed === true
+              ? (launched.result.snapshotFailureReason ?? 'transient')
+              : 'unsupported'
+          );
+          return;
+        }
+        for (const route of await listRoutes(db)) {
+          if (route.state === 'preparing') owners.routes.sendPrepare(latest, route);
+        }
+      });
+      await recordLaunch(platform, storage, owners, allocationId, launched.result.startSource);
+      // A wrapper connected while the launch was in flight owns the
+      // allocation; never stop or relaunch it.
+      if (launched.owned) return;
+      await dispatchResult(platform, {
+        type: 'created',
+        at: Date.now(),
+        allocationId,
+        providerRef: createdRef,
+      });
+    } catch (error) {
+      if (
+        billingAdmissionDeadlineAt !== undefined &&
+        !billingAdmissionTimedOut &&
+        !(error instanceof ProviderCreationError && error.code === 'meter_unavailable')
+      ) {
+        await clearNativeBillingAdmissionDeadline(storage);
+      }
+      if (isContainersLaunchInterrupted(error)) {
+        logControlDiagnostic('launch_interrupted', { sandboxId: platform.sandboxId, allocationId });
+        return;
+      }
+      if (error instanceof WorkspaceStartRefusal && error.refusal.code === 'compute_not_entitled') {
+        await owners.routes.failCreation(allocationId, false, 'billing_blocked');
+        return;
+      }
+      if (error instanceof ProviderSnapshotCreationError) {
+        await failSnapshotStart(
+          platform,
+          db,
+          owners,
+          allocationId,
+          snapshotStartFailure(selectedLaunch?.selection ?? null, error.reason)
+        );
+        return;
+      }
+      if (error instanceof RetiredSandboxProviderError) {
+        logControlDiagnostic(
+          'create_failed',
+          {
+            allocationName: owners.provider.allocationName(),
+            stage: createdRef === null ? 'create' : 'launch',
+            permanentReason: 'invalid_configuration',
+            errorName: diagnosticCause(error.name),
+            cause: diagnosticCause(error.message),
+          },
+          'warn'
+        );
+        await owners.routes.failCreation(allocationId, false, 'invalid_configuration');
+        return;
+      }
+      if (error instanceof WorkspaceSnapshotLaunchError) {
+        await failWorkspaceSnapshotStart(
+          platform,
+          db,
+          owners,
+          allocationId,
+          error.reason,
+          error.detail
+        );
+        return;
+      }
+      if (error instanceof EnvironmentSnapshotRequiredError) {
+        await failEnvironmentSnapshotRequired(platform, owners, allocationId, error.block);
+        return;
+      }
+      if (error instanceof EnvironmentSnapshotUnusableError) {
+        await failEnvironmentSnapshotUnusable(platform, owners, allocationId, error);
+        return;
+      }
+      if (error instanceof SnapshotStartFailureError) {
+        await failSnapshotStart(platform, db, owners, allocationId, error);
+        return;
+      }
+      if (
+        error instanceof ByocVercelProviderError ||
+        error instanceof VercelScmContainmentError ||
+        error instanceof SandboxNetworkPolicyError
+      ) {
+        await owners.routes.failCreation(allocationId, false, error.reason);
+        return;
+      }
+      const launchFailure =
+        error instanceof NativeStartupProbeTimeoutError
+          ? error.code
+          : error instanceof SandboxLaunchDeadlineError &&
+              owners.provider.kind() === 'cloudflare-containers'
+            ? 'launch_deadline'
+            : undefined;
+      // Only a positively identified transient storage read failure reaches
+      // the bounded storage ladder, and only before any provider work: a
+      // release read during a snapshot relaunch already spent a create and a
+      // launch, so it keeps the ordinary create budget.
+      const transientStorage =
+        error instanceof RuntimeReleaseStorageError && error.transient && createdRef === null;
+      logControlDiagnostic(
+        'create_failed',
+        {
+          allocationName: owners.provider.allocationName(),
+          stage: createdRef === null ? 'create' : 'launch',
+          step: error instanceof RuntimeReleaseStorageError ? error.step : undefined,
+          attempt: state.createAttempt,
+          storageRetries: state.createStorageRetry?.retries,
+          launchFailure,
+          transientStorage,
+          permanentReason:
+            error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
+          errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
+          cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
+        },
+        'warn'
+      );
+      const capacityFailure = getContainerCapacityFailureReason(error);
+      if (capacityFailure) {
+        await owners.routes.failCreation(allocationId, false, capacityFailure);
+        return;
+      }
+      if (
+        billingAdmissionTimedOut ||
+        (error instanceof ProviderCreationError &&
+          error.code === 'meter_unavailable' &&
+          (state.createAttempt >= CREATE_ATTEMPT_LIMIT ||
+            (billingAdmissionDeadlineAt !== undefined && Date.now() >= billingAdmissionDeadlineAt)))
+      ) {
+        await owners.routes.failCreation(allocationId, false, 'billing_unavailable');
+        return;
+      }
+      const providerFailure = providerFailureReason(error);
+      if (providerFailure) {
+        await owners.routes.failCreation(
+          allocationId,
+          false,
+          providerFailure,
+          undefined,
+          error instanceof ProviderCreationError ? error.billingFailure : undefined
+        );
+        return;
+      }
+      // Only clean up a container the reducer still owns. If a `hello`
+      // was accepted during a slow launch, the sandbox has an owner and must
+      // not be destroyed here.
+      if (createdRef !== null) {
+        const latest = await owners.allocation.read();
+        if (latest.kind === 'creating' && latest.allocationId === allocationId) {
+          await owners.provider.stopRef(createdRef, allocationId);
+        }
+      }
+      willRetrySnapshotCreate = await dispatchCreateFailed(
+        platform,
+        db,
+        owners,
+        allocationId,
+        error instanceof ProviderCreationError && error.code === 'meter_unavailable'
+          ? billingAdmissionDeadlineAt
+          : undefined,
+        launchFailure,
+        transientStorage
+      );
+    } finally {
+      logSnapshotCreateFailure?.(willRetrySnapshotCreate);
+    }
+  } finally {
+    owners.launch.end();
+    await resumePreparationAfterStop(platform, owners);
+  }
+}
+
+async function resumePreparationAfterStop(platform: Platform, owners: LaunchOwners): Promise<void> {
+  await platform.enqueue(async () => {
+    const pending = await owners.allocation.read();
+    // Stop can finish before the launch or its reconciliation returns.
+    if (pending.kind === 'stopped' && (await routeRetryAllowed(owners.routes.context(pending)))) {
+      await platform.dispatch({
+        type: 'ensure',
+        at: Date.now(),
+        allocationId: crypto.randomUUID(),
+      });
+    }
+  });
+}
+
+/**
+ * Native history does not move between v1 and v2, so the first allocation
+ * fixes the harness for every later one. A sandbox that allocated before this
+ * record existed ran v1.
+ */
+async function runtimeHarness(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  provider: AgentSandboxProvider,
+  cohort: StartupCohortContext
+): Promise<RuntimeHarness> {
+  // The workspace spec pins the harness. A sandbox_v1 workspace must never fall
+  // back to Kilo v1 because it has no chat yet.
+  if (readWorkspaceSpec(db)?.harness === 'kilo2') return 'kilo2';
+  const stored = await owners.provider.harness();
+  if (stored !== undefined) return stored;
+  return (await owners.wrapper.expected()) === undefined
+    ? newSandboxHarness(platform.env(), provider, cohort)
+    : 'kilo';
+}
+
+async function trackRetainedWorkspace(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  allocationId: string,
+  runtimeIdentity: string
+) {
+  await platform.enqueue(async () => {
+    const current = await owners.allocation.read();
+    if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
+    const owner = snapshotOwner(db, platform.sandboxId, await listRoutes(db));
+    if (owner === null) {
+      clearWorkspaceSnapshotAllocation(db);
+      return;
+    }
+    const stop = requiresSandboxV1(db) ? await owners.stop.read() : undefined;
+    const previous = readWorkspaceSnapshotAllocation(db);
+    const retainedAllocationId = stop?.retainedDisk?.allocationId;
+    const restore = retainedWorkspaceRestore(previous, owner, retainedAllocationId);
+    writeWorkspaceSnapshotAllocation(db, {
+      allocationId,
+      runtimeIdentity,
+      owner,
+      ...(restore ? { restore: { ...restore, retained: true } } : {}),
+      ...(!restore &&
+      previous !== undefined &&
+      previous.allocationId === retainedAllocationId &&
+      sameWorkspaceSnapshotIdentity(previous.owner, owner)
+        ? { retainedAllocationId }
+        : {}),
+    });
+  });
+}
+
+/**
+ * Remember how this allocation's container started. A wrapper that connected
+ * while a slow launch was still returning has already confirmed the start
+ * through the placeholder `beginRepositoryLaunch` wrote, so keep that
+ * confirmation even if the allocation has since stopped.
+ *
+ * Emits one `snapshot_start` diagnostic per allocation so `image` vs
+ * `repository` is durable evidence of whether a snapshot was actually used.
+ */
+async function recordLaunch(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  owners: LaunchOwners,
+  allocationId: string,
+  startSource: ProviderStartSource
+): Promise<void> {
+  await platform.enqueue(async () => {
+    const state = await owners.allocation.read();
+    const connected =
+      state.allocationId === allocationId &&
+      (state.kind === 'connected' || state.kind === 'disconnected');
+    const existing = await readRepositoryLaunch(storage);
+    if (existing?.allocationId !== allocationId) return;
+    const confirmed = connected || existing.confirmed;
+    await recordRepositoryLaunch(storage, {
+      allocationId,
+      startSource,
+      startupMode: existing.startupMode ?? 'preinstalled',
+      confirmed,
+    });
+    logControlDiagnostic('snapshot_start', {
+      sandboxId: platform.sandboxId,
+      allocationId,
+      source: startSource,
+      confirmed,
+    });
+  });
+}
+
+async function dispatchCreateFailed(
+  platform: Platform,
+  db: LaunchDatabase,
+  owners: LaunchOwners,
+  allocationId: string,
+  retryDeadlineAt?: number,
+  launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure'],
+  transientStorage = false
+): Promise<boolean> {
+  const nextAllocationId = crypto.randomUUID();
+  // A storage retry must not outlive the attempt the routes still have time
+  // in, so its pause is capped at that deadline.
+  const routeDeadlineAt = transientStorage ? await pendingRouteDeadlineAt(db) : null;
+  const event = {
+    type: 'create-failed' as const,
+    at: Date.now(),
+    allocationId,
+    nextAllocationId,
+    retryAllowed: await routeRetryAllowed(owners.routes.context(await owners.allocation.read())),
+    retryDeadlineAt: retryDeadlineAt ?? routeDeadlineAt ?? undefined,
+    launchFailure,
+    transientStorage,
+  };
+  const next = await platform.enqueue(() => platform.dispatch(event));
+  return next.kind === 'creating' && next.allocationId === nextAllocationId;
+}
+
+async function dispatchResult(platform: Platform, event: AllocationEvent): Promise<void> {
+  await platform.enqueue(() => platform.dispatch(event));
+}
+
+async function wrapperLaunchEnv(
+  platform: Platform,
+  credential: string,
+  allocationId: string,
+  provider: AgentSandboxProvider
+): Promise<Record<string, string>> {
+  const signingSecret = await withTimeout(
+    readCloudAgentNextSecret(platform.env(), 'NEXTAUTH_SECRET', platform),
+    1_000,
+    'Wrapper launch signing secret lookup timed out'
+  ).catch(() => null);
+  if (!signingSecret) throw new Error('Wrapper launch signing unavailable');
+  const launchCredential = mintSandboxLaunchCredential(
+    { sandboxId: platform.sandboxId, allocationId, credential },
+    signingSecret
+  );
+  const workloadCgroup = (platform.env() as { CONTROL_WORKLOAD_CGROUP?: unknown })
+    .CONTROL_WORKLOAD_CGROUP;
+  return {
+    ...buildControlWrapperLaunchEnv({
+      workerUrl: platform.env().WORKER_URL,
+      sandboxId: platform.sandboxId,
+      provider,
+      credential: launchCredential,
+      sentry: {
+        CLOUD_AGENT_SENTRY_DSN: platform.env().CLOUD_AGENT_SENTRY_DSN,
+        CLOUD_AGENT_SENTRY_ENVIRONMENT: platform.env().CLOUD_AGENT_SENTRY_ENVIRONMENT,
+      },
+      diagnostics: { allocationId, signingSecret },
+      ...(typeof workloadCgroup === 'string' ? { workloadCgroup } : {}),
+    }),
+    [CONTROL_PLANE_ALLOCATION_ID_ENV]: allocationId,
+    // Opt-in launch gate: only an opted-in launch gives its wrapper the new
+    // subtype, so the fleet can deploy compatible readers first. Worker env
+    // bindings are strings; the shared predicate owns the exact `1` check.
+    ...(commitReadTimeoutSubtypeEnabled(
+      platform.env() as { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE?: string }
+    )
+      ? { [CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV]: '1' }
+      : {}),
+  };
+}
+
+/** Resume an issued launch without regenerating its credential or startup environment. */
+export async function reconcileLaunch(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: LaunchDatabase,
+  owners: LaunchOwners
+): Promise<void> {
+  const adapter = owners.provider.adapter();
+  const reconcile = adapter.reconcileLaunch?.bind(adapter);
+  if (owners.launch.busy() || !reconcile) return;
+  const state = await owners.allocation.read();
+  // Re-check after the await: the constructor and alarm paths can both reach this point.
+  if (
+    owners.launch.busy() ||
+    state.providerRef === null ||
+    state.allocationId === null ||
+    state.kind === 'stopped' ||
+    state.kind === 'stopping'
+  )
+    return;
+  const providerRef = state.providerRef;
+  owners.launch.begin(state.allocationId);
+  try {
+    const decision = await reconcileProviderLaunch(
+      () => reconcile(providerRef),
+      platform.timers().providerStopAttemptMs
+    );
+    if (decision.kind === 'stop') {
+      await platform.enqueue(async () => {
+        const current = await owners.allocation.read();
+        if (
+          current.allocationId === state.allocationId &&
+          current.providerRef === state.providerRef &&
+          current.kind !== 'stopped' &&
+          current.kind !== 'stopping'
+        ) {
+          if (
+            decision.reason === 'sandbox_lost' &&
+            (await failPendingWorkspaceRestore(platform, db, owners, current, 'transient'))
+          )
+            return;
+          await platform.dispatch({
+            type: 'provider-failed',
+            at: Date.now(),
+            reason: decision.reason,
+          });
+        }
+      });
+      return;
+    }
+    if (decision.kind === 'retry') {
+      logControlDiagnostic(
+        'provider_launch_reconciliation_failed',
+        { sandboxId: platform.sandboxId, allocationId: state.allocationId },
+        'warn'
+      );
+    }
+    if (state.kind !== 'creating') return;
+    if (decision.kind === 'launched') {
+      await recordLaunch(
+        platform,
+        storage,
+        owners,
+        state.allocationId,
+        decision.result.startSource
+      );
+      await dispatchResult(platform, {
+        type: 'created',
+        at: Date.now(),
+        allocationId: state.allocationId,
+        providerRef: state.providerRef,
+      });
+    } else if (
+      decision.kind === 'absent' ||
+      (state.createDeadlineAt !== null && Date.now() >= state.createDeadlineAt)
+    ) {
+      const cleanup = await platform.enqueue(async () => {
+        const current = await owners.allocation.read();
+        return (
+          current.allocationId === state.allocationId &&
+          (await failPendingWorkspaceRestore(platform, db, owners, current, 'transient'))
+        );
+      });
+      if (cleanup) return;
+      await owners.provider.stopRef(state.providerRef, state.allocationId);
+      await dispatchCreateFailed(platform, db, owners, state.allocationId);
+    }
+  } finally {
+    owners.launch.end();
+    await resumePreparationAfterStop(platform, owners);
+  }
 }
 
 export class SandboxControlV2 extends DurableObject<Env> {
@@ -930,6 +2578,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         retryable: boolean,
         reason: ControlPlaneFailureReason
       ) => this.failCreationRoutesNow(allocationId, retryable, reason),
+      failCreation: (
+        allocationId: string,
+        retryable: boolean,
+        reason: ControlPlaneFailureReason,
+        subtype?: ControlPlaneWorkspaceFailureSubtype,
+        billingFailure?: CustomerBillingFailure
+      ) => this.failCreationRoutes(allocationId, retryable, reason, subtype, billingFailure),
+      sendPrepare: (state: AllocationState, route: RouteRecord) =>
+        this.sendSessionPrepare(state, route),
     },
     credentials: {
       ensureCurrent: (sessionId: string, state: AllocationState) =>
@@ -977,12 +2634,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }),
     launch: {
       ...createLaunchState(),
-      reconcile: () => this.reconcileProviderLaunch(),
+      reconcile: (): Promise<void> =>
+        reconcileLaunch(this.platform, this.ctx.storage, this.db, this.owners),
       ensureCompute: (input: EnsureAllocationInput) => this.ensureAllocation(input),
-      failPendingRestore: (state: AllocationState, reason: SnapshotStartFailureReason) =>
-        this.failPendingWorkspaceRestore(state, reason),
-      failSnapshotStart: (allocationId: string, reason: WorkspaceSnapshotFailureReason) =>
-        this.failWorkspaceSnapshotStart(
+      failPendingRestore: (
+        state: AllocationState,
+        reason: SnapshotStartFailureReason
+      ): Promise<boolean> =>
+        failPendingWorkspaceRestore(this.platform, this.db, this.owners, state, reason),
+      failSnapshotStart: (
+        allocationId: string,
+        reason: WorkspaceSnapshotFailureReason
+      ): Promise<void> =>
+        failWorkspaceSnapshotStart(
+          this.platform,
+          this.db,
+          this.owners,
           allocationId,
           reason,
           workspaceSnapshotFailureDetail(reason)
@@ -1034,7 +2701,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
     this.initialized = ctx.blockConcurrencyWhile(() =>
       initializeStorage(this.platform, this.ctx.storage, this.db, this.allOwners)
     );
-    ctx.waitUntil(this.initialized.then(() => this.reconcileProviderLaunch()));
+    ctx.waitUntil(
+      this.initialized.then(() =>
+        reconcileLaunch(this.platform, this.ctx.storage, this.db, this.owners)
+      )
+    );
   }
 
   async [readSentryIdentity]() {
@@ -1094,62 +2765,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   async ensureAllocation(input: EnsureAllocationInput = {}): Promise<void> {
     await this.initialized;
-    await this.enqueue(async () => {
-      const state = await this.readAllocation();
-      if (requiresSandboxV1(this.db)) {
-        await this.assertV1ComputeAdmission();
-        const workspace = requireLiveWorkspace(readWorkspaceSpec(this.db));
-        if (
-          state.kind === 'stopped' &&
-          (workspace.desiredState !== 'preparing' ||
-            !this.owners.prepare.authorizes(workspace.allocationGeneration))
-        )
-          throw new Error('The workspace has no active preparation');
-        if (this.owners.stop.inFlight()) throw new Error('The workspace is stopping');
-      }
-      if (state.kind === 'stopped') {
-        const workspace = readWorkspaceSpec(this.db);
-        const workspaceOwned = isSandboxV1Workspace(workspace);
-        const pin = pinFromInput(
-          { sandboxId: this.sandboxId, env: this.env },
-          workspaceOwned
-            ? mergeWorkspaceEnsure(readWorkspaceSpec(this.db), this.sandboxId, input)
-            : input,
-          workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
-          workspaceOwned ? (this.workspaceNetworkSecretAuthority()?.grants ?? []) : []
-        );
-        const provider = this.owners.provider.build(pin);
-        // The native meter can reuse this admitted start when the provider creates the container.
-        if (workspaceOwned && provider.admitStart !== undefined) {
-          try {
-            await withTimeout(
-              provider.admitStart(pin.billing ?? undefined),
-              5_000,
-              'Container billing admission timed out'
-            );
-          } catch (error) {
-            if (getContainerCapacityFailureReason(error) === 'container_limit_reached') {
-              throw startRefusal(
-                'quota_exceeded',
-                'The account holds the maximum active containers',
-                false
-              );
-            }
-            throw startRefusal(
-              'compute_admission_unavailable',
-              'Compute admission is unavailable',
-              true
-            );
-          }
-        }
-        await this.owners.provider.bind(pin, provider);
-      }
-      await this.applyEvent({
-        type: 'ensure',
-        at: Date.now(),
-        allocationId: crypto.randomUUID(),
-      });
-    });
+    await ensureCompute(this.platform, this.db, this.owners, input);
   }
 
   async initializeSnapshotValidator(input: SnapshotValidatorInput): Promise<void> {
@@ -2681,7 +4297,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (
         (input.code === 'workspace_restore_failed' ||
           input.code === 'workspace_restore_unavailable') &&
-        (await this.failPendingWorkspaceRestore(
+        (await failPendingWorkspaceRestore(
+          this.platform,
+          this.db,
+          this.owners,
           state,
           input.code === 'workspace_restore_failed' ? 'provenance' : 'transient'
         ))
@@ -4199,22 +5818,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /** Saved requirements remain authoritative until the old allocation stops. */
   private credentialContainmentEnabled(): boolean {
-    const containment = this.resolvedContainment();
+    const containment = this.owners.provider.containment();
     return containment.kilocode || containment.github;
   }
 
-  /**
-   * The one resolved containment requirement for this sandbox: the
-   * Worker-selected per-requirement value, else the environment default. Every
-   * consumer (grants and the provider create intent) reads this, so the physical
-   * container class and the grant can never disagree.
-   */
-  private resolvedContainment(): CredentialContainmentRequirements {
-    return this.owners.provider.pin()?.containment ?? getWorktreeCredentialContainment();
-  }
-
   private matchesContainment(required: CredentialContainmentRequirements): boolean {
-    const stored = this.resolvedContainment();
+    const stored = this.owners.provider.containment();
     return (
       stored.kilocode === required.kilocode &&
       stored.github === required.github &&
@@ -4466,7 +6075,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (next.unconfirmedProviderRef !== null) {
       const disk = pendingWorkspaceRestore(this.db, previous.allocationId);
       if (disk?.restore.retryAfterStop) {
-        await this.failWorkspaceRestoreRoutes(next, disk, 'transient');
+        await failWorkspaceRestoreRoutes(this.db, this.owners, next, disk, 'transient');
       }
     }
     if (previous.kind !== 'stopping') {
@@ -5669,7 +7278,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         if (this.owners.launch.busy()) return;
         // The provider call runs off the serialized queue; its result
         // re-enters through applyEvent fenced on allocationId.
-        this.ctx.waitUntil(this.runCreate(effect.allocationId));
+        this.ctx.waitUntil(
+          runCreate(this.platform, this.ctx.storage, this.db, this.owners, effect.allocationId)
+        );
         return;
       case 'stop':
         this.ctx.waitUntil(runProviderStop(this.platform, this.owners, effect.stopAttempt));
@@ -5681,1288 +7292,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         await closeWrapperConnection(this.platform, this.owners, state);
         return;
     }
-  }
-
-  private async runCreate(allocationId: string): Promise<void> {
-    this.owners.launch.begin(allocationId);
-    try {
-      const state = await this.readAllocation();
-      if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
-      let createdRef: string | null = null;
-      let billingAdmissionDeadlineAt: number | undefined;
-      let billingAdmissionTimedOut = false;
-      let logSnapshotCreateFailure: ((willRetry: boolean) => void) | undefined;
-      let willRetrySnapshotCreate = false;
-      let selectedLaunch:
-        | { options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }
-        | undefined;
-      try {
-        const pin = this.owners.provider.pin();
-        if (pin === null) throw new ProviderCreationError('invalid_configuration');
-        const cohort = {
-          preparingRoutes: (await listRoutes(this.db))
-            .filter(route => route.state === 'preparing')
-            .map(route => ({
-              orgId: route.credentialSource?.orgId,
-              billingOrigin: route.credentialSource?.billingOrigin,
-            })),
-          sandboxKind: pin.sandboxKind,
-          sandboxId: this.sandboxId,
-        };
-        const harness = await this.runtimeHarness(pin.provider, cohort);
-        const credential = generateSandboxCredential();
-        const selection = selectStartup(this.env, pin.provider, cohort, harness);
-        const createDeadline =
-          state.createDeadlineAt ?? Date.now() + this.sandboxTimers().providerCreateMs;
-        const startupCommandFor = (launchDeadline: number) =>
-          withTimeout(
-            downloadedStartup({
-              env: this.env,
-              ctx: this.ctx,
-              descriptor: selection.descriptor,
-              harness,
-              sandboxId: this.sandboxId,
-              allocationId,
-              deadlineAt: launchDeadline + this.sandboxTimers().wrapperFirstConnectMs,
-            }),
-            remainingMs(launchDeadline),
-            'Runtime preflight timed out'
-          );
-        const startupCommand = await startupCommandFor(createDeadline);
-        const launchEnv = await this.wrapperLaunchEnv(credential, allocationId, pin.provider);
-        if (pin.billing) await assertContainerAccountAvailable(this.env, pin.billing);
-        await this.assertV1ComputeAdmission();
-        const retainedWorkspace = this.owners.provider.adapter().retainedWorkspace;
-        let restoringRetainedDisk = false;
-        if (retainedWorkspace && this.owners.teardown.retained()) {
-          throw new ProviderCreationError('stopping');
-        }
-        const verifiedDisk =
-          retainedWorkspace && requiresSandboxV1(this.db)
-            ? (await this.owners.stop.read()).retainedDisk
-            : undefined;
-        const retainedAvailable =
-          retainedWorkspace &&
-          (await withTimeout(
-            retainedWorkspace.available(verifiedDisk?.providerRef),
-            remainingMs(createDeadline),
-            'Retained workspace lookup timed out'
-          ));
-        if (verifiedDisk !== undefined && !retainedAvailable)
-          throw new ProviderCreationError('stopping');
-        if (retainedAvailable) {
-          await this.trackRetainedWorkspace(allocationId, JSON.stringify(selection));
-          const disk = readWorkspaceSnapshotAllocation(this.db);
-          restoringRetainedDisk =
-            disk?.allocationId === allocationId && disk.restore?.confirmed === true;
-          selectedLaunch = { options: {}, selection: null };
-        } else {
-          const workspaceSnapshot = await this.workspaceSnapshotLaunch(
-            allocationId,
-            JSON.stringify(selection),
-            selection.image,
-            createDeadline
-          );
-          selectedLaunch =
-            workspaceSnapshot !== null
-              ? {
-                  options: { snapshot: workspaceSnapshot.request },
-                  selection: { source: 'workspace', capturedAt: workspaceSnapshot.capturedAt },
-                }
-              : this.owners.provider.adapter().environmentSnapshots?.phase === 'create'
-                ? await this.environmentSnapshotLaunch(state, allocationId, createDeadline)
-                : undefined;
-        }
-        const snapshot = selectedLaunch?.options.snapshot;
-        const intent: ProviderCreateIntent = {
-          intentId: allocationId,
-          createdAt: Date.now(),
-          allocationName: pin.allocationName ?? this.sandboxId,
-          containment: this.resolvedContainment(),
-          ...(snapshot && snapshotStartsDuringCreate(this.owners.provider.adapter(), snapshot)
-            ? { snapshot }
-            : {}),
-          ...(pin.billing === null ? {} : { billing: pin.billing }),
-        };
-        // Serialize admission setup with alarm failure notifications. Start the RPC
-        // here, but await its result off the queue so an outage cannot block alarms.
-        const pendingCreate = await this.enqueue(async () => {
-          const afterPreflight = await this.readAllocation();
-          if (
-            !workspaceMutable(this.db) ||
-            this.owners.stop.inFlight() ||
-            afterPreflight.kind !== 'creating' ||
-            afterPreflight.allocationId !== allocationId
-          )
-            return undefined;
-
-          // Preflight failures must not pin a harness or mark this sandbox as legacy v1.
-          await this.ctx.storage.put({
-            ...this.owners.provider.setHarness(harness),
-            ...this.owners.wrapper.expect(await hashSandboxCredential(credential)),
-          });
-          if (providerSupports(pin.provider, 'meteredBilling')) {
-            billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
-              this.ctx.storage,
-              await listRoutes(this.db),
-              allocationId,
-              this.sandboxTimers(),
-              Date.now()
-            );
-          }
-          if (billingAdmissionDeadlineAt !== undefined) {
-            await this.platform.reschedule(state);
-            if (
-              billingAdmissionDeadlineAt - Date.now() <
-              this.sandboxTimers().billingAdmissionMinimumMs
-            ) {
-              billingAdmissionTimedOut = true;
-              throw new Error('Native billing admission deadline reached');
-            }
-          }
-          const workspace = requiresSandboxV1(this.db)
-            ? requireLiveWorkspace(readWorkspaceSpec(this.db))
-            : null;
-          if (
-            workspace !== null &&
-            workspace.spec.repositories.length > 0 &&
-            !restoringRetainedDisk &&
-            intent.snapshot?.kind !== 'workspace' &&
-            selectedLaunch?.selection?.source !== 'workspace' &&
-            !this.owners.prepare.authorizesClone(workspace.allocationGeneration)
-          ) {
-            throw new ProviderCreationError('invalid_configuration');
-          }
-          // Create and launch share one bound (the create deadline).
-          const startedAt = Date.now();
-          const result = withTimeout(
-            this.owners.provider.adapter().create(intent),
-            remainingMs(Math.min(createDeadline, billingAdmissionDeadlineAt ?? createDeadline)),
-            'Sandbox create timed out',
-            () => {
-              billingAdmissionTimedOut =
-                billingAdmissionDeadlineAt !== undefined &&
-                billingAdmissionDeadlineAt <= createDeadline;
-            }
-          );
-          if (intent.snapshot === undefined) return { result };
-          const log = (outcome: 'restored' | 'failed', reason?: string) => {
-            const fields = {
-              sandboxId: this.sandboxId,
-              allocationId,
-              provider: pin.provider,
-              stage: 'provider_create',
-              snapshotKind: intent.snapshot?.kind,
-              attempt: afterPreflight.createAttempt,
-              durationMs: Math.max(0, Date.now() - startedAt),
-              outcome,
-              reason,
-            };
-            if (outcome === 'failed') {
-              logSnapshotCreateFailure = willRetry =>
-                logControlDiagnostic('snapshot_restore_attempt_finished', { ...fields, willRetry });
-            } else {
-              logControlDiagnostic('snapshot_restore_attempt_finished', {
-                ...fields,
-                willRetry: false,
-              });
-            }
-          };
-          return {
-            result: result.then(
-              created => {
-                if ('unresolved' in created) log('failed', 'provider_create_unresolved');
-                else log('restored');
-                return created;
-              },
-              (error: unknown) => {
-                log(
-                  'failed',
-                  error instanceof ProviderCreationError ? error.code : 'provider_create_failed'
-                );
-                throw error;
-              }
-            ),
-          };
-        });
-        if (!pendingCreate) return;
-        const created = await pendingCreate.result;
-        if (billingAdmissionDeadlineAt !== undefined) {
-          await clearNativeBillingAdmissionDeadline(this.ctx.storage);
-          billingAdmissionDeadlineAt = undefined;
-        }
-        if ('unresolved' in created) {
-          willRetrySnapshotCreate = await this.dispatchCreateFailed(allocationId);
-          return;
-        }
-        // Persist the ref before launch so an accepted `hello` never sees null.
-        createdRef = created.providerRef;
-        if (pin.provider === 'cloudflare-containers') {
-          try {
-            const containerInstanceId = this.env.SANDBOX_CONTAINERS.idFromName(
-              this.sandboxId
-            ).toString();
-            logControlDiagnostic('container_launch_identity', {
-              sandboxId: this.sandboxId,
-              allocationId,
-              allocationName: intent.allocationName,
-              provider: pin.provider,
-              containerInstanceId,
-            });
-          } catch {
-            // Observability cannot turn a successful provider create into a failed allocation.
-          }
-        }
-        await this.dispatchResult({
-          type: 'provider-ref',
-          at: Date.now(),
-          allocationId,
-          providerRef: createdRef,
-        });
-        const current = await this.readAllocation();
-        if (current.kind !== 'creating' || current.allocationId !== allocationId) {
-          await this.owners.provider.stopRef(createdRef, allocationId);
-          return;
-        }
-        const launchDeadline = current.createDeadlineAt ?? createDeadline;
-        const launch =
-          selectedLaunch ??
-          (await this.environmentSnapshotLaunch(current, allocationId, launchDeadline));
-        // Persist a placeholder before the launch so a `hello` accepted while it
-        // runs confirms this allocation, and that confirmation outlives the
-        // allocation stopping before the launch resolves.
-        await beginRepositoryLaunch(this.ctx.storage, allocationId, selection.mode);
-        if (Date.now() >= launchDeadline) {
-          const error = new SandboxLaunchDeadlineError();
-          if (launch.options.snapshot !== undefined) {
-            logControlDiagnostic(
-              'snapshot_launch_failed',
-              {
-                sandboxId: this.sandboxId,
-                allocationId,
-                source: launch.selection?.source ?? 'image',
-                failureStage: 'launch_deadline',
-                reason: 'launch_deadline',
-                errorName: diagnosticCause(error.name),
-                cause: diagnosticCause(error.message),
-                attempt: 1,
-                elapsedMs: 0,
-              },
-              'warn'
-            );
-          }
-          throw error;
-        }
-        const launchOptions: ProviderLaunchOptions = {
-          ...launch.options,
-          deadlineAt: launchDeadline,
-          nativeImage: selection.image,
-          ...(requiresSandboxV1(this.db) ? { leaseAtLeastMs: this.owners.provider.leaseMs() } : {}),
-        };
-        this.owners.launch.launchStarted(allocationId);
-        let launched: { result: ProviderLaunchResult; owned: boolean };
-        try {
-          launched = await this.launchWithSnapshotRetry({
-            allocationId,
-            createdRef,
-            launchDeadline,
-            selection: launch.selection,
-            launchEnv,
-            startupCommand,
-            startupCommandFor,
-            launchOptions,
-          });
-        } finally {
-          this.owners.launch.launchReturned(allocationId);
-        }
-        const snapshotMissed =
-          launch.selection !== null &&
-          (launched.result.snapshotFailed === true || launched.result.startSource !== 'repository');
-        await this.enqueue(async () => {
-          const disk = readWorkspaceSnapshotAllocation(this.db);
-          if (
-            disk?.allocationId === allocationId &&
-            disk.restore?.confirmed === false &&
-            disk.restore.confirmation !== 'hello'
-          ) {
-            writeWorkspaceSnapshotAllocation(this.db, {
-              ...disk,
-              restore: snapshotMissed ? disk.restore : { ...disk.restore, confirmed: true },
-              recovery: undefined,
-            });
-            logControlDiagnostic('workspace_snapshot_restore', {
-              sandboxId: this.sandboxId,
-              workspaceId: disk.owner.workspaceId,
-              allocationId,
-              sourceAllocationId: disk.restore.sourceAllocationId,
-              reason: snapshotMissed ? 'unexpected_image_start' : 'confirmed',
-            });
-          }
-          const latest = await this.readAllocation();
-          if (latest.allocationId !== allocationId || latest.kind !== 'connected') return;
-          if (snapshotMissed && launch.selection !== null) {
-            // Only a wrapper that connected during the launch reaches here: the
-            // retry loop fails an unowned allocation. It must not prepare the
-            // image as if it were the requested snapshot.
-            await this.failConnectedSnapshotMiss(
-              latest,
-              launch.selection,
-              launched.result.snapshotFailed === true
-                ? (launched.result.snapshotFailureReason ?? 'transient')
-                : 'unsupported'
-            );
-            return;
-          }
-          for (const route of await listRoutes(this.db)) {
-            if (route.state === 'preparing') this.sendSessionPrepare(latest, route);
-          }
-        });
-        await this.recordLaunch(allocationId, launched.result.startSource);
-        // A wrapper connected while the launch was in flight owns the
-        // allocation; never stop or relaunch it.
-        if (launched.owned) return;
-        await this.dispatchResult({
-          type: 'created',
-          at: Date.now(),
-          allocationId,
-          providerRef: createdRef,
-        });
-      } catch (error) {
-        if (
-          billingAdmissionDeadlineAt !== undefined &&
-          !billingAdmissionTimedOut &&
-          !(error instanceof ProviderCreationError && error.code === 'meter_unavailable')
-        ) {
-          await clearNativeBillingAdmissionDeadline(this.ctx.storage);
-        }
-        if (isContainersLaunchInterrupted(error)) {
-          logControlDiagnostic('launch_interrupted', { sandboxId: this.sandboxId, allocationId });
-          return;
-        }
-        if (
-          error instanceof WorkspaceStartRefusal &&
-          error.refusal.code === 'compute_not_entitled'
-        ) {
-          await this.failCreationRoutes(allocationId, false, 'billing_blocked');
-          return;
-        }
-        if (error instanceof ProviderSnapshotCreationError) {
-          await this.failSnapshotStart(
-            allocationId,
-            snapshotStartFailure(selectedLaunch?.selection ?? null, error.reason)
-          );
-          return;
-        }
-        if (error instanceof RetiredSandboxProviderError) {
-          logControlDiagnostic(
-            'create_failed',
-            {
-              allocationName: this.owners.provider.allocationName(),
-              stage: createdRef === null ? 'create' : 'launch',
-              permanentReason: 'invalid_configuration',
-              errorName: diagnosticCause(error.name),
-              cause: diagnosticCause(error.message),
-            },
-            'warn'
-          );
-          await this.failCreationRoutes(allocationId, false, 'invalid_configuration');
-          return;
-        }
-        if (error instanceof WorkspaceSnapshotLaunchError) {
-          await this.failWorkspaceSnapshotStart(allocationId, error.reason, error.detail);
-          return;
-        }
-        if (error instanceof EnvironmentSnapshotRequiredError) {
-          await this.failEnvironmentSnapshotRequired(allocationId, error.block);
-          return;
-        }
-        if (error instanceof EnvironmentSnapshotUnusableError) {
-          await this.failEnvironmentSnapshotUnusable(allocationId, error);
-          return;
-        }
-        if (error instanceof SnapshotStartFailureError) {
-          await this.failSnapshotStart(allocationId, error);
-          return;
-        }
-        if (
-          error instanceof ByocVercelProviderError ||
-          error instanceof VercelScmContainmentError ||
-          error instanceof SandboxNetworkPolicyError
-        ) {
-          await this.failCreationRoutes(allocationId, false, error.reason);
-          return;
-        }
-        const launchFailure =
-          error instanceof NativeStartupProbeTimeoutError
-            ? error.code
-            : error instanceof SandboxLaunchDeadlineError &&
-                this.owners.provider.kind() === 'cloudflare-containers'
-              ? 'launch_deadline'
-              : undefined;
-        // Only a positively identified transient storage read failure reaches
-        // the bounded storage ladder, and only before any provider work: a
-        // release read during a snapshot relaunch already spent a create and a
-        // launch, so it keeps the ordinary create budget.
-        const transientStorage =
-          error instanceof RuntimeReleaseStorageError && error.transient && createdRef === null;
-        logControlDiagnostic(
-          'create_failed',
-          {
-            allocationName: this.owners.provider.allocationName(),
-            stage: createdRef === null ? 'create' : 'launch',
-            step: error instanceof RuntimeReleaseStorageError ? error.step : undefined,
-            attempt: state.createAttempt,
-            storageRetries: state.createStorageRetry?.retries,
-            launchFailure,
-            transientStorage,
-            permanentReason:
-              error instanceof ProviderCreationError ? (error.permanentReason ?? 'none') : 'none',
-            errorName: error instanceof Error ? diagnosticCause(error.name) : 'unknown',
-            cause: error instanceof Error ? diagnosticCause(error.message) : 'unknown',
-          },
-          'warn'
-        );
-        const capacityFailure = getContainerCapacityFailureReason(error);
-        if (capacityFailure) {
-          await this.failCreationRoutes(allocationId, false, capacityFailure);
-          return;
-        }
-        if (
-          billingAdmissionTimedOut ||
-          (error instanceof ProviderCreationError &&
-            error.code === 'meter_unavailable' &&
-            (state.createAttempt >= CREATE_ATTEMPT_LIMIT ||
-              (billingAdmissionDeadlineAt !== undefined &&
-                Date.now() >= billingAdmissionDeadlineAt)))
-        ) {
-          await this.failCreationRoutes(allocationId, false, 'billing_unavailable');
-          return;
-        }
-        const providerFailure = providerFailureReason(error);
-        if (providerFailure) {
-          await this.failCreationRoutes(
-            allocationId,
-            false,
-            providerFailure,
-            undefined,
-            error instanceof ProviderCreationError ? error.billingFailure : undefined
-          );
-          return;
-        }
-        // Only clean up a container the reducer still owns. If a `hello`
-        // was accepted during a slow launch, the sandbox has an owner and must
-        // not be destroyed here.
-        if (createdRef !== null) {
-          const latest = await this.readAllocation();
-          if (latest.kind === 'creating' && latest.allocationId === allocationId) {
-            await this.owners.provider.stopRef(createdRef, allocationId);
-          }
-        }
-        willRetrySnapshotCreate = await this.dispatchCreateFailed(
-          allocationId,
-          error instanceof ProviderCreationError && error.code === 'meter_unavailable'
-            ? billingAdmissionDeadlineAt
-            : undefined,
-          launchFailure,
-          transientStorage
-        );
-      } finally {
-        logSnapshotCreateFailure?.(willRetrySnapshotCreate);
-      }
-    } finally {
-      this.owners.launch.end();
-      await this.resumePreparationAfterStop();
-    }
-  }
-
-  private async resumePreparationAfterStop(): Promise<void> {
-    await this.enqueue(async () => {
-      const pending = await this.readAllocation();
-      // Stop can finish before the launch or its reconciliation returns.
-      if (pending.kind === 'stopped' && (await routeRetryAllowed(this.routeContext(pending)))) {
-        await this.applyEvent({
-          type: 'ensure',
-          at: Date.now(),
-          allocationId: crypto.randomUUID(),
-        });
-      }
-    });
-  }
-
-  /**
-   * Native history does not move between v1 and v2, so the first allocation
-   * fixes the harness for every later one. A sandbox that allocated before this
-   * record existed ran v1.
-   */
-  private async runtimeHarness(
-    provider: AgentSandboxProvider,
-    cohort: StartupCohortContext
-  ): Promise<RuntimeHarness> {
-    // The workspace spec pins the harness. A sandbox_v1 workspace must never fall
-    // back to Kilo v1 because it has no chat yet.
-    if (readWorkspaceSpec(this.db)?.harness === 'kilo2') return 'kilo2';
-    const stored = await this.owners.provider.harness();
-    if (stored !== undefined) return stored;
-    return (await this.owners.wrapper.expected()) === undefined
-      ? newSandboxHarness(this.env, provider, cohort)
-      : 'kilo';
-  }
-
-  private async trackRetainedWorkspace(allocationId: string, runtimeIdentity: string) {
-    await this.enqueue(async () => {
-      const current = await this.readAllocation();
-      if (current.kind !== 'creating' || current.allocationId !== allocationId) return;
-      const owner = snapshotOwner(this.db, this.sandboxId, await listRoutes(this.db));
-      if (owner === null) {
-        clearWorkspaceSnapshotAllocation(this.db);
-        return;
-      }
-      const stop = requiresSandboxV1(this.db) ? await this.owners.stop.read() : undefined;
-      const previous = readWorkspaceSnapshotAllocation(this.db);
-      const retainedAllocationId = stop?.retainedDisk?.allocationId;
-      const restore = retainedWorkspaceRestore(previous, owner, retainedAllocationId);
-      writeWorkspaceSnapshotAllocation(this.db, {
-        allocationId,
-        runtimeIdentity,
-        owner,
-        ...(restore ? { restore: { ...restore, retained: true } } : {}),
-        ...(!restore &&
-        previous !== undefined &&
-        previous.allocationId === retainedAllocationId &&
-        sameWorkspaceSnapshotIdentity(previous.owner, owner)
-          ? { retainedAllocationId }
-          : {}),
-      });
-    });
-  }
-
-  /**
-   * Resolve the authoritative workspace tail for this allocation. `null` means
-   * no tail applies (feature gate off or no descriptor); a descriptor that
-   * exists but cannot start throws and is retained for "Start fresh".
-   */
-  private async workspaceSnapshotLaunch(
-    allocationId: string,
-    runtimeIdentity: string,
-    image: 'all-in-one' | 'runtime-free',
-    launchDeadline: number
-  ): Promise<{ request: SnapshotRestoreRequest; capturedAt: number } | null> {
-    const log = (reason: string, sessionId?: string, workspaceId?: string) =>
-      logControlDiagnostic('workspace_snapshot_launch', {
-        sandboxId: this.sandboxId,
-        allocationId,
-        sessionId,
-        workspaceId,
-        reason,
-      });
-    const eligible = (route: RouteRecord) =>
-      workspaceSnapshotRouteEligible(this.platform, this.db, this.owners, route);
-    const candidate = await this.enqueue(async () => {
-      const current = await this.readAllocation();
-      const routes = await listRoutes(this.db);
-      const route = liveWorkspaceRoutes(routes)[0];
-      if (current.kind !== 'creating' || current.allocationId !== allocationId) {
-        log('allocation_changed', route?.sessionId);
-        return null;
-      }
-      const previousDisk = readWorkspaceSnapshotAllocation(this.db);
-      const owner = snapshotOwner(this.db, this.sandboxId, routes);
-      const specOwned = isSandboxV1Workspace(readWorkspaceSpec(this.db));
-      if (owner === null || (route === undefined && !specOwned)) {
-        clearWorkspaceSnapshotAllocation(this.db);
-        log(
-          route?.credentialSource ? 'not_workspace_scope' : 'missing_route_credentials',
-          route?.sessionId
-        );
-        return null;
-      }
-      const previousRestore = previousDisk?.restore;
-      const retry =
-        previousDisk &&
-        sameWorkspaceSnapshotIdentity(previousDisk.owner, owner) &&
-        (previousRestore?.retryAfterStop ||
-          (previousDisk.allocationId === allocationId && previousRestore?.attempt === 2))
-          ? previousRestore.selected
-          : undefined;
-      writeWorkspaceSnapshotAllocation(this.db, {
-        allocationId,
-        runtimeIdentity,
-        owner,
-        ...(retry
-          ? {
-              restore: {
-                sourceAllocationId: retry.sourceAllocationId,
-                confirmed: false,
-                confirmation: 'hello',
-                selected: retry,
-                attempt: 2,
-              },
-            }
-          : {}),
-      });
-      log('tracking_initialized', route?.sessionId, owner.workspaceId);
-      const skip = specOwned
-        ? readWorkspaceSnapshotRaw(this.db, owner.workspaceId) === undefined
-          ? 'missing_descriptor'
-          : undefined
-        : workspaceSnapshotRestoreSkip(this.db, owner, routes, eligible);
-      const sessionLabel = route?.sessionId ?? owner.workspaceId;
-      if (skip === 'missing_descriptor') {
-        // A malformed descriptor reads as missing. Keep it authoritative: the
-        // selection below fails instead of silently starting another source.
-        if (!retry && readWorkspaceSnapshotRaw(this.db, owner.workspaceId) === undefined) {
-          log(skip, sessionLabel, owner.workspaceId);
-          return null;
-        }
-      } else if (skip !== undefined) {
-        log(skip, sessionLabel, owner.workspaceId);
-        return null;
-      }
-      return { owner, sessionId: sessionLabel, retry, specOwned };
-    });
-    if (candidate === null) return null;
-    const snapshots = this.owners.provider.adapter().workspaceSnapshots;
-    if (snapshots === undefined) {
-      log('unsupported_provider', candidate.sessionId, candidate.owner.workspaceId);
-      if (readWorkspaceSnapshotRaw(this.db, candidate.owner.workspaceId) === undefined) return null;
-      throw new WorkspaceSnapshotLaunchError(
-        'unsupported',
-        workspaceSnapshotFailureDetail('unsupported')
-      );
-    }
-    const select = () =>
-      selectWorkspaceSnapshotResult(
-        this.db,
-        candidate.owner,
-        runtimeIdentity,
-        snapshots.provider,
-        candidate.sessionId
-      );
-    const selection = select();
-    if (selection.kind === 'missing') {
-      if (!candidate.retry) return null;
-      throw new WorkspaceSnapshotLaunchError(
-        'invalid_descriptor',
-        workspaceSnapshotFailureDetail('invalid_descriptor', candidate.retry.capturedAt)
-      );
-    }
-    if (selection.kind === 'unusable') {
-      log(selection.reason, candidate.sessionId, candidate.owner.workspaceId);
-      throw new WorkspaceSnapshotLaunchError(
-        selection.reason,
-        workspaceSnapshotFailureDetail(
-          selection.reason,
-          readWorkspaceSnapshot(this.db, candidate.owner.workspaceId)?.capturedAt
-        )
-      );
-    }
-    const descriptor = selection.descriptor;
-    if (candidate.retry && JSON.stringify(candidate.retry) !== JSON.stringify(descriptor)) {
-      throw new WorkspaceSnapshotLaunchError(
-        'invalid_descriptor',
-        workspaceSnapshotFailureDetail('invalid_descriptor', descriptor.capturedAt)
-      );
-    }
-    // Read provider state outside the queue. Recheck the selected tail and route
-    // cohort after the provider returns.
-    const compatibility = await this.workspaceBaseWithinDeadline(
-      snapshots,
-      descriptor.baseImage,
-      image,
-      launchDeadline
-    );
-    return this.enqueue(async () => {
-      const current = await this.readAllocation();
-      const disk = readWorkspaceSnapshotAllocation(this.db);
-      const routes = await listRoutes(this.db);
-      const skip =
-        current.kind !== 'creating' ||
-        current.allocationId !== allocationId ||
-        disk?.allocationId !== allocationId
-          ? 'allocation_changed'
-          : candidate.specOwned
-            ? workspaceMutable(this.db) &&
-              sameWorkspaceSnapshotIdentity(disk.owner, candidate.owner)
-              ? undefined
-              : 'workspace_changed'
-            : !workspaceSnapshotRoutesEligible(routes, eligible)
-              ? 'route_ineligible'
-              : undefined;
-      if (skip !== undefined) {
-        log(skip, candidate.sessionId, candidate.owner.workspaceId);
-        return null;
-      }
-      const latest = readWorkspaceSnapshot(this.db, candidate.owner.workspaceId);
-      if (JSON.stringify(latest) !== JSON.stringify(descriptor)) {
-        const reason = 'invalid_descriptor';
-        log(reason, candidate.sessionId, candidate.owner.workspaceId);
-        throw new WorkspaceSnapshotLaunchError(
-          reason,
-          workspaceSnapshotFailureDetail(reason, latest?.capturedAt)
-        );
-      }
-      if ('reason' in compatibility) {
-        log(compatibility.reason, candidate.sessionId, candidate.owner.workspaceId);
-        throw new WorkspaceSnapshotLaunchError(
-          compatibility.reason,
-          workspaceSnapshotFailureDetail(compatibility.reason, descriptor.capturedAt)
-        );
-      }
-      writeWorkspaceSnapshotAllocation(this.db, {
-        ...disk,
-        restore: {
-          sourceAllocationId: descriptor.sourceAllocationId,
-          confirmed: false,
-          confirmation: snapshots.confirmation,
-          ...(snapshots.confirmation === 'hello'
-            ? { selected: descriptor, attempt: candidate.retry ? 2 : 1 }
-            : {}),
-        },
-      });
-      log('selected', candidate.sessionId, candidate.owner.workspaceId);
-      await notifyPreparingRoutes(this.routeContext(current), {
-        step: 'restore',
-        detail: 'Using workspace snapshot',
-        snapshotCapturedAt: descriptor.capturedAt,
-      });
-      return {
-        request: {
-          kind: 'workspace',
-          provider: descriptor.provider,
-          snapshotId: descriptor.snapshotId,
-          baseImage: descriptor.baseImage,
-          currentBaseImage: compatibility.currentBaseImage,
-          workspace: candidate.owner,
-          sourceAllocationId: descriptor.sourceAllocationId,
-          captureId: descriptor.captureId,
-        },
-        capturedAt: descriptor.capturedAt,
-      };
-    });
-  }
-
-  private async workspaceBaseWithinDeadline(
-    snapshots: NonNullable<ProviderAdapter['workspaceSnapshots']>,
-    capturedBase: string,
-    image: 'all-in-one' | 'runtime-free',
-    launchDeadline: number
-  ): Promise<{ currentBaseImage: string } | { reason: 'image_unavailable' | 'image_mismatch' }> {
-    for (let attempt = 1; attempt <= 2; attempt += 1) {
-      const budget = Math.min(1_000, launchDeadline - Date.now() - 1_000);
-      if (budget <= 0) break;
-      try {
-        return await withTimeout(
-          snapshots.compatibleBase(capturedBase, image),
-          budget,
-          'Snapshot image lookup timed out'
-        );
-      } catch {
-        if (attempt === 2) break;
-      }
-    }
-    return { reason: 'image_unavailable' };
-  }
-
-  /**
-   * An environment that supplies build commands may only start from its own
-   * snapshot. An environment without build commands starts from the base image
-   * per the startup table, even if an older snapshot exists.
-   */
-  private async environmentSnapshotLaunch(
-    state: AllocationState,
-    allocationId: string,
-    launchDeadlineAt: number
-  ): Promise<{ options: ProviderLaunchOptions; selection: SnapshotStartSelection | null }> {
-    const routes = await listRoutes(this.db);
-    const workspace = readWorkspaceSpec(this.db);
-    // A sandbox_v1 workspace keeps its admitted environment and profile for the
-    // first chat; a route may add work but never replace that pin.
-    const specOwned = isSandboxV1Workspace(workspace);
-    const selected = specOwned
-      ? workspaceEnvironmentLaunchCandidate(workspace)
-      : environmentLaunchCandidate(routes);
-    const log = (fields: Record<string, string | number | boolean | undefined>) =>
-      logControlDiagnostic('snapshot_launch', {
-        sandboxId: this.sandboxId,
-        allocationId,
-        ...fields,
-      });
-    const environmentId = specOwned
-      ? (workspace?.spec.environment?.environmentId ?? undefined)
-      : routes.find(route => route.state === 'preparing')?.environment?.environmentId;
-    const buildCommands = specOwned
-      ? (workspace?.spec.environmentSetupCommandCount ?? 0)
-      : routes
-          .filter(route => route.state === 'preparing')
-          .reduce((max, route) => Math.max(max, route.spec.environmentSetupCommandCount ?? 0), 0);
-    if (buildCommands > 0) {
-      // Build commands run only in an environment build. When no environment
-      // snapshot can serve this start, rebuilding cannot help: fail at once.
-      const unusable =
-        this.owners.provider.adapter().environmentSnapshots === undefined
-          ? 'provider_no_snapshots'
-          : 'reason' in selected && selected.reason === 'not_isolated'
-            ? 'not_isolated'
-            : null;
-      if (unusable !== null) {
-        log({ reason: unusable });
-        throw new EnvironmentSnapshotUnusableError(
-          unusable,
-          ENVIRONMENT_SNAPSHOT_UNUSABLE_DETAIL[unusable],
-          environmentId ?? ''
-        );
-      }
-    }
-    if (!('candidate' in selected)) {
-      log({ reason: selected.reason });
-      // An environment with build commands may not fall back to the image.
-      if (buildCommands > 0) {
-        throw new EnvironmentSnapshotRequiredError(
-          this.environmentRequiredBlock(selected.reason, environmentId)
-        );
-      }
-      return { options: {}, selection: null };
-    }
-    const { candidate } = selected;
-    if (candidate.buildCommands === 0) {
-      log({ reason: 'no_build_commands' });
-      return { options: {}, selection: null };
-    }
-    const snapshots = this.owners.provider.adapter().environmentSnapshots;
-    if (snapshots === undefined) throw new ProviderCreationError('invalid_configuration');
-    const lookup = await lookupEnvironmentSnapshot({
-      namespace: this.env.ENVIRONMENT_BUILD,
-      candidate,
-      provider: snapshots.provider,
-      launchDeadlineAt,
-    });
-    if (lookup.kind === 'resolved' && lookup.resolution.reason === 'provider_mismatch') {
-      log({ reason: 'provider_mismatch' });
-      throw new EnvironmentSnapshotUnusableError(
-        'provider_mismatch',
-        ENVIRONMENT_SNAPSHOT_UNUSABLE_DETAIL.provider_mismatch,
-        candidate.reference.environmentId
-      );
-    }
-    const decision = environmentSnapshotDecision(candidate, lookup);
-    if (decision.kind === 'blocked') {
-      log({
-        reason: decision.block.reason,
-        buildId: decision.block.buildId ?? undefined,
-        environmentId: decision.block.environmentId,
-      });
-      await notifyPreparingRoutes(this.routeContext(state), {
-        step: 'environment_snapshot',
-        detail: decision.block.detail,
-      });
-      throw new EnvironmentSnapshotRequiredError(decision.block);
-    }
-    log({
-      reason: lookup.kind === 'resolved' ? lookup.resolution.reason : lookup.kind,
-      admission: lookup.kind === 'resolved' ? lookup.resolution.admission.status : undefined,
-      sessionRevision: candidate.reference.configurationRevision,
-      snapshotRevision:
-        lookup.kind === 'resolved'
-          ? (lookup.resolution.snapshot?.revision ?? undefined)
-          : undefined,
-      stale:
-        lookup.kind === 'resolved' ? (lookup.resolution.snapshot?.stale ?? undefined) : undefined,
-    });
-    if (decision.snapshot !== undefined) {
-      await notifyPreparingRoutes(this.routeContext(state), {
-        step: 'environment_snapshot',
-        detail: 'Using environment snapshot',
-        ...(lookup.kind === 'resolved' && lookup.resolution.snapshot !== null
-          ? { snapshotCapturedAt: lookup.resolution.snapshot.capturedAt }
-          : {}),
-      });
-    }
-    return {
-      options: decision.snapshot === undefined ? {} : { snapshot: decision.snapshot },
-      selection:
-        decision.snapshot === undefined
-          ? null
-          : {
-              source: 'environment',
-              candidate,
-              buildId: environmentBuildIdOfLookup(lookup),
-            },
-    };
-  }
-
-  private environmentRequiredBlock(
-    reason: string,
-    environmentId: string | undefined
-  ): EnvironmentSnapshotBlock {
-    const blockedEnvironmentId = environmentId ?? '';
-    switch (reason) {
-      case 'multiple_environments':
-        return {
-          reason: 'environment_snapshot_unavailable',
-          detail: 'Sessions use different environment settings. Use matching settings and retry.',
-          environmentId: blockedEnvironmentId,
-          buildId: null,
-        };
-      case 'no_actor':
-        return {
-          reason: 'environment_snapshot_unavailable',
-          detail: 'Could not verify the snapshot owner. Sign in again and retry.',
-          environmentId: blockedEnvironmentId,
-          buildId: null,
-        };
-      default:
-        return {
-          reason: 'environment_not_built',
-          detail: 'No environment is selected. Choose an environment to start.',
-          environmentId: blockedEnvironmentId,
-          buildId: null,
-        };
-    }
-  }
-
-  /**
-   * Remember how this allocation's container started. A wrapper that connected
-   * while a slow launch was still returning has already confirmed the start
-   * through the placeholder `beginRepositoryLaunch` wrote, so keep that
-   * confirmation even if the allocation has since stopped.
-   *
-   * Emits one `snapshot_start` diagnostic per allocation so `image` vs
-   * `repository` is durable evidence of whether a snapshot was actually used.
-   */
-  private async recordLaunch(
-    allocationId: string,
-    startSource: ProviderStartSource
-  ): Promise<void> {
-    await this.enqueue(async () => {
-      const state = await this.readAllocation();
-      const connected =
-        state.allocationId === allocationId &&
-        (state.kind === 'connected' || state.kind === 'disconnected');
-      const existing = await readRepositoryLaunch(this.ctx.storage);
-      if (existing?.allocationId !== allocationId) return;
-      const confirmed = connected || existing.confirmed;
-      await recordRepositoryLaunch(this.ctx.storage, {
-        allocationId,
-        startSource,
-        startupMode: existing.startupMode ?? 'preinstalled',
-        confirmed,
-      });
-      logControlDiagnostic('snapshot_start', {
-        sandboxId: this.sandboxId,
-        allocationId,
-        source: startSource,
-        confirmed,
-      });
-    });
-  }
-
-  private launchWithSnapshotRetry(
-    input: Parameters<typeof launchWithSnapshotRetry>[1]
-  ): ReturnType<typeof launchWithSnapshotRetry> {
-    return launchWithSnapshotRetry(
-      {
-        sandboxId: this.sandboxId,
-        provider: () => this.owners.provider.adapter(),
-        providerName: () => this.owners.provider.kind(),
-        timers: () => this.sandboxTimers(),
-        enqueue: task => this.enqueue(task),
-        readAllocation: () => this.readAllocation(),
-        workspaceAcceptsLaunch: () => workspaceMutable(this.db) && !this.owners.stop.inFlight(),
-        stopRef: (ref, allocationId) => this.owners.provider.stopRef(ref, allocationId),
-        startSnapshotRetry: (allocationId, createDeadlineAt, step) =>
-          this.startSnapshotRetry(allocationId, createDeadlineAt, step),
-        notifySnapshotStartStep: (allocationId, step, detail) =>
-          this.notifySnapshotStartStep(allocationId, step, detail),
-        failPendingWorkspaceRestore: (state, reason) =>
-          this.failPendingWorkspaceRestore(state, reason),
-      },
-      input
-    );
-  }
-
-  /**
-   * Gives a snapshot launch retry its own bound by moving the create deadline,
-   * and tells the preparing routes that the start is retried. Returns false
-   * when the allocation is no longer this creating attempt.
-   */
-  private async startSnapshotRetry(
-    allocationId: string,
-    createDeadlineAt: number,
-    step: 'restore' | 'environment_snapshot'
-  ): Promise<boolean> {
-    return this.enqueue(async () => {
-      await this.applyEvent({
-        type: 'snapshot-retry',
-        at: Date.now(),
-        allocationId,
-        createDeadlineAt,
-      });
-      const state = await this.readAllocation();
-      if (state.kind !== 'creating' || state.allocationId !== allocationId) return false;
-      await notifyPreparingRoutes(this.routeContext(state), {
-        step,
-        detail: 'Retrying the snapshot start',
-      });
-      return true;
-    });
-  }
-
-  private async failWorkspaceSnapshotStart(
-    allocationId: string,
-    reason: WorkspaceSnapshotFailureReason,
-    detail: string
-  ): Promise<void> {
-    await this.recordWorkspaceSnapshotRecovery(allocationId, reason);
-    await this.notifySnapshotStartStep(allocationId, 'restore', detail);
-    await this.failCreationRoutes(
-      allocationId,
-      false,
-      'workspace_setup_failed',
-      'workspace_snapshot_start_failed'
-    );
-  }
-
-  /** End the current launch before retrying with a new allocation and credential. Runs in the queue. */
-  private async failPendingWorkspaceRestore(
-    state: AllocationState,
-    reason: SnapshotStartFailureReason
-  ): Promise<boolean> {
-    if (state.kind !== 'creating' && state.kind !== 'starting') return false;
-    const disk = pendingWorkspaceRestore(this.db, state.allocationId);
-    if (!disk) return false;
-    if (
-      reason === 'transient' &&
-      disk.restore.attempt === 1 &&
-      (await routeRetryAllowed(this.routeContext(state)))
-    ) {
-      writeWorkspaceSnapshotAllocation(this.db, {
-        ...disk,
-        restore: { ...disk.restore, retryAfterStop: true },
-      });
-      await notifyPreparingRoutes(this.routeContext(state), {
-        step: 'restore',
-        detail: 'Waiting for the failed sandbox to stop',
-      });
-    } else {
-      await this.failWorkspaceRestoreRoutes(state, disk, reason);
-    }
-    await this.applyEvent({
-      type: 'snapshot-cleanup',
-      allocationId: disk.allocationId,
-      at: Date.now(),
-    });
-    return true;
-  }
-
-  private async failWorkspaceRestoreRoutes(
-    state: AllocationState,
-    disk: NonNullable<ReturnType<typeof pendingWorkspaceRestore>>,
-    reason: SnapshotStartFailureReason
-  ): Promise<void> {
-    writeWorkspaceSnapshotAllocation(this.db, {
-      ...disk,
-      restore: { ...disk.restore, retryAfterStop: undefined },
-      recovery: { allocationId: disk.allocationId, reason, failedAt: Date.now() },
-    });
-    const ctx = this.routeContext(state);
-    await notifyPreparingRoutes(ctx, {
-      step: 'restore',
-      detail: snapshotStartFailure(
-        { source: 'workspace', capturedAt: disk.restore.selected.capturedAt },
-        reason
-      ).detail,
-    });
-    for (const route of await listRoutes(this.db)) {
-      if (route.state === 'preparing')
-        await failCurrentAttempt(
-          ctx,
-          route.sessionId,
-          route.attemptId,
-          'workspace_setup_failed',
-          'workspace_snapshot_start_failed',
-          'workspace_snapshot_start_failed'
-        );
-    }
-  }
-
-  private async failEnvironmentSnapshotRequired(
-    allocationId: string,
-    block: EnvironmentSnapshotBlock
-  ): Promise<void> {
-    await this.notifySnapshotStartStep(allocationId, 'environment_snapshot', block.detail);
-    await this.failCreationRoutes(
-      allocationId,
-      false,
-      'workspace_setup_failed',
-      'environment_snapshot_required'
-    );
-    logControlDiagnostic('snapshot_start_blocked', {
-      sandboxId: this.sandboxId,
-      allocationId,
-      source: 'environment',
-      failureStage: 'environment_selection',
-      reason: block.reason,
-      environmentId: block.environmentId,
-      buildId: block.buildId ?? undefined,
-    });
-  }
-
-  private async failEnvironmentSnapshotUnusable(
-    allocationId: string,
-    error: EnvironmentSnapshotUnusableError
-  ): Promise<void> {
-    await this.notifySnapshotStartStep(allocationId, 'sandbox_create', error.detail);
-    await this.failCreationRoutes(
-      allocationId,
-      false,
-      'workspace_setup_failed',
-      'environment_snapshot_required'
-    );
-    logControlDiagnostic('snapshot_start_blocked', {
-      sandboxId: this.sandboxId,
-      allocationId,
-      source: 'environment',
-      failureStage: 'environment_selection',
-      reason: error.reason,
-      environmentId: error.environmentId,
-    });
-  }
-
-  private async failSnapshotStart(
-    allocationId: string,
-    error: SnapshotStartFailureError
-  ): Promise<void> {
-    if (error.source === 'workspace') {
-      await this.recordWorkspaceSnapshotRecovery(allocationId, error.reason);
-      await this.notifySnapshotStartStep(allocationId, 'restore', error.detail);
-      await this.failCreationRoutes(
-        allocationId,
-        false,
-        'workspace_setup_failed',
-        'workspace_snapshot_start_failed'
-      );
-      return;
-    }
-    const block = error.environmentBlock ?? {
-      reason: 'environment_snapshot_start_failed',
-      detail: error.detail,
-      environmentId: '',
-      buildId: null,
-    };
-    await this.notifySnapshotStartStep(allocationId, 'environment_snapshot', block.detail);
-    await this.failCreationRoutes(
-      allocationId,
-      false,
-      'workspace_setup_failed',
-      'environment_snapshot_required'
-    );
-    logControlDiagnostic('snapshot_start_blocked', {
-      sandboxId: this.sandboxId,
-      allocationId,
-      ...error.diagnostic,
-      failureReason: error.diagnostic?.reason,
-      reason: block.reason,
-      environmentId: block.environmentId,
-      buildId: block.buildId ?? undefined,
-    });
-  }
-
-  /**
-   * A wrapper connected while a snapshot launch was in flight, and the provider
-   * then reported the image. The preparing routes fail with the snapshot's
-   * reason and the allocation stops, so the next start selects the snapshot again
-   * instead of continuing on the image. Runs on the serial queue.
-   */
-  private async failConnectedSnapshotMiss(
-    state: AllocationState,
-    selection: SnapshotStartSelection,
-    reason: SnapshotStartFailureReason
-  ): Promise<void> {
-    const failure = snapshotStartFailure(selection, reason);
-    const ctx = this.routeContext(state);
-    if (failure.source === 'workspace') {
-      const disk = readWorkspaceSnapshotAllocation(this.db);
-      if (disk?.allocationId === state.allocationId && state.allocationId !== null)
-        writeWorkspaceSnapshotAllocation(this.db, {
-          ...disk,
-          restore: undefined,
-          recovery: {
-            allocationId: state.allocationId,
-            reason,
-            failedAt: Date.now(),
-          },
-        });
-    }
-    const step = failure.source === 'workspace' ? 'restore' : 'environment_snapshot';
-    const detail = failure.environmentBlock?.detail ?? failure.detail;
-    await notifyPreparingRoutes(ctx, { step, detail });
-    for (const route of await listRoutes(this.db)) {
-      if (route.state !== 'preparing') continue;
-      await onRouteFailed(
-        ctx,
-        route.sessionId,
-        'workspace_setup_failed',
-        failure.source === 'workspace'
-          ? 'workspace_snapshot_start_failed'
-          : 'environment_snapshot_required',
-        true
-      );
-    }
-    await this.applyEvent({
-      type: 'stop-requested',
-      at: Date.now(),
-      reason: 'workspace_setup_failed',
-    });
-  }
-
-  private async notifySnapshotStartStep(
-    allocationId: string,
-    step: 'restore' | 'environment_snapshot' | 'sandbox_create',
-    detail: string
-  ): Promise<void> {
-    await this.enqueue(async () => {
-      const state = await this.readAllocation();
-      if (state.kind !== 'creating' || state.allocationId !== allocationId) return;
-      await notifyPreparingRoutes(this.routeContext(state), { step, detail });
-    });
-  }
-
-  private async recordWorkspaceSnapshotRecovery(
-    allocationId: string,
-    reason: string
-  ): Promise<void> {
-    await this.enqueue(async () => {
-      const disk = readWorkspaceSnapshotAllocation(this.db);
-      if (disk?.allocationId !== allocationId) return;
-      writeWorkspaceSnapshotAllocation(this.db, {
-        ...disk,
-        recovery: { allocationId, reason, failedAt: Date.now() },
-      });
-    });
-  }
-
-  private async dispatchCreateFailed(
-    allocationId: string,
-    retryDeadlineAt?: number,
-    launchFailure?: Extract<AllocationEvent, { type: 'create-failed' }>['launchFailure'],
-    transientStorage = false
-  ): Promise<boolean> {
-    const nextAllocationId = crypto.randomUUID();
-    // A storage retry must not outlive the attempt the routes still have time
-    // in, so its pause is capped at that deadline.
-    const routeDeadlineAt = transientStorage ? await pendingRouteDeadlineAt(this.db) : null;
-    const event = {
-      type: 'create-failed' as const,
-      at: Date.now(),
-      allocationId,
-      nextAllocationId,
-      retryAllowed: await this.retryAllowed(),
-      retryDeadlineAt: retryDeadlineAt ?? routeDeadlineAt ?? undefined,
-      launchFailure,
-      transientStorage,
-    };
-    const next = await this.enqueue(() => this.applyEvent(event));
-    return next.kind === 'creating' && next.allocationId === nextAllocationId;
   }
 
   private async runLease(allocationId?: string | null): Promise<void> {
@@ -6978,52 +7307,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return;
     }
     await renewProviderLease(this.platform, this.owners, state.allocationId, state.providerRef);
-  }
-
-  private async dispatchResult(event: AllocationEvent): Promise<void> {
-    await this.enqueue(() => this.applyEvent(event));
-  }
-
-  private async wrapperLaunchEnv(
-    credential: string,
-    allocationId: string,
-    provider: AgentSandboxProvider
-  ): Promise<Record<string, string>> {
-    const signingSecret = await withTimeout(
-      readCloudAgentNextSecret(this.env, 'NEXTAUTH_SECRET', this.ctx),
-      1_000,
-      'Wrapper launch signing secret lookup timed out'
-    ).catch(() => null);
-    if (!signingSecret) throw new Error('Wrapper launch signing unavailable');
-    const launchCredential = mintSandboxLaunchCredential(
-      { sandboxId: this.sandboxId, allocationId, credential },
-      signingSecret
-    );
-    const workloadCgroup = (this.env as { CONTROL_WORKLOAD_CGROUP?: unknown })
-      .CONTROL_WORKLOAD_CGROUP;
-    return {
-      ...buildControlWrapperLaunchEnv({
-        workerUrl: this.env.WORKER_URL,
-        sandboxId: this.sandboxId,
-        provider,
-        credential: launchCredential,
-        sentry: {
-          CLOUD_AGENT_SENTRY_DSN: this.env.CLOUD_AGENT_SENTRY_DSN,
-          CLOUD_AGENT_SENTRY_ENVIRONMENT: this.env.CLOUD_AGENT_SENTRY_ENVIRONMENT,
-        },
-        diagnostics: { allocationId, signingSecret },
-        ...(typeof workloadCgroup === 'string' ? { workloadCgroup } : {}),
-      }),
-      [CONTROL_PLANE_ALLOCATION_ID_ENV]: allocationId,
-      // Opt-in launch gate: only an opted-in launch gives its wrapper the new
-      // subtype, so the fleet can deploy compatible readers first. Worker env
-      // bindings are strings; the shared predicate owns the exact `1` check.
-      ...(commitReadTimeoutSubtypeEnabled(
-        this.env as { CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE?: string }
-      )
-        ? { [CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV]: '1' }
-        : {}),
-    };
   }
 
   private async failCreationRoutes(
@@ -7090,88 +7373,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async retryAllowed(): Promise<boolean> {
     return routeRetryAllowed(this.routeContext(await this.readAllocation()));
-  }
-
-  /** Resume an issued launch without regenerating its credential or startup environment. */
-  private async reconcileProviderLaunch(): Promise<void> {
-    const adapter = this.owners.provider.adapter();
-    const reconcile = adapter.reconcileLaunch?.bind(adapter);
-    if (this.owners.launch.busy() || !reconcile) return;
-    const state = await this.readAllocation();
-    // Re-check after the await: the constructor and alarm paths can both reach this point.
-    if (
-      this.owners.launch.busy() ||
-      state.providerRef === null ||
-      state.allocationId === null ||
-      state.kind === 'stopped' ||
-      state.kind === 'stopping'
-    )
-      return;
-    const providerRef = state.providerRef;
-    this.owners.launch.begin(state.allocationId);
-    try {
-      const decision = await reconcileProviderLaunch(
-        () => reconcile(providerRef),
-        this.sandboxTimers().providerStopAttemptMs
-      );
-      if (decision.kind === 'stop') {
-        await this.enqueue(async () => {
-          const current = await this.readAllocation();
-          if (
-            current.allocationId === state.allocationId &&
-            current.providerRef === state.providerRef &&
-            current.kind !== 'stopped' &&
-            current.kind !== 'stopping'
-          ) {
-            if (
-              decision.reason === 'sandbox_lost' &&
-              (await this.failPendingWorkspaceRestore(current, 'transient'))
-            )
-              return;
-            await this.applyEvent({
-              type: 'provider-failed',
-              at: Date.now(),
-              reason: decision.reason,
-            });
-          }
-        });
-        return;
-      }
-      if (decision.kind === 'retry') {
-        logControlDiagnostic(
-          'provider_launch_reconciliation_failed',
-          { sandboxId: this.sandboxId, allocationId: state.allocationId },
-          'warn'
-        );
-      }
-      if (state.kind !== 'creating') return;
-      if (decision.kind === 'launched') {
-        await this.recordLaunch(state.allocationId, decision.result.startSource);
-        await this.dispatchResult({
-          type: 'created',
-          at: Date.now(),
-          allocationId: state.allocationId,
-          providerRef: state.providerRef,
-        });
-      } else if (
-        decision.kind === 'absent' ||
-        (state.createDeadlineAt !== null && Date.now() >= state.createDeadlineAt)
-      ) {
-        const cleanup = await this.enqueue(async () => {
-          const current = await this.readAllocation();
-          return (
-            current.allocationId === state.allocationId &&
-            (await this.failPendingWorkspaceRestore(current, 'transient'))
-          );
-        });
-        if (cleanup) return;
-        await this.owners.provider.stopRef(state.providerRef, state.allocationId);
-        await this.dispatchCreateFailed(state.allocationId);
-      }
-    } finally {
-      this.owners.launch.end();
-      await this.resumePreparationAfterStop();
-    }
   }
 
   private async readAllocation(): Promise<AllocationState> {
@@ -7421,18 +7622,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       persistence: this.owners.provider.durable() ? 'durable' : 'ephemeral',
       processes: listSandboxProcesses(this.db),
     };
-  }
-
-  private async assertV1ComputeAdmission(): Promise<void> {
-    const admission = await workspaceComputeAdmission(this.platform, this.db, this.owners);
-    if (admission.ok) return;
-    if (admission.retryable)
-      throw startRefusal('compute_admission_unavailable', 'Compute admission is unavailable', true);
-    throw startRefusal(
-      'compute_not_entitled',
-      'The workspace is not entitled to sandbox compute',
-      false
-    );
   }
 
   private sandboxIdleTimeoutMs(state: AllocationState | null): number {

@@ -107,7 +107,7 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
   };
 }
 
-type WorkspaceTeardownState = ReturnType<typeof createWorkspaceTeardownState>;
+export type WorkspaceTeardownState = ReturnType<typeof createWorkspaceTeardownState>;
 
 type TeardownDatabase = ReturnType<typeof drizzle>;
 

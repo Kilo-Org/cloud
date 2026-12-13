@@ -2,6 +2,10 @@ import { withTimeout } from '@kilocode/worker-utils';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import { SANDBOX_USAGE_SKUS } from '../../container-usage-context.js';
+import {
+  getWorktreeCredentialContainment,
+  type CredentialContainmentRequirements,
+} from '../../sandbox-control/credential-containment.js';
 import { leaseAtLeastMs } from '../../sandbox-control/deadlines.js';
 import { diagnosticCause, logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import type { ProviderAdapter, ProviderAllocationIntent } from '../../sandbox-control/provider.js';
@@ -57,6 +61,13 @@ export function createProviderRuntime(
     adapter: served,
     pin: () => pin,
     kind: (): AgentSandboxProvider => pin?.provider ?? 'cloudflare-containers',
+    /**
+     * The one resolved containment requirement for this sandbox: the Worker-selected
+     * per-requirement value, else the environment default. Every consumer (grants and the provider
+     * create intent) reads this, so the physical container class and the grant can never disagree.
+     */
+    containment: (): CredentialContainmentRequirements =>
+      pin?.containment ?? getWorktreeCredentialContainment(),
     /** The physical name of the sandbox's allocation. */
     allocationName,
     /** Whether the workspace disk outlives the compute that runs it. */
@@ -185,7 +196,7 @@ export function createProviderRuntime(
   };
 }
 
-type ProviderRuntime = ReturnType<typeof createProviderRuntime>;
+export type ProviderRuntime = ReturnType<typeof createProviderRuntime>;
 
 /** The owners a provider stop and a provider lease renewal ask. Each answer is read when it is used. */
 type ProviderRuntimeOwners = {

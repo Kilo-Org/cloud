@@ -41,6 +41,13 @@ export type MintTransport = (request: MintRequest) => Promise<MintResult | MintA
  */
 export const MINT_BATCH_WINDOW_MS = 10;
 /**
+ * A call that goes to STS anyway also renews other held tokens due within this long, in its free
+ * slots: the audiences of one isolate then renew together instead of in one call each. Only a
+ * token read since its last mint rides along, so an audience the isolate stopped reading renews at
+ * most once more.
+ */
+export const RENEW_COALESCE_WINDOW_MS = 60_000;
+/**
  * An attempt still unsent this long after it opened lost its batch timer: workerd cancels the timers
  * of a request that ended, and nothing else sends the attempt. The next read that needs a mint opens
  * a new attempt instead of joining it, and a read of a key still on the lost attempt moves that key
@@ -89,6 +96,20 @@ export type ServiceTokensOptions = {
    * A cold read waits at most this long.
    */
   attemptTimeoutMs: number;
+  /**
+   * How long a read that needs a mint waits for other reads to join its call; defaults to
+   * `MINT_BATCH_WINDOW_MS`. With 0 the attempt is sent once the current task's synchronous code
+   * ends, so reads of one `Promise.all` still share it: for a client that mints one audience only,
+   * whose calls carry one token each anyway.
+   */
+  batchWindowMs?: number;
+  /**
+   * Wakes every waiting read as soon as any call's answer lands, instead of leaving a read that
+   * waits on another read's attempt to its next poll. Only for runtimes whose promises outlive the
+   * request that created them (Node, Vercel): workerd drops a continuation registered by another
+   * request, so a Worker client must leave it off and poll. The poll timers stay as the fallback.
+   */
+  notifyWaiters?: boolean;
 };
 
 /**
@@ -146,6 +167,8 @@ type Entry = {
   fetch: Fetch;
   /** Id of the attempt whose answer (token or denial) the entry holds; an older one never replaces it. */
   appliedId: number;
+  /** Whether a read was served `held` since it landed; only such a token renews in another's call. */
+  readSinceMint: boolean;
 };
 
 type CallOutcome =
@@ -199,9 +222,13 @@ export function createServiceTokens(
   options: ServiceTokensOptions
 ): HeldServiceTokens {
   const { attemptTimeoutMs } = options;
+  const batchWindowMs = options.batchWindowMs ?? MINT_BATCH_WINDOW_MS;
+  const notifyWaiters = options.notifyWaiters === true;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
-  const keepAliveMs = MINT_BATCH_WINDOW_MS + attemptTimeoutMs + 5_000;
+  const keepAliveMs = batchWindowMs + attemptTimeoutMs + 5_000;
   const entries = new Map<string, Entry>();
+  /** Wake callbacks of the reads now sleeping in `waitFor`; used only with `notifyWaiters`. */
+  const waiters = new Set<() => void>();
   let nextAttemptId = 1;
   /** The attempt reads may still join; null once it is sent. */
   let open: Attempt | null = null;
@@ -228,6 +255,7 @@ export function createServiceTokens(
       denied: null,
       fetch: { state: 'idle' },
       appliedId: 0,
+      readSinceMint: false,
     };
     entries.set(key, entry);
     return entry;
@@ -313,6 +341,7 @@ export function createServiceTokens(
     // Measured from receipt against `exp`, so it needs no `iat` and survives a skewed clock.
     const renewAt = Math.min(at + (expiresAtMs - at) * SERVICE_TOKEN_RENEW_FRACTION, usableUntil);
     entry.held = { token: outcome.token.token, renewAt, usableUntil };
+    entry.readSinceMint = false;
   }
 
   /** One STS call; never rejects. */
@@ -323,13 +352,52 @@ export function createServiceTokens(
     const outcomes = await mint(transport, request);
     const at = Date.now();
     batch.forEach((entry, index) => apply(entry, attempt, outcomes[index], at));
+    // Every waiting read looks at its entry again, whichever read owns the attempt.
+    for (const wake of waiters) wake();
+  }
+
+  /**
+   * Adds held tokens due for renewal within `RENEW_COALESCE_WINDOW_MS` to the free slots of
+   * `calls`, which this attempt sends anyway: never a new call, never more than 8 tokens, never a
+   * second token of one audience in a call. Only an idle entry whose token a read used since it
+   * landed rides along, so no scope is minted that the isolate does not hold and read. It then
+   * runs on `attempt` like any joined entry, and its answer or failure applies the same way.
+   */
+  function coalesceRenewals(attempt: Attempt, calls: Entry[][], at: number): void {
+    for (const entry of entries.values()) {
+      const { held, fetch } = entry;
+      if (
+        held === null ||
+        entry.denied !== null ||
+        fetch.state !== 'idle' ||
+        !entry.readSinceMint ||
+        at < held.renewAt - RENEW_COALESCE_WINDOW_MS
+      ) {
+        continue;
+      }
+      const call = calls.find(
+        candidate =>
+          candidate.length < MAX_AUDIENCES_PER_MINT &&
+          !candidate.some(other => other.target.audience === entry.target.audience)
+      );
+      if (call === undefined) continue;
+      call.push(entry);
+      attempt.entries.push(entry);
+      entry.fetch = { state: 'running', attempt, failure: null };
+    }
   }
 
   /** Waits out the batch window, then sends every key that joined, split into calls. */
   async function send(attempt: Attempt): Promise<void> {
-    const window = Promise.withResolvers<void>();
-    setTimeout(window.resolve, MINT_BATCH_WINDOW_MS);
-    await window.promise;
+    if (batchWindowMs > 0) {
+      const window = Promise.withResolvers<void>();
+      setTimeout(window.resolve, batchWindowMs);
+      await window.promise;
+    } else {
+      // One microtask: `start` adds the opening read's entry after this call returns, and the
+      // other reads of the same synchronous run join before the send.
+      await Promise.resolve();
+    }
     // Reads that arrive from now on open the next attempt.
     if (open === attempt) open = null;
     // A read that reclaimed an entry from this attempt moved it to a newer one, so a late timer
@@ -338,7 +406,9 @@ export function createServiceTokens(
       entry => entry.fetch.state === 'running' && entry.fetch.attempt === attempt
     );
     attempt.dispatched = true;
-    await Promise.all(splitIntoCalls(batch).map(calls => call(attempt, calls)));
+    const calls = splitIntoCalls(batch);
+    coalesceRenewals(attempt, calls, Date.now());
+    await Promise.all(calls.map(tokens => call(attempt, tokens)));
   }
 
   /**
@@ -402,8 +472,8 @@ export function createServiceTokens(
 
   /**
    * Sleeps `pollMs`, or less when `deadline` comes first; an answer to one of this read's own
-   * attempts, or the read's abort, wakes it sooner. Its timer and abort listener are cleared or
-   * have fired before it returns.
+   * attempts (with `notifyWaiters`, to any attempt), or the read's abort, wakes it sooner. Its
+   * timer, abort listener and waiter registration are cleared or have fired before it returns.
    */
   async function waitFor(
     owned: Owned[],
@@ -417,12 +487,14 @@ export function createServiceTokens(
     if (signal?.aborted) wake();
     else signal?.addEventListener('abort', wake, { once: true });
     for (const own of owned) own.wake = wake;
+    if (notifyWaiters) waiters.add(wake);
     try {
       await timer.promise;
     } finally {
       clearTimeout(handle);
       signal?.removeEventListener('abort', wake);
       for (const own of owned) own.wake = null;
+      waiters.delete(wake);
     }
   }
 
@@ -549,6 +621,7 @@ export function createServiceTokens(
       // held token implies no denial, and no attempt runs before its renewal point.
       const fresh = entry.held;
       if (fresh !== null && Date.now() < fresh.renewAt && signal?.aborted !== true) {
+        entry.readSinceMint = true;
         return fresh.token;
       }
       if (signal?.aborted) {
@@ -578,8 +651,13 @@ export function createServiceTokens(
           );
           if (abort === null) await renewals;
           else await Promise.race([renewals, abort.promise]);
-          if (owned.length > 0) return afterRenewal(entry);
+          if (owned.length > 0) {
+            const renewed = afterRenewal(entry);
+            entry.readSinceMint = true;
+            return renewed;
+          }
         }
+        entry.readSinceMint = true;
         return token;
       } finally {
         if (signal !== undefined && onAbort !== null) {
@@ -601,7 +679,10 @@ export function createServiceTokens(
       const at = Date.now();
       // A held token implies no denial, and no attempt runs before its renewal point.
       const fresh = entry.held;
-      if (fresh !== null && at < fresh.renewAt) return { status: 'token', token: fresh.token };
+      if (fresh !== null && at < fresh.renewAt) {
+        entry.readSinceMint = true;
+        return { status: 'token', token: fresh.token };
+      }
       const running = entry.fetch.state === 'running' ? entry.fetch.attempt : null;
       if (running !== null) {
         // A batch whose timer died with its request: send this key again now, as `get` does.
@@ -624,7 +705,10 @@ export function createServiceTokens(
         return { status: 'not_held' };
       }
       if (due) startInBackground(entry, at, ctx);
-      if (held !== null && at < held.usableUntil) return { status: 'token', token: held.token };
+      if (held !== null && at < held.usableUntil) {
+        entry.readSinceMint = true;
+        return { status: 'token', token: held.token };
+      }
       if (fetch.state === 'backing_off' && !due) {
         const { retryAt, cause, code } = fetch.failure;
         return { status: 'unavailable', error: unavailable(entry, retryAt, cause, code) };

@@ -192,6 +192,15 @@ export class RefresherDO extends DurableObject<Env> {
   /** The policy hash this instance has reconciled (its audit row committed); null until it has. */
   #policyReconciledHash: string | null = null;
   #lastInventory: string | null = null;
+  /**
+   * The last successful push per workload: its policy hash, the ETag the bundle object
+   * stored for it, and a signature of the resolved content. An identical next push
+   * touches the row instead of transferring the secrets again.
+   */
+  readonly #lastPushedBundle = new Map<
+    string,
+    { policyHash: string; etag: string; contentSignature: string }
+  >();
   /** The historical index's floor, read or stamped once per object lifetime. */
   #knownWorkloadsFloor: number | null = null;
   /** Workloads whose index marker this object lifetime has already seen or written. */
@@ -575,7 +584,13 @@ export class RefresherDO extends DurableObject<Env> {
       });
       ci = storedCi(stored, true);
     }
-    if (ciFailure === null) await this.#reportDuplicateValues(copies.values());
+    // An all-unchanged read (every folder answered 304) cannot change the duplicate
+    // inventory once one report has been recorded: skip the full scan and signature.
+    // The first read still scans, because `#lastInventory` starts null.
+    const allUnchanged = reads.every(([, outcome]) => outcome.status === 'unchanged');
+    if (ciFailure === null && !(allUnchanged && this.#lastInventory !== null)) {
+      await this.#reportDuplicateValues(copies.values());
+    }
     return {
       status: 'ok',
       view: {
@@ -715,14 +730,60 @@ export class RefresherDO extends DurableObject<Env> {
           this.ctx.storage.kv.delete(emptyPushedKey);
         }
         try {
-          const status = await withCallScope({ deadlineAt }, async () => {
-            const { status } = await plainRpcResult(
-              getBundleStub(this.env, this.#config, policy.workload, {
-                retry: stubRetryForDeadline(deadlineAt),
-              }).putBundleV2(bundle)
-            );
-            return status;
+          const stub = getBundleStub(this.env, this.#config, policy.workload, {
+            retry: stubRetryForDeadline(deadlineAt),
           });
+          // Identical resolved content under the same policy hash: touch the stored row
+          // instead of transferring the secrets again. A `miss`, or any RPC error from
+          // an older bundle object that has no `touchBundleV2` yet (mixed-version
+          // rollout), falls through to the full push below.
+          const contentSignature = JSON.stringify({
+            secrets: bundle.secrets,
+            missing: bundle.missing,
+          });
+          const lastPushed = this.#lastPushedBundle.get(policy.workload);
+          let status: string | undefined;
+          let storedEtag: string | undefined;
+          if (
+            lastPushed !== undefined &&
+            lastPushed.policyHash === bundle.policyHash &&
+            lastPushed.contentSignature === contentSignature
+          ) {
+            try {
+              const touch = await withCallScope({ deadlineAt }, async () =>
+                plainRpcResult(
+                  stub.touchBundleV2({
+                    workload: bundle.workload,
+                    expectedPolicyHash: lastPushed.policyHash,
+                    expectedEtag: lastPushed.etag,
+                    generation: bundle.generation,
+                    fetchedAt: bundle.fetchedAt,
+                    stale: bundle.stale,
+                  })
+                )
+              );
+              if (touch.status === 'ok') {
+                status = 'stored';
+                storedEtag = lastPushed.etag;
+              }
+            } catch {
+              // Older bundle object or a failed touch RPC: the full push decides.
+            }
+          }
+          if (status === undefined) {
+            const pushed = await withCallScope({ deadlineAt }, async () =>
+              plainRpcResult(stub.putBundleV2(bundle))
+            );
+            status = pushed.status;
+            if (pushed.status === 'stored') storedEtag = pushed.etag;
+          }
+          if (status === 'stored' && storedEtag !== undefined) {
+            this.#lastPushedBundle.set(policy.workload, {
+              policyHash: bundle.policyHash,
+              etag: storedEtag,
+              contentSignature,
+            });
+          }
           if (policy.secrets.length === 0 && status === 'stored') {
             this.ctx.storage.kv.put(emptyPushedKey, bundle.policyHash);
           }

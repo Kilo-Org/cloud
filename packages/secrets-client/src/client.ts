@@ -139,10 +139,23 @@ type Cache =
  * await that request's promise (see `Attempt`), so it looks again on its own timer: first after
  * 25 ms, then doubling up to 250 ms, so a 25 s first-load wait wakes about 100 times, not 1,000.
  */
-const POLL_START_MS = 25;
+export const POLL_START_MS = 25;
 const POLL_MAX_MS = 250;
 
-export function createSecrets(transport: BundleTransport): Secrets {
+export type SecretsOptions = {
+  /**
+   * Wakes every waiting read as soon as any attempt's answer lands, instead of leaving a read that
+   * waits on another read's attempt to its next poll. Only for runtimes whose promises outlive the
+   * request that created them (Node, Vercel): workerd drops a continuation registered by another
+   * request, so a Worker client must leave it off and poll. The poll timers stay as the fallback.
+   */
+  notifyWaiters?: boolean;
+};
+
+export function createSecrets(transport: BundleTransport, options: SecretsOptions = {}): Secrets {
+  const notifyWaiters = options.notifyWaiters === true;
+  /** Wake callbacks of the reads now sleeping in `waitFor`; used only with `notifyWaiters`. */
+  const waiters = new Set<() => void>();
   let nextAttemptId = 1;
   /**
    * Id of the attempt whose answer the cache holds, a denial included. An older answer never
@@ -313,6 +326,9 @@ export function createSecrets(transport: BundleTransport): Secrets {
         own.pending = false;
         apply(attempt, outcome);
         own.wake?.();
+        // Every waiting read looks at the cache again: the answer may serve it, or `inFlight`
+        // reaching 0 may end its wait for a first load.
+        for (const wake of waiters) wake();
       }),
       pending: true,
       wake: null,
@@ -323,17 +339,23 @@ export function createSecrets(transport: BundleTransport): Secrets {
 
   /**
    * Sleeps `pollMs`, or less when `deadline` comes first, so the caller looks at the shared cache
-   * again; an answer to one of this read's own attempts wakes it sooner. It never waits on another
-   * request's promise, and its timer is cleared or has fired before it returns, so none outlives
-   * the read.
+   * again; an answer to one of this read's own attempts wakes it sooner, and with `notifyWaiters`
+   * so does an answer to any attempt. Without it, it never waits on another request's promise.
+   * Its timer is cleared or has fired before it returns, so none outlives the read.
    */
   async function waitFor(owned: Owned[], deadline: number, pollMs: number): Promise<void> {
     const timer = Promise.withResolvers<void>();
-    const handle = setTimeout(timer.resolve, Math.max(0, Math.min(pollMs, deadline - Date.now())));
-    for (const own of owned) own.wake = timer.resolve;
-    await timer.promise;
-    clearTimeout(handle);
-    for (const own of owned) own.wake = null;
+    const wake = timer.resolve;
+    const handle = setTimeout(wake, Math.max(0, Math.min(pollMs, deadline - Date.now())));
+    for (const own of owned) own.wake = wake;
+    if (notifyWaiters) waiters.add(wake);
+    try {
+      await timer.promise;
+    } finally {
+      clearTimeout(handle);
+      for (const own of owned) own.wake = null;
+      waiters.delete(wake);
+    }
   }
 
   /**

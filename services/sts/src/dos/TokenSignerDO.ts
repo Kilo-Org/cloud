@@ -290,7 +290,9 @@ export class TokenSignerDO extends DurableObject<Env> {
     if (recordSignedExp(this.#ring, key.kid, expiresAt)) {
       this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
     }
-    await this.#scheduleRelay();
+    // Off the mint return path, after the audit commit: `#scheduleRelay` catches its own
+    // errors, so the `waitUntil` promise never rejects unhandled.
+    this.ctx.waitUntil(this.#scheduleRelay());
     return { status: 'signed', tokens };
   }
 

@@ -4,18 +4,24 @@ import {
   type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { parse } from 'yaml';
-import { DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING, type CloudflareDeployPins } from '../constants';
+import {
+  DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING,
+  GCP_OIDC_ISSUER,
+  type CloudflareDeployPins,
+} from '../constants';
 import { sha256Base64Url } from '../crypto/hash';
 import {
   DB_MIGRATION_LEASE_GRANT,
   GITHUB_APP_TOKEN_GRANT,
   PolicySchema,
+  VERCEL_ISSUER_PREFIX,
   bundleFolder,
   cloudflareDeployGrant,
   effectivePolicy,
   policyFileProblems,
   type DynamicGrant,
   type Policy,
+  type PolicyIdentity,
 } from './schema';
 
 /**
@@ -90,6 +96,11 @@ function dynamicKey(entry: DynamicGrant): string {
 export type PolicyIndex = {
   all(): Policy[];
   forEnvironment(environment: StsEnvironment): Policy[];
+  /**
+   * The parsed policies (as written, before environment merging) whose identity names
+   * `issuer`. On the lazy shipped index only matching files are validated.
+   */
+  byIssuer(issuer: string): Policy[];
   has(workload: string): boolean;
   get(environment: StsEnvironment, workload: string): Policy | null;
   snapshot(environment: StsEnvironment): PolicySnapshotEntry[];
@@ -252,9 +263,62 @@ export function loadPolicies(
   options: {
     scopeRegistry?: StsScopeRegistry;
     cloudflareDeployPins?: CloudflareDeployPins;
+    /** Validate every file (and the cross-file checks) at construction, as before. */
+    lazy?: boolean;
   } = {}
 ): PolicyIndex {
   return loadPolicyDocuments(parsePolicySources(sources), options);
+}
+
+export const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
+export const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
+
+/** The issuer a parsed policy identity accepts tokens from; null for a worker binding. */
+export function issuerForPolicyIdentity(identity: PolicyIdentity): string | null {
+  switch (identity.kind) {
+    case 'worker-binding':
+      return null;
+    case 'fly-oidc':
+      return `${FLY_ISSUER_PREFIX}${identity.org}`;
+    case 'github-oidc':
+      return GITHUB_ISSUER;
+    case 'gcp-oidc':
+      return GCP_OIDC_ISSUER;
+    case 'vercel-oidc':
+      return `${VERCEL_ISSUER_PREFIX}${identity.teamSlug}`;
+  }
+}
+
+/**
+ * The issuer a raw (unvalidated) policy document names, read from its identity fields
+ * only. Returns null for a worker binding or a document whose identity cannot name an
+ * issuer; the lazy `byIssuer` lookup then never selects it, and the eager paths still
+ * reject the file. Equivalence with `issuerForPolicyIdentity` on every valid policy is
+ * pinned by test/repo/policy-files.test.ts.
+ */
+function rawIssuerForDocument(document: unknown): string | null {
+  if (typeof document !== 'object' || document === null || Array.isArray(document)) return null;
+  const identity: unknown = Reflect.get(document, 'identity');
+  if (typeof identity !== 'object' || identity === null || Array.isArray(identity)) return null;
+  const kind: unknown = Reflect.get(identity, 'kind');
+  switch (kind) {
+    case 'worker-binding':
+      return null;
+    case 'fly-oidc': {
+      const org: unknown = Reflect.get(identity, 'org');
+      return typeof org === 'string' ? `${FLY_ISSUER_PREFIX}${org}` : null;
+    }
+    case 'github-oidc':
+      return GITHUB_ISSUER;
+    case 'gcp-oidc':
+      return GCP_OIDC_ISSUER;
+    case 'vercel-oidc': {
+      const teamSlug: unknown = Reflect.get(identity, 'teamSlug');
+      return typeof teamSlug === 'string' ? `${VERCEL_ISSUER_PREFIX}${teamSlug}` : null;
+    }
+    default:
+      return null;
+  }
 }
 
 export function loadPolicyDocuments(
@@ -262,11 +326,36 @@ export function loadPolicyDocuments(
   options: {
     scopeRegistry?: StsScopeRegistry;
     cloudflareDeployPins?: CloudflareDeployPins;
+    /**
+     * Defer validation: `get`/`has`/`byIssuer` validate only the file they read, and
+     * `all`/`snapshot`/`hash` (plus everything built on them) validate the rest, with
+     * the cross-file checks, on first use. The shipped index uses this so a cold
+     * isolate serving one workload never parses the other policies; the predeploy
+     * test still loads every file eagerly.
+     */
+    lazy?: boolean;
   } = {}
 ): PolicyIndex {
-  const policies: Policy[] = [];
-  for (const [file, document] of Object.entries(documentsByFile)) {
-    const parsed = PolicySchema.safeParse(document);
+  // One Cloudflare script tag names one Worker in the account: two policies mapping the same tag
+  // would let either identity mint a token scoped to that script. The identity Workers' scripts
+  // and their exact production tag values stay exclusive to their dedicated deploy policies, so no
+  // other identity can mint for sts, uts or uts-feed. Kept directly in `loadPolicyDocuments` so
+  // `test/repo/codeowners.test.ts` reads the exact private map without exporting it.
+  const DEDICATED_SCRIPT_OWNERS: Readonly<Record<string, string>> = {
+    sts: 'ci-deploy-sts',
+    uts: 'ci-deploy-uts',
+    'uts-feed': 'ci-deploy-uts-feed',
+  };
+  const DEDICATED_TAG_OWNERS: Readonly<Record<string, string>> = {
+    '1c85818c62ee49379f27b2592db9330a': 'ci-deploy-sts',
+    b9f7077af4ae4addbe235d82385fe75f: 'ci-deploy-uts',
+    '944c7e786101476f93d024c78517d17b': 'ci-deploy-uts-feed',
+  };
+  const parsedByFile = new Map<string, Policy>();
+  const policyForFile = (file: string): Policy => {
+    const cached = parsedByFile.get(file);
+    if (cached !== undefined) return cached;
+    const parsed = PolicySchema.safeParse(documentsByFile[file]);
     if (!parsed.success) {
       throw new Error(`${file} does not match the policy schema: ${parsed.error.message}`);
     }
@@ -282,85 +371,87 @@ export function loadPolicyDocuments(
     if (file !== `${policy.workload}.yaml`) {
       throw new Error(`${file} must be named ${policy.workload}.yaml after its workload`);
     }
-    policies.push(policy);
-  }
-  policies.sort((left, right) => left.workload.localeCompare(right.workload));
-
-  const workloads = new Set<string>();
-  const bindings = new Map<string, string>();
-  for (const policy of policies) {
-    if (workloads.has(policy.workload)) {
-      throw new Error(`more than one policy file declares workload ${policy.workload}`);
-    }
-    workloads.add(policy.workload);
-    for (const key of bindingKeys(policy)) {
-      const existing = bindings.get(key);
-      if (existing !== undefined) {
-        throw new Error(`workloads ${existing} and ${policy.workload} declare the same identity`);
-      }
-      bindings.set(key, policy.workload);
-    }
-  }
-
-  // Every unexpired deploy token of an environment counts against its share of the account's
-  // tokens. If every policy held its most at once (maxActive, times maxPerRun under per-run
-  // limits), together they must still fit, so no deploy is refused with `account_limit` by
-  // another workload's legitimate tokens.
-  for (const environment of STS_ENVIRONMENTS) {
-    const most = policies
-      .filter(policy => policy.environments.includes(environment))
-      .map(policy => cloudflareDeployGrant(policy))
-      .reduce(
-        (sum, grant) => sum + (grant === undefined ? 0 : grant.maxActive * (grant.maxPerRun ?? 1)),
-        0
-      );
-    if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
-      throw new Error(
-        `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
-      );
-    }
-  }
-
-  // One Cloudflare script tag names one Worker in the account: two policies mapping the same tag
-  // would let either identity mint a token scoped to that script. The identity Workers' scripts
-  // and their exact production tag values stay exclusive to their dedicated deploy policies, so no
-  // other identity can mint for sts, uts or uts-feed.
-  const DEDICATED_SCRIPT_OWNERS: Readonly<Record<string, string>> = {
-    sts: 'ci-deploy-sts',
-    uts: 'ci-deploy-uts',
-    'uts-feed': 'ci-deploy-uts-feed',
+    parsedByFile.set(file, policy);
+    return policy;
   };
-  const DEDICATED_TAG_OWNERS: Readonly<Record<string, string>> = {
-    '1c85818c62ee49379f27b2592db9330a': 'ci-deploy-sts',
-    b9f7077af4ae4addbe235d82385fe75f: 'ci-deploy-uts',
-    '944c7e786101476f93d024c78517d17b': 'ci-deploy-uts-feed',
+  const policyForWorkload = (workload: string): Policy | null => {
+    const file = `${workload}.yaml`;
+    return Object.hasOwn(documentsByFile, file) ? policyForFile(file) : null;
   };
-  const tagOwners = new Map<string, string>();
-  for (const policy of policies) {
-    const grant = cloudflareDeployGrant(policy);
-    if (grant?.scriptTags === undefined) continue;
-    for (const [script, tag] of Object.entries(grant.scriptTags)) {
-      const dedicated = DEDICATED_SCRIPT_OWNERS[script];
-      if (dedicated !== undefined && policy.workload !== dedicated) {
-        throw new Error(
-          `workload ${policy.workload} maps the ${script} script tag; only ${dedicated} may`
-        );
+  let allPolicies: Policy[] | null = null;
+  const ensureAll = (): Policy[] => {
+    if (allPolicies !== null) return allPolicies;
+    const policies: Policy[] = [];
+    for (const file of Object.keys(documentsByFile)) policies.push(policyForFile(file));
+    policies.sort((left, right) => left.workload.localeCompare(right.workload));
+
+    const workloads = new Set<string>();
+    const bindings = new Map<string, string>();
+    for (const policy of policies) {
+      if (workloads.has(policy.workload)) {
+        throw new Error(`more than one policy file declares workload ${policy.workload}`);
       }
-      const reserved = DEDICATED_TAG_OWNERS[tag];
-      if (reserved !== undefined && policy.workload !== reserved) {
-        throw new Error(
-          `workload ${policy.workload} maps a script tag value reserved for ${reserved}`
-        );
+      workloads.add(policy.workload);
+      for (const key of bindingKeys(policy)) {
+        const existing = bindings.get(key);
+        if (existing !== undefined) {
+          throw new Error(`workloads ${existing} and ${policy.workload} declare the same identity`);
+        }
+        bindings.set(key, policy.workload);
       }
-      const existing = tagOwners.get(tag);
-      if (existing !== undefined && existing !== policy.workload) {
-        throw new Error(
-          `workloads ${existing} and ${policy.workload} map the same Cloudflare script tag`
-        );
-      }
-      tagOwners.set(tag, policy.workload);
     }
-  }
+
+    // Every unexpired deploy token of an environment counts against its share of the account's
+    // tokens. If every policy held its most at once (maxActive, times maxPerRun under per-run
+    // limits), together they must still fit, so no deploy is refused with `account_limit` by
+    // another workload's legitimate tokens.
+    for (const environment of STS_ENVIRONMENTS) {
+      const most = policies
+        .filter(policy => policy.environments.includes(environment))
+        .map(policy => cloudflareDeployGrant(policy))
+        .reduce(
+          (sum, grant) =>
+            sum + (grant === undefined ? 0 : grant.maxActive * (grant.maxPerRun ?? 1)),
+          0
+        );
+      if (most > DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING) {
+        throw new Error(
+          `the ${environment} cloudflare-deploy policies may hold ${String(most)} tokens at once, above the environment's share of ${String(DEPLOY_TOKEN_ACCOUNT_MAX_OUTSTANDING)}`
+        );
+      }
+    }
+
+    const tagOwners = new Map<string, string>();
+    for (const policy of policies) {
+      const grant = cloudflareDeployGrant(policy);
+      if (grant?.scriptTags === undefined) continue;
+      for (const [script, tag] of Object.entries(grant.scriptTags)) {
+        const dedicated = DEDICATED_SCRIPT_OWNERS[script];
+        if (dedicated !== undefined && policy.workload !== dedicated) {
+          throw new Error(
+            `workload ${policy.workload} maps the ${script} script tag; only ${dedicated} may`
+          );
+        }
+        const reserved = DEDICATED_TAG_OWNERS[tag];
+        if (reserved !== undefined && policy.workload !== reserved) {
+          throw new Error(
+            `workload ${policy.workload} maps a script tag value reserved for ${reserved}`
+          );
+        }
+        const existing = tagOwners.get(tag);
+        if (existing !== undefined && existing !== policy.workload) {
+          throw new Error(
+            `workloads ${existing} and ${policy.workload} map the same Cloudflare script tag`
+          );
+        }
+        tagOwners.set(tag, policy.workload);
+      }
+    }
+
+    allPolicies = policies;
+    return policies;
+  };
+  if (options.lazy !== true) ensureAll();
 
   const snapshotEntry = (policy: Policy): PolicySnapshotEntry => ({
     workload: policy.workload,
@@ -371,12 +462,13 @@ export function loadPolicyDocuments(
     ...(policy.scopes.length > 0 ? { scopes: [...policy.scopes].sort() } : {}),
     ...(policy.dynamic.length > 0 ? { dynamic: policy.dynamic.map(dynamicKey).sort() } : {}),
   });
-  const byWorkload = new Map(policies.map(policy => [policy.workload, policy]));
-
-  // Each environment's view is built once, on first use, so no request allocates a merged policy.
+  // Each environment's view merges one policy at a time on first lookup, so a cold
+  // isolate serving one workload never merges (or parses) the rest. The full served
+  // list is built only by a caller that needs every policy (`forEnvironment`, the
+  // snapshot and hash paths).
   type EnvironmentView = {
-    served: Policy[];
-    servedByWorkload: Map<string, Policy>;
+    effectiveByWorkload: Map<string, Policy | null>;
+    served?: Policy[];
     entries?: PolicySnapshotEntry[];
     aliases?: string[];
   };
@@ -384,23 +476,44 @@ export function loadPolicyDocuments(
   const viewOf = (environment: StsEnvironment): EnvironmentView => {
     const cached = views.get(environment);
     if (cached !== undefined) return cached;
-    const applied = policies.map(policy => effectivePolicy(policy, environment));
-    const served = applied.filter(policy => policy.environments.includes(environment));
-    const view: EnvironmentView = {
-      served,
-      servedByWorkload: new Map(served.map(policy => [policy.workload, policy])),
-    };
-    // Precompute each served policy's grant membership sets with the view, so no mint against
-    // this view allocates them.
-    for (const policy of served) policyMembershipSets(policy);
+    const view: EnvironmentView = { effectiveByWorkload: new Map() };
     views.set(environment, view);
     return view;
+  };
+  const effectiveFor = (environment: StsEnvironment, workload: string): Policy | null => {
+    const view = viewOf(environment);
+    if (view.effectiveByWorkload.has(workload)) {
+      return view.effectiveByWorkload.get(workload) ?? null;
+    }
+    const base = policyForWorkload(workload);
+    const applied =
+      base !== null && base.environments.includes(environment)
+        ? effectivePolicy(base, environment)
+        : null;
+    if (applied !== null) policyMembershipSets(applied);
+    view.effectiveByWorkload.set(workload, applied);
+    return applied;
+  };
+  const servedOf = (environment: StsEnvironment): Policy[] => {
+    const view = viewOf(environment);
+    if (view.served !== undefined) return view.served;
+    const served = ensureAll()
+      .map(policy => effectivePolicy(policy, environment))
+      .filter(policy => policy.environments.includes(environment));
+    // Precompute each served policy's grant membership sets with the view, so no mint against
+    // this view allocates them.
+    for (const policy of served) {
+      policyMembershipSets(policy);
+      view.effectiveByWorkload.set(policy.workload, policy);
+    }
+    view.served = served;
+    return served;
   };
   const entriesOf = (environment: StsEnvironment): PolicySnapshotEntry[] => {
     const view = viewOf(environment);
     if (view.entries === undefined) {
       // Sorted by workload so the environment policy hash never depends on source file order.
-      view.entries = policies
+      view.entries = ensureAll()
         .map(policy => snapshotEntry(effectivePolicy(policy, environment)))
         .sort((a, b) => (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : 0));
     }
@@ -411,7 +524,7 @@ export function loadPolicyDocuments(
     const view = viewOf(environment);
     if (view.aliases !== undefined) return view.aliases;
     const aliases: string[] = [];
-    for (const policy of view.served) {
+    for (const policy of servedOf(environment)) {
       for (const [name, target] of Object.entries(policy.aliases ?? {})) {
         aliases.push(`${environment}:${policy.workload}:${name}->${target}`);
       }
@@ -425,17 +538,27 @@ export function loadPolicyDocuments(
   const policyHashes = new Map<StsEnvironment, string>();
   const workloadHashes = new Map<string, string>();
   return {
-    all: () => policies,
-    forEnvironment: environment => viewOf(environment).served,
-    has: workload => byWorkload.has(workload),
-    get: (environment, workload) => viewOf(environment).servedByWorkload.get(workload) ?? null,
+    all: () => ensureAll(),
+    forEnvironment: environment => servedOf(environment),
+    byIssuer: issuer => {
+      if (allPolicies !== null) {
+        return allPolicies.filter(policy => issuerForPolicyIdentity(policy.identity) === issuer);
+      }
+      const matches: Policy[] = [];
+      for (const [file, document] of Object.entries(documentsByFile)) {
+        if (rawIssuerForDocument(document) === issuer) matches.push(policyForFile(file));
+      }
+      return matches.sort((left, right) => left.workload.localeCompare(right.workload));
+    },
+    has: workload => policyForWorkload(workload) !== null,
+    get: (environment, workload) => effectiveFor(environment, workload),
     snapshot: environment => entriesOf(environment),
     aliasApprovals,
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
       const entries = entriesOf(environment);
-      const { served } = viewOf(environment);
+      const served = servedOf(environment);
       // Hash source constraints without changing the persisted audit snapshot format.
       const aliases = aliasApprovals(environment);
       const localOnly = served.flatMap(policy =>
@@ -463,7 +586,7 @@ export function loadPolicyDocuments(
       const key = `${environment}|${workload}`;
       const cached = workloadHashes.get(key);
       if (cached !== undefined) return cached;
-      const applied = viewOf(environment).servedByWorkload.get(workload);
+      const applied = effectiveFor(environment, workload);
       const secrets = [...(applied?.secrets ?? [])].sort();
       const hash = await sha256Base64Url(
         JSON.stringify({

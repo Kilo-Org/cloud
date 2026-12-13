@@ -136,6 +136,9 @@ export type FetchLike = (
   init: { signal: AbortSignal; headers: Record<string, string>; redirect: 'manual' }
 ) => Promise<Response>;
 
+/** The default sources of this isolate, by the global `fetch` they were made under, then URL. */
+const defaultSources = new WeakMap<typeof fetch, Map<string, JwksSource>>();
+
 /**
  * The default source: `GET <issuer>/.well-known/jwks.json` over HTTPS (or through `fetcher`, such
  * as a service binding). It never follows a redirect, so the key set comes only from the issuer's
@@ -143,12 +146,29 @@ export type FetchLike = (
  * other non-200 answer, a body that is not JSON, or an `Age` or `Kilo-Key-Set-Oldest-Age` header
  * that is not whole non-negative seconds. Its detail names only the status. No HTTP cache sits in
  * between (design 5.7).
+ *
+ * Without `fetcher`, every call for one issuer URL in this isolate returns the same source while
+ * the global `fetch` stays the same function, so verifiers built from it share one key-set cache.
+ * A replaced global `fetch` (a test stub) starts a fresh source; a given `fetcher` always gets its
+ * own source.
  */
-export function httpJwksSource(
-  issuer: string,
-  fetcher: FetchLike = (url, init) => fetch(url, init)
-): JwksSource {
+export function httpJwksSource(issuer: string, fetcher?: FetchLike): JwksSource {
   const url = `${issuer.replace(/\/+$/, '')}${JWKS_PATH}`;
+  if (fetcher !== undefined) return fetchJwksSource(url, fetcher);
+  let byUrl = defaultSources.get(fetch);
+  if (byUrl === undefined) {
+    byUrl = new Map();
+    defaultSources.set(fetch, byUrl);
+  }
+  let source = byUrl.get(url);
+  if (source === undefined) {
+    source = fetchJwksSource(url, (target, init) => fetch(target, init));
+    byUrl.set(url, source);
+  }
+  return source;
+}
+
+function fetchJwksSource(url: string, fetcher: FetchLike): JwksSource {
   return async signal => {
     const response = await fetcher(url, {
       signal,

@@ -330,13 +330,26 @@ describe('the installed Bouncer auth with the real transport', () => {
   });
 
   it('does not send an outbox delivery while its token is not held yet, and lets the outbox retry', async () => {
-    await expect(deliverUsageEventWireBody({ requestId: 'r-3' })).resolves.toEqual({
-      delivered: false,
-      permanent: false,
-      status: null,
-      error: 'sts_token_unavailable',
+    const stsAnswers = mockFetch.getMockImplementation();
+    if (stsAnswers === undefined) throw new Error('no fetch stand-in');
+    const releaseMint = Promise.withResolvers<void>();
+    mockFetch.mockImplementation(async (input, init) => {
+      if (urlOf(input) === `${STS_ISSUERS.production}/v1/token`) {
+        await releaseMint.promise;
+      }
+      return await stsAnswers(input, init);
     });
-    expectNoBouncerSend();
+    try {
+      await expect(deliverUsageEventWireBody({ requestId: 'r-3' })).resolves.toEqual({
+        delivered: false,
+        permanent: false,
+        status: null,
+        error: 'sts_token_unavailable',
+      });
+      expectNoBouncerSend();
+    } finally {
+      releaseMint.resolve();
+    }
   });
 
   it('never presents its identity to the STS of another environment', async () => {
@@ -486,7 +499,7 @@ describe('connectBouncerSts', () => {
     expect(stsFetch).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(100);
     expect(stsFetch).toHaveBeenCalledTimes(3);
-    // A read that joined another's attempt checks for its answer on its own poll timer.
+    // A read that joined another's attempt wakes when its answer lands (Node keeps the promise).
     await jest.advanceTimersByTimeAsync(1_000);
     await expect(Promise.all(reads)).resolves.toEqual(['sts-token', 'sts-token', 'sts-token']);
     await expect(connected.exchangeReady()).resolves.toBe(true);
@@ -570,6 +583,28 @@ describe('connectBouncerSts', () => {
     expect(stsFetch).toHaveBeenCalledTimes(1);
     expect(mint).toHaveBeenCalledWith(true);
     await expect(connected.exchangeReady()).resolves.toBe(true);
+  });
+
+  it('sends a cold mint without waiting out a batch window', async () => {
+    jest.useFakeTimers();
+    const { connected, stsFetch } = connection({ held: { value: true } });
+    const token = connected.tokens.get(DECIDE, ctx);
+    // Half the general client's 10 ms batch window: a single-audience client never waits it out.
+    await jest.advanceTimersByTimeAsync(5);
+    expect(stsFetch).toHaveBeenCalledTimes(1);
+    await expect(token).resolves.toBe('sts-token');
+  });
+
+  it('still sends concurrent first reads of every scope in one attempt, once their run ends', async () => {
+    jest.useFakeTimers();
+    const { connected, identity, stsFetch } = connection({ held: { value: true } });
+    const reads = (['bouncer:decide', 'bouncer:usage.write'] as const).map(scope =>
+      connected.tokens.get({ audience: 'bouncer', scope }, ctx)
+    );
+    await jest.advanceTimersByTimeAsync(5);
+    await expect(Promise.all(reads)).resolves.toEqual(['sts-token', 'sts-token']);
+    expect(identity).toHaveBeenCalledTimes(1);
+    expect(stsFetch).toHaveBeenCalledTimes(2);
   });
 
   it('mints at once when the exchanged token was already held', async () => {

@@ -12,6 +12,7 @@ import {
   OPEN_ATTEMPT_STALE_MS,
   POLL_MAX_MS,
   POLL_START_MS,
+  RENEW_COALESCE_WINDOW_MS,
   createServiceTokens,
   type MintTransport,
 } from '../src/client';
@@ -21,6 +22,9 @@ const ATTEMPT_TIMEOUT_MS = 10_000;
 const START = Date.UTC(2026, 10, 26, 12, 0, 0);
 const WEB = { audience: 'web', scope: 'web:sts.canary' };
 const INGEST = { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' };
+const O11Y = { audience: 'o11y', scope: 'o11y:sts.canary' };
+/** A 300 s token renews at 240 s; this is past its coalescing point, before its own renewal. */
+const NEAR_RENEWAL_MS = 240_000 - RENEW_COALESCE_WINDOW_MS + 10_000;
 
 type Answer = (request: MintRequest) => MintResult | Promise<MintResult>;
 
@@ -693,7 +697,191 @@ describe('getHeld', () => {
   });
 });
 
+describe('batch window', () => {
+  it('with a zero window, sends once the synchronous run ends, sharing the call with its reads', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = createServiceTokens(transport, {
+      attemptTimeoutMs: ATTEMPT_TIMEOUT_MS,
+      batchWindowMs: 0,
+    });
+
+    const reads = Promise.all([tokens.get(WEB), tokens.get(INGEST)]);
+    expect(transport).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests).toEqual([{ tokens: [WEB, INGEST] }]);
+    expect(await settle(reads, POLL_START_MS)).toEqual([
+      'web:sts.canary#1',
+      'usage-ingest:sts.canary#1',
+    ]);
+
+    // A read of a later run opens its own call at once.
+    const later = tokens.get(O11Y);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(requests).toEqual([{ tokens: [WEB, INGEST] }, { tokens: [O11Y] }]);
+    expect(await later).toBe('o11y:sts.canary#2');
+  });
+
+  it('keeps the default window: a read has not reached STS before it ends', async () => {
+    const { transport } = scripted(issueAll());
+    const read = client(transport).get(WEB);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS - 1);
+    expect(transport).not.toHaveBeenCalled();
+    expect(await settle(read)).toBe('web:sts.canary#1');
+  });
+});
+
+describe('coalesced renewals', () => {
+  it('renews a read token due within the window in the free slot of another call', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    await vi.advanceTimersByTimeAsync(NEAR_RENEWAL_MS);
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#2');
+    expect(requests).toEqual([{ tokens: [WEB] }, { tokens: [INGEST, WEB] }]);
+    expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
+
+    // Past the old token's renewal point: the coalesced token is fresh, so no call of its own.
+    await vi.advanceTimersByTimeAsync(240_000 - NEAR_RENEWAL_MS + 1_000);
+    expect(await tokens.get(WEB)).toBe('web:sts.canary#2');
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('leaves a token before the window to its own renewal', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    await vi.advanceTimersByTimeAsync(240_000 - RENEW_COALESCE_WINDOW_MS - 10_000);
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#2');
+    expect(requests).toEqual([{ tokens: [WEB] }, { tokens: [INGEST] }]);
+  });
+
+  it('renews a token no read used since its last mint at most once more', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    // WEB rides along with INGEST's first mint; no read takes the new WEB token after that.
+    await vi.advanceTimersByTimeAsync(NEAR_RENEWAL_MS);
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#2');
+
+    // Both are near renewal again; only INGEST, read since its mint, rides along with O11Y.
+    await vi.advanceTimersByTimeAsync(NEAR_RENEWAL_MS);
+    expect(await settle(tokens.get(O11Y))).toBe('o11y:sts.canary#3');
+    expect(requests).toEqual([
+      { tokens: [WEB] },
+      { tokens: [INGEST, WEB] },
+      { tokens: [O11Y, INGEST] },
+    ]);
+  });
+
+  it('never adds a call, a ninth token, or a second token of one audience', async () => {
+    const { transport, requests } = scripted(issueAll());
+    const tokens = client(transport);
+    const held = Array.from({ length: 9 }, (_, index) => ({
+      audience: `svc-${index}`,
+      scope: `svc-${index}:read`,
+    }));
+    await settle(Promise.all(held.map(target => tokens.get(target))));
+    expect(requests.map(request => request.tokens.length)).toEqual([8, 1]);
+
+    await vi.advanceTimersByTimeAsync(NEAR_RENEWAL_MS);
+    const write = { audience: 'svc-0', scope: 'svc-0:write' };
+    expect(await settle(tokens.get(write))).toMatch(/^svc-0:write#/);
+    expect(requests).toHaveLength(3);
+    const coalesced = requests[2].tokens;
+    expect(coalesced).toHaveLength(8);
+    expect(coalesced[0]).toEqual(write);
+    expect(new Set(coalesced.map(token => token.audience)).size).toBe(8);
+    expect(coalesced).not.toContainEqual(held[0]);
+  });
+
+  it('keeps serving the held token when the call it rode along with fails', async () => {
+    const { transport, requests } = scripted(issueAll(), unavailable);
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    await vi.advanceTimersByTimeAsync(NEAR_RENEWAL_MS);
+    expect((await settleError(tokens.get(INGEST))).reason).toBe('unavailable');
+    expect(requests).toEqual([{ tokens: [WEB] }, { tokens: [INGEST, WEB] }]);
+    expect(await tokens.get(WEB)).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the held token when STS denies it in the call it rode along with', async () => {
+    const issue = issueAll();
+    const { transport } = scripted(issue, request => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) =>
+        audience === 'web'
+          ? { status: 'denied', audience, scope, reason: 'audience_not_allowed' }
+          : {
+              status: 'issued',
+              audience,
+              scope,
+              token: `${scope}-token`,
+              jti: `jti-${audience}`,
+              expiresAt: Math.floor(Date.now() / 1000) + 300,
+            }
+      ),
+    }));
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    await vi.advanceTimersByTimeAsync(NEAR_RENEWAL_MS);
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary-token');
+    expect(await settleError(tokens.get(WEB))).toMatchObject({
+      reason: 'denied',
+      deniedReason: 'audience_not_allowed',
+    });
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('waiting reads', () => {
+  /** Two concurrent cold reads of WEB; the second joins the attempt the first one owns. */
+  function concurrentReads(notifyWaiters: boolean) {
+    const answer = issueAll();
+    // STS answers past the joined read's first poll (25 ms) and before its second (75 ms).
+    const { transport } = scripted(async request => {
+      const delay = Promise.withResolvers<void>();
+      setTimeout(delay.resolve, POLL_START_MS);
+      await delay.promise;
+      return answer(request);
+    });
+    const tokens = createServiceTokens(transport, {
+      attemptTimeoutMs: ATTEMPT_TIMEOUT_MS,
+      notifyWaiters,
+    });
+    const settled: { owner: string | null; joined: string | null } = { owner: null, joined: null };
+    void tokens.get(WEB).then(token => {
+      settled.owner = token;
+    });
+    void tokens.get(WEB).then(token => {
+      settled.joined = token;
+    });
+    return { transport, settled };
+  }
+  const ANSWERED_MS = MINT_BATCH_WINDOW_MS + POLL_START_MS + 1;
+
+  it('with notifyWaiters, a read that joined another read’s attempt wakes when the answer lands', async () => {
+    const { transport, settled } = concurrentReads(true);
+    await vi.advanceTimersByTimeAsync(ANSWERED_MS);
+    expect(settled).toEqual({ owner: 'web:sts.canary#1', joined: 'web:sts.canary#1' });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('without notifyWaiters, that read sees the answer only on its next poll', async () => {
+    const { transport, settled } = concurrentReads(false);
+    await vi.advanceTimersByTimeAsync(ANSWERED_MS);
+    expect(settled).toEqual({ owner: 'web:sts.canary#1', joined: null });
+    // Its second poll ends 25 + 50 ms after it began.
+    await vi.advanceTimersByTimeAsync(POLL_START_MS * 3 - ANSWERED_MS + 1);
+    expect(settled.joined).toBe('web:sts.canary#1');
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
   it('a read that waits on a slow attempt polls from 25 ms, doubling up to 250 ms', async () => {
     const answered = Promise.withResolvers<void>();
     const answer = issueAll();

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { CLOUDFLARE_FETCH_TIMEOUT_MS, DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX } from '../constants';
+import { fetchWithTimeout } from '../fetch-timeout';
 
 /** https://developers.cloudflare.com/api/ */
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
@@ -205,14 +206,18 @@ async function cloudflareFetch(
   const headers = new Headers({ authorization: `Bearer ${credential}` });
   if (init.body !== undefined) headers.set('content-type', 'application/json');
   try {
-    return await fetch(`${CLOUDFLARE_API_BASE}${path}`, {
-      method: init.method,
-      headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      // A redirected API call is not the call STS signed for: answer it as the response it is.
-      redirect: 'manual',
-      signal: AbortSignal.timeout(CLOUDFLARE_FETCH_TIMEOUT_MS),
-    });
+    return await fetchWithTimeout(
+      fetch,
+      `${CLOUDFLARE_API_BASE}${path}`,
+      {
+        method: init.method,
+        headers,
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        // A redirected API call is not the call STS signed for: answer it as the response it is.
+        redirect: 'manual',
+      },
+      CLOUDFLARE_FETCH_TIMEOUT_MS
+    );
   } catch (error) {
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
     throw new CloudflareTransportError(

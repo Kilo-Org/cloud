@@ -13,7 +13,12 @@ import {
   type BundleRequest,
   type IdentityTokenSource,
 } from '@kilocode/sts-contracts';
-import { FIRST_LOAD_DEADLINE_MS, createSecrets, type BundleAnswer } from './client';
+import {
+  FIRST_LOAD_DEADLINE_MS,
+  createSecrets,
+  type BundleAnswer,
+  type BundleTransport,
+} from './client';
 import type { Secrets } from './types';
 
 /**
@@ -53,7 +58,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   const fetchFn = options.fetch ?? fetch;
   const identity = options.getIdentityToken;
 
-  return createSecrets(async request => {
+  const transport: BundleTransport = async request => {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
     const token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
     if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
@@ -81,7 +86,9 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       },
       secondRefusalPendingOnDrop: true,
     });
-  });
+  };
+  // Node and Vercel keep a promise alive across requests, so a waiting read wakes on the answer.
+  return createSecrets(transport, { notifyWaiters: true });
 }
 
 async function postBundle(

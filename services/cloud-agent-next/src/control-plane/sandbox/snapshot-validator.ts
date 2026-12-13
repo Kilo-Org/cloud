@@ -89,9 +89,12 @@ type ValidatorOwners = {
   };
   wrapper: {
     /** The hash of the credential a wrapper hello must present. */
-    credentialHash(): Promise<string | undefined>;
-    /** That hash as a storage entry, so it is written in one put with other keys. */
-    credentialHashEntry(hash: string): Record<string, string>;
+    expected(): Promise<string | undefined>;
+    /**
+     * Makes a hello with the credential of this hash acceptable, as a storage entry, so it is
+     * written in one put with other keys.
+     */
+    expect(hash: string): Record<string, string>;
     /** Whether any socket is open on this sandbox. */
     socketsOpen(): boolean;
   };
@@ -122,9 +125,9 @@ export async function initializeValidator(
       ) {
         throw new Error('Snapshot validator allocation changed');
       }
-      if ((await owners.wrapper.credentialHash()) === parsed.credentialHash) return;
+      if ((await owners.wrapper.expected()) === parsed.credentialHash) return;
       if (owners.wrapper.socketsOpen()) throw new Error('Snapshot validator already connected');
-      await storage.put(owners.wrapper.credentialHashEntry(parsed.credentialHash));
+      await storage.put(owners.wrapper.expect(parsed.credentialHash));
       return;
     }
     if (
@@ -140,7 +143,7 @@ export async function initializeValidator(
       await owners.allocation.adopt(adopted.state);
       await storage.put({
         ...snapshotValidatorRefEntry(parsed.allocation.providerRef),
-        ...owners.wrapper.credentialHashEntry(parsed.credentialHash),
+        ...owners.wrapper.expect(parsed.credentialHash),
       });
     });
     owners.provider.use(adopted.pin);

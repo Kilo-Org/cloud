@@ -659,6 +659,8 @@ import { readSentryIdentity, sentryIdentityFromBilling } from '../../sentry-iden
 const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
 const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
+/** The newest wrapper connection and its ordinal, which counts up for the life of the sandbox. */
+const RUNTIME_PROXY_CONNECTION_KEY = 'runtime_proxy_connection';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
 const wrapperSocketAttachmentSchema = z.object({
   credential: z.string().nullable(),
@@ -1064,8 +1066,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
       capturesWorkspace: (socket: WebSocket) => this.workspaceCaptureCapable(socket),
       dispatch: (frame: ControlPlaneWrapperFrame, expectedAllocationId?: string) =>
         this.dispatchToWrapper(frame, expectedAllocationId),
-      credentialHash: () => this.ctx.storage.get<string>(CREDENTIAL_HASH_KEY),
-      credentialHashEntry: (hash: string) => ({ [CREDENTIAL_HASH_KEY]: hash }),
+      expected: () => this.ctx.storage.get<string>(CREDENTIAL_HASH_KEY),
+      expect: (hash: string) => ({ [CREDENTIAL_HASH_KEY]: hash }),
+      accepts: (credential: string) => this.acceptsWrapperCredential(credential),
       socketsOpen: () => this.ctx.getWebSockets().length > 0,
     },
     pending: createPendingRequests(
@@ -6104,7 +6107,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const stamp =
       this.env.RUNTIME_HANDLE_ISSUER === 'uts'
         ? this.ctx.storage.kv.get<{ connectionId: string; ordinal: number }>(
-            'runtime_proxy_connection'
+            RUNTIME_PROXY_CONNECTION_KEY
           )
         : undefined;
     return {
@@ -6360,7 +6363,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           // Preflight failures must not pin a harness or mark this sandbox as legacy v1.
           await this.ctx.storage.put({
             [RUNTIME_HARNESS_KEY]: harness,
-            [CREDENTIAL_HASH_KEY]: await hashSandboxCredential(credential),
+            ...this.owners.wrapper.expect(await hashSandboxCredential(credential)),
           });
           if (providerSupports(pin.provider, 'meteredBilling')) {
             billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
@@ -6765,7 +6768,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (readWorkspaceSpec(this.db)?.harness === 'kilo2') return 'kilo2';
     const stored = await this.storedRuntimeHarness();
     if (stored !== undefined) return stored;
-    return (await this.ctx.storage.get(CREDENTIAL_HASH_KEY)) === undefined
+    return (await this.owners.wrapper.expected()) === undefined
       ? newSandboxHarness(this.env, provider, cohort)
       : 'kilo';
   }
@@ -7850,8 +7853,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
     const connectionId = crypto.randomUUID();
     if (this.env.RUNTIME_HANDLE_ISSUER === 'uts') {
-      const previous = this.ctx.storage.kv.get<{ ordinal: number }>('runtime_proxy_connection');
-      this.ctx.storage.kv.put('runtime_proxy_connection', {
+      const previous = this.ctx.storage.kv.get<{ ordinal: number }>(RUNTIME_PROXY_CONNECTION_KEY);
+      this.ctx.storage.kv.put(RUNTIME_PROXY_CONNECTION_KEY, {
         connectionId,
         ordinal: (previous?.ordinal ?? 0) + 1,
       });
@@ -8538,15 +8541,24 @@ export class SandboxControlV2 extends DurableObject<Env> {
       return reject('allocation_mismatch');
     }
     if (credential === null) return reject('missing_credential');
-    const storedHash = await this.ctx.storage.get<string>(CREDENTIAL_HASH_KEY);
-    if (typeof storedHash !== 'string' || storedHash.length === 0) {
+    const verdict = await this.owners.wrapper.accepts(credential);
+    if (verdict === 'missing_credential_hash')
       return reject('missing_credential_hash', { credentialHashPresent: false });
-    }
-    if (!(await sandboxCredentialMatchesHash(credential, storedHash))) {
+    if (verdict === 'credential_mismatch')
       return reject('credential_mismatch', { credentialHashPresent: true });
-    }
     logControlDiagnostic(diagnosticEvent, { ...admission, accepted: true, reason: 'accepted' });
     return true;
+  }
+
+  /** Whether a wrapper hello may present `credential`, or why not. */
+  private async acceptsWrapperCredential(
+    credential: string
+  ): Promise<'accepted' | 'missing_credential_hash' | 'credential_mismatch'> {
+    const storedHash = await this.ctx.storage.get<string>(CREDENTIAL_HASH_KEY);
+    if (typeof storedHash !== 'string' || storedHash.length === 0) return 'missing_credential_hash';
+    return (await sandboxCredentialMatchesHash(credential, storedHash))
+      ? 'accepted'
+      : 'credential_mismatch';
   }
 
   private sendFrame(ws: WebSocket, frame: ControlPlaneWrapperFrame): void {

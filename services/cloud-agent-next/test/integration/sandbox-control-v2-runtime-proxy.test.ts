@@ -9,10 +9,8 @@ import {
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordSessionIngestRuntimeParent } from '../../src/session-ingest-runtime-token.js';
-import {
-  SandboxControlV2,
-  type ControlPlaneSessionPeer,
-} from '../../src/control-plane/sandbox/sandbox-do.js';
+import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { ControlPlaneSessionPeer } from '../../src/control-plane/sandbox/session-peers.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import {
   parseSessionMetadata,

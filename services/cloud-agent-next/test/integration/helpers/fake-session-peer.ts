@@ -1,8 +1,8 @@
+import type { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import type {
-  SandboxControlV2,
   ControlPlaneSessionPeer,
   ControlRuntimeCredentialProxyFence,
-} from '../../../src/control-plane/sandbox/sandbox-do.js';
+} from '../../../src/control-plane/sandbox/session-peers.js';
 import {
   createRuntimeProxyGrant,
   issueRuntimeCredentialProxyHandle,

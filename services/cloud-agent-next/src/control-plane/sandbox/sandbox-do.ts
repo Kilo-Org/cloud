@@ -126,14 +126,10 @@ import {
 } from './command-failure-note.js';
 import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import {
-  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
-  codeReviewPublicationResultSchema,
-  gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
-  reviewPublicationRecoveryProviderSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
-import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
+import { withTimeout } from '@kilocode/worker-utils';
 import { logRuntimeProxyReceipt } from '../../runtime-credential-proxy-receipt.js';
 import {
   clearNativeBillingAdmissionDeadline,
@@ -159,7 +155,6 @@ import { NATIVE_WAKEUP_DENIALS } from '../../shared/control-plane-permission.js'
 import {
   CLOUD_WAKEUP_CAPABILITY,
   CLOUD_WAKEUP_HEADER,
-  type CloudWakeupCommand,
   type CloudWakeupReply,
 } from '../../shared/cloud-wakeup.js';
 import { createSandboxWakeupPolicy, wakeupEligibility } from './wakeup-policy.js';
@@ -239,12 +234,7 @@ import {
   providerUsesOutboundCredentialProxy,
 } from '../../shared/sandbox-provider.js';
 import { classifySandboxId, getManagedOutboundContainerId } from '../../sandbox-id.js';
-import { sessionDoName } from '../../session-identity.js';
-import {
-  bindWithinDeadline,
-  type HostedLeaseDecision,
-  type SessionSyncLeaseBindResult,
-} from '../../session-sync-hosted-lease.js';
+import type { SessionSyncLeaseBindResult } from '../../session-sync-hosted-lease.js';
 import { logger } from '../../logger.js';
 import type { PreviewTunnelDemandResult } from '../../preview-tunnel/tunnel-demand.js';
 import {
@@ -315,10 +305,7 @@ import {
   selectScopeHandleCandidates,
 } from './scope-handle-resolution.js';
 import { buildScopeGrantView, type ScopeGrantView } from './scope-view.js';
-import type {
-  RuntimeProxyGrantIssuance,
-  RuntimeProxyIssuance,
-} from '../../runtime-credential-proxy-rpc.js';
+import type { RuntimeProxyGrantIssuance } from '../../runtime-credential-proxy-rpc.js';
 import { readScopeGrantView } from './scope-view-store.js';
 import type { SessionAttachPayload } from '../../shared/sandbox-control-protocol.js';
 import { MCPServerConfigSchema } from '../../persistence/schemas.js';
@@ -357,7 +344,6 @@ import {
   controlPlaneReleasePayloadSchema,
   controlPlaneTerminalInputSchema,
   controlPlaneWorktreeCaptureInputSchema,
-  controlPlaneWorkspaceStoppedPayloadSchema,
   controlPlaneWrapperFrameSchema,
   type AttachmentSpec,
   type ControlPlaneAnswerPayload,
@@ -369,17 +355,13 @@ import {
   type ControlPlaneDeliverPayload,
   type ControlPlaneDeliverResult,
   type ControlPlaneDispatchResult,
-  type ControlPlaneEventsNotification,
   type ControlPlaneFailureReason,
   type ControlPlaneKiloRequestInput,
-  type ControlPlaneOutcome,
-  type ControlPlaneOutcomeDiagnostic,
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
   type SandboxPrepareCredentials,
   type SandboxPrepareSpec,
   type ControlPlaneRouteUpdate,
-  type ControlPlaneRouteNotification,
   type ControlPlaneRouteView,
   type ControlPlaneSessionCredentialsPayload,
   type ControlPlaneSessionRefPayload,
@@ -396,17 +378,13 @@ import {
   controlPlaneWorktreeGitInputSchema,
   type ControlPlaneWorktreeGitInput,
 } from '../../shared/worktree-git-operations.js';
-import {
-  CONTROL_PLANE_TIMERS,
-  resolveControlPlaneTimers,
-} from '../../shared/control-plane-timers.js';
+import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
 import {
   controlPlaneSandboxSelectionSchema,
   type ControlPlanePrepareInputWithSelection,
   type ControlPlaneSandboxSelection,
 } from '../session/sandbox-selection.js';
 import { agentSandboxProviderSchema, type AgentSandboxProvider, type Env } from '../../types.js';
-import { sandboxSessionPeerNamespace } from '../peer-bindings.js';
 import {
   OrganizationAccessRevokedError,
   OrganizationMembershipUnavailableError,
@@ -455,7 +433,6 @@ import {
   routeView,
   writeRoute,
   type RouteContext,
-  type RouteDatabase,
   type RouteGrantIssue,
   type RoutePreparationProgress,
   type RouteRecord,
@@ -548,6 +525,13 @@ import {
   worktreeDeletionStarted,
   type ControlPlaneWorktreeDeletionInput,
 } from './worktree-deletion.js';
+import {
+  createSessionPeers,
+  resolveSessionPeer,
+  type CloudAgentMcpGrant,
+  type ControlPlaneSessionPeer,
+  type ControlRuntimeCredentialProxyFence,
+} from './session-peers.js';
 import { createStatusSockets, openStatusSocket, readStatusSnapshot } from './status-sockets.js';
 import {
   readObservedRuntimeVersions,
@@ -564,11 +548,6 @@ import {
   SandboxRuntimeVersionSchema,
   type SandboxStatusSnapshot,
 } from '../../shared/sandbox-status.js';
-import {
-  createSandboxNotificationDispatcher,
-  type SandboxNotification,
-  type WorkspaceArtifactsChanged,
-} from './notifications.js';
 import {
   clearWorkspaceArtifactsForDeletion,
   commitArtifact,
@@ -648,7 +627,7 @@ import {
   worktreeSubscriberKey,
   type SharedWorktreeChangesInput,
 } from './worktree-changes.js';
-import { serveHistoryPage, serveRecentHistory, type HistoryPageSession } from './history-pages.js';
+import { serveHistoryPage, serveRecentHistory } from './history-pages.js';
 import { createWorkspaceHistoryReader, readWorkspaceHistorySessions } from './workspace-history.js';
 import { getPgDb } from '../../db/pg.js';
 import { serveTransferGrant } from './transfer-grants.js';
@@ -659,7 +638,6 @@ import type {
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
 import type { WorktreeChangeStates } from '../session/worktree-changes.js';
-import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
 import type { WorktreeChangesContext } from '../../sandbox-session/worktree-changes.js';
 import { matchesActiveEgressPolicy } from '../../sandbox-control/egress-policy.js';
 import { ByocVercelProviderError } from '../../byoc/vercel-provider.js';
@@ -689,16 +667,6 @@ const GENERATION_KEY = 'control_plane_generation';
 const GENERATION = 2;
 const CREDENTIAL_HASH_KEY = 'wrapper_credential_hash';
 const RUNTIME_HARNESS_KEY = 'runtime_harness';
-const OWNER_KEY = 'control_plane_owner';
-const PENDING_WORKSPACE_STOP_PREFIX = 'control_plane_pending_workspace_stop/';
-
-const pendingWorkspaceStopRecordSchema = z.object({
-  payload: controlPlaneWorkspaceStoppedPayloadSchema,
-  dueAt: z.number().int().nonnegative(),
-});
-
-type PendingWorkspaceStopRecord = z.infer<typeof pendingWorkspaceStopRecordSchema>;
-
 const wrapperSocketAttachmentSchema = z.object({
   credential: z.string().nullable(),
   helloDeadlineAt: z.number().finite().nonnegative().optional(),
@@ -732,11 +700,6 @@ const WRAPPER_BILLING_CHECK_MS = 30_000;
 
 function runtimeHarnessField(runtimeHarness: RuntimeHarness | undefined) {
   return runtimeHarness === undefined ? {} : { runtimeHarness };
-}
-
-async function readStoredOwner(storage: DurableObjectStorage): Promise<string | null> {
-  const stored = await storage.get<string>(OWNER_KEY);
-  return typeof stored === 'string' && stored.length > 0 ? stored : null;
 }
 
 /** Separates an old wrapper from a decrypt/parse failure; both fail the attempt. */
@@ -837,554 +800,8 @@ function materializationStage(error: unknown): PrepareFrameMaterializationStage 
   return 'frame_materialization_failed';
 }
 
-/**
- * The Sandbox DO -> Session DO notification surface (spec §10). The V2 Session
- * DO is B4, so the production factory resolves a stub only when the test-only
- * binding exists; tests inject a fake peer instead.
- */
-export type CloudAgentMcpGrant = { url: string; token: string; expiresAt: number };
-
-export type ControlPlaneSessionPeer = HistoryPageSession & {
-  changeWakeup?(
-    command: CloudWakeupCommand,
-    scope: {
-      sandboxId: string;
-      kiloSessionId: string;
-      directory: string;
-      capability: 'snapshot' | 'stay-awake';
-    }
-  ): Promise<CloudWakeupReply>;
-  onRoute(update: ControlPlaneRouteNotification): Promise<void>;
-  /**
-   * Binds Session Sync's hosted producer lease to the connected runtime incarnation, so a
-   * recreation or wrapper restart fences writes the previous wrapper already had admitted.
-   */
-  ensureHostedLease(input: SessionSyncIncarnation): Promise<HostedLeaseDecision>;
-  /** The whole workspace stopped during preparation; settle this chat. */
-  onWorkspaceStopped(payload: ControlPlaneWorkspaceStoppedPayload): Promise<void>;
-  /** A wrapper restart replaced the ready attempt; makes the new attempt current first. */
-  onRestartedAttempt(input: {
-    lostAttemptId: string;
-    view: ControlPlaneRouteView;
-    stopEpoch: number;
-  }): Promise<void>;
-  onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
-  /**
-   * Settles one outcome. The first argument is the merge-base outcome shape,
-   * byte-for-byte; the optional second argument carries the bounded native
-   * subtype and is ignored by a Session DO from the merge base.
-   */
-  onOutcome(
-    outcome: ControlPlaneOutcome,
-    diagnostic?: ControlPlaneOutcomeDiagnostic
-  ): Promise<void>;
-  /** False when the session no longer reads the worktree, so it is not notified again. */
-  onWorktreeChangesReady(notification: WorktreeChangesReady): Promise<boolean>;
-  onWorkspaceArtifactsChanged(notification: WorkspaceArtifactsChanged): Promise<void>;
-  /**
-   * R1: the Session DO owns the grant and mints the runtime credential proxy
-   * handle. The Sandbox DO passes its own allocation fence so the Session DO
-   * never calls back into this DO's queue.
-   */
-  issueRuntimeCredentialProxyGrant(
-    fence: ControlRuntimeCredentialProxyFence,
-    /** The route attempt the handle is for; the Session DO admits no attempt a Stop retired. */
-    issuance?: RuntimeProxyIssuance
-  ): Promise<RuntimeProxyGrantIssuance>;
-  /**
-   * Renews this member's own backing token without matching the caller's handle
-   * against its stored grant; the Sandbox DO has already authorized the scope.
-   * The member self-validates the expected scope and returns null on mismatch.
-   */
-  issueRuntimeProxyBackingToken(input: {
-    sandboxId: string;
-    directory: string;
-    kiloSessionId: string;
-    destination?: RuntimeTokenDestination;
-    /** How this Sandbox verified the presented handle; omitting it keeps the legacy path. */
-    issuer?: 'legacy' | 'uts';
-  }): Promise<ScopeBackingAnswer>;
-  /**
-   * The member's live delegation expiry in milliseconds, or null when this
-   * Session DO cannot serve the scope. Used to pick a proactive handoff issuer
-   * whose delegation outlives the canonical handle; only reads durable state, it
-   * does not renew or mint.
-   */
-  getRuntimeProxyDelegationExpiresAt(input: {
-    sandboxId: string;
-    directory: string;
-    kiloSessionId: string;
-  }): Promise<number | null>;
-};
-
-/** Spec §10: the runtime credential proxy fence returned to the Worker. */
-export type ControlRuntimeCredentialProxyFence = {
-  plane: 'control';
-  allocationId: string;
-  providerInstanceId: string;
-  connectionId: string;
-  connectionOrdinal?: number;
-  wrapperInstanceId: string;
-};
-
 const READY_RUNTIME_RETRY_KEY = 'ready_runtime_handle_retry';
 const READY_RUNTIME_RETRY_MS = 1_000;
-/**
- * One chat's Session Sync lease bind on the `hello` path. It is short because the hello never
- * waits for Session Sync to become healthy: a chat that misses the window stays fenced and its
- * next upload authorization retries the bind.
- */
-const SESSION_SYNC_LEASE_BIND_MS = 3_000;
-/**
- * The Sandbox DO's strictly monotonic incarnation counter. Every distinct
- * `(allocationId, wrapperId)` pair takes the next sequence, so the Session DO can refuse a
- * resumed caller from an older incarnation without calling Session Sync.
- */
-const SESSION_SYNC_INCARNATION_KEY = 'session_sync_incarnation';
-/** The only session ids this DO accepts for a cross-DO lease bind. */
-const SESSION_SYNC_SESSION_ID = /^workspace_[a-f0-9-]{36}$/;
-type SessionSyncIncarnation = {
-  allocationID: string;
-  wrapperInstanceID: string;
-  incarnationSeq: number;
-};
-
-/** What the session peers read besides storage. Each is read when it is used. */
-type SessionPeerReads = {
-  timers(): SandboxTimers;
-  allocation(): Promise<AllocationState>;
-  /** The chat's Session DO, or null when this Worker has no binding for it. */
-  peerFor(
-    ownerId: string,
-    sessionId: string,
-    options?: DurableObjectNamespaceGetDurableObjectOptions
-  ): ControlPlaneSessionPeer | null;
-};
-
-/**
- * How this sandbox reaches its chats' Session DOs: the owner that names them, notifications and
- * their retries, workspace stops replayed until a chat acknowledges them, and Session Sync lease
- * binds for the connected runtime incarnation.
- */
-function createSessionPeers(
-  ctx: Pick<DurableObjectState, 'storage' | 'waitUntil'>,
-  db: RouteDatabase,
-  sandboxId: string,
-  reads: SessionPeerReads
-) {
-  const storage = ctx.storage;
-
-  function pendingWorkspaceStopKey(sessionId: string): string {
-    return `${PENDING_WORKSPACE_STOP_PREFIX}${sessionId}`;
-  }
-
-  function workspaceStopRetryMs(): number {
-    return Math.max(1, reads.timers().sessionNotifyDeadlineMs);
-  }
-
-  function rememberPendingWorkspaceStop(
-    sessionId: string,
-    payload: ControlPlaneWorkspaceStoppedPayload
-  ): void {
-    storage.kv.put(pendingWorkspaceStopKey(sessionId), {
-      payload,
-      dueAt: Date.now() + workspaceStopRetryMs(),
-    } satisfies PendingWorkspaceStopRecord);
-  }
-
-  function ackPendingWorkspaceStop(
-    sessionId: string,
-    payload: ControlPlaneWorkspaceStoppedPayload
-  ): void {
-    const key = pendingWorkspaceStopKey(sessionId);
-    const stored = pendingWorkspaceStopRecordSchema.safeParse(storage.kv.get<unknown>(key));
-    if (!stored.success) return;
-    if (
-      stored.data.payload.stopEpoch !== payload.stopEpoch ||
-      stored.data.payload.attemptId !== payload.attemptId
-    ) {
-      return;
-    }
-    storage.kv.delete(key);
-  }
-
-  function pendingWorkspaceStops(): Array<{
-    key: string;
-    sessionId: string;
-    record: PendingWorkspaceStopRecord;
-  }> {
-    const entries: Array<{ key: string; sessionId: string; record: PendingWorkspaceStopRecord }> =
-      [];
-    const invalidKeys: string[] = [];
-    for (const [key, value] of storage.kv.list<unknown>({
-      prefix: PENDING_WORKSPACE_STOP_PREFIX,
-    })) {
-      const stored = pendingWorkspaceStopRecordSchema.safeParse(value);
-      if (!stored.success) {
-        invalidKeys.push(key);
-        continue;
-      }
-      entries.push({
-        key,
-        sessionId: key.slice(PENDING_WORKSPACE_STOP_PREFIX.length),
-        record: stored.data,
-      });
-    }
-    for (const key of invalidKeys) storage.kv.delete(key);
-    return entries;
-  }
-
-  function redispatchPendingWorkspaceStops(now = Date.now()): void {
-    for (const entry of pendingWorkspaceStops()) {
-      if (entry.record.dueAt > now) continue;
-      notifications.enqueue(entry.sessionId, {
-        kind: 'workspace_stopped',
-        payload: entry.record.payload,
-      });
-      storage.kv.put(entry.key, {
-        payload: entry.record.payload,
-        dueAt: now + workspaceStopRetryMs(),
-      } satisfies PendingWorkspaceStopRecord);
-    }
-  }
-
-  function earliestPendingWorkspaceStopAt(): number | null {
-    let earliest: number | null = null;
-    for (const entry of pendingWorkspaceStops()) {
-      if (earliest === null || entry.record.dueAt < earliest) earliest = entry.record.dueAt;
-    }
-    return earliest;
-  }
-
-  function forwardEvents(
-    frame: Extract<ControlPlaneWrapperFrame, { type: 'session.events' }>,
-    current: boolean
-  ): void {
-    if (!current) return;
-    for (const event of frame.events) {
-      if (event.type !== 'error' || event.properties.fatal !== false) continue;
-      const reason = gitLabReviewRecoveryWarningSchema.safeParse(
-        event.properties.gitLabReviewRecoveryWarning
-      );
-      if (reason.success) {
-        const provider = reviewPublicationRecoveryProviderSchema.safeParse(
-          event.properties.reviewPublicationRecoveryProvider
-        );
-        logger
-          .withFields({
-            event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
-            reason: reason.data,
-          })
-          .warn('Review publication recovery warning');
-      }
-    }
-    const events = frame.events.filter(event => {
-      if (event.type !== CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT) return true;
-      logReviewPublicationResult(frame.sessionId, event.properties);
-      return false;
-    });
-    if (events.length === 0) return;
-    notifications.enqueue(frame.sessionId, {
-      kind: 'events',
-      payload: { events },
-    });
-  }
-
-  /**
-   * Logs one GitHub code-review publication decision. The wrapper's event is
-   * telemetry only: it is dropped before forwarding, so a review session never
-   * shows it, and its strict schema keeps free text and identifiers out. A
-   * rejected payload logs its own stable event, never the payload or reason.
-   */
-  function logReviewPublicationResult(
-    sessionId: string,
-    properties: Record<string, unknown>
-  ): void {
-    const result = codeReviewPublicationResultSchema.safeParse(properties);
-    if (!result.success) {
-      logger
-        .withFields({
-          event: 'code_review_github_publication_result_invalid',
-          sessionId,
-        })
-        .warn('GitHub review publication result rejected');
-      return;
-    }
-    const fields = {
-      event: 'code_review_github_publication_result',
-      sessionId,
-      signal: result.data.signal,
-      recovery: result.data.recovery,
-      ...(result.data.errorCode === undefined ? {} : { errorCode: result.data.errorCode }),
-    };
-    if (result.data.signal === 'verified') {
-      logger.withFields(fields).info('GitHub review publication verified');
-    } else {
-      logger.withFields(fields).warn('GitHub review publication not verified');
-    }
-  }
-
-  function forwardOutcome(
-    frame: Extract<ControlPlaneWrapperFrame, { type: 'session.outcome' }>,
-    current: boolean
-  ): void {
-    if (!current) return;
-    const { type: _type, ...outcome } = frame;
-    notifications.enqueue(outcome.sessionId, { kind: 'outcome', payload: outcome });
-  }
-
-  /**
-   * The ordered incarnation for the current allocation and wrapper. A new pair takes the next
-   * sequence and is persisted before any Session DO sees it; a reconnect of the same wrapper keeps
-   * the sequence, because it is the same runtime incarnation.
-   */
-  function sessionSyncIncarnation(state: AllocationState): SessionSyncIncarnation | null {
-    const { allocationId, wrapperId } = state;
-    if (allocationId === null || wrapperId === null) return null;
-    const stored = storage.kv.get<SessionSyncIncarnation>(SESSION_SYNC_INCARNATION_KEY);
-    if (
-      stored !== undefined &&
-      stored.allocationID === allocationId &&
-      stored.wrapperInstanceID === wrapperId
-    ) {
-      return stored;
-    }
-    const next: SessionSyncIncarnation = {
-      allocationID: allocationId,
-      wrapperInstanceID: wrapperId,
-      incarnationSeq: (stored?.incarnationSeq ?? 0) + 1,
-    };
-    storage.kv.put(SESSION_SYNC_INCARNATION_KEY, next);
-    return next;
-  }
-
-  /**
-   * Asks every chat in this sandbox to bind Session Sync's producer lease to the connected
-   * incarnation. A chat whose lease already matches answers without I/O; the first hello after a
-   * recreation or a wrapper restart commits the transition. A failed chat is recorded and does not
-   * stop the sandbox: its uploads stay fenced until a later route prepare or grant resolution
-   * retries through the same ordered bind.
-   */
-  async function ensureSessionSyncLeases(state: AllocationState): Promise<void> {
-    const incarnation = sessionSyncIncarnation(state);
-    if (incarnation === null) return;
-    const ownerId = await readStoredOwner(storage);
-    if (ownerId === null) return;
-    const routes = await listRoutes(db);
-    // One shared deadline for the whole hello: a multi-chat worktree binds its chats with
-    // bounded concurrency, and a slow Session Sync cannot delay readiness by one timeout per
-    // chat. A route not reached in time stays unbound and retries on its next upload.
-    const { skipped } = await bindWithinDeadline({
-      items: routes,
-      deadlineAt: Date.now() + SESSION_SYNC_LEASE_BIND_MS,
-      bind: (route, timeoutMs) =>
-        bindSessionLease(ownerId, route.sessionId, incarnation, timeoutMs),
-    });
-    if (skipped > 0) {
-      logger
-        .withFields({
-          logTag: 'session_sync_lease_bind_deadline',
-          allocationId: incarnation.allocationID,
-          skipped,
-          routeCount: routes.length,
-        })
-        .info('Session Sync lease binds left for later uploads after the hello deadline');
-    }
-  }
-
-  async function bindSessionLease(
-    ownerId: string,
-    sessionId: string,
-    incarnation: SessionSyncIncarnation,
-    timeoutMs = SESSION_SYNC_LEASE_BIND_MS
-  ): Promise<HostedLeaseDecision> {
-    const peer = reads.peerFor(ownerId, sessionId);
-    if (peer === null) return { kind: 'unavailable', code: 'peer_unavailable' };
-    try {
-      const decision = await withTimeout(
-        peer.ensureHostedLease(incarnation),
-        timeoutMs,
-        'Session Sync lease bind timed out'
-      );
-      if (decision.kind === 'unavailable') {
-        logger
-          .withFields({
-            logTag: 'session_sync_lease_advance_failed',
-            sessionId,
-            allocationId: incarnation.allocationID,
-            code: decision.code,
-          })
-          .warn('Session Sync lease bind failed; the next attempt retries');
-      }
-      return decision;
-    } catch (error) {
-      logger
-        .withFields({
-          logTag: 'session_sync_lease_advance_failed',
-          sessionId,
-          allocationId: incarnation.allocationID,
-          errorClass: error instanceof Error ? error.name : typeof error,
-        })
-        .warn('Session Sync lease bind failed; the next attempt retries');
-      return { kind: 'unavailable', code: 'bind_failed' };
-    }
-  }
-
-  /**
-   * Binds one chat's lease with the Sandbox DO's OWN current incarnation. The upload
-   * authorization asks for this when no lease is bound yet, so a paused caller can never name the
-   * incarnation that gets committed.
-   */
-  async function ensureSessionSyncLeaseForSession(
-    sessionId: string
-  ): Promise<SessionSyncLeaseBindResult> {
-    if (!SESSION_SYNC_SESSION_ID.test(sessionId)) return { kind: 'unavailable' };
-    const ownerId = await readStoredOwner(storage);
-    if (ownerId === null) return { kind: 'unavailable' };
-    const incarnation = sessionSyncIncarnation(await reads.allocation());
-    if (incarnation === null) return { kind: 'unavailable' };
-    const decision = await bindSessionLease(ownerId, sessionId, incarnation);
-    if (decision.kind === 'unavailable') return { kind: 'unavailable' };
-    if (decision.kind === 'stale_incarnation') return { kind: 'stale_incarnation' };
-    if (decision.kind === 'not_hosted') {
-      return {
-        kind: 'not_hosted',
-        allocationID: incarnation.allocationID,
-        wrapperInstanceID: incarnation.wrapperInstanceID,
-      };
-    }
-    return {
-      kind: 'bound',
-      allocationID: incarnation.allocationID,
-      wrapperInstanceID: incarnation.wrapperInstanceID,
-      producerEpoch: decision.producerEpoch,
-    };
-  }
-
-  async function notifySession(
-    sessionId: string,
-    notification: SandboxNotification,
-    deadlineAt: number,
-    signal: AbortSignal
-  ): Promise<void> {
-    // One owner per sandbox (B3 review 5), stored on first prepare/registration.
-    // The Session DO name is `ownerId:sessionId`, so resolve that stored owner
-    // here rather than the bare session id.
-    const ownerId = await readStoredOwner(storage);
-    if (Date.now() >= deadlineAt || signal.aborted) throw new Error('Notification expired');
-    if (ownerId === null) throw new Error('Notification owner unavailable');
-    const peer = reads.peerFor(ownerId, sessionId);
-    if (peer === null) throw new Error('Notification peer unavailable');
-    // A transcript batch carries the delivery identity its dispatcher pinned on
-    // the first send, so a retry is deduplicated by the Session DO receipt.
-    await withCallScope({ deadlineAt, signal }, async () => {
-      const target =
-        reads.peerFor(ownerId, sessionId, {
-          retry: stubRetryForDeadline(deadlineAt),
-        }) ?? peer;
-      switch (notification.kind) {
-        case 'events':
-          return target.onEvents(notification.payload);
-        case 'route':
-          return target.onRoute(notification.payload);
-        case 'outcome': {
-          // The first RPC argument is the merge-base outcome, byte-for-byte.
-          // The bounded subtype travels as the optional second argument, which
-          // a Session DO from the merge base ignores.
-          const { assistantUnknownSubtype, ...outcome } = notification.payload;
-          return assistantUnknownSubtype === undefined
-            ? target.onOutcome(outcome)
-            : target.onOutcome(outcome, { assistantUnknownSubtype });
-        }
-        case 'workspace_stopped':
-          return target.onWorkspaceStopped(notification.payload);
-        case 'worktree_changes':
-          return target.onWorktreeChangesReady(notification.payload).then(subscribed => {
-            // A deleted or moved session leaves; a later read subscribes it again.
-            if (subscribed === false) {
-              storage.kv.delete(worktreeSubscriberKey(notification.payload.worktreeId, sessionId));
-            }
-          });
-        case 'workspace_artifacts':
-          return target.onWorkspaceArtifactsChanged(notification.payload);
-      }
-    });
-  }
-
-  const notifications = createSandboxNotificationDispatcher({
-    budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
-    send: async (sessionId, notification, deadlineAt, signal) => {
-      await notifySession(sessionId, notification, deadlineAt, signal);
-      if (notification.kind === 'workspace_stopped') {
-        ackPendingWorkspaceStop(sessionId, notification.payload);
-      }
-    },
-    waitUntil: work => ctx.waitUntil(work),
-    diagnostic: loss => logger.withFields({ sandboxId, ...loss }).warn('Sandbox notification loss'),
-    retry: sample =>
-      logger
-        .withFields({
-          sandboxId,
-          event: 'sandbox_notification_retry',
-          ...sample,
-        })
-        .warn('Sandbox notification retry'),
-  });
-
-  return {
-    /** Stores the sandbox owner on first use and rejects a different one. */
-    async claimOwner(userId: string): Promise<void> {
-      const normalized = userId.trim();
-      if (normalized.length === 0) throw new Error('Sandbox owner is required');
-      const stored = await readStoredOwner(storage);
-      if (stored !== null) {
-        if (stored !== normalized) throw new Error('Sandbox owner mismatch');
-        return;
-      }
-      await storage.put(OWNER_KEY, normalized);
-    },
-    /** The sandbox owner, the first half of every Session DO name; null before the first claim. */
-    owner: (): Promise<string | null> => readStoredOwner(storage),
-    notify: (sessionId: string, notification: SandboxNotification): void =>
-      notifications.enqueue(sessionId, notification),
-    /** Drops what is still queued for a chat that leaves this sandbox. */
-    retire: (sessionId: string): void => notifications.retire(sessionId),
-    /** Counts events the wrapper dropped before they reached this sandbox. */
-    wrapperDropped: (count: number): void => notifications.wrapperDropped(count),
-    forwardEvents,
-    forwardOutcome,
-    /**
-     * Keeps a chat's workspace stop until its Session DO acknowledges this epoch and attempt; call
-     * before the chat's route goes.
-     */
-    rememberStop: rememberPendingWorkspaceStop,
-    redispatchStops: redispatchPendingWorkspaceStops,
-    nextStopAt: earliestPendingWorkspaceStopAt,
-    bindLeases: ensureSessionSyncLeases,
-    /** Binds one chat that joined a live sandbox to the current incarnation. */
-    async bindLease(sessionId: string, state: AllocationState): Promise<void> {
-      const incarnation = sessionSyncIncarnation(state);
-      if (incarnation !== null) {
-        const ownerId = await readStoredOwner(storage);
-        if (ownerId !== null) await bindSessionLease(ownerId, sessionId, incarnation);
-      }
-    },
-    leaseFor: ensureSessionSyncLeaseForSession,
-  };
-}
-
-/** The chat's Session DO, named `ownerId:sessionId`, or null when this Worker has no binding. */
-function resolveSessionPeer(
-  env: Env,
-  ownerId: string,
-  sessionId: string,
-  options?: DurableObjectNamespaceGetDurableObjectOptions
-): ControlPlaneSessionPeer | null {
-  const namespace = sandboxSessionPeerNamespace<ControlPlaneSessionPeer>(env);
-  return namespace === undefined
-    ? null
-    : namespace.getByName(sessionDoName(ownerId, sessionId), options);
-}
 type ReadyRuntimeRetryRoute = { sessionId: string; deadline: number };
 type ReadyRuntimeRetry = {
   connectionId: string;

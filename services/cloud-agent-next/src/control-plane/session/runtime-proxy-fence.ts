@@ -5,10 +5,10 @@ import {
 } from '../../runtime-credential-proxy-rpc.js';
 import { logger } from '../../logger.js';
 import type {
-  ControlRuntimeCredentialProxyFence,
   ControlRuntimeCredentialProxyFenceScope,
   RuntimeProxyScopeViewUnavailableReason,
 } from '../sandbox/sandbox-do.js';
+import type { ControlRuntimeCredentialProxyFence } from '../sandbox/session-peers.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
 import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';

@@ -2,10 +2,8 @@ import { env, reset, runDurableObjectAlarm, runInDurableObject } from 'cloudflar
 import { count, eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  ControlPlaneSessionPeer,
-  SandboxControlV2,
-} from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { ControlPlaneSessionPeer } from '../../src/control-plane/sandbox/session-peers.js';
 import { listRoutes, writeRoute } from '../../src/control-plane/sandbox/routes.js';
 import {
   allocation as allocationTable,

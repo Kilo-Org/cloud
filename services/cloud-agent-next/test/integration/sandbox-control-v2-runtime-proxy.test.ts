@@ -2428,16 +2428,16 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     if (first?.type !== 'session.prepare') throw new Error('expected session.prepare');
     const firstHandle = first.credentials?.proxy?.handle ?? '';
 
-    // Count binds from here: a reconnect with the same wrapperId keeps the same
-    // allocation fence, so the handle must be reused without re-binding.
-    let bindCalls = 0;
-    await runInDurableObject(sandboxStub, instance => {
-      const original = instance.bindRuntimeCredentialProxyHandle.bind(instance);
-      instance.bindRuntimeCredentialProxyHandle = async input => {
-        bindCalls += 1;
-        return original(input);
-      };
-    });
+    // Count network policy updates from here. The reconnect applies the policy
+    // once before it resends the preparing route, and a bind applies its grant
+    // again before it stores it. A reconnect with the same wrapperId keeps the
+    // same allocation fence, so the handle must be reused without re-binding.
+    let policyUpdates = 0;
+    const applyContainedCredentials = provider.adapter.applyContainedCredentials;
+    provider.adapter.applyContainedCredentials = async (ref, grants) => {
+      policyUpdates += 1;
+      return applyContainedCredentials?.(ref, grants);
+    };
 
     wrapper.close();
     await waitFor(async () => {
@@ -2453,7 +2453,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const secondHandle = second.credentials?.proxy?.handle ?? '';
 
     expect(secondHandle).toBe(firstHandle);
-    expect(bindCalls).toBe(0);
+    expect(policyUpdates).toBe(1);
   });
 
   it('does not send a stale handle when the fence changes between bind and send', async () => {

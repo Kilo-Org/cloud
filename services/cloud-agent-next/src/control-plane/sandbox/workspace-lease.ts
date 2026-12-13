@@ -173,8 +173,9 @@ export async function workspaceComputeAdmission(
 }
 
 /**
- * Renews a connected allocation's provider lease on activity. While a retry window is open, the
- * scheduled check renews instead; the check stores the window and its time together.
+ * Renews a connected allocation's provider lease when activity or the allocation's lease effect
+ * asks. While a retry window is open, the scheduled check renews instead; the check stores the
+ * window and its time together.
  */
 export async function renewWorkspaceLease(
   platform: Platform,

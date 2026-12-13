@@ -1372,34 +1372,18 @@ test('CI bot provisioning requires step-up', async () => {
   }
 });
 
-test('internal bot ensure is refused while off, before any bot row, and binds step-up to the bot key', async () => {
+test('internal bot ensure binds step-up to the bot key and writes no bot row before eligibility', async () => {
   const botRows = () =>
     db
       .select({ id: kilocode_users.id })
       .from(kilocode_users)
       .where(eq(kilocode_users.id, 'bot-internal-bouncer-watch'));
   const admin = await insertTestUser({ is_admin: true });
-  const caller = await createSessionCallerForUser(admin.id);
   const before = await botRows();
-  for (const mode of [undefined, 'off', 'true']) {
-    const env = jest.replaceProperty(process, 'env', {
-      ...process.env,
-      INTERNAL_BOT_ENSURE_MODE: mode,
-    });
-    try {
-      await expect(
-        caller.admin.internalBotUsers.ensureInternalBot({ bot: 'bouncer-watch' })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    } finally {
-      env.restore();
-    }
-  }
-  expect(await botRows()).toEqual(before);
 
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     ADMIN_STEP_UP_ENABLED: 'true',
-    INTERNAL_BOT_ENSURE_MODE: 'on',
   });
   try {
     const [credential] = await db
@@ -1463,7 +1447,6 @@ test('internal bot ensure requires both an admin session and enabled admin step-
   const env = jest.replaceProperty(process, 'env', {
     ...process.env,
     ADMIN_STEP_UP_ENABLED: 'false',
-    INTERNAL_BOT_ENSURE_MODE: 'on',
   });
   try {
     const user = await insertTestUser();

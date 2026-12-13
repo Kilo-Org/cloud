@@ -248,6 +248,8 @@ export default function AdminReadProxyPage() {
 
   const isStepUpError =
     error?.message === 'uts_step_up_required' || mutationStepUpRequired || reauthRequired;
+  const isAuthError =
+    isStepUpError || error?.data?.code === 'UNAUTHORIZED' || error?.data?.code === 'FORBIDDEN';
   const nowMs = Date.now();
   const hasTokens = data !== undefined;
   const allTokens = data?.tokens ?? [];
@@ -300,7 +302,7 @@ export default function AdminReadProxyPage() {
           <Button
             size="sm"
             onClick={openMintDialog}
-            disabled={!hasTokens || isStepUpError || everyServiceAtCap}
+            disabled={!hasTokens || isAuthError || everyServiceAtCap}
           >
             <Plus className="h-4 w-4 mr-2" />
             Mint Token
@@ -359,7 +361,7 @@ export default function AdminReadProxyPage() {
             </div>
           ) : !permissions.isPermissionResolved || isLoading ? (
             <p className="text-sm text-muted-foreground py-6 text-center">Loading tokens…</p>
-          ) : isError && !hasTokens ? (
+          ) : isAuthError || (isError && !hasTokens) ? (
             <p className="text-sm text-muted-foreground py-6 text-center">
               Token list unavailable. Resolve the error above and retry.
             </p>
@@ -428,7 +430,7 @@ export default function AdminReadProxyPage() {
                           <Button
                             variant="destructive"
                             size="sm"
-                            disabled={revokeMutation.isPending}
+                            disabled={revokeMutation.isPending || isAuthError}
                             onClick={() =>
                               revokeMutation.mutate({
                                 tokenId: token.tokenId,

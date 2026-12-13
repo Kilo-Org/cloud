@@ -760,12 +760,21 @@ export function reconcileWorkspacePrepareDeadline(
   );
 }
 
+/**
+ * Drops the setup/Git grant and the workspace's network-secret grants, which a preparation mints
+ * together, so neither outlives the other. Synchronous, so a caller may drop them inside its own
+ * transaction.
+ */
+export function dropWorkspacePrepareGrants(db: PrepareDatabase, workspaceId: string): void {
+  revokeWorkspacePrepareGrant(db);
+  deleteWorkspaceNetworkSecretGrants(db, workspaceId);
+}
+
 /** Drops an expired setup/Git grant and records why a retry needs new input. */
 export function expireWorkspacePrepareGrant(platform: Platform, db: PrepareDatabase): void {
   const grant = readWorkspacePrepareGrant(db);
   if (grant === null || !workspacePrepareGrantExpired(grant, Date.now())) return;
-  revokeWorkspacePrepareGrant(db);
-  deleteWorkspaceNetworkSecretGrants(db, grant.workspaceId);
+  dropWorkspacePrepareGrants(db, grant.workspaceId);
   logControlDiagnostic('workspace_credential_expired', {
     sandboxId: platform.sandboxId,
     workspaceId: grant.workspaceId,

@@ -219,7 +219,6 @@ import {
 } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
 import {
-  deleteWorkspaceNetworkSecretGrants,
   readWorkspaceNetworkSecretGrants,
   routeNetworkSecretSnapshot,
   deleteNetworkSecretSnapshot,
@@ -656,6 +655,7 @@ import {
 import { WorkspaceIo } from './workspace-io.js';
 import {
   createWorkspacePrepareState,
+  dropWorkspacePrepareGrants,
   expireWorkspacePrepareGrant,
   reconcileWorkspacePrepareDeadline,
   startRefusal,
@@ -663,7 +663,7 @@ import {
   wakeWorkspace,
   WorkspaceStartRefusal,
 } from './workspace-prepare.js';
-import { readWorkspacePrepareGrant, revokeWorkspacePrepareGrant } from './workspace-grant.js';
+import { readWorkspacePrepareGrant } from './workspace-grant.js';
 import {
   createSharedWorktreeChanges,
   worktreeSubscriberKey,
@@ -11224,8 +11224,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.owners.teardown.scheduleRetry();
         markWorkspaceDeleted(this.db);
         abandonSandboxProcesses(this.db);
-        revokeWorkspacePrepareGrant(this.db);
-        deleteWorkspaceNetworkSecretGrants(this.db, workspace.workspaceId);
+        dropWorkspacePrepareGrants(this.db, workspace.workspaceId);
       });
       this.fenceWorkspaceSnapshot('workspace_deleted');
       logControlDiagnostic('sandbox_v1_workspace_delete_started', {

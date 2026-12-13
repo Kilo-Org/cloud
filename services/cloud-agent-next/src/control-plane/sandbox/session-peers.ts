@@ -58,13 +58,9 @@ async function readStoredOwner(storage: DurableObjectStorage): Promise<string | 
   return typeof stored === 'string' && stored.length > 0 ? stored : null;
 }
 
-/**
- * The Sandbox DO -> Session DO notification surface (spec §10). The V2 Session
- * DO is B4, so the production factory resolves a stub only when the test-only
- * binding exists; tests inject a fake peer instead.
- */
 export type CloudAgentMcpGrant = { url: string; token: string; expiresAt: number };
 
+/** The Sandbox DO -> Session DO notification surface (spec §10); tests inject a fake peer. */
 export type ControlPlaneSessionPeer = HistoryPageSession & {
   changeWakeup?(
     command: CloudWakeupCommand,
@@ -496,7 +492,7 @@ export function createSessionPeers(
     deadlineAt: number,
     signal: AbortSignal
   ): Promise<void> {
-    // One owner per sandbox (B3 review 5), stored on first prepare/registration.
+    // One owner per sandbox, stored on first prepare/registration.
     // The Session DO name is `ownerId:sessionId`, so resolve that stored owner
     // here rather than the bare session id.
     const ownerId = await readStoredOwner(storage);

@@ -121,7 +121,7 @@ export function initialAllocationState(): AllocationState {
 }
 
 export type AllocationEvent =
-  /** A session needs an allocation (from `prepare`, B3). */
+  /** A session needs an allocation; `prepare` asks for it. */
   | { type: 'ensure'; at: number; allocationId: string }
   /**
    * The provider ref is known. Committed before `launch` (N4), so an accepted

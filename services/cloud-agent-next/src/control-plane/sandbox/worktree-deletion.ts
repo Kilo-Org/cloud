@@ -1,5 +1,5 @@
 /**
- * B10 port of the legacy worktree-runtime cleanup onto the V2 Sandbox DO
+ * The legacy worktree-runtime cleanup, ported onto the V2 Sandbox DO
  * (spec §6 "Billing, credentials and deletion", Shared Worktrees rule 13).
  *
  * The journal, the completion semantics and the "incomplete stays retryable"

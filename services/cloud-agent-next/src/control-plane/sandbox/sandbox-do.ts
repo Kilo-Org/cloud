@@ -1470,14 +1470,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await confirmValidatorStopped(this.platform, this.ctx.storage, this.owners, providerRef);
   }
 
-  /** Passive read for tests and B3's `status`/B10's badge. */
+  /** Passive read of the allocation: it never probes the provider or the wrapper. */
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;
     return this.allocationView(await this.readAllocation());
   }
 
   /**
-   * Worker-facing status RPC (spec §10, B10 badge). Projects the V2 allocation
+   * Worker-facing status RPC (spec §10, the sandbox status badge). Projects the V2 allocation
    * state into the public snapshot; it never probes the provider or the wrapper.
    * No owner means no evidence, so the snapshot is `unknown`.
    */
@@ -1529,9 +1529,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async prepare(input: ControlPlanePrepareInputWithSelection): Promise<ControlPlaneRouteView> {
     await this.initialized;
     // The shared prepare schema stays authoritative: it carries the superRefine
-    // that rejects `spec.git.token`/`spec.kilo` (B3 review 2, N3). The DO-only
-    // selection is split off and validated separately first, because the shared
-    // schema is strict and must not learn about the extra field.
+    // that rejects `spec.git.token`/`spec.kilo`, since tokens come only from the
+    // issued grant. The DO-only selection is split off and validated separately
+    // first, because the shared schema is strict and must not learn about the
+    // extra field.
     const sandboxSelection =
       input.sandboxSelection === undefined
         ? undefined
@@ -1862,7 +1863,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * The wrapper identity bound to the connected allocation (B10 terminals).
+   * The wrapper identity bound to the connected allocation; the Session DO's terminals stamp it.
    * Null while no wrapper is connected, so the Session DO never stamps a record
    * with a stale identity.
    */
@@ -3143,8 +3144,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * Vercel network policy entry point (spec §10 runtime credential proxy). The
    * caller-supplied `networkPolicy` is accepted for RPC compatibility but its
    * value is ignored: the policy is rebuilt from the stored grants so this
-   * cannot become a second source of truth, and the caller must own the sandbox
-   * (B3 review 5).
+   * cannot become a second source of truth, and the caller must own the sandbox:
+   * a sandbox has one owner.
    */
   async updateNetworkPolicy(input: {
     ownerId: string;
@@ -4038,7 +4039,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       });
       return { state: 'unknown', stopEpoch: stop.epoch, stopAt: stop.at };
     }
-    // Sandbox owner admission (B3 review 5): the first prepare names the owner;
+    // Sandbox owner admission: the first prepare names the owner;
     // a later prepare for a different owner is rejected, not silently accepted.
     await this.owners.sessions.claimOwner(source.userId);
     let state = await this.readAllocation();
@@ -4479,8 +4480,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
     }
   ): ControlPlaneRouteSpec {
     // Explicit projection: token-bearing fields come only from the issued grant,
-    // never from the input spec (B3 review 4). MCP plaintext is never projected
-    // here; the Sandbox DO adds it only to a `session.prepare` frame.
+    // never from the input spec, so a caller cannot supply a token. MCP plaintext
+    // is never projected here; the Sandbox DO adds it only to a `session.prepare`
+    // frame.
     return {
       sessionId: spec.sessionId,
       kiloSessionId: spec.kiloSessionId,
@@ -4577,7 +4579,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       adopted = maintained.adopted;
     }
 
-    // Credentials half of B3: a due grant is re-issued and `session.credentials`
+    // Credentials come first: a due grant is re-issued and `session.credentials`
     // is sent before the prompts. A failed re-issue still delivers on the
     // previous grant while it is valid; a route that was released ends here.
     const grantExpiresAt = route.grant?.expiresAt;
@@ -5735,7 +5737,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const route = await readRoute(this.db, sessionId);
       if (!isCurrentPreparingAttempt(route, attemptId)) return;
       if (route.grant === null || route.grant.kilo.runtimeProxy === undefined) return;
-      // One owner per sandbox (B3 review 5), stored on first prepare/registration;
+      // One owner per sandbox, stored on first prepare/registration;
       // the Session DO name is `ownerId:sessionId`.
       const ownerId = await this.owners.sessions.owner();
       const peer = ownerId === null ? null : this.sessionPeerFor(ownerId, sessionId);
@@ -8018,7 +8020,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   /**
-   * B10 deletion stop: a bounded provider stop that reports whether the
+   * The deletion stop: a bounded provider stop that reports whether the
    * provider confirmed a terminal stop. Runs outside the serial queue.
    */
   private async stopProviderConfirmed(

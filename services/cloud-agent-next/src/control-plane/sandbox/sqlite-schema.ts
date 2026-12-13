@@ -6,7 +6,7 @@ import { ALLOCATION_KINDS } from './allocation.js';
  * per session route. The allocation row is the persisted reducer state plus the
  * provider pin (how to address and configure the physical sandbox) that must
  * survive eviction. The provider kind is owned by the pin, not by a separate
- * column (M1). The route table is owned by routes.ts (B3).
+ * column (M1). The route table is owned by routes.ts.
  */
 export const allocation = sqliteTable('allocation', {
   id: text('id').primaryKey(),

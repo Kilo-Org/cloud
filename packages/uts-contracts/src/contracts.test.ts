@@ -1374,6 +1374,21 @@ describe('the Gateway CI bot workloads', () => {
   });
 });
 
+describe('the KWF internal bot account contract', () => {
+  it.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+    'accepts %s as a provisionable KWF bot',
+    bot => {
+      expect(InternalBotAccountInputSchema.parse({ bot })).toEqual({ bot });
+    }
+  );
+
+  it('refuses to provision an inference bot for the KWF fixer launcher', () => {
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'kwf-fixer-launcher' }).success).toBe(
+      false
+    );
+  });
+});
+
 describe('the first-party clients', () => {
   it('register kilo-pi as a desktop device-grant client without attestation', () => {
     expect(firstPartyClient(KILO_PI_CLIENT_ID)).toEqual({

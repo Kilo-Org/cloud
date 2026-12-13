@@ -434,66 +434,70 @@ describe('the Gateway org bot key decision', () => {
     });
   });
 
-  test('admits kwf-scanner internal bot inference token on routes allowing internal bots and refuses when disallowed', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
-    expect(config.status).toBe('configured');
-    if (config.status !== 'configured') return;
+  test.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+    'admits %s as a UTS internal bot only on routes allowing internal bots',
+    async workload => {
+      const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
+      expect(config.status).toBe('configured');
+      if (config.status !== 'configured') return;
 
-    const fixture = await createUtsFixture([]);
-    const transport = fixture.transport({ list: emptyRevocationList(), available: true });
-    const verifier = createVerifier({
-      audience: KILO_GATEWAY_AUDIENCE,
-      environment: 'development',
-      resourceMetadataUrl: `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`,
-      uts: {
-        issuer: transport.issuer,
-        jwks: transport.jwks,
-        revocation: transport.revocation,
-        bootstrap: transport.bootstrap,
-        scopeRegistry: config.transport.scopeRegistry,
-      },
-    });
-    const issuedAt = Math.floor(Date.now() / 1000);
-    const token = await fixture.token({
-      sub: 'bot-internal-kwf-scanner',
-      aud: KILO_GATEWAY_AUDIENCE,
-      scope: KILO_GATEWAY_INFERENCE_SCOPE,
-      client_id: 'kwf-scanner',
-      req: 'kwf-scanner',
-      org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-      bot_user: true,
-      iat: issuedAt,
-      exp: issuedAt + 900,
-    });
-    const scannerResult = await verifier.verify(
-      `Bearer ${token}`,
-      { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE },
-      { waitUntil: promise => void promise.catch(() => {}) }
-    );
-    expect(scannerResult.ok).toBe(true);
-    if (!scannerResult.ok) return;
+      const fixture = await createUtsFixture([]);
+      const transport = fixture.transport({ list: emptyRevocationList(), available: true });
+      const verifier = createVerifier({
+        audience: KILO_GATEWAY_AUDIENCE,
+        environment: 'development',
+        resourceMetadataUrl: `${UTS_FIXTURE_RESOURCE}/.well-known/oauth-protected-resource`,
+        uts: {
+          issuer: transport.issuer,
+          jwks: transport.jwks,
+          revocation: transport.revocation,
+          bootstrap: transport.bootstrap,
+          scopeRegistry: config.transport.scopeRegistry,
+        },
+      });
+      const subject = `bot-internal-${workload}`;
+      const issuedAt = Math.floor(Date.now() / 1000);
+      const token = await fixture.token({
+        sub: subject,
+        aud: KILO_GATEWAY_AUDIENCE,
+        scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        client_id: workload,
+        req: workload,
+        org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+        bot_user: true,
+        iat: issuedAt,
+        exp: issuedAt + 900,
+      });
+      const result = await verifier.verify(
+        `Bearer ${token}`,
+        { issuer: 'uts', scope: KILO_GATEWAY_INFERENCE_SCOPE },
+        { waitUntil: promise => void promise.catch(() => {}) }
+      );
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
 
-    await expect(
-      decideGatewayUtsAccess(scannerResult, KILO_GATEWAY_INFERENCE_SCOPE, {
-        requestedOrganizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-        allowInternalBot: true,
-      })
-    ).resolves.toEqual({
-      kind: 'uts-internal-bot',
-      subject: 'bot-internal-kwf-scanner',
-      organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-    });
-    await expect(
-      decideGatewayUtsAccess(scannerResult, KILO_GATEWAY_INFERENCE_SCOPE, {
-        requestedOrganizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-        allowInternalBot: false,
-      })
-    ).resolves.toMatchObject({
-      kind: 'refused',
-      status: 403,
-      reason: 'non_user_grant',
-    });
-  });
+      await expect(
+        decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE, {
+          requestedOrganizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          allowInternalBot: true,
+        })
+      ).resolves.toEqual({
+        kind: 'uts-internal-bot',
+        subject,
+        organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+      });
+      await expect(
+        decideGatewayUtsAccess(result, KILO_GATEWAY_INFERENCE_SCOPE, {
+          requestedOrganizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          allowInternalBot: false,
+        })
+      ).resolves.toMatchObject({
+        kind: 'refused',
+        status: 403,
+        reason: 'non_user_grant',
+      });
+    }
+  );
 
   test('passes a refused verification through unchanged', async () => {
     expect(

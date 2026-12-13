@@ -34,12 +34,7 @@ const BENCHMARK = {
   email: 'benchmark-internal-bot@kilocode.internal',
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
-const KWF_SCANNER = {
-  bot: 'kwf-scanner',
-  userId: 'bot-internal-kwf-scanner',
-  email: 'kwf-scanner-internal-bot@kilocode.internal',
-  organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
-} as const;
+const KWF_BOTS = ['kwf-scanner', 'kwf-fixer', 'kwf-publisher'] as const;
 const BOTS: ReadonlyArray<{
   bot: EnsurableInternalBot;
   userId: string;
@@ -47,7 +42,11 @@ const BOTS: ReadonlyArray<{
 }> = [
   WATCH,
   BENCHMARK,
-  KWF_SCANNER,
+  ...KWF_BOTS.map(bot => ({
+    bot,
+    userId: `bot-internal-${bot}`,
+    organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+  })),
   ...Object.values(GATEWAY_CI_BOTS).map(bot => ({
     bot: bot.slug,
     userId: bot.accountId,
@@ -200,6 +199,7 @@ describe('uts.ensure_internal_bot_account', () => {
     const priorAudit = await auditTypes(BENCHMARK.userId);
     expect((await ensure('kwf-factory-control')).status).toBe(400);
     expect((await ensure('kwf-unlisted')).status).toBe(400);
+    expect((await ensure('kwf-fixer-launcher')).status).toBe(400);
     expect((await ensure(BENCHMARK.bot, 'kwf-drain')).status).toBe(403);
     expect(await auditTypes(BENCHMARK.userId)).toEqual(priorAudit);
   });
@@ -230,6 +230,12 @@ describe('reserved bot identities', () => {
     ).rejects.toMatchObject({ code: '42501' });
     await expect(
       ensure('bot-internal-kwf-unlisted', 'kwf-unlisted-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-kwf-fixer-launcher', 'kwf-fixer-launcher-internal-bot@kilocode.internal')
+    ).rejects.toMatchObject({ code: '42501' });
+    await expect(
+      ensure('bot-internal-kwf-fixer', 'kwf-publisher-internal-bot@kilocode.internal')
     ).rejects.toMatchObject({ code: '42501' });
     await expect(
       ensure(BENCHMARK.userId, 'bouncer-watch-internal-bot@kilocode.internal')

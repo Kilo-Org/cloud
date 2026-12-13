@@ -533,6 +533,13 @@
       "when": 1797116829006,
       "tag": "0075_kwf_scanner_internal_bot_account",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797125038662,
+      "tag": "0076_kwf_fixer_publisher_internal_bot_accounts",
+      "breakpoints": true
     }
   ]
 }

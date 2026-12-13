@@ -1,0 +1,11 @@
+# The isolated KWF publisher only mints its own UTS inference token through STS.
+workload: kwf-publisher
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-publisher@kilocode.iam.gserviceaccount.com
+  subject: '105242345012212103847'
+secrets: []
+scopes:
+  - uts:bot-token.mint

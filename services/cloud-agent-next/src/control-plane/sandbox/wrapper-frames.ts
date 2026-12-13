@@ -20,6 +20,7 @@ import {
   controlPlaneWrapperFrameSchema,
   type ControlPlaneCommandFailure,
   type ControlPlaneRouteSpec,
+  type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js';
 import { type AgentSandboxProvider, type Env } from '../../types.js';
@@ -272,79 +273,11 @@ export async function handleWrapperFrame(
   }
 
   if (frame.type === 'heartbeat') {
-    const state = currentState;
-    if (!connectionMatches(state, attachment.allocationId, attachment.connectionId)) return;
-    const at = Date.now();
-    owners.processes.reconcileWorkspaceProcessSignals(state);
-    if (frame.processes !== undefined) {
-      const reconciliation = reconcileSandboxProcesses(
-        db,
-        frame.processes,
-        at,
-        attachment.allocationId
-      );
-      if (reconciliation.adopted.length > 0 || reconciliation.lost.length > 0)
-        logControlDiagnostic('sandbox_v1_inventory_reconciled', {
-          sandboxId: platform.sandboxId,
-          adopted: reconciliation.adopted.length,
-          lost: reconciliation.lost.length,
-          exited: reconciliation.exited.length,
-          source: 'heartbeat',
-        });
-    }
-    const processBusy = liveSandboxProcesses(db).length > 0;
-    await platform.dispatch({
-      type: 'heartbeat',
-      at,
+    await acceptHeartbeat(platform, db, owners, ws, frame, currentState, {
       allocationId: attachment.allocationId,
       connectionId: attachment.connectionId,
-      active: frame.active || (requiresSandboxV1(db) && processBusy),
+      heartbeatAck: attachment.heartbeatAck,
     });
-    if (frame.active || frame.workspaceBusy === true || processBusy)
-      owners.snapshots.fence(frame.active ? 'active' : 'workspace_busy');
-    const disk = readWorkspaceSnapshotAllocation(db);
-    if (
-      !frame.active &&
-      frame.workspaceBusy !== true &&
-      !processBusy &&
-      disk?.allocationId === state.allocationId &&
-      state.connectionId !== null
-    ) {
-      writeWorkspaceSnapshotAllocation(db, {
-        ...disk,
-        idleConnectionId: state.connectionId,
-      });
-    }
-    await platform.reschedule();
-    if (
-      !frame.active &&
-      frame.workspaceBusy !== true &&
-      !processBusy &&
-      state.lastActivityAt !== null &&
-      at >= state.lastActivityAt + owners.workspace.idleTimeoutMs(state)
-    ) {
-      if (requiresSandboxV1(db))
-        platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'idle' }));
-      else
-        await platform.dispatch({
-          type: 'stop-requested',
-          at,
-          reason: 'sandbox_stopped',
-          trigger: 'idle-heartbeat',
-        });
-    }
-    if (
-      attachment.heartbeatAck &&
-      connectionMatches(
-        await owners.allocation.read(),
-        attachment.allocationId,
-        attachment.connectionId
-      ) &&
-      ws.readyState === WebSocket.OPEN &&
-      owners.wrapper.attachment(ws)?.connectionId === attachment.connectionId
-    ) {
-      owners.wrapper.send(ws, { type: 'heartbeat_ack' });
-    }
     return;
   }
 
@@ -483,85 +416,7 @@ export async function handleWrapperFrame(
       }
       return;
     case 'session.failed':
-      logger
-        .withFields({
-          sessionId: frame.sessionId,
-          step: frame.step ?? 'unknown',
-          reason: frame.reason,
-          ...(frame.subtype === undefined ? {} : { subtype: frame.subtype }),
-          ...(frame.reviewCheckout ?? {}),
-        })
-        .warn('Control-plane prepare failed');
-      if (frame.reason === 'workspace_setup_failed' && frame.step === 'restore') {
-        if (!current) return;
-        const route = await readRoute(db, frame.sessionId);
-        const disk = readWorkspaceSnapshotAllocation(db);
-        if (
-          route?.state === 'preparing' &&
-          currentState.allocationId !== null &&
-          disk?.allocationId === currentState.allocationId &&
-          disk.restore !== undefined
-        ) {
-          // A wrapper-side tail failure is permanent: the descriptor is kept
-          // for an explicit "Start fresh" and this attempt never relaunches
-          // from an image.
-          writeWorkspaceSnapshotAllocation(db, {
-            ...disk,
-            recovery: {
-              allocationId: currentState.allocationId,
-              reason: 'workspace_wrapper_failed',
-              failedAt: Date.now(),
-            },
-          });
-          if (current) {
-            // A retained disk has no capture time; an older descriptor is not its source.
-            const capturedAt =
-              disk.restore.retained === true
-                ? undefined
-                : readWorkspaceSnapshot(db, disk.owner.workspaceId)?.capturedAt;
-            await notifyPreparingRoutes(ctx, {
-              step: 'restore',
-              detail: `Could not restore the workspace snapshot. ${
-                capturedAt === undefined
-                  ? 'Start fresh to discard it and start again.'
-                  : `Start fresh discards changes since ${new Date(capturedAt).toISOString()}.`
-              }`,
-            });
-          }
-          // The wrapper's HEAD read can time out inside the restore step. Keep
-          // its specific cause through this handler; the recovery record and
-          // the "Start fresh" behavior stay unchanged.
-          await onRouteFailed(
-            ctx,
-            frame.sessionId,
-            'workspace_setup_failed',
-            frame.subtype === 'commit_read_timeout'
-              ? 'commit_read_timeout'
-              : 'workspace_snapshot_start_failed',
-            current,
-            frame.reviewCheckout,
-            undefined,
-            {
-              ...(frame.step === undefined ? {} : { step: frame.step }),
-              ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
-            }
-          );
-          return;
-        }
-      }
-      await onRouteFailed(
-        ctx,
-        frame.sessionId,
-        frame.reason,
-        frame.subtype,
-        current,
-        frame.reviewCheckout,
-        frame.remoteBranchRefCount,
-        {
-          ...(frame.step === undefined ? {} : { step: frame.step }),
-          ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
-        }
-      );
+      await failSession(db, frame, currentState, current, ctx);
       return;
     case 'session.events':
       owners.sessions.forwardEvents(frame, current);
@@ -573,69 +428,7 @@ export async function handleWrapperFrame(
       if (current) owners.sessions.wrapperDropped(frame.dropped);
       return;
     case 'wakeup.request': {
-      if (!current) return;
-      const route = await readRoute(db, frame.sessionId);
-      const eligible = route && owners.wakeup.eligibility(route, ws);
-      const owner = route?.credentialSource?.userId;
-      const orgId = route?.credentialSource?.orgId;
-      const reply = (result: CloudWakeupReply) =>
-        owners.wrapper.send(ws, {
-          type: 'wakeup.result',
-          requestId: frame.requestId,
-          result,
-        });
-      if (
-        !route ||
-        route.state !== 'ready' ||
-        route.spec.kiloSessionId !== frame.kiloSessionId ||
-        !eligible ||
-        orgId == null ||
-        owner === undefined
-      ) {
-        logControlDiagnostic('cloud_wakeup_rejected', {
-          sessionId: frame.sessionId,
-          reason: 'ineligible_route',
-        });
-        reply({ ok: false, error: 'Cloud wakeups are unavailable for this chat.' });
-        return;
-      }
-      platform.waitUntil(
-        (async () => {
-          try {
-            const scope = {
-              sandboxId: platform.sandboxId,
-              kiloSessionId: frame.kiloSessionId,
-              directory: route.spec.directory,
-              capability: eligible,
-            };
-            const sessionPeer = owners.sessions.peer(owner, frame.sessionId);
-            if (!sessionPeer) throw new Error('Session unavailable');
-            if (!sessionPeer.changeWakeup) {
-              logControlDiagnostic('cloud_wakeup_rejected', {
-                sessionId: frame.sessionId,
-                reason: 'unsupported_session_peer',
-              });
-              reply({ ok: false, error: 'The session does not support Cloud wakeups.' });
-              return;
-            }
-            const result = await sessionPeer.changeWakeup(frame.command, scope);
-            if (result.ok && result.wakeup.state === 'pending') {
-              await platform.enqueue(async () => {
-                owners.wakeup.add(frame.sessionId, orgId, result.wakeup);
-                await platform.reschedule();
-              });
-            }
-            reply(result);
-          } catch {
-            logControlDiagnostic(
-              'cloud_wakeup_request_failed',
-              { sessionId: frame.sessionId, action: frame.command.action },
-              'warn'
-            );
-            reply({ ok: false, error: 'Could not confirm the Cloud wakeup.' });
-          }
-        })()
-      );
+      await requestWakeup(platform, db, owners, ws, frame, current);
       return;
     }
     case 'history.recent':
@@ -694,6 +487,254 @@ export async function handleWrapperFrame(
     default:
       return;
   }
+}
+
+/** Records a heartbeat from the bound socket and stops an idle workspace. */
+async function acceptHeartbeat(
+  platform: Platform,
+  db: FrameDatabase,
+  owners: FrameOwners,
+  ws: WebSocket,
+  frame: Extract<ControlPlaneWrapperFrame, { type: 'heartbeat' }>,
+  currentState: AllocationState,
+  attachment: { allocationId: string; connectionId: string; heartbeatAck: true | undefined }
+): Promise<void> {
+  const state = currentState;
+  if (!connectionMatches(state, attachment.allocationId, attachment.connectionId)) return;
+  const at = Date.now();
+  owners.processes.reconcileWorkspaceProcessSignals(state);
+  if (frame.processes !== undefined) {
+    const reconciliation = reconcileSandboxProcesses(
+      db,
+      frame.processes,
+      at,
+      attachment.allocationId
+    );
+    if (reconciliation.adopted.length > 0 || reconciliation.lost.length > 0)
+      logControlDiagnostic('sandbox_v1_inventory_reconciled', {
+        sandboxId: platform.sandboxId,
+        adopted: reconciliation.adopted.length,
+        lost: reconciliation.lost.length,
+        exited: reconciliation.exited.length,
+        source: 'heartbeat',
+      });
+  }
+  const processBusy = liveSandboxProcesses(db).length > 0;
+  await platform.dispatch({
+    type: 'heartbeat',
+    at,
+    allocationId: attachment.allocationId,
+    connectionId: attachment.connectionId,
+    active: frame.active || (requiresSandboxV1(db) && processBusy),
+  });
+  if (frame.active || frame.workspaceBusy === true || processBusy)
+    owners.snapshots.fence(frame.active ? 'active' : 'workspace_busy');
+  const disk = readWorkspaceSnapshotAllocation(db);
+  if (
+    !frame.active &&
+    frame.workspaceBusy !== true &&
+    !processBusy &&
+    disk?.allocationId === state.allocationId &&
+    state.connectionId !== null
+  ) {
+    writeWorkspaceSnapshotAllocation(db, {
+      ...disk,
+      idleConnectionId: state.connectionId,
+    });
+  }
+  await platform.reschedule();
+  if (
+    !frame.active &&
+    frame.workspaceBusy !== true &&
+    !processBusy &&
+    state.lastActivityAt !== null &&
+    at >= state.lastActivityAt + owners.workspace.idleTimeoutMs(state)
+  ) {
+    if (requiresSandboxV1(db))
+      platform.waitUntil(startWorkspaceStop(platform, db, owners, { kind: 'idle' }));
+    else
+      await platform.dispatch({
+        type: 'stop-requested',
+        at,
+        reason: 'sandbox_stopped',
+        trigger: 'idle-heartbeat',
+      });
+  }
+  if (
+    attachment.heartbeatAck &&
+    connectionMatches(
+      await owners.allocation.read(),
+      attachment.allocationId,
+      attachment.connectionId
+    ) &&
+    ws.readyState === WebSocket.OPEN &&
+    owners.wrapper.attachment(ws)?.connectionId === attachment.connectionId
+  ) {
+    owners.wrapper.send(ws, { type: 'heartbeat_ack' });
+  }
+}
+
+/** Fails a preparing route; a restore tail failure keeps the snapshot for "Start fresh". */
+async function failSession(
+  db: FrameDatabase,
+  frame: Extract<ControlPlaneWrapperFrame, { type: 'session.failed' }>,
+  currentState: AllocationState,
+  current: boolean,
+  ctx: RouteContext
+): Promise<void> {
+  logger
+    .withFields({
+      sessionId: frame.sessionId,
+      step: frame.step ?? 'unknown',
+      reason: frame.reason,
+      ...(frame.subtype === undefined ? {} : { subtype: frame.subtype }),
+      ...(frame.reviewCheckout ?? {}),
+    })
+    .warn('Control-plane prepare failed');
+  if (frame.reason === 'workspace_setup_failed' && frame.step === 'restore') {
+    if (!current) return;
+    const route = await readRoute(db, frame.sessionId);
+    const disk = readWorkspaceSnapshotAllocation(db);
+    if (
+      route?.state === 'preparing' &&
+      currentState.allocationId !== null &&
+      disk?.allocationId === currentState.allocationId &&
+      disk.restore !== undefined
+    ) {
+      // A wrapper-side tail failure is permanent: the descriptor is kept
+      // for an explicit "Start fresh" and this attempt never relaunches
+      // from an image.
+      writeWorkspaceSnapshotAllocation(db, {
+        ...disk,
+        recovery: {
+          allocationId: currentState.allocationId,
+          reason: 'workspace_wrapper_failed',
+          failedAt: Date.now(),
+        },
+      });
+      if (current) {
+        // A retained disk has no capture time; an older descriptor is not its source.
+        const capturedAt =
+          disk.restore.retained === true
+            ? undefined
+            : readWorkspaceSnapshot(db, disk.owner.workspaceId)?.capturedAt;
+        await notifyPreparingRoutes(ctx, {
+          step: 'restore',
+          detail: `Could not restore the workspace snapshot. ${
+            capturedAt === undefined
+              ? 'Start fresh to discard it and start again.'
+              : `Start fresh discards changes since ${new Date(capturedAt).toISOString()}.`
+          }`,
+        });
+      }
+      // The wrapper's HEAD read can time out inside the restore step. Keep
+      // its specific cause through this handler; the recovery record and
+      // the "Start fresh" behavior stay unchanged.
+      await onRouteFailed(
+        ctx,
+        frame.sessionId,
+        'workspace_setup_failed',
+        frame.subtype === 'commit_read_timeout'
+          ? 'commit_read_timeout'
+          : 'workspace_snapshot_start_failed',
+        current,
+        frame.reviewCheckout,
+        undefined,
+        {
+          ...(frame.step === undefined ? {} : { step: frame.step }),
+          ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+        }
+      );
+      return;
+    }
+  }
+  await onRouteFailed(
+    ctx,
+    frame.sessionId,
+    frame.reason,
+    frame.subtype,
+    current,
+    frame.reviewCheckout,
+    frame.remoteBranchRefCount,
+    {
+      ...(frame.step === undefined ? {} : { step: frame.step }),
+      ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+    }
+  );
+}
+
+/** Asks the chat's Session DO to change a Cloud wakeup, off the queue, and replies to the wrapper. */
+async function requestWakeup(
+  platform: Platform,
+  db: FrameDatabase,
+  owners: FrameOwners,
+  ws: WebSocket,
+  frame: Extract<ControlPlaneWrapperFrame, { type: 'wakeup.request' }>,
+  current: boolean
+): Promise<void> {
+  if (!current) return;
+  const route = await readRoute(db, frame.sessionId);
+  const eligible = route && owners.wakeup.eligibility(route, ws);
+  const owner = route?.credentialSource?.userId;
+  const orgId = route?.credentialSource?.orgId;
+  const reply = (result: CloudWakeupReply) =>
+    owners.wrapper.send(ws, {
+      type: 'wakeup.result',
+      requestId: frame.requestId,
+      result,
+    });
+  if (
+    !route ||
+    route.state !== 'ready' ||
+    route.spec.kiloSessionId !== frame.kiloSessionId ||
+    !eligible ||
+    orgId == null ||
+    owner === undefined
+  ) {
+    logControlDiagnostic('cloud_wakeup_rejected', {
+      sessionId: frame.sessionId,
+      reason: 'ineligible_route',
+    });
+    reply({ ok: false, error: 'Cloud wakeups are unavailable for this chat.' });
+    return;
+  }
+  platform.waitUntil(
+    (async () => {
+      try {
+        const scope = {
+          sandboxId: platform.sandboxId,
+          kiloSessionId: frame.kiloSessionId,
+          directory: route.spec.directory,
+          capability: eligible,
+        };
+        const sessionPeer = owners.sessions.peer(owner, frame.sessionId);
+        if (!sessionPeer) throw new Error('Session unavailable');
+        if (!sessionPeer.changeWakeup) {
+          logControlDiagnostic('cloud_wakeup_rejected', {
+            sessionId: frame.sessionId,
+            reason: 'unsupported_session_peer',
+          });
+          reply({ ok: false, error: 'The session does not support Cloud wakeups.' });
+          return;
+        }
+        const result = await sessionPeer.changeWakeup(frame.command, scope);
+        if (result.ok && result.wakeup.state === 'pending') {
+          await platform.enqueue(async () => {
+            owners.wakeup.add(frame.sessionId, orgId, result.wakeup);
+            await platform.reschedule();
+          });
+        }
+        reply(result);
+      } catch {
+        logControlDiagnostic(
+          'cloud_wakeup_request_failed',
+          { sessionId: frame.sessionId, action: frame.command.action },
+          'warn'
+        );
+        reply({ ok: false, error: 'Could not confirm the Cloud wakeup.' });
+      }
+    })()
+  );
 }
 
 /**

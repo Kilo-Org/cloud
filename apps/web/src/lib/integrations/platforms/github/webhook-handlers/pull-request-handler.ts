@@ -55,6 +55,10 @@ import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-e
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
+import {
+  isPullRequestClosedCancellation,
+  retryFailedCodeReview,
+} from '@/lib/code-reviews/retry-review';
 
 /**
  * Handles pull request events that trigger code review
@@ -336,6 +340,31 @@ export async function handlePullRequestCodeReview(
     const existingReview = await findExistingReview(reviewScope, pull_request.head.sha);
 
     if (existingReview) {
+      // A late review cancelled because the pull request closed unmerged can be
+      // restarted at the same commit when the pull request is reopened. The
+      // supported retry path recreates the gate check and dispatches.
+      if (isPullRequestClosedCancellation(existingReview)) {
+        const retry = await retryFailedCodeReview({
+          review: existingReview,
+          owner,
+          retryReason: 'pull_request_reopened',
+        });
+        if (retry.outcome === 'retried' || retry.outcome === 'already_in_flight') {
+          logExceptInTest('Restarted a review cancelled when its pull request closed', {
+            reviewId: existingReview.id,
+            action: payload.action,
+          });
+          return NextResponse.json(
+            { message: 'Review restarted for this commit', reviewId: existingReview.id },
+            { status: 200 }
+          );
+        }
+        logExceptInTest('A review closed with its pull request was not restarted', {
+          reviewId: existingReview.id,
+          outcome: retry.outcome,
+        });
+      }
+
       logExceptInTest(
         `Duplicate code review detected for ${repository.full_name}#${pull_request.number} @ ${pull_request.head.sha}`
       );

@@ -2692,7 +2692,7 @@ async function cancelCodeReviewsWithDatabase(
   }: {
     targetPredicate: SQL;
     outerPredicate?: SQL;
-    terminalReason: 'superseded' | 'user_cancelled';
+    terminalReason: 'superseded' | 'user_cancelled' | 'pull_request_closed';
     errorMessage: string;
     clearDispatchReservation: boolean;
   }
@@ -2874,7 +2874,7 @@ async function cancelActiveCodeReviewsForIntegrationWithDatabase(
  */
 export async function settleCancelledReviews(
   cancelled: CancelledReviewRow[],
-  terminalReason: 'superseded' | 'user_cancelled'
+  terminalReason: 'superseded' | 'user_cancelled' | 'pull_request_closed'
 ): Promise<void> {
   for (const row of cancelled) {
     await settleCodeReviewLedgerRow({
@@ -2949,6 +2949,7 @@ export async function cancelReservedQueuedReview(params: {
   dispatchReservationId: string;
   headSha: string;
   errorMessage: string;
+  terminalReason: 'superseded' | 'pull_request_closed';
 }): Promise<CancelledReviewRow | null> {
   try {
     const cancelled = await cancelCodeReviewsWithDatabase(db, {
@@ -2963,11 +2964,11 @@ export async function cancelReservedQueuedReview(params: {
       outerPredicate: sql`reviews.status = 'queued'
         AND reviews.dispatch_reservation_id = ${params.dispatchReservationId}
         AND reviews.head_sha = ${params.headSha}`,
-      terminalReason: 'superseded',
+      terminalReason: params.terminalReason,
       errorMessage: params.errorMessage,
       clearDispatchReservation: false,
     });
-    await settleCancelledReviews(cancelled, 'superseded');
+    await settleCancelledReviews(cancelled, params.terminalReason);
     return cancelled[0] ?? null;
   } catch (error) {
     captureException(error, {

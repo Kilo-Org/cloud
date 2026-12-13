@@ -36,7 +36,7 @@ import type { Owner } from '../core';
 export type LateReviewHeadStatus =
   | { status: 'current' }
   | { status: 'unknown' }
-  | { status: 'stale'; reason: 'head-moved' | 'pull-request-closed' };
+  | { status: 'stale'; reason: 'head-moved' | 'merged' | 'pull-request-closed' };
 
 type LateReviewReservation = {
   review: CloudAgentCodeReview;
@@ -46,10 +46,26 @@ type LateReviewReservation = {
 };
 
 type StaleHeadReason = Extract<LateReviewHeadStatus, { status: 'stale' }>['reason'];
+type PullRequestLifecycle = 'open' | 'merged' | 'closed' | 'inconclusive';
 
 const STALE_LATE_REVIEW_MESSAGES: Record<StaleHeadReason, string> = {
   'head-moved': 'Superseded by new push',
-  'pull-request-closed': 'Pull request is no longer open',
+  merged: 'Pull request was merged',
+  'pull-request-closed': 'Pull request was closed',
+};
+
+/**
+ * A merged pull request is irreversible and stays superseded. An unmerged
+ * closed pull request can be reopened at the same commit, so its cancellation
+ * is a restartable outcome rather than supersession.
+ */
+const STALE_LATE_REVIEW_TERMINAL_REASONS: Record<
+  StaleHeadReason,
+  'superseded' | 'pull_request_closed'
+> = {
+  'head-moved': 'superseded',
+  merged: 'superseded',
+  'pull-request-closed': 'pull_request_closed',
 };
 
 const STALE_LATE_REVIEW_GATE_CLOSURES: Record<StaleHeadReason, ReviewGateClosure> = {
@@ -58,10 +74,16 @@ const STALE_LATE_REVIEW_GATE_CLOSURES: Record<StaleHeadReason, ReviewGateClosure
     checkTitle: 'Kilo Code Review superseded',
     summary: 'A newer commit was pushed; this review was cancelled.',
   },
+  merged: {
+    checkConclusion: 'cancelled',
+    checkTitle: 'Kilo Code Review cancelled',
+    summary: 'The pull request was merged; this review was cancelled.',
+  },
   'pull-request-closed': {
     checkConclusion: 'cancelled',
     checkTitle: 'Kilo Code Review cancelled',
-    summary: 'The pull request was merged or closed; this review was cancelled.',
+    summary:
+      'The pull request was closed before this review started. Reopen it to review this commit.',
   },
 };
 
@@ -81,16 +103,19 @@ function isPastInlineDispatchWindow(review: CloudAgentCodeReview): boolean {
 function classifyReviewHead(params: {
   expectedHeadSha: string;
   currentHeadSha: string | null | undefined;
-  pullRequestClosed: boolean | null;
+  lifecycle: PullRequestLifecycle;
 }): LateReviewHeadStatus {
-  if (params.pullRequestClosed === null) return { status: 'unknown' };
+  if (params.lifecycle === 'inconclusive') return { status: 'unknown' };
   const expectedHeadSha = normalizeHeadSha(params.expectedHeadSha);
   const currentHeadSha = normalizeHeadSha(params.currentHeadSha);
   if (expectedHeadSha === null || currentHeadSha === null) return { status: 'unknown' };
   if (expectedHeadSha !== currentHeadSha) {
     return { status: 'stale', reason: 'head-moved' };
   }
-  if (params.pullRequestClosed) {
+  if (params.lifecycle === 'merged') {
+    return { status: 'stale', reason: 'merged' };
+  }
+  if (params.lifecycle === 'closed') {
     return { status: 'stale', reason: 'pull-request-closed' };
   }
   return { status: 'current' };
@@ -119,15 +144,19 @@ async function readGitHubHeadStatus(
   });
   if (!pullRequest) return { status: 'unknown' };
 
+  const lifecycle: PullRequestLifecycle =
+    pullRequest.state === 'merged'
+      ? 'merged'
+      : pullRequest.state === 'closed'
+        ? 'closed'
+        : pullRequest.state === 'open' || pullRequest.state === 'draft'
+          ? 'open'
+          : 'inconclusive';
+
   return classifyReviewHead({
     expectedHeadSha: review.head_sha,
     currentHeadSha: pullRequest.headSha,
-    pullRequestClosed:
-      pullRequest.state === 'closed' || pullRequest.state === 'merged'
-        ? true
-        : pullRequest.state === 'open' || pullRequest.state === 'draft'
-          ? false
-          : null,
+    lifecycle,
   });
 }
 
@@ -152,17 +181,19 @@ async function readGitLabHeadStatus(
 
   // `locked` means GitLab is merging the request, not that it finished, and an
   // unknown state cannot prove either outcome. Both stay inconclusive.
-  const pullRequestClosed =
-    mergeRequest.state === 'closed' || mergeRequest.state === 'merged'
-      ? true
-      : mergeRequest.state === 'opened'
-        ? false
-        : null;
+  const lifecycle: PullRequestLifecycle =
+    mergeRequest.state === 'merged'
+      ? 'merged'
+      : mergeRequest.state === 'closed'
+        ? 'closed'
+        : mergeRequest.state === 'opened'
+          ? 'open'
+          : 'inconclusive';
 
   return classifyReviewHead({
     expectedHeadSha: review.head_sha,
     currentHeadSha: mergeRequest.sha,
-    pullRequestClosed,
+    lifecycle,
   });
 }
 
@@ -213,6 +244,7 @@ async function cancelStaleLateReservation(
       dispatchReservationId,
       headSha: review.head_sha,
       errorMessage: STALE_LATE_REVIEW_MESSAGES[reason],
+      terminalReason: STALE_LATE_REVIEW_TERMINAL_REASONS[reason],
     });
     if (cancelled) return true;
   } catch (error) {
@@ -339,6 +371,7 @@ export async function dropStaleLateReservations<T extends LateReviewReservation>
     count: stale.length,
     cancelled: cancelled.length,
     headMoved: stale.filter(entry => entry.reason === 'head-moved').length,
+    merged: stale.filter(entry => entry.reason === 'merged').length,
     pullRequestClosed: stale.filter(entry => entry.reason === 'pull-request-closed').length,
   });
 

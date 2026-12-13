@@ -82,17 +82,23 @@ describe('readLateReviewHeadStatus', () => {
     });
   });
 
-  it.each(['merged', 'closed'] as const)(
-    'reports a %s merge request as closed even at the reviewed commit',
-    async state => {
-      mockFetchGitLabMergeRequest.mockResolvedValue({ state, sha: 'sha-1' });
+  it('reports a merged merge request as merged at the reviewed commit', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'merged', sha: 'sha-1' });
 
-      await expect(readLateReviewHeadStatus(gitLabReview(), OWNER)).resolves.toEqual({
-        status: 'stale',
-        reason: 'pull-request-closed',
-      });
-    }
-  );
+    await expect(readLateReviewHeadStatus(gitLabReview(), OWNER)).resolves.toEqual({
+      status: 'stale',
+      reason: 'merged',
+    });
+  });
+
+  it('reports an unmerged closed merge request as closed at the reviewed commit', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'closed', sha: 'sha-1' });
+
+    await expect(readLateReviewHeadStatus(gitLabReview(), OWNER)).resolves.toEqual({
+      status: 'stale',
+      reason: 'pull-request-closed',
+    });
+  });
 
   it('compares commits without regard to case or surrounding whitespace', async () => {
     mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'opened', sha: '  SHA-1 ' });

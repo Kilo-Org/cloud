@@ -153,6 +153,18 @@ export type CodeReviewRetryRefusalReason =
 export type ReviewerConfigRow = AgentConfigRow | null;
 
 /**
+ * A review cancelled by the late dispatch check because its pull request was
+ * closed unmerged. The same commit can be reopened, so both the webhook and a
+ * manual retry restart this row instead of treating it as superseded.
+ */
+export function isPullRequestClosedCancellation(review: {
+  status: string;
+  terminal_reason: string | null | undefined;
+}): boolean {
+  return review.status === 'cancelled' && review.terminal_reason === 'pull_request_closed';
+}
+
+/**
  * Whether the Code Reviewer configuration allows this review to run at all.
  *
  * A restart spends an agent run and closes the pull request gate, so a review

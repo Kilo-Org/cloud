@@ -233,6 +233,21 @@ describe('retryFailedCodeReview', () => {
     expect(mockedDispatch).toHaveBeenCalledWith(OWNER);
   });
 
+  it('restarts a review cancelled because its pull request closed unmerged', async () => {
+    const result = await retryFailedCodeReview({
+      review: makeReview({ status: 'cancelled', terminal_reason: 'pull_request_closed' }),
+      owner: OWNER,
+      retryReason: 'manual_retrigger',
+    });
+
+    expect(result).toEqual({ outcome: 'retried' });
+    expect(mockedReset).toHaveBeenCalledWith('review-1');
+    expect(mockedCreateAttempt).toHaveBeenCalledWith(
+      expect.objectContaining({ retryReason: 'manual_retrigger' })
+    );
+    expect(mockedDispatch).toHaveBeenCalledWith(OWNER);
+  });
+
   it('answers already_in_flight without recording or dispatching when the reset matches no row', async () => {
     mockedReset.mockResolvedValue({ outcome: 'reset', count: 0 });
     // A concurrent retrigger (not a newer push) holds the review.

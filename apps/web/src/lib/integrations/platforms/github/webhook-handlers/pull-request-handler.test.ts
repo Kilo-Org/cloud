@@ -20,9 +20,16 @@ const mockIsCouncilEntitledForOwner = jest.fn();
 const mockLogBranchExclusionSkip = jest.fn();
 const mockReadAutomatedReviewAdmission = jest.fn();
 const mockLogAutomatedReviewAdmissionSkipped = jest.fn();
+const mockRetryFailedCodeReview = jest.fn();
 
 jest.mock('@/lib/code-reviews/core/branch-exclusion-log', () => ({
   logBranchExclusionSkip: (...args: unknown[]) => mockLogBranchExclusionSkip(...args),
+}));
+
+jest.mock('@/lib/code-reviews/retry-review', () => ({
+  retryFailedCodeReview: (...args: unknown[]) => mockRetryFailedCodeReview(...args),
+  isPullRequestClosedCancellation: (review: { status?: string; terminal_reason?: string | null }) =>
+    review.status === 'cancelled' && review.terminal_reason === 'pull_request_closed',
 }));
 
 jest.mock('@/lib/bot-users/bot-user-service', () => ({
@@ -460,6 +467,35 @@ describe('handlePullRequest', () => {
       { status: 'completed', conclusion: 'cancelled' },
       'standard'
     );
+  });
+
+  it('restarts a review cancelled when its pull request closed unmerged', async () => {
+    mockGetBotUserId.mockResolvedValue('bot-user-1');
+    mockGetAgentConfigForOwner.mockResolvedValue({ is_enabled: true, config: {} });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'cancelled',
+      terminal_reason: 'pull_request_closed',
+      session_id: null,
+    });
+    mockRetryFailedCodeReview.mockResolvedValue({ outcome: 'retried' });
+
+    const response = await handlePullRequest(
+      pullRequestPayload({ action: 'reopened' }),
+      platformIntegration()
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      message: 'Review restarted for this commit',
+      reviewId: 'review-1',
+    });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledWith({
+      review: expect.objectContaining({ id: 'review-1' }),
+      owner: expect.anything(),
+      retryReason: 'pull_request_reopened',
+    });
+    expect(mockCreateCodeReviewIfAbsent).not.toHaveBeenCalled();
   });
 
   it('answers a duplicate delivery with 200 and the existing review, without a check run', async () => {

@@ -54,6 +54,10 @@ import {
   readAutomatedReviewAdmission,
 } from '@/lib/code-reviews/core/organization-admission';
 import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import {
+  isPullRequestClosedCancellation,
+  retryFailedCodeReview,
+} from '@/lib/code-reviews/retry-review';
 import type { GitLabCredentialActor } from '../credential-broker-client';
 
 const SUPERSEDED_BY_NEW_PUSH_REASON = 'Superseded by new push';
@@ -480,6 +484,31 @@ export async function handleMergeRequestCodeReview(
     const existingReview = await findExistingReview(dedupScope, headSha);
 
     if (existingReview) {
+      // A late review cancelled because the merge request closed unmerged can be
+      // restarted at the same commit when the merge request is reopened. The
+      // supported retry path recreates the status and dispatches.
+      if (isPullRequestClosedCancellation(existingReview)) {
+        const retry = await retryFailedCodeReview({
+          review: existingReview,
+          owner,
+          retryReason: 'pull_request_reopened',
+        });
+        if (retry.outcome === 'retried' || retry.outcome === 'already_in_flight') {
+          logExceptInTest('Restarted a review cancelled when its merge request closed', {
+            reviewId: existingReview.id,
+            action: mr.action,
+          });
+          return NextResponse.json(
+            { message: 'Review restarted for this commit', reviewId: existingReview.id },
+            { status: 200 }
+          );
+        }
+        logExceptInTest('A review closed with its merge request was not restarted', {
+          reviewId: existingReview.id,
+          outcome: retry.outcome,
+        });
+      }
+
       if (!binding || existingReview.gitlab_instance_url !== binding.instanceUrl) {
         return NextResponse.json(
           { message: 'Review already exists for this commit' },

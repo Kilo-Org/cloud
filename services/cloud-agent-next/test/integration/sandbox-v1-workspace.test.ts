@@ -4756,8 +4756,9 @@ describe('sandbox v1 refusal order', () => {
     expectAnswer(await run(), answer);
   });
 
-  // A live process names itself; every other gate refusal still reads capture_failed with the same
-  // message, including the ones a retry cannot fix (bug: the client cannot tell them apart).
+  // A live process or an unfinished request or upload names itself; every other gate refusal
+  // still reads capture_failed with the same message, including the ones a retry cannot fix (bug:
+  // the client cannot tell them apart).
   const captureFailed =
     'capture_failed (retryable): There is no verified recoverable disk for the current allocation';
 
@@ -4937,6 +4938,29 @@ describe('sandbox v1 refusal order', () => {
         );
         const answer = await stopAnswer(stub);
         expect(disk.verifyCalls).toBe(0);
+        wrapper.close();
+        return answer;
+      },
+    },
+    {
+      first: 'a request still in flight',
+      second: 'the disk capture',
+      answer:
+        'sandbox_busy (retryable): A request or upload is still in progress; stop again once it finishes',
+      run: async () => {
+        const { stub, wrapper, disk } = await readyEc2Workspace();
+        const read = stub.readWorkspaceFile('notes.txt');
+        const op = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+        if (op?.type !== 'sandbox.file.op') throw new Error('expected file op');
+        const answer = await stopAnswer(stub);
+        expect(disk.verifyCalls).toBe(0);
+        wrapper.send({
+          type: 'sandbox.result',
+          requestId: op.requestId,
+          ok: false,
+          error: { code: 'not_found', message: 'The path does not exist', retryable: false },
+        });
+        await read;
         wrapper.close();
         return answer;
       },

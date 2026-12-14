@@ -10,6 +10,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { UTS_SIGNER_DO_CLASS, mintDoRpcAuth, signerRpcIdentity } from '../dos/rpc-auth';
 import { getSignerStub } from '../dos/stubs';
 import type { SignManyResult } from '../dos/UtsSignerDO';
 import type { Env, UtsConfig } from '../env';
@@ -100,10 +101,16 @@ export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
     let result: SignManyResult;
     try {
       const deadlineAt = Date.now() + SIGNER_SIGN_DEADLINE_MS;
+      const auth = await mintDoRpcAuth(env, config, undefined, {
+        class: UTS_SIGNER_DO_CLASS,
+        method: 'signMany',
+        object: signerRpcIdentity(signer),
+      });
       result = await withCallScope({ deadlineAt }, () =>
         plainRpcResult(
           getSignerStub(env, config, signer, { retry: stubRetryForDeadline(deadlineAt) }).signMany(
-            claims
+            claims,
+            auth
           )
         )
       );

@@ -17,6 +17,9 @@
     "PAT_LOOKUP_CONNECTIONS": "34",
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
+    // The privileged-DO RPC caller-auth fixture keys (test/runtime/do-rpc-auth.test.ts), served
+    // through the local bundle in place of STS. Synthetic values only.
+    "UTS_LOCAL_SECRETS": "{\"UTS_DO_RPC_HMAC_KEY\":\"do-rpc-hmac-primary-fixture-key-0001\",\"UTS_DO_RPC_HMAC_KEY_PREVIOUS\":\"do-rpc-hmac-previous-fixture-key-0002\"}",
   },
   "durable_objects": {
     "bindings": [

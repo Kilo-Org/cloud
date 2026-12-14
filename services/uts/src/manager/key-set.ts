@@ -1,4 +1,9 @@
 import { withRpcResult } from '@kilocode/uts-contracts';
+import {
+  MANAGER_AUTH_RPC_IDENTITY,
+  UTS_MANAGER_AUTH_DO_CLASS,
+  mintDoRpcAuth,
+} from '../dos/rpc-auth';
 import { getManagerAuthStub } from '../dos/stubs';
 import type {
   ManagerJwks,
@@ -122,12 +127,21 @@ async function readKeySet(env: Env, config: UtsConfig): Promise<HeldKeySet> {
   let result: ManagerJwksResult | { status: 'failed' };
   try {
     const stub = getManagerAuthStub(env, config);
+    const auth = await mintDoRpcAuth(env, config, undefined, {
+      class: UTS_MANAGER_AUTH_DO_CLASS,
+      method: 'jwks',
+      object: MANAGER_AUTH_RPC_IDENTITY,
+    });
     result = await plain<ManagerJwksResult>(
-      () => stub.jwks(),
+      () => stub.jwks(auth),
       answer =>
         answer.status === 'ok'
           ? { status: 'ok', jwks: { keys: answer.jwks.keys.map(key => ({ ...key })) } }
-          : { status: 'misconfigured', reason: answer.reason }
+          : answer.status === 'unavailable'
+            ? { status: 'unavailable' }
+            : answer.status === 'refused'
+              ? { status: 'refused', reason: answer.reason }
+              : { status: 'misconfigured', reason: answer.reason }
     );
   } catch (error) {
     console.error(
@@ -139,7 +153,7 @@ async function readKeySet(env: Env, config: UtsConfig): Promise<HeldKeySet> {
     );
     result = { status: 'failed' };
   }
-  if (result.status === 'misconfigured') {
+  if (result.status === 'misconfigured' || result.status === 'refused') {
     console.error(
       JSON.stringify({ event: 'uts.manager_auth.misconfigured', reason: result.reason })
     );
@@ -167,9 +181,14 @@ export async function signManagerLoginJwt(
   env: Env,
   config: UtsConfig
 ): Promise<ManagerLoginJwtResult> {
+  const auth = await mintDoRpcAuth(env, config, undefined, {
+    class: UTS_MANAGER_AUTH_DO_CLASS,
+    method: 'signLoginJwt',
+    object: MANAGER_AUTH_RPC_IDENTITY,
+  });
   // Each call creates a fresh JWT and jti, so only the runtime's pre-delivery retries are safe.
   const signed = await plain<ManagerLoginJwtResult>(
-    () => getManagerAuthStub(env, config).signLoginJwt(),
+    () => getManagerAuthStub(env, config).signLoginJwt(auth),
     answer => ({ ...answer })
   );
   if (signed.status === 'signed') {

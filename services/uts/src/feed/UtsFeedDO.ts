@@ -9,6 +9,12 @@ import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
 import { withIdentityStore } from '../db/client';
 import { dataCenter } from '../dos/data-center';
+import {
+  UTS_FEED_DO_CLASS,
+  feedRpcIdentity,
+  verifyDoRpcAuth,
+  type DoRpcAuthResult,
+} from '../dos/rpc-auth';
 import { feedOfObjectId, storedFeedCheck } from '../dos/stubs';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { type IdentityStoreBinding, identityStoreBinding } from '../grants/binding';
@@ -62,6 +68,8 @@ const FEED_BACKFILL_CONNECT_TIMEOUT_MS = 5 * 1000;
 
 export type FeedPublicKeysResult =
   | ({ status: 'ok' } & FeedPublicKeys)
+  | { status: 'refused'; reason: 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 /**
@@ -71,7 +79,8 @@ export type FeedPublicKeysResult =
  */
 export type FeedPublishResult =
   | { status: 'stored'; vouching: boolean }
-  | { status: 'refused'; reason: 'invalid_entries' }
+  | { status: 'refused'; reason: 'invalid_entries' | 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 type Loaded = { feed: number; state: SignerState; signingKey: CryptoKey };
@@ -138,7 +147,31 @@ export class UtsFeedDO extends DurableObject<Env> {
     });
   }
 
-  async publicKeys(): Promise<FeedPublicKeysResult> {
+  /**
+   * The caller-auth gate of every RPC method, before any state mutation (src/dos/rpc-auth.ts): a
+   * refused object stays `misconfigured` as before; a ready one verifies the token against its
+   * own pinned feed identity.
+   */
+  async #checkAuth(
+    method: string,
+    auth?: string
+  ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
+    const phase = this.#settled();
+    if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
+    return await verifyDoRpcAuth(
+      this.env,
+      this.#config,
+      this.ctx,
+      { class: UTS_FEED_DO_CLASS, method, object: feedRpcIdentity(phase.feed) },
+      auth
+    );
+  }
+
+  async publicKeys(auth?: string): Promise<FeedPublicKeysResult> {
+    const gate = await this.#checkAuth('publicKeys', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return { status: 'ok', feed: phase.feed, keys: publishedKeys(phase.state) };
@@ -152,7 +185,11 @@ export class UtsFeedDO extends DurableObject<Env> {
    * Above the cap, or when the caller does not ask, it gets the head alone in the exact shape
    * every release sends, so an oversized list never breaks the wire schema or the head.
    */
-  async head(options?: FeedHeadOptions): Promise<FeedReadsHead> {
+  async head(options?: FeedHeadOptions, auth?: string): Promise<FeedReadsHead> {
+    const gate = await this.#checkAuth('head', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
+    if (gate.mode === 'refused') return { status: 'refused' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured' };
     const answer = await this.#ledger.head(
@@ -174,7 +211,11 @@ export class UtsFeedDO extends DurableObject<Env> {
       : base;
   }
 
-  async list(listHash: unknown): Promise<FeedReadsList> {
+  async list(listHash: unknown, auth?: string): Promise<FeedReadsList> {
+    const gate = await this.#checkAuth('list', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured' };
+    if (gate.mode === 'refused') return { status: 'refused' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     if (this.#settled().status === 'refused') return { status: 'misconfigured' };
     const list = this.#ledger.list(listHash, Date.now());
     return list === null ? { status: 'not_found' } : { status: 'ok', list: list.text };
@@ -186,7 +227,11 @@ export class UtsFeedDO extends DurableObject<Env> {
    * start of the next second (`FeedLedger.backfillWantedAt`), so their head follows within about
    * a second.
    */
-  async publish(entries: unknown): Promise<FeedPublishResult> {
+  async publish(entries: unknown, auth?: string): Promise<FeedPublishResult> {
+    const gate = await this.#checkAuth('publish', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const phase = this.#settled();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     const parsed = FeedEntriesSchema.safeParse(entries);

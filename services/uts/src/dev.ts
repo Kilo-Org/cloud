@@ -11,6 +11,7 @@ import {
 } from './dev-issuance-receipts';
 import { handleDevNoticeRequest } from './dev-notices';
 import type { DevUtsFeedDO } from './dev-feed';
+import { UTS_SIGNER_DO_CLASS, mintDoRpcAuth, signerRpcIdentity } from './dos/rpc-auth';
 import { getFeedStub, getLoginRotationStub, getSignerStub } from './dos/stubs';
 import { readConfig, type Env, type UtsConfig } from './env';
 import { rotationSecretName } from './manager/client';
@@ -404,7 +405,12 @@ export async function handleDevRequest(
   const body = DevSignRequestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const signer = signerForGrant(body.data.grantId);
-  const result = await getSignerStub(env, config, signer).sign(body.data.claims);
+  const auth = await mintDoRpcAuth(env, config, ctx, {
+    class: UTS_SIGNER_DO_CLASS,
+    method: 'sign',
+    object: signerRpcIdentity(signer),
+  });
+  const result = await getSignerStub(env, config, signer).sign(body.data.claims, auth);
   if (result.status === 'refused') return jsonResponse({ error: result.reason }, 400);
   if (result.status === 'unavailable')
     return jsonResponse({ error: 'temporarily_unavailable' }, 503);

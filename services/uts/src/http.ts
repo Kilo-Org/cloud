@@ -57,6 +57,7 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { shardAccessTokenKeys } from './signer-keys';
+import { UTS_SIGNER_DO_CLASS, mintDoRpcAuth, signerRpcIdentity } from './dos/rpc-auth';
 import { getSignerStub } from './dos/stubs';
 import { handleRevokeKid } from './keys/revoke-kid';
 import { recordKidRevocation } from './keys/revoke-store';
@@ -1127,7 +1128,12 @@ async function handleMintRequest(
         // 5 seconds the race rejects, `handleRevokeKid` logs it and answers its retryable 503,
         // and a retry is safe because `removeKid` answers the same removal receipt. A late
         // rejection of the abandoned call is observed here so it can never surface unhandled.
-        const removal = getSignerStub(env, config, signer).removeKid(kid);
+        const auth = await mintDoRpcAuth(env, config, ctx, {
+          class: UTS_SIGNER_DO_CLASS,
+          method: 'removeKid',
+          object: signerRpcIdentity(signer),
+        });
+        const removal = getSignerStub(env, config, signer).removeKid(kid, auth);
         void removal.catch(() => undefined);
         const deadline = Promise.withResolvers<never>();
         const timer = setTimeout(

@@ -12,6 +12,7 @@ import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import { callerOf } from '../callers';
+import { UTS_FEED_DO_CLASS, feedRpcIdentity, mintDoRpcAuth } from '../dos/rpc-auth';
 import { getFeedStub } from '../dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from '../env';
 import type { UtsFeedDO } from './UtsFeedDO';
@@ -33,11 +34,13 @@ type Refused = { status: 'refused' };
 async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>(
   env: Env,
   config: UtsConfig,
+  ctx: ExecutionContext,
   props: unknown,
   feed: unknown,
   schema: Schema,
   name: string,
-  call: (stub: DurableObjectStub<UtsFeedDO>) => Promise<unknown>
+  method: 'head' | 'list',
+  call: (stub: DurableObjectStub<UtsFeedDO>, auth: string | undefined) => Promise<unknown>
 ): Promise<z.output<Schema> | Refused | { status: 'misconfigured' } | { status: 'unavailable' }> {
   const caller = callerOf(props);
   if (caller !== FEED_DEPLOYMENTS[config.environment]) {
@@ -52,7 +55,12 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
       const stub = getFeedStub(env, config, index.data, {
         retry: stubRetryForDeadline(deadlineAt),
       });
-      const result = await call(stub);
+      const auth = await mintDoRpcAuth(env, config, ctx, {
+        class: UTS_FEED_DO_CLASS,
+        method,
+        object: feedRpcIdentity(index.data),
+      });
+      const result = await call(stub, auth);
       return withRpcResult(result, raw => schema.parse(raw));
     });
   } catch (error) {
@@ -79,11 +87,13 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
     return await feedCall(
       this.env,
       readConfig(this.env),
+      this.ctx,
       this.ctx.props,
       feed,
       FeedReadsHeadSchema,
       'uts.feed_reads.head',
-      stub => (withList ? stub.head({ list: true }) : stub.head())
+      'head',
+      (stub, auth) => (withList ? stub.head({ list: true }, auth) : stub.head(undefined, auth))
     );
   }
 
@@ -91,11 +101,13 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
     return await feedCall(
       this.env,
       readConfig(this.env),
+      this.ctx,
       this.ctx.props,
       feed,
       FeedReadsListSchema,
       'uts.feed_reads.list',
-      stub => stub.list(listHash)
+      'list',
+      (stub, auth) => stub.list(listHash, auth)
     );
   }
 }

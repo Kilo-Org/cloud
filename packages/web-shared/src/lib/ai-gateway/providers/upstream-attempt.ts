@@ -9,6 +9,7 @@ import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/
 import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
 import { invalidateClaudeOperatorToken } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import {
+  CLAUDE_BILLING_REFUSALS,
   claudeBillingRefusalCodeFor,
   isClaudeBillingConnectionDead,
   isClaudeBillingRefusedStatus,
@@ -29,7 +30,14 @@ import {
   recordOpenAiChatGptUsageLimit,
   type OpenAiChatGptOwner,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
-import { readChatGptUsageLimit } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import {
+  readChatGptUsageLimit,
+  chatGptUsageLimitFromMetadata,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/usage-limit';
+import {
+  readStreamAdmissionError,
+  type StreamAdmissionError,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/stream-admission-error';
 import { isAutoSmallFreeModel } from '@kilocode/web-shared/lib/ai-gateway/auto-small-free-model';
 import {
   ANTHROPIC_USER_PROFILE_HEADER,
@@ -68,6 +76,8 @@ export type SendUpstreamAttemptInput = {
   dataRegion: OrganizationDataRegion | null;
   /** What remains of `UPSTREAM_DURATION_BUDGET_MS` for this attempt. */
   upstreamDurationBudgetMs: number;
+  /** Only inspect a stream when another route is authorized to serve the request. */
+  hasFailoverRoute?: boolean;
   /** Sent on Kilo-paid Claude attempts; BYOK and subscription routes never carry it. */
   anthropicUserProfileId?: string | null;
 };
@@ -83,6 +93,7 @@ export type SendUpstreamAttemptResult =
   | {
       type: 'success';
       response: Response;
+      streamErrorCode?: string;
       toolsAvailable: string[];
       toolsUsed: string[];
     };
@@ -117,6 +128,7 @@ export async function sendUpstreamAttempt({
   costLimit,
   dataRegion,
   upstreamDurationBudgetMs,
+  hasFailoverRoute,
   anthropicUserProfileId,
 }: SendUpstreamAttemptInput): Promise<SendUpstreamAttemptResult> {
   if (
@@ -199,12 +211,16 @@ export async function sendUpstreamAttempt({
   });
   if (result.type === 'error') return result;
 
+  // Check before updating subscription state: HTTP 200 alone must not clear a known refusal.
+  const refusal = hasFailoverRoute
+    ? await readStreamAdmissionError(request, result.response, signal)
+    : undefined;
   if (providerContext.provider.type === OPENAI_CHATGPT_PROVIDER_ID) {
     const owner = providerContext.provider.chatGptOwner;
     // The token that served this request names the connection the report
     // belongs to; a reconnect during the request replaces it.
     const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
-    await syncChatGptUsageLimit(result.response, owner, accessToken);
+    await syncChatGptUsageLimit(result.response, owner, accessToken, refusal);
     await recordChatGptNotEligible(
       result.response,
       owner,
@@ -213,12 +229,13 @@ export async function sendUpstreamAttempt({
     );
   }
   if (providerContext.provider.type === CLAUDE_BILLING_PROVIDER_ID) {
-    await recordClaudeBillingRefusalResponse(result.response, providerContext.provider);
+    await recordClaudeBillingRefusalResponse(result.response, providerContext.provider, refusal);
   }
 
   return {
     type: 'success',
     response: result.response,
+    ...(refusal && { streamErrorCode: refusal.code }),
     toolsAvailable: getToolsAvailable(request),
     toolsUsed: getToolsUsed(request),
   };
@@ -235,14 +252,27 @@ export async function sendUpstreamAttempt({
  */
 async function recordClaudeBillingRefusalResponse(
   response: Response,
-  provider: Provider
+  provider: Provider,
+  refusal?: StreamAdmissionError
 ): Promise<void> {
-  if (response.status === 401) invalidateClaudeOperatorToken();
+  if (response.status === 401 || refusal?.code === 'authentication_error')
+    invalidateClaudeOperatorToken();
   const userProfileId = provider.claudeBillingUserProfileId;
   const connectedAt = provider.claudeBillingConnectedAt;
   if (!userProfileId || !connectedAt) return;
 
   try {
+    if (refusal) {
+      const { code } = refusal;
+      if (
+        code === CLAUDE_BILLING_REFUSALS.spendingLimit ||
+        code === CLAUDE_BILLING_REFUSALS.billingUnavailable ||
+        code === CLAUDE_BILLING_REFUSALS.paymentRequiredWithoutCode
+      ) {
+        await recordClaudeBillingRefusal(userProfileId, code, connectedAt);
+      }
+      return;
+    }
     if (response.status < 400) {
       after(async () => {
         try {
@@ -300,11 +330,12 @@ async function recordClaudeBillingRefusalResponse(
 async function syncChatGptUsageLimit(
   response: Response,
   owner: OpenAiChatGptOwner | undefined,
-  accessToken: string | undefined
+  accessToken: string | undefined,
+  refusal?: StreamAdmissionError
 ): Promise<void> {
   if (!owner || !accessToken) return;
 
-  if (response.status < 400) {
+  if (!refusal && response.status < 400) {
     try {
       after(async () => {
         try {
@@ -320,10 +351,12 @@ async function syncChatGptUsageLimit(
     return;
   }
 
-  if (response.status !== 429) return;
+  if (!refusal && response.status !== 429) return;
 
   try {
-    const limit = readChatGptUsageLimit(response.status, await response.clone().json());
+    const limit = refusal
+      ? chatGptUsageLimitFromMetadata(refusal)
+      : readChatGptUsageLimit(response.status, await response.clone().json());
     if (!limit) return;
     await recordOpenAiChatGptUsageLimit(owner, accessToken, limit);
   } catch {

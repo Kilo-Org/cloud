@@ -480,11 +480,12 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
-  async function send(response: Response) {
+  async function send(response: Response, stream = false) {
     jest.mocked(upstreamRequest).mockResolvedValue({ type: 'success', response } as never);
     return sendUpstreamAttempt({
       dataRegion: null,
       upstreamDurationBudgetMs,
+      hasFailoverRoute: stream,
       providerContext: {
         provider: {
           type: 'openai-chatgpt',
@@ -494,7 +495,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
         userByok: null,
       } as never,
       requestedModel: 'openai/gpt-6.1-sol',
-      request: { kind: 'responses', body: { model: 'gpt-6.1-sol' } } as never,
+      request: { kind: 'responses', body: { model: 'gpt-6.1-sol', stream } } as never,
       fraudHeaders: {} as never,
       userId: owner.kiloUserId as string,
       organizationId: null,
@@ -602,6 +603,22 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     await expect(readOpenAiChatGptUsageLimit(owner)).resolves.toMatchObject({
       code: 'subscription_sharing_usage_limit_exceeded',
     });
+  });
+
+  it('records the plan limit and reset time before failing over from HTTP 200', async () => {
+    const body =
+      'event: error\ndata: {"type":"error","sequence_number":0,"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected","resets_in_seconds":3600}}\n\n';
+    const result = await send(
+      new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      true
+    );
+    expect(result).toMatchObject({
+      type: 'success',
+      streamErrorCode: 'subscription_sharing_usage_limit_exceeded',
+    });
+    const limit = await readOpenAiChatGptUsageLimit(owner);
+    expect(limit?.code).toBe('subscription_sharing_usage_limit_exceeded');
+    expect(limit?.resetsAt).toBeTruthy();
   });
 
   it('leaves a reconnected row without a limit that the replaced credential reported', async () => {

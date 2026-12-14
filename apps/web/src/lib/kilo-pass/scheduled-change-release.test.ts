@@ -24,11 +24,21 @@ const RELEASED_ERROR = new Error(
   "You cannot release a subscription schedule that is currently in the 'released' status."
 );
 
-function fakeDb(row: ScheduledChangeRow | null) {
+type UpdateChain = {
+  set: (values: unknown) => UpdateChain;
+  where: (condition: unknown) => UpdateChain;
+  returning: () => Promise<{ id: string }[]>;
+};
+
+function fakeDb(row: ScheduledChangeRow | null, options?: { claimed?: boolean }) {
+  const claimed = options?.claimed ?? row !== null;
   const findFirst = jest.fn(async () => row);
-  const update = jest.fn(() => {
-    throw new Error('update must not be called in this branch');
-  });
+  const chain: UpdateChain = {
+    set: () => chain,
+    where: () => chain,
+    returning: async () => (claimed && row ? [{ id: row.id }] : []),
+  };
+  const update = jest.fn(() => chain);
   // Real appendKiloPassAuditLog does db.insert(table).values(row); capture the row.
   const insertValues = jest.fn(async (_row: unknown) => undefined);
   const insert = jest.fn(() => ({ values: insertValues }));
@@ -40,23 +50,38 @@ function fakeDb(row: ScheduledChangeRow | null) {
   return { dbOrTx, findFirst, update, insert, insertValues };
 }
 
-function fakeStripe(
-  retrieve: StripeSubscriptionSchedulesClient['subscriptionSchedules']['retrieve']
-) {
+// Marker standing in for the Stripe SDK's prototype `_makeRequest`: the real
+// retrieve is a prototype method that reads `this._makeRequest`, so calling it
+// detached (this === undefined) must fail the same way.
+const FAKE_MAKE_REQUEST = () => undefined;
+
+function fakeStripe(retrieveBehavior?: { status: string } | Error) {
   const release = jest.fn(async (_scheduleId: string): Promise<unknown> => {
     throw RELEASED_ERROR;
   });
-  const stripe: StripeSubscriptionSchedulesClient = {
-    subscriptionSchedules: retrieve ? { release, retrieve } : { release },
+  const retrieve = jest.fn(function (
+    this: { _makeRequest?: unknown } | undefined,
+    _scheduleId: string
+  ) {
+    if (this?._makeRequest !== FAKE_MAKE_REQUEST) {
+      throw new TypeError("Cannot read properties of undefined (reading '_makeRequest')");
+    }
+    if (retrieveBehavior instanceof Error) throw retrieveBehavior;
+    return Promise.resolve(retrieveBehavior as { status: string });
+  });
+  const subscriptionSchedules = {
+    _makeRequest: FAKE_MAKE_REQUEST,
+    release,
+    ...(retrieveBehavior === undefined ? {} : { retrieve }),
   };
-  return { stripe, release };
+  const stripe = { subscriptionSchedules } as unknown as StripeSubscriptionSchedulesClient;
+  return { stripe, release, retrieve };
 }
 
 describe('releaseScheduledChangeForSubscription early branches', () => {
   test('missing row: already-released Stripe schedule resolves idempotently and audits', async () => {
     const { dbOrTx, insertValues } = fakeDb(null);
-    const retrieve = jest.fn(async (_scheduleId: string) => ({ status: 'released' }));
-    const { stripe, release } = fakeStripe(retrieve);
+    const { stripe, release, retrieve } = fakeStripe({ status: 'released' });
 
     await releaseScheduledChangeForSubscription({
       dbOrTx,
@@ -94,8 +119,7 @@ describe('releaseScheduledChangeForSubscription early branches', () => {
       status: KiloPassScheduledChangeStatus.Active,
     };
     const { dbOrTx, update, insertValues } = fakeDb(row);
-    const retrieve = jest.fn(async (_scheduleId: string) => ({ status: 'canceled' }));
-    const { stripe, release } = fakeStripe(retrieve);
+    const { stripe, release } = fakeStripe({ status: 'canceled' });
 
     await releaseScheduledChangeForSubscription({
       dbOrTx,
@@ -130,8 +154,7 @@ describe('releaseScheduledChangeForSubscription early branches', () => {
 
   test('missing row: non-terminal Stripe schedule rethrows the original release error', async () => {
     const { dbOrTx, insertValues } = fakeDb(null);
-    const retrieve = jest.fn(async (_scheduleId: string) => ({ status: 'active' }));
-    const { stripe } = fakeStripe(retrieve);
+    const { stripe } = fakeStripe({ status: 'active' });
 
     await expect(
       releaseScheduledChangeForSubscription({
@@ -147,10 +170,7 @@ describe('releaseScheduledChangeForSubscription early branches', () => {
 
   test('missing row: retrieve failure rethrows the original release error', async () => {
     const { dbOrTx, insertValues } = fakeDb(null);
-    const retrieve = jest.fn(async (_scheduleId: string): Promise<{ status: string }> => {
-      throw new Error('stripe retrieve failed');
-    });
-    const { stripe } = fakeStripe(retrieve);
+    const { stripe } = fakeStripe(new Error('stripe retrieve failed'));
 
     await expect(
       releaseScheduledChangeForSubscription({
@@ -189,5 +209,62 @@ describe('releaseScheduledChangeForSubscription early branches', () => {
         }),
       })
     );
+  });
+});
+
+describe('releaseScheduledChangeForSubscription main row branch', () => {
+  const row: ScheduledChangeRow = {
+    id: 'change_1',
+    kilo_user_id: 'user_1',
+    stripe_schedule_id: 'sched_main',
+    stripe_subscription_id: 'sub_1',
+    status: KiloPassScheduledChangeStatus.NotStarted,
+  };
+
+  test('release throws already-released: bound retrieve confirms terminal and resolves', async () => {
+    const { dbOrTx, update, insertValues } = fakeDb(row);
+    const { stripe, release, retrieve } = fakeStripe({ status: 'released' });
+
+    await releaseScheduledChangeForSubscription({
+      dbOrTx,
+      stripe,
+      stripeSubscriptionId: 'sub_1',
+      reason: 'cancel_scheduled_change',
+    });
+
+    expect(release).toHaveBeenCalledWith('sched_main');
+    expect(retrieve).toHaveBeenCalledWith('sched_main');
+    // Claim update plus the terminal-status update.
+    expect(update).toHaveBeenCalledTimes(2);
+    expect(insertValues).toHaveBeenCalledTimes(1);
+    expect(insertValues).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: KiloPassAuditLogAction.StripeWebhookReceived,
+        result: KiloPassAuditLogResult.Success,
+        kilo_user_id: 'user_1',
+        payload_json: expect.objectContaining({
+          note: 'release_failed_but_provider_terminal',
+          scheduledChangeId: 'change_1',
+          scheduleId: 'sched_main',
+          scheduleStatus: KiloPassScheduledChangeStatus.Released,
+        }),
+      })
+    );
+  });
+
+  test('claimedRows empty: bound retrieve returning terminal resolves without releasing', async () => {
+    const { dbOrTx, insertValues } = fakeDb(row, { claimed: false });
+    const { stripe, release, retrieve } = fakeStripe({ status: 'released' });
+
+    await releaseScheduledChangeForSubscription({
+      dbOrTx,
+      stripe,
+      stripeSubscriptionId: 'sub_1',
+      reason: 'cancel_scheduled_change',
+    });
+
+    expect(release).not.toHaveBeenCalled();
+    expect(retrieve).toHaveBeenCalledWith('sched_main');
+    expect(insertValues).not.toHaveBeenCalled();
   });
 });

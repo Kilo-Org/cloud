@@ -93,17 +93,17 @@ async function releaseStripeScheduleOrConfirmTerminal(
     await stripe.subscriptionSchedules.release(scheduleId);
     return { released: true, terminalStatus: null };
   } catch (error) {
-    const retrieve = stripe.subscriptionSchedules.retrieve;
-    if (retrieve) {
-      try {
-        const schedule = await retrieve(scheduleId);
+    try {
+      // Call retrieve as a method so the Stripe SDK receiver stays bound.
+      const schedule = await stripe.subscriptionSchedules.retrieve?.(scheduleId);
+      if (schedule) {
         const providerStatus = maybeMapStripeScheduleStatusToDb(schedule.status);
         if (providerStatus && isTerminalKiloPassScheduleStatus(providerStatus)) {
           return { released: false, terminalStatus: providerStatus };
         }
-      } catch {
-        // Confirmation failed; surface the original release error below.
       }
+    } catch {
+      // Confirmation failed; surface the original release error below.
     }
     throw error;
   }
@@ -230,9 +230,9 @@ export async function releaseScheduledChangeForSubscription(params: {
   // Another caller or webhook won the state transition after our initial read.
   // Confirm a durable provider outcome before reporting idempotent success.
   if (claimedRows.length === 0) {
-    const retrieve = stripe.subscriptionSchedules.retrieve;
-    if (retrieve) {
-      const schedule = await retrieve(row.stripe_schedule_id);
+    // Method call keeps the Stripe SDK receiver bound.
+    const schedule = await stripe.subscriptionSchedules.retrieve?.(row.stripe_schedule_id);
+    if (schedule) {
       const providerStatus = maybeMapStripeScheduleStatusToDb(schedule.status);
       if (providerStatus && isTerminalKiloPassScheduleStatus(providerStatus)) return;
     }
@@ -245,9 +245,9 @@ export async function releaseScheduledChangeForSubscription(params: {
     let providerStatus: KiloPassScheduledChangeStatus | null = null;
     let providerStateError: unknown = null;
     try {
-      const retrieve = stripe.subscriptionSchedules.retrieve;
-      if (retrieve) {
-        const schedule = await retrieve(row.stripe_schedule_id);
+      // Method call keeps the Stripe SDK receiver bound.
+      const schedule = await stripe.subscriptionSchedules.retrieve?.(row.stripe_schedule_id);
+      if (schedule) {
         providerStatus = maybeMapStripeScheduleStatusToDb(schedule.status);
       }
     } catch (retrieveError) {

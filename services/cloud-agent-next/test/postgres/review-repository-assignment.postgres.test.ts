@@ -19,15 +19,34 @@ function connectionString(): string {
 
 const repositoryId = 5150;
 const otherRepositoryId = 5151;
-const organizationIds = [crypto.randomUUID(), crypto.randomUUID()];
+const familyRepositoryId = 5152;
+const organizationIds: string[] = [];
 const assignmentIds: string[] = [];
 const integrationIds: string[] = [];
 const installationIds: string[] = [];
 let db: ReturnType<typeof getWorkerDb>;
+let holderOrganizationId: string;
+let reviewOrganizationId: string;
+let otherOrganizationId: string;
 let sharedIntegrationId: string;
 let otherOrganizationIntegrationId: string;
 let workflowIntegrationId: string;
 let sharedInstallationId: string;
+
+async function insertOrganization(input: {
+  name: string;
+  parentOrganizationId?: string;
+}): Promise<string> {
+  const [organization] = await db
+    .insert(organizations)
+    .values({
+      name: input.name,
+      parent_organization_id: input.parentOrganizationId ?? null,
+    })
+    .returning({ id: organizations.id });
+  organizationIds.push(organization.id);
+  return organization.id;
+}
 
 async function insertInstallation(): Promise<string> {
   const [installation] = await db
@@ -43,6 +62,14 @@ async function insertInstallation(): Promise<string> {
     .returning({ id: github_app_installations.id });
   installationIds.push(installation.id);
   return installation.id;
+}
+
+async function installationIdText(installationId: string): Promise<string> {
+  const [installation] = await db
+    .select({ installationId: github_app_installations.installation_id })
+    .from(github_app_installations)
+    .where(eq(github_app_installations.id, installationId));
+  return installation.installationId;
 }
 
 async function insertIntegration(input: {
@@ -90,36 +117,44 @@ async function assign(input: {
 describe('delegated review repository assignment', () => {
   beforeAll(async () => {
     db = getWorkerDb(connectionString());
-    await db
-      .insert(organizations)
-      .values(organizationIds.map((id, index) => ({ id, name: `review-assignment-${index}` })));
+    // The shared installation's workflow holder owns the review organizations' family:
+    // both review organizations are live children of the holder.
+    holderOrganizationId = await insertOrganization({ name: 'review-assignment-holder' });
+    reviewOrganizationId = await insertOrganization({
+      name: 'review-assignment-0',
+      parentOrganizationId: holderOrganizationId,
+    });
+    otherOrganizationId = await insertOrganization({
+      name: 'review-assignment-1',
+      parentOrganizationId: holderOrganizationId,
+    });
     sharedInstallationId = await insertInstallation();
     const workflowInstallationId = await insertInstallation();
-    const [sharedInstallation] = await db
-      .select({ installationId: github_app_installations.installation_id })
-      .from(github_app_installations)
-      .where(eq(github_app_installations.id, sharedInstallationId));
-    const [workflowInstallation] = await db
-      .select({ installationId: github_app_installations.installation_id })
-      .from(github_app_installations)
-      .where(eq(github_app_installations.id, workflowInstallationId));
+    const sharedInstallationText = await installationIdText(sharedInstallationId);
+    const workflowInstallationText = await installationIdText(workflowInstallationId);
+    await insertIntegration({
+      organizationId: holderOrganizationId,
+      installationId: sharedInstallationId,
+      role: 'workflow',
+      installationIdText: sharedInstallationText,
+    });
     sharedIntegrationId = await insertIntegration({
-      organizationId: organizationIds[0],
+      organizationId: reviewOrganizationId,
       installationId: sharedInstallationId,
       role: 'agent_only',
-      installationIdText: sharedInstallation.installationId,
+      installationIdText: sharedInstallationText,
     });
     workflowIntegrationId = await insertIntegration({
-      organizationId: organizationIds[0],
+      organizationId: reviewOrganizationId,
       installationId: workflowInstallationId,
       role: 'workflow',
-      installationIdText: workflowInstallation.installationId,
+      installationIdText: workflowInstallationText,
     });
     otherOrganizationIntegrationId = await insertIntegration({
-      organizationId: organizationIds[1],
+      organizationId: otherOrganizationId,
       installationId: sharedInstallationId,
       role: 'agent_only',
-      installationIdText: sharedInstallation.installationId,
+      installationIdText: sharedInstallationText,
     });
   });
 
@@ -142,18 +177,25 @@ describe('delegated review repository assignment', () => {
         .delete(github_app_installations)
         .where(inArray(github_app_installations.id, installationIds));
     }
-    await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    if (organizationIds.length > 0) {
+      // The parent link is restricted, so detach the family before deleting the rows.
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: null })
+        .where(inArray(organizations.id, organizationIds));
+      await db.delete(organizations).where(inArray(organizations.id, organizationIds));
+    }
   });
 
   it('authorizes the organization the repository is assigned to', async () => {
     await assign({
       installationId: sharedInstallationId,
-      organizationId: organizationIds[0],
+      organizationId: reviewOrganizationId,
       repositoryId,
     });
     await expect(
       assertDelegatedReviewRepositoryAssigned(db, {
-        organizationId: organizationIds[0],
+        organizationId: reviewOrganizationId,
         expectedIntegrationId: sharedIntegrationId,
         repositoryId,
       })
@@ -163,7 +205,7 @@ describe('delegated review repository assignment', () => {
   it('refuses a repository that is not assigned', async () => {
     await expect(
       assertDelegatedReviewRepositoryAssigned(db, {
-        organizationId: organizationIds[0],
+        organizationId: reviewOrganizationId,
         expectedIntegrationId: sharedIntegrationId,
         repositoryId: otherRepositoryId,
       })
@@ -179,29 +221,100 @@ describe('delegated review repository assignment', () => {
     }
     await assign({
       installationId: sharedInstallationId,
-      organizationId: organizationIds[1],
+      organizationId: otherOrganizationId,
       repositoryId,
     });
     await expect(
       assertDelegatedReviewRepositoryAssigned(db, {
-        organizationId: organizationIds[0],
+        organizationId: reviewOrganizationId,
         expectedIntegrationId: sharedIntegrationId,
         repositoryId,
       })
     ).rejects.toMatchObject({ reason: 'assignment_missing' });
     await expect(
       assertDelegatedReviewRepositoryAssigned(db, {
-        organizationId: organizationIds[1],
+        organizationId: otherOrganizationId,
         expectedIntegrationId: otherOrganizationIntegrationId,
         repositoryId,
       })
     ).resolves.toBeUndefined();
   });
 
+  it('refuses a sibling while its workflow holder organization is soft-deleted', async () => {
+    const installationId = await insertInstallation();
+    const installationText = await installationIdText(installationId);
+    const deletedHolderOrganizationId = await insertOrganization({ name: 'deleted-holder' });
+    const siblingOrganizationId = await insertOrganization({
+      name: 'deleted-holder-sibling',
+      parentOrganizationId: deletedHolderOrganizationId,
+    });
+    await insertIntegration({
+      organizationId: deletedHolderOrganizationId,
+      installationId,
+      role: 'workflow',
+      installationIdText: installationText,
+    });
+    const siblingIntegrationId = await insertIntegration({
+      organizationId: siblingOrganizationId,
+      installationId,
+      role: 'agent_only',
+      installationIdText: installationText,
+    });
+    await assign({
+      installationId,
+      organizationId: siblingOrganizationId,
+      repositoryId: familyRepositoryId,
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, deletedHolderOrganizationId));
+
+    await expect(
+      assertDelegatedReviewRepositoryAssigned(db, {
+        organizationId: siblingOrganizationId,
+        expectedIntegrationId: siblingIntegrationId,
+        repositoryId: familyRepositoryId,
+      })
+    ).rejects.toMatchObject({ reason: 'holder_unavailable' });
+  });
+
+  it('refuses an organization outside the workflow holder family', async () => {
+    const installationId = await insertInstallation();
+    const installationText = await installationIdText(installationId);
+    const familyHolderOrganizationId = await insertOrganization({ name: 'family-holder' });
+    const outsideOrganizationId = await insertOrganization({ name: 'outside-family' });
+    await insertIntegration({
+      organizationId: familyHolderOrganizationId,
+      installationId,
+      role: 'workflow',
+      installationIdText: installationText,
+    });
+    const outsideIntegrationId = await insertIntegration({
+      organizationId: outsideOrganizationId,
+      installationId,
+      role: 'agent_only',
+      installationIdText: installationText,
+    });
+    await assign({
+      installationId,
+      organizationId: outsideOrganizationId,
+      repositoryId: familyRepositoryId,
+    });
+
+    await expect(
+      assertDelegatedReviewRepositoryAssigned(db, {
+        organizationId: outsideOrganizationId,
+        expectedIntegrationId: outsideIntegrationId,
+        repositoryId: familyRepositoryId,
+      })
+    ).rejects.toMatchObject({ reason: 'not_in_review_family' });
+  });
+
   it('keeps the workflow role independent of an assignment', async () => {
     await expect(
       assertDelegatedReviewRepositoryAssigned(db, {
-        organizationId: organizationIds[0],
+        organizationId: reviewOrganizationId,
         expectedIntegrationId: workflowIntegrationId,
         repositoryId: otherRepositoryId,
       })
@@ -211,7 +324,7 @@ describe('delegated review repository assignment', () => {
   it('refuses a missing repository ID', async () => {
     await expect(
       assertDelegatedReviewRepositoryAssigned(db, {
-        organizationId: organizationIds[0],
+        organizationId: reviewOrganizationId,
         expectedIntegrationId: sharedIntegrationId,
         repositoryId: undefined,
       })
@@ -221,7 +334,7 @@ describe('delegated review repository assignment', () => {
   it('refuses an association that another organization owns', async () => {
     await expect(
       assertDelegatedReviewRepositoryAssigned(db, {
-        organizationId: organizationIds[1],
+        organizationId: otherOrganizationId,
         expectedIntegrationId: sharedIntegrationId,
         repositoryId,
       })

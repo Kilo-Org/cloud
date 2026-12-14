@@ -344,6 +344,7 @@ export function createRevocationFeed(
       deadlineAt: at + FEED_FETCH_TIMEOUT_MS,
     };
     attempt = started;
+    const heartbeatDeadlineAt = at + FEED_FETCH_TIMEOUT_MS * 2;
     startOwned(scope, started, FEED_FETCH_TIMEOUT_MS * 2, async answered => {
       try {
         const heldBefore = copy;
@@ -361,11 +362,9 @@ export function createRevocationFeed(
         if (head.shards !== undefined) {
           // The head names the list per shard: fetch only the shards whose hash changed against
           // the held copy at the same index, each distinct hash once (empty shards share one),
-          // verify every fetched shard against its signed hash, and union all sixteen. A fetch
-          // or hash mismatch throws into the failed-fetch path below: the held copy stays and
-          // the refresh counts as unavailable, exactly as a bad whole list does. There is no
-          // whole-list fallback for a shards head: the failure retries as a failed fetch, and
-          // the next attempt re-reads the head and retries the shard stage.
+          // verify every fetched shard against its signed hash, and union all sixteen. Any fetch
+          // or hash mismatch falls through to the dual-served whole-list stage below (bounded by
+          // the remaining attempt heartbeat); if that also fails, the held copy stays fail-closed.
           const heldHashes = held?.head.shards;
           const heldShards = held?.shards;
           if (held !== null && held.head.listHash === head.listHash) {
@@ -442,13 +441,15 @@ export function createRevocationFeed(
         }
         if (list === null) {
           // Both feed Worker endpoints independently fail over past a 1 s primary read; give the
-          // list stage its own 2.5 s window once head succeeds so the waiting caller does not 503.
-          started.deadlineAt = Date.now() + FEED_FETCH_TIMEOUT_MS;
+          // list stage up to 2.5 s once head succeeds, capped to the attempt heartbeat deadline so
+          // a whole-list fallback after a slow shard stage never outlives the heartbeat.
+          const remainingMs = heartbeatDeadlineAt - Date.now();
+          if (remainingMs <= 0) throw new Error('revocation refresh heartbeat exhausted');
+          const stageTimeoutMs = Math.min(FEED_FETCH_TIMEOUT_MS, remainingMs);
+          started.deadlineAt = Date.now() + stageTimeoutMs;
           list = await parseRevocationList(
             head.listHash,
-            await withTimeoutSignal(FEED_FETCH_TIMEOUT_MS, signal =>
-              source.list(head.listHash, signal)
-            )
+            await withTimeoutSignal(stageTimeoutMs, signal => source.list(head.listHash, signal))
           );
         }
         if (!adopt({ head, list, ...(shards === undefined ? {} : { shards }) }, Date.now())) {

@@ -18,7 +18,7 @@ import {
   thirdPartyClients,
   thirdPartyConsents,
 } from '../db/schema';
-import { subjectNotRevoked } from '../bff/session-queries';
+import { recentSignInInterval, subjectNotRevoked } from '../bff/session-queries';
 import type { FeedEntry } from '../revocation/entries';
 import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
@@ -30,7 +30,11 @@ import {
   resolveOrgAuthorityOrNull,
   ssoAuthorityForConnection,
 } from '../sso-authority/ports';
-import { orgAuthorityUnavailable, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import {
+  authorityAnswerFenced,
+  orgAuthorityUnavailable,
+  selectedOrgSsoFromBrowser,
+} from '../subjects/selected-sso';
 import { grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
@@ -395,6 +399,8 @@ export function identityStoreThirdParty(
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
         const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
         return store.transaction(async tx => {
+          // Read-only consent lookup: a fenced (stale) answer finds no consent.
+          if (await authorityAnswerFenced(tx, input.accountId, authority)) return null;
           const proof = await selectedOrgSsoFromBrowser(
             tx,
             authority,
@@ -459,7 +465,7 @@ export function identityStoreThirdParty(
               eq(stepUps.browserSessionId, browserSessionId),
               isNull(stepUps.deviceSessionId),
               eq(stepUps.purpose, 'gate'),
-              gt(stepUps.completedAt, sql`now() - interval '10 minutes'`),
+              gt(stepUps.completedAt, sql`now() - ${recentSignInInterval}`),
               gt(stepUps.expiresAt, sql`now()`)
             )
           )

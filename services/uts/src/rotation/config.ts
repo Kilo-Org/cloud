@@ -116,8 +116,11 @@ export type RotationTiming = {
   offPeakUtcHours: { start: number; end: number } | null;
 };
 
+/** 30 days, the code default period of a deployed rotation, and of development unless it names its own. */
+export const DEFAULT_ROTATION_PERIOD_MS = 30 * DAY_MS;
+
 export const DEPLOYED_TIMING: RotationTiming = {
-  periodMs: 30 * DAY_MS,
+  periodMs: DEFAULT_ROTATION_PERIOD_MS,
   switchSpacingMs: 5 * MINUTE_MS,
   approvalCheckMs: HOUR_MS,
   approvalAlertMs: DAY_MS,

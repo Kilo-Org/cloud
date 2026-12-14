@@ -2238,6 +2238,9 @@ importers:
 
   packages/uts-contracts:
     dependencies:
+      '@kilocode/sts-contracts':
+        specifier: workspace:*
+        version: link:../sts-contracts
       zod:
         specifier: 'catalog:'
         version: 4.6.7

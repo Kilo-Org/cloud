@@ -5,6 +5,12 @@ import { z } from 'zod';
 import { readConfig, type Env, type UtsConfig } from '../env';
 import { managerLoginClaims, type ManagerLoginClaims } from '../manager/config';
 import { KeyLock } from './key-lock';
+import {
+  managerAuthRpcIdentity,
+  UTS_MANAGER_AUTH_DO_CLASS,
+  verifyDoRpcAuth,
+  type DoRpcAuthResult,
+} from './rpc-auth';
 import { managerAuthObjectId } from './stubs';
 
 const PublicJwkSchema = z.object({
@@ -50,10 +56,14 @@ export type ManagerJwks = { keys: ManagerJwk[] };
 
 export type ManagerJwksResult =
   | { status: 'ok'; jwks: ManagerJwks }
+  | { status: 'refused'; reason: 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 export type ManagerLoginJwtResult =
   | { status: 'signed'; jwt: string }
+  | { status: 'refused'; reason: 'unauthorized' }
+  | { status: 'unavailable' }
   | { status: 'misconfigured'; reason: string };
 
 type Signing = { key: CryptoKey; jwk: ManagerJwk };
@@ -120,7 +130,35 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
     });
   }
 
-  async jwks(): Promise<ManagerJwksResult> {
+  /**
+   * The caller-auth gate of every RPC method, before any key creation (src/dos/rpc-auth.ts): a
+   * refused object stays `misconfigured` as before; any other phase verifies the token against
+   * this object's one pinned identity.
+   */
+  async #checkAuth(
+    method: string,
+    auth?: string
+  ): Promise<DoRpcAuthResult | { mode: 'misconfigured'; reason: string }> {
+    const phase = this.#phase;
+    if (phase.status === 'refused') return { mode: 'misconfigured', reason: phase.reason };
+    return await verifyDoRpcAuth(
+      this.env,
+      this.#config,
+      this.ctx,
+      {
+        class: UTS_MANAGER_AUTH_DO_CLASS,
+        method,
+        object: managerAuthRpcIdentity(this.#config),
+      },
+      auth
+    );
+  }
+
+  async jwks(auth?: string): Promise<ManagerJwksResult> {
+    const gate = await this.#checkAuth('jwks', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     // An overlapping first login must finish persisting its key before this read answers.
     return this.#keyCreation.busy
       ? await this.#keyCreation.run(async () => this.#jwks())
@@ -135,7 +173,11 @@ export class UtsManagerAuthDO extends DurableObject<Env> {
   }
 
   /** A login JWT with the exact issuer, subject and audience this environment's identity trusts. */
-  async signLoginJwt(): Promise<ManagerLoginJwtResult> {
+  async signLoginJwt(auth?: string): Promise<ManagerLoginJwtResult> {
+    const gate = await this.#checkAuth('signLoginJwt', auth);
+    if (gate.mode === 'misconfigured') return { status: 'misconfigured', reason: gate.reason };
+    if (gate.mode === 'refused') return { status: 'refused', reason: 'unauthorized' };
+    if (gate.mode === 'unavailable') return { status: 'unavailable' };
     const signing = await this.#signing();
     if (signing.status === 'refused') return { status: 'misconfigured', reason: signing.reason };
     const jwt = await new SignJWT({})

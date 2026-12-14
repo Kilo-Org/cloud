@@ -17,6 +17,15 @@ export const UTS_CREDENTIAL_DEFAULT_LIFETIME_DAYS = 90;
 /** Design 5.3: 1 year at most. */
 export const UTS_CREDENTIAL_MAX_LIFETIME_DAYS = 365;
 
+/** Live credentials one account (PATs) or one organization (bot keys) may hold at once. */
+export const UTS_CREDENTIAL_LIVE_LIMIT = 100;
+/** Credentials one account or organization may create within an hour. */
+export const UTS_CREDENTIAL_CREATES_PER_HOUR = 20;
+
+/** How long a flagged bot key works before it stops, unless an org admin keeps it (design 5.8). */
+export const UTS_BOT_KEY_FLAGGED_GRACE_HOURS = 168;
+export const UTS_BOT_KEY_FLAGGED_GRACE_DAYS = UTS_BOT_KEY_FLAGGED_GRACE_HOURS / 24;
+
 /** A credential name: 1 to 100 characters, no control characters. */
 const CredentialNameSchema = z
   .string()

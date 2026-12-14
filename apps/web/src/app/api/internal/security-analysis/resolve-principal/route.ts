@@ -7,6 +7,7 @@ import {
   security_findings,
 } from '@kilocode/db/schema';
 import {
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   SecurityPrincipalRequestSchema,
   UTS_SECURITY_PRINCIPAL_SCOPE,
 } from '@kilocode/uts-contracts';
@@ -54,7 +55,7 @@ export async function POST(request: Request): Promise<Response> {
         eq(security_findings.id, target.slice('finding:'.length)),
         eq(security_findings.owned_by_organization_id, org),
         eq(security_findings.status, 'open'),
-        inArray(organization_memberships.role, ['owner', 'member']),
+        inArray(organization_memberships.role, INTERNAL_BOT_ORGANIZATION_ROLES),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason)
       )

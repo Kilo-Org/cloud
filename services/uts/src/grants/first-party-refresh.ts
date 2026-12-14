@@ -15,6 +15,7 @@ import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
+  assertAuthorityVersionFence,
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
@@ -25,7 +26,14 @@ import {
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  personalGrantSsoDecision,
+  type PersonalGrantSso,
+} from './personal-sso';
+import {
   consumeProof,
+  FIRST_PARTY_REFRESH_LIFETIMES,
   readFirstPartyRefresh,
   readThirdPartyRefresh,
   selectTokenScopes,
@@ -112,7 +120,8 @@ async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary'
 export async function refreshFirstParty(
   tx: UtsDb,
   input: FirstPartyRefreshInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<FirstPartyRefreshResult> {
   // Every grant, personal ones included, is read under its row lock (no-wait, so a concurrent
   // revocation answers retryable instead of queueing): liveness decided from an unlocked
@@ -173,9 +182,50 @@ export async function refreshFirstParty(
   const hold = await subjectHoldState(tx, grant.accountId);
   if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
   if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+  // Fence org-bound grants and silent-org mints alike: a personal grant presenting a requested
+  // organization mints from that prefetched requested-org answer, so it needs the same version
+  // check as a grant already bound to an organization. The check runs only here, after
+  // `subjectHoldState` acquired the shared subject lock (every non-acquiring outcome returned
+  // above): a membership removal takes that lock exclusively, so it either committed before
+  // this read — its newer subject operation fences the answer — or waits for this transaction.
+  // Read before the lock, the check could pass and the removal could still commit a newer
+  // operation before the mint under READ COMMITTED, because a silent-org mint's personal grant
+  // row is not one the removal blocks on. No proof consumption, grant write or mint precedes it.
+  const requestedOrgId = input.requestedOrgId ?? null;
+  if (grant.orgId !== null || requestedOrgId !== null)
+    await assertAuthorityVersionFence(
+      tx,
+      grant.accountId,
+      authority === null || authority.kind === 'unavailable'
+        ? undefined
+        : authority.authorityVersion
+    );
+  // A personal grant has no organization authority of its own to re-check, so its stored SSO
+  // proof is checked here instead (src/grants/personal-sso.ts): after the grant proved live and
+  // its key matched, before the proof is consumed, exactly where the organization-bound checks
+  // above run. The full decision (original connection AND primary-email domain) runs on EVERY
+  // use, including a silent organization mint: an open requested organization must not be
+  // minted past a domain-SSO mandate the grant does not prove. A dead original connection is
+  // terminal; a domain-SSO refusal on a silent-org mint answers `interaction_required`, never
+  // the terminal `invalid_grant` that would make the client discard its personal grant. Same
+  // rule as the home-widget exchange (which maps it to `org_denied`).
+  if (grant.orgId === null) {
+    const proof = {
+      connection: grant.selectedSsoConnection,
+      organization: grant.selectedSsoOrganization,
+    };
+    const decision = personalGrantSsoDecision(personal, proof, {
+      flow: 'first_party_refresh',
+      clientKind: 'first_party',
+    });
+    if (!decision.ok) {
+      if (decision.reason === 'domain_sso' && requestedOrgId !== null)
+        return { outcome: 'interaction_required' };
+      return { outcome: 'invalid_grant' };
+    }
+  }
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
-  const requestedOrgId = input.requestedOrgId ?? null;
   // An org-bound grant repeating its own org id takes the normal org-bound refresh path; asking
   // for a different org id on an org-bound grant is refused below.
   const silentOrgId =
@@ -248,7 +298,7 @@ export async function refreshFirstParty(
       .set({
         lastUsedAt: sql`now()`,
         idleExpiresAt: sql`least(${refreshGrants.expiresAt}, now() +
-        CASE ${refreshGrants.clientClass} WHEN 'desktop' THEN interval '30 days' ELSE interval '60 days' END)`,
+        CASE ${refreshGrants.clientClass} WHEN 'desktop' THEN make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.desktop.idleDays}) ELSE make_interval(days => ${FIRST_PARTY_REFRESH_LIFETIMES.mobile.idleDays}) END)`,
       })
       .where(
         and(
@@ -303,7 +353,8 @@ export async function refreshFirstParty(
 export async function introspectRefresh(
   tx: UtsDb,
   input: IntrospectInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IntrospectResult> {
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
@@ -312,6 +363,15 @@ export async function introspectRefresh(
     if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
       return { outcome: 'inactive' };
     }
+    if (
+      grant.orgId === null &&
+      !personalGrantSsoAllows(
+        personal,
+        { connection: grant.connection, organization: grant.organization },
+        { flow: 'introspection', clientKind: 'third_party' }
+      )
+    )
+      return { outcome: 'inactive' };
     if (
       grant.orgId !== null &&
       grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
@@ -379,6 +439,14 @@ export async function introspectRefresh(
   ) {
     return { outcome: 'inactive' };
   }
+  if (
+    grant.orgId === null &&
+    !personalGrantSsoAllows(personal, proof, {
+      flow: 'introspection',
+      clientKind: 'first_party',
+    })
+  )
+    return { outcome: 'inactive' };
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   return {
     outcome: 'active',

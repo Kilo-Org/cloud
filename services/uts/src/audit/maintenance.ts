@@ -18,10 +18,9 @@ export const UNRELAYED_ALERT_SECONDS = 60;
 /** Today's partition and the next 7 days' exist after every successful maintenance pass. */
 export const PARTITION_RUNWAY_DAYS = 8;
 /**
- * `uts.maintain_oauth_rows()`, `uts.maintain_sign_in_rows()`,
- * `uts.maintain_provider_sign_in_rows()`, `uts.maintain_subject_operation_rows()`,
- * `uts.maintain_attestation_rows()` and `uts.maintain_third_party_client_rows()` each delete at
- * most this many rows of each kind per call.
+ * The TypeScript row-maintenance steps (`maintainRows` and its per-kind deleters in
+ * `src/audit/outbox.ts`, run by this module) each delete at most this many rows of each kind
+ * per call.
  */
 export const ROW_MAINTENANCE_BATCH = 5_000;
 /**

@@ -3,6 +3,8 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_LINK_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
+  UTS_WEB_EMAIL_MAX_LENGTH,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
   UTS_SECRET_CRUD_CONFIRM_START_PATH,
@@ -42,6 +44,7 @@ const SCRIPT = `'use strict';
   const EMAIL_LINK = ${JSON.stringify(UTS_EMAIL_LINK_PATH)};
   const CONFIRM_START = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_START_PATH)};
   const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
+  const STEP_UP_CONTEXT = ${JSON.stringify(UTS_PASSKEY_STEP_UP_CONTEXT_HEADER)};
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
   const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
@@ -218,7 +221,7 @@ const SCRIPT = `'use strict';
     // must still pass the previous Worker's strict body schema during a rollout. The device
     // approval names itself on the options call only; the staff step-up names itself on both
     // calls, because its purpose is bound into the stored challenge and verified against it.
-    const staffContext = request.staff === true ? { 'X-UTS-Step-Up-Context': 'staff' } : {};
+    const staffContext = request.staff === true ? { [STEP_UP_CONTEXT]: 'staff' } : {};
     const options = await post(
       OPTIONS,
       {
@@ -226,7 +229,7 @@ const SCRIPT = `'use strict';
         ...(request.mediation === 'conditional' ? { autofill: true } : {}),
         ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
       },
-      request.device === true ? { 'X-UTS-Step-Up-Context': 'device' } : staffContext
+      request.device === true ? { [STEP_UP_CONTEXT]: 'device' } : staffContext
     );
     if (!options.ok) throw failure(options.data);
     stopIfAborted();
@@ -409,7 +412,23 @@ const SCRIPT = `'use strict';
   // seconds while one is pending and the page is visible, and when the address field gets focus.
   const AUTOFILL_REFRESH_MS = 4 * 60 * 1000;
   const AUTOFILL_CHECK_MS = 30 * 1000;
-  const autofillField = document.getElementById('email-address') || document.getElementById('sso-email');
+  const emailField = document.getElementById('email-address');
+  const lengthNote = document.getElementById('email-length-note');
+  const updateLengthNote = () => {
+    if (emailField && lengthNote) {
+      lengthNote.hidden = emailField.value.trim().length <= ${UTS_WEB_EMAIL_MAX_LENGTH};
+    }
+  };
+  if (emailField && lengthNote) {
+    emailField.addEventListener('input', updateLengthNote);
+    updateLengthNote();
+  }
+  const autofillField = emailField || document.getElementById('sso-email');
+  const fillAddress = email => {
+    if (!autofillField) return;
+    autofillField.value = email;
+    updateLengthNote();
+  };
   // The passkey refusal of an address whose organization requires SSO. The server verified the
   // passkey first, so the notice may name the address and pre-fill the page's own field. The
   // button submits the address form the page already has: an email form hands an SSO domain to
@@ -436,9 +455,7 @@ const SCRIPT = `'use strict';
       ssoContinue.hidden = ssoEmail === null;
       ssoContinue.disabled = busy;
     }
-    if (!busy && addressForm && autofillField && ssoEmail !== null) {
-      autofillField.value = ssoEmail;
-    }
+    if (!busy && addressForm && ssoEmail !== null) fillAddress(ssoEmail);
     status('');
     // A page from an older deployment may have no notice: it still says why, in plain words.
     if (!ssoNotice) {
@@ -472,7 +489,7 @@ const SCRIPT = `'use strict';
       // A click while the form checks its Turnstile token, or posts, starts nothing new: the
       // form's own lock answers the first submit.
       if (addressForm.getAttribute('aria-busy') === 'true') return;
-      if (autofillField) autofillField.value = ssoEmail;
+      fillAddress(ssoEmail);
       // A form that fails its required-field check must leave the button usable for the next
       // click; only a form that can submit posts and keeps the button out until the answer.
       if (typeof addressForm.checkValidity === 'function' && !addressForm.checkValidity()) return;

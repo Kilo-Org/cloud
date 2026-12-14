@@ -9,6 +9,7 @@ import {
   UTS_DEVICE_SIGN_OUT_PATH,
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
   isPreregisteredThirdPartyClientId,
@@ -262,15 +263,15 @@ export type ProviderTile = { provider: UtsOAuthProvider; name: string };
  * cannot be left without a place.
  */
 export const PROVIDER_TILES: Readonly<Record<UtsOAuthProvider, { name: string; place: number }>> = {
-  anaconda: { name: 'Anaconda', place: 0 },
-  google: { name: 'Google', place: 1 },
-  github: { name: 'GitHub', place: 2 },
-  openai: { name: 'ChatGPT', place: 3 },
-  anthropic: { name: 'Claude', place: 4 },
-  apple: { name: 'Apple', place: 5 },
-  gitlab: { name: 'GitLab', place: 6 },
-  discord: { name: 'Discord', place: 7 },
-  linkedin: { name: 'LinkedIn', place: 8 },
+  anaconda: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anaconda, place: 0 },
+  google: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google, place: 1 },
+  github: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github, place: 2 },
+  openai: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.openai, place: 3 },
+  anthropic: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anthropic, place: 4 },
+  apple: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.apple, place: 5 },
+  gitlab: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab, place: 6 },
+  discord: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord, place: 7 },
+  linkedin: { name: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin, place: 8 },
 };
 
 /** A provider's display name, as its tile and the create card show it. */
@@ -407,6 +408,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
+<p id="email-length-note" role="status" hidden>This address is too long for a new account. If you already use it with Kilo, you can still try to sign in.</p>
 </div>
 ${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || (choices.lastUsed === 'workos' && choices.sso))}</button>
 </form>`;

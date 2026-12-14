@@ -261,7 +261,7 @@ const VercelEnvironmentSchema = z.literal('production');
 
 export type VercelEnvironment = z.infer<typeof VercelEnvironmentSchema>;
 
-export const VERCEL_ISSUER_PREFIX = 'https://oidc.vercel.com/';
+export { VERCEL_ISSUER_PREFIX } from '@kilocode/sts-contracts';
 
 /**
  * Vercel function tokens after the custom-audience exchange (https://vercel.com/docs/oidc/reference).

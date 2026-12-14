@@ -1,16 +1,23 @@
-import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  UTS_BOT_KEY_FLAGGED_GRACE_HOURS,
+  UTS_CREDENTIAL_CREATES_PER_HOUR,
+  UTS_CREDENTIAL_LIVE_LIMIT,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+} from '@kilocode/uts-contracts';
 import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
+import { credentialCreatedKey } from '../notices/store';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
-import { originalConnectionLive } from '../subjects/selected-sso';
+import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -27,7 +34,7 @@ import type {
 } from './store';
 
 const now = sql`now()`;
-const botLapse = sql`now() - interval '168 hours'`;
+const botLapse = sql`now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`;
 const pats = personalAccessTokens;
 const keys = orgBotKeys;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
@@ -36,7 +43,7 @@ type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep';
 type GateCheck = 'recent_sign_in' | 'passkey';
 
 function validateLifetime(days: number) {
-  if (!Number.isInteger(days) || days < 1 || days > 365) {
+  if (!Number.isInteger(days) || days < 1 || days > UTS_CREDENTIAL_MAX_LIFETIME_DAYS) {
     throw new IdentityStoreError('permanent', {
       sqlState: '22023',
       table: undefined,
@@ -120,7 +127,8 @@ async function recordCreate(
     kind === 'pat' && 'scopes' in input && input.scopes !== undefined ? input.scopes : undefined;
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
-  const identifier = kind === 'pat' ? { patId: row.id } : { botKeyId: row.id };
+  const key = credentialCreatedKey(kind, row.id);
+  const identifier = key.credential === 'pat' ? { patId: key.patId } : { botKeyId: key.botKeyId };
   const eventId = await writeAuditEvent(tx, {
     environment,
     type: `ai.kilo.uts.${kind}.created`,
@@ -144,11 +152,7 @@ async function recordCreate(
       gateChecks,
     },
   });
-  const details = {
-    credential: kind,
-    ...identifier,
-    ...(kind === 'pat' ? { scope } : { org: orgId }),
-  };
+  const details = { ...key, ...(kind === 'pat' ? { scope } : { org: orgId }) };
   await tx.execute(sql`
     insert into ${notices} (account_id, kind, audit_event_id, details)
     values (${accountId}, 'credential_created', ${eventId}, ${JSON.stringify(details)}::jsonb)
@@ -166,7 +170,8 @@ export async function createPat(
   tx: UtsDb,
   input: CreatePatInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -186,6 +191,10 @@ export async function createPat(
     })
   )
     return { outcome: 'invalid_session' };
+  // Fence the prefetched membership admission inside the transaction, after the blocking locks:
+  // a prepared hold or a subject operation newer than the admission's version refuses retryable
+  // instead of minting an org-bound PAT for a since-removed member.
+  if (orgId !== null) await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // The Tier B gate is read only after the blocking locks above, against the held session and
   // the wall clock now: a check taken before a long lock wait could pass on a sign-in that has
   // since aged out, or on a session revoked while this statement waited.
@@ -207,12 +216,12 @@ export async function createPat(
     .select({ size: count() })
     .from(pats)
     .where(and(eq(pats.accountId, accountId), eq(pats.status, 'active'), gt(pats.expiresAt, now)));
-  if (live.size >= 100) return { outcome: 'limit_reached' };
+  if (live.size >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   const [recent] = await tx
     .select({ size: count() })
     .from(pats)
     .where(and(eq(pats.accountId, accountId), gt(pats.createdAt, sql`now() - interval '1 hour'`)));
-  if (recent.size >= 20) return { outcome: 'rate_limited' };
+  if (recent.size >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const patScopes = [...new Set(input.scopes ?? [scope])].sort((a, b) =>
     a < b ? -1 : a > b ? 1 : 0
   );
@@ -249,7 +258,8 @@ export async function createBotKey(
   tx: UtsDb,
   input: CreateBotKeyInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -268,6 +278,8 @@ export async function createBotKey(
     })
   )
     return { outcome: 'invalid_session' };
+  // See `createPat`: fence the prefetched admin admission after the blocking locks.
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // See `createPat`: the Tier B gate is read after the blocking locks, on the held session.
   const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
@@ -299,12 +311,12 @@ export async function createBotKey(
         )
       )
     );
-  if (live.size >= 100) return { outcome: 'limit_reached' };
+  if (live.size >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   const [recent] = await tx
     .select({ size: count() })
     .from(keys)
     .where(and(eq(keys.orgId, orgId), gt(keys.createdAt, sql`now() - interval '1 hour'`)));
-  if (recent.size >= 20) return { outcome: 'rate_limited' };
+  if (recent.size >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const gatePassId = await insertPass(tx, accountId, held, 'bot_key_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
@@ -391,7 +403,8 @@ export async function revokeBotKey(
   tx: UtsDb,
   input: BotKeyActionInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<RevokeBotKeyResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
@@ -416,6 +429,7 @@ export async function revokeBotKey(
     })
   )
     return { outcome: 'org_sso_required', feedEntries: [] };
+  await assertMembershipAuthorityFence(tx, input.accountId, authorityVersion);
   const owns = and(eq(keys.id, input.keyId), eq(keys.orgId, input.orgId));
   const [revoked] = await tx
     .update(keys)
@@ -434,7 +448,8 @@ export async function keepBotKey(
   tx: UtsDb,
   input: BotKeyActionInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<KeepBotKeyResult> {
   const { environment, accountId, orgId, grantId, keyId } = input;
   const [holder] = await accountSession(tx, input).limit(1);
@@ -493,6 +508,9 @@ export async function keepBotKey(
     })
   )
     return 'org_sso_required';
+  // Keeping a key extends a credential on the prefetched admin admission: fence it after the
+  // blocking locks, as a create does.
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // The Tier B gate is re-read after every blocking lock, on the held session and the wall
   // clock now (the early check above only keeps an ungated caller from learning key state):
   // a gate that aged out while the key or session lock waited must not keep the key.
@@ -509,7 +527,7 @@ export async function keepBotKey(
     .where(
       and(
         eq(keys.id, keyId),
-        sql`${keys.flaggedAt} > clock_timestamp() - interval '168 hours'`,
+        sql`${keys.flaggedAt} > clock_timestamp() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`,
         sql`${keys.expiresAt} > clock_timestamp()`
       )
     )

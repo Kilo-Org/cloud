@@ -36,6 +36,7 @@ export type ProviderOffering = OfferingPricing & {
   providerIconUrl: string | null;
   trains: boolean;
   retainsPrompts: boolean;
+  safetyRetention: boolean;
   byokOnly?: boolean;
   /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
   byokOnlyDescription?: string;
@@ -50,4 +51,5 @@ export type ProviderModelRow = OfferingPricing & {
   sourceIndex: number;
   trains: boolean;
   retainsPrompts: boolean;
+  safetyRetention: boolean;
 };

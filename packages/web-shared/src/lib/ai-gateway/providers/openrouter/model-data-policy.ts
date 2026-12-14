@@ -1,14 +1,15 @@
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /**
- * OpenRouter returns one route per model even when a provider offers routes with different data
- * policies. Report data collection if either that route or the provider-wide policy allows it.
+ * Sync has already merged retention across the offering's routes. Training still takes the
+ * provider-wide worst case because it also governs eligibility for data collection denial.
  */
-export function withWorstProviderDataPolicy(
+export function withSnapshotDataPolicy(
   model: OpenRouterModel,
   providerPolicy: { training: boolean; retainsPrompts: boolean }
 ): OpenRouterModel {
   if (!model.endpoint) return model;
+  const retainsPrompts = modelRetainsPrompts(model, providerPolicy.retainsPrompts);
 
   return {
     ...model,
@@ -16,8 +17,9 @@ export function withWorstProviderDataPolicy(
       ...model.endpoint,
       data_policy: {
         training: providerPolicy.training || model.endpoint.data_policy?.training === true,
-        retainsPrompts:
-          providerPolicy.retainsPrompts || model.endpoint.data_policy?.retainsPrompts === true,
+        retainsPrompts,
+        ...(!retainsPrompts &&
+          model.endpoint.data_policy?.safetyRetention && { safetyRetention: true }),
       },
     },
   };

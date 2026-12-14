@@ -313,6 +313,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
+        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
         byokOnly: provider.byokOnly || kiloByokOnly,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
         vercelInferenceRegions: model.endpoint.vercel_inference_regions ?? [],
@@ -473,6 +474,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         ...getOfferingPricing(model.endpoint.pricing),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
+        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
       });
     }
 

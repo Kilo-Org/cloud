@@ -9,8 +9,25 @@ export const BYOK_ONLY_DESCRIPTION =
 export const RETAINS_PROMPTS_DESCRIPTION =
   'Routinely stores prompts or responses after processing. “No” means zero data retention, which may still allow keeping them to prevent abuse or meet legal obligations.';
 
-export function PolicyPill({ value, variant }: { value: boolean; variant: PolicyPillVariant }) {
+export const MODEL_RETENTION_DESCRIPTION =
+  '“Yes” means prompts or responses may be stored routinely. “Safety only” limits storage to abuse monitoring. “No” means zero data retention, with possible exceptions for abuse prevention or legal obligations.';
+
+type PolicyPillProps =
+  | { value: boolean; variant: 'trains' }
+  | { value: boolean; variant: 'retainsPrompts'; safetyRetention: boolean };
+
+export function PolicyPill(props: PolicyPillProps) {
+  const { value, variant } = props;
   if (!value) {
+    if (props.variant === 'retainsPrompts' && props.safetyRetention) {
+      return (
+        <span
+          className={`${PILL_BASE} border-yellow-500/30 bg-yellow-500/15 whitespace-nowrap text-yellow-300`}
+        >
+          Safety only
+        </span>
+      );
+    }
     return <span className={`${PILL_BASE} border-border bg-muted text-muted-foreground`}>No</span>;
   }
 

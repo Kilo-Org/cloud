@@ -5,6 +5,10 @@ import {
 } from '@/lib/providers/openrouter/free-endpoint-data-policy';
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: async () => ({ free_models: ['example/promo'] }),
+}));
+
 function offering(slug: string, isFree = false): OpenRouterModel {
   return {
     slug,
@@ -28,7 +32,34 @@ function offering(slug: string, isFree = false): OpenRouterModel {
 const noUnavailableModels: ReadonlySet<string> = new Set();
 
 describe('applyFreeEndpointDataPolicy', () => {
-  test('applies free OpenRouter endpoint policy by normalized model and provider', () => {
+  test.each(['example/Promo', 'stealth/test', '~example/promo-latest'])(
+    'Kilo-free %s has no guarantees even on a paid safety-only route',
+    async id => {
+      const model = offering(id);
+      if (!model.endpoint) throw new Error('expected endpoint');
+      model.endpoint.data_policy = {
+        training: false,
+        retainsPrompts: false,
+        safetyRetention: true,
+      };
+      await applyFreeEndpointDataPolicy({
+        providerModelData: [{ provider: { slug: 'novita' }, models: [model] }],
+        openRouterFreeEndpoints: [],
+        storedModels: {
+          '~example/promo-latest': {
+            id: '~example/promo-latest',
+            name: 'Promo',
+            endpoints: [],
+            alias_target: { slug: 'example/promo' },
+          },
+        },
+        unavailableModelIds: noUnavailableModels,
+      });
+      expect(model.endpoint.data_policy).toEqual({ training: true, retainsPrompts: true });
+    }
+  );
+
+  test('applies free OpenRouter endpoint policy by normalized model and provider', async () => {
     const freeVariant = offering('example/model:free', true);
     const matching = offering('example/model');
     const otherProvider = offering('example/model');
@@ -41,7 +72,9 @@ describe('applyFreeEndpointDataPolicy', () => {
       noUnavailableModels
     );
 
-    applyFreeEndpointDataPolicy({
+    await applyFreeEndpointDataPolicy({
+      storedModels: {},
+      unavailableModelIds: noUnavailableModels,
       providerModelData,
       openRouterFreeEndpoints,
     });
@@ -54,12 +87,14 @@ describe('applyFreeEndpointDataPolicy', () => {
     });
   });
 
-  test('does not infer free status from zero token prices', () => {
+  test('does not infer free status from zero token prices', async () => {
     const model = offering('example/model');
     if (!model.endpoint) throw new Error('expected endpoint');
     model.endpoint.pricing = { prompt: '0', completion: '0' };
 
-    applyFreeEndpointDataPolicy({
+    await applyFreeEndpointDataPolicy({
+      storedModels: {},
+      unavailableModelIds: noUnavailableModels,
       providerModelData: [{ provider: { slug: 'novita' }, models: [model] }],
       openRouterFreeEndpoints: getOpenRouterFreeEndpoints(
         [{ provider: { slug: 'novita' }, models: [model] }],
@@ -70,13 +105,15 @@ describe('applyFreeEndpointDataPolicy', () => {
     expect(model.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
   });
 
-  test('ignores unavailable OpenRouter free models', () => {
+  test('ignores unavailable OpenRouter free models', async () => {
     const freeVariant = offering('google/gemma-4-31b-it:free', true);
     const model = offering('google/gemma-4-31b-it');
     const providerModelData = [{ provider: { slug: 'darkbloom' }, models: [freeVariant, model] }];
     const unavailableModelIds = new Set(['google/gemma-4-31b-it:free']);
 
-    applyFreeEndpointDataPolicy({
+    await applyFreeEndpointDataPolicy({
+      storedModels: {},
+      unavailableModelIds,
       providerModelData,
       openRouterFreeEndpoints: getOpenRouterFreeEndpoints(providerModelData, unavailableModelIds),
     });
@@ -85,7 +122,7 @@ describe('applyFreeEndpointDataPolicy', () => {
     expect(model.endpoint?.data_policy).toEqual({ training: false, retainsPrompts: false });
   });
 
-  test('does not collect free keys from offerings injected later', () => {
+  test('does not collect free keys from offerings injected later', async () => {
     const model = offering('example/model');
     const providerModelData = [{ provider: { slug: 'novita' }, models: [model] }];
     const openRouterFreeEndpoints = getOpenRouterFreeEndpoints(
@@ -94,7 +131,9 @@ describe('applyFreeEndpointDataPolicy', () => {
     );
     providerModelData[0].models.push(offering('example/model:free', true));
 
-    applyFreeEndpointDataPolicy({
+    await applyFreeEndpointDataPolicy({
+      storedModels: {},
+      unavailableModelIds: noUnavailableModels,
       providerModelData,
       openRouterFreeEndpoints,
     });

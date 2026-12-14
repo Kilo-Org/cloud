@@ -18,6 +18,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { providerModelsWithLatestAliases } from '@/tests/fixtures/openrouter-provider-models-with-aliases';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
 import {
@@ -134,6 +135,13 @@ beforeEach(async () => {
     [openRouterGatewayModelsSource.url, () => Response.json(gatewayModels())],
     [vercelGatewayModelsSource.url, () => Response.json(gatewayModels())],
     [openRouterProvidersSource.url, () => Response.json({ data: providers(10) })],
+    [
+      openRouterZdrSource.url,
+      () =>
+        Response.json({
+          data: [{ model_id: 'vendor/model', tag: 'vendor', safety_retention: false }],
+        }),
+    ],
     [modelsDevCatalogSource.url, () => Response.json(modelsDevCatalog())],
   ]);
   fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(async input => {

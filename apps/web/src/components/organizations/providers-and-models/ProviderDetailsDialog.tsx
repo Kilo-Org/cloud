@@ -19,9 +19,9 @@ import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyPriceCell,
   ByokOnlyTag,
+  MODEL_RETENTION_DESCRIPTION,
   PolicyPill,
   ProviderPolicyTag,
-  RETAINS_PROMPTS_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -108,6 +108,9 @@ export function ProviderDetailsDialog({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center gap-2">
                 <ByokOnlyTag value={infoProvider.byokOnly} />
+                {infoProvider.trains || infoProvider.retainsPrompts ? (
+                  <span className="text-muted-foreground text-xs">Provider default:</span>
+                ) : null}
                 <ProviderPolicyTag value={infoProvider.trains} variant="trains" />
                 <ProviderPolicyTag value={infoProvider.retainsPrompts} variant="retainsPrompts" />
               </div>
@@ -162,6 +165,8 @@ export function ProviderDetailsDialog({
             </div>
           </div>
 
+          <p className="text-muted-foreground text-xs">{MODEL_RETENTION_DESCRIPTION}</p>
+
           <Table>
             <TableHeader>
               <TableRow>
@@ -170,7 +175,7 @@ export function ProviderDetailsDialog({
                 <TableHead>In</TableHead>
                 <TableHead>Out</TableHead>
                 <TableHead>Trains</TableHead>
-                <TableHead title={RETAINS_PROMPTS_DESCRIPTION}>Retains prompts</TableHead>
+                <TableHead>Retains prompts</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -215,7 +220,11 @@ export function ProviderDetailsDialog({
                       <PolicyPill value={model.trains} variant="trains" />
                     </TableCell>
                     <TableCell>
-                      <PolicyPill value={model.retainsPrompts} variant="retainsPrompts" />
+                      <PolicyPill
+                        value={model.retainsPrompts}
+                        variant="retainsPrompts"
+                        safetyRetention={model.safetyRetention}
+                      />
                     </TableCell>
                   </TableRow>
                 );

@@ -66,7 +66,7 @@ const DEFAULT_SEARCHES = [
   { name: 'Credit Transactions', query: 'credit transactions payment stripe' },
   { name: 'Code Indexing', query: 'code indexing embeddings vector search' },
   { name: 'Authentication', query: 'authentication login sign in token' },
-  { name: 'Self-search', query: 'script to test qdrant' },
+  { name: 'Self-search', query: 'script to test managed indexing' },
 ];
 
 function isLocalOrigin(value: string): boolean {

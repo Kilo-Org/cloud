@@ -165,12 +165,6 @@ export function isScheduledAutoRoutingUsageBuildEnabled(): boolean {
 export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
 export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
 
-// Qdrant configuration
-export const QDRANT_HOST = getEnvVariable('QDRANT_HOST');
-// Qdrant cluster RAM size in GB (hard-coded based on cluster tier)
-// Development: 1 GB, Production: 16 GB
-export const QDRANT_CLUSTER_RAM_GB = Number(getEnvVariable('QDRANT_CLUSTER_RAM_GB') || '1');
-
 // Milvus/Zilliz Cloud configuration
 export const MILVUS_ADDRESS = getEnvVariable('MILVUS_ADDRESS');
 

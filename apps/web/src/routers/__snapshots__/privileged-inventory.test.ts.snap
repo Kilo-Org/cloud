@@ -421,7 +421,6 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.webhookTriggers.getRequestLogs query [admin,session_viewer] -> trpc.admin.webhookTriggers",
   "admin.webhookTriggers.list query [admin] -> trpc.admin.webhookTriggers",
   "admin.webhookTriggers.listRequests query [admin,session_viewer] -> trpc.admin.webhookTriggers",
-  "codeIndexing.admin.getClusterStatus query [admin] -> trpc.codeIndexing.admin",
   "codeIndexing.admin.getSummaryStats query [admin] -> trpc.codeIndexing.admin",
   "codeIndexing.admin.getUserSummaryStats query [admin] -> trpc.codeIndexing.admin",
   "codingPlans.adminAvailabilityIntentCounts query [admin] -> trpc.codingPlans.adminAvailabilityIntentCounts",

@@ -578,8 +578,6 @@ The WorkOS Directory Sync (SCIM) write path is `apps/web/src/app/api/internal/sc
 
 ### Vector DBs
 
-- `QDRANT_HOST` - Qdrant vector DB host. [SERVER]
-- `QDRANT_API_KEY` - Qdrant API key. `[SECRET]`
 - `MILVUS_ADDRESS` - Milvus vector DB address. [SERVER]
 - `MILVUS_TOKEN` - Milvus auth token. `[SECRET]`
 - `CODE_INDEXING_ENABLED` - Set to `true` to enable cloud managed code indexing. Disabled by default; unset, empty, or any other value keeps the feature off. [SERVER]

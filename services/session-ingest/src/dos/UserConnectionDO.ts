@@ -39,6 +39,7 @@ import {
   WebOutboundMessageSchema,
   WorkspaceUpdateIdsSchema,
 } from '../types/user-connection-protocol';
+import { dbFailureFields } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from './websocket-close';
@@ -55,6 +56,18 @@ type CliRelayBatch = {
   done: PromiseWithResolvers<void>;
 };
 type CliRelay = { generation: number; pending?: CliRelayBatch };
+
+/**
+ * A released frame could not be written to a viewer socket. The fence already
+ * decided the batch, so the failure is a delivery failure and not a database
+ * failure; the drain reports the two apart.
+ */
+class RelayFrameDeliveryError extends Error {
+  constructor(readonly delivery: unknown) {
+    super('Relay frame delivery failed');
+    this.name = 'RelayFrameDeliveryError';
+  }
+}
 
 type HeartbeatSession = {
   id: string;
@@ -1619,21 +1632,28 @@ export class UserConnectionDO extends DurableObject<Env> {
             Array.from(ids),
             retired => {
               if (relay.generation !== generation) return;
-              for (const { frame, sender, serialized } of prepared) {
-                if (
-                  !retired.has(frame.sessionId) &&
-                  (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
-                  this.isCurrentCliSender(sender, frame)
-                ) {
-                  this.handleCliEvent(frame, serialized);
+              try {
+                for (const { frame, sender, serialized } of prepared) {
+                  if (
+                    !retired.has(frame.sessionId) &&
+                    (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
+                    this.isCurrentCliSender(sender, frame)
+                  ) {
+                    this.handleCliEvent(frame, serialized);
+                  }
                 }
+              } catch (error) {
+                throw new RelayFrameDeliveryError(error);
               }
             }
           );
         } catch (error) {
-          console.error('Unable to relay live events; viewers must resync', {
-            errorClass: errorClass(error),
-          });
+          console.error(
+            'Unable to relay live events; viewers must resync',
+            error instanceof RelayFrameDeliveryError
+              ? { operation: 'relay_frame_delivery', errorClass: errorClass(error.delivery) }
+              : dbFailureFields('relay_retirement_fence', error)
+          );
           if (relay.generation === generation) this.resyncCliViewers();
         } finally {
           batch.done.resolve();

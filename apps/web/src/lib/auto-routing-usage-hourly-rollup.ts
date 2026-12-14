@@ -607,19 +607,24 @@ async function buildRoutingHours(
         ? await generalUsageDifference(db, hour, deadline)
         : null;
     if (mismatch) mismatches.push(mismatch);
-    logExceptInTest(
-      JSON.stringify({
-        type: 'routing_usage_rollup_hour',
-        hour,
-        rows,
-        taskCoverage,
-        durationMs,
-        ...(mismatch && {
-          requestCountDifference: mismatch.requestCountDifference,
-          costMicrodollarsDifference: mismatch.costMicrodollarsDifference,
-        }),
-      })
-    );
+    // The hour has committed; a logging failure must not abort the run or skip retry bookkeeping.
+    try {
+      logExceptInTest(
+        JSON.stringify({
+          type: 'routing_usage_rollup_hour',
+          hour,
+          rows,
+          taskCoverage,
+          durationMs,
+          ...(mismatch && {
+            requestCountDifference: mismatch.requestCountDifference,
+            costMicrodollarsDifference: mismatch.costMicrodollarsDifference,
+          }),
+        })
+      );
+    } catch {
+      // Diagnostic only.
+    }
   }
   return { built, failed, overBudget, failedAt, mismatches, attempted };
 }
@@ -688,7 +693,8 @@ export const RETRY_MAX_DELAY_MS = 24 * HOUR_MS;
 // A failure streak is forgotten this long after its retry fell due without another failure.
 export const RETRY_MEMORY_MS = 24 * HOUR_MS;
 const RETRY_READ_BATCH = 50;
-const MAX_LOGGED_GAPS = 20;
+// The run line lists at most this many coverage gaps and deferred hours; counts give the totals.
+const MAX_LOGGED_ENTRIES = 20;
 
 const retryStateSchema = z.object({
   failures: z.number().int().positive(),
@@ -920,13 +926,14 @@ export async function buildScheduledAutoRoutingUsageHours({
       pendingHours: summary.pending,
       missingHours: summary.missing.length,
       staleHours: summary.stale.length,
-      coverageGaps: gaps.slice(0, MAX_LOGGED_GAPS),
+      coverageGaps: gaps.slice(0, MAX_LOGGED_ENTRIES),
       coverageGapCount: gaps.length,
       selected,
       built,
       failed,
       overBudget,
-      deferred,
+      deferred: deferred.slice(0, MAX_LOGGED_ENTRIES),
+      deferredCount: deferred.length,
       remainingHours: summary.remaining,
       mismatches,
       hoursWithoutTaskCoverage: summary.withoutTaskCoverage.length,

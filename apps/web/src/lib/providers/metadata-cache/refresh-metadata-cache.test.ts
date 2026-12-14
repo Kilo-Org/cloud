@@ -139,7 +139,11 @@ beforeEach(async () => {
       openRouterZdrSource.url,
       () =>
         Response.json({
-          data: [{ model_id: 'vendor/model', tag: 'vendor', safety_retention: false }],
+          data: gatewayModelIds().map(model_id => ({
+            model_id,
+            tag: 'vendor',
+            safety_retention: false,
+          })),
         }),
     ],
     [modelsDevCatalogSource.url, () => Response.json(modelsDevCatalog())],

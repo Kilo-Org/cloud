@@ -594,7 +594,8 @@ export async function syncAndStoreProviders() {
   const vercelModels = await fetchGatewayModels(VERCEL_AI_GATEWAY, vercelGatewayModelsSource);
 
   const openrouterProviders = await getMetadata(openRouterProvidersSource, readDb);
-  const zdrRoutes = await getMetadata(openRouterZdrSource, readDb).catch(() => {
+  const zdrRoutes = await getMetadata(openRouterZdrSource, readDb).catch((err: unknown) => {
+    captureException(err, { tags: { component: 'sync-providers-zdr-endpoints' } });
     console.warn('[sync-providers] ZDR endpoints unavailable; using provider and card policies');
     return null;
   });

@@ -310,7 +310,7 @@ async function setRoutingStatementBudget(tx: Transaction, deadline: number) {
   );
 }
 
-function parseRoutingHour(value: string): number {
+export function parseRoutingHour(value: string): number {
   const ms = Date.parse(value);
   if (
     !UTC_HOUR_PATTERN.test(value) ||

@@ -1047,6 +1047,165 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
+  /** A `FeedReader` for `caller` holding one answered signer key set, its mocks exposed. */
+  function authedReader(caller: string, id: string) {
+    const now = Date.now();
+    const x = 'D'.repeat(43);
+    const keys = [
+      { kty: 'OKP', crv: 'Ed25519', x, kid: `uts-token-00-${x}`, alg: 'EdDSA', use: 'sig' },
+    ];
+    const answer = {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: 16 }, (_, signer) =>
+          signer === 0
+            ? { signer, status: 'ok', keys, readAt: now - 120_000 }
+            : { signer, status: 'unavailable' }
+        ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: now - 120_000, keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
+      },
+    };
+    const signerKeys = vi.fn(async () => answer);
+    const objects = feedReads([okHead()], [okList]);
+    const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      STS_URL: TEST_STS_ISSUER,
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: objects.binding,
+      CF_VERSION_METADATA: { ...VERSION, id },
+    });
+    return { ctx, reader, signerKeys, objects };
+  }
+
+  it('admits a valid STS token on list, bootstrap and jwks as well as head', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    const { ctx, reader } = authedReader('notifications', 'reader-sts-valid-all');
+    const token = await stsToken({ workload: 'notifications', scope: UTS_FEED_READ_SCOPE });
+    expect(await reader.head(undefined, token)).toMatchObject({ status: 'ok' });
+    expect(await reader.list(listHash, token)).toMatchObject({ status: 'ok' });
+    expect(FeedReaderJwksSchema.parse(await reader.jwks(undefined, token))).toMatchObject({
+      status: 'ok',
+    });
+    expect(FeedReaderBootstrapSchema.parse(await reader.bootstrap(undefined, token))).toMatchObject(
+      { status: 'ok' }
+    );
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('refuses malformed auth (non-string and oversized) on every method and logs auth_refused', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, reader, signerKeys, objects } = authedReader(
+      'notifications',
+      'reader-sts-malformed'
+    );
+    for (const auth of [12_345, 'x'.repeat(8193)] as const) {
+      expect(await reader.head(undefined, auth)).toEqual({ status: 'refused' });
+      expect(await reader.list(listHash, auth)).toEqual({ status: 'refused' });
+      expect(await reader.bootstrap(undefined, auth)).toEqual({ status: 'refused' });
+      expect(await reader.jwks(undefined, auth)).toEqual({ status: 'refused' });
+    }
+    for (const method of ['head', 'list', 'bootstrap', 'jwks']) {
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.auth_refused',
+          method,
+          caller: 'notifications',
+          reason: 'malformed_auth',
+        })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('refuses a token whose workload differs from props.caller on every method and logs workload_mismatch', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, reader, signerKeys, objects } = authedReader(
+      'notifications',
+      'reader-sts-mismatch-all'
+    );
+    const token = await stsToken({ workload: 'web', scope: UTS_FEED_READ_SCOPE });
+    expect(await reader.head(undefined, token)).toEqual({ status: 'refused' });
+    expect(await reader.list(listHash, token)).toEqual({ status: 'refused' });
+    expect(await reader.bootstrap(undefined, token)).toEqual({ status: 'refused' });
+    expect(await reader.jwks(undefined, token)).toEqual({ status: 'refused' });
+    for (const method of ['head', 'list', 'bootstrap', 'jwks']) {
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.auth_refused',
+          method,
+          caller: 'notifications',
+          reason: 'workload_mismatch',
+        })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('refuses a token without the required scope on every method and logs token_refused', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, reader, signerKeys, objects } = authedReader(
+      'notifications',
+      'reader-sts-wrong-scope'
+    );
+    const token = await stsToken({
+      workload: 'notifications',
+      scope: UTS_FEED_WIDGET_SCOPE,
+    });
+    expect(await reader.head(undefined, token)).toEqual({ status: 'refused' });
+    expect(await reader.list(listHash, token)).toEqual({ status: 'refused' });
+    expect(await reader.bootstrap(undefined, token)).toEqual({ status: 'refused' });
+    expect(await reader.jwks(undefined, token)).toEqual({ status: 'refused' });
+    for (const method of ['head', 'list', 'bootstrap', 'jwks']) {
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.auth_refused',
+          method,
+          caller: 'notifications',
+          reason: 'token_refused',
+        })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('maps verifier unavailability (503-class, here no STS issuer) to retryable UNAVAILABLE on every method', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const signerKeys = vi.fn(async () => null);
+    const objects = feedReads([okHead()], [okList]);
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: objects.binding,
+      CF_VERSION_METADATA: { ...VERSION, id: 'reader-sts-unavailable' },
+    });
+    const unavailable = { status: 'unavailable', retryAfterSeconds: 5 };
+    expect(await reader.head(undefined, 'well-formed-token')).toEqual(unavailable);
+    expect(await reader.list(listHash, 'well-formed-token')).toEqual(unavailable);
+    expect(await reader.bootstrap(undefined, 'well-formed-token')).toEqual(unavailable);
+    expect(await reader.jwks(undefined, 'well-formed-token')).toEqual(unavailable);
+    // Unavailability is not a refusal: no auth_refused line, and nothing was read.
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('uts_feed.reader.auth_refused');
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
   it('refuses a binding without a caller', async () => {
     expect(await readers.PROPLESS_READER.head()).toEqual({ status: 'refused' });
     expect(await readers.PROPLESS_READER.bootstrap()).toEqual({ status: 'refused' });

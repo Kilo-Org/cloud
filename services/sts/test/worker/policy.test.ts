@@ -2183,6 +2183,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'web:sts.canary': 'canary',
     'usage-ingest:sts.canary': 'canary',
     'uts-feed:revocation.read': 'UTS',
+    'uts-feed:widget-revocations.read': 'UTS',
     [STS_UTS_PAT_LOOKUP.scope]: 'UTS Gateway PAT lookup',
     [STS_UTS_BOT_KEY_LOOKUP.scope]: 'UTS Gateway org bot key lookup',
     [STS_UTS_SANDBOX_PAT_LOOKUP.scope]: 'UTS sandbox PAT lookup',

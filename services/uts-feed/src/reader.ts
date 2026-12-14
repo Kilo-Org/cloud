@@ -201,16 +201,29 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       );
       return { status: 'admitted' };
     }
+    const caller = this.#caller();
+    // Structured auth refusals: method, caller and reason only — never the token.
+    const authRefused = (reason: 'malformed_auth' | 'workload_mismatch' | 'token_refused') => {
+      console.warn(
+        JSON.stringify({ event: 'uts_feed.reader.auth_refused', method, caller, reason })
+      );
+      return { status: 'refused' } as const;
+    };
     const parsed = AuthTokenSchema.safeParse(auth);
-    if (!parsed.success) return { status: 'refused' };
+    if (!parsed.success) return authRefused('malformed_auth');
     const verified = await verifyFeedToken(
       parsed.data,
       readConfig(this.env),
       this.ctx,
       requiredScope
     );
-    if (!verified.ok) return { status: verified.kind };
-    return verified.workload === this.#caller() ? { status: 'admitted' } : { status: 'refused' };
+    if (!verified.ok) {
+      // A 503-class verifier failure stays the retryable `unavailable` answer, not a refusal.
+      return verified.kind === 'unavailable'
+        ? { status: 'unavailable' }
+        : authRefused('token_refused');
+    }
+    return verified.workload === caller ? { status: 'admitted' } : authRefused('workload_mismatch');
   }
 
   async jwks(options?: unknown, auth?: unknown): Promise<FeedReaderJwks> {

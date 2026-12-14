@@ -522,29 +522,48 @@ function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
  * Worker's own service binding, stable for the isolate's lifetime.
  */
 type ReaderSources = UtsFeedSources & { jwks: JwksSourcePort };
-const NO_AUTH: unique symbol = Symbol('feedReaderSources.noAuth');
-const readerSources = new WeakMap<FeedReaderBinding, Map<object | typeof NO_AUTH, ReaderSources>>();
+const readerSources = new WeakMap<FeedReaderBinding, WeakMap<object, ReaderSources>>();
+const readerSourcesNoAuth = new WeakMap<FeedReaderBinding, ReaderSources>();
 
 /**
  * The feed, bootstrap and key-set ports over a `FeedReader` service binding, for Worker
  * verifiers. `auth`, when given, supplies a raw STS bearer token per call as the trailing
  * `auth` argument; when omitted (or it resolves `undefined`) every binding call is
  * byte-identical to the legacy tokenless call.
+ *
+ * The cache is weak at both levels: a per-request `auth` closure is keyed only by the
+ * closure itself in a `WeakMap`, so discarding it releases its port set instead of
+ * leaking one entry per distinct provider for the isolate's lifetime. The token is
+ * fetched inside the RPC call (after `rpcCall`'s `throwIfAborted`, raced against
+ * `signal` by `rpcCall`), so a hung token provider cannot stall a read past the
+ * caller's verifier deadline: an abort settles the read while the provider is still
+ * pending, and the binding is never called without a token.
  */
 export function feedReaderSources(
   binding: FeedReaderBinding,
-  auth?: () => Promise<string | undefined>
+  auth?: (signal: AbortSignal) => Promise<string | undefined>
 ): ReaderSources {
-  const cacheKey: object | typeof NO_AUTH = auth ?? NO_AUTH;
-  let byAuth = readerSources.get(binding);
-  if (byAuth === undefined) {
-    byAuth = new Map();
-    readerSources.set(binding, byAuth);
+  if (auth === undefined) {
+    const noAuthCached = readerSourcesNoAuth.get(binding);
+    if (noAuthCached !== undefined) return noAuthCached;
+  } else {
+    let byAuth = readerSources.get(binding);
+    if (byAuth === undefined) {
+      byAuth = new WeakMap();
+      readerSources.set(binding, byAuth);
+    }
+    const cached = byAuth.get(auth);
+    if (cached !== undefined) return cached;
   }
-  const cached = byAuth.get(cacheKey);
-  if (cached !== undefined) return cached;
-  const token = async (): Promise<string | undefined> =>
-    auth === undefined ? undefined : await auth();
+  const token = async (signal: AbortSignal): Promise<string | undefined> => {
+    signal.throwIfAborted();
+    if (auth === undefined) return undefined;
+    const authorization = await auth(signal);
+    // A provider that ignores `signal` can resolve after the caller aborted:
+    // re-check before any binding call so the binding is never reached post-abort.
+    signal.throwIfAborted();
+    return authorization;
+  };
   async function head(signal: AbortSignal): Promise<string>;
   async function head(
     signal: AbortSignal,
@@ -554,14 +573,15 @@ export function feedReaderSources(
     // Ask for the changed list inline only when the caller holds a list: a feed Worker of
     // an earlier release ignores the argument and answers head-only, which the schema
     // above accepts exactly as before. Unasked, the answer is the legacy head string.
-    const authToken = await token();
     const read = await rpcCall(
-      () =>
-        authToken === undefined
+      async () => {
+        const authToken = await token(signal);
+        return authToken === undefined
           ? heldListHash === undefined
             ? binding.head()
             : binding.head({ heldListHash })
-          : binding.head(heldListHash === undefined ? undefined : { heldListHash }, authToken),
+          : binding.head(heldListHash === undefined ? undefined : { heldListHash }, authToken);
+      },
       FeedReaderHeadSchema,
       signal
     );
@@ -574,10 +594,13 @@ export function feedReaderSources(
     feed: {
       head,
       async list(listHash, signal) {
-        const authToken = await token();
         const read = await rpcCall(
-          () =>
-            authToken === undefined ? binding.list(listHash) : binding.list(listHash, authToken),
+          async () => {
+            const authToken = await token(signal);
+            return authToken === undefined
+              ? binding.list(listHash)
+              : binding.list(listHash, authToken);
+          },
           FeedReaderListSchema,
           signal
         );
@@ -586,12 +609,13 @@ export function feedReaderSources(
       },
     },
     async bootstrap(signal) {
-      const authToken = await token();
       const read = await rpcCall(
-        () =>
-          authToken === undefined
+        async () => {
+          const authToken = await token(signal);
+          return authToken === undefined
             ? binding.bootstrap({ incompleteSigners: true })
-            : binding.bootstrap({ incompleteSigners: true }, authToken),
+            : binding.bootstrap({ incompleteSigners: true }, authToken);
+        },
         FeedReaderBootstrapSchema,
         signal
       );
@@ -607,12 +631,13 @@ export function feedReaderSources(
       };
     },
     async jwks(signal) {
-      const authToken = await token();
       const read = await rpcCall(
-        () =>
-          authToken === undefined
+        async () => {
+          const authToken = await token(signal);
+          return authToken === undefined
             ? binding.jwks({ incompleteSigners: true })
-            : binding.jwks({ incompleteSigners: true }, authToken),
+            : binding.jwks({ incompleteSigners: true }, authToken);
+        },
         FeedReaderJwksSchema,
         signal
       );
@@ -627,7 +652,11 @@ export function feedReaderSources(
       };
     },
   };
-  byAuth.set(cacheKey, sources);
+  if (auth === undefined) {
+    readerSourcesNoAuth.set(binding, sources);
+  } else {
+    readerSources.get(binding)?.set(auth, sources);
+  }
   return sources;
 }
 

@@ -758,6 +758,131 @@ describe('revocation feed shapes', () => {
     ]);
   });
 
+  it('races a hung auth provider against the signal and never calls the binding', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    // A provider that never resolves: the abort, not the provider, settles the read.
+    const hung = vi.fn<(signal: AbortSignal) => Promise<string | undefined>>(
+      () => new Promise<string | undefined>(() => undefined)
+    );
+    const sources = feedReaderSources(binding, hung);
+    const controller = new AbortController();
+    const pending = sources.feed.head(controller.signal);
+    await vi.waitFor(() => expect(hung).toHaveBeenCalledOnce());
+    expect(hung.mock.calls[0]?.[0]).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    expect(bindingCalls).toEqual([]);
+
+    // A signal aborted before the call rejects without invoking the provider or the binding.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(sources.jwks(preAborted.signal)).rejects.toThrow();
+    expect(hung).toHaveBeenCalledOnce();
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('never calls the binding when auth resolves after the signal aborted', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    const controller = new AbortController();
+    // A provider that ignores `signal`: it aborts the caller, then resolves anyway.
+    const sources = feedReaderSources(binding, async () => {
+      controller.abort();
+      return 'late-token';
+    });
+    await expect(sources.feed.head(controller.signal)).rejects.toThrow();
+    // Flush microtask continuations that would (incorrectly) reach the binding.
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('surfaces an auth provider rejection cleanly without calling the binding', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    const failing = feedReaderSources(binding, async () => {
+      throw new Error('sts token provider down');
+    });
+    const signal = new AbortController().signal;
+    await expect(failing.feed.list('some-hash', signal)).rejects.toThrow('sts token provider down');
+    await expect(failing.jwks(signal)).rejects.toThrow('sts token provider down');
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('keys port sets by provider identity in a WeakMap, so distinct providers get distinct sources', async () => {
+    const binding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'ok', list: new Uint8Array() }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    const providerA = async () => 'token-a';
+    const providerB = async () => 'token-b';
+    const sourcesA = feedReaderSources(binding, providerA);
+    const sourcesB = feedReaderSources(binding, providerB);
+    // The same provider closure reuses its port set; a different one (a per-request
+    // closure that is later discarded) gets its own, held only weakly by the cache.
+    expect(feedReaderSources(binding, providerA)).toBe(sourcesA);
+    expect(sourcesB).not.toBe(sourcesA);
+    expect(sourcesB.feed).not.toBe(sourcesA.feed);
+    expect(feedReaderSources(binding)).toBe(feedReaderSources(binding));
+    expect(feedReaderSources(binding)).not.toBe(sourcesA);
+    // A different binding object never shares a port set, even for the same provider.
+    const otherBinding: FeedReaderBinding = { ...binding };
+    expect(feedReaderSources(otherBinding, providerA)).not.toBe(sourcesA);
+  });
+
   it('disposes a result its schema refuses exactly once', async () => {
     const dispose: unknown = Reflect.get(Symbol, 'dispose');
     if (typeof dispose !== 'symbol') throw new Error('this runtime has no Symbol.dispose');

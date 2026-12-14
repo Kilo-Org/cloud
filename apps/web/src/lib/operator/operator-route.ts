@@ -54,7 +54,7 @@ export function createOperatorRouteHandler<TArgsSchema extends z.ZodTypeAny>(
 ): (request: NextRequest) => Promise<NextResponse> {
   return async (request: NextRequest): Promise<NextResponse> => {
     const authHeader = request.headers.get('authorization');
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    if (!authHeader || !/^Bearer\s+\S/i.test(authHeader)) {
       return NextResponse.json(
         { error: 'Unauthorized' },
         { status: 401, headers: NO_STORE_HEADERS }
@@ -99,7 +99,12 @@ export function createOperatorRouteHandler<TArgsSchema extends z.ZodTypeAny>(
         args: parsedArgs.data,
         cursor,
       });
-    } catch {
+    } catch (error) {
+      console.error('operator_batch_failed', {
+        op: options.op,
+        mode,
+        errorName: error instanceof Error ? error.name : 'unknown',
+      });
       return NextResponse.json(
         { error: 'operator_batch_failed' },
         { status: 500, headers: NO_STORE_HEADERS }

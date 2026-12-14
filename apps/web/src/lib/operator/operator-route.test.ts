@@ -42,10 +42,7 @@ describe('createOperatorRouteHandler', () => {
   });
 
   it('authorizes dry-run with operator_read and returns validated counts + cursor', async () => {
-    mockAuthorize.mockResolvedValueOnce({
-      kind: 'sts',
-      workload: 'ci-prod-operator-read',
-    } as never);
+    mockAuthorize.mockResolvedValueOnce(null);
     const run = jest.fn(async () => ({
       nextCursor: 'cursor-2',
       counts: { scanned: 100, planned: 12 },
@@ -81,10 +78,7 @@ describe('createOperatorRouteHandler', () => {
   });
 
   it('authorizes apply with operator_write and rejects apply when allowApply is false', async () => {
-    mockAuthorize.mockResolvedValueOnce({
-      kind: 'sts',
-      workload: 'ci-prod-operator-write',
-    } as never);
+    mockAuthorize.mockResolvedValueOnce(null);
     const run = jest.fn();
     const handler = createOperatorRouteHandler({
       op: 'read-only-op',
@@ -119,10 +113,7 @@ describe('createOperatorRouteHandler', () => {
   });
 
   it('rejects non-integer count values from handler so PII cannot leak to CI', async () => {
-    mockAuthorize.mockResolvedValueOnce({
-      kind: 'sts',
-      workload: 'ci-prod-operator-read',
-    } as never);
+    mockAuthorize.mockResolvedValueOnce(null);
     const handler = createOperatorRouteHandler({
       op: 'sample',
       allowApply: false,

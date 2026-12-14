@@ -59,7 +59,12 @@ export function parseHttpLoopCli(argv) {
     if (!allowed.has(name)) throw new HttpOperatorError('invalid_flag', name);
     if (Object.hasOwn(flags, name)) throw new HttpOperatorError('duplicate_flag', name);
     const val = eq === -1 ? argv[++i] : raw.slice(eq + 1);
-    if (val === undefined) throw new HttpOperatorError('missing_flag_value', name);
+    if (val === undefined || (eq === -1 && val.startsWith('--'))) {
+      throw new HttpOperatorError('missing_flag_value', name);
+    }
+    if (val === '' && name !== '--cursor') {
+      throw new HttpOperatorError('missing_flag_value', name);
+    }
     flags[name] = val;
   }
 
@@ -103,6 +108,20 @@ export function parseHttpLoopCli(argv) {
   const cursor = rawCursor.length > 0 ? rawCursor : null;
   if (cursor !== null && cursor.length > 2048) throw new HttpOperatorError('invalid_cursor');
 
+  const parseOrigin = (rawUrl, code) => {
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      throw new HttpOperatorError(code);
+    }
+    const isLoopback = parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost';
+    if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
+      throw new HttpOperatorError(code);
+    }
+    return parsed.origin;
+  };
+
   return {
     op,
     mode,
@@ -110,9 +129,9 @@ export function parseHttpLoopCli(argv) {
     args,
     cursor,
     reason,
-    stsUrl: (flags['--sts-url'] || DEFAULT_STS_URL).replace(/\/+$/, ''),
-    appUrl: (flags['--app-url'] || DEFAULT_APP_URL).replace(/\/+$/, ''),
-    summaryFile: flags['--summary-file'] || DEFAULT_SUMMARY_FILE,
+    stsUrl: parseOrigin(flags['--sts-url'] ?? DEFAULT_STS_URL, 'invalid_sts_url'),
+    appUrl: parseOrigin(flags['--app-url'] ?? DEFAULT_APP_URL, 'invalid_app_url'),
+    summaryFile: flags['--summary-file'] ?? DEFAULT_SUMMARY_FILE,
   };
 }
 
@@ -186,8 +205,12 @@ function validateBatchResponse(body) {
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
     throw new HttpOperatorError('invalid_counts');
   }
+  const entries = Object.entries(counts);
+  if (entries.length > 64) {
+    throw new HttpOperatorError('invalid_counts');
+  }
   const safeCounts = Object.create(null);
-  for (const [k, v] of Object.entries(counts)) {
+  for (const [k, v] of entries) {
     if (!COUNT_KEY_RE.test(k) || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
       throw new HttpOperatorError('invalid_counts');
     }
@@ -248,6 +271,7 @@ export async function runHttpOperatorLoop(
     );
 
     if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
       throw new HttpOperatorError(
         'operator_http_error',
         `HTTP ${res.status} at batch ${batches + 1}`
@@ -255,8 +279,14 @@ export async function runHttpOperatorLoop(
     }
 
     const parsed = validateBatchResponse(await res.json());
+    if (parsed.nextCursor !== null && parsed.nextCursor === cursor) {
+      throw new HttpOperatorError('stalled_cursor');
+    }
     batches += 1;
     for (const [k, v] of Object.entries(parsed.counts)) {
+      if (!(k in totals) && Object.keys(totals).length >= 64) {
+        throw new HttpOperatorError('invalid_counts');
+      }
       totals[k] = (totals[k] ?? 0) + v;
     }
     lastCursor = parsed.nextCursor;

@@ -180,7 +180,7 @@ describe('BYOK Router', () => {
   }
 
   describe('listProviders', () => {
-    test('offers every addable provider and not the deprecated codestral key', async () => {
+    test('offers every addable provider', async () => {
       const caller = await createCallerForUser(ownerUser.id);
 
       const providers = await caller.byok.listProviders({});
@@ -188,7 +188,6 @@ describe('BYOK Router', () => {
 
       expect(ids).toContain('anthropic');
       expect(ids).toContain('openrouter');
-      expect(ids).not.toContain('codestral');
       expect(providers.every(provider => provider.name.length > 0)).toBe(true);
     });
   });
@@ -2593,15 +2592,43 @@ describe('BYOK Router', () => {
     }
   });
 
-  describe('deprecated codestral provider', () => {
-    test('declines to test a legacy codestral key as deprecated', async () => {
+  describe('stored key of a provider that is no longer supported', () => {
+    async function insertRetiredProviderKey() {
+      const [row] = await db
+        .insert(byok_api_keys)
+        .values({
+          kilo_user_id: ownerUser.id,
+          provider_id: 'retired-provider',
+          encrypted_api_key_envelope: testByokEnvelope('stored-secret'),
+          created_by: ownerUser.id,
+        })
+        .returning({ id: byok_api_keys.id });
+      return row;
+    }
+
+    test('lists the key under its raw provider id', async () => {
       const caller = await createCallerForUser(ownerUser.id);
-      const key = await caller.byok.create({ provider_id: 'codestral', api_key: 'stored-secret' });
+      const key = await insertRetiredProviderKey();
+
+      const listed = await caller.byok.list({});
+
+      expect(listed).toEqual([
+        expect.objectContaining({
+          id: key.id,
+          provider_id: 'retired-provider',
+          provider_name: 'retired-provider',
+        }),
+      ]);
+    });
+
+    test('declines to test the key as no longer supported', async () => {
+      const caller = await createCallerForUser(ownerUser.id);
+      const key = await insertRetiredProviderKey();
 
       await expect(caller.byok.testApiKey({ id: key.id })).resolves.toEqual({
-        outcome: 'deprecated-provider',
+        outcome: 'unsupported-provider',
         success: false,
-        message: 'Codestral is deprecated and its API key can no longer be tested.',
+        message: 'Provider retired-provider is no longer supported.',
       });
     });
   });

@@ -431,7 +431,6 @@
       "testIncomplete": "Palveluntarjoaja päätti testin ennen sen valmistumista. Yritä uudelleen.",
       "testUnsupportedProvider": "Tätä palveluntarjoajaa ei enää tueta. Poista avain.",
       "testUnreadableKey": "Tallennettua avainta ei voitu lukea. Yritä myöhemmin uudelleen.",
-      "testDeprecatedProvider": "Tämä palveluntarjoaja on vanhentunut, joten sen avainta ei voi testata.",
       "keyManagedByCodingPlan": "Koodaustilaus hallinnoi tämän palveluntarjoajan avainta, ja avain on vain luku -tilassa. Peruuta koodaustilaus, jotta voit lisätä oman avaimen.",
       "providerUnavailable": "Tämä palveluntarjoaja ei ole vielä saatavilla, joten sille ei voi lisätä avainta.",
       "testFailed": "Avaimen testaus epäonnistui. Yritä uudelleen.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Liitä koko avainlohko BEGIN-riviltä END-riville.",
       "privateKeyEncrypted": "Tämä avainlohko on suojattu salalauseella. Liitä palvelutilin avain, jossa ei ole salalausetta.",
       "names": {
-        "codestral": "Vain vanha Codestral",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Kirjaudu ChatGPT-tilillä)",
         "xiaomi": "Xiaomi (käytön mukaan)",

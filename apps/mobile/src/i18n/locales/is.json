@@ -431,7 +431,6 @@
       "testIncomplete": "Þjónustuveitan endaði prófið áður en því var lokið. Reyndu aftur.",
       "testUnsupportedProvider": "Þessi þjónustuveita er ekki lengur studd. Fjarlægðu lykilinn.",
       "testUnreadableKey": "Ekki tókst að lesa geymda lykilinn. Reyndu aftur síðar.",
-      "testDeprecatedProvider": "Þessi þjónustuveita er úrelt, svo ekki er hægt að prófa lykilinn hennar.",
       "keyManagedByCodingPlan": "Forritunaráskriftin þín stýrir lyklinum fyrir þessa þjónustuveitu og hann er aðeins til lesturs. Segðu forritunaráskriftinni upp til að bæta við þínum eigin lykli.",
       "providerUnavailable": "Þessi þjónustuveita er ekki enn fáanleg, svo þú getur ekki bætt við lykli fyrir hana.",
       "testFailed": "Prófun lykilsins mistókst. Reyndu aftur.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Límdu alla lyklablokkina, frá BEGIN línunni til END línunnar.",
       "privateKeyEncrypted": "Þessi lyklablokk er varin með lykilsetningu. Límdu lykil þjónustureiknings sem hefur enga lykilsetningu.",
       "names": {
-        "codestral": "Eldri Codestral-eingöngu",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Skrá sig inn með ChatGPT)",
         "xiaomi": "Xiaomi (greiða eftir notkun)",

@@ -431,7 +431,6 @@
       "testIncomplete": "Notapahin'ny mpamatsy ny andrana talohan'ny nifaranany. Andramo indray.",
       "testUnsupportedProvider": "Tsy tohana intsony ity mpamatsy ity. Esory ny lakile.",
       "testUnreadableKey": "Tsy azo novakiana ny lakile voatahiry. Andramo indray aoriana.",
-      "testDeprecatedProvider": "Lany andro ity mpamatsy ity, ka tsy azo andramana ny lakile.",
       "keyManagedByCodingPlan": "Tantanan'ny drafitra fandaharana ny lakilen'ity mpamatsy ity, ary tsy azo ovaina izy. Foano ny drafitra fandaharana mba hanampianao ny lakilenao manokana.",
       "providerUnavailable": "Tsy mbola misy ity mpamatsy ity, ka tsy azo ampiana lakile ho azy.",
       "testFailed": "Tsy nahomby ny andramana lakile. Andramo indray.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Apetaho ny lakile manontolo, manomboka amin'ny andalana BEGIN ka hatramin'ny andalana END.",
       "privateKeyEncrypted": "Ity lakile manontolo ity dia voaro amin'ny andian-teny miafina. Apetaho ny lakile manokan'ny service account tsy misy andian-teny miafina.",
       "names": {
-        "codestral": "Codestral taloha ihany",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Midira amin'ny ChatGPT)",
         "xiaomi": "Xiaomi (fandoavana araka ny fampiasana)",

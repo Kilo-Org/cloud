@@ -5,7 +5,7 @@ import { isGrokModel } from './xai';
 import { isGlmModel } from './zai';
 import { isMinimaxModel } from './minimax';
 import { isStepModel } from './stepfun';
-import { isCodestralModel, isMistralModel } from './mistral';
+import { isMistralModel } from './mistral';
 
 describe('provider predicates match substrings, regardless of prefix', () => {
   test('isClaudeModel', () => {
@@ -54,10 +54,8 @@ describe('provider predicates match substrings, regardless of prefix', () => {
     expect(isStepModel('step-3.5-flash')).toBe(true);
   });
 
-  test('isMistralModel / isCodestralModel', () => {
+  test('isMistralModel', () => {
     expect(isMistralModel('mistralai/devstral-2')).toBe(true);
     expect(isMistralModel('mistralai/codestral')).toBe(true);
-    expect(isCodestralModel('mistralai/codestral')).toBe(true);
-    expect(isCodestralModel('mistralai/devstral-2')).toBe(false);
   });
 });

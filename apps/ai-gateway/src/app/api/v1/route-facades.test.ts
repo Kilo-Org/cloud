@@ -4,7 +4,6 @@ import * as llmProxyV1beta from '../v1beta/[...path]/route';
 import * as audioTranscriptions from './audio/transcriptions/route';
 import * as embeddingModels from './embedding-models/route';
 import * as embeddings from './embeddings/route';
-import * as fimCompletions from './fim/completions/route';
 import * as modelsByProvider from './models-by-provider/route';
 import * as modelEndpoints from './models/[provider]/[model]/endpoints/route';
 import * as models from './models/route';
@@ -19,7 +18,6 @@ import * as autoRoutingDeniedModels from './internal/auto-routing/denied-models/
 import { handleAutoRoutingDeniedModelsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/auto-routing-denied-models';
 import { handleEmbeddingModelsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/embedding-models';
 import { handleEmbeddingsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/embeddings';
-import { handleFimCompletionsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/fim-completions';
 import { handleModelEndpointsRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-endpoints';
 import { handleModelValidationRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/model-validation';
 import { handleModelsByProviderRequest } from '@kilocode/web-shared/lib/ai-gateway/handlers/models-by-provider';
@@ -42,7 +40,6 @@ describe('ai-gateway route facades', () => {
     ['embedding-models', embeddingModels.GET, handleEmbeddingModelsRequest],
     ['models/[provider]/[model]/endpoints', modelEndpoints.GET, handleModelEndpointsRequest],
     ['models/validate', modelValidation.POST, handleModelValidationRequest],
-    ['fim/completions', fimCompletions.POST, handleFimCompletionsRequest],
     ['organizations/[id]/models', organizationModels.GET, handleOrganizationModelsRequest],
     [
       'organizations/[id]/models/validate',
@@ -80,7 +77,6 @@ describe('ai-gateway route facades', () => {
     ['v1beta/[...path]', llmProxyV1beta.maxDuration, 1800],
     ['audio/transcriptions', audioTranscriptions.maxDuration, 1800],
     ['embeddings', embeddings.maxDuration, 1800],
-    ['fim/completions', fimCompletions.maxDuration, 1800],
     ['systemone', systemOne.maxDuration, 1800],
   ])('%s keeps its route duration limit', (_route, maxDuration, expected) => {
     expect(maxDuration).toBe(expected);
@@ -91,7 +87,6 @@ describe('ai-gateway route facades', () => {
     ['v1beta/[...path]', llmProxyV1beta.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['audio/transcriptions', audioTranscriptions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['embeddings', embeddings.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
-    ['fim/completions', fimCompletions.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
     ['systemone', systemOne.maxDuration, UPSTREAM_DURATION_BUDGET_MS],
   ])(
     '%s leaves the post-response headroom after its upstream budget',

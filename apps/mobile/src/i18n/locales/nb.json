@@ -431,7 +431,6 @@
       "testIncomplete": "Leverandøren avsluttet testen før den var ferdig. Prøv igjen.",
       "testUnsupportedProvider": "Denne leverandøren støttes ikke lenger. Fjern nøkkelen.",
       "testUnreadableKey": "Den lagrede nøkkelen kunne ikke leses. Prøv igjen senere.",
-      "testDeprecatedProvider": "Denne leverandøren er utdatert, så nøkkelen kan ikke testes.",
       "keyManagedByCodingPlan": "Et kodeabonnement administrerer denne leverandørens nøkkel, og nøkkelen er skrivebeskyttet. Avbryt kodeabonnementet for å legge til din egen nøkkel.",
       "providerUnavailable": "Denne leverandøren er ikke tilgjengelig ennå, så du kan ikke legge til en nøkkel for den.",
       "testFailed": "Nøkkeltesten mislyktes. Prøv igjen.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Lim inn hele nøkkelblokken, fra BEGIN-linjen til END-linjen.",
       "privateKeyEncrypted": "Denne nøkkelblokken er passfrasebeskyttet. Lim inn en nøkkel for tjenestekonto uten passfrase.",
       "names": {
-        "codestral": "Kun eldre Codestral",
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Logg inn med ChatGPT)",
         "xiaomi": "Xiaomi (betal etter bruk)",

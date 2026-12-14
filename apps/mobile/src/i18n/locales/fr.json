@@ -432,7 +432,6 @@
       "testIncomplete": "Le fournisseur a mis fin au test avant qu'il ne soit terminé. Réessayez.",
       "testUnsupportedProvider": "Ce fournisseur n'est plus pris en charge. Supprimez la clé.",
       "testUnreadableKey": "La clé stockée n'a pas pu être lue. Réessayez plus tard.",
-      "testDeprecatedProvider": "Ce fournisseur est obsolète, sa clé ne peut donc pas être testée.",
       "keyManagedByCodingPlan": "Un forfait de code gère la clé de ce fournisseur, et cette clé est en lecture seule. Annulez le forfait de code pour ajouter votre propre clé.",
       "providerUnavailable": "Ce fournisseur n'est pas encore disponible, vous ne pouvez donc pas ajouter de clé pour celui-ci.",
       "testFailed": "Le test de la clé a échoué. Réessayez.",
@@ -449,7 +448,6 @@
       "privateKeyBlockRequired": "Collez le bloc de clé entier, de la ligne BEGIN à la ligne END.",
       "privateKeyEncrypted": "Ce bloc de clé est protégé par une phrase secrète. Collez une clé de compte de service sans phrase secrète.",
       "names": {
-        "codestral": "Codestral hérité uniquement",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Se connecter avec ChatGPT)",
         "xiaomi": "Xiaomi (paiement à l’usage)",

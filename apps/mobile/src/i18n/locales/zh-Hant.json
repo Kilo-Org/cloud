@@ -430,7 +430,6 @@
       "testIncomplete": "供應商在測試完成前就結束了。請再試一次。",
       "testUnsupportedProvider": "此供應商已不再支援。請移除此金鑰。",
       "testUnreadableKey": "無法讀取已儲存的金鑰。請稍後再試一次。",
-      "testDeprecatedProvider": "此供應商已棄用，因此無法測試其金鑰。",
       "keyManagedByCodingPlan": "程式設計方案會管理此供應商的金鑰，且該金鑰為唯讀。若要新增自己的金鑰，請取消程式設計方案。",
       "providerUnavailable": "此供應商尚未上線，因此無法為其新增金鑰。",
       "testFailed": "金鑰測試失敗。請再試一次。",
@@ -447,7 +446,6 @@
       "privateKeyBlockRequired": "貼上完整金鑰區塊，從 BEGIN 行到 END 行。",
       "privateKeyEncrypted": "此金鑰區塊受密碼短語保護。請貼上沒有密碼短語的服務帳戶金鑰。",
       "names": {
-        "codestral": "舊版僅限 Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI（使用 ChatGPT 登入）",
         "xiaomi": "Xiaomi（按用量付費）",

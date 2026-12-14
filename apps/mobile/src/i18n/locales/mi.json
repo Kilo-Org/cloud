@@ -431,7 +431,6 @@
       "testIncomplete": "I whakamutu te kaiwhakarato i te whakamātau i mua i tōna mutunga. Whakamātau anō.",
       "testUnsupportedProvider": "Kua kore tēnei kaiwhakarato e tautokona ana. Tangohia te kī.",
       "testUnreadableKey": "Kāore i taea te pānui i te kī kua penapenahia. Whakamātau anō ā muri ake.",
-      "testDeprecatedProvider": "Kua tawhito tēnei kaiwhakarato, nā reira kāore e taea te whakamātau i tōna kī.",
       "keyManagedByCodingPlan": "Kei tō mahere waehere e whakahaere te kī o tēnei kaiwhakarato, ā, he pānui anake te kī. Whakakorehia tō mahere waehere kia taea ai e koe tōu ake kī te tāpiri.",
       "providerUnavailable": "Kāore anō tēnei kaiwhakarato kia wātea, nō reira kāore e taea e koe tētahi kī te tāpiri mōna.",
       "testFailed": "I rahua te whakamātau kī. Whakamātau anō.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Whakapiria te paraka kī katoa, mai i te rārangi BEGIN ki te rārangi END.",
       "privateKeyEncrypted": "Kua tiakina tēnei paraka kī ki tētahi kupuhipa. Whakapiria he kī o te pūkete ratonga kāore ōna kupuhipa.",
       "names": {
-        "codestral": "Codestral tuku iho anake",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Takiuru mā ChatGPT)",
         "xiaomi": "Xiaomi (utu mō te whakamahinga)",

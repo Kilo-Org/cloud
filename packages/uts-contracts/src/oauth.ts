@@ -125,7 +125,6 @@ export const KILO_GATEWAY_ENDPOINT_PATHS = [
   '/api/v1/messages',
   '/api/v1/embeddings',
   '/api/v1/audio/transcriptions',
-  '/api/v1/fim/completions',
   '/api/v1/systemone',
 ] as const;
 

@@ -1,3 +1,4 @@
+jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 jest.mock('./upstream-request', () => ({
   upstreamRequest: jest.fn(),
 }));
@@ -28,6 +29,7 @@ jest.mock('./preferred-provider-order-config', () => ({
 }));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import { after } from 'next/server';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { openai_chatgpt_connections } from '@kilocode/db/schema';
@@ -480,11 +482,12 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
-  async function send(response: Response) {
+  async function send(response: Response, stream = false, hasFailoverRoute = stream) {
     jest.mocked(upstreamRequest).mockResolvedValue({ type: 'success', response } as never);
     return sendUpstreamAttempt({
       dataRegion: null,
       upstreamDurationBudgetMs,
+      hasFailoverRoute,
       providerContext: {
         provider: {
           type: 'openai-chatgpt',
@@ -494,7 +497,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
         userByok: null,
       } as never,
       requestedModel: 'openai/gpt-6.1-sol',
-      request: { kind: 'responses', body: { model: 'gpt-6.1-sol' } } as never,
+      request: { kind: 'responses', body: { model: 'gpt-6.1-sol', stream } } as never,
       fraudHeaders: {} as never,
       userId: owner.kiloUserId as string,
       organizationId: null,
@@ -602,6 +605,41 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     await expect(readOpenAiChatGptUsageLimit(owner)).resolves.toMatchObject({
       code: 'subscription_sharing_usage_limit_exceeded',
     });
+  });
+
+  it('updates the notice without holding back a final stream or authorizing a retry', async () => {
+    jest.mocked(after).mockClear();
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const response = new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
+    const result = await send(response, true, false);
+    expect(result).not.toHaveProperty('streamErrorCode');
+    const original = response.text();
+    const body =
+      'event: error\ndata: {"type":"error","sequence_number":0,"code":"usage_limit_reached","message":"Rejected"}\n\n';
+    const writer = writable.getWriter();
+    await writer.write(new TextEncoder().encode(body));
+    await writer.close();
+    expect(await original).toBe(body);
+    const task = jest.mocked(after).mock.calls[0]?.[0];
+    if (typeof task !== 'function') throw new Error('Missing deferred connection update');
+    await task();
+    expect(await readOpenAiChatGptUsageLimit(owner)).toMatchObject({ code: 'usage_limit_reached' });
+  });
+
+  it('records the plan limit and reset time before failing over from HTTP 200', async () => {
+    const body =
+      'event: error\ndata: {"type":"error","sequence_number":0,"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected","resets_in_seconds":3600}}\n\n';
+    const result = await send(
+      new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      true
+    );
+    expect(result).toMatchObject({
+      type: 'success',
+      streamErrorCode: 'subscription_sharing_usage_limit_exceeded',
+    });
+    const limit = await readOpenAiChatGptUsageLimit(owner);
+    expect(limit?.code).toBe('subscription_sharing_usage_limit_exceeded');
+    expect(limit?.resetsAt).toBeTruthy();
   });
 
   it('leaves a reconnected row without a limit that the replaced credential reported', async () => {

@@ -1,5 +1,4 @@
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
-import { readStreamRateLimit } from '@kilocode/web-shared/lib/ai-gateway/providers/stream-rate-limit';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { ByokFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
@@ -84,14 +83,14 @@ type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
 
 /**
  * Sends the request through its first route and, on an unsuccessful status or a streamed
- * rate-limit refusal before inference, through the next route. When every route fails, the last
+ * admission refusal before inference, through the next route. When every route fails, the last
  * failure is returned. `getProvider` lists only the owner's BYOK routes after a BYOK route, so
  * failover never reaches another payer's connection from one, and reaches Kilo's route only as
  * the last route, when the owner's setting allows falling back to Kilo credits. A partner route
  * fails over to Kilo's gateway route, which Kilo pays for as well.
  */
 export async function sendUpstreamAttemptWithByokFailover(
-  input: Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs'>,
+  input: Omit<SendUpstreamAttemptInput, 'upstreamDurationBudgetMs' | 'hasFailoverRoute'>,
   failoverRoutes: readonly FailoverRoute[]
 ): Promise<ByokFailoverResult> {
   let providerContext = input.providerContext;
@@ -115,10 +114,10 @@ export async function sendUpstreamAttemptWithByokFailover(
   // or the response.
   const pending: PendingAttempt[] = [];
   let nextRouteIndex = 0;
-  let streamErrorCode: string | undefined;
   let attemptStartedAt = startedAt;
   let attempt = await sendUpstreamAttempt({
     ...input,
+    hasFailoverRoute: true,
     upstreamDurationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
   let attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
@@ -129,10 +128,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'model-unavailable';
       break;
     }
-    // Never hold back a stream when there is no route left to try.
-    if (nextRouteIndex < failoverRoutes.length) {
-      streamErrorCode = await readStreamRateLimit(request, attempt.response, input.signal);
-    }
+    const streamErrorCode = attempt.type === 'success' ? attempt.streamErrorCode : undefined;
     const failed = streamErrorCode ? attempt.response : failedResponse(attempt);
     if (!failed) break;
     if (input.signal?.aborted) {
@@ -193,7 +189,6 @@ export async function sendUpstreamAttemptWithByokFailover(
       duration_ms: attemptDurationMs,
       outcome: 'failed-over',
     });
-    streamErrorCode = undefined;
     providerContext = next;
     request = structuredClone(original);
     attemptStartedAt = performance.now();
@@ -201,6 +196,7 @@ export async function sendUpstreamAttemptWithByokFailover(
       ...input,
       providerContext,
       request,
+      hasFailoverRoute: nextRouteIndex < failoverRoutes.length,
       upstreamDurationBudgetMs: budgetMs,
     });
     attemptDurationMs = Math.round(performance.now() - attemptStartedAt);
@@ -210,6 +206,8 @@ export async function sendUpstreamAttemptWithByokFailover(
     return { attempt, providerContext, request, failoverAttempts: null };
   }
   const telemetryAttempt = recordedAttempt ?? attempt;
+  const streamErrorCode =
+    telemetryAttempt.type === 'success' ? telemetryAttempt.streamErrorCode : undefined;
   const failed = failedResponse(telemetryAttempt);
   pending.push({
     ...attemptRoute(providerContext),

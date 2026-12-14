@@ -8,3 +8,6 @@ identity:
   kind: worker-binding
 secrets:
   - INTERNAL_API_SECRET
+scopes:
+  - kiloclaw:platform.status.read
+  - kiloclaw:platform.gmail-oidc.read

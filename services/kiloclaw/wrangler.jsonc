@@ -175,6 +175,9 @@
     "PROACTIVE_REFRESH_THRESHOLD_HOURS": "72",
     // Defaults to "production". For local dev, override to "development" in .dev.vars.
     "WORKER_ENV": "production",
+    "INTERNAL_CREDENTIAL_ACCEPT": "legacy-and-sts",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://claw.kilosessions.ai",
     // PostHog product telemetry (public project token, safe to commit).
     "NEXT_PUBLIC_POSTHOG_KEY": "phc_GK2Pxl0HPj5ZPfwhLRjXrtdz8eD7e9MKnXiFrOqnB6z",
   },

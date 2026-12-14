@@ -8,3 +8,5 @@ identity:
   kind: worker-binding
 secrets:
   - INTERNAL_API_SECRET
+scopes:
+  - kiloclaw:platform.inbound-email.deliver

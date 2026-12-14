@@ -2226,6 +2226,10 @@
     },
     "secrets": [
       "INTERNAL_API_SECRET"
+    ],
+    "scopes": [
+      "kiloclaw:platform.status.read",
+      "kiloclaw:platform.gmail-oidc.read"
     ]
   },
   "cloudflare-scim-sync.yaml": {
@@ -2474,6 +2478,11 @@
     },
     "secrets": [
       "INTERNAL_API_SECRET"
+    ],
+    "scopes": [
+      "kiloclaw:platform.status.read",
+      "kiloclaw:platform.lifecycle.write",
+      "web:kiloclaw.billing-side-effects.write"
     ]
   },
   "kiloclaw-inbound-email.yaml": {
@@ -2486,6 +2495,9 @@
     },
     "secrets": [
       "INTERNAL_API_SECRET"
+    ],
+    "scopes": [
+      "kiloclaw:platform.inbound-email.deliver"
     ]
   },
   "kilocode-landing.yaml": {

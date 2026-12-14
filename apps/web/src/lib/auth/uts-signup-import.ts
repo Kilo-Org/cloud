@@ -12,7 +12,7 @@ import {
   type UtsAuthMethodProof,
 } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
-import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
+import { hosted_domain_specials, webProviderIdForUtsProvider } from '@kilocode/web-shared/lib/auth/constants';
 import { APPLE_TEAM_ID } from '@kilocode/web-shared/lib/config.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import {
@@ -164,7 +164,7 @@ export async function planSignupImport(
         };
   }
   const webProvider: Exclude<ContinuityProvider | UtsOAuthProvider, 'workos'> =
-    provider === 'anthropic' ? 'claude' : provider;
+    webProviderIdForUtsProvider(provider);
   const [bare, qualified] = providerSubjectKeys(provider, input.subject, CLAUDE_OIDC_ISSUER);
   const providerAccountId = qualified ?? bare;
   const identity = signupIdentity(provider, input.subject, email);

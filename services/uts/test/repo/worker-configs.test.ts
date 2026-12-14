@@ -9,6 +9,7 @@ import {
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_MINT_DEPLOYMENTS,
+  readSandboxV1Allowlist,
   type UtsEnvironment,
   utsScopeEntry,
   UTS_ENDPOINTS,
@@ -75,6 +76,19 @@ const mintBinding = (service: string, caller: string) => ({
 });
 
 describe('repository Worker configs', () => {
+  it('uses the same Sandbox rollout in the issuer and the receiving Worker', () => {
+    const schema = z.object({ vars: z.object({ SANDBOX_V1_ENABLED_IDS: z.string().optional() }) });
+    const read = (path: string) =>
+      readSandboxV1Allowlist(schema.parse(configAt(path).config).vars.SANDBOX_V1_ENABLED_IDS);
+    const issuer = read(MINT_CONFIG);
+    const receiver = read('services/cloud-agent-next/wrangler.jsonc');
+    expect(issuer.any).toBe(receiver.any);
+    if (!issuer.any) {
+      expect(issuer.ids.size).toBe(receiver.ids.size);
+      expect([...issuer.ids].every(id => receiver.ids.has(id))).toBe(true);
+    }
+  });
+
   it('reach UTS only the way the rules allow', () => {
     expect(workerConfigProblems(repoConfigs())).toEqual([]);
   });

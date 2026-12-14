@@ -167,7 +167,7 @@ export const UTS_BASE_IMPORT_PROVIDERS = ['google', 'github', 'gitlab', 'discord
 export type UtsBaseImportProvider = (typeof UTS_BASE_IMPORT_PROVIDERS)[number];
 
 /** Whether `provider` is one the bulk import admits without an additional-provider setting. */
-export function isUtsBaseImportProvider(provider: string): boolean {
+export function isUtsBaseImportProvider(provider: string): provider is UtsBaseImportProvider {
   return UTS_BASE_IMPORT_PROVIDERS.some(base => base === provider);
 }
 const ProviderSubjectSchema = z.string().min(1).max(512);

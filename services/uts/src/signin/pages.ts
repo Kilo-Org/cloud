@@ -408,6 +408,7 @@ function addressForm(choices: SignInChoices, returnTo: string): string {
 ${deviceCode}<div class="field">
 <label for="email-address">Email address</label>
 <input id="email-address" name="email" type="email" autocomplete="email webauthn" maxlength="320"${placeholder}${describedBy} required>${ssoNote}
+<p id="email-length-note" role="status" hidden>This address is too long for a new account. If you already use it with Kilo, you can still try to sign in.</p>
 </div>
 ${widget}<button type="submit">${marked(EMAIL_MARK, 'Continue with email', choices.lastUsed === 'email' || (choices.lastUsed === 'workos' && choices.sso))}</button>
 </form>`;

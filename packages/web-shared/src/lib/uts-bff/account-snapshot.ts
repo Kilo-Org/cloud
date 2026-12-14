@@ -59,6 +59,7 @@ import {
 } from '@kilocode/web-shared/lib/user/account-status';
 import { webAuthorityEnabled, type UserAuthorityRecord } from './web-authority-outbox';
 import { authorityVersionOrUserUpdatedAt } from './web-authority-events';
+import { ssoClaimsJsonAgg } from './user-sso-authority';
 import { getWebCopyRpId } from './account-import-config';
 import {
   isContinuityProvider,
@@ -706,13 +707,7 @@ async function readSnapshotRows(
       LEFT JOIN ${kilocode_users}
         ON ${kilocode_users.id} = owner.user_id
       LEFT JOIN LATERAL (
-        SELECT jsonb_agg(jsonb_build_object(
-          'id', ${organizations.id},
-          'domain', ${organization_sso_domains.domain},
-          'matchedDomain', lower(${organization_sso_domains.domain}),
-          'parentOrganizationId', ${organizations.parent_organization_id},
-          'workosOrganizationId', ${organizations.external_org_id}
-        )) AS claims
+        SELECT ${ssoClaimsJsonAgg} AS claims
         FROM ${organization_sso_domains}
         INNER JOIN ${organizations}
           ON ${organizations.id} = ${organization_sso_domains.organization_id}

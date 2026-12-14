@@ -711,6 +711,19 @@ const thirdPartyApproval = (overrides: Partial<PendingDevice> = {}) =>
     APPROVAL_BINDING
   );
 
+it('warns about the new-account email limit without stopping an existing sign-in', async () => {
+  const page = await load(signIn(), { capabilities: 'no webauthn' });
+  const field = page.element('email-address');
+  const address = `${'a'.repeat(60)}@${'b'.repeat(61)}.${'c'.repeat(63)}.${'d'.repeat(63)}.test`;
+  field.value = address;
+  await page.fire('email-address', 'input');
+  expect(page.element('email-length-note').hidden).toBe(false);
+  expect(field.disabled).toBe(false);
+  field.value = address.slice(1);
+  await page.fire('email-address', 'input');
+  expect(page.element('email-length-note').hidden).toBe(true);
+});
+
 describe('passkey sign-in on the issuer host', () => {
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
     const page = await load(signIn(), { capabilities: { relatedOrigins: false } });

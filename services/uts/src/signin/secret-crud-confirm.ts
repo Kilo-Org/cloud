@@ -4,6 +4,10 @@ import {
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
 import {
+  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+} from '@kilocode/sts-contracts/service-names';
+import {
   UTS_SECRET_CRUD_CONFIRM_PATH,
   resourceOriginOf,
   withRpcResult,
@@ -79,7 +83,7 @@ const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODU
 
 const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
-  nonce: z.string().min(32).max(128),
+  nonce: z.string().min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH).max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
 });
 type ChallengeRef = z.output<typeof ChallengeRefSchema>;
 

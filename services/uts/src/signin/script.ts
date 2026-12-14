@@ -4,6 +4,7 @@ import {
   UTS_EMAIL_LINK_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_STEP_UP_CONTEXT_HEADER,
+  UTS_WEB_EMAIL_MAX_LENGTH,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
   UTS_SECRET_CRUD_CONFIRM_START_PATH,
@@ -411,7 +412,16 @@ const SCRIPT = `'use strict';
   // seconds while one is pending and the page is visible, and when the address field gets focus.
   const AUTOFILL_REFRESH_MS = 4 * 60 * 1000;
   const AUTOFILL_CHECK_MS = 30 * 1000;
-  const autofillField = document.getElementById('email-address') || document.getElementById('sso-email');
+  const emailField = document.getElementById('email-address');
+  const lengthNote = document.getElementById('email-length-note');
+  if (emailField && lengthNote) {
+    const updateLengthNote = () => {
+      lengthNote.hidden = emailField.value.trim().length <= ${UTS_WEB_EMAIL_MAX_LENGTH};
+    };
+    emailField.addEventListener('input', updateLengthNote);
+    updateLengthNote();
+  }
+  const autofillField = emailField || document.getElementById('sso-email');
   // The passkey refusal of an address whose organization requires SSO. The server verified the
   // passkey first, so the notice may name the address and pre-fill the page's own field. The
   // button submits the address form the page already has: an email form hands an SSO domain to

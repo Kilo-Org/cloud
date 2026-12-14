@@ -121,6 +121,8 @@ export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
 export const UTS_SIGN_IN_CREATE_SCOPE = STS_WEB_UTS_SIGN_IN_CREATE.scope;
 export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';
 
+export const UTS_WEB_EMAIL_MAX_LENGTH = 254;
+const WebEmail = z.email().max(UTS_WEB_EMAIL_MAX_LENGTH);
 const ExactSubject = z.string().min(1).max(1024);
 export const UtsSignInResolveRequestSchema = z.union([
   z.strictObject({
@@ -128,14 +130,14 @@ export const UtsSignInResolveRequestSchema = z.union([
     subject: ExactSubject,
     emailHint: z.email().max(320).optional(),
   }),
-  z.strictObject({ provider: z.literal('email'), subject: z.email().max(254) }),
+  z.strictObject({ provider: z.literal('email'), subject: WebEmail }),
   z.strictObject({
     provider: z.literal('workos'),
     subject: ExactSubject,
     connection: ExactSubject,
     organization: ExactSubject,
     domain: z.string().min(1).max(253),
-    email: z.email().max(254),
+    email: WebEmail,
     appOrganizationId: z.uuid(),
     clientId: ExactSubject,
     clientIp: z.union([z.ipv4(), z.ipv6()]).optional(),
@@ -200,7 +202,7 @@ export const UtsSignInCreateRequestSchema = z.union([
   }),
   z.strictObject({
     provider: z.literal('email'),
-    email: z.email().max(254),
+    email: WebEmail,
     admissionId: z.uuid(),
     clientIp: ClientIp,
     ja4: Ja4.optional(),

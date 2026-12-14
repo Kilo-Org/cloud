@@ -193,10 +193,10 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
  * mapping order. A future mapping entry does not enroll itself here.
  */
 const CLOUD_AGENT_NEXT_TICKET_AUDIENCES: readonly string[] = [
-  'cloud-agent-next:stream',
-  'cloud-agent-next:terminal',
-  'cloud-agent-next:preview',
-].map(scope => UTS_TICKET_SCOPE_MAPPING[scope]?.audience ?? '');
+  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:stream'].audience,
+  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:terminal'].audience,
+  UTS_TICKET_SCOPE_MAPPING['cloud-agent-next:preview'].audience,
+];
 
 /**
  * The services that may redeem tickets, by the deployed name their service binding carries as

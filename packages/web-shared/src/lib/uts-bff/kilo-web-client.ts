@@ -2,6 +2,7 @@ import 'server-only';
 import { STS_SECRET_CRUD, STS_SECRET_CRUD_APPROVE } from '@kilocode/sts-contracts/service-names';
 import {
   KILO_API_DEV_FIXTURES_WRITE_SCOPE,
+  GITHUB_USER_DISCONNECT_SCOPE,
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
   UTS_WORKFLOW_GRANTS_PATH,
@@ -200,7 +201,7 @@ const ACCOUNT_MINT_SCOPES: ReadonlySet<string> = new Set([
   'kilo-gateway:inference',
   'ai-attribution:identity.read',
   'ai-attribution:attributions.write',
-  'git-token-service:github-user-authorizations.disconnect',
+  GITHUB_USER_DISCONNECT_SCOPE,
   'git-token-service:bitbucket.repositories.read',
   // Staff secret CRUD: forwarded to STS, which verifies the staff member itself (Step 14).
   STS_SECRET_CRUD.scope,

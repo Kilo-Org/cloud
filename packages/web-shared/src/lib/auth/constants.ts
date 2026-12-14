@@ -5,21 +5,18 @@ import {
   type UtsOAuthProvider,
 } from '@kilocode/uts-contracts';
 
-/**
- * The Web-boundary mapping between the provider names Web stores (`claude`) and the names UTS
- * uses (`anthropic`). Both stored names stay: Web rows keep `claude`, UTS identities keep
- * `anthropic`. Callers whose provider union is narrower than these write the same conditional
- * inline, where narrowing gives them the exact result type.
- */
-export function webProviderIdForUtsProvider(
-  provider: UtsOAuthProvider | 'workos' | 'email'
-): AuthProviderId {
+/** Only Claude uses different provider IDs in Web and UTS. */
+export function webProviderIdForUtsProvider<T extends UtsOAuthProvider | 'workos' | 'email'>(
+  provider: T
+): Exclude<T, 'anthropic'> | 'claude';
+export function webProviderIdForUtsProvider(provider: string) {
   return provider === 'anthropic' ? 'claude' : provider;
 }
 
-export function utsProviderIdForWebProvider(
-  provider: 'apple' | 'openai' | 'anaconda' | 'gitlab' | 'claude' | 'linkedin' | 'workos'
-): 'apple' | 'anthropic' | 'openai' | 'anaconda' | 'gitlab' | 'linkedin' | 'workos' {
+export function utsProviderIdForWebProvider<T extends AuthProviderId>(
+  provider: T
+): Exclude<T, 'claude'> | 'anthropic';
+export function utsProviderIdForWebProvider(provider: string) {
   return provider === 'claude' ? 'anthropic' : provider;
 }
 

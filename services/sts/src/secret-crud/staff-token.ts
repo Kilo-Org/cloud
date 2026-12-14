@@ -5,6 +5,11 @@ import {
   STS_SECRET_CRUD_APPROVE,
 } from '@kilocode/sts-contracts';
 import {
+  SECRET_CRUD_APPROVAL_ACTIONS,
+  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+} from '@kilocode/sts-contracts/service-names';
+import {
   createVerifier,
   inspectBearerScope,
   type JwksSource,
@@ -49,9 +54,9 @@ const StaffClaimsSchema = z.looseObject({
   amr: z.array(z.string().min(1)).min(1).max(8),
   decision_binding: z
     .strictObject({
-      action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+      action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
       request_id: z.uuid(),
-      nonce: z.string().min(32).max(128),
+      nonce: z.string().min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH).max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
     })
     .optional(),
 });
@@ -62,7 +67,7 @@ export type StaffIdentity = {
   sid: string;
   scope: string;
   decisionBinding?: {
-    action: 'secret_crud_approve' | 'secret_crud_reject';
+    action: (typeof SECRET_CRUD_APPROVAL_ACTIONS)[number];
     request_id: string;
     nonce: string;
   };

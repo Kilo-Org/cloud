@@ -2,7 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
-import { readProfileUsage } from '@/lib/profile-usage';
+import { readProfileUsage, type ProfileUsageScope } from '@/lib/profile-usage';
 import { getUsageCoverage, type UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { timedUsageQuery } from '@/lib/usage-query';
 import type {
@@ -13,6 +13,7 @@ import type {
   TimeDimension,
 } from '../types';
 import { parseTimeWindow, timeWindowSince } from '../timeWindow';
+import { parseUsageScope } from '../usageScope';
 
 // Grouping by model and feature over a long window can yield many groups, so cap the result.
 const MAX_GROUPS = 500;
@@ -66,11 +67,13 @@ function compareNullsLast(a: string | null, b: string | null): number {
  */
 async function readGroups({
   userId,
+  scope,
   timeDimension,
   otherDimensions,
   since,
 }: {
   userId: string;
+  scope: ProfileUsageScope;
   timeDimension: TimeDimension;
   otherDimensions: readonly OtherDimension[];
   since: string | null;
@@ -92,7 +95,7 @@ async function readGroups({
     tx =>
       readProfileUsage(tx, {
         userId,
-        scope: { kind: 'all' },
+        scope,
         since,
         groupBy: {
           model: otherDimensions.includes('model') ? 'served' : undefined,
@@ -159,6 +162,11 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
       return NextResponse.json({ error: 'userId parameter is required' }, { status: 400 });
     }
 
+    const scope = parseUsageScope(searchParams.get('scope'));
+    if (!scope) {
+      return NextResponse.json({ error: 'Invalid usage scope' }, { status: 400 });
+    }
+
     if (!groupByParam) {
       return NextResponse.json({ error: 'groupBy is required' }, { status: 400 });
     }
@@ -179,6 +187,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
 
     const { groups, coverage } = await readGroups({
       userId,
+      scope,
       timeDimension,
       otherDimensions,
       since: timeWindowSince(timeWindow, Date.now()),

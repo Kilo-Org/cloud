@@ -4,7 +4,6 @@ import { adminFetch } from '@/lib/admin/admin-fetch';
 
 import { Button } from '@/components/ui/button';
 import { useQuery } from '@tanstack/react-query';
-import type { UserDetailProps } from '@/types/admin';
 import { useState, useMemo } from 'react';
 import type {
   ApiResponse,
@@ -208,7 +207,13 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
   },
 ];
 
-export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
+type UserAdminUsageProps = {
+  id: string;
+  organizations: { id: string; name: string }[];
+};
+
+export function UserAdminUsage({ id, organizations }: UserAdminUsageProps) {
+  const [scope, setScope] = useState('all');
   const [timeGrouping, setTimeGrouping] = useState<'day' | 'week' | 'month'>('day');
   const [timeWindow, setTimeWindow] = useState<TimeWindow>(DEFAULT_TIME_WINDOW);
   const [includeFeature, setIncludeFeature] = useState(false);
@@ -228,12 +233,13 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const groupBy = buildGroupBy();
   const { data, error, isLoading } = useQuery<ApiResponse>({
     queryKey: showRawData
-      ? ['admin-user-usage', id, 'raw', timeWindow, page]
-      : ['admin-user-usage', id, 'grouped', timeWindow, groupBy],
+      ? ['admin-user-usage', id, 'raw', scope, timeWindow, page]
+      : ['admin-user-usage', id, 'grouped', scope, timeWindow, groupBy],
     queryFn: async ({ signal }): Promise<ApiResponse> => {
+      const params = new URLSearchParams({ userId: id, scope, since: timeWindow });
       const endpoint = showRawData
-        ? `/admin/api/users/heuristic-analysis/raw?userId=${id}&page=${page}&limit=40&since=${timeWindow}`
-        : `/admin/api/users/heuristic-analysis/grouped?userId=${id}&groupBy=${groupBy}&since=${timeWindow}`;
+        ? `/admin/api/users/heuristic-analysis/raw?${params}&page=${page}&limit=40`
+        : `/admin/api/users/heuristic-analysis/grouped?${params}&groupBy=${groupBy}`;
 
       const response = await adminFetch(endpoint, { signal });
       if (!response.ok) {
@@ -336,7 +342,26 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   return (
     <div className="flex flex-col gap-4">
       <h2 className="text-xl font-semibold">Usage</h2>
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="flex min-w-0 max-w-full items-center gap-2">
+          <span className="text-sm font-medium">Organization:</span>
+          <select
+            value={scope}
+            onChange={e => {
+              setScope(e.target.value);
+              setPage(1);
+            }}
+            className="min-w-0 max-w-xl rounded border px-2 py-1 text-sm"
+          >
+            <option value="all">All usage</option>
+            <option value="personal">Personal usage</option>
+            {organizations.map(org => (
+              <option key={org.id} value={org.id}>
+                {org.name} ({org.id})
+              </option>
+            ))}
+          </select>
+        </label>
         {timeWindowControls}
         <Button
           variant={showRawData ? 'default' : 'outline'}

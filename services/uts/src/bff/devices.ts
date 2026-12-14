@@ -7,7 +7,6 @@ import { originalConnectionLive } from '../subjects/selected-sso';
 import {
   browserAccountActiveSql,
   browserAccountHeldSql,
-  browserSessionHeldMask,
   browserSessionLiveSql,
   byteaParameter,
 } from './session-queries';
@@ -117,14 +116,7 @@ export async function listWebDevices(
     LEFT JOIN live_grants AS g ON true
   `);
   const first = rows[0];
-  if (
-    first !== undefined &&
-    browserSessionHeldMask({
-      sessionLive: first.session_live ?? false,
-      accountActive: first.account_active ?? false,
-      accountHeld: first.account_held ?? false,
-    })
-  ) {
+  if (first?.session_live && !first.account_active && first.account_held) {
     return { outcome: 'temporarily_unavailable' };
   }
   if (!first?.proof_accepted) return { outcome: 'assertion_replay' };

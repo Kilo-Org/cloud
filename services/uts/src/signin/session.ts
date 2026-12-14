@@ -11,8 +11,6 @@ import { uniqueCookie } from './cookies';
  */
 export const SESSION_COOKIE = '__Host-uts_session';
 
-/** Design 5.3: a browser session lasts 30 days at most. */
-const SESSION_MAX_AGE_SECONDS = UTS_BROWSER_SESSION_ABSOLUTE_SECONDS;
 
 /** The session value the request's `Cookie` header carries, or null. */
 export function sessionCookieValue(request: Request): string | null {
@@ -26,7 +24,7 @@ function sessionSetCookie(value: string, maxAge: number): string {
 
 /** The `Set-Cookie` value that starts a session. */
 export function sessionCookie(value: string): string {
-  return sessionSetCookie(value, SESSION_MAX_AGE_SECONDS);
+  return sessionSetCookie(value, UTS_BROWSER_SESSION_ABSOLUTE_SECONDS);
 }
 
 /** The `Set-Cookie` value that clears the issuer session. */

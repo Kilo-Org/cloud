@@ -12,6 +12,12 @@ import {
   type SQLWrapper,
 } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
+import {
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_BROWSER_SESSION_ABSOLUTE_SECONDS,
+  UTS_BROWSER_SESSION_IDLE_SECONDS,
+  UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS,
+} from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
@@ -23,16 +29,18 @@ import { originalConnectionLive } from '../subjects/selected-sso';
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
 
-/** The idle renewal a live browser session receives (design 5.3). */
-export const browserSessionIdleInterval = sql`interval '14 days'`;
-/** The absolute browser-session lifetime (design 5.3). */
-export const browserSessionAbsoluteInterval = sql`interval '30 days'`;
-/** How stale a browser session must be before a read renews it. */
-export const browserSessionTouchInterval = sql`interval '5 minutes'`;
+/** How stale a browser session must be before a read renews it, in seconds. */
+const BROWSER_SESSION_TOUCH_SECONDS = 300;
+/** The idle renewal a live browser session receives (design 5.3), in SQL. */
+export const browserSessionIdleInterval = sql`make_interval(days => ${UTS_BROWSER_SESSION_IDLE_SECONDS / 86_400})`;
+/** The absolute browser-session lifetime (design 5.3), in SQL. */
+export const browserSessionAbsoluteInterval = sql`make_interval(days => ${UTS_BROWSER_SESSION_ABSOLUTE_SECONDS / 86_400})`;
+/** How stale a browser session must be before a read renews it, in SQL. */
+export const browserSessionTouchInterval = sql`make_interval(secs => ${BROWSER_SESSION_TOUCH_SECONDS})`;
 /** The staff-mint step-up window, in SQL: a passkey proof bound to the staff purpose. */
-export const staffStepUpInterval = sql`interval '10 minutes'`;
-/** The Tier B recent-sign-in window, in SQL (mirrors `UTS_BROWSER_REAUTH_MAX_AGE_SECONDS`). */
-export const recentSignInInterval = sql`interval '10 minutes'`;
+export const staffStepUpInterval = sql`make_interval(secs => ${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS})`;
+/** The Tier B recent-sign-in window, in SQL. */
+export const recentSignInInterval = sql`make_interval(secs => ${UTS_BROWSER_REAUTH_MAX_AGE_SECONDS})`;
 
 /**
  * The raw-SQL session conditions over the `bs`/`a` aliases every snapshot statement uses:
@@ -57,18 +65,6 @@ export const browserAccountHeldSql = sql`(a.status = 'blocked' AND EXISTS (
     AND h.saved_status = 'active'
 ))`;
 
-/**
- * The temporary-hold mask over one snapshot's flags: a live session whose active account a
- * prepared hold masks. It answers retryable, never terminal, so it must precede every
- * invalid-session classification.
- */
-export function browserSessionHeldMask(state: {
-  sessionLive: boolean;
-  accountActive: boolean;
-  accountHeld: boolean;
-}): boolean {
-  return state.sessionLive && !state.accountActive && state.accountHeld;
-}
 
 export async function acceptClientAssertion(
   tx: UtsDb,
@@ -352,7 +348,7 @@ async function sessionStateWithAssertion(
   // unresolved case throws (see `originalConnectionLive`) so this transaction rolls back and
   // the caller's assertion survives for the retry; under the prepared-hold mask the held
   // answer already wins, so the check is skipped there.
-  const heldMask = browserSessionHeldMask(state);
+  const heldMask = state.sessionLive && !state.accountActive && state.accountHeld;
   const connectionLive =
     heldMask || !state.sessionLive
       ? true

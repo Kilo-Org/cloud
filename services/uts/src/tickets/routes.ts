@@ -188,12 +188,15 @@ export async function handleTicketIssue(request: Request, deps: TicketDeps): Pro
   }
 }
 
-/** The Cloud Agent audiences the ticket scope mapping names, in mapping order. */
-const CLOUD_AGENT_NEXT_TICKET_AUDIENCES: readonly string[] = Object.values(
-  UTS_TICKET_SCOPE_MAPPING
-)
-  .filter(mapping => mapping.service === 'cloud-agent-next')
-  .map(mapping => mapping.audience);
+/**
+ * The Cloud Agent audiences the ticket scope mapping names for its three entry scopes, in
+ * mapping order. A future mapping entry does not enroll itself here.
+ */
+const CLOUD_AGENT_NEXT_TICKET_AUDIENCES: readonly string[] = [
+  'cloud-agent-next:stream',
+  'cloud-agent-next:terminal',
+  'cloud-agent-next:preview',
+].map(scope => UTS_TICKET_SCOPE_MAPPING[scope]?.audience ?? '');
 
 /**
  * The services that may redeem tickets, by the deployed name their service binding carries as

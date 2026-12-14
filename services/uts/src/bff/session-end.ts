@@ -313,7 +313,7 @@ export function liveBrowserSessionFeedEntriesQuery(tx: UtsDb, subject: string) {
             sql`EXISTS (SELECT 1 FROM ${refreshGrants} rg WHERE rg.id = CASE
               WHEN ${revocations.kind} = 'grant' AND ${revocations.subjectId} ~ ${UUID_TEXT}
               THEN ${revocations.subjectId}::uuid END
-              AND rg.account_id = ${subject} AND rg.client_id = ${sql.raw(`'${KILO_WEB_CLIENT_ID}'`)} AND rg.status = 'revoked')`
+              AND rg.account_id = ${subject} AND rg.client_id = ${KILO_WEB_CLIENT_ID} AND rg.status = 'revoked')`
           )
         )
       )

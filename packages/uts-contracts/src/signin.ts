@@ -65,8 +65,11 @@ export const UTS_TICKET_LIFETIME_SECONDS = 60;
 /** A passkey ceremony's challenge lifetime; the browser timeout matches it but grants nothing. */
 export const UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS = 300;
 
-/** The header a step-up ceremony names its context (`staff` or `device`) on. */
-export const UTS_PASSKEY_STEP_UP_CONTEXT_HEADER = 'x-uts-step-up-context';
+/**
+ * The header a step-up ceremony names its context (`staff` or `device`) on. Header names are
+ * case-insensitive; this spelling is the one the sign-in pages' script has always sent.
+ */
+export const UTS_PASSKEY_STEP_UP_CONTEXT_HEADER = 'X-UTS-Step-Up-Context';
 
 /** An email sign-in challenge's lifetime: its row, its cookie and its message text. */
 export const UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS = 600;

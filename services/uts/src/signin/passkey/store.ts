@@ -1,5 +1,8 @@
 import { and, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import type { UtsDb } from '../../db/client';
 import { touchLiveSession } from '../../bff/issuer-session';
 import { subjectNotRevoked } from '../../bff/session-queries';
@@ -41,8 +44,8 @@ import { claimSessionDeniedAudit } from '../rate-store';
 import { writeSignInAudit, writeSignInNotice } from '../store-effects';
 
 const now = sql<string>`now()`;
-/** The challenge lifetime in SQL (mirrors `UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS`). */
-const passkeyChallengeInterval = sql`interval '5 minutes'`;
+/** The challenge lifetime in SQL. */
+const passkeyChallengeInterval = sql`make_interval(secs => ${UTS_PASSKEY_CHALLENGE_LIFETIME_SECONDS})`;
 const c = webauthnChallenges;
 const p = passkeyCredentials;
 

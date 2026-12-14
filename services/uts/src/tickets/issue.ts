@@ -1,3 +1,4 @@
+import { UTS_TICKET_LIFETIME_SECONDS } from '@kilocode/uts-contracts';
 import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { writeSessionAudit } from '../bff/session-audit';
@@ -21,8 +22,8 @@ import type {
 
 const issued = z.object({ expires_at: z.string() });
 
-/** The one ticket lifetime in SQL (mirrors `UTS_TICKET_LIFETIME_SECONDS`). */
-export const ticketLifetimeInterval = sql`interval '60 seconds'`;
+/** The one ticket lifetime in SQL. */
+export const ticketLifetimeInterval = sql`make_interval(secs => ${UTS_TICKET_LIFETIME_SECONDS})`;
 
 export function issueGrantTicket(
   tx: UtsDb,

@@ -46,13 +46,12 @@ export function orgDenied(): Response {
 }
 
 /** Design 5.11: a step-up lasts 10 minutes, so a scope that needs one asks for that `max_age`. */
-const STEP_UP_SECONDS = UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS;
 const STEP_UP_DESCRIPTION = 'this scope needs a passkey check within the last 10 minutes';
 
 /** RFC 9470: the scope needs a fresher sign-in. */
 export function stepUpRequired(): Response {
   return oauthError('insufficient_user_authentication', 401, STEP_UP_DESCRIPTION, {
-    'WWW-Authenticate': `Bearer error="insufficient_user_authentication", error_description="${STEP_UP_DESCRIPTION}", max_age="${STEP_UP_SECONDS}"`,
+    'WWW-Authenticate': `Bearer error="insufficient_user_authentication", error_description="${STEP_UP_DESCRIPTION}", max_age="${UTS_BROWSER_STAFF_STEP_UP_MAX_AGE_SECONDS}"`,
   });
 }
 

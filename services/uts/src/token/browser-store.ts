@@ -9,7 +9,6 @@ import {
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import {
-  browserSessionHeldMask,
   browserSessionIdleInterval,
   browserSessionTouchInterval,
   byteaParameter,
@@ -53,7 +52,7 @@ export async function mintBrowserToken(
     assertion,
     sessionSso
   );
-  if (state !== undefined && browserSessionHeldMask(state)) {
+  if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
   if (state === undefined || !state.sessionLive || !state.accountActive) {

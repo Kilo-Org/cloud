@@ -16,6 +16,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector', () => 
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),
+  lookupOpenAiModelSupport: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => {
   const aliasTargets: Record<string, string> = {
@@ -58,7 +59,10 @@ import {
   readOpenAiChatGptStoredConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
-import { isOpenAiModelServed } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
+import {
+  isOpenAiModelServed,
+  lookupOpenAiModelSupport,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -189,6 +193,7 @@ beforeEach(() => {
     credentialKeyId: DELEGATED_CREDENTIAL_KEY_ID,
   });
   jest.mocked(isOpenAiModelServed).mockReset().mockResolvedValue(true);
+  jest.mocked(lookupOpenAiModelSupport).mockReset().mockResolvedValue(true);
 });
 
 afterAll(() => {
@@ -916,8 +921,8 @@ describe('checkOpenAiChatGptByok', () => {
       kind: 'unservable',
       reason: 'unsupported-api-kind',
     });
-    expect(isOpenAiModelServed).toHaveBeenCalledWith('gpt-5.6-luna');
-    jest.mocked(isOpenAiModelServed).mockResolvedValue(false);
+    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna');
+    jest.mocked(lookupOpenAiModelSupport).mockResolvedValue(false);
     await expect(checkOpenAiChatGptByok(input)).resolves.toBeNull();
     expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
@@ -1108,6 +1113,8 @@ describe('checkOpenAiChatGptByok', () => {
           routingInput({ request: chatCompletionsRequest('openai/gpt-5-nano') })
         )
       ).resolves.toEqual({ kind: 'unservable', reason: 'disabled' });
+      expect(lookupOpenAiModelSupport).not.toHaveBeenCalled();
+      expect(isOpenAiModelServed).not.toHaveBeenCalled();
       await expect(
         checkOpenAiChatGptByok(
           routingInput({

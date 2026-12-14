@@ -56,9 +56,15 @@ function describeByokUnservableReason(reason: ByokUnservableReason): {
       switch (reason.reason) {
         case 'unsupported-api-kind':
           return {
-            problem: 'The ChatGPT connection does not support Chat Completions or Messages.',
-            fix: 'Use the Responses API (/v1/responses) instead.',
+            problem: 'ChatGPT is enabled but does not support Chat Completions or Messages.',
+            fix: 'Check the connection and use the Responses API (/v1/responses).',
             retryable: false,
+          };
+        case 'model-list-unavailable':
+          return {
+            problem: 'Kilo could not check whether ChatGPT supports this model.',
+            fix: 'Try again in a moment.',
+            retryable: true,
           };
         case 'not-connected':
           return {

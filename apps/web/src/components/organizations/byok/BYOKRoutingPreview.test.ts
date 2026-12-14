@@ -102,6 +102,15 @@ describe('describeRouteStep', () => {
     );
   });
 
+  it('explains why ChatGPT is skipped on an unsupported API', () => {
+    expect(
+      describeRouteStep({ route: 'chatgpt', outcome: 'skipped' }, getProviderName, false)
+    ).toEqual({
+      title: 'Sign in with ChatGPT',
+      detail: 'Skipped: ChatGPT connections require the Responses API.',
+    });
+  });
+
   it('explains a Kilo route that cannot serve the API', () => {
     expect(
       describeRouteStep(

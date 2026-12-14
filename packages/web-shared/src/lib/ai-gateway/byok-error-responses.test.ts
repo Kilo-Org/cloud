@@ -130,7 +130,7 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
     [
       'a ChatGPT connection on Chat Completions',
       { route: 'chatgpt', reason: 'unsupported-api-kind' },
-      'The ChatGPT connection does not support Chat Completions or Messages. Use the Responses API (/v1/responses) instead.',
+      'ChatGPT is enabled but does not support Chat Completions or Messages. Check the connection and use the Responses API (/v1/responses).',
     ],
     [
       'a ChatGPT connection that is not connected',
@@ -180,6 +180,7 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
     ],
     ['an undecryptable ChatGPT connection', { route: 'chatgpt', reason: 'unreadable-credential' }],
     ['a ChatGPT token refresh failure', { route: 'chatgpt', reason: 'refresh-failed' }],
+    ['an unavailable ChatGPT model list', { route: 'chatgpt', reason: 'model-list-unavailable' }],
   ])('answers %s with a retryable 503', async (_label, reason) => {
     const response = byokKiloCreditsFallbackRefusedResponse([reason], undefined);
 

@@ -25,7 +25,7 @@ import {
   type OpenAiChatGptStoredConnectionDisabled,
   type OpenAiChatGptStoredConnectionUnreadable,
 } from './store';
-import { isOpenAiModelServed } from './served-models';
+import { isOpenAiModelServed, lookupOpenAiModelSupport } from './served-models';
 import { OPENAI_CHATGPT_PROVIDER_ID } from './provider-id';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
 
@@ -158,7 +158,7 @@ export type OpenAiChatGptRoutingResult =
        * connection the owner turned off never blocks it.
        */
       kind: 'unservable';
-      reason: OpenAiChatGptUnservableReason | 'unsupported-api-kind';
+      reason: OpenAiChatGptUnservableReason | 'unsupported-api-kind' | 'model-list-unavailable';
     };
 
 /**
@@ -690,12 +690,16 @@ export async function checkOpenAiChatGptByok(
   if (input.request.kind !== 'responses') {
     const model = await getOpenAiChatGptCandidateModel(input.request.kind, input.requestedModel);
     if (!model) return null;
-    // Avoid a cold upstream model-list lookup when the caller has no connection.
     const state = await readOpenAiChatGptConnectionState(candidates);
-    if (!state || !(await isOpenAiModelServed(model))) return null;
+    if (!state) return null;
+    if (state === 'disabled') return { kind: 'unservable', reason: 'disabled' };
+
+    // Only a confirmed miss permits ordinary billing. An outage must not bypass fallback-off.
+    const served = await lookupOpenAiModelSupport(model);
+    if (served === false) return null;
     return {
       kind: 'unservable',
-      reason: state === 'enabled' ? 'unsupported-api-kind' : 'disabled',
+      reason: served ? 'unsupported-api-kind' : 'model-list-unavailable',
     };
   }
   let unservable: OpenAiChatGptUnservableReason | undefined;

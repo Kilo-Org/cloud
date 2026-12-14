@@ -28,6 +28,7 @@ import type * as directByokModule from '@kilocode/web-shared/lib/ai-gateway/prov
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
+import { lookupOpenAiModelSupport } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
 import {
   readOpenAiChatGptConnectionState,
   readOpenAiChatGptStoredConnection,
@@ -100,6 +101,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),
+  lookupOpenAiModelSupport: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh', () => ({
   resolveOpenAiChatGptAccessToken: jest.fn().mockResolvedValue({ kind: 'no_connection' }),
@@ -599,14 +601,17 @@ describe('getProvider ChatGPT connection routing order', () => {
   });
 
   test.each([
-    { fallback: false, autoModel: false, outcome: 'refused' },
-    { fallback: true, autoModel: false, outcome: 'fell-back' },
-    { fallback: false, autoModel: true, outcome: 'fell-back' },
+    { fallback: false, autoModel: false, served: true, outcome: 'refused' },
+    { fallback: true, autoModel: false, served: true, outcome: 'fell-back' },
+    { fallback: false, autoModel: true, served: true, outcome: 'fell-back' },
+    { fallback: false, autoModel: false, served: null, outcome: 'refused' },
+    { fallback: true, autoModel: false, served: null, outcome: 'fell-back' },
   ])(
-    'Chat Completions with ChatGPT enabled: $outcome (fallback $fallback, auto $autoModel)',
-    async ({ fallback, autoModel, outcome }) => {
+    'Chat Completions with ChatGPT enabled: $outcome (fallback $fallback, auto $autoModel, served $served)',
+    async ({ fallback, autoModel, served, outcome }) => {
       const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
       jest.mocked(readOpenAiChatGptConnectionState).mockResolvedValueOnce('enabled');
+      jest.mocked(lookupOpenAiModelSupport).mockResolvedValueOnce(served);
       const decisions: ProviderRoutingDecision[] = [];
       const result = await getProvider(
         getProviderInput({
@@ -619,7 +624,8 @@ describe('getProvider ChatGPT connection routing order', () => {
       );
       env.restore();
 
-      const reasons = [{ route: 'chatgpt', reason: 'unsupported-api-kind' }];
+      const reason = served ? 'unsupported-api-kind' : 'model-list-unavailable';
+      const reasons = [{ route: 'chatgpt', reason }];
       if (outcome === 'refused') {
         expect(result).toEqual({ kind: 'byok-kilo-credits-fallback-refused', reasons });
         expect(shouldRouteToVercel).not.toHaveBeenCalled();
@@ -635,7 +641,7 @@ describe('getProvider ChatGPT connection routing order', () => {
       expect(record.steps).toContainEqual({
         step: 'chatgpt',
         outcome: 'skipped',
-        reason: 'unsupported-api-kind',
+        reason,
       });
       expect(record.steps).toContainEqual({ step: 'kilo-credits-fallback', outcome, reasons });
       expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();

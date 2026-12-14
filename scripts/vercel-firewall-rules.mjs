@@ -118,6 +118,20 @@ function groupsMatchingApiId(liveRule, apiId) {
   });
 }
 
+function hasBaseShapedGroup(liveRule, apiId) {
+  return groupsMatchingApiId(liveRule, apiId).some(group => {
+    const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
+    return conditions.every(
+      c =>
+        (c?.type === 'rate_limit_api_id' &&
+          c?.op === 'eq' &&
+          c?.value === apiId &&
+          c?.neg !== true) ||
+        c?.neg === true
+    );
+  });
+}
+
 function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
   const allowedExemptions = new Set(exemptKeyPrefixes);
   const apiIdGroups = groupsMatchingApiId(liveRule, apiId);
@@ -373,7 +387,7 @@ function runSync(flags) {
         live =>
           live.active === true &&
           live.valid === true &&
-          groupsMatchingApiId(live, expected.id).length > 0
+          hasBaseShapedGroup(live, expected.id)
       )
   );
 

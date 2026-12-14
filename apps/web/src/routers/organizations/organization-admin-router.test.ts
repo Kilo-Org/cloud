@@ -2938,7 +2938,6 @@ describe('organization admin router', () => {
     });
 
     it('rejects adding a parent member after the parent organization is deleted', async () => {
-
       const parent = await createTestOrganization(
         `Deleted parent ${crypto.randomUUID()}`,
         adminUser.id,

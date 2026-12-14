@@ -590,7 +590,6 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
       sso_source_organization_id: organizationId,
     });
 
-
     const signin = await call(
       { appUserId: userId, appOrganizationId: organizationId },
       { 'x-uts-orgs-purpose': 'signin' }
@@ -600,4 +599,3 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
     expect(await signin.json()).toEqual({ outcome: 'ok', organizations: [] });
   });
 });
-

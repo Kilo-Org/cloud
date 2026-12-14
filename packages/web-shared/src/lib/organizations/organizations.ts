@@ -1558,7 +1558,6 @@ export async function acceptOrganizationInvite(
       // by subsequent webhook events (Subscription Lifecycle 2)
       await clearOrganizationMembershipRemoval(tx, invitation.organization_id, userId);
 
-
       const [updatedInvitation] = await tx
         .update(organization_invitations)
         .set({ accepted_at: sql`NOW()` })

@@ -748,7 +748,6 @@ async function reconcileWorkosSignIn(
         }
       }
       return { outcome: 'settled', id: locked.id, linked, pendingRestorationInvite } as const;
-
     });
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
@@ -989,7 +988,9 @@ async function resolve(
         subject,
         undefined,
         undefined,
-        allowPendingWorkosRestorationInvite ? { allowPendingWorkosRestorationInvite: true } : undefined
+        allowPendingWorkosRestorationInvite
+          ? { allowPendingWorkosRestorationInvite: true }
+          : undefined
       );
       if (
         input.provider !== 'email' &&

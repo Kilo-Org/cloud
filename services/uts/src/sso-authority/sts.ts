@@ -203,4 +203,3 @@ export function stsSignInOrgAdmission(
       : 'not_member';
   };
 }
-

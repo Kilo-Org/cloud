@@ -1574,7 +1574,6 @@ describe('WorkOS SSO', () => {
     expect(created?.event.data.attributes).toMatchObject({ restorationInvite: true });
   });
 
-
   it('reads the live authority between a card and its POST, never the memoized answer', async () => {
     resetSsoAuthorityCache();
     const organization = randomUUID();

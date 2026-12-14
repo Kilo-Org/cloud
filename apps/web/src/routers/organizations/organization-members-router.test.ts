@@ -1561,7 +1561,6 @@ describe('organizations members trpc router', () => {
       }
     });
 
-
     it('records only bypassed Kilo admin child-membership writes', async () => {
       const childOwner = await insertTestUser({ is_admin: false });
       const target = await insertTestUser({ is_admin: false });

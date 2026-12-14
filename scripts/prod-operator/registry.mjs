@@ -303,8 +303,9 @@ export const SCRIPTS = {
       if (removedBefore === undefined) fail('missing_removed_before');
       const mode = /^Mode: (execute|dry run)$/m.exec(stdout)?.[1];
       if (mode === undefined) fail('missing_mode');
-      const before =
-        /^Stale removal tombstones before: (\d+) \(organizations: (\d+)\)$/m.exec(stdout);
+      const before = /^Stale removal tombstones before: (\d+) \(organizations: (\d+)\)$/m.exec(
+        stdout
+      );
       if (before === null) fail('missing_stale_removal_counts');
       const deleted = /^Deleted: (\d+)$/m.exec(stdout);
       const remaining = /^Stale removal tombstones remaining before cutoff: (\d+)$/m.exec(stdout);
@@ -322,7 +323,6 @@ export const SCRIPTS = {
     },
   },
 };
-
 
 /** Scope of a script's install: only the selected workspace closure. */
 export function installFilters(scriptId) {

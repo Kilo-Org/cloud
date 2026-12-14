@@ -1451,7 +1451,6 @@ describe('lazy import refusal', () => {
     expect(await google.text()).toContain('already exists');
   });
 
-
   describe('styled surfaces and next steps', () => {
     it('hides the empty passkey step-up dataset marker', async () => {
       const html = await passkeyStepUpPage(

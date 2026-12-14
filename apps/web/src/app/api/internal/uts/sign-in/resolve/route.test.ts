@@ -822,13 +822,11 @@ it.each([
     ...invitePatch,
   });
 
-
   expect(await (await call(input)).json()).toEqual({ outcome: 'refused' });
   expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
   expect(await workosProofOf(id)).toBeNull();
   expect(mockSend).not.toHaveBeenCalled();
 });
-
 
 it.each([
   ['blocked', { blocked_at: '2026-01-01T00:00:00.000Z', blocked_reason: 'abuse' }],

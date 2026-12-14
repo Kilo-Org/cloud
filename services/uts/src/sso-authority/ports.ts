@@ -28,7 +28,6 @@ export type SignInOrgAdmission = (input: {
   appOrganizationId: string;
 }) => Promise<'member' | 'pending_workos_invite' | 'not_member' | 'unavailable'>;
 
-
 /**
  * One normalized answer. `ok` carries the whole authority so a caller binds a session without a
  * second call; `absent` is a provider or policy fact that does not exist (never an error);

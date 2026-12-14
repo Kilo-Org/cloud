@@ -1,7 +1,12 @@
-import { UTS_NOTICE_KINDS } from '@kilocode/uts-contracts';
+import {
+  SecurityNoticeAttemptSchema,
+  UTS_NOTICE_ATTEMPT_OUTCOMES,
+  UTS_NOTICE_DELIVERY_MAX_ROUNDS,
+  UTS_NOTICE_KINDS,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
-import { noticeKind } from '../../src/db/tables';
+import { noticeAttemptOutcome, noticeKind } from '../../src/db/tables';
 import { credentialNotices } from '../../src/notices/credential';
 import {
   type NoticeDeps,
@@ -106,6 +111,26 @@ describe('notice kinds', () => {
   it('match the identity-store enum and the contract list', () => {
     expect([...UTS_NOTICE_KINDS]).toEqual([...noticeKind.enumValues]);
     expect(Object.keys(NOTICE_CHANNEL_PLAN).sort()).toEqual([...noticeKind.enumValues].sort());
+  });
+
+  it('match the identity-store attempt outcomes in the contract list', () => {
+    expect([...UTS_NOTICE_ATTEMPT_OUTCOMES]).toEqual([...noticeAttemptOutcome.enumValues]);
+  });
+
+  it('accept the final delivery round and refuse the next one', () => {
+    const attempt = {
+      round: UTS_NOTICE_DELIVERY_MAX_ROUNDS,
+      channel: 'push',
+      outcome: 'sent',
+      attempted_at: CREATED_AT.toISOString(),
+    };
+    expect(SecurityNoticeAttemptSchema.safeParse(attempt).success).toBe(true);
+    expect(
+      SecurityNoticeAttemptSchema.safeParse({
+        ...attempt,
+        round: UTS_NOTICE_DELIVERY_MAX_ROUNDS + 1,
+      }).success
+    ).toBe(false);
   });
 
   it('send every design 5.13 event by push and then email, and the code stop by push only', () => {

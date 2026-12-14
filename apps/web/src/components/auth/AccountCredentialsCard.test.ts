@@ -408,6 +408,25 @@ describe('AccountCredentialsCard create panel', () => {
     await flush();
   }
 
+  it('refuses a name with control characters before any request', async () => {
+    const mounted = mountCard();
+    try {
+      const name = mounted.container.querySelector<HTMLInputElement>('input[name="name"]');
+      act(() =>
+        reactProps(name!).onChange?.({ target: { value: `CI${String.fromCharCode(7)}runner` } })
+      );
+      const form = mounted.container.querySelector('form');
+      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
+      await flush();
+      expect(mockFetch).not.toHaveBeenCalled();
+      expect(mounted.container.textContent).toContain(
+        'Enter a name and an expiry between 1 and 365 days.'
+      );
+    } finally {
+      mounted.cleanup();
+    }
+  });
+
   it('requires an org-only user to choose among eligible organizations and binds the request', async () => {
     mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'kilo_pat_secret' }) });
     const mounted = mountCard({ sandboxAccess: { personal: false, organizations: orgs } });

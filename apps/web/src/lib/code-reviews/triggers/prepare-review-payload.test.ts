@@ -1648,6 +1648,7 @@ describe('prepareReviewPayload', () => {
         defineReview(testUser.id, sharedIntegration.id, {
           owned_by_user_id: null,
           owned_by_organization_id: testOrganizationId,
+          provider_repository_id: '424242',
         })
       )
       .returning();
@@ -1664,7 +1665,59 @@ describe('prepareReviewPayload', () => {
       kilocodeOrganizationId: testOrganizationId,
       githubIntegrationId: sharedIntegration.id,
       githubAccessPurpose: 'agent',
+      githubRepositoryId: 424242,
     });
+
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, sharedIntegration.id));
+    await db
+      .delete(github_app_installations)
+      .where(eq(github_app_installations.id, installation.id));
+  });
+
+  it('refuses a shared GitHub review that names no repository ID', async () => {
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: `${Date.now()}${Math.floor(Math.random() * 1000)}`,
+        account_login: 'test-org',
+        account_type: 'Organization',
+        lifecycle_state: 'active',
+        sharing_mode: 'web_cloud_agent',
+      })
+      .returning();
+    const [sharedIntegration] = await db
+      .insert(platform_integrations)
+      .values(
+        defineIntegration(testUser.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          platform_installation_id: installation.installation_id,
+          github_installation_id: installation.id,
+          github_connection_role: 'agent_only',
+        })
+      )
+      .returning();
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, sharedIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    await expect(
+      prepareReviewPayload({
+        reviewId: review.id,
+        owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+        agentConfig: { config: baseAgentConfig },
+        platform: 'github',
+      })
+    ).rejects.toThrow('has no GitHub repository ID');
 
     await db
       .delete(platform_integrations)

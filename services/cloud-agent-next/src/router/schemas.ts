@@ -790,13 +790,14 @@ export const PrepareSessionInput = z
       (data.githubRepo === undefined ||
         data.githubIntegrationId === undefined ||
         (data.createdOnPlatform !== 'security-agent' &&
-          data.createdOnPlatform !== 'security-remediation'))
+          data.createdOnPlatform !== 'security-remediation' &&
+          data.createdOnPlatform !== 'code-review'))
     ) {
       ctx.addIssue({
         code: 'custom',
         path: ['githubRepositoryId'],
         message:
-          'A GitHub repository ID is only accepted from the Security Agent with a GitHub integration',
+          'A GitHub repository ID is only accepted from the Security Agent or Code Reviewer with a GitHub integration',
       });
     }
 

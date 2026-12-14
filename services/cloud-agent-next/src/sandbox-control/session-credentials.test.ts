@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CURRENT_CAPABILITY_PREFIX } from '@kilocode/worker-utils/scm-capability-contract';
 import { BITBUCKET_REVIEW_TARGET_ENV } from '../shared/bitbucket-review-target.js';
 import {
@@ -16,6 +16,17 @@ import {
 } from './session-credentials.js';
 import { createControlPlaneCredential } from './managed-credential.js';
 import { createGrantDiagnostic } from './grant-diagnostic.js';
+import type * as ReviewRepositoryAssignment from '../session/review-repository-assignment.js';
+import { DelegatedReviewRepositoryUnavailableError } from '../session/review-repository-assignment.js';
+
+const assignmentCheck = vi.hoisted(() => vi.fn());
+const pg = vi.hoisted(() => ({ getPgDb: vi.fn(() => ({})) }));
+
+vi.mock('../db/pg.js', () => ({ getPgDb: pg.getPgDb }));
+vi.mock('../session/review-repository-assignment.js', async importOriginal => ({
+  ...(await importOriginal<typeof ReviewRepositoryAssignment>()),
+  assertDelegatedReviewRepositoryAssigned: assignmentCheck,
+}));
 
 const sessionId = 'workspace_11111111-1111-4111-8111-111111111111';
 const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -361,6 +372,106 @@ describe('Security Agent repository-ID grants', () => {
     Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
     await prepareCredentialGrant(input);
     expect(issue.mock.calls[0]?.[0]).not.toHaveProperty('repositoryId');
+  });
+});
+
+describe('delegated Code Review grants', () => {
+  beforeEach(() => {
+    assignmentCheck.mockReset();
+  });
+
+  const integrationId = '123e4567-e89b-42d3-a456-426614174010';
+  const repositoryId = 424242;
+
+  function delegatedPreparation(): CredentialGrantPreparation {
+    const input = localPreparation();
+    Object.assign(input.env, { HYPERDRIVE: { connectionString: 'postgres://test.invalid/db' } });
+    input.source.orgId = '123e4567-e89b-42d3-a456-426614174099';
+    input.source.billingOrigin = 'code-review';
+    input.source.repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      githubIntegrationId: integrationId,
+      githubAccessPurpose: 'agent',
+      githubRepositoryId: repositoryId,
+    };
+    return input;
+  }
+
+  function delegatedIssue() {
+    return vi.fn<(...args: unknown[]) => Promise<Record<string, unknown>>>(async () => ({
+      success: true,
+      capability: 'kgh2.delegated',
+      source: 'installation',
+      installationId: '123',
+      appType: 'standard',
+      gitAuthor: { name: 'Kilo', email: 'bot@example.com' },
+    }));
+  }
+
+  it('issues a capability while the organization holds the review repository assignment', async () => {
+    assignmentCheck.mockResolvedValueOnce(undefined);
+    const issue = delegatedIssue();
+    const input = delegatedPreparation();
+    Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
+
+    await prepareCredentialGrant(input);
+
+    expect(assignmentCheck).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: input.source.orgId,
+      expectedIntegrationId: integrationId,
+      repositoryId,
+    });
+    expect(issue.mock.calls[0]?.[0]).toMatchObject({
+      accessPurpose: 'agent',
+      expectedIntegrationId: integrationId,
+      repositoryId,
+    });
+  });
+
+  it('refuses a saved delegated review input after the assignment is removed', async () => {
+    assignmentCheck.mockRejectedValueOnce(
+      new DelegatedReviewRepositoryUnavailableError('assignment_missing')
+    );
+    const issue = delegatedIssue();
+    const input = delegatedPreparation();
+    Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
+    const diagnostic = createGrantDiagnostic();
+
+    await expect(prepareCredentialGrant(input, diagnostic)).rejects.toMatchObject({
+      name: 'ScmCapabilityIssueError',
+      kind: 'denied',
+    });
+
+    expect(issue).not.toHaveBeenCalled();
+    expect(diagnostic.snapshot()).toMatchObject({
+      grantPhase: 'validation',
+      grantFailureReason: 'review_repository_not_assigned',
+    });
+  });
+
+  it('does not check an assignment for a workflow review session', async () => {
+    const input = localPreparation();
+    input.source.orgId = '123e4567-e89b-42d3-a456-426614174099';
+    input.source.billingOrigin = 'code-review';
+    input.source.repository = {
+      type: 'github',
+      repo: 'acme/widgets',
+      githubIntegrationId: integrationId,
+    };
+    const issue = delegatedIssue();
+    const authorize = vi.fn().mockResolvedValue({ success: true });
+    Object.assign(input.env, {
+      GIT_TOKEN_SERVICE: {
+        authorizeCloudAgentGitHubRepo: authorize,
+        issueGitHubSessionCapability: issue,
+      },
+    });
+
+    await prepareCredentialGrant(input);
+
+    expect(assignmentCheck).not.toHaveBeenCalled();
+    expect(issue).toHaveBeenCalledTimes(1);
   });
 });
 

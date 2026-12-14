@@ -1,4 +1,10 @@
 import { ScmCapabilityIssueError } from '../scm-broker/failure.js';
+import { getPgDb } from '../db/pg.js';
+import {
+  assertDelegatedReviewRepositoryAssigned,
+  DelegatedReviewRepositoryUnavailableError,
+  REVIEW_REPOSITORY_NOT_ASSIGNED,
+} from '../session/review-repository-assignment.js';
 import { networkSecretProviderError } from '@kilocode/worker-utils/network-secrets';
 import { assertAwsScmRepositories } from '../scm-broker/aws-policy.js';
 import { containedKiloSessionIdSchema } from '@kilocode/session-ingest-contracts';
@@ -992,13 +998,46 @@ export function unanimousWorkspaceGitSigning(
 }
 
 /**
+ * A delegated Code Review that runs on a shared (`agent_only`) association is
+ * authorized by a current review repository assignment, not by the association
+ * alone. The check runs before a cached capability is reused, so an assignment
+ * removed or moved after the input was saved still stops the credential here.
+ */
+async function assertDelegatedReviewCapabilityInput(
+  env: Partial<Pick<Env, 'HYPERDRIVE'>>,
+  grant: { orgId?: string },
+  repository: Extract<CredentialRepository, { type: 'github' }>,
+  diagnostic: GrantDiagnostic | undefined
+): Promise<void> {
+  const refuse = (): ScmCapabilityIssueError => {
+    diagnostic?.record({
+      grantPhase: 'validation',
+      grantFailureReason: REVIEW_REPOSITORY_NOT_ASSIGNED,
+    });
+    return new ScmCapabilityIssueError('github', REVIEW_REPOSITORY_NOT_ASSIGNED);
+  };
+  const hyperdrive = env.HYPERDRIVE;
+  if (hyperdrive === undefined) throw refuse();
+  try {
+    await assertDelegatedReviewRepositoryAssigned(getPgDb({ HYPERDRIVE: hyperdrive }), {
+      organizationId: grant.orgId,
+      expectedIntegrationId: repository.expectedIntegrationId,
+      repositoryId: repository.githubRepositoryId,
+    });
+  } catch (error) {
+    if (!(error instanceof DelegatedReviewRepositoryUnavailableError)) throw error;
+    throw refuse();
+  }
+}
+
+/**
  * Returns `existingScm` unchanged while its cached capability is current for this container
  * (a GitHub grant must also record its app type).
  * Otherwise issues a new capability and keeps the existing alias and pinned SCM identity.
  * To force a renewal, pass the grant without its capability (`withoutCachedScmCapability`).
  */
 export async function refreshScmCapability(
-  env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>,
+  env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE' | 'HYPERDRIVE'>>,
   grant: {
     userId: string;
     orgId?: string;
@@ -1010,7 +1049,14 @@ export async function refreshScmCapability(
   outboundContainerId: string,
   now: number,
   existingScm: ScmGrant | undefined = undefined,
-  diagnostic?: GrantDiagnostic
+  diagnostic?: GrantDiagnostic,
+  /**
+   * Set only when the persisted session origin is the Code Reviewer's. A review
+   * that runs on a shared association is served by a current repository
+   * assignment, checked here again so a saved input from before the assignment
+   * changed cannot obtain a new credential.
+   */
+  delegatedCodeReview = false
 ): Promise<ScmGrant> {
   if (repository.type === 'git') {
     throw new Error('A git repository carries no contained capability');
@@ -1035,6 +1081,9 @@ export async function refreshScmCapability(
       diagnostic?.record(brokerGrantFailure('broker_authorization', authorized.error.reason));
       throw new ScmCapabilityIssueError('github', authorized.error.reason);
     }
+  }
+  if (delegatedCodeReview && repository.type === 'github' && repository.accessPurpose === 'agent') {
+    await assertDelegatedReviewCapabilityInput(env, grant, repository, diagnostic);
   }
   if (
     isCapabilityCurrent(existingScm?.capability, outboundContainerId, now) &&
@@ -1680,6 +1729,7 @@ export async function prepareCredentialGrant(
       });
     }
     if (repository !== undefined && repository.type !== 'git') {
+      const delegatedCodeReview = source.billingOrigin === 'code-review';
       const prepareScm = async (
         member: CredentialRepository,
         existingScm: ScmGrant | undefined,
@@ -1692,7 +1742,8 @@ export async function prepareCredentialGrant(
           outboundContainerId,
           now,
           input.refreshBacking ? withoutCachedScmCapability(existingScm) : existingScm,
-          memberDiagnostic
+          memberDiagnostic,
+          delegatedCodeReview
         );
         return hosted === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt: now };
       };

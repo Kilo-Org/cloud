@@ -162,6 +162,12 @@ const context = {
   authToken: 'test-auth-token',
 };
 
+// The review worker is the only caller that may claim the review origin.
+const reviewContext = {
+  ...context,
+  internalServiceWorkload: 'kilo-code-review-worker' as const,
+};
+
 function request(overrides: Partial<SessionCreateRequest> = {}): SessionCreateRequest {
   return {
     initialTurn: { type: 'prompt', id: 'message-123', prompt: 'Test prompt' },
@@ -223,6 +229,72 @@ describe('session creation preflight', () => {
     );
 
     expect(assertOrganizationAutomationAdmittedMock).not.toHaveBeenCalled();
+  });
+
+  it('marks a review-service create as a delegated review and supplies its database', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'code-review' },
+      repository: {
+        type: 'github',
+        repo: 'acme/repo',
+        githubIntegrationId: '123e4567-e89b-42d3-a456-426614174022',
+        githubAccessPurpose: 'agent',
+        githubRepositoryId: 4242,
+      },
+    });
+
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'kilo-code-review-worker' },
+      'prepareSession'
+    );
+
+    expect(assertRepositoryAccessMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        orgId: 'org-1',
+        delegatedCodeReview: true,
+        db,
+        repository: expect.objectContaining({ githubRepositoryId: 4242 }),
+      })
+    );
+  });
+
+  it('refuses the review origin from a caller that is not the review service', async () => {
+    const creation = request({ options: { createdOnPlatform: 'code-review' } });
+
+    await expect(
+      preflightSessionCreation(
+        creation,
+        { ...context, internalServiceWorkload: 'web' },
+        'prepareSession'
+      )
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'The code review origin requires the code review service',
+    });
+    expect(assertRepositoryAccessMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps an interactive create outside the delegated-review check', async () => {
+    const creation = request({
+      options: { kilocodeOrganizationId: 'org-1', createdOnPlatform: 'cloud-agent-web' },
+      repository: {
+        type: 'github',
+        repo: 'acme/repo',
+        githubIntegrationId: '123e4567-e89b-42d3-a456-426614174022',
+        githubAccessPurpose: 'agent',
+      },
+    });
+
+    await preflightSessionCreation(
+      creation,
+      { ...context, internalServiceWorkload: 'web' },
+      'prepareSession'
+    );
+
+    expect(assertRepositoryAccessMock).toHaveBeenCalledWith(
+      expect.not.objectContaining({ delegatedCodeReview: true })
+    );
   });
 
   it('stops an automation create before registration when the organization is access-blocked', async () => {
@@ -623,7 +695,7 @@ describe('session creation preflight', () => {
     async createdOnPlatform => {
       await preflightSessionCreation(
         request({ options: { createdOnPlatform } }),
-        context,
+        createdOnPlatform === 'code-review' ? reviewContext : context,
         'prepareSession'
       );
 
@@ -637,7 +709,7 @@ describe('session creation preflight', () => {
         profile: { id: '123e4567-e89b-12d3-a456-426614174011' },
         options: { createdOnPlatform: 'code-review' },
       }),
-      context,
+      reviewContext,
       'prepareSession'
     );
 
@@ -971,7 +1043,7 @@ describe('session creation preflight', () => {
             profile: { id: '123e4567-e89b-12d3-a456-426614174011' },
             ...(options ? { options } : {}),
           }),
-          context,
+          options?.createdOnPlatform === 'code-review' ? reviewContext : context,
           'start'
         );
 
@@ -1641,7 +1713,7 @@ describe('user built-in agent overrides', () => {
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
-      context,
+      reviewContext,
       'prepareSession'
     );
 
@@ -1661,7 +1733,7 @@ describe('user built-in agent overrides', () => {
 
       const resolved = await preflightSessionCreation(
         request({ options: { createdOnPlatform } }),
-        context,
+        createdOnPlatform === 'code-review' ? reviewContext : context,
         'prepareSession'
       );
 
@@ -1787,7 +1859,7 @@ describe('user model context limits', () => {
 
     const resolved = await preflightSessionCreation(
       request({ options: { createdOnPlatform: 'code-review' } }),
-      context,
+      reviewContext,
       'prepareSession'
     );
 

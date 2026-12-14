@@ -158,6 +158,12 @@ export type SessionInput = {
    * admits a shared (`agent_only`) association; the default `workflow` does not.
    */
   githubAccessPurpose?: 'agent' | 'workflow';
+  /**
+   * The immutable GitHub repository ID a delegated review is bound to. Session
+   * preparation and credential issuance require the matching review repository
+   * assignment for this organization and installation.
+   */
+  githubRepositoryId?: number;
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
   /** Exact GitHub pull request head commit recorded for the review. */
@@ -461,6 +467,7 @@ export async function prepareReviewPayload(
     }
 
     let githubToken: string | undefined;
+    let reviewRepositoryId: number | undefined;
     let gitlabToken: string | undefined;
     let gitlabInstanceUrl: string | undefined;
     let gitLabLegacyReview: GitLabLegacyReviewIdentity | undefined;
@@ -483,20 +490,30 @@ export async function prepareReviewPayload(
       if (platform === 'github' && integration?.platform_installation_id) {
         const installationId = integration.platform_installation_id;
         const appType: GitHubAppType = integration.github_app_type || 'standard';
+        // A shared (agent_only) association is delegated for one repository only: the
+        // assignment names it by immutable ID. The review row records the ID from the
+        // webhook; the integration cache is the fallback. Without the ID the review
+        // cannot be delegated, so it fails here instead of asking for a broader grant.
+        if (integration.github_connection_role === 'agent_only') {
+          reviewRepositoryId = await resolveReviewRepositoryId(
+            review,
+            integration,
+            review.repo_full_name
+          );
+        }
         // GitHub: Use installation token. Auth failures here (e.g. IP allow list
         // blocking, suspended/uninstalled app) are hard failures: without a token
         // we cannot clone private repos or post review comments. Let the error
         // propagate so the user sees a meaningful failure on the review.
         const tokenData =
-          integration.github_connection_role === 'agent_only'
+          integration.github_connection_role === 'agent_only' && reviewRepositoryId !== undefined
             ? await generateGitHubInstallationToken(
                 installationId,
                 appType,
                 integration.id,
                 'code_review',
                 undefined,
-                (await findGitHubRepositoryIdForReview(integration, review.repo_full_name)) ??
-                  undefined
+                reviewRepositoryId
               )
             : await generateGitHubInstallationToken(installationId, appType, integration.id);
         const installationToken = tokenData.token;
@@ -985,8 +1002,13 @@ export async function prepareReviewPayload(
     // `workflow` and no association by default, which refuses a shared association as
     // `no_installation_found`, so the session names the association and asks as `agent`.
     const sharedGitHubDelegation =
-      providerIntegration?.github_connection_role === 'agent_only'
-        ? { githubIntegrationId: providerIntegration.id, githubAccessPurpose: 'agent' as const }
+      providerIntegration?.github_connection_role === 'agent_only' &&
+      reviewRepositoryId !== undefined
+        ? {
+            githubIntegrationId: providerIntegration.id,
+            githubAccessPurpose: 'agent' as const,
+            githubRepositoryId: reviewRepositoryId,
+          }
         : {};
     const sessionInput: SessionInput =
       outputMode === 'kilo'
@@ -1188,6 +1210,30 @@ function requireProviderIntegrationId(integrationId: string | null, reviewId: st
     throw new Error(`Provider Code Reviewer job ${reviewId} is missing its integration`);
   }
   return integrationId;
+}
+
+/**
+ * The immutable GitHub repository ID a delegated review is bound to. The review
+ * row records it from the pull-request webhook; the integration's cached
+ * repository list is the fallback for an older row. A delegated review without
+ * it cannot be authorized for a shared association, so it fails here instead of
+ * asking for a broader token.
+ */
+async function resolveReviewRepositoryId(
+  review: { provider_repository_id: string | null },
+  integration: PlatformIntegration,
+  repoFullName: string
+): Promise<number> {
+  const recorded =
+    review.provider_repository_id === null ? Number.NaN : Number(review.provider_repository_id);
+  if (Number.isSafeInteger(recorded) && recorded > 0) return recorded;
+  const resolved = await findGitHubRepositoryIdForReview(integration, repoFullName);
+  if (resolved === null) {
+    throw new Error(
+      `Code Review for ${repoFullName} has no GitHub repository ID; a shared GitHub installation cannot be authorized without one`
+    );
+  }
+  return resolved;
 }
 
 async function fetchRepositoryReviewInstructions(params: {

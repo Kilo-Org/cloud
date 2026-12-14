@@ -39,6 +39,8 @@ export interface SessionInput {
   githubIntegrationId?: string;
   /** GitHub authorization purpose the session asks for; Cloud Agent work is `agent`. */
   githubAccessPurpose?: 'agent' | 'workflow';
+  /** Immutable GitHub repository ID a delegated review is bound to. */
+  githubRepositoryId?: number;
   /** Generic git token for authentication (for GitLab and other platforms) */
   gitToken?: string;
   /** Git platform type for correct token/env var handling */

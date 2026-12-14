@@ -120,7 +120,7 @@ import { getPgDb } from '../db/pg.js';
 import {
   generateSessionId,
   isControlSession,
-  isTrustedCodeReviewAllocationOrigin,
+  isTrustedCodeReviewCaller,
 } from '../session-identity.js';
 import { getWorktreeWorkspacePath } from '../workspace.js';
 import {
@@ -218,7 +218,7 @@ export function automationRepositoryIdentity(
  * its bot work grant; everything else keeps the rejection.
  */
 function trustedCodeReviewAllocation(ctx: SessionRegistrationContext): boolean {
-  return isTrustedCodeReviewAllocationOrigin({
+  return isTrustedCodeReviewCaller({
     ...(ctx.internalServiceWorkload === undefined
       ? {}
       : { internalServiceWorkload: ctx.internalServiceWorkload }),

@@ -55,6 +55,7 @@ export const GRANT_VALIDATION_REASONS = [
   'missing_native_token',
   'invalid_grant',
   'direct_token_rejected',
+  'review_repository_not_assigned',
 ] as const;
 
 /** Scope-compatibility checks that already reject the attempt. */

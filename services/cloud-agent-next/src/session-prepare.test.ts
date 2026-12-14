@@ -165,6 +165,7 @@ function createInternalApiContext(options: {
   internalApiSecret?: string | null;
   requestInternalApiKey?: string | null;
   skipBalanceCheck?: boolean;
+  internalServiceWorkload?: string;
   doStub?: ReturnType<typeof createMockDOStub>;
   getSessionStub?: (id: unknown) => ReturnType<typeof createMockDOStub>;
   getTokenForRepo?: ReturnType<typeof vi.fn>;
@@ -205,6 +206,9 @@ function createInternalApiContext(options: {
   return {
     userId: effectiveUserId,
     authToken: effectiveAuthToken,
+    ...(options.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: options.internalServiceWorkload }),
     request: { headers } as Request,
     env: {
       CONTAINER_USAGE_METER: { getBillingMode: vi.fn().mockResolvedValue('shadow') },
@@ -836,7 +840,9 @@ describe('prepareSession endpoint', () => {
   );
 
   it('resolves an explicit profile for non-web creation and passes inline overrides', async () => {
-    const caller = appRouter.createCaller(createInternalApiContext({}));
+    const caller = appRouter.createCaller(
+      createInternalApiContext({ internalServiceWorkload: 'kilo-code-review-worker' })
+    );
     const profileId = '123e4567-e89b-12d3-a456-426614174011';
 
     await caller.prepareSession({
@@ -867,7 +873,9 @@ describe('prepareSession endpoint', () => {
       sandboxId: 'sbx-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
     });
     const doStub = createMockDOStub();
-    const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
+    const caller = appRouter.createCaller(
+      createInternalApiContext({ doStub, internalServiceWorkload: 'kilo-code-review-worker' })
+    );
 
     const result = await caller.prepareSession({
       prompt: 'Test prompt',
@@ -1120,7 +1128,9 @@ describe('prepareSession endpoint', () => {
 
   it('persists generic GitLab review origin and repository context without a caller token', async () => {
     const doStub = createMockDOStub();
-    const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
+    const caller = appRouter.createCaller(
+      createInternalApiContext({ doStub, internalServiceWorkload: 'kilo-code-review-worker' })
+    );
 
     await caller.prepareSession({
       prompt: 'Test GitLab review prompt',
@@ -1155,7 +1165,13 @@ describe('prepareSession endpoint', () => {
     const getBitbucketToken = vi
       .fn()
       .mockResolvedValue({ success: true, token: 'managed-bitbucket-token' });
-    const caller = appRouter.createCaller(createInternalApiContext({ doStub, getBitbucketToken }));
+    const caller = appRouter.createCaller(
+      createInternalApiContext({
+        doStub,
+        getBitbucketToken,
+        internalServiceWorkload: 'kilo-code-review-worker',
+      })
+    );
     const reviewId = '123e4567-e89b-12d3-a456-426614174023';
     const integrationId = '123e4567-e89b-12d3-a456-426614174022';
     const organizationId = '123e4567-e89b-12d3-a456-426614174030';
@@ -1314,32 +1330,25 @@ describe('prepareSession endpoint', () => {
     expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
-  it('does not let public createdOnPlatform select the Code Review sandbox class', async () => {
+  it('refuses the Code Review origin from a caller that is not the review service', async () => {
     const doStub = createMockDOStub();
     const caller = appRouter.createCaller(createInternalApiContext({ doStub }));
 
-    await caller.start({
-      message: { prompt: 'Attempt to select a reserved class' },
-      agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
-      repository: { type: 'github', repo: 'acme/repo' },
-      profile: { id: 'f47ac10b-58cc-4372-a567-0e02b2c3d479' },
-      options: { createdOnPlatform: 'code-review' },
+    await expect(
+      caller.start({
+        message: { prompt: 'Attempt to select a reserved class' },
+        agent: { mode: 'code', model: 'anthropic/claude-sonnet-4-20250514' },
+        repository: { type: 'github', repo: 'acme/repo' },
+        profile: { id: 'f47ac10b-58cc-4372-a567-0e02b2c3d479' },
+        options: { createdOnPlatform: 'code-review' },
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'The code review origin requires the code review service',
     });
 
-    expect(selectControlPlaneSandboxMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        userId: 'test-user-123',
-        orgId: undefined,
-        sessionId: expect.any(String),
-      })
-    );
-    expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalledWith(
-      expect.objectContaining({
-        metadata: expect.objectContaining({
-          identity: expect.objectContaining({ billingOrigin: 'cloud-agent' }),
-        }),
-      })
-    );
+    expect(selectControlPlaneSandboxMock).not.toHaveBeenCalled();
+    expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
   });
 
   it('rejects retired devcontainer sessions before allocation or registration', async () => {
@@ -1410,7 +1419,10 @@ describe('prepareSession endpoint', () => {
         provider: createdOnPlatform === 'code-review' ? 'cloudflare' : 'cloudflare-containers',
       });
       const doStub = createMockDOStub();
-      const ctx = createInternalApiContext({ doStub });
+      const ctx = createInternalApiContext({
+        doStub,
+        internalServiceWorkload: 'kilo-code-review-worker',
+      });
       ctx.env.SANDBOX_SELECTION_IDS = '*';
       await appRouter.createCaller(ctx).prepareSession({
         prompt: 'Create a non-contained session',
@@ -2233,7 +2245,9 @@ describe('start endpoint', () => {
   });
 
   it('does not resolve implicit profiles for grouped non-approved starts', async () => {
-    const caller = appRouter.createCaller(createInternalApiContext({}));
+    const caller = appRouter.createCaller(
+      createInternalApiContext({ internalServiceWorkload: 'kilo-code-review-worker' })
+    );
 
     await caller.start({
       message: { prompt: 'Automated start' },

@@ -111,6 +111,7 @@ export type CloudAgentPrepareSessionInput = {
   githubToken?: string;
   githubIntegrationId?: string;
   githubAccessPurpose?: 'workflow' | 'agent';
+  githubRepositoryId?: number;
   gitUrl?: string;
   gitToken?: string;
   platform?: 'github' | 'gitlab' | 'bitbucket';

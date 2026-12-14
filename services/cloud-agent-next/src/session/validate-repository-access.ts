@@ -9,7 +9,13 @@ import {
   GITHUB_INSTALLATION_LOGIN_REPAIR_ERROR_MESSAGE,
   GITHUB_INSTALLATION_LOGIN_REPAIR_INCOMPLETE,
 } from '@kilocode/worker-utils/github-authorization';
+import type { WorkerDb } from '@kilocode/db/client';
 import type { PersistenceEnv } from '../persistence/types.js';
+import {
+  assertDelegatedReviewRepositoryAssigned,
+  DelegatedReviewRepositoryUnavailableError,
+  REVIEW_REPOSITORY_NOT_ASSIGNED,
+} from './review-repository-assignment.js';
 import {
   isServiceSideManagedGitLabTokenFailure,
   isTemporaryManagedBitbucketTokenFailure,
@@ -21,19 +27,36 @@ import { isMultiRepositoryEnvironment } from '../environment-build/reference.js'
 import { launchRepositoryIdentity, memberGitHubAccess } from './environment-launch.js';
 import type { SessionRepositoryRequest } from './session-requests.js';
 
-type AccessContext = { env: PersistenceEnv; userId: string; orgId?: string };
+type AccessContext = {
+  env: PersistenceEnv;
+  userId: string;
+  orgId?: string;
+  /**
+   * Set only by the authenticated Code Reviewer caller. Every GitHub access it
+   * makes to a shared association must also hold a current review repository
+   * assignment; a missing one fails the session instead of falling back to
+   * ordinary agent access.
+   */
+  delegatedCodeReview?: boolean;
+  /** The caller's database client, required for the delegated-review check. */
+  db?: WorkerDb;
+};
 
 export async function assertRepositoryAccessBeforeSessionCreation(
   input: AccessContext & { createdOnPlatform?: string; repository: SessionRepositoryRequest }
 ): Promise<void> {
   if (input.repository.type === 'github') {
+    const accessPurpose = input.repository.githubAccessPurpose ?? 'workflow';
     await assertGitHubAccess(input, {
       repo: input.repository.repo,
       ...(input.repository.githubIntegrationId
         ? { expectedIntegrationId: input.repository.githubIntegrationId }
         : {}),
-      accessPurpose: input.repository.githubAccessPurpose ?? 'workflow',
+      accessPurpose,
     });
+    if (input.delegatedCodeReview === true && accessPurpose === 'agent') {
+      await assertDelegatedReviewRepositoryAssignedForSession(input);
+    }
     return;
   }
 
@@ -44,6 +67,29 @@ export async function assertRepositoryAccessBeforeSessionCreation(
 
   if (input.repository.type !== 'bitbucket') return;
   await assertBitbucketAccess(input, input.repository);
+}
+
+async function assertDelegatedReviewRepositoryAssignedForSession(
+  input: AccessContext & { repository: SessionRepositoryRequest }
+): Promise<void> {
+  const { repository } = input;
+  if (repository.type !== 'github') return;
+  try {
+    if (input.db === undefined) {
+      throw new DelegatedReviewRepositoryUnavailableError('assignment_unverifiable');
+    }
+    await assertDelegatedReviewRepositoryAssigned(input.db, {
+      organizationId: input.orgId,
+      expectedIntegrationId: repository.githubIntegrationId,
+      repositoryId: repository.githubRepositoryId,
+    });
+  } catch (error) {
+    if (!(error instanceof DelegatedReviewRepositoryUnavailableError)) throw error;
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `GitHub repository authorization failed (${REVIEW_REPOSITORY_NOT_ASSIGNED})`,
+    });
+  }
 }
 
 async function assertGitHubAccess(

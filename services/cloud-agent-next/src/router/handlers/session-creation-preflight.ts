@@ -70,6 +70,7 @@ import {
 import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
 import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
+import { CODE_REVIEW_PLATFORM, isTrustedCodeReviewCaller } from '../../session-identity.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
 
@@ -772,6 +773,23 @@ export async function preflightSessionCreation(
   let inheritedConfiguration: WorkspaceSpawnConfiguration | undefined;
   let workspaceEgress: InheritedEgressPolicy | undefined;
   let workspaceSetup: CloudAgentAuthority['environmentSetup'];
+  // The review worker's origin is worker-owned: only the authenticated review
+  // service may claim it, so a client-supplied `createdOnPlatform` cannot widen
+  // what a later credential retry is allowed to do.
+  const codeReviewCaller = isTrustedCodeReviewCaller({
+    ...(ctx.internalServiceWorkload === undefined
+      ? {}
+      : { internalServiceWorkload: ctx.internalServiceWorkload }),
+    ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+  });
+  if (request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM && !codeReviewCaller) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'The code review origin requires the code review service',
+    });
+  }
+  const delegatedCodeReview =
+    codeReviewCaller && request.options?.createdOnPlatform === CODE_REVIEW_PLATFORM;
   if (ctx.cloudAgentAuthority) {
     const authority = ctx.cloudAgentAuthority;
     if (
@@ -886,6 +904,7 @@ export async function preflightSessionCreation(
       orgId: organizationId,
       createdOnPlatform: request.options?.createdOnPlatform,
       repository: request.repository,
+      ...(delegatedCodeReview ? { delegatedCodeReview: true, db: db ?? getPgDb(ctx.env) } : {}),
     });
   }
 

@@ -1,6 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { logger } from '../logger.js';
-import { isTrustedCodeReviewAllocationOrigin } from '../session-identity.js';
+import { isTrustedCodeReviewCaller } from '../session-identity.js';
 import type { WorkerDb } from '@kilocode/db/client';
 import { getSandboxAllocationCandidates, type ProfileOwner } from '@kilocode/cloud-agent-profile';
 import { repoFullNameFromGitUrl } from '@kilocode/worker-utils/git-url';
@@ -241,7 +241,7 @@ export function isTrustedCodeReviewAllocationRequest(
   if (input.runtime?.sandboxAllocation === undefined) return false;
   return (
     allocationCapabilityFor(input, args.billingOrigin) === 'review' &&
-    isTrustedCodeReviewAllocationOrigin({
+    isTrustedCodeReviewCaller({
       ...(args.internalServiceWorkload === undefined
         ? {}
         : { internalServiceWorkload: args.internalServiceWorkload }),

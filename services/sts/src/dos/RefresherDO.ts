@@ -58,9 +58,10 @@ import {
   type VersionedFillResult,
   type VersionedWorkloadBundle,
 } from '../types';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { ensureSchemaVersion, errorName } from './common';
 import * as snapshots from './refresher/snapshots';
-import { getBundleStub } from './stubs';
+import { bundleObjectName, getBundleStub } from './stubs';
 
 type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -261,7 +262,18 @@ export class RefresherDO extends DurableObject<Env> {
    * Makes sure the alarm loop runs and records a policy change the last deploy introduced. Bundle
    * objects call it in the background at most once a minute; it never sits on a read.
    */
-  async ensureStarted(): Promise<void> {
+  async ensureStarted(capability?: string): Promise<void> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'RefresherDO',
+        'ensureStarted',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return;
+    }
     if (!this.#webhookInitialized) {
       this.#webhookSecretValue();
       this.#webhookInitialized = true;
@@ -282,18 +294,51 @@ export class RefresherDO extends DurableObject<Env> {
    * The secret Infisical signs this environment's webhook with. The STS Worker verifies webhooks
    * itself with it, so only a verified `secrets.modified` reaches this object.
    */
-  async webhookSecret(): Promise<string> {
+  async webhookSecret(capability?: string): Promise<string> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'RefresherDO',
+        'webhookSecret',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      throw new Error('sts do capability refused');
+    }
     return this.#webhookSecretValue();
   }
 
   /** Called by the Worker after it verified a `secrets.modified` webhook for this environment. */
-  async requestWebhookRefresh(): Promise<void> {
+  async requestWebhookRefresh(capability?: string): Promise<void> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'RefresherDO',
+        'requestWebhookRefresh',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return;
+    }
     const now = Date.now();
     this.#requestEarlyRefresh(now, WEBHOOK_MERGE_WINDOW_MS);
     await this.#scheduleAlarm(now, false);
   }
 
-  async buildBundleV2(raw: BuildBundleRequest): Promise<VersionedFillResult> {
+  async buildBundleV2(raw: BuildBundleRequest, capability?: string): Promise<VersionedFillResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'RefresherDO',
+        'buildBundleV2',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { status: 'unavailable' };
+    }
     const { workload, fillId } = BuildBundleRequestSchema.parse(raw);
     return await this.#buildBundle(workload, fillId);
   }
@@ -303,7 +348,20 @@ export class RefresherDO extends DurableObject<Env> {
    * whose policies were since removed: the fill-id keys are never deleted, so they double
    * as the historical workload index the secret-CRUD `/shared` delete gate scans.
    */
-  async knownWorkloads(): Promise<{ workloads: string[]; indexedSinceMs: number }> {
+  async knownWorkloads(
+    capability?: string
+  ): Promise<{ workloads: string[]; indexedSinceMs: number }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'RefresherDO',
+        'knownWorkloads',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      throw new Error('sts do capability refused');
+    }
     const workloads = new Set<string>();
     for (const [key] of this.ctx.storage.kv.list({ prefix: FILL_ID_PREFIX })) {
       workloads.add(key.slice(FILL_ID_PREFIX.length));
@@ -401,8 +459,23 @@ export class RefresherDO extends DurableObject<Env> {
     return 'claimed';
   }
 
-  /** One refresh now, regardless of the schedule. The alarm calls it when due. */
-  async refreshAll(): Promise<void> {
+  /** One refresh now, regardless of the schedule. The alarm calls `#refreshAll` when due. */
+  async refreshAll(capability?: string): Promise<void> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'RefresherDO',
+        'refreshAll',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return;
+    }
+    await this.#refreshAll();
+  }
+
+  async #refreshAll(): Promise<void> {
     const now = Date.now();
     this.#state(now);
     this.#db
@@ -438,7 +511,7 @@ export class RefresherDO extends DurableObject<Env> {
     }
     const now = Date.now();
     this.#audit.pruneIfDue(now);
-    if (dueAt(this.#state(now)) <= now) await this.refreshAll();
+    if (dueAt(this.#state(now)) <= now) await this.#refreshAll();
     await this.#scheduleAlarm(Date.now(), relayFailed);
   }
 
@@ -818,6 +891,7 @@ export class RefresherDO extends DurableObject<Env> {
               missing: bundle.missing,
             })
           );
+          const bundleObject = bundleObjectName(this.#config.environment, policy.workload);
           const lastPushed = this.#lastPushedBundle.get(policy.workload);
           let status: string | undefined;
           let storedEtag: string | undefined;
@@ -839,7 +913,8 @@ export class RefresherDO extends DurableObject<Env> {
                       fetchedAt: bundle.fetchedAt,
                       stale: bundle.stale,
                     },
-                    built.retainedSince
+                    built.retainedSince,
+                    await mintDoCapability(this.env, 'BundleDO', 'touchBundleV2', bundleObject)
                   )
                 )
               );
@@ -860,7 +935,13 @@ export class RefresherDO extends DurableObject<Env> {
                 })
               : stub;
             const pushed = await withCallScope({ deadlineAt }, async () =>
-              plainRpcResult(pushStub.putBundleV2(bundle, built.retainedSince))
+              plainRpcResult(
+                pushStub.putBundleV2(
+                  bundle,
+                  built.retainedSince,
+                  await mintDoCapability(this.env, 'BundleDO', 'putBundleV2', bundleObject)
+                )
+              )
             );
             status = pushed.status;
             if (pushed.status === 'stored') storedEtag = pushed.etag;

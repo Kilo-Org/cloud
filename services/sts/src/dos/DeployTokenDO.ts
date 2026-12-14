@@ -88,6 +88,7 @@ import {
   retryAfterSeconds,
   runKey,
 } from './common';
+import { doCapabilityRefused } from './capability-auth';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
@@ -624,7 +625,18 @@ export class DeployTokenDO extends DurableObject<Env> {
    * a fresh slot while the failed slot stays recorded as `outcomeUnknown` (counted against limits
    * and swept); unreadable 200 and 3xx answers are never retried.
    */
-  async mint(raw: DeployTokenMintRequest): Promise<DeployTokenMintResult> {
+  async mint(raw: DeployTokenMintRequest, capability?: string): Promise<DeployTokenMintResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'mint',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DeployTokenMintRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     const accountId = this.#config.cloudflareDeployAccountId;
@@ -1097,7 +1109,21 @@ export class DeployTokenDO extends DurableObject<Env> {
    * by the caller as by the alarm: until then the caller hears `unavailable` with the time left,
    * and no call is made.
    */
-  async revoke(raw: DeployTokenRevokeRequest): Promise<DeployTokenRevokeOutcome> {
+  async revoke(
+    raw: DeployTokenRevokeRequest,
+    capability?: string
+  ): Promise<DeployTokenRevokeOutcome> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DeployTokenDO',
+        'revoke',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return UNAVAILABLE;
+    }
     const input = DeployTokenRevokeRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) return UNAVAILABLE;
     let row = this.#rowFor(input.tokenId);

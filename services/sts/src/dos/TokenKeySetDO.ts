@@ -22,7 +22,8 @@ import {
 import { signJwksSnapshot } from '../jwks-snapshot';
 import { callWithDeadline, deadlineFailureReason } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
-import { getTokenKeySetId, getTokenSignerStub } from './stubs';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
+import { getTokenKeySetId, getTokenSignerStub, tokenSignerObjectName } from './stubs';
 import type { TokenJwks } from './TokenSignerDO';
 
 /** KV storage key prefix of the stored documents: one per revoked-kid list (see `documentName`). */
@@ -221,7 +222,22 @@ export class TokenKeySetDO extends DurableObject<Env> {
     }
   }
 
-  async read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
+  async read(revokedKidsInput: readonly string[], capability?: string): Promise<TokenKeySetRead> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenKeySetDO',
+        'read',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { status: 'unavailable' };
+    }
+    return await this.#read(revokedKidsInput);
+  }
+
+  async #read(revokedKidsInput: readonly string[]): Promise<TokenKeySetRead> {
     const revokedKids = RevokedKidsSchema.parse(revokedKidsInput).join(',');
     let document = this.#documents.get(revokedKids);
     const now = Date.now();
@@ -269,8 +285,20 @@ export class TokenKeySetDO extends DurableObject<Env> {
 
   async signSnapshot(
     versionInput: unknown,
-    revokedKids: readonly string[]
+    revokedKids: readonly string[],
+    capability?: string
   ): Promise<{ jws: string | null; cacheUntil?: number }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenKeySetDO',
+        'signSnapshot',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { jws: null };
+    }
     const parsedVersion = JwksSnapshotKeyVersionSchema.safeParse(versionInput);
     if (!parsedVersion.success) return { jws: null };
     const version = parsedVersion.data;
@@ -331,7 +359,12 @@ export class TokenKeySetDO extends DurableObject<Env> {
   ): Promise<{ jws: string | null; cacheUntil?: number }> {
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
-    const keySet = await this.read(revokedKids);
+    // Through the public `read` (with a freshly minted self-capability), not `#read`:
+    // internal callers and test spies observe the one key-set read a build performs.
+    const keySet = await this.read(
+      revokedKids,
+      await mintDoCapability(this.env, 'TokenKeySetDO', 'read', this.#config.environment)
+    );
     if (
       keySet.status !== 'ok' ||
       keySet.stale ||
@@ -432,7 +465,21 @@ export class TokenKeySetDO extends DurableObject<Env> {
   }
 
   /** Shard `shard` changed its ring: every document stops serving; the alarm rebuilds them now. */
-  async invalidate(shardInput: number): Promise<void> {
+  async invalidate(
+    shardInput: number,
+    capability?: string
+  ): Promise<{ ok: true } | { ok: false; reason: 'capability_refused' }> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenKeySetDO',
+        'invalidate',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return { ok: false, reason: 'capability_refused' };
+    }
     const shard = ShardSchema.parse(shardInput);
     this.#clearSnapshot();
     this.#changes[shard] += 1;
@@ -453,6 +500,7 @@ export class TokenKeySetDO extends DurableObject<Env> {
     for (const next of marked) await this.#update(next);
     // A previous attempt may have marked the lists stale before it set the alarm.
     if (this.#documents.size > 0) await this.#alarm.scheduleAt(Date.now());
+    return { ok: true };
   }
 
   async alarm(): Promise<void> {
@@ -545,7 +593,14 @@ export class TokenKeySetDO extends DurableObject<Env> {
       Array.from({ length: TOKEN_SIGNER_SHARDS }, async (_, shard) => {
         const outcome = await callWithDeadline(
           async (): Promise<TokenJwks> =>
-            await getTokenSignerStub(this.env, this.#config, shard).getJwks(),
+            await getTokenSignerStub(this.env, this.#config, shard).getJwks(
+              await mintDoCapability(
+                this.env,
+                'TokenSignerDO',
+                'getJwks',
+                tokenSignerObjectName(this.#config, shard)
+              )
+            ),
           TOKEN_SIGNER_DEADLINE_MS
         );
         // TokenSignerDO.getJwks() awaits any in-flight invalidate(shard) before returning its keys,

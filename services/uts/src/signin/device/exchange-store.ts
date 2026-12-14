@@ -21,6 +21,11 @@ import {
   thirdPartyGrantFamilies,
 } from '../../db/schema';
 import { deviceSessionSsoOrganization } from '../../grants/codes';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../../grants/personal-sso';
 import { endGrant } from '../../grants/end';
 import { grantIssuanceAllowed } from '../../grants/limits';
 import { consumeProof, grantAuthority, selectTokenScopes } from '../../grants/refresh-queries';
@@ -139,7 +144,8 @@ export class DeviceAuthorityPrefetchMissing extends Error {
 export async function exchangeDeviceCode(
   tx: UtsDb,
   input: DeviceExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<DeviceExchangeResult> {
   const { environment, deviceCodeHash, clientId, firstParty, refreshTokenHash } = input;
   requireInputs(environment, deviceCodeHash, clientId, refreshTokenHash);
@@ -227,7 +233,8 @@ export async function exchangeDeviceCode(
       stored.id,
       stored.accountId,
       retry,
-      authority
+      authority,
+      personal
     );
   }
   const { clientClass, device, grantId, proof } = firstParty;
@@ -309,6 +316,21 @@ export async function exchangeDeviceCode(
       : selectedOrgAuthorityIsCurrent(authority, orgProof);
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  // A personal device code has no organization authority to re-check, so its selected proof
+  // and the account's primary-email domain are checked here instead, before the code is
+  // consumed or any grant is inserted (src/grants/personal-sso.ts).
+  if (
+    orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      {
+        connection: stored.selectedSsoConnection,
+        organization: stored.selectedSsoOrganization,
+      },
+      { flow: 'device_code', clientKind: 'first_party' }
+    )
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(stored.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
 
@@ -434,7 +456,8 @@ async function exchangeThirdPartyDeviceCode(
   id: string,
   accountId: string | null,
   reused: boolean,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<DeviceExchangeResult> {
   const { environment, clientId, refreshTokenHash } = input;
   if (reused) {
@@ -553,6 +576,18 @@ async function exchangeThirdPartyDeviceCode(
       return { outcome: 'invalid_grant', feedEntries: [] };
     }
   }
+  // A personal third-party family has no organization authority to re-check, so its stored
+  // proof and the account's primary-email domain are checked here instead, before the code
+  // is consumed or any refresh token is created (src/grants/personal-sso.ts).
+  if (
+    orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      { connection: family.connection, organization: family.organization },
+      { flow: 'device_code', clientKind: 'third_party' }
+    )
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'invalid_grant', feedEntries: [] };
   const chosen = selectTokenScopes(family.scopes, input, role);

@@ -8,7 +8,8 @@ import {
   type GrantStore,
   identityStoreGrants,
 } from '../../src/grants/store';
-import { TestDatabase, proofOf } from './harness';
+import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
+import { TestDatabase, insertDeviceSession, proofOf } from './harness';
 import { AuthorityFixture, unavailableSsoAuthority } from './sso-stub';
 
 /**
@@ -24,6 +25,8 @@ let owner: pg.Client;
 let app: pg.Client;
 let observeGrants: GrantStore;
 let enforceGrants: GrantStore;
+let observeSignIn: SignInStore;
+let enforceSignIn: SignInStore;
 
 beforeAll(async () => {
   db = await TestDatabase.create();
@@ -33,10 +36,17 @@ beforeAll(async () => {
   enforceGrants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports, {
     personalDomainSsoMode: 'enforce',
   });
+  observeSignIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso, {
+    freshOrgs: authorityFixture.orgs,
+  });
+  enforceSignIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso, {
+    freshOrgs: authorityFixture.orgs,
+    personalDomainSsoMode: 'enforce',
+  });
 });
 afterAll(() => db.drop());
 
-const environment = 'development';
+const environment = 'development' as const;
 const sha256 = (value: string) => createHash('sha256').update(value).digest();
 const token = () => randomBytes(32).toString('base64url');
 const device: DeviceContext = {
@@ -110,6 +120,72 @@ async function personalGrant(grants: GrantStore, accountId: string) {
   return fixture;
 }
 
+async function browserSessionHash(accountId: string): Promise<Buffer> {
+  const value = token();
+  await owner.query(
+    `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+     VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '29 days')`,
+    [accountId, sha256(value)]
+  );
+  return sha256(value);
+}
+
+async function approvedPersonalDeviceCode(signIn: SignInStore, accountId: string) {
+  const code = token();
+  const userCodeHash = randomBytes(32);
+  expect(
+    await signIn.createDeviceCode({
+      deviceCodeHash: sha256(code),
+      userCodeHash,
+      clientId: 'kilo-cli',
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      network: {
+        userAgent: 'test browser',
+        clientIp: `10.${randomBytes(3).join('.')}`,
+        asn: 64500,
+        country: 'DE',
+        city: 'Berlin',
+      },
+    })
+  ).toMatchObject({ outcome: 'created' });
+  const {
+    rows: [{ id: deviceCodeId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+    [sha256(code)]
+  );
+  expect(
+    await signIn.decideDeviceCode({
+      environment,
+      userCodeHash,
+      deviceCodeId,
+      sessionTokenHash: await browserSessionHash(accountId),
+      clientIp: '192.0.2.10',
+      source: 'typed',
+      approve: true,
+    })
+  ).toBe('approved');
+  return code;
+}
+
+function deviceExchangeInput(code: string, grantId: string) {
+  return {
+    environment,
+    deviceCodeHash: sha256(code),
+    clientId: 'kilo-cli',
+    firstParty: {
+      clientClass: 'desktop' as const,
+      proof: proofOf(randomBytes(32)),
+      grantId,
+      device,
+    },
+    refreshTokenHash: sha256(token()),
+    scopes: null,
+    resources: null,
+  };
+}
+
 function refreshInput(fixture: CodeFixture) {
   return {
     environment,
@@ -176,7 +252,7 @@ describe('personal grant domain SSO', () => {
     }
   });
 
-  it('exempts a silent-org mint from the personal domain check and lets the requested org govern', async () => {
+  it('refuses a silent-org mint past a personal domain-SSO mandate non-terminally', async () => {
     const domainOrg = randomUUID();
     const openOrg = randomUUID();
     const domain = `corp-${randomUUID().slice(0, 8)}.example`;
@@ -208,8 +284,17 @@ describe('personal grant domain SSO', () => {
     expect(await enforceGrants.refreshFirstParty(refreshInput(fixture))).toEqual({
       outcome: 'invalid_grant',
     });
-    // …but a silent mint for an open organization the account belongs to is governed by that
-    // organization, not by the personal primary-email domain.
+    // …and a silent mint for an open organization must not bypass the domain mandate:
+    // under observe it still mints, under enforce it refuses non-terminally so kilo-cli
+    // keeps its primary grant.
+    expect(
+      await observeGrants.refreshFirstParty({
+        ...refreshInput(fixture),
+        requestedOrgId: openOrg,
+        scopes: ['kilo-api:profile.read'],
+        resources: ['kilo-api'],
+      })
+    ).toMatchObject({ outcome: 'issued', orgId: openOrg });
     expect(
       await enforceGrants.refreshFirstParty({
         ...refreshInput(fixture),
@@ -217,7 +302,7 @@ describe('personal grant domain SSO', () => {
         scopes: ['kilo-api:profile.read'],
         resources: ['kilo-api'],
       })
-    ).toMatchObject({ outcome: 'issued', orgId: openOrg });
+    ).toEqual({ outcome: 'interaction_required' });
     // The SSO-required organization itself still refuses — non-terminally, so the personal
     // grant is never discarded for an organization-side denial.
     expect(
@@ -338,5 +423,115 @@ describe('personal code exchange domain SSO', () => {
     expect(await enforceGrants.exchangeCode(fixture.exchange)).toMatchObject({
       outcome: 'issued',
     });
+  });
+});
+
+describe('personal widget exchange domain SSO', () => {
+  it('refuses an open-org widget mint past a domain mandate under enforce and persists no grant', async () => {
+    const domainOrg = randomUUID();
+    const openOrg = randomUUID();
+    const domain = `corp-${randomUUID().slice(0, 8)}.example`;
+    const accountId = await insertAccountWithEmail(`employee@${domain}`);
+    authorityFixture
+      .organization(domainOrg)
+      .policy(domainOrg, 'required')
+      .domain(domainOrg, domain)
+      .member(accountId, openOrg, 'member');
+    authorityFixture.connection(domainOrg, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `workos_${randomUUID()}`,
+    });
+    const sessionId = await insertDeviceSession(owner, accountId, 'mobile');
+    const parentGrantId = randomUUID();
+    const parentToken = `kilo_rt_${token()}`;
+    const jkt = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         id, account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, org_id, idle_expires_at, expires_at
+       ) VALUES ($1, $2, $3, 'kilo-mobile', 'mobile', $4, $5, $6, null,
+         now() + interval '60 days', now() + interval '365 days')`,
+      [
+        parentGrantId,
+        accountId,
+        sessionId,
+        sha256(parentToken),
+        jkt,
+        ['kilo-api:home-widget.use', 'notifications:badges.read'],
+      ]
+    );
+    const widgetInput = (widgetGrantId: string) => ({
+      environment,
+      parentTokenHash: sha256(parentToken),
+      parentGrantId,
+      clientId: 'kilo-mobile',
+      proof: proofOf(jkt),
+      widgetGrantId,
+      widgetTokenHash: sha256(token()),
+      scope: 'kilo-api:home-widget.use',
+      orgId: openOrg,
+    });
+    expect(await observeGrants.exchangeHomeWidget(widgetInput(randomUUID()))).toMatchObject({
+      outcome: 'issued',
+      orgId: openOrg,
+    });
+    const refusedWidgetId = randomUUID();
+    expect(await enforceGrants.exchangeHomeWidget(widgetInput(refusedWidgetId))).toEqual({
+      outcome: 'org_denied',
+    });
+    const rows = await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1', [
+      refusedWidgetId,
+    ]);
+    expect(rows.rows).toEqual([]);
+  });
+});
+
+describe('personal device-code exchange domain SSO', () => {
+  it('issues and logs under observe, refuses and inserts no grant under enforce', async () => {
+    const orgId = randomUUID();
+    const domain = `corp-${randomUUID().slice(0, 8)}.example`;
+    authorityFixture
+      .policy(orgId, 'required')
+      .domain(orgId, domain)
+      .connection(orgId, {
+        workosConnectionId: `conn_${randomUUID()}`,
+        workosOrganizationId: `workos_${randomUUID()}`,
+      });
+
+    const observedAccount = await insertAccountWithEmail(`one@${domain}`);
+    const observedCode = await approvedPersonalDeviceCode(observeSignIn, observedAccount);
+    const observedGrantId = randomUUID();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(
+        await observeSignIn.exchangeDeviceCode(deviceExchangeInput(observedCode, observedGrantId))
+      ).toMatchObject({ outcome: 'issued' });
+      const lines = warn.mock.calls.map(call => String(call[0]));
+      expect(
+        lines
+          .map(line => JSON.parse(line) as Record<string, unknown>)
+          .find(entry => entry.event === 'uts.grant.personal_domain_sso_mismatch')
+      ).toMatchObject({ flow: 'device_code', mode: 'observe', clientKind: 'first_party' });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(
+      (await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1', [observedGrantId])).rows
+    ).toHaveLength(1);
+
+    const enforcedAccount = await insertAccountWithEmail(`two@${domain}`);
+    const enforcedCode = await approvedPersonalDeviceCode(observeSignIn, enforcedAccount);
+    const enforcedGrantId = randomUUID();
+    expect(
+      await enforceSignIn.exchangeDeviceCode(deviceExchangeInput(enforcedCode, enforcedGrantId))
+    ).toMatchObject({ outcome: 'invalid_grant' });
+    expect(
+      (await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1', [enforcedGrantId])).rows
+    ).toEqual([]);
+    const codeRows = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.device_codes WHERE device_code_hash = $1',
+      [sha256(enforcedCode)]
+    );
+    expect(codeRows.rows).toEqual([{ status: 'approved' }]);
   });
 });

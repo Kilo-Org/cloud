@@ -40,6 +40,7 @@ export const noPersonalGrantSso: PersonalGrantSso = {
 
 export type PersonalGrantFlow =
   | 'authorization_code'
+  | 'device_code'
   | 'first_party_refresh'
   | 'third_party_refresh'
   | 'introspection'
@@ -57,7 +58,7 @@ export type PersonalGrantFlow =
  * stay `null` (resolved-absent), and its own organization authority governs instead.
  */
 export async function resolvePersonalGrantSso(
-  ports: AuthorityPorts,
+  ports: Pick<AuthorityPorts, 'sso'>,
   binding: OrgBinding | null,
   mode: PersonalDomainSsoMode
 ): Promise<PersonalGrantSso> {
@@ -89,12 +90,8 @@ function domainRequiresSso(domainSso: OrgAuthority): boolean {
 
 /**
  * Only the original-connection half of the personal check: whether the WorkOS connection that
- * minted the personal grant is still live. This half runs on EVERY use of a personal grant,
- * including a silent organization mint (first-party refresh with a requested organization, a
- * home-widget exchange naming an organization) whose minted token the requested organization's
- * own SSO authority governs — the personal primary-email domain check below must not govern
- * that organization token, and an organization-side denial there must never terminally kill the
- * personal grant. `undefined` keeps `originalConnectionLive`'s own meaning under `observe` (a
+ * minted the personal grant is still live. This half runs on EVERY use of a personal grant.
+ * `undefined` keeps `originalConnectionLive`'s own meaning under `observe` (a
  * caller holding no authority port skips the check); under `enforce` an unresolved answer is
  * retryable, never a silent pass — every production caller resolves one via
  * `resolvePersonalGrantSso`, answering `null` where its binding read found no grant.
@@ -107,32 +104,38 @@ export function personalOriginalConnectionAllows(
   return originalConnectionLive(personal.sessionSso, proof);
 }
 
+export type PersonalGrantSsoDecision =
+  | { ok: true }
+  | { ok: false; reason: 'original_connection' | 'domain_sso' };
+
 /**
- * Whether a personal grant may still mint a personal token, from its stored SSO proof and the
- * two live answers. A grant carrying a proof keeps its original-connection check whatever the
- * mode: a dead connection refuses, and an unresolved or failed connection read is retryable,
- * never a pass (`originalConnectionLive`). The domain check runs only where the domain requires
- * SSO: a proof naming that domain's live authority passes; a mismatch is logged for the cohort
- * count (flow, mode, and whether any proof was carried — never the address, the account or the
+ * The personal-grant SSO decision, distinguishing the two refusal reasons. A grant carrying a
+ * proof keeps its original-connection check whatever the mode: a dead connection refuses, and
+ * an unresolved or failed connection read is retryable, never a pass
+ * (`originalConnectionLive`). The domain check runs only where the domain requires SSO: a
+ * proof naming that domain's live authority passes; a mismatch is logged for the cohort count
+ * (flow, mode, and whether any proof was carried — never the address, the account or the
  * domain) and then allowed under `observe` or refused under `enforce`; a failed or unresolved
  * domain read logs and allows under `observe` and is retryable under `enforce`. Every other
- * domain answer allows. Callers minting an organization token from a personal parent use only
- * `personalOriginalConnectionAllows` above and let that organization's authority govern.
+ * domain answer allows. Callers minting an organization token from a personal parent must run
+ * this full decision and map a `domain_sso` refusal to a non-terminal organization refusal, so
+ * an open organization cannot be minted past a primary-email domain-SSO mandate.
  */
-export function personalGrantSsoAllows(
+export function personalGrantSsoDecision(
   personal: PersonalGrantSso,
   proof: PersonalProof,
   meta: { flow: PersonalGrantFlow; clientKind: 'first_party' | 'third_party' }
-): boolean {
-  if (!personalOriginalConnectionAllows(personal, proof)) return false;
+): PersonalGrantSsoDecision {
+  if (!personalOriginalConnectionAllows(personal, proof))
+    return { ok: false, reason: 'original_connection' };
   const { domainSso, mode } = personal;
   // An unresolved domain answer is a silent pass only under `observe`; under `enforce` it is
   // retryable. `null` is a resolved absence (no account or no primary email) and allows.
   if (domainSso === undefined) {
     if (mode === 'enforce') orgAuthorityUnavailable();
-    return true;
+    return { ok: true };
   }
-  if (domainSso === null) return true;
+  if (domainSso === null) return { ok: true };
   if (domainSso.kind === 'unavailable') {
     if (mode === 'enforce') orgAuthorityUnavailable();
     console.warn(
@@ -144,10 +147,10 @@ export function personalGrantSsoAllows(
         clientKind: meta.clientKind,
       })
     );
-    return true;
+    return { ok: true };
   }
-  if (!domainRequiresSso(domainSso)) return true;
-  if (domainSso.kind === 'ok' && proofMatches(domainSso, proof)) return true;
+  if (!domainRequiresSso(domainSso)) return { ok: true };
+  if (domainSso.kind === 'ok' && proofMatches(domainSso, proof)) return { ok: true };
   console.warn(
     JSON.stringify({
       event: 'uts.grant.personal_domain_sso_mismatch',
@@ -157,5 +160,14 @@ export function personalGrantSsoAllows(
       clientKind: meta.clientKind,
     })
   );
-  return mode === 'observe';
+  return mode === 'observe' ? { ok: true } : { ok: false, reason: 'domain_sso' };
+}
+
+/** Whether a personal grant may still mint a personal token (see `personalGrantSsoDecision`). */
+export function personalGrantSsoAllows(
+  personal: PersonalGrantSso,
+  proof: PersonalProof,
+  meta: { flow: PersonalGrantFlow; clientKind: 'first_party' | 'third_party' }
+): boolean {
+  return personalGrantSsoDecision(personal, proof, meta).ok;
 }

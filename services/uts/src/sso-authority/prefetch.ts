@@ -583,9 +583,17 @@ export async function deviceFamilyBinding(
       >`coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`,
       orgId: sql<string | null>`coalesce(${thirdPartyGrantFamilies.orgId}, ${deviceCodes.orgId})`,
       scopes: sql<string[]>`coalesce(${thirdPartyGrantFamilies.scopes}, ${deviceCodes.scopes})`,
+      ssoConnectionId: sql<
+        string | null
+      >`coalesce(${thirdPartyGrantFamilies.selectedSsoConnection}, ${deviceCodes.selectedSsoConnection})`,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(deviceCodes)
     .leftJoin(thirdPartyGrantFamilies, eq(thirdPartyGrantFamilies.id, deviceCodes.id))
+    .leftJoin(
+      accounts,
+      sql`${accounts.id} = coalesce(${thirdPartyGrantFamilies.accountId}, ${deviceCodes.accountId})`
+    )
     .where(
       and(
         eq(deviceCodes.deviceCodeHash, bytes(deviceCodeHash)),
@@ -599,6 +607,8 @@ export async function deviceFamilyBinding(
     accountId: row.accountId,
     orgId: row.orgId,
     requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+    ssoConnectionId: row.ssoConnectionId,
+    primaryEmail: row.primaryEmail,
   };
 }
 

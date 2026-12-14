@@ -27,7 +27,7 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import {
   noPersonalGrantSso,
   personalGrantSsoAllows,
-  personalOriginalConnectionAllows,
+  personalGrantSsoDecision,
   type PersonalGrantSso,
 } from './personal-sso';
 import {
@@ -183,27 +183,27 @@ export async function refreshFirstParty(
   // A personal grant has no organization authority of its own to re-check, so its stored SSO
   // proof is checked here instead (src/grants/personal-sso.ts): after the grant proved live and
   // its key matched, before the proof is consumed, exactly where the organization-bound checks
-  // above run. The original connection that minted the grant must still be live on EVERY use.
-  // The primary-email domain check governs only a pure personal mint: on a silent organization
-  // mint (`requestedOrgId !== null`) the requested organization's own SSO authority governs the
-  // minted organization token below, and an organization-side denial there answers
-  // `interaction_required`/`org_denied`, never the terminal `invalid_grant` that would make the
-  // client discard its healthy personal grant — so the domain check must not run (and must not
-  // refuse terminally) on that path. Same rule as the home-widget exchange.
+  // above run. The full decision (original connection AND primary-email domain) runs on EVERY
+  // use, including a silent organization mint: an open requested organization must not be
+  // minted past a domain-SSO mandate the grant does not prove. A dead original connection is
+  // terminal; a domain-SSO refusal on a silent-org mint answers `interaction_required`, never
+  // the terminal `invalid_grant` that would make the client discard its personal grant. Same
+  // rule as the home-widget exchange (which maps it to `org_denied`).
   const requestedOrgId = input.requestedOrgId ?? null;
   if (grant.orgId === null) {
     const proof = {
       connection: grant.selectedSsoConnection,
       organization: grant.selectedSsoOrganization,
     };
-    const allowed =
-      requestedOrgId === null
-        ? personalGrantSsoAllows(personal, proof, {
-            flow: 'first_party_refresh',
-            clientKind: 'first_party',
-          })
-        : personalOriginalConnectionAllows(personal, proof);
-    if (!allowed) return { outcome: 'invalid_grant' };
+    const decision = personalGrantSsoDecision(personal, proof, {
+      flow: 'first_party_refresh',
+      clientKind: 'first_party',
+    });
+    if (!decision.ok) {
+      if (decision.reason === 'domain_sso' && requestedOrgId !== null)
+        return { outcome: 'interaction_required' };
+      return { outcome: 'invalid_grant' };
+    }
   }
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };

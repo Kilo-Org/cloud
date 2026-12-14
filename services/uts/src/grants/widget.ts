@@ -21,8 +21,7 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import {
   noPersonalGrantSso,
-  personalGrantSsoAllows,
-  personalOriginalConnectionAllows,
+  personalGrantSsoDecision,
   type PersonalGrantSso,
 } from './personal-sso';
 import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
@@ -103,27 +102,27 @@ export async function exchangeWidget(
   if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!parent.accountActive) return { outcome: 'invalid_grant' };
   // A personal parent has no organization authority of its own to re-check, so its stored SSO
-  // proof is checked here instead (src/grants/personal-sso.ts). The original connection that
-  // minted the parent must still be live on EVERY use, including a widget exchange that names
-  // an organization. The primary-email domain check governs only a purely personal widget mint
-  // (no bound or requested organization): when an organization is requested, that
-  // organization's own SSO authority — already checked above via
-  // `selectedOrgAuthorityIsCurrent` on `targetOrg` and again via `storedOrgAuthority` below —
-  // governs the minted organization-bound widget grant, which is itself re-checked as an
-  // organization grant on every later use. Same rule as the first-party silent-org refresh.
+  // proof is checked here instead (src/grants/personal-sso.ts). The full decision (original
+  // connection AND primary-email domain) runs on EVERY use, including a widget exchange that
+  // names an organization: an open requested organization must not receive an org-bound widget
+  // grant past a domain-SSO mandate the parent does not prove. A dead original connection is
+  // terminal; a domain-SSO refusal naming an organization answers `org_denied` (the same
+  // non-terminal refusal an SSO-required requested organization gets above). Same rule as the
+  // first-party silent-org refresh (which maps it to `interaction_required`).
   if (parent.orgId === null) {
     const proof = {
       connection: parent.selectedSsoConnection,
       organization: parent.selectedSsoOrganization,
     };
-    const allowed =
-      requestedOrg === null
-        ? personalGrantSsoAllows(personal, proof, {
-            flow: 'home_widget',
-            clientKind: 'first_party',
-          })
-        : personalOriginalConnectionAllows(personal, proof);
-    if (!allowed) return { outcome: 'invalid_grant' };
+    const decision = personalGrantSsoDecision(personal, proof, {
+      flow: 'home_widget',
+      clientKind: 'first_party',
+    });
+    if (!decision.ok) {
+      if (decision.reason === 'domain_sso' && requestedOrg !== null)
+        return { outcome: 'org_denied' };
+      return { outcome: 'invalid_grant' };
+    }
   }
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   authorityForBoundRow(parent.orgId ?? requestedOrg, authority);

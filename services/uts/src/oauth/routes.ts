@@ -226,6 +226,7 @@ export function oauthService(
   const signInStore = signInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
     freshOrgs,
+    personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
   });
   const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,

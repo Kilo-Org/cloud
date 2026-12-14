@@ -2,7 +2,14 @@
 
 import { useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronRight, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
-import type { CustomLlmApiKind, ReasoningEffort, ReasoningOption } from '@kilocode/db/schema-types';
+import {
+  BYOK_PRIVATE_PROVIDER_MAX_HEADERS,
+  BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH,
+  isAllowedByokPrivateProviderHeaderName,
+  type CustomLlmApiKind,
+  type ReasoningEffort,
+  type ReasoningOption,
+} from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import { Badge } from '@/components/ui/badge';
@@ -20,7 +27,6 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import {
   DEFAULT_REASONING_OPTIONS,
-  PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   PRIVATE_PROVIDER_REASONING_EFFORTS,
   getReasoningOptionEfforts,
   hasReasoningToggleOption,
@@ -183,36 +189,31 @@ export function HeaderRowsEditor({
 }) {
   const update = (index: number, change: Partial<HeaderRow>) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
-  const used = new Set(rows.map(row => row.name.toLowerCase()));
-  const canAdd = rows.length < PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.length;
+  const canAdd = rows.length < BYOK_PRIVATE_PROVIDER_MAX_HEADERS;
   return (
     <div className="space-y-2">
       {rows.map((row, index) => {
-        const selected = row.name.toLowerCase();
-        const rowNames = PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.filter(
-          name => name === selected || !used.has(name)
-        );
+        const name = row.name.trim();
+        const invalid = name !== '' && !isAllowedByokPrivateProviderHeaderName(name);
+        const errorId = `${idPrefix}-error-${index}`;
         return (
           <div
             key={index}
             className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[13rem_minmax(0,1fr)_auto]"
           >
-            <Select value={selected} onValueChange={name => update(index, { name })}>
-              <SelectTrigger
-                id={`${idPrefix}-name-${index}`}
-                aria-label={`Header name ${index + 1}`}
-                className="h-8 w-full font-mono text-xs"
-              >
-                <SelectValue placeholder="Header" />
-              </SelectTrigger>
-              <SelectContent>
-                {rowNames.map(name => (
-                  <SelectItem key={name} value={name} className="font-mono text-xs">
-                    {name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <Input
+              id={`${idPrefix}-name-${index}`}
+              aria-label={`Header name ${index + 1}`}
+              aria-invalid={invalid}
+              aria-describedby={invalid ? errorId : undefined}
+              value={row.name}
+              onChange={e => update(index, { name: e.target.value })}
+              maxLength={BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="X-Project-ID"
+              className="h-8 font-mono text-xs"
+            />
             <Input
               value={row.value}
               onChange={e => update(index, { value: e.target.value })}
@@ -233,6 +234,11 @@ export function HeaderRowsEditor({
             >
               <Trash2 />
             </Button>
+            {invalid ? (
+              <p id={errorId} className="text-destructive col-span-full text-xs">
+                Invalid or reserved header name. Use a non-secret metadata header.
+              </p>
+            ) : null}
           </div>
         );
       })}

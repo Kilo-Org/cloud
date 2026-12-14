@@ -39,21 +39,21 @@ describe('parseAwsBedrockModelsDevModels', () => {
   test('selects one endpoint per model and skips unsupported and deprecated models', () => {
     expect(
       parseAwsBedrockModelsDevModels(ModelsDevProviderSchema.parse({ models })).map(
-        ({ id, endpoint }) => ({ id, endpoint })
+        ({ raw: { id }, endpoint }) => ({ id, endpoint })
       )
     ).toEqual([
-      { id: 'global.anthropic.claude-sonnet-4-6', endpoint: 'runtime-anthropic' },
+      { id: 'global.anthropic.claude-sonnet-4-6', endpoint: 'runtime-messages' },
       { id: 'zai.glm-5', endpoint: 'mantle-chat' },
-      { id: 'openai.gpt-5.5', endpoint: 'mantle-openai' },
-      { id: 'openai.gpt-6-sol', endpoint: 'mantle-openai' },
+      { id: 'openai.gpt-5.5', endpoint: 'mantle-responses' },
+      { id: 'openai.gpt-6-sol', endpoint: 'mantle-responses' },
       { id: 'openai.gpt-oss-120b', endpoint: 'mantle-chat' },
       { id: 'qwen.qwen3-32b', endpoint: 'mantle-chat' },
-      { id: 'qwen.qwen3-next-80b-a3b', endpoint: 'runtime-openai' },
-      { id: 'google.gemma-4-31b', endpoint: 'mantle-openai' },
-      { id: 'xai.grok-4.3', endpoint: 'mantle-openai' },
+      { id: 'qwen.qwen3-next-80b-a3b', endpoint: 'runtime-chat' },
+      { id: 'google.gemma-4-31b', endpoint: 'mantle-responses' },
+      { id: 'xai.grok-4.3', endpoint: 'mantle-responses' },
       { id: 'global.xai.grok-4.6', endpoint: 'runtime-responses' },
       { id: 'global.xai.grok-4.7', endpoint: 'runtime-responses' },
-      { id: 'global.moonshotai.kimi-k3', endpoint: 'runtime-openai' },
+      { id: 'global.moonshotai.kimi-k3', endpoint: 'runtime-chat' },
     ]);
   });
 });

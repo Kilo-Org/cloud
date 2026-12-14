@@ -1,25 +1,9 @@
-import type * as z from 'zod';
-import { DirectByokModelEndpointSchema, VERTEX_MODEL_ID_PATTERN } from '@kilocode/db/schema-types';
+import { VERTEX_MODEL_ID_PATTERN } from '@kilocode/db/schema-types';
 import { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
 export { toGcpVertexOpenApiModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
 import type { TransformRequestContext } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
-
-/**
- * Vertex AI serves Gemini and the managed open and partner models through its
- * OpenAI-compatible Chat Completions endpoint, Grok's reasoning models through
- * the Responses API on the same base URL, and Claude and Mistral through their
- * own Messages and Chat Completions formats on per-model `rawPredict` URLs.
- */
-export const GcpVertexEndpointSchema = DirectByokModelEndpointSchema.extract([
-  'openapi',
-  'openapi-responses',
-  'anthropic',
-  'mistral',
-]);
-
-export type GcpVertexEndpoint = z.infer<typeof GcpVertexEndpointSchema>;
 
 const VERTEX_ANTHROPIC_VERSION = 'vertex-2023-10-16';
 // Mistral's API rejects any other request or message field with a 422.

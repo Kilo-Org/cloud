@@ -2,7 +2,7 @@ import type {
   ByokPrivateBedrockEndpoint,
   ByokPrivateProviderReasoningFormat,
   ByokPrivateProviderType,
-  ByokPrivateVertexModelFamily,
+  ByokPrivateVertexEndpoint,
   CustomLlmApiKind,
   DirectByokModelFlag,
   ReasoningEffort,
@@ -26,10 +26,8 @@ export type PrivateModelRow = {
   max_completion_tokens: string;
   /** Kept as stored, so flags the form does not edit, such as `recommended`, survive. */
   flags: DirectByokModelFlag[];
-  /** Amazon Bedrock only; null takes the one the upstream id suggests (`suggestBedrockEndpoint`). */
-  endpoint: ByokPrivateBedrockEndpoint | null;
-  /** Google Vertex AI only; null takes the one the upstream id suggests (`suggestVertexFamily`). */
-  family: ByokPrivateVertexModelFamily | null;
+  /** Amazon Bedrock or Vertex AI. Null uses the endpoint suggested by the upstream ID. */
+  endpoint: ByokPrivateBedrockEndpoint | ByokPrivateVertexEndpoint | null;
   /** Null follows the key's catalog mode. */
   serve_catalog_models: boolean | null;
   /** Standard providers only. Null follows the provider, including when it changes. */

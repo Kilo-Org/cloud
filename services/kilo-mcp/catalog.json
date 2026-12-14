@@ -6062,10 +6062,10 @@
                       "endpoint": {
                         "type": "string",
                         "enum": [
-                          "runtime-anthropic",
+                          "runtime-messages",
                           "mantle-chat",
-                          "mantle-openai",
-                          "runtime-openai",
+                          "mantle-responses",
+                          "runtime-chat",
                           "runtime-responses"
                         ]
                       }
@@ -6330,14 +6330,14 @@
                           ]
                         }
                       },
-                      "family": {
+                      "endpoint": {
                         "type": "string",
                         "enum": [
-                          "gemini",
-                          "claude",
-                          "mistral",
-                          "other",
-                          "other-responses"
+                          "openapi-chat-and-generate-content",
+                          "raw-predict-messages",
+                          "raw-predict-chat",
+                          "openapi-chat",
+                          "openapi-responses"
                         ]
                       }
                     },
@@ -6346,7 +6346,7 @@
                       "internal_id",
                       "context_length",
                       "max_completion_tokens",
-                      "family"
+                      "endpoint"
                     ]
                   }
                 }
@@ -7818,10 +7818,10 @@
                       "endpoint": {
                         "type": "string",
                         "enum": [
-                          "runtime-anthropic",
+                          "runtime-messages",
                           "mantle-chat",
-                          "mantle-openai",
-                          "runtime-openai",
+                          "mantle-responses",
+                          "runtime-chat",
                           "runtime-responses"
                         ]
                       }
@@ -8086,14 +8086,14 @@
                           ]
                         }
                       },
-                      "family": {
+                      "endpoint": {
                         "type": "string",
                         "enum": [
-                          "gemini",
-                          "claude",
-                          "mistral",
-                          "other",
-                          "other-responses"
+                          "openapi-chat-and-generate-content",
+                          "raw-predict-messages",
+                          "raw-predict-chat",
+                          "openapi-chat",
+                          "openapi-responses"
                         ]
                       }
                     },
@@ -8102,7 +8102,7 @@
                       "internal_id",
                       "context_length",
                       "max_completion_tokens",
-                      "family"
+                      "endpoint"
                     ]
                   }
                 }

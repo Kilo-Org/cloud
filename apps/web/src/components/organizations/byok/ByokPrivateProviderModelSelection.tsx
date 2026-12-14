@@ -6,10 +6,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { addToImportSelection, countNewModels } from '@/lib/byok/private-provider-form';
-import {
-  PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS,
-  PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS,
-} from '@/lib/byok/private-provider-kind';
+import { PRIVATE_PROVIDER_ENDPOINT_LABELS } from '@/lib/byok/private-provider-kind';
 import type { ImportedByokPrivateModel } from '@/lib/byok/types';
 
 function matchesSearch(model: ImportedByokPrivateModel, search: string) {
@@ -18,13 +15,6 @@ function matchesSearch(model: ImportedByokPrivateModel, search: string) {
   return [model.id, model.internal_id, model.name ?? ''].some(value =>
     value.toLowerCase().includes(query)
   );
-}
-
-/** The Bedrock endpoint or Vertex AI family the model would use, for the types that pick one. */
-function describeRoute(model: ImportedByokPrivateModel): string | null {
-  if (model.endpoint) return PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS[model.endpoint];
-  if (model.family) return PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS[model.family];
-  return null;
 }
 
 /**
@@ -111,7 +101,7 @@ export function ByokPrivateProviderModelSelection({
         ) : (
           visible.map(model => {
             const listed = listedInternalIds.has(model.internal_id);
-            const route = describeRoute(model);
+            const route = model.endpoint && PRIVATE_PROVIDER_ENDPOINT_LABELS[model.endpoint];
             return (
               <li key={model.internal_id} className="border-b last:border-0">
                 <label className="flex items-center gap-3 py-2 text-sm">

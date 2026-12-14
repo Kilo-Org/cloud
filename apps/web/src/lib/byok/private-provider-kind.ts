@@ -1,11 +1,13 @@
 import {
+  ByokPrivateBedrockEndpointSchema,
+  ByokPrivateVertexEndpointSchema,
   ByokPrivateProviderConnectionSchemas,
   CustomLlmApiKindSchema,
   ByokPrivateProviderTypeSchema,
   type ByokPrivateBedrockEndpoint,
   type ByokPrivateProviderCredentialsType,
   type ByokPrivateProviderType,
-  type ByokPrivateVertexModelFamily,
+  type ByokPrivateVertexEndpoint,
   type CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
@@ -33,44 +35,45 @@ export const PRIVATE_PROVIDER_TYPE_SPECS = {
   vertex: { label: 'Google Vertex AI', credentialsTypes: credentialsTypes('vertex') },
 } as const satisfies Record<ByokPrivateProviderType, PrivateProviderTypeSpec>;
 
-export const PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS = {
-  'runtime-anthropic': 'Claude (Messages, runtime)',
-  'mantle-chat': 'Other (Chat Completions, mantle)',
-  'mantle-openai': 'Responses (mantle: GPT, Gemma)',
-  'runtime-openai': 'Chat Completions (runtime inference profile)',
-  'runtime-responses': 'Responses (runtime inference profile: Grok)',
-} as const satisfies Record<ByokPrivateBedrockEndpoint, string>;
+export const PRIVATE_PROVIDER_ENDPOINT_LABELS = {
+  'runtime-messages': 'Runtime · Messages',
+  'runtime-chat': 'Runtime · Chat Completions',
+  'runtime-responses': 'Runtime · Responses',
+  'mantle-chat': 'Mantle · Chat Completions',
+  'mantle-responses': 'Mantle · Responses',
+  'openapi-chat-and-generate-content': 'OpenAPI Chat + native generateContent',
+  'openapi-chat': 'OpenAPI · Chat Completions',
+  'openapi-responses': 'OpenAPI · Responses',
+  'raw-predict-messages': 'rawPredict · Messages',
+  'raw-predict-chat': 'rawPredict · Chat Completions',
+} as const satisfies Record<ByokPrivateBedrockEndpoint | ByokPrivateVertexEndpoint, string>;
 
-export const PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS = {
-  gemini: 'Gemini',
-  claude: 'Claude',
-  mistral: 'Mistral',
-  other: 'Other (Chat Completions)',
-  'other-responses': 'Other (Responses: Grok)',
-} as const satisfies Record<ByokPrivateVertexModelFamily, string>;
+export const PRIVATE_PROVIDER_ENDPOINTS = {
+  standard: [],
+  bedrock: ByokPrivateBedrockEndpointSchema.options,
+  vertex: ByokPrivateVertexEndpointSchema.options,
+} as const;
 
 /** The Bedrock endpoint a new model most likely needs: Claude over Messages, others on mantle. */
 export function suggestBedrockEndpoint(internalId: string): ByokPrivateBedrockEndpoint {
-  return isClaudeModel(internalId.toLowerCase()) ? 'runtime-anthropic' : 'mantle-chat';
+  return isClaudeModel(internalId.toLowerCase()) ? 'runtime-messages' : 'mantle-chat';
 }
 
-/** The Vertex AI family a new model most likely is, from its upstream id. */
-export function suggestVertexFamily(internalId: string): ByokPrivateVertexModelFamily {
+export function suggestVertexEndpoint(internalId: string): ByokPrivateVertexEndpoint {
   const id = internalId.toLowerCase();
-  if (isClaudeModel(id)) return 'claude';
-  if (isGeminiModel(id)) return 'gemini';
-  if (id.includes('mistral') || id.includes('codestral')) return 'mistral';
-  return 'other';
+  if (isClaudeModel(id)) return 'raw-predict-messages';
+  if (isGeminiModel(id)) return 'openapi-chat-and-generate-content';
+  if (id.includes('mistral') || id.includes('codestral')) return 'raw-predict-chat';
+  return 'openapi-chat';
 }
 
-/** A Bedrock model's endpoint: its own, else the one its upstream id suggests. */
-export function getModelBedrockEndpoint(row: PrivateModelRow): ByokPrivateBedrockEndpoint {
-  return row.endpoint ?? suggestBedrockEndpoint(row.internal_id.trim());
-}
-
-/** A Vertex AI model's family: its own, else the one its upstream id suggests. */
-export function getModelVertexFamily(row: PrivateModelRow): ByokPrivateVertexModelFamily {
-  return row.family ?? suggestVertexFamily(row.internal_id.trim());
+/** A draft may still hold the endpoint of a previously selected provider type. */
+export function getModelEndpoint(row: PrivateModelRow, type: ByokPrivateProviderType) {
+  if (type === 'standard') return null;
+  const selected = PRIVATE_PROVIDER_ENDPOINTS[type].find(endpoint => endpoint === row.endpoint);
+  if (selected) return selected;
+  const id = row.internal_id.trim() || row.id.trim();
+  return type === 'bedrock' ? suggestBedrockEndpoint(id) : suggestVertexEndpoint(id);
 }
 
 /** Vertex AI does not serve Mistral in `global`; shown while a Mistral model would fail there. */
@@ -82,7 +85,7 @@ export function hasVertexMistralInGlobalLocation(form: PrivateProviderForm): boo
   return (
     form.type === 'vertex' &&
     form.location.trim() === 'global' &&
-    form.models.some(row => getModelVertexFamily(row) === 'mistral')
+    form.models.some(row => getModelEndpoint(row, 'vertex') === 'raw-predict-chat')
   );
 }
 
@@ -187,8 +190,6 @@ export function countAdvancedProviderSettings(form: PrivateProviderForm): number
 
 export type ModelFieldVisibility = ReturnType<typeof standardSettings> & {
   apiKinds: CustomLlmApiKind[] | null;
-  endpoint: boolean;
-  family: boolean;
   reasoningOptions: boolean;
   reasoningEffortMap: boolean;
 };
@@ -206,8 +207,6 @@ export function getModelFieldVisibility(
   return {
     ...standardSettings(form, apiKinds ?? form.api_kinds),
     apiKinds,
-    endpoint: form.type === 'bedrock',
-    family: form.type === 'vertex',
     reasoningOptions: reasoning,
     reasoningEffortMap:
       reasoning || row.reasoning_effort_map !== null || form.reasoning_effort_map.length > 0,

@@ -128,7 +128,7 @@ describe('toPrivateProviderForm', () => {
         name: 'V',
         project: 'my-project',
         location: 'global',
-        models: [{ ...MODEL, internal_id: 'my-model', family: 'other-responses' }],
+        models: [{ ...MODEL, internal_id: 'my-model', endpoint: 'openapi-responses' }],
       },
     ];
 
@@ -185,8 +185,7 @@ describe('buildPrivateProviderDefinition', () => {
       );
       expect(result.data.credentials_type).toBe(credentialsType[type]);
       const [model] = result.data.models;
-      expect('endpoint' in model).toBe(type === 'bedrock');
-      expect('family' in model).toBe(type === 'vertex');
+      expect('endpoint' in model).toBe(type !== 'standard');
     }
   );
 
@@ -231,7 +230,7 @@ describe('buildPrivateProviderDefinition', () => {
     expect(build(toPrivateProviderForm(gemini))).toEqual({ success: true, data: gemini });
   });
 
-  test('saves the endpoint or family the upstream id suggests when the model has none', () => {
+  test('saves the endpoint the upstream id suggests when the model has none', () => {
     const models = [
       toPrivateModelRow({
         ...MODEL,
@@ -249,10 +248,15 @@ describe('buildPrivateProviderDefinition', () => {
 
     expect(
       bedrock.success && bedrock.data.models.map(model => 'endpoint' in model && model.endpoint)
-    ).toEqual(['runtime-anthropic', 'mantle-chat', 'mantle-chat', 'mantle-chat']);
+    ).toEqual(['runtime-messages', 'mantle-chat', 'mantle-chat', 'mantle-chat']);
     expect(
-      vertex.success && vertex.data.models.map(model => 'family' in model && model.family)
-    ).toEqual(['claude', 'gemini', 'mistral', 'other']);
+      vertex.success && vertex.data.models.map(model => 'endpoint' in model && model.endpoint)
+    ).toEqual([
+      'raw-predict-messages',
+      'openapi-chat-and-generate-content',
+      'raw-predict-chat',
+      'openapi-chat',
+    ]);
   });
 
   test('rejects a credentials type the provider type does not take', () => {
@@ -558,7 +562,7 @@ describe('request options', () => {
 
     expect(!result.success && result.errors).toEqual([
       'Extra headers: enter a value for openai-project',
-      'Extra headers: choose a header name for each value',
+      'Extra headers: enter a header name for each value',
       'Extra headers: OpenAI-Project is set more than once',
       'Reasoning effort map: choose both efforts of each row',
       'Reasoning effort map: xhigh is mapped more than once',
@@ -574,9 +578,7 @@ describe('request options', () => {
     });
 
     expect(!provider.success && provider.errors).toEqual([
-      expect.stringMatching(
-        /^Extra headers: Header Authorization is not allowed\. Allowed headers: /
-      ),
+      expect.stringMatching(/^Extra headers: Header Authorization is not allowed\. /),
     ]);
     expect(!model.success && model.errors).toEqual([
       expect.stringMatching(
@@ -612,12 +614,12 @@ describe('request options', () => {
     ]);
   });
 
-  test('treats a row with only a request option, catalog mode, endpoint or family as touched', () => {
+  test('treats a row with only a request option, catalog mode or endpoint as touched', () => {
     const imported = [{ ...MODEL, id: 'imported', internal_id: 'Imported' }];
     const changes = [
       { serve_catalog_models: true },
-      { endpoint: 'mantle-openai' as const },
-      { family: 'claude' as const },
+      { endpoint: 'mantle-responses' as const },
+      { endpoint: 'raw-predict-messages' as const },
       { extra_headers: [] },
       { extra_body: '' },
       { remove_from_body: '' },
@@ -770,8 +772,8 @@ describe('mergeImportedModels', () => {
     ['a context window', { context_length: '1000' }],
     ['max output tokens', { max_completion_tokens: '100' }],
     ['a flag', { flags: ['vision' as const] }],
-    ['a Bedrock endpoint', { endpoint: 'runtime-anthropic' as const }],
-    ['a Vertex AI family', { family: 'gemini' as const }],
+    ['a Bedrock endpoint', { endpoint: 'runtime-messages' as const }],
+    ['a Vertex AI endpoint', { endpoint: 'openapi-chat-and-generate-content' as const }],
   ])('keeps a draft row without an id that has %s', (_label, change) => {
     const draft = { ...toPrivateModelRow(), ...change };
 
@@ -806,7 +808,7 @@ describe('updating models with an import', () => {
     name: 'Old name',
     flags: ['recommended' as const, 'vision' as const],
     serve_catalog_models: true,
-    endpoint: 'runtime-openai' as const,
+    endpoint: 'runtime-chat' as const,
   };
 
   test('takes the imported values and keeps the id, flags it does not set, and endpoint', () => {
@@ -832,7 +834,7 @@ describe('updating models with an import', () => {
       context_length: '200000',
       max_completion_tokens: '16000',
       serve_catalog_models: true,
-      endpoint: 'runtime-openai',
+      endpoint: 'runtime-chat',
     });
     expect([...row.flags].sort()).toEqual(['reasoning', 'recommended']);
   });
@@ -1093,14 +1095,14 @@ describe('applyModelsDevProposal', () => {
     const applied = applyModelsDevProposal(
       { ...toPrivateProviderForm(null), region: 'eu-west-1' },
       bedrock,
-      [{ ...MODEL, endpoint: 'mantle-openai' }]
+      [{ ...MODEL, endpoint: 'mantle-responses' }]
     );
 
     expect(applied).toMatchObject({ type: 'bedrock', name: 'Amazon Bedrock', region: 'eu-west-1' });
     expect(applied.models).toHaveLength(1);
-    expect(applied.models[0]).toMatchObject({ id: 'my-model', endpoint: 'mantle-openai' });
+    expect(applied.models[0]).toMatchObject({ id: 'my-model', endpoint: 'mantle-responses' });
     const result = buildPrivateProviderDefinition(applied, 'aws_bedrock');
-    expect(result.success && result.data.models[0]).toMatchObject({ endpoint: 'mantle-openai' });
+    expect(result.success && result.data.models[0]).toMatchObject({ endpoint: 'mantle-responses' });
   });
 
   test('keeps the location values the proposal leaves empty, such as a region the user entered', () => {
@@ -1193,21 +1195,32 @@ describe('applyModelsDevProposal', () => {
         project: 'my-project',
         location: 'global',
         models: [
-          { ...MODEL, id: 'plain', internal_id: 'plain', name: 'Plain', family: 'other' },
-          { ...MODEL, id: 'selected', internal_id: 'selected', family: 'other' },
-          { ...MODEL, id: 'gone', internal_id: 'gone', family: 'gemini' },
+          { ...MODEL, id: 'plain', internal_id: 'plain', name: 'Plain', endpoint: 'openapi-chat' },
+          { ...MODEL, id: 'selected', internal_id: 'selected', endpoint: 'openapi-chat' },
+          {
+            ...MODEL,
+            id: 'gone',
+            internal_id: 'gone',
+            endpoint: 'openapi-chat-and-generate-content',
+          },
         ],
       });
 
-    test('gives a selected model the family of the proposal and keeps the others', () => {
+    test('gives a selected model the endpoint of the proposal and keeps the others', () => {
       const applied = applyModelsDevProposal(stored(), vertex, [
-        { ...MODEL, id: 'selected', internal_id: 'selected', context_length: 7, family: 'claude' },
+        {
+          ...MODEL,
+          id: 'selected',
+          internal_id: 'selected',
+          context_length: 7,
+          endpoint: 'raw-predict-messages',
+        },
       ]);
 
-      expect(applied.models.map(row => [row.id, row.family, row.context_length])).toEqual([
-        ['plain', 'other', '100000'],
-        ['selected', 'claude', '7'],
-        ['gone', 'gemini', '100000'],
+      expect(applied.models.map(row => [row.id, row.endpoint, row.context_length])).toEqual([
+        ['plain', 'openapi-chat', '100000'],
+        ['selected', 'raw-predict-messages', '7'],
+        ['gone', 'openapi-chat-and-generate-content', '100000'],
       ]);
     });
 
@@ -1216,8 +1229,8 @@ describe('applyModelsDevProposal', () => {
         stored(),
         vertex,
         [
-          { ...MODEL, id: 'selected', internal_id: 'selected', family: 'other' },
-          { ...MODEL, id: 'new', internal_id: 'new', family: 'other' },
+          { ...MODEL, id: 'selected', internal_id: 'selected', endpoint: 'openapi-chat' },
+          { ...MODEL, id: 'new', internal_id: 'new', endpoint: 'openapi-chat' },
         ],
         { removeUnlistedFrom: new Set(['selected', 'new', 'unselected']) }
       );

@@ -6,7 +6,10 @@ import {
   KILO_MOBILE_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
-import { admitsSsoPolicy, interactiveSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
+import {
+  admitsSsoPolicy,
+  interactiveSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {

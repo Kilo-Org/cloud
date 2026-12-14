@@ -4784,7 +4784,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // settle it. A cold start keeps its attempt open until the wrapper reports
     // that preparation finished.
     if (this.route.state === 'ready' && this.route.attemptId === parsed.attemptId)
-      recorder.finalize({ status: 'completed' });
+      this.finalizeAttempt(parsed.attemptId, { status: 'completed' });
     return true;
   }
 

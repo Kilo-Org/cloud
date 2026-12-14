@@ -21,15 +21,20 @@ const BOUNDED_READ_ERROR_CODES = new Set([
  * Runs `read` on the read replica inside a transaction that bounds statement and lock time.
  * The bounds are `SET LOCAL` in the same transaction: Supavisor in transaction mode drops
  * session-level `SET`, so they would not reach the query.
+ * Opt into a snapshot when multiple statements must see the same data.
  */
 export async function withBoundedReplicaRead<T>(
-  read: (tx: DrizzleTransaction) => Promise<T>
+  read: (tx: DrizzleTransaction) => Promise<T>,
+  { snapshot = false }: { snapshot?: boolean } = {}
 ): Promise<T> {
+  const config = snapshot
+    ? ({ isolationLevel: 'repeatable read', accessMode: 'read only' } as const)
+    : undefined;
   return await readDb.transaction(async tx => {
     await tx.execute(sql.raw(`SET LOCAL statement_timeout = ${BOUNDED_READ_STATEMENT_TIMEOUT_MS}`));
     await tx.execute(sql.raw(`SET LOCAL lock_timeout = ${BOUNDED_READ_LOCK_TIMEOUT_MS}`));
     return await read(tx);
-  });
+  }, config);
 }
 
 /** Whether `error` is the replica cancelling a read because of its time bounds or a recovery conflict. */

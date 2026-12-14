@@ -40,7 +40,6 @@ import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { isByokPrivateModelId } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { modelDoesNotExistResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
-import { legacyModelResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   credentialUnreadableResponse,
   byokKiloCreditsFallbackRefusedResponse,
@@ -235,9 +234,6 @@ export async function handleUsageEndpointRequest<Body>(
   ) {
     return modelDoesNotExistResponse();
   }
-
-  const legacyResponse = await legacyModelResponse(requestedModelLowerCased);
-  if (legacyResponse) return legacyResponse;
 
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) || endpoint.defaultFeature

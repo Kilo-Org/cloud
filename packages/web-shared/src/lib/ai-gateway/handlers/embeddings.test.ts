@@ -10,8 +10,6 @@ import type {
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { resolveOrganizationMemberModelDecision } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
-import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
-import type * as CustomLlmCatalog from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { NonChatKiloCreditsFallbackRefused } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
 import {
   createUserOpenRouterProvider,
@@ -95,23 +93,14 @@ jest.mock(
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/get-provider', () => ({
   getEmbeddingProvider: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
-  ...jest.requireActual<typeof CustomLlmCatalog>(
-    '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog'
-  ),
-  isCustomLlm: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
   mapModelIdToVercel: jest.fn(),
-  getVercelModelIdOverrides: async () => new Map(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<Record<string, unknown>>(
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   getCachedVercelInferenceProviderIdsForModel: jest.fn(),
-  getOpenRouterModelsMetadataFromDatabase: async () => ({}),
-  getVercelModelsMetadataFromDatabase: async () => ({}),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/embeddings/openrouter-embedding-models', () => ({
   getKiloEmbeddingModelCatalogFromDatabase: jest.fn(),
@@ -236,13 +225,6 @@ const fixedDimensionModels = [
 describe('POST /api/gateway/embeddings provider privacy', () => {
   beforeEach(() => {
     jest.resetAllMocks();
-    jest
-      .mocked(isCustomLlm)
-      .mockImplementation(
-        jest.requireActual<typeof CustomLlmCatalog>(
-          '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog'
-        ).isCustomLlm
-      );
     globalThis.fetch = mockedFetch;
     setUserAuth();
     mockedResolveModelDecision.mockResolvedValue(allowedModelDecision);
@@ -313,18 +295,6 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(upstreamBody).not.toHaveProperty('user');
     }
   );
-
-  it('does not forward a retired ID to the default embedding provider', async () => {
-    const { handleEmbeddingsRequest } = await import('./embeddings');
-    jest.mocked(isCustomLlm).mockResolvedValue(false);
-    const response = await handleEmbeddingsRequest(makeRequest({ model: 'gpt-4o-mini' }));
-    expect(response.status).toBe(404);
-    expect(await response.json()).toMatchObject({
-      message: expect.stringContaining('openai/gpt-4o-mini'),
-    });
-    expect(mockedGetEmbeddingProvider).not.toHaveBeenCalled();
-    expect(mockedFetch).not.toHaveBeenCalled();
-  });
 
   it('passes dimensions for an unknown model without discovering catalog metadata', async () => {
     const unknownModel = 'vendor/new-embedding-model';

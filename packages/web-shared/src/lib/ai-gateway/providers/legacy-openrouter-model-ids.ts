@@ -64,7 +64,7 @@ async function vercelOnlyIds(openRouter: GatewayModelMap) {
 
 // Only exact matches need a catalog check. A stale override can still route a
 // retired ID, so check actual listings rather than whether the gateway serves it.
-export async function legacyModelResponse(modelId: string) {
+export async function legacyModelResponse(modelId: string, source: 'direct' | 'routed') {
   const replacement = replacements.get(modelId);
   if (!replacement) return null;
 
@@ -76,7 +76,11 @@ export async function legacyModelResponse(modelId: string) {
   if ((await vercelOnlyIds(openRouter)).has(modelId)) return null;
 
   const error = `Model ID '${modelId}' is no longer supported. Use '${replacement}' instead.`;
-  warnExceptInTest('[legacyModelResponse] Rejected retired model ID', { modelId, replacement });
+  warnExceptInTest('[legacyModelResponse] Rejected retired model ID', {
+    modelId,
+    replacement,
+    source,
+  });
   return NextResponse.json(
     { error, error_type: ProxyErrorType.model_not_found, message: error },
     { status: 404 }

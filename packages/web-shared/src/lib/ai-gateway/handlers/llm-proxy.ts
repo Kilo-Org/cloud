@@ -246,7 +246,7 @@ export async function handleLlmProxyRequest(
     }
   }
 
-  const legacyResponse = await legacyModelResponse(requestedModelLowerCased);
+  const legacyResponse = await legacyModelResponse(requestedModelLowerCased, 'direct');
   if (legacyResponse) return legacyResponse;
 
   const feature = validateFeatureHeader(
@@ -530,7 +530,7 @@ export async function handleLlmProxyRequest(
     );
   }
   if (effectiveModelIdLowerCased !== requestedModelLowerCased) {
-    const routedResponse = await legacyModelResponse(effectiveModelIdLowerCased);
+    const routedResponse = await legacyModelResponse(effectiveModelIdLowerCased, 'routed');
     if (routedResponse) return routedResponse;
   }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;

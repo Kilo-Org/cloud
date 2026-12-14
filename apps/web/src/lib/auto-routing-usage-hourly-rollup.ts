@@ -514,50 +514,114 @@ async function inventoryRoutingHours({
   };
 }
 
+export type RoutingUsageMismatch = {
+  hour: string;
+  /** Routing minus comparable general Usage, or null when the comparison could not be read. */
+  requestCountDifference: number | null;
+  costMicrodollarsDifference: number | null;
+};
+
+// Diagnostic only, read after the hour has committed, so a failure here never undoes a build.
+async function generalUsageDifference(
+  db: DrizzleDatabase,
+  hour: string,
+  deadline: number
+): Promise<RoutingUsageMismatch> {
+  const scoped = isAutoRoutingUsageRollupRow(sql`auto_model_id`, sql`model_id`);
+  try {
+    const {
+      rows: [row],
+    } = await db.transaction(async tx => {
+      await setRoutingStatementBudget(tx, deadline);
+      return tx.execute<{ request_count: string; cost_microdollars: string }>(sql`
+        WITH routing AS (
+          SELECT COALESCE(sum(request_count), 0) AS request_count,
+            COALESCE(sum(cost_microdollars), 0) AS cost_microdollars
+          FROM ${auto_routing_usage_hourly} WHERE hour = ${hour}::timestamptz
+        ), general AS (
+          SELECT COALESCE(sum(request_count), 0) AS request_count,
+            COALESCE(sum(cost_microdollars), 0) AS cost_microdollars
+          FROM ${usage_hourly} WHERE hour = ${hour}::timestamptz AND ${scoped}
+        )
+        SELECT (routing.request_count - general.request_count)::text AS request_count,
+          (routing.cost_microdollars - general.cost_microdollars)::text AS cost_microdollars
+        FROM routing, general
+      `);
+    });
+    return {
+      hour,
+      requestCountDifference: Number(row.request_count),
+      costMicrodollarsDifference: Number(row.cost_microdollars),
+    };
+  } catch {
+    return { hour, requestCountDifference: null, costMicrodollarsDifference: null };
+  }
+}
+
 /** Builds `hours` in order until one would start without its minimum budget. */
 async function buildRoutingHours(
   db: DrizzleDatabase,
   hours: string[],
   deadline: number,
-  withoutTaskCoverage: Set<string>
+  withoutTaskCoverage: Set<string>,
+  { readDifferences }: { readDifferences: boolean }
 ) {
   const built: string[] = [];
   const failed: string[] = [];
   const overBudget: string[] = [];
   /** When each failed or timed-out hour gave up, by `Date.now()`. */
   const failedAt = new Map<string, number>();
+  const mismatches: RoutingUsageMismatch[] = [];
   let attempted = 0;
   for (const hour of hours) {
     if (deadline - Date.now() < MIN_HOUR_START_BUDGET_MS) break;
     attempted++;
+    const startedAt = Date.now();
+    let written: Awaited<ReturnType<typeof writeAutoRoutingUsageHour>>;
     try {
-      const startedAt = Date.now();
-      const { rows, taskCoverage } = await writeAutoRoutingUsageHour(hour, {
+      written = await writeAutoRoutingUsageHour(hour, {
         db,
         deadline: Math.min(deadline, startedAt + HOUR_BUDGET_MS),
       });
-      built.push(hour);
-      if (taskCoverage === 'compatible') withoutTaskCoverage.delete(hour);
-      else withoutTaskCoverage.add(hour);
-      logExceptInTest(
-        JSON.stringify({
-          type: 'routing_usage_rollup_hour',
-          hour,
-          rows,
-          taskCoverage,
-          durationMs: Date.now() - startedAt,
-        })
-      );
     } catch (error) {
       const timedOut = isTimedOut(error);
       (timedOut ? overBudget : failed).push(hour);
       failedAt.set(hour, Date.now());
       errorExceptInTest(
-        JSON.stringify({ type: 'routing_usage_rollup_hour_failed', hour, timedOut })
+        JSON.stringify({
+          type: 'routing_usage_rollup_hour_failed',
+          hour,
+          timedOut,
+          durationMs: Date.now() - startedAt,
+        })
       );
+      continue;
     }
+    const { rows, taskCoverage } = written;
+    built.push(hour);
+    if (taskCoverage === 'compatible') withoutTaskCoverage.delete(hour);
+    else withoutTaskCoverage.add(hour);
+    const durationMs = Date.now() - startedAt;
+    const mismatch =
+      readDifferences && taskCoverage === 'mismatch'
+        ? await generalUsageDifference(db, hour, deadline)
+        : null;
+    if (mismatch) mismatches.push(mismatch);
+    logExceptInTest(
+      JSON.stringify({
+        type: 'routing_usage_rollup_hour',
+        hour,
+        rows,
+        taskCoverage,
+        durationMs,
+        ...(mismatch && {
+          requestCountDifference: mismatch.requestCountDifference,
+          costMicrodollarsDifference: mismatch.costMicrodollarsDifference,
+        }),
+      })
+    );
   }
-  return { built, failed, overBudget, failedAt, attempted };
+  return { built, failed, overBudget, failedAt, mismatches, attempted };
 }
 
 /** Builds an explicit backfill range of at most 30 days, newest hour first. */
@@ -598,7 +662,8 @@ export async function buildAutoRoutingUsageHours({
     db,
     inventory.pending,
     deadline,
-    inventory.withoutTaskCoverage
+    inventory.withoutTaskCoverage,
+    { readDifferences: false }
   );
   const remaining = inventory.pending.slice(attempted);
   return {
@@ -623,6 +688,7 @@ export const RETRY_MAX_DELAY_MS = 24 * HOUR_MS;
 // A failure streak is forgotten this long after its retry fell due without another failure.
 export const RETRY_MEMORY_MS = 24 * HOUR_MS;
 const RETRY_READ_BATCH = 50;
+const MAX_LOGGED_GAPS = 20;
 
 const retryStateSchema = z.object({
   failures: z.number().int().positive(),
@@ -744,6 +810,20 @@ async function recordRetries({
   }
 }
 
+// Contiguous [start, end) ranges of `hours`, oldest first.
+function hourRanges(hours: string[]) {
+  const ranges: { start: string; end: string }[] = [];
+  for (const ms of hours.map(hour => Date.parse(hour)).sort((a, b) => a - b)) {
+    const last = ranges.at(-1);
+    if (last && Date.parse(last.end) === ms) {
+      last.end = new Date(ms + HOUR_MS).toISOString();
+    } else {
+      ranges.push({ start: new Date(ms).toISOString(), end: new Date(ms + HOUR_MS).toISOString() });
+    }
+  }
+  return ranges;
+}
+
 export type ScheduledRoutingUsageBuild = {
   window: { start: string; end: string };
   pending: number;
@@ -755,8 +835,10 @@ export type ScheduledRoutingUsageBuild = {
   overBudget: string[];
   deferred: string[];
   remaining: number;
+  mismatches: RoutingUsageMismatch[];
   withoutTaskCoverage: string[];
   retryStateAvailable: boolean;
+  durationMs: number;
 };
 
 /**
@@ -764,6 +846,8 @@ export type ScheduledRoutingUsageBuild = {
  * but never before routing capture began. Builds at most `MAX_SCHEDULED_HOURS` missing or
  * stale settled hours, newest first, within `deadline`. A failed or timed-out hour waits in
  * an expiring Redis key before its next attempt, and older hours keep progressing meanwhile.
+ * Logs one `routing_usage_rollup_run` line with progress, coverage gaps, failures, runtime and
+ * the request count and spend differences of each mismatched hour.
  */
 export async function buildScheduledAutoRoutingUsageHours({
   db,
@@ -796,18 +880,19 @@ export async function buildScheduledAutoRoutingUsageHours({
     inventory.pending,
     now.getTime()
   );
-  const { built, failed, overBudget, failedAt, attempted } = await buildRoutingHours(
+  const { built, failed, overBudget, failedAt, mismatches, attempted } = await buildRoutingHours(
     db,
     selected,
     deadline,
-    inventory.withoutTaskCoverage
+    inventory.withoutTaskCoverage,
+    { readDifferences: true }
   );
   // Retry times share the run's clock, `now`, advanced by the time elapsed until each failure.
   const failureTimes = new Map(
     [...failedAt].map(([hour, at]) => [hour, now.getTime() + (at - runStartedAt)])
   );
   await recordRetries({ failedAt: failureTimes, built, retries });
-  return {
+  const summary: ScheduledRoutingUsageBuild = {
     window: {
       start: new Date(start).toISOString(),
       end: new Date(Math.max(start, end)).toISOString(),
@@ -821,7 +906,33 @@ export async function buildScheduledAutoRoutingUsageHours({
     overBudget,
     deferred,
     remaining: inventory.pending.length - attempted - deferred.length,
+    mismatches,
     withoutTaskCoverage: [...inventory.withoutTaskCoverage].sort(),
     retryStateAvailable,
+    durationMs: Date.now() - runStartedAt,
   };
+  const gaps = hourRanges(inventory.missing);
+  logExceptInTest(
+    JSON.stringify({
+      type: 'routing_usage_rollup_run',
+      windowStart: summary.window.start,
+      windowEnd: summary.window.end,
+      pendingHours: summary.pending,
+      missingHours: summary.missing.length,
+      staleHours: summary.stale.length,
+      coverageGaps: gaps.slice(0, MAX_LOGGED_GAPS),
+      coverageGapCount: gaps.length,
+      selected,
+      built,
+      failed,
+      overBudget,
+      deferred,
+      remainingHours: summary.remaining,
+      mismatches,
+      hoursWithoutTaskCoverage: summary.withoutTaskCoverage.length,
+      retryStateAvailable,
+      durationMs: summary.durationMs,
+    })
+  );
+  return summary;
 }

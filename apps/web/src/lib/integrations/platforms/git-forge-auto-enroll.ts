@@ -8,14 +8,17 @@ import {
   organization_memberships,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { BITBUCKET_CODE_REVIEW_SCOPES, type UtsEnvironment } from '@kilocode/uts-contracts';
+import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, notExists, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getDeferredRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE } from '@/lib/provider-review/bitbucket-authorization';
 import { createGitForgeGrant } from './git-forge-grants';
 import {
   BITBUCKET_WORKSPACE_DISCONNECTING_KEY,

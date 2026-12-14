@@ -19,7 +19,6 @@ import {
 } from '@kilocode/worker-utils/kilo-token-policy';
 
 jest.mock('@/lib/integrations/platforms/github/forge-grant', () => ({
-  GITHUB_USER_TOKEN_SCOPE: 'git-token-service:github-user-access-token',
   resolveGitHubForgeGrant: jest.fn(async () => ({ kind: 'bound', grantId: 'bounded-grant' })),
 }));
 

@@ -1,5 +1,6 @@
 import {
   gatewayCiBotAccountId,
+  INTERNAL_BOT_ORGANIZATION_ROLES,
   isGatewayCiBotAccountId,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   type UtsEnvironment,
@@ -122,7 +123,8 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
         const role = active ? (ciMember ? 'member' : membershipRole) : null;
         const denial = !active
           ? 'account_inactive'
-          : (role !== 'owner' && role !== 'member') || !roleAllowsScopes([input.scope], role)
+          : !INTERNAL_BOT_ORGANIZATION_ROLES.some(allowed => allowed === role) ||
+              !roleAllowsScopes([input.scope], role)
             ? 'membership_denied'
             : null;
         const result: BotTokenResult =

@@ -716,6 +716,55 @@ dynamic:
     expect(await base.hash('production')).not.toBe(await renamed.hash('production'));
   });
 
+  it('moves the policy hash for a limit or tag change, and not for grant list order', async () => {
+    const deploy = (extra: string, maxPerHour: number) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+${extra}    maxActive: 2
+    maxPerHour: ${maxPerHour}
+`;
+    const tagged = (tag: string) =>
+      "    intendedScripts: [web]\n    scriptTags: { web: '" + tag + "' }\n";
+    const base = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('a'.repeat(32)), 12) });
+    const limited = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('a'.repeat(32)), 11) });
+    const retagged = loadPolicies({ 'ci-deploy-x.yaml': deploy(tagged('b'.repeat(32)), 12) });
+    const scripts = loadPolicies({
+      'ci-deploy-x.yaml': deploy('    intendedScripts: [web, o11y]\n', 12),
+    });
+    const reordered = loadPolicies({
+      'ci-deploy-x.yaml': deploy('    intendedScripts: [o11y, web]\n', 12),
+    });
+    // Unlike the deployed-token coverage fingerprint (deploy-token.test.ts), the policy hash
+    // counts limits: a narrower limit is a policy change even at identical coverage.
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      limited.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await limited.hash('production'));
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      retagged.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await retagged.hash('production'));
+    // The snapshot sorts each list, so declaration order alone changes nothing.
+    expect(reordered.snapshot('production')[0]?.dynamic).toEqual(
+      scripts.snapshot('production')[0]?.dynamic
+    );
+    expect(await reordered.hash('production')).toBe(await scripts.hash('production'));
+  });
+
   it('accepts permissionGroupsByScript narrowing the base groups, and moves the policy hash', async () => {
     const deploy = (narrowing: string) => `workload: ci-deploy-x
 environments: [production]

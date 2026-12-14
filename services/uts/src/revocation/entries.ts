@@ -1,8 +1,11 @@
 import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { RevocationListWire } from '@kilocode/uts-contracts';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { revocationKind } from '../db/tables';
+
+export const grantFeedExpiry = sql`now() + interval '20 minutes'`;
 
 type RevocationKind = (typeof revocationKind.enumValues)[number];
 type IdKind = Exclude<RevocationKind, 'subject'>;

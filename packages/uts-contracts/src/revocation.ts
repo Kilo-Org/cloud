@@ -1,3 +1,7 @@
+import {
+  STS_UTS_FEED_REVOCATION_READ,
+  STS_UTS_FEED_WIDGET_READ,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';
@@ -57,9 +61,9 @@ export const UTS_BOOTSTRAP_PATH = '/revocation/bootstrap';
  * verifier sends an STS service token for exactly this audience and scope on every head, list and
  * bootstrap request; STS mints one only for a workload its policy lists.
  */
-export const UTS_FEED_AUDIENCE = 'uts-feed';
-export const UTS_FEED_READ_SCOPE = 'uts-feed:revocation.read';
-export const UTS_FEED_WIDGET_SCOPE = 'uts-feed:widget-revocations.read';
+export const UTS_FEED_AUDIENCE = STS_UTS_FEED_REVOCATION_READ.audience;
+export const UTS_FEED_READ_SCOPE = STS_UTS_FEED_REVOCATION_READ.scope;
+export const UTS_FEED_WIDGET_SCOPE = STS_UTS_FEED_WIDGET_READ.scope;
 
 /**
  * The STS workloads whose tokens the HTTPS feed admits, per environment: the web app (`web`, the

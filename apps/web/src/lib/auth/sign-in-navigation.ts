@@ -1,6 +1,6 @@
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 
-const PRESERVED_SIGN_IN_QUERY_PARAMS = [
+export const PRESERVED_SIGN_IN_QUERY_PARAMS = [
   'source',
   'im_ref',
   '_saasquatch',

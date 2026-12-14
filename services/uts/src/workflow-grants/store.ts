@@ -1,9 +1,13 @@
 import {
+  BITBUCKET_CODE_REVIEW_SCOPES,
+  BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE,
   deriveMigratedGitForgeGrantId,
   isCanonicalGitForgeGrantScopeSet,
   type UtsEnvironment,
   type UtsOrgRole,
-  utsScopeEntry,
+  UTS_SCOPE_PATTERN,
+  UTS_SERVICE_NAME_PATTERN,
+  UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS,
 } from '@kilocode/uts-contracts';
 import { and, eq, sql, type Column, type SQL } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
@@ -25,7 +29,8 @@ import {
   workflowGrants,
   workSources,
 } from '../db/schema';
-import type { FeedEntry } from '../revocation/entries';
+import { roleAllowsScopes } from '../grants/refresh-queries';
+import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
 import {
   handleAccountId,
@@ -178,8 +183,8 @@ export type WorkflowGrantAccess = <Result>(
   work: (store: WorkflowGrantStore) => Promise<Result>
 ) => Promise<Result>;
 
-const workloadName = /^[a-z][a-z0-9-]{0,62}$/;
-const scopeName = /^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/;
+const MAX_STORED_SCOPES = 64;
+const MIN_TOKEN_LIFETIME_SECONDS = 60;
 
 /** How far ahead of this server the Web backfill's `authorized_at` may be. */
 const AUTHORIZED_AT_CLOCK_SKEW_MS = 5 * 60_000;
@@ -195,17 +200,6 @@ function invalidInput(): never {
 
 function audiences(scopes: readonly string[]) {
   return scopes.map(scope => scope.slice(0, scope.indexOf(':')));
-}
-
-function allowsScopes(scopes: readonly string[], role: UtsOrgRole | null) {
-  return scopes.every(scope => {
-    const subjects = utsScopeEntry(scope)?.subjects;
-    return (
-      subjects?.kind !== 'org_member' ||
-      subjects.roles === 'any' ||
-      (role !== null && subjects.roles.includes(role))
-    );
-  });
 }
 
 /**
@@ -228,12 +222,12 @@ export async function admitWorkflowAuthorizer(
   sessionSso?: OrgAuthority | null
 ): Promise<{ outcome: 'admitted'; live: WorkflowAuthorizer } | WorkflowGrantRefusal> {
   if (
-    !workloadName.test(input.purpose) ||
-    !workloadName.test(input.requestingWorkload) ||
+    !UTS_SERVICE_NAME_PATTERN.test(input.purpose) ||
+    !UTS_SERVICE_NAME_PATTERN.test(input.requestingWorkload) ||
     input.scopes.length === 0 ||
-    input.scopes.length > 64 ||
+    input.scopes.length > MAX_STORED_SCOPES ||
     input.scopes.some(
-      (scope, i) => !scopeName.test(scope) || (i > 0 && scope <= input.scopes[i - 1])
+      (scope, i) => !UTS_SCOPE_PATTERN.test(scope) || (i > 0 && scope <= input.scopes[i - 1])
     )
   )
     invalidInput();
@@ -258,10 +252,10 @@ export async function admitWorkflowAuthorizer(
     return { outcome: 'invalid_session' };
   const { orgId, scopes } = input;
   if (orgId === null) {
-    if (!allowsScopes(scopes, null)) return { outcome: 'org_denied' };
+    if (!roleAllowsScopes(scopes, null)) return { outcome: 'org_denied' };
   } else if (
     !orgAuthorityIsMember(authority) ||
-    !allowsScopes(scopes, orgAuthorityRole(authority)) ||
+    !roleAllowsScopes(scopes, orgAuthorityRole(authority)) ||
     !browserSessionSatisfiesOrgSso(authority, live)
   ) {
     return { outcome: 'org_denied' };
@@ -367,7 +361,7 @@ export async function migrateGitForgeGrant(
     if (requirement === 'required') return { outcome: 'sso_required' };
     role = orgAuthorityRole(authority);
   }
-  if (!allowsScopes(scopes, role)) return { outcome: 'org_denied' };
+  if (!roleAllowsScopes(scopes, role)) return { outcome: 'org_denied' };
   // A retirement that ran while no grant row existed left this cancellation tombstone: a delayed
   // or replayed mint must never create the grant the backfill already abandoned. The tombstone
   // names the abandoning account as well as the grant, so a cancellation recorded against another
@@ -474,7 +468,7 @@ export async function revokeWorkflowGrant(tx: UtsDb, grantId: string, accountId?
   if (ended) {
     await tx.execute(sql`
       insert into ${revocations} (kind, subject_id, feed_expires_at)
-      values ('workflow_grant', ${ended.id}, now() + interval '20 minutes')
+      values ('workflow_grant', ${ended.id}, ${grantFeedExpiry})
       on conflict (kind, subject_id) do nothing
     `);
   }
@@ -519,11 +513,11 @@ async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeR
   const orgId = input.organizationId.toLowerCase();
   const scopes = codeReview
     ? [
-        'git-token-service:bitbucket.code-review.pull-request',
-        'git-token-service:bitbucket.code-review.webhooks.delete',
-        'git-token-service:bitbucket.code-review.webhooks.ensure',
+        BITBUCKET_CODE_REVIEW_SCOPES.pullRequest,
+        BITBUCKET_CODE_REVIEW_SCOPES.webhookDelete,
+        BITBUCKET_CODE_REVIEW_SCOPES.webhookEnsure,
       ]
-    : ['git-token-service:bitbucket.workspace-access-token'];
+    : [BITBUCKET_WORKSPACE_ACCESS_TOKEN_SCOPE];
   const g = workflowGrants;
   const [grant] = await tx
     .select({ accountId: g.accountId, status: g.status })
@@ -751,10 +745,10 @@ export function identityStoreWorkflowGrants(
         if (grant?.bound) return { outcome: 'grant_inactive' };
         if (
           !Number.isInteger(lifetimeSeconds) ||
-          lifetimeSeconds < 60 ||
-          lifetimeSeconds > 300 ||
-          !scopeName.test(scope) ||
-          !workloadName.test(workload)
+          lifetimeSeconds < MIN_TOKEN_LIFETIME_SECONDS ||
+          lifetimeSeconds > UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS ||
+          !UTS_SCOPE_PATTERN.test(scope) ||
+          !UTS_SERVICE_NAME_PATTERN.test(workload)
         )
           invalidInput();
         const outcome =
@@ -776,7 +770,7 @@ export function identityStoreWorkflowGrants(
                               connection: grant.ssoConnectionId,
                               organization: grant.ssoOrganizationId,
                             }) ||
-                            !allowsScopes([scope], orgAuthorityRole(authority)))
+                            !roleAllowsScopes([scope], orgAuthorityRole(authority)))
                         ? 'membership_denied'
                         : // A stored proof whose original connection died mints nothing, for
                           // personal grants too. Legacy grants with no stored proof keep

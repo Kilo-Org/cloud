@@ -1,9 +1,18 @@
+import { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH } from '@kilocode/sts-contracts';
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
+import { z } from 'zod';
 import type { UtsConfig } from '../env';
 
 /** Path under the issuer origin that publishes the manager login key set (design 4.2, 5.2). */
-export const MANAGER_AUTH_PATH = '/manager-auth';
-export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
+export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH };
+
+/**
+ * An identity-store login and the UTC time the rotation asked for the secret name it:
+ * `uts_app_a_20261126_030512`. A new request of the same cycle gets a new name.
+ */
+export const RotationSecretNameSchema = z
+  .string()
+  .regex(/^[a-z][a-z0-9_]{0,62}_[0-9]{8}_[0-9]{6}$/);
 
 /** The only folder UTS writes to in the secrets manager (design 5.2). */
 export const IDENTITY_STORE_FOLDER = '/admin/identity-store';

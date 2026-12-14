@@ -3,11 +3,10 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { inferRouterOutputs } from '@trpc/server';
-import { Globe, Info, Laptop, Loader2, Smartphone, Terminal } from 'lucide-react';
+import { Globe, Laptop, Loader2, Smartphone, Terminal } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { toast } from 'sonner';
 
-import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -165,20 +164,9 @@ export function SessionsPageContent({
 
   return (
     <div className="space-y-6">
-      <Alert variant="notice">
-        <Info />
-        <AlertDescription>
-          <span className="font-medium">
-            Showing tracked Kilo app and CLI sessions, and this browser.
-          </span>{' '}
-          Kilo app sessions from the newer mobile sign-in, other browser sessions, and editor
-          sign-ins are not listed yet.
-        </AlertDescription>
-      </Alert>
-
       <Card>
         <CardHeader>
-          <CardTitle>Tracked sessions</CardTitle>
+          <CardTitle>This browser and older app sign-ins</CardTitle>
           {sessionsQuery.isPending || sessionsQuery.isError || accountChanged ? (
             <Skeleton className="h-4 w-56" />
           ) : (
@@ -324,7 +312,8 @@ export function SessionsPageContent({
           </Table>
         </CardContent>
         <CardFooter className="text-muted-foreground border-t border-border p-6">
-          Only sessions signed in to this Kilo account are shown.
+          This list includes this browser and apps that use the older sign-in method. Other browsers
+          are not shown.
         </CardFooter>
       </Card>
 

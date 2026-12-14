@@ -2,6 +2,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_EMAIL_CODE_PATH,
   UTS_EMAIL_LINK_PATH,
+  UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS,
   UTS_EMAIL_START_PATH,
   UTS_SIGNED_IN_PATH,
   UTS_SIGNIN_CHOICE_PARAM,
@@ -134,7 +135,9 @@ async function emailBinderHashes(request: Request): Promise<Uint8Array[]> {
   return await Promise.all(binders.slice(-MAX_EMAIL_BINDERS).map(binder => sha256(binder)));
 }
 
-const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
+const EMAIL_COOKIE_MAX_AGE_SECONDS = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS;
+/** The challenge lifetime in the minutes the message text names. */
+const EMAIL_CHALLENGE_MINUTES = UTS_EMAIL_CHALLENGE_LIFETIME_SECONDS / 60;
 
 /**
  * The code entry. The code's POST redirects to the sign-in's `returnTo`, so the page's
@@ -153,8 +156,8 @@ export function codeEntryPage(
 ) {
   const address = maskedAddress(email);
   const intro = withCode
-    ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work for 10 minutes.`
-    : `We sent a sign-in link to ${address}. It works for 10 minutes.`;
+    ? `We sent a sign-in link and a six-digit code to ${address}. Open the link, or enter the code here. Both work for ${EMAIL_CHALLENGE_MINUTES} minutes.`
+    : `We sent a sign-in link to ${address}. It works for ${EMAIL_CHALLENGE_MINUTES} minutes.`;
   const form = withCode
     ? `<form method="post" action="${UTS_EMAIL_CODE_PATH}" id="email-code-form">
 <input type="hidden" name="email" value="${escapeHtml(email)}">

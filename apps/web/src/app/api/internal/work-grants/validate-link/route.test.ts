@@ -246,7 +246,7 @@ const orgQueued = {
   scope: START,
 };
 
-async function bearer(workload = 'uts', grantedScope = UTS_WORK_GRANT_LINK_SCOPE) {
+async function bearer(workload = 'uts', grantedScope: string = UTS_WORK_GRANT_LINK_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
   return `Bearer ${await new SignJWT({
     client_id: workload,

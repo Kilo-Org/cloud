@@ -1,10 +1,17 @@
-import { KILO_WEB_CLIENT_ID } from '@kilocode/uts-contracts';
+import {
+  KILO_WEB_CLIENT_ID,
+  UTS_BOT_KEY_FLAGGED_GRACE_HOURS,
+  UTS_CREDENTIAL_CREATES_PER_HOUR,
+  UTS_CREDENTIAL_LIVE_LIMIT,
+  UTS_CREDENTIAL_MAX_LIFETIME_DAYS,
+} from '@kilocode/uts-contracts';
 import { and, count, eq, gt, inArray, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { byteaParameter } from '../bff/session-queries';
 import { IdentityStoreError, type UtsDb } from '../db/client';
 import { gatePasses, notices, orgBotKeys, personalAccessTokens, revocations } from '../db/schema';
+import { credentialCreatedKey } from '../notices/store';
 import { StatementFeedEntriesSchema } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
@@ -27,7 +34,7 @@ import type {
 } from './store';
 
 const now = sql`now()`;
-const botLapse = sql`now() - interval '168 hours'`;
+const botLapse = sql`now() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`;
 const pats = personalAccessTokens;
 const keys = orgBotKeys;
 const CreatedRow = z.object({ id: z.uuid(), createdAt: z.string(), expiresAt: z.string() });
@@ -36,7 +43,7 @@ type Action = 'pat_create' | 'bot_key_create' | 'bot_key_keep';
 type GateCheck = 'recent_sign_in' | 'passkey';
 
 function validateLifetime(days: number) {
-  if (!Number.isInteger(days) || days < 1 || days > 365) {
+  if (!Number.isInteger(days) || days < 1 || days > UTS_CREDENTIAL_MAX_LIFETIME_DAYS) {
     throw new IdentityStoreError('permanent', {
       sqlState: '22023',
       table: undefined,
@@ -111,7 +118,8 @@ async function recordCreate(
   const { environment, accountId, orgId, scope, grantId, lifetimeDays, tokenHash } = input;
   const ref = byteaParameter(tokenHash).toString('base64url', 0, 6);
   const expiresAt = new Date(row.expiresAt);
-  const identifier = kind === 'pat' ? { patId: row.id } : { botKeyId: row.id };
+  const key = credentialCreatedKey(kind, row.id);
+  const identifier = key.credential === 'pat' ? { patId: key.patId } : { botKeyId: key.botKeyId };
   const eventId = await writeAuditEvent(tx, {
     environment,
     type: `ai.kilo.uts.${kind}.created`,
@@ -133,11 +141,7 @@ async function recordCreate(
       gateChecks,
     },
   });
-  const details = {
-    credential: kind,
-    ...identifier,
-    ...(kind === 'pat' ? { scope } : { org: orgId }),
-  };
+  const details = { ...key, ...(kind === 'pat' ? { scope } : { org: orgId }) };
   await tx.execute(sql`
     insert into ${notices} (account_id, kind, audit_event_id, details)
     values (${accountId}, 'credential_created', ${eventId}, ${JSON.stringify(details)}::jsonb)
@@ -195,12 +199,12 @@ export async function createPat(
     .select({ size: count() })
     .from(pats)
     .where(and(eq(pats.accountId, accountId), eq(pats.status, 'active'), gt(pats.expiresAt, now)));
-  if (live.size >= 100) return { outcome: 'limit_reached' };
+  if (live.size >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   const [recent] = await tx
     .select({ size: count() })
     .from(pats)
     .where(and(eq(pats.accountId, accountId), gt(pats.createdAt, sql`now() - interval '1 hour'`)));
-  if (recent.size >= 20) return { outcome: 'rate_limited' };
+  if (recent.size >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const gatePassId = await insertPass(tx, accountId, held, 'pat_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${pats} (account_id, org_id, name, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
@@ -268,12 +272,12 @@ export async function createBotKey(
         )
       )
     );
-  if (live.size >= 100) return { outcome: 'limit_reached' };
+  if (live.size >= UTS_CREDENTIAL_LIVE_LIMIT) return { outcome: 'limit_reached' };
   const [recent] = await tx
     .select({ size: count() })
     .from(keys)
     .where(and(eq(keys.orgId, orgId), gt(keys.createdAt, sql`now() - interval '1 hour'`)));
-  if (recent.size >= 20) return { outcome: 'rate_limited' };
+  if (recent.size >= UTS_CREDENTIAL_CREATES_PER_HOUR) return { outcome: 'rate_limited' };
   const gatePassId = await insertPass(tx, accountId, held, 'bot_key_create', checks);
   const { rows } = await tx.execute(sql`
     insert into ${keys} (org_id, name, created_by, token_hash, last_four, scope, audience, gate_pass_id, expires_at)
@@ -484,7 +488,7 @@ export async function keepBotKey(
     .where(
       and(
         eq(keys.id, keyId),
-        sql`${keys.flaggedAt} > clock_timestamp() - interval '168 hours'`,
+        sql`${keys.flaggedAt} > clock_timestamp() - make_interval(hours => ${UTS_BOT_KEY_FLAGGED_GRACE_HOURS})`,
         sql`${keys.expiresAt} > clock_timestamp()`
       )
     )

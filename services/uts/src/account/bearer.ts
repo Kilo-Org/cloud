@@ -13,8 +13,8 @@ import {
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+import { PAT_PREFIX } from '@kilocode/verify/pat-format';
 import type { UtsConfig } from '../env';
-import { PAT_PREFIX } from '../pat/format';
 import { identifyClient } from '../oauth/clients';
 
 /**

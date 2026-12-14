@@ -89,7 +89,17 @@ export function clientMetadataFetchBudget(
     },
   };
 }
-const MAX_CLIENT_ID_LENGTH = 2048;
+
+/**
+ * The bounds `uts.third_party_clients` enforces independently in its checks: the client-id URL
+ * shape and length, the display-name length, and each redirect URI's length. The early
+ * classifier here and the full document parser below share only these limits and the id
+ * pattern; their checks stay separate, and the database checks stay their own copy.
+ */
+export const THIRD_PARTY_CLIENT_ID_MAX_LENGTH = 2048;
+export const THIRD_PARTY_CLIENT_ID_PATTERN = /^https:\/\/[^/?#]+\/[^?#]+$/;
+export const THIRD_PARTY_CLIENT_NAME_MAX_LENGTH = 200;
+export const THIRD_PARTY_REDIRECT_URI_MAX_LENGTH = 2048;
 const MAX_ETAG_LENGTH = 256;
 
 /** Host names of private name spaces, which never name a public client. */
@@ -106,7 +116,7 @@ const DOMAIN_NAME =
  * `https://<host>/<path>` with no query or fragment; this adds the guards above.
  */
 export function clientIdUrlProblem(clientId: string): string | null {
-  if (clientId.length > MAX_CLIENT_ID_LENGTH) return 'too long';
+  if (clientId.length > THIRD_PARTY_CLIENT_ID_MAX_LENGTH) return 'too long';
   let url: URL;
   try {
     url = new URL(clientId);
@@ -192,7 +202,7 @@ const ClientNameSchema = z
   .string()
   .trim()
   .min(1)
-  .max(200)
+  .max(THIRD_PARTY_CLIENT_NAME_MAX_LENGTH)
   .regex(/^[^\p{Cc}\p{Cf}]+$/u);
 
 /**
@@ -205,7 +215,12 @@ export const ClientMetadataSchema = z
     client_id: z.string(),
     client_name: ClientNameSchema,
     redirect_uris: z
-      .array(z.string().max(2048).refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed'))
+      .array(
+        z
+          .string()
+          .max(THIRD_PARTY_REDIRECT_URI_MAX_LENGTH)
+          .refine(isAllowedThirdPartyRedirect, 'redirect URI not allowed')
+      )
       .max(32)
       .default([]),
     token_endpoint_auth_method: z.literal('none').optional(),

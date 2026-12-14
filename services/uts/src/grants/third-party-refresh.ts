@@ -31,6 +31,7 @@ import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { readThirdPartyRefresh, selectTokenScopes } from './refresh-queries';
+import { THIRD_PARTY_REFRESH_IDLE_INTERVAL } from './third-party-family';
 import type {
   RevokeInput,
   RevokeResult,
@@ -248,7 +249,7 @@ export async function refreshThirdParty(
     .set({
       tokenHash: sql`${input.newTokenHash}`,
       issuedAt: sql`now()`,
-      idleExpiresAt: sql`least(now() + interval '30 days', ${grant.expiresAt}::timestamptz)`,
+      idleExpiresAt: sql`least(now() + ${THIRD_PARTY_REFRESH_IDLE_INTERVAL}, ${grant.expiresAt}::timestamptz)`,
     })
     .where(eq(thirdPartyRefreshTokens.familyId, grant.id))
     .returning({ expiresAt: thirdPartyRefreshTokens.idleExpiresAt });

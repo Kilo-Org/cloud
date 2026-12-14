@@ -13,7 +13,11 @@ import { recordBrowserSignIn } from '../notices/sign-in';
 import type { OrgAuthority, SsoAuthority } from '../sso-authority/ports';
 import { proofMatches, ssoAuthorityForDomain } from '../sso-authority/ports';
 import { mailboxDomain } from '../subjects/credential-authority';
-import { subjectNotRevoked } from '../bff/session-queries';
+import {
+  browserSessionAbsoluteInterval,
+  browserSessionIdleInterval,
+  subjectNotRevoked,
+} from '../bff/session-queries';
 import type { AccountRefusal, SignedIn } from './providers/store';
 import type { AuthMethod, NetworkContext } from './store';
 import { claimAccountDeniedAudit } from './rate-store';
@@ -274,7 +278,7 @@ export async function openBrowserSession(
       ${col(b.idleExpiresAt)}, ${col(b.expiresAt)}, ${col(b.userAgent)}, ${col(b.clientIp)},
       ${col(b.asn)}, ${col(b.country)}, ${col(b.city)})
     values (${accountId}, ${tokenHash}, now(), array[${method}::uts.auth_method],
-      now() + interval '14 days', now() + interval '30 days', ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
+      now() + ${browserSessionIdleInterval}, now() + ${browserSessionAbsoluteInterval}, ${userAgent}, ${clientIp}, ${asn}, ${country}, ${city})
     returning ${b.id}, ${b.authTime}
   `);
   await recordBrowserSignIn(tx, {

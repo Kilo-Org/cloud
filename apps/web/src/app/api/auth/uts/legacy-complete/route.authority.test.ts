@@ -51,9 +51,11 @@ import {
 import {
   legacyOAuthAttemptOptions,
   parkLegacyBrowserVerification,
+  recoveryBindingProofHash,
   withLegacyBrowserAttempt,
   workosProvenanceProofHash,
 } from '@/lib/auth/legacy-browser-attempt';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 jest.mock('@/lib/auth/uts-account-import', () => ({
   discardUtsAuthHandoff: jest.fn(),
@@ -225,6 +227,21 @@ beforeEach(() => {
   jest.mocked(scheduleNewSignInCheck).mockResolvedValue(undefined);
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
+  // A park that named the account captured its pepper binding on a sibling receipt;
+  // the default fixture settles against the account's live pepper.
+  jest.mocked(deleteBrowserContinuation).mockImplementation(async (key, bindingHash, generation) =>
+    key === recoveryBindingProofHash(proof.proof_hash)
+      ? {
+          ...proof,
+          proof_hash: key,
+          binding_hash: bindingHash,
+          generation,
+          facts: {
+            pepperBinding: browserSessionPepperBinding(account.web_session_pepper ?? null),
+          },
+        }
+      : undefined
+  );
   jest.mocked(consumeBrowserContinuation).mockResolvedValue(proof);
   jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
   jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
@@ -484,6 +501,15 @@ test('WorkOS completion restores ids from the sibling provenance receipt and sur
       key === provenanceProof ? (siblingPresent ? sibling : undefined) : workosProof
     );
   jest.mocked(deleteBrowserContinuation).mockImplementation(async (key: string) => {
+    if (key === recoveryBindingProofHash(workosProof.proof_hash)) {
+      return {
+        ...workosProof,
+        proof_hash: key,
+        facts: {
+          pepperBinding: browserSessionPepperBinding(account.web_session_pepper ?? null),
+        },
+      };
+    }
     if (key !== provenanceProof || !siblingPresent) return undefined;
     siblingPresent = false;
     return sibling;
@@ -534,6 +560,114 @@ test('WorkOS completion restores ids from the sibling provenance receipt and sur
     organization_id: 'workos-org',
     connection_id: 'conn-123',
   });
+});
+
+test('a parked proof whose pepper rotated before completion is refused without publishing', async () => {
+  // The sibling receipt carries the binding captured at park time; the account's
+  // pepper has since rotated, so settlement must refuse and publish nothing.
+  jest.mocked(deleteBrowserContinuation).mockImplementation(async (key, bindingHash, generation) =>
+    key === recoveryBindingProofHash(proof.proof_hash)
+      ? {
+          ...proof,
+          proof_hash: key,
+          binding_hash: bindingHash,
+          generation,
+          facts: { pepperBinding: browserSessionPepperBinding('parked-pepper') },
+        }
+      : undefined
+  );
+  jest.mocked(findUserById).mockResolvedValue({ ...account, web_session_pepper: 'rotated-pepper' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a parked proof with no sibling recovery receipt is refused without publishing', async () => {
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue(undefined);
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a no-account parked proof whose pepper rotates during settlement is refused before publishing', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValue({ ...proof, user_id: null });
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce({ ...account, web_session_pepper: 'at-proof-read' })
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a named-account parked proof whose pepper rotates during settlement is refused before publishing', async () => {
+  // The park named `account`, so the sibling receipt binding passes the
+  // pre-settlement fresh read (first two reads carry the parked pepper).
+  // Settlement then rotates the pepper: the post-settlement re-read must
+  // refuse and publish nothing, even though settlement itself ran.
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a named-account WorkOS proof whose pepper rotates during settlement is refused before publishing', async () => {
+  const workosProof = workosMainProof({
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+  mockWorkosSettlement(workosProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+  // Existing-account read and the pre-settlement sibling-binding read pass
+  // with the parked pepper; the primary re-read after `processSSOUserLogin`
+  // (the exact row handed to publication) carries the rotated pepper.
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(processSSOUserLogin).toHaveBeenCalledTimes(1);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
 
 test('an unmarked pre-cutover WorkOS continuation is refused fresh_sign_in_required', async () => {
@@ -1049,7 +1183,7 @@ test.each([
       .mocked(storeBrowserContinuation)
       .mockImplementation(async (key, original, init, lifetime = 120) => {
         store.set(key, {
-          proof_hash: key,
+          proof_hash: createHash('sha256').update(key).digest('hex'),
           binding_hash: original.binding_hash,
           generation: original.generation,
           user_id: null,
@@ -1059,6 +1193,15 @@ test.each([
           ...init,
         });
         return true;
+      });
+    jest
+      .mocked(deleteBrowserContinuation)
+      .mockImplementation(async (key, bindingHash, generation, kind) => {
+        const row = store.get(key);
+        if (row?.binding_hash !== bindingHash || row.generation !== generation || row.kind !== kind)
+          return undefined;
+        store.delete(key);
+        return row;
       });
     jest
       .mocked(readBrowserContinuation)
@@ -1074,7 +1217,7 @@ test.each([
         store.delete(key);
         store.set(next, {
           ...row,
-          proof_hash: next,
+          proof_hash: createHash('sha256').update(next).digest('hex'),
           kind: 'legacy_sign_in',
           facts,
           captcha_guid: captcha,

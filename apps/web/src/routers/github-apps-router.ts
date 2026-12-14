@@ -158,6 +158,15 @@ const GITHUB_REFRESH_INSTALLATION_IP_ALLOW_LIST_MESSAGE =
   'The GitHub organization IP allow list blocks Kilo from refreshing this integration. Ask a GitHub organization administrator to review the allow list.';
 
 /**
+ * A locally disconnected association, or one no writer gave a connection role,
+ * cannot be bound to its canonical installation. Refreshing it cannot restore
+ * either state: only a new connection does, so the caller gets that guidance
+ * instead of a failed bind after an unnecessary GitHub request.
+ */
+const GITHUB_REFRESH_INSTALLATION_INACTIVE_MESSAGE =
+  'This GitHub connection is disconnected or incomplete. Reconnect it to restore access, then refresh.';
+
+/**
  * Reads the installation's repositories, answering a listing that passed the
  * adapter's pagination budget as a permanent `PAYLOAD_TOO_LARGE` instead of a
  * generic failure. Every other error is rethrown unchanged.
@@ -990,6 +999,28 @@ export const githubAppsRouter = createTRPCRouter({
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'No GitHub integration found',
+        });
+      }
+      // `bindGitHubIntegrationToCanonicalInstallation` writes only an
+      // association that has a connection role and no local disconnect, and
+      // throws when it matches no row. The read above applies neither
+      // condition, so a page that was loaded before a disconnect, or a legacy
+      // row that no writer completed, would otherwise fail there with an
+      // opaque error after a needless GitHub request and lifecycle write.
+      // Answer the recoverable state here; the bind keeps reporting genuine
+      // invariant violations.
+      const disconnected = integration.github_disconnected_at != null;
+      const connectionRole = integration.github_connection_role;
+      if (disconnected || (connectionRole !== 'workflow' && connectionRole !== 'agent_only')) {
+        logExceptInTest(
+          JSON.stringify({
+            event: 'github.refresh_installation_inactive',
+            reason: disconnected ? 'github_disconnected' : 'github_connection_role_missing',
+          })
+        );
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: GITHUB_REFRESH_INSTALLATION_INACTIVE_MESSAGE,
         });
       }
 

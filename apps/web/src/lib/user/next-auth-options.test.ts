@@ -80,6 +80,7 @@ import {
   getInvitationTokenFromCallbackPath,
   preserveSignInRedirectContext,
 } from '@/lib/user/next-auth-options';
+import { revokeWebSessionById } from '@kilocode/web-shared/lib/web-session-revocation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { createSignInTicket } from '@/lib/auth/passkey';
@@ -94,6 +95,7 @@ import {
   passkey_sign_in_tickets,
   user_auth_provider,
   user_sign_in_contexts,
+  web_session_revoked_sessions,
 } from '@kilocode/db/schema';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -373,6 +375,45 @@ describe('sessionAuthOptions', () => {
     const token = { kiloUserId: 'user-id', version: 3 } as JWT;
     await expect(authOptions.callbacks?.jwt?.({ token } as never)).resolves.toBe(token);
     await expect(sessionAuthOptions.callbacks.jwt({ token } as never)).resolves.toBe(token);
+  });
+
+  test('a revoked webSessionId cannot be renewed by the legacy jwt session read', async () => {
+    const user = await insertTestUser();
+    const webSessionId = `revoked-legacy-${crypto.randomUUID()}`;
+    try {
+      const liveToken = { kiloUserId: user.id, version: 3, webSessionId } as JWT;
+      await expect(authOptions.callbacks?.jwt?.({ token: liveToken } as never)).resolves.toBe(
+        liveToken
+      );
+
+      await revokeWebSessionById(
+        user.id,
+        webSessionId,
+        new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+      );
+
+      // No trigger is the rolling-renewal read: it must throw so NextAuth
+      // clears the cookie instead of re-signing the revoked id with a fresh
+      // exp that would outlive the revocation row.
+      await expect(
+        authOptions.callbacks?.jwt?.({
+          token: { kiloUserId: user.id, version: 3, webSessionId },
+        } as never)
+      ).rejects.toThrow('Web session revoked');
+
+      // A session update (`POST /api/auth/session`) is also a rolling
+      // renewal: it must not resurrect the revoked id either.
+      await expect(
+        authOptions.callbacks?.jwt?.({
+          token: { kiloUserId: user.id, version: 3, webSessionId },
+          trigger: 'update',
+        } as never)
+      ).rejects.toThrow('Web session revoked');
+    } finally {
+      await db
+        .delete(web_session_revoked_sessions)
+        .where(eq(web_session_revoked_sessions.kilo_user_id, user.id));
+    }
   });
 
   test('server reads expose webSessionId and the browser response strips it', async () => {

@@ -70,6 +70,7 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
+import { revokeWebSessionById } from '@kilocode/web-shared/lib/web-session-revocation';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import {
   signTestApiToken,
@@ -1543,6 +1544,46 @@ describe('credential issuance authentication guards', () => {
 
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(401);
+  });
+
+  test('a locally revoked scoped session no longer resolves, another session still does', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    const revokedSessionId = crypto.randomUUID();
+    const liveSessionId = crypto.randomUUID();
+    await revokeWebSessionById(
+      user.id,
+      revokedSessionId,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    );
+
+    await mockBrowserSession(user, { webSessionId: revokedSessionId });
+    const replayed = await getUserFromSessionForCredentialIssuance();
+    expect(replayed.user).toBeNull();
+    expect(replayed.authFailedResponse?.status).toBe(401);
+
+    await mockBrowserSession(user, { webSessionId: liveSessionId });
+    const live = await getUserFromSessionForCredentialIssuance();
+    expect(live.user?.id).toBe(user.id);
+    expect(live.webSessionId).toBe(liveSessionId);
+  });
+
+  test('a locally revoked unscoped session no longer resolves, another session still does', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    const revokedSessionId = crypto.randomUUID();
+    const liveSessionId = crypto.randomUUID();
+    await revokeWebSessionById(
+      user.id,
+      revokedSessionId,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    );
+    await mockBrowserSession(user, { webSessionId: revokedSessionId });
+    const replayed = await getUserFromAuth({ adminOnly: false });
+    expect(replayed.user).toBeNull();
+    expect(replayed.authFailedResponse?.status).toBe(401);
+
+    await mockBrowserSession(user, { webSessionId: liveSessionId });
+    const live = await getUserFromAuth({ adminOnly: false });
+    expect(live.user?.id).toBe(user.id);
   });
 
   test('does not authorize blocked users for credential issuance', async () => {

@@ -12,20 +12,11 @@ import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-util
  * `apps/web/src/lib/organizations/model-allow-list.ts`.
  * Public custom LLMs are covered like any other catalog model, so one is admitted only once the
  * snapshot lists it and the sync has added it, even though it pins its own providers.
- *
- * The `model_allow_list` key was used before, with different semantics, by a feature removed in
- * April 2026, so the list is trusted only when `model_allow_list_version` is
- * `MODEL_ALLOW_LIST_VERSION`.
  */
 
-export const MODEL_ALLOW_LIST_VERSION = 1;
-
-/** The organization's `model_allow_list`, or `undefined` when it is absent or unmarked. */
+/** An empty array is initialized and admits no models on the organization baseline. */
 export function readModelAllowList(settings: OrganizationSettings): readonly string[] | undefined {
-  return settings.model_allow_list_version === MODEL_ALLOW_LIST_VERSION &&
-    Array.isArray(settings.model_allow_list)
-    ? settings.model_allow_list
-    : undefined;
+  return Array.isArray(settings.model_allow_list) ? settings.model_allow_list : undefined;
 }
 
 /**

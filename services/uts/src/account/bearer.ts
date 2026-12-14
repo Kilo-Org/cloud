@@ -8,6 +8,7 @@ import {
   signerOfTokenKid,
   type SignerKeysRead,
   type UtsAccessTokenClaims,
+  type UtsDecisionBinding,
   type UtsPublicJwk,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -53,6 +54,8 @@ export type AccountCaller = {
    * revoked, so a token minted under a key removed in an emergency stops working on this API too.
    */
   kid: string;
+  /** The token's signed approval-decision binding, when it carries one. */
+  decisionBinding?: UtsDecisionBinding;
 };
 
 export type BearerCheck =
@@ -403,6 +406,14 @@ export async function checkAccountBearer(
   }
   return {
     status: 'ok',
-    caller: { accountId: claims.sub, grantId, orgId: claims.org ?? null, kid },
+    caller: {
+      accountId: claims.sub,
+      grantId,
+      orgId: claims.org ?? null,
+      kid,
+      ...(claims.decision_binding === undefined
+        ? {}
+        : { decisionBinding: claims.decision_binding }),
+    },
   };
 }

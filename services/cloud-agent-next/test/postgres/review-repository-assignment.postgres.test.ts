@@ -124,6 +124,9 @@ describe('delegated review repository assignment', () => {
   });
 
   afterAll(async () => {
+    // `db` exists only when beforeAll reached the connection; a setup failure must not be
+    // masked by a TypeError from cleanup.
+    if (!db) return;
     if (assignmentIds.length > 0) {
       await db
         .delete(github_review_repository_assignments)

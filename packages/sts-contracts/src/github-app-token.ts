@@ -34,16 +34,56 @@ export const GITHUB_RELAY_UPSTREAM_HEADER = 'x-kilo-relay-upstream';
 export const GITHUB_RELAY_UPSTREAM_VALUE = 'github';
 
 /**
+ * The GitHub Apps STS may call through `services/github-app-relay`, by the name a policy uses:
+ * the write-capable Kilo Maintainer App and the strictly read-only KWF App. `clientId` is the
+ * App JWT's `iss`; `installationId`, `owner` and `appSlug` pin the relay's allow-list and the
+ * installation reply it validates, so a key for one App can never mint for the other.
+ */
+export const STS_GITHUB_APP_RELAY_INSTALLATIONS = {
+  'kilo-maintainer': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-maintainer',
+    clientId: 'Iv23liaoCOSZgYYc58tR',
+    installationId: 109297838,
+  },
+  'kwf-readonly': {
+    owner: 'Kilo-Org',
+    appSlug: 'kilo-kwf-readonly',
+    clientId: 'Iv23liMlEYSrUC604QEa',
+    installationId: 192631215,
+  },
+} as const;
+
+export type StsGithubAppRelayInstallationName = keyof typeof STS_GITHUB_APP_RELAY_INSTALLATIONS;
+
+export type StsGithubAppRelayInstallation = {
+  name: StsGithubAppRelayInstallationName;
+  owner: string;
+  appSlug: string;
+  clientId: string;
+  installationId: number;
+};
+
+/** The relay installation an App JWT names by its `iss` client id, or null when STS signs for no such App. */
+export function stsGithubAppRelayInstallationByClientId(
+  clientId: string
+): StsGithubAppRelayInstallation | null {
+  for (const [name, installation] of Object.entries(STS_GITHUB_APP_RELAY_INSTALLATIONS)) {
+    if (installation.clientId === clientId) {
+      return { name: name as StsGithubAppRelayInstallationName, ...installation };
+    }
+  }
+  return null;
+}
+
+/**
  * Pinned Kilo Maintainer App identity and relay path prefix used when STS calls GitHub through
  * `services/github-app-relay`.
  */
 export const STS_GITHUB_APP_RELAY = {
   prefix: '/sts-github-app',
-  owner: 'Kilo-Org',
-  appSlug: 'kilo-maintainer',
-  clientId: 'Iv23liaoCOSZgYYc58tR',
-  installationId: 109297838,
   assertionLifetimeSeconds: 600,
+  ...STS_GITHUB_APP_RELAY_INSTALLATIONS['kilo-maintainer'],
 } as const;
 
 /** GitHub repository names: an owner of up to 39 characters and a name of up to 100. */

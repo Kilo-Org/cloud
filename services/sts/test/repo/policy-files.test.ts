@@ -12,7 +12,12 @@ import {
   parsePolicySources,
   policyIdentityDigest,
 } from '../../src/policy/load';
-import { PolicySchema, PolicySnapshotSchema, policyFileProblems } from '../../src/policy/schema';
+import {
+  PolicySchema,
+  PolicySnapshotSchema,
+  githubAppTokenGrants,
+  policyFileProblems,
+} from '../../src/policy/schema';
 import {
   policyFileNames,
   repoRoot,
@@ -154,6 +159,38 @@ describe('policy files', () => {
           forbidden
         );
       }
+    }
+  });
+
+  it('grants kwf-readonly read-only tokens to the KWF workloads on the three installed repositories', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const repositories = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'];
+    const readPermissions: Record<string, string> = {
+      contents: 'read',
+      pull_requests: 'read',
+    };
+    const fixerPermissions: Record<string, string> = {
+      ...readPermissions,
+      checks: 'read',
+      statuses: 'read',
+    };
+    const expected: Record<string, Record<string, string>> = {
+      'kwf-scanner': readPermissions,
+      'kwf-fixer-launcher': fixerPermissions,
+      'kwf-fixer': fixerPermissions,
+    };
+    for (const [workload, permissions] of Object.entries(expected)) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(githubAppTokenGrants(policy), workload).toEqual(
+        repositories.map(repository => ({
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: [repository],
+          permissions,
+          maxPerHour: 30,
+        }))
+      );
     }
   });
 

@@ -2412,22 +2412,28 @@ describe('Bouncer Watch credentials', () => {
 });
 
 describe('the shipped KWF security workload policies', () => {
-  const readOnlyGithubGrants = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(
-    repository => ({
+  const kwfReadonlyGrants = (permissions: Record<string, 'read'>) =>
+    ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
       grant: 'github-app-token',
-      installation: 'kilo-maintainer',
+      installation: 'kwf-readonly',
       repositories: [repository],
-      permissions: { contents: 'read', pull_requests: 'read', checks: 'read' },
+      permissions,
       maxPerHour: 30,
-    })
-  );
+    }));
+  const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' });
+  const fixerGrants = kwfReadonlyGrants({
+    contents: 'read',
+    pull_requests: 'read',
+    checks: 'read',
+    statuses: 'read',
+  });
 
   it.each([
     [
       'kwf-fixer',
       '102614159542622075779',
       ['uts:bot-token.mint'],
-      readOnlyGithubGrants,
+      fixerGrants,
       ['KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
@@ -2441,14 +2447,14 @@ describe('the shipped KWF security workload policies', () => {
       'kwf-fixer-launcher',
       '100757197578204354553',
       [],
-      readOnlyGithubGrants,
+      fixerGrants,
       ['KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
     [
       'kwf-scanner',
       '106644449633204944029',
       ['uts:bot-token.mint'],
-      readOnlyGithubGrants,
+      scannerGrants,
       ['KWF_SLACK_ALERT_WEBHOOK_URL'],
     ],
   ])(

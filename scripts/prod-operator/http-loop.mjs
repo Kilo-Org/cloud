@@ -87,10 +87,14 @@ export function parseHttpLoopCli(argv) {
   const rawArgs = flags['--args-json'] ?? '{}';
   try {
     const parsed = JSON.parse(rawArgs);
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (Array.isArray(parsed) && parsed.length === 0) {
+      // Accept the shared workflow's legacy `[]` default as an empty object.
+      args = {};
+    } else if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
       throw new Error('not object');
+    } else {
+      args = parsed;
     }
-    args = parsed;
   } catch {
     throw new HttpOperatorError('invalid_args_json');
   }
@@ -182,7 +186,7 @@ function validateBatchResponse(body) {
   if (!counts || typeof counts !== 'object' || Array.isArray(counts)) {
     throw new HttpOperatorError('invalid_counts');
   }
-  const safeCounts = {};
+  const safeCounts = Object.create(null);
   for (const [k, v] of Object.entries(counts)) {
     if (!COUNT_KEY_RE.test(k) || typeof v !== 'number' || !Number.isSafeInteger(v) || v < 0) {
       throw new HttpOperatorError('invalid_counts');
@@ -203,12 +207,23 @@ function validateBatchResponse(body) {
   return { nextCursor, counts: safeCounts, retryAfterMs: waitMs };
 }
 
-export async function runHttpOperatorLoop(config, { env = process.env, sleep = delay } = {}) {
+export async function runHttpOperatorLoop(
+  config,
+  { env = process.env, sleep = delay, progress } = {}
+) {
   const scope = config.mode === 'apply' ? 'web:operator.write' : 'web:operator.read';
-  const totals = {};
+  const totals = Object.create(null);
   let cursor = config.cursor;
   let batches = 0;
   let lastCursor = cursor;
+
+  const syncProgress = () => {
+    if (!progress) return;
+    progress.batches = batches;
+    progress.lastCursor = lastCursor;
+    progress.counts = { ...totals };
+  };
+  syncProgress();
 
   for (;;) {
     const oidcJwt = await fetchGitHubOidcToken(config.stsUrl, env);
@@ -245,8 +260,9 @@ export async function runHttpOperatorLoop(config, { env = process.env, sleep = d
       totals[k] = (totals[k] ?? 0) + v;
     }
     lastCursor = parsed.nextCursor;
+    syncProgress();
     process.stdout.write(
-      `prod-operator-http: batch=${batches} nextCursor=${parsed.nextCursor === null ? 'done' : sanitize(parsed.nextCursor)} counts=${JSON.stringify(parsed.counts)}\n`
+      `prod-operator-http: batch=${batches} done=${parsed.nextCursor === null} counts=${JSON.stringify(parsed.counts)}\n`
     );
 
     if (parsed.nextCursor === null) break;
@@ -262,9 +278,10 @@ export async function runHttpOperatorLoop(config, { env = process.env, sleep = d
     mode: config.mode,
     lane: config.lane,
     scope,
+    reason: sanitize(config.reason),
     batches,
     lastCursor,
-    counts: totals,
+    counts: { ...totals },
   };
 }
 
@@ -275,6 +292,7 @@ function writeSummary(summaryFile, summary, env = process.env) {
       `### Production Operator Run (${sanitize(summary.op)})`,
       `- **Status:** ${sanitize(summary.status)}`,
       `- **Mode / Lane:** ${sanitize(summary.mode)} / ${sanitize(summary.lane)}`,
+      `- **Reason:** ${sanitize(summary.reason ?? '')}`,
       `- **Batches:** ${summary.batches}`,
       `- **Counts:** \`${JSON.stringify(summary.counts)}\``,
       '',
@@ -293,8 +311,9 @@ async function main() {
     process.exit(1);
   }
 
+  const progress = { batches: 0, lastCursor: config.cursor, counts: {} };
   try {
-    const summary = await runHttpOperatorLoop(config);
+    const summary = await runHttpOperatorLoop(config, { progress });
     writeSummary(config.summaryFile, summary);
   } catch (error) {
     const code = error instanceof HttpOperatorError ? error.code : 'unexpected_error';
@@ -303,9 +322,11 @@ async function main() {
       op: config.op,
       mode: config.mode,
       lane: config.lane,
+      reason: sanitize(config.reason),
       errorCode: code,
-      batches: 0,
-      counts: {},
+      batches: progress.batches,
+      lastCursor: progress.lastCursor,
+      counts: progress.counts,
     });
     process.stderr.write(`prod-operator-http: failed (${sanitize(code)})\n`);
     process.exit(1);

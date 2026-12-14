@@ -74,10 +74,7 @@ export function createOperatorRouteHandler<TArgsSchema extends z.ZodTypeAny>(
     const authKey = mode === 'apply' ? 'operator_write' : 'operator_read';
     const auth = await authorizeInternalRouteRequest(request, authKey, `operator_${options.op}`);
     if (auth instanceof Response) {
-      return NextResponse.json(
-        { error: 'Unauthorized' },
-        { status: auth.status, headers: NO_STORE_HEADERS }
-      );
+      return auth;
     }
 
     if (mode === 'apply' && !options.allowApply) {

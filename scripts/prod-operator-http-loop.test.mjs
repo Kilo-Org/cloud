@@ -64,6 +64,19 @@ test('parseHttpLoopCli rejects apply on read-only op and mode/lane mismatches', 
       ]),
     err => err instanceof HttpOperatorError && err.code === 'mode_lane_mismatch'
   );
+  const parsed = parseHttpLoopCli([
+    '--op',
+    'health-check',
+    '--mode',
+    'dry-run',
+    '--lane',
+    'read',
+    '--args-json',
+    '[]',
+    '--reason',
+    'default args check',
+  ]);
+  assert.deepEqual(parsed.args, {});
 });
 
 test('runHttpOperatorLoop paginates cursors, mints a fresh STS token per batch, and sums counts', async () => {

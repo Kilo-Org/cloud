@@ -225,6 +225,7 @@ export function createAgentChatFixtureManager(
     loadOlderMessages: async () => undefined,
     trimRetainedHistory: () => undefined,
     updateFetchedAssociatedPr: () => undefined,
+    updateFetchedSessionBranch: () => undefined,
     send: async () => false,
     setRemoteModelOverride: () => undefined,
     setCloudAgentModelOverride: () => undefined,

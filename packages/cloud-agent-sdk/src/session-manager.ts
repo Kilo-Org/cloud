@@ -747,6 +747,14 @@ type SessionManager = {
    */
   updateFetchedAssociatedPr(pr: AssociatedPrData | null): void;
   /**
+   * Merge the branch a live session metadata notification reports into the
+   * current `fetchedSessionData` atom, so an open chat shows the branch the
+   * agent is on rather than the one its snapshot had when it opened. The
+   * notification covers every session the user owns, so a row for another chat
+   * is ignored.
+   */
+  updateFetchedSessionBranch(kiloSessionId: KiloSessionId, branch: string): void;
+  /**
    * Whether the server accepted the prompt, so the transcript owns its text and
    * the caller must not put it back in the composer. A confirmed row under the
    * client message id counts as accepted even when the response was lost: the
@@ -4515,6 +4523,13 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     }
   }
 
+  function updateFetchedSessionBranch(kiloSessionId: KiloSessionId, branch: string): void {
+    const currentFetched = store.get(fetchedSessionDataAtom);
+    if (!currentFetched || currentFetched.kiloSessionId !== kiloSessionId) return;
+    if (currentFetched.gitBranch === branch) return;
+    store.set(fetchedSessionDataAtom, { ...currentFetched, gitBranch: branch });
+  }
+
   async function cancelQueuedMessage(messageId: string): Promise<{ dropped: boolean }> {
     if (!currentSession) return { dropped: false };
     // Delegate to the session: the cloud-agent transport calls the
@@ -4810,6 +4825,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     loadOlderMessages,
     trimRetainedHistory,
     updateFetchedAssociatedPr,
+    updateFetchedSessionBranch,
     send,
     setRemoteModelOverride,
     setCloudAgentModelOverride,

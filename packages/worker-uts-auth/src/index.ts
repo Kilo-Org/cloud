@@ -166,6 +166,14 @@ export type UtsUserGateConfig<Route extends string> = {
   resourceOriginOf?: (environment: UtsEnvironment) => string | null;
   /** The UTS scope registry; the phase 3 registry unless a test passes its own. */
   scopeRegistry?: (scope: string) => UtsRegistryEntry | null;
+  /**
+   * Whether a legacy bearer may still run the route's legacy path in an environment. Absent:
+   * every environment accepts legacy bearers, as before. When it returns false (or the deployment
+   * names no UTS environment, so it cannot return true), a present legacy bearer gets the same
+   * challenged 401 as a refused UTS bearer. A missing bearer never consults it: the route's own
+   * unauthenticated answer stands, and no secret read is forced.
+   */
+  legacyAccept?: (environment: UtsEnvironment) => boolean;
 };
 
 export type UtsUserGate<Route extends string> = {
@@ -511,7 +519,15 @@ export function createUtsUserGate<Route extends string>(
       const family = longLivedCredential
         ? 'uts'
         : userBearerFamily(token, inspection?.header ?? undefined);
-      if (family === 'legacy') return { kind: 'legacy' };
+      if (family === 'legacy') {
+        if (config.legacyAccept !== undefined) {
+          const environment = utsEnvironmentOf(env.environment);
+          if (environment === null || !config.legacyAccept(environment)) {
+            return challenged('legacy_not_accepted', servedMetadataUrl(env));
+          }
+        }
+        return { kind: 'legacy' };
+      }
       const configured = utsConfig(env);
       if ('error' in configured) return misconfigured(configured.error);
       return await verifyUts(

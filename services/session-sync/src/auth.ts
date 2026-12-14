@@ -6,7 +6,9 @@ import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader'
 import { clientGeoContext } from '@kilocode/worker-utils/client-geo';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
+  decodeSessionTranscriptClaims,
   RUNTIME_PROXY_ORIGIN_HEADER,
+  SESSION_TRANSCRIPT_CLAIMS_HEADER,
   SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
   SESSION_TRANSCRIPT_TOKEN_ISSUER,
   SESSION_TRANSCRIPT_TOKEN_SCHEME,
@@ -43,6 +45,7 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
+import { internalReceiver, SESSION_TRANSCRIPT_ROUTE } from './internal';
 import {
   localSessionSyncPolicyQuery,
   readLocalSessionSyncPolicy,
@@ -64,6 +67,9 @@ export type AuthEnv = CloudAgentUploadEnv &
     UTS_FEED?: UtsFeedBinding;
     /** The UTS mint Worker's `TicketRedeemer` entrypoint, which consumes one-use live tickets. */
     UTS_TICKETS?: UtsTicketRedeemerBinding;
+    /** The STS receiver settings `src/internal.ts` reads; the transcript STS arm reads them too. */
+    STS_ENVIRONMENT?: string;
+    STS_RESOURCE_ORIGIN?: string;
   };
 
 /**
@@ -880,6 +886,49 @@ const transcriptClaims = z.object({
   exp: numericDate,
 });
 
+/**
+ * The principal one verified transcript claims payload names, after every bound the legacy
+ * credential carries: the path session, this deployment's environment, the token TTL and a
+ * not-yet-issued `iat`. `expiresChecked` is the legacy arm, whose `jwtVerify` already refused an
+ * expired or over-aged token; the STS arm carries unsigned claims, so it repeats the expiry
+ * bound here (inside the same clock-skew grace `jwtVerify` applies).
+ */
+function transcriptPrincipal(
+  payload: unknown,
+  env: AuthEnv,
+  pathSession: string,
+  expiresChecked: boolean
+) {
+  const claims = transcriptClaims.safeParse(payload);
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    !claims.success ||
+    encodeURIComponent(claims.data.sessionID) !== pathSession ||
+    claims.data.env !== env.ENVIRONMENT ||
+    claims.data.iat > now + AUTH_CLOCK_SKEW_SECONDS ||
+    claims.data.exp - claims.data.iat > SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS ||
+    (!expiresChecked && claims.data.exp <= now - AUTH_CLOCK_SKEW_SECONDS)
+  ) {
+    return invalidCredential('The session transcript credential is invalid or expired');
+  }
+
+  const { sub, organizationID } = claims.data;
+  const principal = principalSchema.safeParse({
+    userID: sub,
+    tenant: organizationID
+      ? { type: 'organization', id: organizationID }
+      : { type: 'user', id: sub },
+  });
+  return principal.success ? principal.data : invalidCredential();
+}
+
+/**
+ * A transcript read carries one of two credentials: the legacy `SessionTranscript <HS256 JWT>`
+ * signed with the shared `NEXTAUTH_SECRET`, or an STS `Bearer` service token of the
+ * `session-ingest` workload (`session-sync:transcript.read`) beside the claims header. The
+ * claims header is the STS arm's marker: a `Bearer` without it is a human credential for the
+ * next check, never a transcript read. Both arms run the same claims bounds.
+ */
 export async function authorizeTranscript(
   request: Request,
   env: AuthEnv,
@@ -887,12 +936,34 @@ export async function authorizeTranscript(
 ) {
   const prefix = `${SESSION_TRANSCRIPT_TOKEN_SCHEME} `;
   const authorization = request.headers.get('Authorization');
-  if (!authorization?.startsWith(prefix)) return undefined;
+  const claimsHeader = request.headers.get(SESSION_TRANSCRIPT_CLAIMS_HEADER);
+  const legacy = authorization?.startsWith(prefix) === true;
+  if (!legacy && claimsHeader === null) return undefined;
 
   const path = new URL(request.url).pathname;
   const match = /^\/v1\/sessions\/([^/]+)(?:\/entities|\/blobs\/[a-f0-9]{64})?$/.exec(path);
   if (request.method !== 'GET' || !match) {
     return failure(403, 'transcript_read_only', 'Transcript credentials permit session reads only');
+  }
+  const pathSession = match[1];
+  if (pathSession === undefined) return invalidCredential();
+
+  if (!legacy) {
+    // A claims header without an STS bearer proves nothing: refuse it here instead of letting a
+    // later credential check answer for a header it never reads.
+    if (!authorization?.startsWith('Bearer ')) {
+      return invalidCredential('The session transcript credential is invalid or expired');
+    }
+    const refusal = await internalReceiver.admitSts(request, env, SESSION_TRANSCRIPT_ROUTE, {
+      waitUntil: ctx === undefined ? () => {} : promise => ctx.waitUntil(Promise.resolve(promise)),
+    });
+    if (refusal !== null) return refusal;
+    return transcriptPrincipal(
+      claimsHeader === null ? null : decodeSessionTranscriptClaims(claimsHeader),
+      env,
+      pathSession,
+      false
+    );
   }
 
   let secret: string;
@@ -915,23 +986,5 @@ export async function authorizeTranscript(
       clockTolerance: AUTH_CLOCK_SKEW_SECONDS,
     }
   ).catch(() => undefined);
-  const claims = transcriptClaims.safeParse(verified?.payload);
-  if (
-    !claims.success ||
-    encodeURIComponent(claims.data.sessionID) !== match[1] ||
-    claims.data.env !== env.ENVIRONMENT ||
-    claims.data.iat > Math.floor(Date.now() / 1000) + AUTH_CLOCK_SKEW_SECONDS ||
-    claims.data.exp - claims.data.iat > SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS
-  ) {
-    return invalidCredential('The session transcript credential is invalid or expired');
-  }
-
-  const { sub, organizationID } = claims.data;
-  const principal = principalSchema.safeParse({
-    userID: sub,
-    tenant: organizationID
-      ? { type: 'organization', id: organizationID }
-      : { type: 'user', id: sub },
-  });
-  return principal.success ? principal.data : invalidCredential();
+  return transcriptPrincipal(verified?.payload, env, pathSession, true);
 }

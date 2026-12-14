@@ -558,6 +558,13 @@ export const STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE = stsScope(
 export const STS_SESSION_SYNC_SUMMARIES_READ = stsScope('session-sync', 'summaries.read');
 
 /**
+ * Session Ingest reads one hosted session's transcript from Session Sync (`GET
+ * /v1/sessions/:id[/entities|/blobs/:hash]`) for a public share, beside the structured claims
+ * header Session Sync bounds-checks. Only the `session-ingest` workload may send it.
+ */
+export const STS_SESSION_SYNC_TRANSCRIPT_READ = stsScope('session-sync', 'transcript.read');
+
+/**
  * The web app calls the Notifications Worker's web-called `/internal/*` routes. Only the `web`
  * workload may send it.
  */
@@ -1011,6 +1018,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_SESSION_SYNC_INTERNAL_CALL,
   STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
   STS_SESSION_SYNC_SUMMARIES_READ,
+  STS_SESSION_SYNC_TRANSCRIPT_READ,
   STS_NOTIFICATIONS_INTERNAL_CALL,
   STS_NOTIFICATIONS_LOW_BALANCE_DISPATCH,
   STS_KILO_CHAT_MESSAGES_POST_AS_USER,

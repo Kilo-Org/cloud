@@ -2934,7 +2934,8 @@
     ],
     "scopes": [
       "session-sync:hosted-lifecycle.write",
-      "session-sync:summaries.read"
+      "session-sync:summaries.read",
+      "session-sync:transcript.read"
     ]
   },
   "session-sync.yaml": {

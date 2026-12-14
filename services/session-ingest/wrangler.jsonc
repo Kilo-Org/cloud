@@ -43,6 +43,9 @@
     // and refuse the shared secret. Roll back by restoring `legacy-and-sts`.
     "SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT": "sts-only",
     "SESSION_INGEST_LIVE_ROSTER": "on",
+    // Transcript reads keep the legacy SessionTranscript credential in the expand phase;
+    // Session Sync already dual-accepts, so the cutover is flipping this to "sts".
+    "TRANSCRIPT_AUTH": "legacy",
   },
   "observability": {
     "enabled": true,

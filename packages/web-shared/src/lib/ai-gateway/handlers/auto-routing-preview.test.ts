@@ -13,8 +13,6 @@ import {
   AutoRoutingPreviewResponseSchema,
   type AutoRoutingPreviewResponse,
 } from '@kilocode/auto-routing-contracts';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { gatewayAccountRateLimitRejection } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { startBouncerDecide } from '@kilocode/web-shared/lib/bouncer/inference';
 
@@ -32,10 +30,6 @@ jest.mock('@kilocode/web-shared/lib/bouncer/inference', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ readDb: {} }));
 jest.mock('@kilocode/web-shared/lib/redis', () => ({ getDeferredRedisClient: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/organization-features'),
-  getRuntimeOrganizationFeatures: jest.fn(),
-}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-routing-decision', () => ({
   fetchAutoRoutingPreview: jest.fn(),
 }));
@@ -66,7 +60,6 @@ const getUnavailable = jest.mocked(getConfiguredUnavailableModelIdSet);
 const getTable = jest.mocked(getCachedRoutingTable);
 const getAccount = jest.mocked(getBalanceAndOrgSettings);
 const getRedis = jest.mocked(getDeferredRedisClient);
-const orgFeatures = jest.mocked(getRuntimeOrganizationFeatures);
 const resolveModel = jest.mocked(resolveOpenRouterModelAlias);
 const exec = jest.fn();
 const expire = jest.fn(() => ({ exec }));
@@ -163,7 +156,6 @@ beforeEach(() => {
   deniedForMember.mockResolvedValue([]);
   getUnavailable.mockResolvedValue(new Set());
   getAccount.mockResolvedValue({ balance: 10_000 });
-  orgFeatures.mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
   getTable.mockResolvedValue(null);
   resolveModel.mockImplementation(async id => id);
   getRedis.mockResolvedValue({ multi: () => ({ incr }) } as unknown as Awaited<
@@ -515,13 +507,9 @@ test.each(['alias', 'policy'] as const)(
 );
 
 test.each([{ disable_openrouter: true }, { data_region: 'eu' }] as const)(
-  'rejects the classifier transport under org settings %o before worker or paid work',
+  'rejects the classifier transport under enterprise org settings %o before worker or paid work',
   async settings => {
     authorize(organizationId);
-    orgFeatures.mockResolvedValue({
-      ...DEFAULT_ORGANIZATION_FEATURES,
-      gateway_settings: [organizationId],
-    });
     getAccount.mockResolvedValue({ balance: 10_000, plan: 'enterprise', settings });
     getTable.mockResolvedValue(policyTable);
 

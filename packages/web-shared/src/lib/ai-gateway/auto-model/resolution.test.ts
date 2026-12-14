@@ -60,7 +60,6 @@ import type * as CustomRouters from '@kilocode/web-shared/lib/ai-gateway/custom-
 import { PRIMARY_DEFAULT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/models';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import type { User } from '@kilocode/db';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 const { resolveAutoModel, applyResolvedAutoModel, applyResolvedModel } =
   jest.requireActual<typeof AutoModelResolution>('./resolution');
@@ -684,32 +683,6 @@ describe('resolveAutoModel — kilo-auto/frontier branch', () => {
 
     expect(result).toEqual({ kind: 'auto_routing_unavailable' });
   });
-
-  it.each([
-    ['efficient', KILO_AUTO_EFFICIENT_MODEL.id],
-    ['frontier', KILO_AUTO_FRONTIER_MODEL.id],
-  ] as const)(
-    'rethrows OrganizationFeaturesUnavailableError for %s so resolveModel answers 503',
-    async (tier, modelId) => {
-      const failing = async () => {
-        throw new OrganizationFeaturesUnavailableError();
-      };
-      await expect(
-        resolveAutoModel(
-          {
-            ...baseParams,
-            model: modelId,
-            apiKind: 'chat_completions',
-            ...(tier === 'efficient'
-              ? { efficientDecision: failing }
-              : { frontierDecision: failing }),
-          },
-          nullUserPromise,
-          zeroBalancePromise
-        )
-      ).rejects.toBeInstanceOf(OrganizationFeaturesUnavailableError);
-    }
-  );
 
   it('keeps efficient routing independent of a supplied frontier decision', async () => {
     const frontierDecision = jest.fn(async () => sampleDecision);

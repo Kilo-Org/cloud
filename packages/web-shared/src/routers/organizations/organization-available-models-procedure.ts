@@ -1,7 +1,5 @@
 import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
-import { TRPCError } from '@trpc/server';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import * as z from 'zod';
 import {
   ORGANIZATION_MODEL_AUDIENCES,
@@ -100,15 +98,6 @@ export function createListAvailableModelsProcedure(
         scopeProvidersToMember: input.scopeProvidersToMember,
         headersList: ctx.headersList,
         fromDb: ctx.fromDb,
-      }).catch((error: unknown) => {
-        if (error instanceof OrganizationFeaturesUnavailableError) {
-          throw new TRPCError({
-            code: 'SERVICE_UNAVAILABLE',
-            cause: error,
-            message: error.message,
-          });
-        }
-        throw error;
       });
     });
 }

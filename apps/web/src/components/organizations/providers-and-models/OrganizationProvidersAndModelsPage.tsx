@@ -105,12 +105,14 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const trpc = useTRPC();
-  const { data: gatewaySettings } = useQuery(
+  const isEnterprise = organizationData?.plan === 'enterprise';
+  const { data: settings } = useQuery(
     trpc.organizations.settings.getGatewaySettings.queryOptions(
       { organizationId },
-      { enabled: organizationData?.plan === 'enterprise' }
+      { enabled: isEnterprise }
     )
   );
+  const gatewaySettings = settings?.available ? settings : undefined;
   const { data: kiloByokOnlyProviderRules } = useQuery(
     trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
@@ -121,9 +123,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         : NO_KILO_BYOK_ONLY_OFFERINGS,
     [kiloByokOnlyProviderRules]
   );
-  // The tab holds policies for every enterprise organization; `available` only adds the
-  // gateway routing policies to it.
-  const showGatewayAvailability = gatewaySettings?.available === true;
+  const showGatewayAvailability = gatewaySettings !== undefined;
   const {
     models: openRouterModels,
     providers: openRouterProviders,
@@ -490,7 +490,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     return null;
   }
 
-  if (organizationData.plan !== 'enterprise') {
+  if (!isEnterprise) {
     return (
       <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
         <div className="flex w-full flex-col gap-y-8">

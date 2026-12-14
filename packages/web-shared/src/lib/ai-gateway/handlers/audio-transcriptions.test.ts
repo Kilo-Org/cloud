@@ -28,8 +28,6 @@ import {
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
 import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
@@ -77,12 +75,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server', () => (
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
   isGatewayAccountRateLimited: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/ai-gateway/organization-features'
-  ),
-  getRuntimeOrganizationFeatures: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -212,12 +204,6 @@ function makeUpstreamResponse(body: unknown, status = 200) {
   });
 }
 
-function enableGatewaySettings() {
-  jest
-    .mocked(getRuntimeOrganizationFeatures)
-    .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-123'] });
-}
-
 async function transcribe(headers: Record<string, string> = {}) {
   const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
   return await handleAudioTranscriptionsRequest(
@@ -238,7 +224,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     globalThis.fetch = mockedFetch;
     mockedIsFreeModel.mockResolvedValue(false);
     mockedIsAutoTopUpInFlight.mockResolvedValue(false);
-    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     storeKeys();
     jest.mocked(countAndStoreTranscriptionUsage).mockReturnValue({
       // Metrics are mocked, so the parsed stats are only what the archive reads.
@@ -327,10 +312,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: { disable_openrouter: true } satisfies OrganizationSettings,
       plan: 'enterprise',
     });
-    jest
-      .mocked(getRuntimeOrganizationFeatures)
-      .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-123'] });
-
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
     const response = await handleAudioTranscriptionsRequest(
       makeRequest({
@@ -355,8 +336,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: { data_region: 'eu' } satisfies OrganizationSettings,
       plan: 'enterprise',
     });
-    enableGatewaySettings();
-
     const response = await transcribe();
 
     expect(response.status).toBe(404);
@@ -374,7 +353,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: { disable_openrouter: true, data_region: 'eu' } satisfies OrganizationSettings,
       plan: 'teams',
     });
-    enableGatewaySettings();
     mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
     const response = await transcribe();
@@ -465,7 +443,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
         settings: { disable_openrouter: true } satisfies OrganizationSettings,
         plan: 'enterprise',
       });
-      enableGatewaySettings();
       storeKeys({ providerId: 'openrouter', isEnabled: true });
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
@@ -483,7 +460,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
         settings: { data_region: 'eu' } satisfies OrganizationSettings,
         plan: 'enterprise',
       });
-      enableGatewaySettings();
       storeKeys({ providerId: 'openrouter', isEnabled: true });
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
@@ -508,7 +484,6 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
           } satisfies OrganizationSettings,
           plan: 'enterprise',
         });
-        enableGatewaySettings();
         storeKeys({ providerId: 'openrouter', isEnabled: false });
 
         const response = await transcribe();

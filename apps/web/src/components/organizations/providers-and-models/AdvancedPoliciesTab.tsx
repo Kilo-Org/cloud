@@ -89,14 +89,12 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
         </CardContent>
       </Card>
 
-      {settings.available && (
-        <GatewayPoliciesCard
-          id={id}
-          settings={settings}
-          disabled={!canEdit || mutation.isPending}
-          onChange={input => mutation.mutate({ organizationId, ...input })}
-        />
-      )}
+      <GatewayPoliciesCard
+        id={id}
+        settings={settings}
+        disabled={!canEdit || mutation.isPending}
+        onChange={input => mutation.mutate({ organizationId, ...input })}
+      />
 
       {!canEdit && (
         <p className="text-muted-foreground text-sm">

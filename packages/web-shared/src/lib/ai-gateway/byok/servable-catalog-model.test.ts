@@ -5,7 +5,11 @@ import {
   isValidOpenRouterModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { isValidVercelModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
-import { isByokServableCatalogModelId, isKiloCatalogModelId } from './servable-catalog-model';
+import {
+  isByokServableCatalogModelId,
+  isKiloCatalogModelId,
+  lookupByokCatalogModel,
+} from './servable-catalog-model';
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   isValidOpenRouterModelId: jest.fn(),
@@ -41,7 +45,17 @@ describe('isKiloCatalogModelId', () => {
   test('admits no Vercel-only id while the Vercel model list is unavailable', async () => {
     jest.mocked(getVercelLanguageModelIdsFromDatabase).mockResolvedValue(new Set());
     await expect(isKiloCatalogModelId('vendor/vercel-only')).resolves.toBe(false);
+    await expect(lookupByokCatalogModel('vendor/vercel-only')).resolves.toBeNull();
     expect(isValidVercelModelId).not.toHaveBeenCalled();
+  });
+
+  test('an empty OpenRouter catalog cannot verify membership without a Vercel listing', async () => {
+    jest.mocked(isValidOpenRouterModelId).mockImplementation(async (_id, unavailable) => {
+      unavailable?.();
+      return true;
+    });
+    await expect(lookupByokCatalogModel('vendor/unknown')).resolves.toBeNull();
+    await expect(lookupByokCatalogModel('vendor/vercel-only')).resolves.toBe(true);
   });
 });
 

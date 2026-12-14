@@ -91,14 +91,21 @@ export async function resolveVercelModelId(modelId: string): Promise<{
   vercelModelId: string;
   overrides: VercelModelIdOverrides;
   overridesUnavailable: boolean;
+  aliasUnavailable: boolean;
 }> {
+  let aliasUnavailable = false;
   const [resolvedModelId, { value: overrides, coldDefault }] = await Promise.all([
-    modelId.startsWith('~') ? resolveOpenRouterModelAlias(modelId) : modelId,
+    modelId.startsWith('~')
+      ? resolveOpenRouterModelAlias(modelId, () => {
+          aliasUnavailable = true;
+        })
+      : modelId,
     readCachedWithSource(getVercelModelIdOverrides),
   ]);
   return {
     vercelModelId: mapResolvedModelIdToVercel(resolvedModelId, overrides),
     overrides,
     overridesUnavailable: coldDefault,
+    aliasUnavailable,
   };
 }

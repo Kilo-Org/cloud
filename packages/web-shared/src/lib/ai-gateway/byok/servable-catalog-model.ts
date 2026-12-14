@@ -14,19 +14,16 @@ export async function isKiloCatalogModelId(modelId: string): Promise<boolean> {
   return (await lookupKiloCatalogModel(modelId)) === true;
 }
 
-/** Null means a listed model has no usable endpoint metadata and no other verified listing. */
+/** Null means neither gateway confirmed the listing and at least one catalog is incomplete. */
 async function lookupKiloCatalogModel(modelId: string): Promise<boolean | null> {
   let incomplete = false;
-  if (
-    await isValidOpenRouterModelId(modelId, () => {
-      incomplete = true;
-    })
-  )
-    return true;
-  const vercel =
-    (await getVercelLanguageModelIdsFromDatabase()).size > 0 &&
-    (await isValidVercelModelId(modelId));
-  return incomplete && !vercel ? null : vercel;
+  const openRouter = await isValidOpenRouterModelId(modelId, () => {
+    incomplete = true;
+  });
+  if (openRouter && !incomplete) return true;
+  if ((await getVercelLanguageModelIdsFromDatabase()).size === 0) return null;
+  if (await isValidVercelModelId(modelId)) return true;
+  return incomplete ? null : false;
 }
 
 /**

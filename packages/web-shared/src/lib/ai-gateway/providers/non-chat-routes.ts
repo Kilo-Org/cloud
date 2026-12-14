@@ -143,12 +143,13 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
   let vercelServesModel: Promise<boolean> | undefined;
   const servesOnVercel = () =>
     (vercelServesModel ??= isVercelNonChatModel(requestedModel, modelType));
-  const reasons: ByokUnservableReason[] = [];
+  const reasons: Extract<ByokUnservableReason, { route: 'byok-key' }>[] = [];
   let firstError: { error: unknown } | undefined;
 
   if (!isAnonymousContext(user)) {
+    const includeGatewayKeys = await isGatewayUserByokEligibleModel(requestedModel);
     const { allowed, unavailable } = await getAllowedGatewayRoutedByokProviders(requestedModel, {
-      includeGatewayKeys: await isGatewayUserByokEligibleModel(requestedModel),
+      includeGatewayKeys,
       getAllowedProviders: async () => input.allowedProviders,
     });
     if (allowed.length > 0 || unavailable.length > 0) {
@@ -211,16 +212,27 @@ export async function resolveEmbeddingOrDecisionRoute(input: {
           });
         }
       }
-      const uncertain = input.aliasUnavailable
-        ? possibleVercelKeys(requestedModel, input.allowedProviders)
-        : unavailable;
+      const uncertain =
+        input.aliasUnavailable && includeGatewayKeys
+          ? possibleVercelKeys(requestedModel, input.allowedProviders)
+          : unavailable;
       for (const key of enabledKeys) {
-        if (!uncertain.includes(key.providerId)) continue;
+        if (
+          !uncertain.includes(key.providerId) ||
+          reasons.some(reason => reason.provider_id === key.providerId)
+        ) {
+          continue;
+        }
         reasons.push({
           route: 'byok-key',
           provider_id: key.providerId,
           reason: 'metadata-unavailable',
         });
+      }
+      // Provider keys are decrypted as a group. Restore owner priority for the error we report.
+      if (reasons.length > 1) {
+        const order = enabledKeys.map(key => key.providerId);
+        reasons.sort((a, b) => order.indexOf(a.provider_id) - order.indexOf(b.provider_id));
       }
     }
   }

@@ -1542,8 +1542,15 @@ export async function getEmbeddingProvider(
   | ByokKeysUnreadable
   | NonChatKiloCreditsFallbackRefused
 > {
+  let aliasUnavailable = false;
+  if (requestedModel.startsWith('~')) {
+    await resolveOpenRouterModelAlias(requestedModel, () => {
+      aliasUnavailable = true;
+    });
+  }
   const route = await resolveEmbeddingOrDecisionRoute({
     requestedModel,
+    aliasUnavailable,
     modelType: 'embedding',
     user,
     organizationId,

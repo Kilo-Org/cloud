@@ -548,12 +548,36 @@ describe('gateway model metadata readers', () => {
       .spyOn(getLatestAliasTargets, 'getWithSource')
       .mockResolvedValue({ value: new Map(), coldDefault: true });
     const unavailable = jest.fn();
+    await storeVercelModels([textModel('vendor/new')]);
+    await expect(getModelInferenceUserByokProviders(alias)).resolves.toBeNull();
     await resolveOpenRouterModelAlias(alias, unavailable);
     await resolveOpenRouterModelAlias('vendor/new', unavailable);
     expect(unavailable).toHaveBeenCalledTimes(1);
     readPins.mockRestore();
     await expect(resolveOpenRouterModelAlias(alias, unavailable)).resolves.toBe('vendor/new');
     expect(unavailable).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers the pinned model even if the live target had no stored endpoints', async () => {
+    const alias = '~vendor/partial-latest';
+    const old = textModel('vendor/old');
+    const live = textModel('vendor/never-cached');
+    const entry = { ...textModel(alias), alias_target: { slug: live.id } };
+    await storeRows([
+      listRow(openRouterGatewayModelsSource.url, [entry, old, live, ...fillerModels]),
+      ...endpointsRows(OPENROUTER, [entry, old, ...fillerModels]),
+    ]);
+    const pins = jest
+      .spyOn(getLatestAliasTargets, 'getWithSource')
+      .mockResolvedValue({ value: new Map(), coldDefault: true });
+    await expect(resolveOpenRouterModelAlias(alias)).resolves.toBe(alias);
+    pins.mockResolvedValue({
+      value: new Map([[alias, { alias, target: old.id }]]),
+      coldDefault: false,
+    });
+    const unavailable = jest.fn();
+    await expect(resolveOpenRouterModelAlias(alias, unavailable)).resolves.toBe(old.id);
+    expect(unavailable).not.toHaveBeenCalled();
   });
 
   it('reads the database once per cache window', async () => {
@@ -737,7 +761,9 @@ describe('isValidOpenRouterModelId', () => {
   });
 
   it('fails open when the database has no model ids', async () => {
-    await expect(isValidOpenRouterModelId('not-a-real-model')).resolves.toBe(true);
+    const unavailable = jest.fn();
+    await expect(isValidOpenRouterModelId('not-a-real-model', unavailable)).resolves.toBe(true);
+    expect(unavailable).toHaveBeenCalledTimes(1);
   });
 
   it('warns once per empty-metadata window', async () => {

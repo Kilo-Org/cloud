@@ -31,7 +31,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   isValidOpenRouterModelId: jest.fn(),
   resolveOpenRouterModelAlias: jest.fn(),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
-  getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set()),
+  getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(['vendor/other'])),
+}));
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
+  isValidVercelModelId: async () => false,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/model-settings', () => ({
   getAiSdkProvider: jest.fn(),

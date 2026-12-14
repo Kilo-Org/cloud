@@ -120,7 +120,7 @@ export async function resolveOpenRouterModelAlias(
 
   const models = await getOpenRouterModelsMetadataFromDatabase();
   const target = getOpenRouterAliasTarget(models, modelId);
-  if (target && missingAliasPins.has(models)) {
+  if (missingAliasPins.has(models) && (target || missingGatewayEndpoints(models, modelId))) {
     // Retry after the pins cache's own backoff, not the longer gateway catalog TTL.
     const pins = await readCachedWithSource(getLatestAliasTargets);
     if (pins.coldDefault) onUnavailable?.();
@@ -320,6 +320,8 @@ export async function isValidOpenRouterModelId(
 ): Promise<boolean> {
   const openRouterModelIds = await getOpenRouterChatModelIdsFromDatabase();
   if (openRouterModelIds.size === 0) {
+    // Admission can let OpenRouter validate the id, but this is not proof of catalog membership.
+    onUnavailable?.();
     if (warnedMissingOpenRouterModelMetadataFor !== openRouterModelIds) {
       warnedMissingOpenRouterModelMetadataFor = openRouterModelIds;
       warnExceptInTest(

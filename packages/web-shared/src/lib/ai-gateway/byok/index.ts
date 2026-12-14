@@ -38,6 +38,7 @@ import {
   getVercelLanguageModelIdsFromDatabase,
   getVercelModelsMetadataFromDatabase,
   missingGatewayEndpoints,
+  resolveOpenRouterModelAlias,
   isValidOpenRouterModelId,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
@@ -82,7 +83,8 @@ function deriveModelInferenceUserByokProviders(
  * separately.
  */
 export async function isGatewayUserByokEligibleModel(modelId: string): Promise<boolean> {
-  return !(await isKiloFundedModel(modelId));
+  const target = modelId.startsWith('~') ? await resolveOpenRouterModelAlias(modelId) : modelId;
+  return !(await isKiloFundedModel(target));
 }
 
 export async function getModelGatewayUserByokProviders(
@@ -118,8 +120,10 @@ async function lookupInferenceUserByokProviders(
 ): Promise<UserByokProviderId[] | null> {
   const metadata = await getVercelModelMetadata(caller);
   if (!metadata) return null;
-  const { vercelModelId, overridesUnavailable } = await resolveVercelModelId(modelId);
-  if (overridesUnavailable || missingGatewayEndpoints(metadata, vercelModelId)) return null;
+  const { vercelModelId, overridesUnavailable, aliasUnavailable } =
+    await resolveVercelModelId(modelId);
+  if (aliasUnavailable || overridesUnavailable || missingGatewayEndpoints(metadata, vercelModelId))
+    return null;
   return deriveModelInferenceUserByokProviders(modelId, metadata, vercelModelId);
 }
 
@@ -154,7 +158,8 @@ function hasGatewayKey(providerIds: readonly UserByokProviderId[]): boolean {
  * Returns every user BYOK provider whose key can serve `modelId`: first the
  * inference providers routed through Vercel, then the gateway keys in order of
  * preference. With `enabledProviderIds`, skips the catalog lookups that cannot
- * match an enabled key.
+ * match an enabled key. This discovery helper omits unverified inference providers. Billing
+ * decisions must use the nullable lookup above, not this list, to determine coverage.
  */
 export async function getModelUserByokProviders(
   modelId: string,
@@ -522,7 +527,8 @@ const NO_ALLOWED_PROVIDERS: ReadonlySet<string> = new Set();
  * any key for an id a custom LLM owns, which `getProvider` serves first. Catalog-mode direct BYOK
  * keys are decided per provider instead (see `getAllowedDirectByokCatalogModelIds`).
  * Catalog passes call this once per model, so it writes no per-model record of its own; the shared
- * metadata lookup still reports a missing Vercel metadata.
+ * metadata lookup still reports missing Vercel metadata. Unknown coverage cannot grant access;
+ * false here does not authorize a switch to Kilo credits.
  *
  * This guard follows the route plan, which excludes only the auto-small fallback because that is the
  * Kilo-funded id the inference providers can be routed to; the gateway and catalog-mode predicates

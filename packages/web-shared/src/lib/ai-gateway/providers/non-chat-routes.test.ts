@@ -18,7 +18,10 @@ import {
   type ByokKeyState,
   type ByokKeysUnreadable,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { getVercelModelsMetadataFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import {
+  getVercelModelsMetadataFromDatabase,
+  resolveOpenRouterModelAlias,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { User } from '@kilocode/db/schema';
@@ -33,6 +36,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
     '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache'
   ),
   getVercelModelsMetadataFromDatabase: jest.fn(),
+  resolveOpenRouterModelAlias: jest.fn(async (id: string) => id),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -135,6 +139,41 @@ beforeEach(() => {
 });
 
 describe('resolveEmbeddingOrDecisionRoute', () => {
+  it('does not bill embeddings when a failed pin lookup may hide a Vercel key', async () => {
+    jest.mocked(resolveOpenRouterModelAlias).mockImplementationOnce(async (_id, unavailable) => {
+      unavailable?.();
+      return model;
+    });
+    storeKeys(key('vercel-ai-gateway'));
+    await expect(
+      getEmbeddingProvider('~mistralai/embed-latest', user, undefined, {
+        kiloCreditsFallback: false,
+      })
+    ).resolves.toEqual(
+      refused({
+        route: 'byok-key',
+        provider_id: 'vercel-ai-gateway',
+        reason: 'metadata-unavailable',
+      })
+    );
+  });
+
+  it('does not add a second reason for an attempted key when the pin is unknown', async () => {
+    storeKeys(key('vercel-ai-gateway')).mockResolvedValue(unreadable);
+    vercelServes('embedding', vercelModelId);
+    await expect(resolveEmbeddingOrUnreadable({ aliasUnavailable: true })).resolves.toEqual(
+      unreadable
+    );
+  });
+
+  it('does not treat an unknown pin on a free target as a failed gateway key', async () => {
+    mockedGetModelInferenceUserByokProviders.mockResolvedValue(['mistral']);
+    storeKeys(key('vercel-ai-gateway'));
+    await expect(
+      resolveEmbedding({ aliasUnavailable: true, requestedModel: freeModel })
+    ).resolves.toEqual({ provider: OPENROUTER, userByok: null });
+  });
+
   it('does not infer a System One key is inapplicable from an unverified alias target', async () => {
     const input = { modelType: 'evaluation', aliasUnavailable: true } as const;
     await expect(resolveEmbedding(input)).resolves.toEqual({
@@ -1134,13 +1173,16 @@ describe.each([
     });
 
     it('retains the metadata refusal when the owner’s OpenRouter decryption throws', async () => {
-      const decrypt = storeKeys(key('vercel-ai-gateway'), key('openrouter'));
+      const decrypt = storeKeys(
+        key('vercel-ai-gateway', { priority: 0 }),
+        key('openrouter', { priority: 1 })
+      );
       decrypt.mockRejectedValue(new Error('no envelope'));
 
       await expect(resolveEmbeddingOrUnreadable(request)).resolves.toEqual(
         refused(
-          { route: 'byok-key', provider_id: 'openrouter', reason: 'unusable-credential' },
-          { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'metadata-unavailable' }
+          { route: 'byok-key', provider_id: 'vercel-ai-gateway', reason: 'metadata-unavailable' },
+          { route: 'byok-key', provider_id: 'openrouter', reason: 'unusable-credential' }
         )
       );
       expect(decrypt.mock.calls).toEqual([['openrouter']]);

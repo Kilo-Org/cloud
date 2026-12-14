@@ -127,6 +127,23 @@ describe('getProvider served model class', () => {
     ).toMatchObject({ isFree: true });
   });
 
+  test('an unverified pin on a free target does not trigger a credit refusal', async () => {
+    jest.mocked(resolveOpenRouterModelAlias).mockImplementationOnce(async (_id, unavailable) => {
+      unavailable?.();
+      return 'vendor/model:free';
+    });
+    const result = await getProvider(
+      getProviderInput({
+        ...providerInput('~vendor/latest'),
+        loadStoredByokKeys: async () => ({
+          keys: [{ providerId: 'vercel-ai-gateway', isEnabled: true, serveCatalogModels: false }],
+          decrypt: jest.fn(),
+        }),
+      })
+    );
+    expect(await onlyRoute(result)).toMatchObject({ isFree: true, userByok: null });
+  });
+
   test('classifies a latest alias by the paid catalog model it serves', async () => {
     expect(
       await onlyRoute(await getProvider(getProviderInput(providerInput('~vendor/paid-latest'))))

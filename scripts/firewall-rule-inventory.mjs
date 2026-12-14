@@ -24,31 +24,43 @@ const NON_PROD_FILE =
 // then decode JS string escapes (\xHH, \uHHHH, \u{...}, etc.). Zero-dependency so
 // this guard runs inside the no-install `plugin-contract` CI job.
 const MODULE_SPECIFIER_RE =
-  /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+  /\b(?:from\s*|import\s*|(?:import|require)\s*\(\s*)(['"`])((?:\\[\s\S]|(?!\1)[^\\\n])*)\1/g;
 const DIRECT_CALL_RE = /\bcheckRateLimit\s*\(/g;
 
 function decodeJsStringLiteral(raw) {
-  return raw.replace(
-    /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))/g,
-    (_, braceHex, uHex, xHex, ch) => {
-      if (braceHex) return String.fromCodePoint(parseInt(braceHex, 16));
-      if (uHex) return String.fromCharCode(parseInt(uHex, 16));
-      if (xHex) return String.fromCharCode(parseInt(xHex, 16));
-      if (ch === 'n') return '\n';
-      if (ch === 'r') return '\r';
-      if (ch === 't') return '\t';
-      return ch;
-    }
-  );
+  return raw
+    .replace(/\\\r?\n/g, '')
+    .replace(
+      /\\(?:u\{([0-9a-fA-F]+)\}|u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(.))/g,
+      (_, braceHex, uHex, xHex, ch) => {
+        if (braceHex) return String.fromCodePoint(parseInt(braceHex, 16));
+        if (uHex) return String.fromCharCode(parseInt(uHex, 16));
+        if (xHex) return String.fromCharCode(parseInt(xHex, 16));
+        if (ch === 'n') return '\n';
+        if (ch === 'r') return '\r';
+        if (ch === 't') return '\t';
+        return ch;
+      }
+    );
 }
 
 // Strips // and /* */ comments while preserving string literals and line numbers.
 function stripCommentsPreservingLines(source) {
-  return source.replace(/(['"`])(?:\\.|(?!\1)[^\\\n])*\1|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, match => {
-    if (match.startsWith('/*')) return match.replace(/[^\n]/g, ' ');
-    if (match.startsWith('//')) return '';
-    return match;
-  });
+  return source.replace(
+    /(['"`])(?:\\[\s\S]|(?!\1)[^\\\n])*\1|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    match => {
+      if (match.startsWith('/*')) return match.replace(/[^\n]/g, ' ');
+      if (match.startsWith('//')) return '';
+      return match;
+    }
+  );
+}
+
+// Blanks string/template literal contents (keeping line numbers) before scanning for calls.
+function blankStringLiterals(source) {
+  return source.replace(/(['"`])(?:\\[\s\S]|(?!\1)[^\\\n])*\1/g, match =>
+    match.replace(/[^\n]/g, ' ')
+  );
 }
 
 export function listTrackedProductionFiles(repoRoot) {
@@ -79,9 +91,10 @@ export function scanSourceForDirectFirewallUsage(file, source) {
       violations.push({ file, line, text: match[0].replace(/\s+/g, ' ').trim() });
     }
   }
+  const withoutStrings = blankStringLiterals(cleaned);
   DIRECT_CALL_RE.lastIndex = 0;
-  while ((match = DIRECT_CALL_RE.exec(cleaned)) !== null) {
-    const line = cleaned.slice(0, match.index).split('\n').length;
+  while ((match = DIRECT_CALL_RE.exec(withoutStrings)) !== null) {
+    const line = withoutStrings.slice(0, match.index).split('\n').length;
     violations.push({ file, line, text: match[0].replace(/\s+/g, ' ').trim() });
   }
   return violations;

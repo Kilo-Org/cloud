@@ -716,6 +716,74 @@ dynamic:
     expect(await base.hash('production')).not.toBe(await renamed.hash('production'));
   });
 
+  it('accepts permissionGroupsByScript narrowing the base groups, and moves the policy hash', async () => {
+    const deploy = (narrowing: string) => `workload: ci-deploy-x
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+      - { id: '366f57075ffc42689627bcf8242a1b6d', name: Queues Write, scope: account }
+    intendedScripts: [web]
+    scriptTags: { web: '${'a'.repeat(32)}' }
+${narrowing}    maxActive: 2
+    maxPerHour: 12
+`;
+    const narrowing = (entries: string) => `    permissionGroupsByScript:\n${entries}`;
+    const base = loadPolicies({ 'ci-deploy-x.yaml': deploy('') });
+    const narrowed = loadPolicies({
+      'ci-deploy-x.yaml': deploy(narrowing(`      web: ['bdbcd690c763475a985e8641dddc09f7']\n`)),
+    });
+    expect(narrowed.get('production', 'ci-deploy-x')).not.toBeNull();
+    expect(base.snapshot('production')[0]?.dynamic).not.toEqual(
+      narrowed.snapshot('production')[0]?.dynamic
+    );
+    expect(await base.hash('production')).not.toBe(await narrowed.hash('production'));
+
+    // A group the base set does not list (though pinned) is not a narrowing.
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(narrowing(`      web: ['09b2857d1c31407795e75e3fed8617a1']\n`)),
+      })
+    ).toThrow(
+      /permissionGroupsByScript for web names group .* which permissionGroups does not list/
+    );
+    // A group outside the pins is refused however it is listed.
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(narrowing(`      web: ['${'1'.repeat(32)}']\n`)),
+      })
+    ).toThrow(/permissionGroupsByScript for web names group .* is not an allowed deploy group/);
+    // A script the grant does not tag cannot carry a narrowing.
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          narrowing(`      other: ['bdbcd690c763475a985e8641dddc09f7']\n`)
+        ),
+      })
+    ).toThrow(/permissionGroupsByScript names other, which scriptTags does not list/);
+    // Without `scriptTags` at all, mint can never select the script, so the narrowing is
+    // refused at load time even for an intended script.
+    expect(() =>
+      loadPolicies({
+        'ci-deploy-x.yaml': deploy(
+          narrowing(`      web: ['bdbcd690c763475a985e8641dddc09f7']\n`)
+        ).replace(`    scriptTags: { web: '${'a'.repeat(32)}' }\n`, ''),
+      })
+    ).toThrow(/permissionGroupsByScript names web, which scriptTags does not list/);
+  });
+
   it('rejects more than 256 distinct merged secrets at load time', () => {
     const secret = (index: number) => `SECRET_${index}`;
     const base = Array.from({ length: 256 }, (_unused, index) => secret(index));
@@ -1030,6 +1098,7 @@ sharedFolder: /workloads/kwf
           EMPTY_NAME: { value: '', version: 1, id: `${GROUP}/EMPTY_NAME`, source: 'group' },
         },
         missing: ['ABSENT_NAME'],
+        retainedSince: {},
       });
     });
 
@@ -1102,7 +1171,11 @@ sharedFolder: /workloads/kwf
         undefined,
         GROUP
       );
-      expect(resolved).toEqual({ secrets: {}, missing: ['LOCAL_NAME', 'ALIAS_NAME'] });
+      expect(resolved).toEqual({
+        secrets: {},
+        missing: ['LOCAL_NAME', 'ALIAS_NAME'],
+        retainedSince: {},
+      });
     });
   });
 
@@ -1654,6 +1727,7 @@ ${GRANT}
           },
         },
         missing: ['NESTED_ONE'],
+        retainedSince: {},
       });
     });
   });

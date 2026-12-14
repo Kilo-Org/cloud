@@ -55,7 +55,8 @@ import type { BrowserSession } from './store';
 /** The broker surface this page needs from the `STS` binding (caller `uts`). */
 export type SecretCrudChallengeBinding = {
   secretCrudChallenge(
-    request: SecretCrudChallengeLookupRequest
+    request: SecretCrudChallengeLookupRequest,
+    options?: { includeContext?: boolean }
   ): Promise<SecretCrudChallengeLookupResult>;
 };
 
@@ -65,7 +66,10 @@ export function secretCrudChallengeLookup(
 ): SignInDeps['secretCrudChallenge'] {
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
-    const raw: unknown = await binding.secretCrudChallenge(request);
+    // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
+    // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
+    // older STS simply ignores the option and answers the legacy six-field view.
+    const raw: unknown = await binding.secretCrudChallenge(request, { includeContext: true });
     return withRpcResult(raw, () => {
       const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
       if (!parsed.success) throw new Error('Invalid secret challenge broker response');
@@ -105,10 +109,13 @@ async function canonicalOf(
   { status: 'answered'; change: SecretCrudChallengeLookupResult } | { status: 'unavailable' }
 > {
   try {
-    const change = await deps.secretCrudChallenge?.({
-      requestId: ref.requestId,
-      nonceHash: hexOf(await sha256(ref.nonce)),
-    });
+    const change = await deps.secretCrudChallenge?.(
+      {
+        requestId: ref.requestId,
+        nonceHash: hexOf(await sha256(ref.nonce)),
+      },
+      { includeContext: true }
+    );
     return { status: 'answered', change: change ?? null };
   } catch {
     return { status: 'unavailable' };
@@ -228,6 +235,19 @@ export async function handleSecretCrudConfirmPage(
   if (canonical === null || canonical.approverSub !== session.accountId) {
     return invalidLinkPage(deps);
   }
+  // Expand-only detail rows: present only when STS supplied them, so an absent field
+  // renders byte-identical markup. Every value is escaped like the canonical fields.
+  const detailRows = [
+    canonical.requesterSub === undefined
+      ? null
+      : `<dt>Requester</dt><dd><code>${escapeHtml(canonical.requesterSub)}</code></dd>`,
+    canonical.reasonCode === undefined
+      ? null
+      : `<dt>Reason</dt><dd><code>${escapeHtml(canonical.reasonCode)}</code></dd>`,
+    canonical.ticketRef === undefined
+      ? null
+      : `<dt>Ticket</dt><dd><code>${escapeHtml(canonical.ticketRef)}</code></dd>`,
+  ].filter(row => row !== null);
   const body = `<p>You are confirming a production secret change decision.</p>
 <dl class="details">
 <dt>Decision</dt><dd><strong>${escapeHtml(canonical.decision.toUpperCase())}</strong></dd>
@@ -235,7 +255,7 @@ export async function handleSecretCrudConfirmPage(
 <dt>Environment</dt><dd><code>${escapeHtml(canonical.environment)}</code></dd>
 <dt>Folder</dt><dd><code>${escapeHtml(canonical.folder)}</code></dd>
 <dt>Key</dt><dd><code>${escapeHtml(canonical.key)}</code></dd>
-<dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
+${detailRows.length === 0 ? '' : `${detailRows.join('\n')}\n`}<dt>Request</dt><dd><code>${escapeHtml(ref.requestId)}</code></dd>
 <dt>Nonce</dt><dd><code>${escapeHtml(ref.nonce)}</code></dd>
 </dl>
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>

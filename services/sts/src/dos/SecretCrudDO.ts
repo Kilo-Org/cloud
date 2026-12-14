@@ -754,6 +754,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     requestId: string;
     nonceHash: string;
     now: number;
+    /** Opt-in: include requester/reason/ticket. Absent keeps the legacy six-field view. */
+    includeContext?: boolean;
   }): Promise<SecretCrudChallengeLookupResult> {
     if (this.#crudDisabled()) return null;
     const challenges = this.ctx.storage.sql
@@ -788,6 +790,15 @@ export class SecretCrudDO extends DurableObject<Env> {
       folder: row.folder,
       key: row.key,
       approverSub: challenge.approver_sub,
+      // Opt-in only, mirroring `rejectedBySub`: without it the view stays byte-identical to
+      // the legacy shape an older UTS strict-object schema accepts.
+      ...(params.includeContext === true
+        ? {
+            requesterSub: row.requesterSub,
+            reasonCode: row.reasonCode,
+            ticketRef: row.ticketRef,
+          }
+        : {}),
     };
   }
 

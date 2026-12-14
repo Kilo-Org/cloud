@@ -11,6 +11,7 @@ import {
   handleSecretCrudConfirmFinish,
   handleSecretCrudConfirmPage,
   handleSecretCrudConfirmStart,
+  secretCrudChallengeLookup,
 } from '../../src/signin/secret-crud-confirm';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential } from '../../src/token/credentials';
@@ -71,6 +72,23 @@ function session(): BrowserSession {
 }
 
 describe('secret-crud confirmation', () => {
+  it('opts in to the STS challenge context on the broker lookup', async () => {
+    const calls: unknown[] = [];
+    const lookup = secretCrudChallengeLookup({
+      secretCrudChallenge: async (request, options) => {
+        calls.push([request, options]);
+        return CANONICAL;
+      },
+    });
+    expect(lookup).toBeDefined();
+    if (!lookup) throw new Error('expected lookup');
+    await expect(lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) })).resolves.toEqual(
+      CANONICAL
+    );
+    expect(calls).toEqual([
+      [{ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) }, { includeContext: true }],
+    ]);
+  });
   it('answers 405 to a POST before any session is read', async () => {
     const { deps, calls } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => CANONICAL;
@@ -122,6 +140,49 @@ describe('secret-crud confirmation', () => {
     expect(html).toContain(
       `id="secret-crud-confirm" data-request-id="${REQUEST_ID}" data-nonce="${NONCE}" hidden`
     );
+  });
+
+  it('renders requester, reason and ticket when STS supplies them, escaped', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => ({
+      ...CANONICAL,
+      requesterSub: 'oauth/<script>alert(1)</script>',
+      reasonCode: 'incident_remediation',
+      ticketRef: 'KILO-123',
+    });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain(
+      '<dt>Requester</dt><dd><code>oauth/&lt;script&gt;alert(1)&lt;/script&gt;</code></dd>'
+    );
+    expect(html).toContain('<dt>Reason</dt><dd><code>incident_remediation</code></dd>');
+    expect(html).toContain('<dt>Ticket</dt><dd><code>KILO-123</code></dd>');
+    expect(html).not.toContain('<script>alert(1)</script>');
+  });
+
+  it('renders byte-identical detail rows when STS supplies no requester, reason or ticket', async () => {
+    const { deps } = fakeSignIn({ readSession: async () => session() });
+    deps.secretCrudChallenge = async () => CANONICAL;
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    // The Key row flows straight into the Request row, exactly as before the fields existed.
+    expect(html).toContain(
+      `<dt>Key</dt><dd><code>APP_SECRET</code></dd>\n<dt>Request</dt><dd><code>${REQUEST_ID}</code></dd>`
+    );
+    expect(html).not.toContain('Requester');
+    expect(html).not.toContain('KILO-123');
   });
 
   it('renders the related-origin passkey CSP, data-rp-id, and unavailable notice', async () => {

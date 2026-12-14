@@ -41,12 +41,14 @@ import {
   OrganizationBrowserAllowedOriginSchema,
   OrganizationBrowserControlSchema,
   OrganizationDataRegionSchema,
+  OrganizationLocalSessionSyncSchema,
   normalizeOrganizationBrowserOrigin,
 } from '@kilocode/db/schema-types';
 import {
   resolveOrganizationBrowserPolicy,
   type OrganizationBrowserPolicy,
 } from '@/lib/organizations/browser-policy';
+import { isLocalSessionSyncPolicyAvailable } from '@/lib/organizations/local-session-sync-policy';
 import {
   isOrganizationFeatureEnabled,
   readOrganizationFeatures,
@@ -1277,6 +1279,51 @@ export const organizationsSettingsRouter = createTRPCRouter({
       return {
         settings: updatedSettings,
       };
+    }),
+
+  updateLocalSessionSync: organizationAdminMutationProcedure
+    .input(
+      OrganizationIdInputSchema.extend({ localSessionSync: OrganizationLocalSessionSyncSchema })
+    )
+    .output(z.object({ localSessionSync: OrganizationLocalSessionSyncSchema }))
+    .mutation(async ({ input, ctx }) => {
+      if (!isLocalSessionSyncPolicyAvailable()) {
+        throw new TRPCError({
+          code: 'FORBIDDEN',
+          message: 'Local session sync policy is unavailable.',
+        });
+      }
+
+      const { organizationId, localSessionSync } = input;
+      await db.transaction(async tx => {
+        await mutateOrganizationSettings(
+          organizationId,
+          async organization => {
+            if (organization.deleted_at) {
+              throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+            }
+            const current =
+              organization.settings.localSessionSync === undefined
+                ? 'allow'
+                : organization.settings.localSessionSync;
+            if (current === localSessionSync) {
+              return organization.settings;
+            }
+            await createAuditLog({
+              action: 'organization.settings.change',
+              actor_email: ctx.user.google_user_email,
+              actor_id: ctx.user.id,
+              actor_name: ctx.user.google_user_name,
+              message: `Local v2 session sync: ${localSessionSync === 'allow' ? 'allowed' : 'denied'}`,
+              organization_id: organizationId,
+              tx,
+            });
+            return { ...organization.settings, localSessionSync };
+          },
+          tx
+        );
+      });
+      return { localSessionSync };
     }),
 
   // Browser automation policy: owners and admins decide whether members get browser

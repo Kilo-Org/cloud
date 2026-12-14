@@ -3319,6 +3319,13 @@
       "when": 1797238191644,
       "tag": "0473_drop_legacy_microdollar_usage_daily",
       "breakpoints": true
+    },
+    {
+      "idx": 474,
+      "version": "7",
+      "when": 1797241142435,
+      "tag": "0474_organization_local_session_sync_policy",
+      "breakpoints": true
     }
   ]
 }

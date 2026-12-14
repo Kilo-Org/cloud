@@ -114,9 +114,15 @@ async function verifyPendingLinkCode(
   // can no longer be settled (expired, superseded, or spent by a competing
   // request after the reservation) must refuse without persisting the link,
   // exactly as the sibling complete route spends its proof first.
-  const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
-  const settled =
-    committed || (await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId));
+  let settled: boolean;
+  try {
+    const committed = await commitSignInCode(user.google_user_email, parsed.data.code, challengeId);
+    settled =
+      committed || (await consumeSignInCode(user.google_user_email, parsed.data.code, challengeId));
+  } catch (error) {
+    await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId).catch(() => {});
+    throw error;
+  }
   if (!settled) {
     await releaseSignInCode(user.google_user_email, parsed.data.code, challengeId);
     return NextResponse.json(

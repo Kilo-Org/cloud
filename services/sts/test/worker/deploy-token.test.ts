@@ -35,6 +35,7 @@ import {
   DEPLOY_TOKEN_SWEEP_PAGE_SIZE,
   DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
   DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK,
+  DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS,
   DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS,
   MINTING_FOLDER,
   type CloudflareDeployPins,
@@ -43,6 +44,7 @@ import { serveDeployToken } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
   coalescedRowPruneAt,
+  deployGrantCoverageSource,
   deployTokenPolicies,
   returnedGrantProblem,
   type DeployTokenMintRequest,
@@ -736,6 +738,17 @@ async function windowCheckOf(
       )
       .toArray()
       .at(0)
+  );
+}
+
+/** The route-evidence paging cursor held in KV, or undefined when none is held. */
+async function routeEvidenceCursor(): Promise<
+  { signature: string; offset: number; resets: number } | undefined
+> {
+  return await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+    state.storage.kv.get<{ signature: string; offset: number; resets: number }>(
+      'window_check_route_evidence_cursor'
+    )
   );
 }
 
@@ -2353,6 +2366,64 @@ describe('reaper', () => {
     expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
   });
 
+  it('encodes permission groups as JSON tuples so an embedding name cannot alias two groups', () => {
+    const base = bouncerGrant();
+    const one: CloudflareDeployGrant = {
+      ...base,
+      permissionGroups: [{ id: D1_GROUP, scope: 'account', name: `x+${ROUTES_GROUP}:zone:y` }],
+    };
+    const two: CloudflareDeployGrant = {
+      ...base,
+      permissionGroups: [
+        { id: D1_GROUP, scope: 'account', name: 'x' },
+        { id: ROUTES_GROUP, scope: 'zone', name: 'y' },
+      ],
+    };
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
+  });
+
+  it('deletes a scoped token when the per-worker pin narrows, and not before', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const minted = await getDeployTokenStub(env, config).mint({
+      environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        'ci-deploy-scripted'
+      ),
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      script: 'bouncer',
+      requestedAt: Date.now(),
+    });
+    if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+    // Unchanged pins: the recomputed fingerprint matches and nothing is owed.
+    await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+    DeployTokenDO.cloudflareDeployPins = {
+      ...TEST_PINS,
+      perWorkerScriptsGroup: { id: 'f'.repeat(32), name: PER_WORKER_NAME },
+    };
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+    }
+    expect(cloudflare.tokens.has(minted.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toContain('grant_withdrawn');
+  });
+
   it('keeps retrying an expired token Cloudflare will not delete, at most a bounded number per alarm', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -3059,6 +3130,96 @@ describe('window check', () => {
       window_check_attempts: 0,
     });
     expect(await deployTokenEvents('script_check_failed')).toEqual([]);
+  });
+
+  it('stores a fixed-length route-evidence hash that changes when a tuple pattern changes', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const strays = (pattern: string) =>
+      Array.from({ length: 25 }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: index === 24 ? pattern : `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }));
+    cloudflare.routes.set(ZONE_ID, strays('first.example.invalid/*'));
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const before = await routeEvidenceCursor();
+    expect(before?.offset).toBe(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
+    // A 43-char base64url SHA-256, never the raw joined route list.
+    expect(before?.signature).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(before?.signature).not.toContain('stray-');
+    cloudflare.routes.set(ZONE_ID, strays('second.example.invalid/*'));
+    advanceClock(1_000);
+    await alarmNow();
+    const after = await routeEvidenceCursor();
+    expect(after?.signature).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(after?.signature).not.toBe(before?.signature);
+    expect(after?.resets).toBe(1);
+    expect(after?.offset).toBe(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
+  });
+
+  it('clears the route-evidence cursor when a window check fails terminally', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(
+      ZONE_ID,
+      Array.from({ length: 25 }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }))
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await routeEvidenceCursor()).toBeDefined();
+    cloudflare.setRoutesStatus(403);
+    advanceClock(1_000);
+    await alarmNow();
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    advanceClock(2 * DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    expect((await deployTokenEvents('script_check_failed')).length).toBeGreaterThanOrEqual(1);
+    expect(await routeEvidenceCursor()).toBeUndefined();
+  });
+
+  it('bounds route-evidence churn resets instead of livelocking on 1s retries', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const strays = (pattern: string) =>
+      Array.from({ length: 25 }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: index === 24 ? pattern : `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }));
+    cloudflare.routes.set(ZONE_ID, strays('churn-0.example.invalid/*'));
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await routeEvidenceCursor()).toBeDefined();
+    for (let churn = 1; churn <= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS; churn += 1) {
+      cloudflare.routes.set(ZONE_ID, strays(`churn-${churn}.example.invalid/*`));
+      advanceClock(1_000);
+      await alarmNow();
+    }
+    // The churn spent a window-check attempt and cleared the cursor; the backoff retry,
+    // not a 1s paging retry, is now the only way forward, so the batch cannot spin.
+    expect(await routeEvidenceCursor()).toBeUndefined();
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 1,
+    });
+    const flagged = (await deployTokenEvents('unexpected_route')).length;
+    advanceClock(1_000);
+    await alarmNow();
+    expect((await deployTokenEvents('unexpected_route')).length).toBe(flagged);
+    expect((await windowCheckOf(first.tokenId))?.window_check_attempts).toBe(1);
   });
 
   it('lists at most 8 zones per check and leaves the windows with further zones for the next alarm', async () => {

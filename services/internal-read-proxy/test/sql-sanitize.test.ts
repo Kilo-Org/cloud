@@ -111,6 +111,26 @@ describe('sql-sanitize catalog backing-function denylist', () => {
     }
   });
 
+  it('rejects reg* type casts and format_type catalog routines', () => {
+    for (const sql of [
+      "SELECT 'audit_secrets'::regclass",
+      'SELECT (10::oid::regrole)::text',
+      'SELECT 1::regnamespace',
+      'SELECT 1::regtype',
+      'SELECT 1::regproc',
+      'SELECT 1::regprocedure',
+      'SELECT 1::regoper',
+      'SELECT 1::regoperator',
+      'SELECT 1::regcollation',
+      'SELECT 1::regconfig',
+      'SELECT 1::regdictionary',
+      'SELECT format_type(23, -1)',
+      'SELECT format_type_be(23, -1)',
+    ]) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
+    }
+  });
+
   it('allows ordinary columns named users, qualified t.user, and quoted "user"', () => {
     for (const sql of ['SELECT users FROM t', 'SELECT t.user FROM t', 'SELECT "user" FROM t']) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(true);

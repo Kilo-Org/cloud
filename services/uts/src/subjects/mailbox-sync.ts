@@ -294,7 +294,16 @@ async function revokeNonSsoMailboxAccess(
   const auth = await tx
     .delete(ac)
     .where(
-      and(eq(ac.accountId, subject), eq(ac.status, 'issued'), sql`not (${ac.amr} @> ${ssoAmr})`)
+      and(
+        eq(ac.accountId, subject),
+        eq(ac.status, 'issued'),
+        or(
+          sql`not (${ac.amr} @> ${ssoAmr})`,
+          workosOrganizationId === null
+            ? sql`true`
+            : sql`${ac.selectedSsoOrganization} IS DISTINCT FROM ${workosOrganizationId}`
+        )
+      )
     );
   return {
     endedNonSsoSessions: sessions.rowCount ?? 0,

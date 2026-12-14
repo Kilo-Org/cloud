@@ -1,9 +1,19 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { BUNDLE_DENIED_REASONS } from '@kilocode/sts-contracts';
 import {
+  DenialBuffer,
+  DenialCountsSchema,
+  DEPLOY_TOKEN_DENIAL_REASONS,
+  DB_MIGRATION_LEASE_DENIAL_REASONS,
+  GITHUB_APP_TOKEN_DENIAL_REASONS,
   MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE,
+  MAX_ISOLATE_DISTINCT_PER_MINUTE,
+  MAX_OVERFLOW_KEYS,
+  TOKEN_DENIED_REASONS,
   utcMinute,
   type Denial,
+  type DenialCount,
 } from '../../src/audit/denials';
 import { AuditLog } from '../../src/audit/log';
 import { DENIAL_FLUSH_PER_ALARM } from '../../src/constants';
@@ -237,6 +247,96 @@ describe('denial stream', () => {
     expect(folded?.count).toBe(30);
     expect(rows.find(row => row.key.endsWith(':actor-0'))?.count).toBe(3);
     expect(rows.reduce((sum, row) => sum + row.count, 0)).toBe(actors + 2);
+  });
+
+  it('keeps a flooded isolate batch within DenialCountsSchema when overflow folds collapse', async () => {
+    let nowMs = Date.parse('2026-01-01T00:00:00Z');
+    const batches: DenialCount[][] = [];
+    let failuresLeft = 1;
+    const send = async (batch: DenialCount[]): Promise<void> => {
+      batches.push(batch);
+      if (failuresLeft > 0) {
+        failuresLeft -= 1;
+        throw new Error('denial object unavailable');
+      }
+    };
+    const buffer = new DenialBuffer(() => nowMs);
+    const floodMinute = (): Denial[] => {
+      const flood: Denial[] = [];
+      // Named rows from ten actors, 15 distinct each: the named bound, then per-actor overflow.
+      for (let actor = 0; actor < 10; actor += 1) {
+        for (let index = 0; index < 15; index += 1) {
+          flood.push({
+            ...githubDenial(`refs/heads/flood-${actor}-${index}`),
+            actor: `named-${actor}`,
+          });
+        }
+      }
+      // Per-actor overflow past the overflow budget for one bucket.
+      for (let index = 0; index < MAX_OVERFLOW_KEYS + 50; index += 1) {
+        flood.push({
+          channel: 'http',
+          reason: 'unknown_workload',
+          actor: `flood-actor-${index}`,
+          claims: {},
+        });
+      }
+      // Every collapsed bucket: a fresh actor-less overflow row if one were created per bucket.
+      for (const channel of ['http', 'worker-binding'] as const) {
+        for (const reason of BUNDLE_DENIED_REASONS) {
+          flood.push({ channel, reason, actor: 'overflow', claims: {} });
+        }
+        for (const reason of TOKEN_DENIED_REASONS) {
+          flood.push({ channel, kind: 'token', reason, actor: 'overflow', claims: {} });
+        }
+        for (const reason of GITHUB_APP_TOKEN_DENIAL_REASONS) {
+          flood.push({ channel, kind: 'github_app_token', reason, actor: 'overflow', claims: {} });
+        }
+        for (const operation of ['create', 'revoke'] as const) {
+          for (const reason of DEPLOY_TOKEN_DENIAL_REASONS) {
+            flood.push({
+              channel,
+              kind: 'deploy_token',
+              reason,
+              operation,
+              actor: 'overflow',
+              claims: {},
+            });
+          }
+          for (const reason of DB_MIGRATION_LEASE_DENIAL_REASONS) {
+            flood.push({
+              channel,
+              kind: 'db_migration_lease',
+              reason,
+              operation,
+              actor: 'overflow',
+              claims: {},
+            });
+          }
+        }
+      }
+      return flood;
+    };
+    // Minute A floods under backoff; at minute B its unsent counts move into retry (capped
+    // at 200) and that hop fails too, so retry is held while minute B floods under backoff.
+    await buffer.add(send, githubDenial('refs/heads/first'));
+    for (const denial of floodMinute()) void buffer.add(send, denial);
+    nowMs += 61_000;
+    failuresLeft = 1;
+    await buffer.add(send, githubDenial('refs/heads/second-minute'));
+    for (const denial of floodMinute()) void buffer.add(send, denial);
+    // Backoff after the second failure is 20s; still minute B, the trigger hop carries
+    // the held retry plus every pending entry of minute B in one batch.
+    nowMs += 21_000;
+    await buffer.add(send, githubDenial('refs/heads/second-minute'));
+    const schemaMax =
+      2 * MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS;
+    for (const batch of batches) {
+      expect(DenialCountsSchema.safeParse(batch).success).toBe(true);
+      expect(batch.length).toBeLessThanOrEqual(schemaMax);
+    }
+    const flooded = batches[batches.length - 1] ?? [];
+    expect(flooded.length).toBeGreaterThan(2 * MAX_ISOLATE_DISTINCT_PER_MINUTE);
   });
 
   it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {

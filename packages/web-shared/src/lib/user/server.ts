@@ -2383,6 +2383,10 @@ async function resolveUserFromAuth(
               blocked_reason: true,
               is_admin: true,
               is_super_admin: true,
+              can_view_sessions: true,
+              can_manage_credits: true,
+              can_export_api_request_logs: true,
+              can_use_internal_read_proxy: true,
             },
           })) ?? null);
     const user =
@@ -2394,6 +2398,10 @@ async function resolveUserFromAuth(
             blocked_reason: primaryAdmission.blocked_reason,
             is_admin: primaryAdmission.is_admin,
             is_super_admin: primaryAdmission.is_super_admin,
+            can_view_sessions: primaryAdmission.can_view_sessions,
+            can_manage_credits: primaryAdmission.can_manage_credits,
+            can_export_api_request_logs: primaryAdmission.can_export_api_request_logs,
+            can_use_internal_read_proxy: primaryAdmission.can_use_internal_read_proxy,
           }
         : replicaUser;
 

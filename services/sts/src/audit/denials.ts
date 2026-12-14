@@ -393,6 +393,7 @@ type DenialSend = (counts: DenialCount[]) => Promise<void>;
 export class DenialBuffer {
   private readonly pending = new Map<string, Pending>();
   private pendingNamed = 0;
+  private pendingOverflow = 0;
   /** Ended or returned counts for the next hop, keyed by minute and denial. */
   private retry = new Map<string, DenialCount>();
   private failures = 0;
@@ -417,6 +418,7 @@ export class DenialBuffer {
       if (entry.unsent > 0) this.keep(this.countOf(entry));
       this.pending.delete(key);
       if (!entry.overflow) this.pendingNamed -= 1;
+      else this.pendingOverflow -= 1;
     }
 
     for (const denial of denials) {
@@ -435,20 +437,43 @@ export class DenialBuffer {
             actorNamed >= MAX_DISTINCT_PER_ACTOR_PER_MINUTE));
       let key = overflow || namedKey === null ? overflowKey(denial) : namedKey;
       let recorded = overflow ? overflowDenial(denial) : denial;
-      if (
-        !this.pending.has(key) &&
-        this.pending.size >= MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS
-      ) {
-        // Past every bound an isolate may hold, fold into the actor-less overflow row.
-        overflow = true;
-        recorded = overflowDenial({ ...denial, actor: 'overflow' });
-        key = overflowKey(recorded);
-      }
       let entry = this.pending.get(key);
+      if (
+        entry === undefined &&
+        (this.pendingOverflow >= MAX_OVERFLOW_KEYS ||
+          this.pending.size >= MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS)
+      ) {
+        // The overflow budget (or the total pending bound) is spent: creating the collapsed
+        // row for a fresh bucket would take pending past
+        // `MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS`, and pending plus retry could
+        // then exceed `DenialCountsSchema`'s max. Fold into an existing overflow entry
+        // instead: this bucket's actor-less row, else any overflow row of this bucket, else
+        // the first overflow row held. The count lands in overflow either way.
+        const collapsedKey = overflowKey(overflowDenial({ ...denial, actor: 'overflow' }));
+        const target: Pending | undefined =
+          this.pending.get(collapsedKey) ??
+          [...this.pending.entries()].find(
+            ([heldKey, held]) =>
+              held.overflow &&
+              heldKey.startsWith(collapsedKey.slice(0, collapsedKey.length - 'overflow'.length))
+          )?.[1] ??
+          [...this.pending.values()].find(held => held.overflow);
+        if (target !== undefined) {
+          entry = target;
+          overflow = true;
+        } else {
+          // No overflow entry is held, so the named rows alone are under the isolate bound
+          // and the collapsed row still fits the total bound.
+          overflow = true;
+          recorded = overflowDenial({ ...denial, actor: 'overflow' });
+          key = collapsedKey;
+        }
+      }
       if (entry === undefined) {
         entry = { minute, denial: recorded, overflow, unsent: 0, sent: false };
         this.pending.set(key, entry);
         if (!overflow) this.pendingNamed += 1;
+        else this.pendingOverflow += 1;
       }
       entry.unsent += 1;
     }

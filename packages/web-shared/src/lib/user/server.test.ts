@@ -908,6 +908,41 @@ describe('getUserFromAuth', () => {
     expect(result.user).toBeNull();
   });
 
+  test('overrides stale replica privilege flags with the primary values', async () => {
+    const user = await insertTestUser({
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      api_token_pepper: 'primary-privilege-overlay-pepper',
+    });
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        Authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
+      })
+    );
+    // The replica still shows every privilege flag; the primary row (the same
+    // row this fixture inserted) says all four are false.
+    jest.mocked(findUserById).mockImplementationOnce(async () => ({
+      ...user,
+      can_view_sessions: true,
+      can_manage_credits: true,
+      can_export_api_request_logs: true,
+      can_use_internal_read_proxy: true,
+    }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user).toMatchObject({
+      id: user.id,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+    });
+  });
+
   test('admits a blocked account whose block timestamp is set for its own session cleanup', async () => {
     const user = await insertTestUser({
       blocked_reason: null,

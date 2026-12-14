@@ -100,6 +100,7 @@ export async function resetGithubAppTokenObject(stub: DurableObjectStub): Promis
       state.storage.kv.delete(key);
     }
     state.storage.kv.delete('github-token-seal-key');
+    state.storage.kv.delete('github-token-revoke-cursor');
   });
   await resetObject(stub, ['github_app_token']);
 }

@@ -121,6 +121,10 @@ const TOKEN_SEAL_KEY = 'github-token-seal-key';
 const TOKEN_REVOKE_PREFIX = 'github-token-revoke:';
 /** How often the alarm revalidates outstanding tokens against the compiled grants. */
 const TOKEN_REVOKE_CHECK_MS = 60_000;
+/** KV pages one revoke sweep scans per alarm; a full pass past this resumes on the next alarm. */
+export const MAX_REVOKE_PAGES_PER_ALARM = 2;
+/** KV key of the resumable `startAfter` cursor of an interrupted revoke sweep. */
+const TOKEN_REVOKE_CURSOR_KEY = 'github-token-revoke-cursor';
 const SealedRevocationSchema = z.strictObject({
   sealed: z.strictObject({ iv: z.string().min(1), ciphertext: z.string().min(1) }),
   workload: z.string().min(1),
@@ -952,9 +956,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     const index = GithubAppTokenDO.policyIndexOverride ?? policyIndex;
     // `kv.list` alone stops at its default page (1000 entries): page with an explicit limit
     // and `startAfter` cursor until a short page ends the scan, so a token sealed past the
-    // first page is still revalidated and revoked.
-    let startAfter: string | undefined;
+    // first page is still revalidated and revoked. One alarm scans at most
+    // `MAX_REVOKE_PAGES_PER_ALARM` pages; past that the cursor is persisted and the alarm
+    // returns promptly, so prune and reschedule still run, and the next alarm resumes.
+    let startAfter: string | undefined = this.ctx.storage.kv.get<string>(TOKEN_REVOKE_CURSOR_KEY);
+    let pages = 0;
     for (;;) {
+      pages += 1;
       const stored = this.ctx.storage.kv.list<unknown>({
         prefix: TOKEN_REVOKE_PREFIX,
         limit: 1000,
@@ -1016,7 +1024,14 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         if (revoked) this.ctx.storage.kv.delete(key);
       }
       if (scanned < 1000) break;
+      if (pages >= MAX_REVOKE_PAGES_PER_ALARM) {
+        if (startAfter !== undefined) {
+          this.ctx.storage.kv.put(TOKEN_REVOKE_CURSOR_KEY, startAfter);
+        }
+        return now + 1_000;
+      }
     }
+    this.ctx.storage.kv.delete(TOKEN_REVOKE_CURSOR_KEY);
     return nextCheck;
   }
 

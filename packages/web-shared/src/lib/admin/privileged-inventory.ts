@@ -1809,12 +1809,13 @@ function readProxyMintScope(input: unknown): string | null {
  * The scope binding of a derived-scope procedure, or null when the procedure binds one input
  * field instead ({@link targetIdFieldForAdminProcedure}).
  *
- * Total fallback: an operation-class write (`sensitive_write` or
- * `support_write`) that names no single input field binds a digest of its
- * exact payload under kind `none`, so no operation-class procedure can leave
- * its confirmation proof unbound to the payload it acts on. An empty input
- * still names no target. A procedure that names an input field keeps binding
- * that field in the guard.
+ * Total fallback: a fieldless operation-class write (`sensitive_write` or
+ * `support_write` with no declared `targetIdField` and no explicit derived
+ * target) binds a digest of its exact payload under kind `none`, closing the
+ * gap where it would otherwise produce `{ kind, id: null }` and leave its
+ * confirmation proof unbound to the payload it acts on. An empty input still
+ * names no target. A procedure that declares a target-ID field intentionally
+ * continues to bind that entity target in the guard instead of this fallback.
  */
 export function derivedTargetForAdminProcedure(path: string): DerivedTarget | null {
   if (Object.hasOwn(DERIVED_TARGET_BY_ADMIN_PROCEDURE, path)) {

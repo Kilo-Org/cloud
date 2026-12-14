@@ -21,7 +21,11 @@ import {
   MINTING_FOLDER,
 } from '../../src/constants';
 import migrations from '../../drizzle.github-app-token/migrations';
-import { GithubAppTokenDO, type GithubAppTokenMintRequest } from '../../src/dos/GithubAppTokenDO';
+import {
+  GithubAppTokenDO,
+  MAX_REVOKE_PAGES_PER_ALARM,
+  type GithubAppTokenMintRequest,
+} from '../../src/dos/GithubAppTokenDO';
 import { getDenialStub, getGithubAppTokenStub, getTokenKeySetStub } from '../../src/dos/stubs';
 import { GithubAppTokens, RELAY_AUTHORIZATION_HEADER } from '../../src/github/app-tokens';
 import { handleRequest } from '../../src/http';
@@ -726,6 +730,70 @@ describe('mint', () => {
       (_instance, state) => [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length
     );
     expect(remaining).toBe(0);
+  });
+
+  it('resumes a revoke sweep past the per-alarm page budget on the next alarm', async () => {
+    const installed = fake();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    const fillers = MAX_REVOKE_PAGES_PER_ALARM * 1000 + 5;
+    await runInDurableObject(getGithubAppTokenStub(env, config), (_instance, state) => {
+      const [entry] = [...state.storage.kv.list<unknown>({ prefix: 'github-token-revoke:' })];
+      if (entry === undefined) throw new Error('no sealed entry');
+      const [originalKey, sealed] = entry;
+      state.storage.kv.delete(originalKey);
+      for (let index = 0; index < fillers; index += 1) {
+        state.storage.kv.put(`github-token-revoke:0-${String(index).padStart(4, '0')}`, {
+          sealed: { iv: 'x', ciphertext: 'y' },
+          workload: 'ci-app-token',
+          installation: 'kilo-maintainer',
+          repositories: [],
+          permissions: {},
+          expiresAt: 1,
+        });
+      }
+      state.storage.kv.put('github-token-revoke:zzzz-last', sealed);
+    });
+    GithubAppTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) => {
+        const policy = authority.policies.get(environment, workload);
+        return policy !== null && workload === 'ci-app-token' ? { ...policy, dynamic: [] } : policy;
+      },
+    };
+    try {
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+      // Budget spent: the real entry past the scanned pages is not revoked yet, the cursor
+      // is persisted, and a prompt follow-up alarm is scheduled.
+      expect(installed.calls.filter(call => call.method === 'DELETE')).toHaveLength(0);
+      const cursor = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        (_instance, state) => state.storage.kv.get<string>('github-token-revoke-cursor')
+      );
+      expect(cursor).toBe(
+        `github-token-revoke:0-${String(MAX_REVOKE_PAGES_PER_ALARM * 1000 - 1).padStart(4, '0')}`
+      );
+      const nextAlarm = await runInDurableObject(
+        getGithubAppTokenStub(env, config),
+        (_instance, state) => state.storage.getAlarm()
+      );
+      expect(nextAlarm).not.toBeNull();
+      expect(nextAlarm).toBeLessThanOrEqual(Date.now() + 2_000);
+      await runDurableObjectAlarm(getGithubAppTokenStub(env, config));
+    } finally {
+      GithubAppTokenDO.policyIndexOverride = authority.policies;
+    }
+    const deletes = installed.calls.filter(call => call.method === 'DELETE');
+    expect(deletes).toHaveLength(1);
+    expect(deletes[0].authorization).toBe(`token ${token.token}`);
+    const remaining = await runInDurableObject(
+      getGithubAppTokenStub(env, config),
+      (_instance, state) => ({
+        sealed: [...state.storage.kv.list({ prefix: 'github-token-revoke:' })].length,
+        cursor: state.storage.kv.get('github-token-revoke-cursor'),
+      })
+    );
+    expect(remaining).toEqual({ sealed: 0, cursor: undefined });
   });
 
   it('narrows repositories and permissions to a subset', async () => {

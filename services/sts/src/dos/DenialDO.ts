@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, eq, lt, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, lt, ne, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../../drizzle.denial/migrations';
@@ -134,20 +134,32 @@ export class DenialDO extends DurableObject<Env> {
   #overflowRowKey(minute: string, denial: Denial, collapsedKey: string): string {
     const actorKey = overflowKey(denial);
     if (actorKey === collapsedKey) return actorKey;
-    const bucketPrefix = actorKey.slice(0, actorKey.length - denial.actor.length - 1) + ':';
-    const rows = this.#db
+    // Exact probe on the (minute, key) primary key: an existing per-actor row needs no count.
+    const exists = this.#db
       .select({ key: schema.denialWindow.key })
       .from(schema.denialWindow)
-      .where(eq(schema.denialWindow.minute, minute))
-      .all()
-      .filter(
-        row =>
-          row.key.startsWith(bucketPrefix) &&
-          row.key !== collapsedKey &&
-          row.key.startsWith('overflow:')
-      );
-    const exists = rows.some(row => row.key === actorKey);
-    if (exists || rows.length < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE) {
+      .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, actorKey)))
+      .get();
+    if (exists !== undefined) return actorKey;
+    // Count only this bucket's per-actor rows on the primary key. The bucket prefix ends in
+    // ':'; incrementing that last byte to ';' bounds exactly the strings with the prefix
+    // (`:` is the only byte in [':', ';')), so no other bucket's rows enter the range.
+    const bucketPrefix = actorKey.slice(0, actorKey.length - denial.actor.length - 1) + ':';
+    const bucketUpperBound = `${bucketPrefix.slice(0, -1)};`;
+    const count =
+      this.#db
+        .select({ count: sql<number>`count(*)` })
+        .from(schema.denialWindow)
+        .where(
+          and(
+            eq(schema.denialWindow.minute, minute),
+            gte(schema.denialWindow.key, bucketPrefix),
+            lt(schema.denialWindow.key, bucketUpperBound),
+            ne(schema.denialWindow.key, collapsedKey)
+          )
+        )
+        .get()?.count ?? 0;
+    if (count < MAX_DISTINCT_OVERFLOW_ACTORS_PER_BUCKET_PER_MINUTE) {
       return actorKey;
     }
     return collapsedKey;

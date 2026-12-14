@@ -547,6 +547,75 @@ it('denies an approved device code whose SSO approval names no selected organiza
   expect(byHash.get(boundHash.toString('hex'))).toBe('approved');
 });
 
+it('deletes an issued authorization code with SSO amr but no selected organization on a required-domain move', async () => {
+  const original = snapshot();
+  const subject = original.app_user_id;
+  expect(await receive(original)).toEqual({ outcome: 'imported' });
+  const domain = `required-${randomUUID()}.example.test`;
+  const primaryEmail = `account@${domain}`;
+  const orgId = randomUUID();
+  const connection = `conn_${randomUUID()}`;
+  const workosOrganizationId = `org_${randomUUID()}`;
+  authorityFixture.policy(orgId, 'required');
+  authorityFixture.connection(orgId, { workosConnectionId: connection, workosOrganizationId });
+  authorityFixture.domain(orgId, domain);
+  // A WorkOS method of the requiring organization keeps the account usable after the move, so
+  // the non-SSO sweep runs instead of credential recovery.
+  await owner.query(
+    `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, verified_email,
+       workos_connection_id)
+     VALUES ($1, 'workos', $2, $3, $4)`,
+    [subject, randomUUID(), primaryEmail, connection]
+  );
+  // Neither code is bound to a browser session: the unbound code carries `sso` in `amr` but no
+  // selected organization, so it names no proof of the requiring organization's SSO and the move
+  // must delete it; the code bound to the requiring organization survives.
+  const unboundHash = randomBytes(32);
+  const boundHash = randomBytes(32);
+  await owner.query(
+    `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id, redirect_uri,
+       scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at)
+     VALUES ($1, 'kilo-cli', 'first_party', $2, 'http://127.0.0.1:4100/callback',
+             '{gateway:models.read}', $3, $4, now(), '{sso}', now() + interval '30 seconds')`,
+    [unboundHash, subject, randomBytes(32).toString('base64url'), randomBytes(32)]
+  );
+  await owner.query(
+    `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id, redirect_uri,
+       scopes, code_challenge, dpop_jkt, auth_time, amr, expires_at, org_id, selected_sso_connection,
+       selected_sso_organization, selected_sso_activation)
+     VALUES ($1, 'kilo-cli', 'first_party', $2, 'http://127.0.0.1:4100/callback',
+             '{gateway:models.read}', $3, $4, now(), '{sso}', now() + interval '30 seconds',
+             $5, $6, $7, $8)`,
+    [
+      boundHash,
+      subject,
+      randomBytes(32).toString('base64url'),
+      randomBytes(32),
+      orgId,
+      connection,
+      workosOrganizationId,
+      randomUUID(),
+    ]
+  );
+  expect(
+    await subjects.syncPrimaryEmail({
+      ...caller,
+      actor,
+      subject,
+      operationId: randomUUID(),
+      sourceVersion: 2,
+      primaryEmail,
+    })
+  ).toMatchObject({ outcome: 'applied' });
+  const { rows } = await owner.query<{ code_hash: Buffer }>(
+    `SELECT code_hash FROM uts.authorization_codes WHERE code_hash = ANY($1)`,
+    [[unboundHash, boundHash]]
+  );
+  const surviving = new Set(rows.map(row => row.code_hash.toString('hex')));
+  expect(surviving.has(unboundHash.toString('hex'))).toBe(false);
+  expect(surviving.has(boundHash.toString('hex'))).toBe(true);
+});
+
 it('reserves an unconfirmed moved address for the same account without enrolling it', async () => {
   const original = snapshot();
   const subject = original.app_user_id;

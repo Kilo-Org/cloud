@@ -36,6 +36,8 @@ const FORBIDDEN_META_FUNCTIONS = new Set([
   'col_description',
   'shobj_description',
   'row_security_active',
+  'format_type',
+  'format_type_be',
 ]);
 const FORBIDDEN_META_KEYWORDS = new Set([
   'current_user',
@@ -48,7 +50,7 @@ const FORBIDDEN_META_KEYWORDS = new Set([
   'current_schema',
 ]);
 const FORBIDDEN_IDENT_PATTERN =
-  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$|has_[a-z_]+_privilege$|to_reg(?:class|namespace|oper|operator|proc|procedure|role|type|collation)$)/;
+  /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$|has_[a-z_]+_privilege$|reg(?:class|namespace|role|type|proc|procedure|oper|operator|collation|config|dictionary)$|to_reg(?:class|namespace|oper|operator|proc|procedure|role|type|collation)$)/;
 const SAFE_QUOTED_IDENT = /^[A-Za-z_][A-Za-z0-9_$]*$/;
 const FULL_TOKEN_OR_DSN =
   /kilo_irp_[A-Za-z0-9_]+(?:\s*-\s*[A-Za-z0-9_]+)*|postgres(?:ql)?\s*:\s*\/\s*\/\s*[^\s,;)]+(?:\s*[:/@._-]\s*[^\s,;)]+)*/gi;
@@ -210,11 +212,29 @@ function lexPostgresSql(
           if (c === '\n' || c === '\r') {
             sawNewline = true;
             j += 1;
-          } else if (c === ' ' || c === '\t' || c === '\f') {
+          } else if (c === ' ' || c === '\t' || c === '\f' || c === '\v') {
             j += 1;
           } else if (c === '-' && n === '-') {
             j += 2;
             while (j < sql.length && sql[j] !== '\n' && sql[j] !== '\r') j += 1;
+          } else if (c === '/' && n === '*') {
+            j += 2;
+            let depth = 1;
+            while (j < sql.length && depth > 0) {
+              if (sql[j] === '/' && sql[j + 1] === '*') {
+                depth += 1;
+                j += 2;
+              } else if (sql[j] === '*' && sql[j + 1] === '/') {
+                depth -= 1;
+                j += 2;
+              } else {
+                if (sql[j] === '\n' || sql[j] === '\r') sawNewline = true;
+                j += 1;
+              }
+            }
+            if (depth !== 0) {
+              return { ok: false, message: 'Unterminated string literal or comment in SQL' };
+            }
           } else {
             break;
           }

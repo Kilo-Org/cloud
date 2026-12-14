@@ -331,7 +331,15 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
   it('a deployment STS refuses outright exchanges at most once per DENIED_RECHECK_MS across its instances', async () => {
     expect(DEFAULT_SETTINGS.refusedTtlSeconds * 1000).toBe(DENIED_RECHECK_MS);
     vi.useFakeTimers();
-    const inFlight: Promise<unknown>[] = [];
+    let pendingAsync = 0;
+    const track = (promise: Promise<unknown>): void => {
+      pendingAsync += 1;
+      void promise
+        .catch(() => undefined)
+        .finally(() => {
+          pendingAsync -= 1;
+        });
+    };
     try {
       const base = unsignedJwt({ ...DEPLOYMENT, iat: nowSeconds(), exp: nowSeconds() + 7200 });
       const cache = memoryCache();
@@ -364,13 +372,13 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
           const trackedIdentity: IdentityTokenSource = Object.assign(
             () => {
               const acquisition = Promise.resolve(identity());
-              inFlight.push(acquisition.catch(() => undefined));
+              track(acquisition);
               return acquisition;
             },
             {
               invalidate: (token: string) => {
                 const invalidation = Promise.resolve(identity.invalidate?.(token) ?? false);
-                inFlight.push(invalidation.catch(() => undefined));
+                track(invalidation);
                 return invalidation;
               },
             }
@@ -384,7 +392,7 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
           );
         }
         for (const tokens of instances) {
-          inFlight.push(tokens.get(INGEST).catch(() => undefined));
+          track(tokens.get(INGEST));
         }
         await vi.advanceTimersByTimeAsync(5_000);
       }
@@ -399,17 +407,18 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
         expect(exchangedAt[i] - exchangedAt[i - 1]).toBeGreaterThanOrEqual(DENIED_RECHECK_MS);
       }
     } finally {
-      // Drain both token reads and any underlying identity acquisitions (which can outlive
-      // a timed-out get() while awaiting WebCrypto digest) before restoring real timers.
-      for (let drainedCount = 0; drainedCount < inFlight.length;) {
-        const batch = inFlight.slice(drainedCount);
-        drainedCount = inFlight.length;
-        const settledBatch = Promise.allSettled(batch);
-        await vi.advanceTimersByTimeAsync(60_000);
-        await settledBatch;
+      try {
+        // Keep advancing fake time until both token reads and underlying identity acquisitions
+        // (which can finish real WebCrypto digests after a tick and schedule a jitter timer)
+        // settle, bounded so teardown can never hang.
+        for (let step = 0; step < 120 && pendingAsync > 0; step += 1) {
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        expect(pendingAsync).toBe(0);
+      } finally {
+        vi.clearAllTimers();
+        vi.useRealTimers();
       }
-      vi.clearAllTimers();
-      vi.useRealTimers();
     }
   });
 });

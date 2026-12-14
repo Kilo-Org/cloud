@@ -156,4 +156,53 @@ describe('serveList zone-cache streaming cap', () => {
       putSpy.mockRestore();
     }
   });
+
+  it('serves a verified HTTPS zone-cache hit without charging upstream fill admission, while still failing closed on miss', async () => {
+    resetFeedFailures();
+    const cachedList = JSON.stringify({ v: 1, entries: ['cached'] });
+    const cachedBytes = new Uint8Array(new TextEncoder().encode(cachedList));
+    const cachedHash = await feedListHash(cachedBytes);
+    const missingHash = await feedListHash(
+      new Uint8Array(new TextEncoder().encode(JSON.stringify({ v: 1, entries: ['miss'] })))
+    );
+
+    const matchSpy = vi.spyOn(caches.default, 'match').mockImplementation(async req => {
+      const url = typeof req === 'string' ? req : req instanceof URL ? req.href : req.url;
+      return url.endsWith(`/list/${cachedHash}`)
+        ? new Response(cachedBytes.slice(), { status: 200 })
+        : undefined;
+    });
+    const upstreamLimiter = { limit: vi.fn(async () => ({ success: false })) };
+    const reads = {
+      head: vi.fn(),
+      list: vi.fn(async () => ({ status: 'ok', list: cachedList })),
+    } as unknown as FeedReadsBinding;
+    const pending: Promise<unknown>[] = [];
+    const ctx = {
+      waitUntil(promise: Promise<unknown>) {
+        pending.push(promise);
+      },
+      passThroughOnException() {},
+      props: {},
+    } as unknown as ExecutionContext;
+    const https = { limiter: upstreamLimiter, workload: 'ai-gateway', route: 'list' as const };
+
+    try {
+      const hit = await serveList(reads, config, cachedHash, ctx, https);
+      expect(hit.status).toBe('ok');
+      if (hit.status === 'ok') {
+        expect(new TextDecoder().decode(hit.bytes)).toBe(cachedList);
+      }
+      expect(upstreamLimiter.limit).not.toHaveBeenCalled();
+      expect(reads.list).not.toHaveBeenCalled();
+
+      const miss = await serveList(reads, config, missingHash, ctx, https);
+      expect(miss).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+      expect(upstreamLimiter.limit).toHaveBeenCalledTimes(1);
+      expect(reads.list).not.toHaveBeenCalled();
+      await Promise.all(pending);
+    } finally {
+      matchSpy.mockRestore();
+    }
+  });
 });

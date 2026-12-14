@@ -617,7 +617,7 @@ export async function serveList(
   if (held !== null) return { status: 'ok', bytes: held };
   const key = feedCacheKey(config, `list/${hash.data}`);
   const read = (deadline?: number) =>
-    listFromCacheOrObjects(reads, config, hash.data, l1Key, key, ctx, deadline);
+    listFromCacheOrObjects(reads, config, hash.data, l1Key, key, ctx, https, deadline);
   if (https === undefined) {
     return await coalesceRead(
       rpcStateFor(config).lists,
@@ -629,12 +629,14 @@ export async function serveList(
       owner
     );
   }
+  // Upstream fill admission is charged inside `listFromCacheOrObjects` only when the zone cache
+  // cannot satisfy the read and an authoritative feed-object RPC is required.
   return await coalesceRead(
     httpsStateFor(config).lists,
     hash.data,
     HTTPS_LIST_SLOTS,
     ctx,
-    () => allowHttpsFill(config, https),
+    async () => true,
     read,
     https.workload
   );
@@ -647,6 +649,7 @@ async function listFromCacheOrObjects(
   l1Key: string,
   key: Request,
   ctx: ExecutionContext,
+  https?: HttpsReadOptions,
   deadline?: number
 ): Promise<ListRead> {
   // Zone-cache validation runs inside `coalesceRead` so same-hash misses share one fill, and
@@ -670,6 +673,9 @@ async function listFromCacheOrObjects(
     } finally {
       zoneCacheListReadsInFlight -= 1;
     }
+  }
+  if (https !== undefined && !(await allowHttpsFill(config, https))) {
+    return UPSTREAM_BUSY;
   }
   return await listFromObjects(reads, config, hash, key, ctx, deadline);
 }

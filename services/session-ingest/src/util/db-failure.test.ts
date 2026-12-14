@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   describeDbFailure,
   isConnectionFailure,
-  isRetryableConnectionFailure,
+  isRetryableTransportFailure,
   type DbFailureReason,
 } from './db-failure';
 
@@ -144,25 +144,42 @@ describe('describeDbFailure', () => {
   });
 });
 
-describe('isRetryableConnectionFailure', () => {
+describe('isRetryableTransportFailure', () => {
   it('repeats a connection fault that fails fast', () => {
     for (const code of ['ECONNRESET', 'ECONNREFUSED', 'EPIPE', '57P01', '08006']) {
-      expect(isRetryableConnectionFailure(drizzleFailure({ code }))).toBe(true);
+      expect(isRetryableTransportFailure(drizzleFailure({ code }))).toBe(true);
     }
   });
 
   it('does not repeat a connect timeout, which already spent the connection budget', () => {
-    expect(isRetryableConnectionFailure(drizzleFailure({ code: 'ETIMEDOUT' }))).toBe(false);
-    expect(isRetryableConnectionFailure(drizzleFailure(new Error('read ETIMEDOUT')))).toBe(false);
+    expect(isRetryableTransportFailure(drizzleFailure({ code: 'ETIMEDOUT' }))).toBe(false);
+    expect(isRetryableTransportFailure(drizzleFailure(new Error('read ETIMEDOUT')))).toBe(false);
     expect(
-      isRetryableConnectionFailure(
+      isRetryableTransportFailure(
         drizzleFailure(new Error('timeout exceeded when trying to connect'))
       )
     ).toBe(false);
   });
 
   it('does not repeat a query fault', () => {
-    expect(isRetryableConnectionFailure(drizzleFailure({ code: '57014' }))).toBe(false);
-    expect(isRetryableConnectionFailure(new Error('boom'))).toBe(false);
+    expect(isRetryableTransportFailure(drizzleFailure({ code: '57014' }))).toBe(false);
+    expect(isRetryableTransportFailure(new Error('boom'))).toBe(false);
+  });
+
+  it('repeats the connection layer code, which stays a driver error in the report', () => {
+    const error = drizzleFailure({ code: '58000', message: 'Failed to acquire a connection' });
+    expect(isRetryableTransportFailure(error)).toBe(true);
+    expect(isConnectionFailure(error)).toBe(false);
+    expect(describeDbFailure(error)).toEqual({
+      errorClass: 'Error',
+      sqlState: '58000',
+      reason: 'driver_error',
+    });
+  });
+
+  it('finds the connection layer code below an outer wrapper code', () => {
+    const error = drizzleFailure({ code: 'APP_ERROR', cause: { code: '58000' } });
+    expect(isRetryableTransportFailure(error)).toBe(true);
+    expect(describeDbFailure(error).sqlState).toBe('58000');
   });
 });

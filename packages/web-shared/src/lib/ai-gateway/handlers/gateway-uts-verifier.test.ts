@@ -540,6 +540,7 @@ describe('the Gateway PAT decision', () => {
         patId: '33333333-3333-4333-8333-333333333333',
         subject: SUBJECT,
         org: ORG,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
         ssoOrg: 'org_workos_acme',
       },
     };
@@ -576,6 +577,7 @@ describe('the Gateway PAT decision', () => {
         patId: '44444444-4444-4444-8444-444444444444',
         subject: SUBJECT,
         org: null,
+        scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
         ssoOrg: null,
       },
     };

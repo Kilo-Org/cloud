@@ -8,8 +8,16 @@ import {
 
 type CliCommand = 'list_models' | 'list_directories' | 'list_agents';
 
-/** The relay code for a request fenced against a session's previous owner. */
-const SESSION_OWNER_CHANGED_CODE = 'SESSION_OWNER_CHANGED';
+/**
+ * The relay codes for expected lifecycle outcomes: a request fenced against
+ * a session's previous owner, an expired command, and a model-catalog
+ * request already pending on the CLI.
+ */
+const EXPECTED_CLI_RELAY_CODES = new Set<string>([
+  'SESSION_OWNER_CHANGED',
+  'COMMAND_EXPIRED',
+  'CATALOG_REQUEST_PENDING',
+]);
 
 /**
  * The expected offline/transient literals, verbatim from the SDK and the
@@ -44,7 +52,7 @@ const EXPECTED_CLI_LIFECYCLE_LITERALS = new Set<string>([
  */
 function isExpectedCliLifecycleCause(cause: unknown): boolean {
   if (cause instanceof UserWebCommandError) {
-    return cause.code === SESSION_OWNER_CHANGED_CODE;
+    return EXPECTED_CLI_RELAY_CODES.has(cause.code);
   }
   if (cause instanceof Error) {
     return EXPECTED_CLI_LIFECYCLE_LITERALS.has(cause.message);

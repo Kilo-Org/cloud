@@ -132,7 +132,7 @@ function depsFor(
   attempt: DiscoveryAttempt
 ): RemoteMcpClientDeps {
   return {
-    fetch: withRemoteMcpFetchMarking(fetch),
+    fetch: withRemoteMcpFetchMarking(fetch, server.url),
     discoverTimeoutMs: timeoutMs,
     onCallFailure: lostConnection(server, attempt),
     onCallResult: rememberCallResult,

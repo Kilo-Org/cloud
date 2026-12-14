@@ -85,16 +85,45 @@ export function withMcpSseProbeMarking(baseFetch: typeof fetch): typeof fetch {
 }
 
 /**
- * The fetch a user-configured third-party MCP client is handed, marking
- * every invocation for the reporter. Each call passes on under a fresh
- * shallow-copied init (same method, headers, body, and signal) whose
- * identity is the mark, so no other caller inherits the exemption; an SSE
- * probe through this fetch also carries the probe mark.
+ * True when a request targets the configured server itself: same normalized
+ * origin and pathname. Anything else through this fetch — an OAuth
+ * authorization server's token, refresh, or registration endpoint, say —
+ * is not the MCP protocol endpoint and keeps its report. Unparseable URLs
+ * fail closed.
  */
-export function withRemoteMcpFetchMarking(baseFetch: typeof fetch): typeof fetch {
+function targetsServer(input: RequestInfo | URL, serverUrl: string): boolean {
+  try {
+    let requestUrl: string | URL = input instanceof Request ? input.url : input;
+    if (requestUrl instanceof URL) {
+      requestUrl = requestUrl.href;
+    }
+    const target = new URL(requestUrl);
+    const server = new URL(serverUrl);
+    return target.origin === server.origin && target.pathname === server.pathname;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The fetch a user-configured third-party MCP client is handed, marking its
+ * invocations to the configured server for the reporter. Each call passes
+ * on under a fresh shallow-copied init (same method, headers, body, and
+ * signal) whose identity is the mark, so no other caller inherits the
+ * exemption; an SSE probe through this fetch also carries the probe mark,
+ * and any other 4xx answer from the server itself leaves a breadcrumb.
+ * Requests to other origins or paths through this fetch (OAuth endpoints)
+ * stay unmarked and still report.
+ */
+export function withRemoteMcpFetchMarking(
+  baseFetch: typeof fetch,
+  serverUrl: string
+): typeof fetch {
   return (input, init) => {
     const markedInit: RequestInit = { ...init };
-    remoteMcpInits.add(markedInit);
+    if (targetsServer(input, serverUrl)) {
+      remoteMcpInits.add(markedInit);
+    }
     const method = init?.method ?? (input instanceof Request ? input.method : 'GET');
     const probe =
       method === 'GET' && acceptOf(input, init)?.trim().toLowerCase() === EVENT_STREAM_ACCEPT;

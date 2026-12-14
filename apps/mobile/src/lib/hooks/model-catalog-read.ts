@@ -8,17 +8,13 @@ import { isExpectedHttpStatus } from '@/lib/telemetry/network-errors';
 export type ModelCatalogEndpoint = 'models' | 'org-defaults';
 
 /**
- * A non-ok answer from a model-catalog read.
- *
- * It declares its own telemetry so the failure is attributed to this read
- * instead of the app-wide catch-all `app-error` grouping: the expected statuses
- * the shared network policy treats as answers (a locked keychain or a
- * sign-out teardown, no credits, a stale id, a rate limit) are warnings, every
- * other status is an error, and the fingerprint names the endpoint, the status
- * and, for the models list, the audience. The global fetch wrapper already owns
- * every error-status response (one event for a status that names a defect, a
- * breadcrumb for an expected one), so this declares `report: 'none'`: a second
- * record here would duplicate it.
+ * A non-ok answer from a model-catalog read. It declares its own telemetry
+ * so the failure is attributed to this read
+ * instead of the app-wide catch-all `app-error` grouping: expected statuses
+ * (locked keychain, no credits, stale id, rate limit) are warnings, every
+ * other status is an error, and the fingerprint names endpoint, status and
+ * audience. The fetch wrapper already owns error-status responses, so this
+ * declares `report: 'none'`: a second record would duplicate it.
  */
 export class ModelCatalogFetchError extends Error {
   readonly [TELEMETRY_DESCRIPTION_KEY]: TelemetryDescription;
@@ -54,13 +50,39 @@ export class ModelCatalogFetchError extends Error {
   }
 }
 
+/** One catalog body failure, carrying its own telemetry (no `report: 'none'`). */
+function catalogBodyError(args: {
+  name: string;
+  message: string;
+  level: 'warning' | 'error';
+  variant: 'invalid-json' | 'invalid-schema';
+  endpoint: ModelCatalogEndpoint;
+  audience?: OrganizationModelAudience;
+  cause: unknown;
+}): Error & { [TELEMETRY_DESCRIPTION_KEY]?: TelemetryDescription } {
+  const wrapped: Error & { [TELEMETRY_DESCRIPTION_KEY]?: TelemetryDescription } = new Error(
+    args.message,
+    { cause: args.cause }
+  );
+  wrapped.name = args.name;
+  wrapped[TELEMETRY_DESCRIPTION_KEY] = {
+    level: args.level,
+    fingerprint: [
+      'models-fetch',
+      args.endpoint,
+      args.variant,
+      ...(args.audience === undefined ? [] : [args.audience]),
+    ],
+    tags: { 'error.subsystem': 'model-catalog', 'error.operation': args.endpoint },
+  };
+  return wrapped;
+}
+
 /**
- * Parses one ok catalog body against its schema, naming a truncated body
- * instead of leaking it. The fetch wrapper never reported this: the status
- * was 200, so no network-errors event exists to ride on. The thrown error
- * therefore declares its own telemetry without `report: 'none'` — at warning
- * level, under a stable fingerprint naming the endpoint and, for the models
- * list, the audience — and keeps the parse failure as `cause`.
+ * Parses one ok catalog body against its schema, naming a truncated body or
+ * a schema failure instead of leaking it. Neither reached the fetch wrapper
+ * (status was 200): truncated is a warning, off-schema an error, each its
+ * own stable fingerprint, with the parse failure kept as `cause`.
  */
 export async function parseCatalogResponse<T>(args: {
   response: Response;
@@ -72,22 +94,27 @@ export async function parseCatalogResponse<T>(args: {
   try {
     raw = await args.response.json();
   } catch (error) {
-    const wrapped: Error & { [TELEMETRY_DESCRIPTION_KEY]?: TelemetryDescription } = new Error(
-      `Failed to parse model catalog JSON: ${args.endpoint}`,
-      { cause: error }
-    );
-    wrapped.name = 'ModelCatalogInvalidJsonError';
-    wrapped[TELEMETRY_DESCRIPTION_KEY] = {
+    throw catalogBodyError({
+      name: 'ModelCatalogInvalidJsonError',
+      message: `Failed to parse model catalog JSON: ${args.endpoint}`,
       level: 'warning',
-      fingerprint: [
-        'models-fetch',
-        args.endpoint,
-        'invalid-json',
-        ...(args.audience === undefined ? [] : [args.audience]),
-      ],
-      tags: { 'error.subsystem': 'model-catalog', 'error.operation': args.endpoint },
-    };
-    throw wrapped;
+      variant: 'invalid-json',
+      endpoint: args.endpoint,
+      audience: args.audience,
+      cause: error,
+    });
   }
-  return args.schema.parse(raw);
+  const parsed = args.schema.safeParse(raw);
+  if (!parsed.success) {
+    throw catalogBodyError({
+      name: 'ModelCatalogInvalidSchemaError',
+      message: `Model catalog JSON failed schema validation: ${args.endpoint}`,
+      level: 'error',
+      variant: 'invalid-schema',
+      endpoint: args.endpoint,
+      audience: args.audience,
+      cause: parsed.error,
+    });
+  }
+  return parsed.data;
 }

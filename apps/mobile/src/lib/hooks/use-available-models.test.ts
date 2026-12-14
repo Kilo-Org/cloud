@@ -274,6 +274,24 @@ describe('model-catalog read failures', () => {
     });
   });
 
+  it('names a schema-invalid models body on HTTP 200 as an invalid-schema error', async () => {
+    fetchMock.mockResolvedValueOnce(Response.json({ unexpected: true }, { status: 200 }));
+
+    const error = await rejectionOf(() => fetchModels(undefined, 'member'));
+
+    expect(error.name).toBe('ModelCatalogInvalidSchemaError');
+    expect(error.message).toBe('Model catalog JSON failed schema validation: models');
+    expect(error.cause).toBeInstanceOf(Error);
+    expect(declaredTelemetry(error)).toEqual({
+      level: 'error',
+      fingerprint: ['models-fetch', 'models', 'invalid-schema', 'member'],
+      tags: {
+        'error.subsystem': 'model-catalog',
+        'error.operation': 'models',
+      },
+    });
+  });
+
   it('names a truncated org-defaults JSON body on HTTP 200 without an audience', async () => {
     fetchMock.mockResolvedValueOnce(new Response('{"defaultModel":"', { status: 200 }));
 

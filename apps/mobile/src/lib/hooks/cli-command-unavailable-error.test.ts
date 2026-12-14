@@ -33,6 +33,17 @@ describe('cliCommandUnavailableError reporting', () => {
       'session owner changed',
       new UserWebCommandError({ code: 'SESSION_OWNER_CHANGED', message: 'Session owner changed' }),
     ],
+    [
+      'command expired (relay code)',
+      new UserWebCommandError({ code: 'COMMAND_EXPIRED', message: 'Command expired' }),
+    ],
+    [
+      'catalog request pending (relay code)',
+      new UserWebCommandError({
+        code: 'CATALOG_REQUEST_PENDING',
+        message: 'Model catalog request already pending',
+      }),
+    ],
     ['session owner not found', new CommandDeliveredError('Session owner not found')],
     ['connection lost during reconnect', new Error('Connection lost during reconnect')],
     ['command timed out', new Error('Command timed out')],

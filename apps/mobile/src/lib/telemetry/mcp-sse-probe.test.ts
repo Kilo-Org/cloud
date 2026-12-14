@@ -40,6 +40,8 @@ function answeringFetch(status: number): typeof fetch {
   return mock as unknown as typeof fetch;
 }
 
+const SERVER_URL = 'https://mcp.example.com/mcp';
+
 function reportingFetch(status: number): typeof fetch {
   return createNetworkErrorFetch(answeringFetch(status), {
     source: 'fetch',
@@ -54,11 +56,9 @@ describe('remote MCP fetch marking', () => {
   it.each([400, 405, 422])(
     'leaves a marked third-party remote MCP POST %i as a breadcrumb and files no issue',
     async status => {
-      const clientFetch = withRemoteMcpFetchMarking(reportingFetch(status));
+      const clientFetch = withRemoteMcpFetchMarking(reportingFetch(status), SERVER_URL);
 
-      const response = await clientFetch('https://tools.example.com/connect', {
-        method: 'POST',
-      });
+      const response = await clientFetch(SERVER_URL, { method: 'POST' });
 
       expect(response.status).toBe(status);
       expect(events).toEqual([]);
@@ -68,9 +68,9 @@ describe('remote MCP fetch marking', () => {
   );
 
   it('still reports a marked third-party remote MCP 500', async () => {
-    const clientFetch = withRemoteMcpFetchMarking(reportingFetch(500));
+    const clientFetch = withRemoteMcpFetchMarking(reportingFetch(500), SERVER_URL);
 
-    await clientFetch('https://tools.example.com/connect', { method: 'POST' });
+    await clientFetch(SERVER_URL, { method: 'POST' });
 
     expect(events).toHaveLength(1);
     expect(breadcrumbs).toEqual([]);
@@ -79,9 +79,26 @@ describe('remote MCP fetch marking', () => {
   it.each([400, 422])(
     'still reports an unmarked POST %i to the same third-party URL',
     async status => {
-      await reportingFetch(status)('https://tools.example.com/connect', { method: 'POST' });
+      await reportingFetch(status)(SERVER_URL, { method: 'POST' });
 
       expect(events).toHaveLength(1);
+    }
+  );
+});
+
+describe('remote MCP fetch marking scope', () => {
+  // The same wrapped fetch also serves the server's OAuth endpoints. Those
+  // answers name the authorization server, not the MCP protocol endpoint,
+  // so a 400 from either scope still reports.
+  it.each(['https://auth.example.com/oauth/token', 'https://mcp.example.com/oauth/token'])(
+    'still reports a 400 to %s through the remote-marked fetch',
+    async url => {
+      const clientFetch = withRemoteMcpFetchMarking(reportingFetch(400), SERVER_URL);
+
+      await clientFetch(url, { method: 'POST' });
+
+      expect(events).toHaveLength(1);
+      expect(breadcrumbs).toEqual([]);
     }
   );
 });

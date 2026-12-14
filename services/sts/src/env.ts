@@ -1,4 +1,9 @@
-import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import {
+  MANAGER_AUTH_PATH,
+  MANAGER_JWKS_PATH,
+  StsEnvironmentSchema,
+  type StsEnvironment,
+} from '@kilocode/sts-contracts';
 import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
@@ -343,9 +348,7 @@ export type Env = z.input<typeof EnvVarsSchema> & {
   AUDIT_QUEUE: Queue;
 };
 
-/** Path under `STS_ISSUER` that publishes the manager login key set. */
-export const MANAGER_AUTH_PATH = '/manager-auth';
-export const MANAGER_JWKS_PATH = `${MANAGER_AUTH_PATH}/.well-known/jwks.json`;
+export { MANAGER_AUTH_PATH, MANAGER_JWKS_PATH };
 
 /** The manager config one identity logs in with; its subject names the principal that signs. */
 function managerConfig(

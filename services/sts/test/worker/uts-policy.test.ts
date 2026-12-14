@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UTS_SECRET_NAMES } from '../../../uts/src/secret-names';
 import {
   acceptFolderRead,
   resolveWorkloadSecrets,
@@ -10,27 +11,9 @@ import { policyIndex } from '../../src/policy';
 import { bundleFolder } from '../../src/policy/schema';
 import { config, env } from './test-env';
 
-// The shipped `uts` policy (services/sts/policy/uts.yaml): the UTS mint Worker's runtime secrets,
-// exactly the names services/uts/src/secrets.ts reads, in production only.
-const UTS_SECRETS = [
-  'DEVICE_USER_CODE_KEY',
-  'SIGNIN_EMAIL_HASH_KEY',
-  'SIGNIN_GITHUB_CLIENT_SECRET',
-  'SIGNIN_GOOGLE_CLIENT_SECRET',
-  'SIGNIN_GITLAB_CLIENT_SECRET',
-  'SIGNIN_DISCORD_CLIENT_SECRET',
-  'SIGNIN_LINKEDIN_CLIENT_SECRET',
-  'SIGNIN_APPLE_PRIVATE_KEY',
-  'SIGNIN_OPENAI_CLIENT_SECRET',
-  'SIGNIN_ANACONDA_CLIENT_SECRET',
-  'SIGNIN_ANTHROPIC_ASSERTION_PRIVATE_KEY',
-  'SIGNIN_WORKOS_API_KEY',
-  'UTS_MAILGUN_SENDING_KEY',
-  'UTS_TURNSTILE_SECRET_KEY',
-  'ATTEST_PLAY_INTEGRITY_SERVICE_ACCOUNT_KEY',
-];
-const RUNTIME_PEPPER = 'UTS_RUNTIME_DELEGATION_PEPPER';
-const CLIENT_GEO_HASH_KEY = 'CLIENT_GEO_HASH_KEY';
+// The shipped `uts` policy (services/sts/policy/uts.yaml) is compared below with the names the
+// UTS mint Worker itself enrolls (`UTS_SECRET_NAMES`, its pure leaf), never a third hand copy.
+const utsNames: readonly string[] = UTS_SECRET_NAMES;
 /**
  * The production aliases this Worker reads instead of a second copy: each local name references
  * the one canonical row /shared holds, which the web app reads too.
@@ -62,7 +45,7 @@ describe('the uts policy', () => {
       workload: 'uts',
       environments: ['production'],
       identity: { kind: 'worker-binding' },
-      secrets: [...UTS_SECRETS, CLIENT_GEO_HASH_KEY, RUNTIME_PEPPER],
+      secrets: expect.arrayContaining([...UTS_SECRET_NAMES]),
       audiences: ['web'],
       scopes: [
         'web:security-analysis.principal.resolve',
@@ -78,6 +61,8 @@ describe('the uts policy', () => {
       aliases: UTS_ALIASES,
     });
     if (policy === null) throw new Error('expected the uts policy');
+    expect(policy.secrets).toHaveLength(UTS_SECRET_NAMES.length);
+    expect([...policy.secrets].sort()).toEqual([...UTS_SECRET_NAMES].sort());
     expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: '/workloads/uts' });
   });
 
@@ -167,7 +152,7 @@ describe('the uts policy', () => {
           ...Object.values(policy.environmentGrants).flatMap(grant => grant?.secrets ?? []),
         ];
         expect(
-          granted.filter(name => name === RUNTIME_PEPPER || UTS_SECRETS.includes(name)),
+          granted.filter(name => utsNames.includes(name)),
           policy.workload
         ).toEqual([]);
       }

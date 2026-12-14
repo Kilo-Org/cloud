@@ -5537,6 +5537,30 @@
                             "max"
                           ]
                         }
+                      },
+                      "client_api": {
+                        "type": "string",
+                        "enum": [
+                          "chat_completions",
+                          "messages",
+                          "responses"
+                        ]
+                      },
+                      "reasoning_format": {
+                        "type": "string",
+                        "enum": [
+                          "reasoning-details",
+                          "reasoning-content",
+                          "reasoning",
+                          "gemini-thought",
+                          "mistral-thinking"
+                        ]
+                      },
+                      "send_prompt_cache_key": {
+                        "type": "boolean"
+                      },
+                      "send_max_completion_tokens": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -7284,6 +7308,30 @@
                             "max"
                           ]
                         }
+                      },
+                      "client_api": {
+                        "type": "string",
+                        "enum": [
+                          "chat_completions",
+                          "messages",
+                          "responses"
+                        ]
+                      },
+                      "reasoning_format": {
+                        "type": "string",
+                        "enum": [
+                          "reasoning-details",
+                          "reasoning-content",
+                          "reasoning",
+                          "gemini-thought",
+                          "mistral-thinking"
+                        ]
+                      },
+                      "send_prompt_cache_key": {
+                        "type": "boolean"
+                      },
+                      "send_max_completion_tokens": {
+                        "type": "boolean"
                       }
                     },
                     "required": [

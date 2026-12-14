@@ -8,7 +8,7 @@ import {
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
-import { buildTokenHistoryBatchQuery, sha256Hex } from '../../src/token-ledger';
+import { buildTokenHistoryBatchQuery, readAllowedGrants, sha256Hex } from '../../src/token-ledger';
 import * as tokenLedgerSchema from '../../src/token-ledger/sqlite-schema';
 
 function ledgerStub(name: string) {
@@ -852,6 +852,176 @@ describe('TokenLedgerDO', () => {
     expect(listed.tokens).toHaveLength(1);
     expect(listed.tokens[0]?.name).toBe('Fresh R2');
     expect(listed.tokens[0]?.allowedBuckets).toEqual(['cloud-agent-runtime']);
+  });
+
+  it('parses legacy bucket arrays and v2 grant envelopes, failing closed on corrupt rows', () => {
+    expect(readAllowedGrants('["cloud-agent-runtime","kilocode-sessions"]')).toEqual([
+      { bucket: 'cloud-agent-runtime', prefixes: [''] },
+      { bucket: 'kilocode-sessions', prefixes: [''] },
+    ]);
+    expect(
+      readAllowedGrants(
+        JSON.stringify({
+          v: 2,
+          grants: [{ bucket: 'kilocode-sessions', prefixes: ['sessions/org-1/', ''] }],
+        })
+      )
+    ).toEqual([{ bucket: 'kilocode-sessions', prefixes: ['sessions/org-1/', ''] }]);
+    for (const raw of [
+      null,
+      'not-json{',
+      '{"v":3,"grants":[{"bucket":"kilocode-sessions","prefixes":[""]}]}',
+      '{"v":2,"grants":[{"bucket":"kilo-audit-archive","prefixes":[""]}]}',
+      '{"v":2,"grants":[{"bucket":"user-data-export","prefixes":[""]}]}',
+      '{"v":2,"grants":[{"bucket":"kilocode-sessions","prefixes":["ab"]}]}',
+      '{"v":2,"grants":[{"bucket":"kilocode-sessions","prefixes":["a/../b/"]}]}',
+      '{"v":2,"grants":[{"bucket":"kilocode-sessions","prefixes":[""]},{"bucket":"kilocode-sessions","prefixes":["x/"]}]}',
+      '{"v":2}',
+      '{"grants":[{"bucket":"kilocode-sessions","prefixes":[""]}]}',
+      '["kilo-audit-archive"]',
+      '[]',
+      '42',
+      '"kilocode-sessions"',
+    ]) {
+      expect(readAllowedGrants(raw)).toBeUndefined();
+    }
+  });
+
+  it('round-trips v2 allowedGrants through mint, list, and authenticate with derived buckets', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-v2');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const allowedGrants = [
+      { bucket: 'kilocode-sessions' as const, prefixes: ['sessions/org-1/'] },
+      { bucket: 'cloud-agent-runtime' as const, prefixes: [''] },
+    ];
+    const minted = await stub.mint({
+      subject: 'grants-user',
+      service: 'r2',
+      name: 'Scoped R2',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      allowedGrants,
+      nowMs: now,
+    });
+    expect(minted.status).toBe('minted');
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    expect(minted.summary.allowedBuckets).toEqual(['kilocode-sessions', 'cloud-agent-runtime']);
+    expect(minted.summary.allowedGrants).toEqual(allowedGrants);
+
+    const listed = await stub.list({ subject: 'grants-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toHaveLength(1);
+    expect(listed.tokens[0]?.allowedBuckets).toEqual(['kilocode-sessions', 'cloud-agent-runtime']);
+    expect(listed.tokens[0]?.allowedGrants).toEqual(allowedGrants);
+
+    const auth = await stub.authenticateAndConsumeRate({
+      tokenHash: await sha256Hex(minted.token),
+      service: 'r2',
+      nowMs: now + 1000,
+    });
+    expect(auth.status).toBe('ok');
+    if (auth.status !== 'ok') throw new Error('expected ok');
+    expect(auth.allowedBuckets).toEqual(['kilocode-sessions', 'cloud-agent-runtime']);
+    expect(auth.allowedGrants).toEqual(allowedGrants);
+  });
+
+  it('keeps legacy allowedBuckets mints on the v1 row shape without allowedGrants', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-v1');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const minted = await stub.mint({
+      subject: 'legacy-grants-user',
+      service: 'r2',
+      name: 'Legacy R2',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      allowedBuckets: ['cloud-agent-runtime'],
+      nowMs: now,
+    });
+    expect(minted.status).toBe('minted');
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    expect(minted.summary.allowedBuckets).toEqual(['cloud-agent-runtime']);
+    expect(minted.summary).not.toHaveProperty('allowedGrants');
+
+    const stored = await runInDurableObject(stub, (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ allowedResources: string | null }>(
+          'SELECT allowed_resources AS allowedResources FROM read_proxy_token'
+        )
+        .toArray();
+      return rows.map(row => row.allowedResources);
+    });
+    expect(stored).toEqual(['["cloud-agent-runtime"]']);
+
+    const listed = await stub.list({ subject: 'legacy-grants-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens[0]?.allowedBuckets).toEqual(['cloud-agent-runtime']);
+    expect(listed.tokens[0]).not.toHaveProperty('allowedGrants');
+  });
+
+  it('refuses mints binding both allowedBuckets and allowedGrants, or grants on non-R2 services', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-xor');
+    const base = {
+      subject: 'xor-user',
+      name: 'XOR R2',
+      ttlDays: 7 as const,
+      permissionGeneration: 1,
+    };
+    expect(
+      await stub.mint({
+        ...base,
+        service: 'r2',
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+    expect(
+      await stub.mint({
+        ...base,
+        service: 'db',
+        allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+    expect(
+      await stub.mint({
+        ...base,
+        service: 'r2',
+        // Runtime boundary test for a restricted bucket passed across RPC.
+        allowedGrants: [{ bucket: 'kilo-audit-archive' as never, prefixes: [''] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+  });
+
+  it('fails closed on a corrupt stored grant row: no summary, no authentication', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-corrupt');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const tokenHashRow = await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO read_proxy_token
+           (token_id, token_hash, subject, service, name, last_four, permission_generation,
+            created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+         VALUES (?, ?, 'corrupt-user', 'r2', ?, 'wxyz', 1,
+           ?, ?, NULL, NULL, NULL, ?)`,
+        'corrupt-grants',
+        'hash-corrupt-grants',
+        'Corrupt R2',
+        now,
+        now + 7 * 24 * 60 * 60 * 1000,
+        'not-json{'
+      );
+      return 'hash-corrupt-grants';
+    });
+    const listed = await stub.list({ subject: 'corrupt-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toEqual([]);
+    const auth = await stub.authenticateAndConsumeRate({
+      tokenHash: tokenHashRow,
+      service: 'r2',
+      nowMs: now + 1000,
+    });
+    expect(auth.status).toBe('unauthorized');
   });
 
   it('returns a valid older history row behind null-summary rows at limit 1 via cursor pagination', async () => {

@@ -9,13 +9,17 @@ import {
   type AuditEvent,
   InternalReadProxyKnownServiceSchema,
   InternalReadProxyR2AllowedBucketsSchema,
+  InternalReadProxyR2AllowedGrantsSchema,
+  allowedBucketsFromGrants,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
   type InternalReadProxyR2Bucket,
+  type InternalReadProxyR2Grant,
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
+import { z } from 'zod';
 import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -110,6 +114,7 @@ export type MintLedgerInput = {
   ttlDays: InternalReadProxyTtlDays;
   permissionGeneration: number;
   allowedBuckets?: InternalReadProxyR2Bucket[];
+  allowedGrants?: InternalReadProxyR2Grant[];
   nowMs?: number;
 };
 
@@ -131,6 +136,7 @@ export type AuthenticateTokenOutcome =
       createdAt: number;
       expiresAt: number;
       allowedBuckets?: InternalReadProxyR2Bucket[];
+      allowedGrants?: InternalReadProxyR2Grant[];
     }
   | { status: 'unauthorized' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
@@ -176,26 +182,68 @@ export async function sha256Hex(value: string): Promise<string> {
   return out;
 }
 
-function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefined {
-  if (row.service !== 'r2' || row.allowedResources === null) return undefined;
+const R2AllowedGrantsEnvelopeSchema = z.strictObject({
+  v: z.literal(2),
+  grants: InternalReadProxyR2AllowedGrantsSchema,
+});
+
+type StoredR2Binding =
+  | { version: 1; grants: InternalReadProxyR2Grant[] }
+  | { version: 2; grants: InternalReadProxyR2Grant[] };
+
+/**
+ * Boundary parser for the `allowed_resources` TEXT column: v1 rows hold a bare JSON array of
+ * bucket names (whole-bucket grants); v2 rows hold `{ v: 2, grants }`. Anything else — corrupt
+ * JSON, unknown versions, restricted or duplicate buckets, invalid prefixes — fails closed with
+ * `undefined` so callers refuse the token instead of widening its scope.
+ */
+function parseStoredR2Binding(raw: string | null): StoredR2Binding | undefined {
+  if (raw === null) return undefined;
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(row.allowedResources);
-    return InternalReadProxyR2AllowedBucketsSchema.safeParse(parsed).data;
+    parsed = JSON.parse(raw);
   } catch {
     return undefined;
   }
+  if (Array.isArray(parsed)) {
+    const buckets = InternalReadProxyR2AllowedBucketsSchema.safeParse(parsed);
+    if (!buckets.success) return undefined;
+    return {
+      version: 1,
+      grants: buckets.data.map(bucket => ({ bucket, prefixes: [''] })),
+    };
+  }
+  const envelope = R2AllowedGrantsEnvelopeSchema.safeParse(parsed);
+  if (!envelope.success) return undefined;
+  return { version: 2, grants: envelope.data.grants };
+}
+
+export function readAllowedGrants(raw: string | null): InternalReadProxyR2Grant[] | undefined {
+  return parseStoredR2Binding(raw)?.grants;
+}
+
+function readStoredR2Binding(row: TokenRow): StoredR2Binding | undefined {
+  if (row.service !== 'r2') return undefined;
+  return parseStoredR2Binding(row.allowedResources);
+}
+
+function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefined {
+  const binding = readStoredR2Binding(row);
+  return binding === undefined ? undefined : allowedBucketsFromGrants(binding.grants);
 }
 
 /**
  * Returns `null` for rows with an unknown service or a legacy R2 binding whose buckets are no
- * longer allowed (matching `auth`'s all-or-nothing `readAllowedBuckets` check and keeping every
+ * longer allowed (matching `auth`'s all-or-nothing binding check and keeping every
  * emitted summary strictly valid under `InternalReadProxyTokenSummarySchema`).
  */
 function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
   const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);
   if (!service.success) return null;
-  const allowedBuckets = readAllowedBuckets(row);
-  if (service.data === 'r2' && allowedBuckets === undefined) return null;
+  const binding = readStoredR2Binding(row);
+  if (service.data === 'r2' && binding === undefined) return null;
+  const allowedBuckets =
+    binding === undefined ? undefined : allowedBucketsFromGrants(binding.grants);
   return {
     tokenId: row.tokenId,
     service: service.data,
@@ -206,6 +254,7 @@ function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
     lastUsedAt: row.lastUsedAt === null ? null : new Date(row.lastUsedAt).toISOString(),
     revokedAt: row.revokedAt === null ? null : new Date(row.revokedAt).toISOString(),
     ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
+    ...(binding !== undefined && binding.version === 2 ? { allowedGrants: binding.grants } : {}),
   };
 }
 
@@ -246,14 +295,50 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }
 
   async mint(input: MintLedgerInput): Promise<InternalReadProxyManageResult> {
-    const binding = InternalReadProxyR2AllowedBucketsSchema.optional().safeParse(
+    const bucketsBinding = InternalReadProxyR2AllowedBucketsSchema.optional().safeParse(
       input.allowedBuckets
     );
-    if (!binding.success || (input.service === 'r2') !== (binding.data !== undefined)) {
+    const grantsBinding = InternalReadProxyR2AllowedGrantsSchema.optional().safeParse(
+      input.allowedGrants
+    );
+    const hasBinding =
+      (bucketsBinding.success && bucketsBinding.data !== undefined) ||
+      (grantsBinding.success && grantsBinding.data !== undefined);
+    if (
+      !bucketsBinding.success ||
+      !grantsBinding.success ||
+      (bucketsBinding.data !== undefined && grantsBinding.data !== undefined) ||
+      (input.service === 'r2') !== hasBinding
+    ) {
       return { status: 'invalid_request', message: 'invalid R2 bucket binding' };
     }
-    const bucketAttrs: Record<string, string[]> =
-      binding.data === undefined ? {} : { allowedBuckets: binding.data };
+    const grants: InternalReadProxyR2Grant[] | undefined =
+      grantsBinding.data ??
+      (bucketsBinding.data === undefined
+        ? undefined
+        : bucketsBinding.data.map(bucket => ({ bucket, prefixes: [''] })));
+    const bucketAttrs: {
+      allowedBuckets?: InternalReadProxyR2Bucket[];
+      allowedGrantSpecs?: string[];
+    } =
+      grants === undefined
+        ? {}
+        : {
+            allowedBuckets: allowedBucketsFromGrants(grants),
+            ...(grantsBinding.data === undefined
+              ? {}
+              : {
+                  allowedGrantSpecs: grants.flatMap(g =>
+                    g.prefixes.map(prefix => `${g.bucket}:${prefix}`)
+                  ),
+                }),
+          };
+    const storedAllowedResources =
+      grantsBinding.data !== undefined
+        ? JSON.stringify({ v: 2, grants })
+        : bucketsBinding.data === undefined
+          ? null
+          : JSON.stringify(bucketsBinding.data);
     const now = input.nowMs ?? Date.now();
 
     const rawBytes = new Uint8Array(32);
@@ -331,7 +416,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
             lastUsedAt: null,
             revokedAt: null,
             revokedReason: null,
-            allowedResources: binding.data === undefined ? null : JSON.stringify(binding.data),
+            allowedResources: storedAllowedResources,
           })
           .run();
         this.#bindStream(input.service);
@@ -361,7 +446,10 @@ export class TokenLedgerDO extends DurableObject<Env> {
         expiresAt: new Date(expiresAt).toISOString(),
         lastUsedAt: null,
         revokedAt: null,
-        ...bucketAttrs,
+        ...(bucketAttrs.allowedBuckets === undefined
+          ? {}
+          : { allowedBuckets: bucketAttrs.allowedBuckets }),
+        ...(grantsBinding.data === undefined ? {} : { allowedGrants: grants }),
       },
     };
   }
@@ -922,7 +1010,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
       ) {
         return { status: 'unauthorized' };
       }
-      const allowedBuckets = readAllowedBuckets(row);
+      const storedBinding = readStoredR2Binding(row);
+      const allowedBuckets =
+        storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
       if (row.service === 'r2' && allowedBuckets === undefined) {
         return { status: 'unauthorized' };
       }
@@ -954,6 +1044,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         createdAt: row.createdAt,
         expiresAt: row.expiresAt,
         ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
+        ...(storedBinding !== undefined && storedBinding.version === 2
+          ? { allowedGrants: storedBinding.grants }
+          : {}),
       };
       if (input.admittedEvent !== undefined) {
         this.#outbox.appendSync(input.admittedEvent);
@@ -980,7 +1073,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         now
       );
       if (row === undefined) return { status: 'unauthorized' };
-      const allowedBuckets = readAllowedBuckets(row);
+      const storedBinding = readStoredR2Binding(row);
+      const allowedBuckets =
+        storedBinding === undefined ? undefined : allowedBucketsFromGrants(storedBinding.grants);
       if (row.service === 'r2' && allowedBuckets === undefined) {
         return { status: 'unauthorized' };
       }
@@ -1011,6 +1106,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         createdAt: row.createdAt,
         expiresAt: row.expiresAt,
         ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
+        ...(storedBinding !== undefined && storedBinding.version === 2
+          ? { allowedGrants: storedBinding.grants }
+          : {}),
       };
     });
     if (revokedForGap) this.#scheduleRelay(now);

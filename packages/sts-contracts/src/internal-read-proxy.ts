@@ -2,7 +2,9 @@ import { z } from 'zod';
 import type { AuditEvent } from './audit';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
+  InternalReadProxyR2AllowedGrantsSchema,
   requireInternalReadProxyR2BucketBinding,
+  requireInternalReadProxyR2TokenBinding,
 } from './internal-read-proxy-r2-buckets';
 
 /**
@@ -155,6 +157,7 @@ export const InternalReadProxyMintRequestSchema = z
     ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
     permissionGeneration: InternalReadProxyGenerationSchema,
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+    allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
   })
   .superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
@@ -196,8 +199,9 @@ export const InternalReadProxyTokenSummarySchema = z
     lastUsedAt: z.iso.datetime().nullable(),
     revokedAt: z.iso.datetime().nullable(),
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+    allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
   })
-  .superRefine(requireInternalReadProxyR2BucketBinding);
+  .superRefine(requireInternalReadProxyR2TokenBinding);
 export type InternalReadProxyTokenSummary = z.infer<typeof InternalReadProxyTokenSummarySchema>;
 
 const RetryAfterSchema = z.number().int().positive().max(3600);
@@ -432,8 +436,35 @@ const TokenIssuedAttrsSchema = z
     permissionGeneration: InternalReadProxyGenerationSchema,
     expiresAt: z.iso.datetime(),
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+    /** Flat `<bucket>:<prefix>` specs for v2 prefix-scoped R2 grants (matches AuditEvent string[] attributes). */
+    allowedGrantSpecs: z.array(z.string().min(1).max(320)).min(1).max(512).optional(),
   })
-  .superRefine(requireInternalReadProxyR2BucketBinding);
+  .superRefine((value, ctx) => {
+    if (value.service !== 'r2') {
+      if (value.allowedBuckets !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['allowedBuckets'],
+          message: 'allowedBuckets is only valid for R2 tokens',
+        });
+      }
+      if (value.allowedGrantSpecs !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['allowedGrantSpecs'],
+          message: 'allowedGrantSpecs is only valid for R2 tokens',
+        });
+      }
+      return;
+    }
+    if (value.allowedBuckets === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['allowedBuckets'],
+        message: 'Select at least one R2 bucket',
+      });
+    }
+  });
 
 const TokenRevokedAttrsSchema = z.strictObject({
   service: InternalReadProxyKnownServiceSchema,

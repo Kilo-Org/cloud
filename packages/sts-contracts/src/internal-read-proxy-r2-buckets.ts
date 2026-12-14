@@ -72,15 +72,139 @@ export const InternalReadProxyR2AllowedBucketsSchema = z
   .max(16)
   .transform(buckets => [...new Set(buckets)]);
 
+// In Unicode mode the surrogate range matches only lone surrogates, which cannot encode a key.
+// eslint-disable-next-line no-control-regex -- reject control characters, whitespace, and backslashes in R2 prefixes
+const INVALID_PREFIX_CHAR = /[\u0000-\u0020\u007f\ud800-\udfff\\]/u;
+
+/**
+ * A bucket-relative key prefix: `''` (the whole bucket) or a path ending in `/` whose every
+ * segment is non-empty and neither `.` nor `..`. The trailing slash keeps a grant from bleeding
+ * across a segment boundary (`ab/` never matches `abc/…`); the segment checks keep `..` from
+ * escaping the granted subtree.
+ */
+export const InternalReadProxyR2PrefixSchema = z
+  .string()
+  .max(256)
+  .refine(
+    prefix =>
+      prefix === '' ||
+      (prefix.endsWith('/') &&
+        !prefix.startsWith('/') &&
+        !INVALID_PREFIX_CHAR.test(prefix) &&
+        prefix
+          .slice(0, -1)
+          .split('/')
+          .every(segment => segment.length > 0 && segment !== '.' && segment !== '..')),
+    'Prefixes must be empty or end with `/`, with no leading `/`, dot segments, or control characters'
+  );
+export type InternalReadProxyR2Prefix = z.infer<typeof InternalReadProxyR2PrefixSchema>;
+
+export const InternalReadProxyR2GrantSchema = z.strictObject({
+  bucket: InternalReadProxyR2BucketSchema,
+  prefixes: z
+    .array(InternalReadProxyR2PrefixSchema)
+    .min(1)
+    .max(32)
+    .transform(prefixes => [...new Set(prefixes)]),
+});
+export type InternalReadProxyR2Grant = z.infer<typeof InternalReadProxyR2GrantSchema>;
+
+export const InternalReadProxyR2AllowedGrantsSchema = z
+  .array(InternalReadProxyR2GrantSchema)
+  .min(1)
+  .max(16)
+  .superRefine((grants, ctx) => {
+    const seen = new Set<string>();
+    for (const grant of grants) {
+      if (seen.has(grant.bucket)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [grants.indexOf(grant), 'bucket'],
+          message: 'duplicate R2 bucket grant',
+        });
+        return;
+      }
+      seen.add(grant.bucket);
+    }
+  });
+
+export function allowedBucketsFromGrants(
+  grants: readonly InternalReadProxyR2Grant[]
+): InternalReadProxyR2Bucket[] {
+  return [...new Set(grants.map(grant => grant.bucket))];
+}
+
+type R2BindingValue = {
+  service: string;
+  allowedBuckets?: InternalReadProxyR2Bucket[] | undefined;
+  allowedGrants?: InternalReadProxyR2Grant[] | undefined;
+};
+
+/** Mint binding: an R2 token binds its scope through exactly one of `allowedBuckets` / `allowedGrants`. */
 export function requireInternalReadProxyR2BucketBinding(
-  value: { service: string; allowedBuckets?: InternalReadProxyR2Bucket[] | undefined },
+  value: R2BindingValue,
   ctx: z.RefinementCtx
 ): void {
-  if ((value.service === 'r2') === (value.allowedBuckets !== undefined)) return;
+  const hasBuckets = value.allowedBuckets !== undefined;
+  const hasGrants = value.allowedGrants !== undefined;
+  if (hasBuckets && hasGrants) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['allowedGrants'],
+      message: 'Specify allowedBuckets or allowedGrants, not both',
+    });
+    return;
+  }
+  if ((value.service === 'r2') === (hasBuckets || hasGrants)) return;
   ctx.addIssue({
     code: 'custom',
     path: ['allowedBuckets'],
     message:
       value.service === 'r2' ? 'Select at least one R2 bucket' : 'Only R2 tokens bind buckets',
   });
+}
+
+/**
+ * Stored-token binding (summaries, audit attributes): `allowedGrants` may accompany
+ * `allowedBuckets` for v2 tokens, in which case `allowedBuckets` must be exactly the buckets
+ * derived from the grants so legacy readers see the same scope.
+ */
+export function requireInternalReadProxyR2TokenBinding(
+  value: R2BindingValue,
+  ctx: z.RefinementCtx
+): void {
+  const hasBuckets = value.allowedBuckets !== undefined;
+  const hasGrants = value.allowedGrants !== undefined;
+  if (value.service !== 'r2') {
+    if (hasBuckets || hasGrants) {
+      ctx.addIssue({
+        code: 'custom',
+        path: hasGrants ? ['allowedGrants'] : ['allowedBuckets'],
+        message: 'Only R2 tokens bind buckets',
+      });
+    }
+    return;
+  }
+  if (!hasBuckets && !hasGrants) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['allowedBuckets'],
+      message: 'Select at least one R2 bucket',
+    });
+    return;
+  }
+  if (value.allowedBuckets && value.allowedGrants) {
+    const allowedBuckets = value.allowedBuckets;
+    const derived = allowedBucketsFromGrants(value.allowedGrants);
+    if (
+      derived.length !== allowedBuckets.length ||
+      derived.some((bucket, index) => bucket !== allowedBuckets[index])
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['allowedBuckets'],
+        message: 'allowedBuckets must be derived from allowedGrants',
+      });
+    }
+  }
 }

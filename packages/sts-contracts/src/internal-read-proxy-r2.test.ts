@@ -5,9 +5,13 @@ import {
 } from './internal-read-proxy';
 import {
   INTERNAL_READ_PROXY_R2_MAX_GET_LENGTH,
+  InternalReadProxyR2AllowedGrantsSchema,
+  InternalReadProxyR2GrantSchema,
   InternalReadProxyR2GetRequestSchema,
   InternalReadProxyR2GetResultSchema,
   InternalReadProxyR2ListRequestSchema,
+  InternalReadProxyR2PrefixSchema,
+  allowedBucketsFromGrants,
   R2KeySchema,
 } from './internal-read-proxy-r2';
 
@@ -69,6 +73,132 @@ describe('R2 read proxy contracts', () => {
     expect(
       InternalReadProxyTokenSummarySchema.safeParse({ ...summary, service: 'r2', allowedBuckets })
         .success
+    ).toBe(false);
+  });
+
+  it.each(['', 'sessions/org-1/', 'a/', 'a-b_c.d/e/'])('accepts valid R2 prefix %j', prefix => {
+    expect(InternalReadProxyR2PrefixSchema.parse(prefix)).toBe(prefix);
+  });
+
+  it.each([
+    'ab',
+    '/foo/',
+    'a/../b/',
+    'a/./b/',
+    '../',
+    './',
+    'a//b/',
+    '/',
+    'a\u0000b/',
+    'a\u001fb/',
+    'a\nb/',
+    'a b/',
+    'a\\b/',
+    `${'a'.repeat(256)}/`,
+  ])('rejects invalid R2 prefix %j', prefix => {
+    expect(InternalReadProxyR2PrefixSchema.safeParse(prefix).success).toBe(false);
+  });
+
+  it('deduplicates prefixes within a grant and derives buckets from grants', () => {
+    const parsed = InternalReadProxyR2GrantSchema.parse({
+      bucket,
+      prefixes: ['sessions/org-1/', '', 'sessions/org-1/'],
+    });
+    expect(parsed.prefixes).toEqual(['sessions/org-1/', '']);
+    expect(
+      allowedBucketsFromGrants([parsed, { bucket: 'kilocode-sessions', prefixes: [''] }])
+    ).toEqual([bucket, 'kilocode-sessions']);
+  });
+
+  it('rejects restricted buckets, duplicate bucket grants, and empty prefix lists', () => {
+    expect(
+      InternalReadProxyR2AllowedGrantsSchema.safeParse([
+        { bucket: 'kilo-audit-archive', prefixes: [''] },
+      ]).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyR2AllowedGrantsSchema.safeParse([
+        { bucket: 'user-data-export', prefixes: ['sessions/'] },
+      ]).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyR2AllowedGrantsSchema.safeParse([
+        { bucket, prefixes: ['a/'] },
+        { bucket, prefixes: ['b/'] },
+      ]).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyR2AllowedGrantsSchema.safeParse([{ bucket, prefixes: [] }]).success
+    ).toBe(false);
+    expect(InternalReadProxyR2AllowedGrantsSchema.safeParse([]).success).toBe(false);
+  });
+
+  it('mints with allowedGrants instead of allowedBuckets, but never both', () => {
+    const allowedGrants = [{ bucket, prefixes: ['sessions/org-1/'] }];
+    const parsed = InternalReadProxyMintRequestSchema.parse({
+      ...mint,
+      service: 'r2',
+      allowedGrants,
+    });
+    expect(parsed.allowedGrants).toEqual(allowedGrants);
+    expect(parsed).not.toHaveProperty('allowedBuckets');
+    expect(
+      InternalReadProxyMintRequestSchema.safeParse({
+        ...mint,
+        service: 'r2',
+        allowedBuckets: [bucket],
+        allowedGrants,
+      }).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyMintRequestSchema.safeParse({ ...mint, service: 'db', allowedGrants })
+        .success
+    ).toBe(false);
+    expect(
+      InternalReadProxyMintRequestSchema.safeParse({
+        ...mint,
+        service: 'r2',
+        allowedGrants: [{ bucket, prefixes: ['ab'] }],
+      }).success
+    ).toBe(false);
+  });
+
+  it('accepts summaries carrying derived buckets with v2 grants and rejects mismatched buckets', () => {
+    const allowedGrants = [
+      { bucket, prefixes: ['sessions/org-1/'] },
+      { bucket: 'kilocode-sessions', prefixes: [''] },
+    ];
+    const parsed = InternalReadProxyTokenSummarySchema.parse({
+      ...summary,
+      service: 'r2',
+      allowedBuckets: [bucket, 'kilocode-sessions'],
+      allowedGrants,
+    });
+    expect(parsed.allowedBuckets).toEqual([bucket, 'kilocode-sessions']);
+    expect(parsed.allowedGrants).toEqual(allowedGrants);
+    expect(
+      InternalReadProxyTokenSummarySchema.safeParse({
+        ...summary,
+        service: 'r2',
+        allowedBuckets: ['kilocode-sessions', bucket],
+        allowedGrants,
+      }).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyTokenSummarySchema.safeParse({
+        ...summary,
+        service: 'r2',
+        allowedBuckets: [bucket],
+        allowedGrants,
+      }).success
+    ).toBe(false);
+    expect(
+      InternalReadProxyTokenSummarySchema.safeParse({
+        ...summary,
+        service: 'db',
+        allowedBuckets: [bucket],
+        allowedGrants,
+      }).success
     ).toBe(false);
   });
 

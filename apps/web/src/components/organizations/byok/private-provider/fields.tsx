@@ -46,18 +46,35 @@ export function FieldWarning({ children }: { children: ReactNode }) {
 
 type SelectOption<T extends string> = { value: T; label: string };
 
-/** A select that always has one of its options chosen. */
+const INHERIT = 'inherit';
+const OTHER = 'other';
+const labelOrder = new Intl.Collator('en', { sensitivity: 'base', ignorePunctuation: true });
+
+function optionRank(value: string) {
+  if (value === INHERIT) return -1;
+  if (value === OTHER) return 1;
+  return 0;
+}
+
+/** Sort the display labels without changing defaults or the order of stored settings. */
 export function OptionSelect<T extends string>({
   id,
+  ariaLabel,
+  placeholder,
   value,
   options,
   onChange,
 }: {
   id: string;
+  ariaLabel?: string;
+  placeholder?: string;
   value: T;
   options: readonly SelectOption<T>[];
   onChange: (value: T) => void;
 }) {
+  const sorted = [...options].sort(
+    (a, b) => optionRank(a.value) - optionRank(b.value) || labelOrder.compare(a.label, b.label)
+  );
   return (
     <Select
       value={value}
@@ -66,11 +83,11 @@ export function OptionSelect<T extends string>({
         if (option) onChange(option.value);
       }}
     >
-      <SelectTrigger id={id} className="w-full">
-        <SelectValue />
+      <SelectTrigger id={id} aria-label={ariaLabel} className="w-full">
+        <SelectValue placeholder={placeholder} />
       </SelectTrigger>
       <SelectContent>
-        {options.map(option => (
+        {sorted.map(option => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}
           </SelectItem>
@@ -80,7 +97,6 @@ export function OptionSelect<T extends string>({
   );
 }
 
-const INHERIT = 'inherit';
 const ON = 'on';
 const OFF = 'off';
 
@@ -178,6 +194,15 @@ export function ApiKindCheckboxes({
   );
 }
 
+const HEADER_PRESETS = [
+  'anthropic-beta',
+  'anthropic-version',
+  'openai-beta',
+  'openai-organization',
+  'openai-project',
+  'x-goog-user-project',
+];
+
 export function HeaderRowsEditor({
   idPrefix,
   rows,
@@ -190,10 +215,14 @@ export function HeaderRowsEditor({
   const update = (index: number, change: Partial<HeaderRow>) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
   const canAdd = rows.length < BYOK_PRIVATE_PROVIDER_MAX_HEADERS;
+  const used = new Set(rows.map(row => row.name.trim().toLowerCase()));
   return (
     <div className="space-y-2">
       {rows.map((row, index) => {
         const name = row.name.trim();
+        const lower = name.toLowerCase();
+        const custom = row.custom || (name !== '' && !HEADER_PRESETS.includes(lower));
+        const presets = HEADER_PRESETS.filter(header => header === lower || !used.has(header));
         const invalid = name !== '' && !isAllowedByokPrivateProviderHeaderName(name);
         const errorId = `${idPrefix}-error-${index}`;
         return (
@@ -201,29 +230,50 @@ export function HeaderRowsEditor({
             key={index}
             className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[13rem_minmax(0,1fr)_auto]"
           >
-            <Input
+            <OptionSelect
               id={`${idPrefix}-name-${index}`}
-              aria-label={`Header name ${index + 1}`}
-              aria-invalid={invalid}
-              aria-describedby={invalid ? errorId : undefined}
-              value={row.name}
-              onChange={e => update(index, { name: e.target.value })}
-              maxLength={BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="X-Project-ID"
-              className="h-8 font-mono text-xs"
+              ariaLabel={`Header name ${index + 1}`}
+              placeholder="Header name"
+              value={custom ? OTHER : lower}
+              options={[
+                ...presets.map(value => ({ value, label: value })),
+                { value: OTHER, label: 'Other' },
+              ]}
+              onChange={choice =>
+                update(index, { name: choice === OTHER ? '' : choice, custom: choice === OTHER })
+              }
             />
-            <Input
-              value={row.value}
-              onChange={e => update(index, { value: e.target.value })}
-              placeholder="Value"
-              aria-label={`Header value ${index + 1}`}
-              maxLength={1000}
-              autoComplete="off"
-              spellCheck={false}
-              className="col-span-2 h-8 font-mono text-xs sm:col-span-1"
-            />
+            <div
+              className={cn(
+                'col-span-2 grid min-w-0 gap-2 sm:col-span-1',
+                custom && 'sm:grid-cols-2'
+              )}
+            >
+              {custom ? (
+                <Input
+                  aria-label={`Custom header name ${index + 1}`}
+                  aria-invalid={invalid}
+                  aria-describedby={invalid ? errorId : undefined}
+                  value={row.name}
+                  onChange={e => update(index, { name: e.target.value, custom: true })}
+                  maxLength={BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH}
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="X-Project-ID"
+                  className="h-9 font-mono text-xs"
+                />
+              ) : null}
+              <Input
+                value={row.value}
+                onChange={e => update(index, { value: e.target.value })}
+                placeholder="Value"
+                aria-label={`Header value ${index + 1}`}
+                maxLength={1000}
+                autoComplete="off"
+                spellCheck={false}
+                className="h-9 font-mono text-xs"
+              />
+            </div>
             <Button
               type="button"
               variant="ghost"

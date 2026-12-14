@@ -11,7 +11,8 @@ import type {
 
 // Apart from the form helpers, so `private-provider-kind.ts` can use them without a cycle.
 
-export type HeaderRow = { name: string; value: string };
+/** `custom` keeps the name input open while typing, even when it matches a preset. */
+export type HeaderRow = { name: string; value: string; custom?: boolean };
 
 /** An effort the upstream rejects and the effort sent instead; empty until chosen. */
 export type EffortMapRow = { from: ReasoningEffort | ''; to: ReasoningEffort | '' };

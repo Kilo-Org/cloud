@@ -1125,6 +1125,7 @@ describe('mint', () => {
       const { status, result } = await mint(claims, JSON.stringify({ script }));
       expect(status).toBe(403);
       expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+      await Promise.all(pending);
     }
     expect(cloudflare.calls).toEqual([]);
     const denials = (await flushedDenials()).map(event => event.data.attributes);

@@ -181,11 +181,11 @@ export type CredentialResolver<R> = {
    * Starts the shared-cache read for `hash` when no held entry can answer the request, so the
    * caller can run it alongside the feed read; null when there is nothing to read. Never rejects.
    */
-  prefetch(hash: string, request: PatRequest): Promise<CachedAnswer<R> | null> | null;
+  prefetch(hash: string, request: PatRequest<R>): Promise<CachedAnswer<R> | null> | null;
   /** `shared`: the read `prefetch` started for this hash, used instead of a new one. */
   resolve(
     hash: string,
-    request: PatRequest,
+    request: PatRequest<R>,
     shared: Promise<CachedAnswer<R> | null> | null
   ): Promise<CredentialResolution<R>>;
   /** Drops the instance entry, for a PAT the feed revoked. */
@@ -445,7 +445,7 @@ export function createCredentialResolver<R>(
     return running.size < MAX_PENDING_LOOKUPS;
   }
 
-  function start(hash: string, request: PatRequest, at: number): Attempt<R> {
+  function start(hash: string, request: PatRequest<R>, at: number): Attempt<R> {
     const started: Attempt<R> = { ...liveness(request.scope, at), id: nextAttemptId++ };
     running.delete(hash);
     running.set(hash, started);
@@ -525,7 +525,7 @@ export function createCredentialResolver<R>(
 
   async function resolve(
     hash: string,
-    request: PatRequest,
+    request: PatRequest<R>,
     prefetched: Promise<CachedAnswer<R> | null> | null
   ): Promise<CredentialResolution<R>> {
     try {
@@ -537,7 +537,7 @@ export function createCredentialResolver<R>(
 
   async function resolveLoop(
     hash: string,
-    request: PatRequest,
+    request: PatRequest<R>,
     prefetched: Promise<CachedAnswer<R> | null> | null
   ): Promise<CredentialResolution<R>> {
     let sharedRead = prefetched;

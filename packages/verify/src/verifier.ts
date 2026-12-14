@@ -1000,7 +1000,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('bot_key_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest<BotKeyRecord> = { clientAddress, waitUntil: ctx.waitUntil, scope };
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const loadFailure = await loadUtsIssuer(issuer, scope);

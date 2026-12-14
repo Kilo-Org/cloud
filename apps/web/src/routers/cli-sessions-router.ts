@@ -101,36 +101,43 @@ const sessionIdField = z.uuid();
 
 const cloudAgentSessionIdField = z.string().min(1).max(255);
 
-const COMPOSITE_LIST_CURSOR_PATTERN =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z\|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Portable flag-free patterns shared verbatim by Zod and the generated MCP JSON Schema:
+// valid Gregorian UTC ISO 8601 datetime excluding year 0000 (which PostgreSQL rejects on
+// timestamptz cast), paired with the same RFC 9562 / nil / max UUID grammar as `z.uuid()`.
+const NON_ZERO_YEAR_SOURCE = '(?:[1-9]\\d{3}|0[1-9]\\d{2}|00[1-9]\\d|000[1-9])';
+const NON_ZERO_LEAP_YEAR_SOURCE =
+  '(?:\\d\\d(?:[2468][048]|[13579][26]|0[48])|(?:[2468][048]|[13579][26]|0[48])00)';
+const UTC_ISO_DATETIME_SOURCE = `(?:${NON_ZERO_LEAP_YEAR_SOURCE}-02-29|${NON_ZERO_YEAR_SOURCE}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-8])))T(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?Z`;
+const UUID_SOURCE =
+  '(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)';
+
+const LEGACY_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}$`);
+const COMPOSITE_LIST_CURSOR_PATTERN = new RegExp(`^${UTC_ISO_DATETIME_SOURCE}\\|${UUID_SOURCE}$`);
 
 type ParsedListCursor =
   | { kind: 'timestamp'; timestamp: string }
   | { kind: 'composite'; timestamp: string; sessionId: string };
 
 function parseListCursor(cursor: string): ParsedListCursor | null {
-  const separator = cursor.indexOf('|');
-  if (separator === -1) {
-    return z.iso.datetime().safeParse(cursor).success
-      ? { kind: 'timestamp', timestamp: cursor }
-      : null;
+  if (LEGACY_LIST_CURSOR_PATTERN.test(cursor)) {
+    return { kind: 'timestamp', timestamp: cursor };
   }
-  const timestamp = cursor.slice(0, separator);
-  const sessionId = cursor.slice(separator + 1);
-  if (
-    !z.iso.datetime().safeParse(timestamp).success ||
-    !sessionIdField.safeParse(sessionId).success
-  ) {
+  if (!COMPOSITE_LIST_CURSOR_PATTERN.test(cursor)) {
     return null;
   }
-  return { kind: 'composite', timestamp, sessionId };
+  const separator = cursor.indexOf('|');
+  return {
+    kind: 'composite',
+    timestamp: cursor.slice(0, separator),
+    sessionId: cursor.slice(separator + 1),
+  };
 }
 
 /**
  * Normalize a PostgreSQL timestamptz string to UTC ISO 8601 without losing
  * sub-millisecond microseconds (`Date#toISOString` truncates to milliseconds).
  */
-function formatPgTimestampToUtcIso(pgTimestamp: string): string {
+export function formatPgTimestampToUtcIso(pgTimestamp: string): string {
   const match =
     /^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})(?:\.(\d+))?(Z|[+-]\d{2}(?::?\d{2})?)$/.exec(
       pgTimestamp.trim()
@@ -154,9 +161,10 @@ function encodeListCursor(pgTimestamp: string, sessionId: string): string {
   return `${formatPgTimestampToUtcIso(pgTimestamp)}|${sessionId}`;
 }
 
-const ListSessionsCursorSchema = z
-  .union([z.iso.datetime(), z.string().regex(COMPOSITE_LIST_CURSOR_PATTERN)])
-  .refine(cursor => parseListCursor(cursor) !== null, 'Invalid pagination cursor');
+const ListSessionsCursorSchema = z.union([
+  z.string().regex(LEGACY_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
+  z.string().regex(COMPOSITE_LIST_CURSOR_PATTERN, 'Invalid pagination cursor'),
+]);
 
 const ListSessionsInputSchema = z.object({
   cursor: ListSessionsCursorSchema.optional(),
@@ -568,11 +576,14 @@ export const cliSessionsRouter = createTRPCRouter({
 
     if (cursor) {
       const parsedCursor = parseListCursor(cursor);
-      if (parsedCursor?.kind === 'composite') {
+      if (!parsedCursor) {
+        throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid pagination cursor' });
+      }
+      if (parsedCursor.kind === 'composite') {
         whereConditions.push(
           sql`(${orderColumn}, ${cliSessions.session_id}) < (${parsedCursor.timestamp}::timestamptz, ${parsedCursor.sessionId}::uuid)`
         );
-      } else if (parsedCursor) {
+      } else {
         whereConditions.push(lt(orderColumn, parsedCursor.timestamp));
       }
     }

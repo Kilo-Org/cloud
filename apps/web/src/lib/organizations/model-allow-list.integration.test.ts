@@ -90,16 +90,17 @@ describe('reconcileModelAllowLists', () => {
       .set({ settings: sql`${organizations.settings} || '{"model_allow_list_version": 1}'::jsonb` })
       .where(inArray(organizations.id, [org.id, teams.id]));
 
-    await cleanupModelAllowListSettings(0);
+    expect(await cleanupModelAllowListSettings(0)).toBe('budget_exhausted');
     expect(await settingsOf(teams.id)).toHaveProperty('model_allow_list_version', 1);
     await db.transaction(async tx => {
       await tx.select().from(organizations).where(eq(organizations.id, org.id)).for('update');
-      await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY);
+      expect(await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY)).toBe(1);
     });
     expect(await settingsOf(teams.id)).toEqual(settings);
     expect(await settingsOf(org.id)).toHaveProperty('model_allow_list_version', 1);
-    await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY);
+    expect(await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY)).toBe(1);
     expect(await settingsOf(org.id)).toEqual(settings);
+    expect(await cleanupModelAllowListSettings(Number.POSITIVE_INFINITY)).toBe(0);
   });
 
   test('initializes missing allow lists once for active enterprise orgs', async () => {

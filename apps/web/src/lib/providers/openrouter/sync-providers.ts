@@ -34,6 +34,7 @@ import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import { getPostgresErrorCode, RETRYABLE_TRANSACTION_SQLSTATES } from '@/lib/db-errors';
 import { cleanupModelAllowListSettings } from '@/lib/organizations/model-allow-list-cleanup';
 import {
   getCatalogModelIds,
@@ -553,9 +554,22 @@ export async function applySnapshotChangesAndAudit(params: {
   }
 
   try {
-    await cleanupModelAllowListSettings(reconcileDeadline);
+    const cleaned = await cleanupModelAllowListSettings(reconcileDeadline);
+    if (cleaned === 'budget_exhausted') {
+      console.warn('[sync-providers] model allow list cleanup deferred: insufficient time');
+    } else {
+      console.log(`[sync-providers] removed ${cleaned} model allow list version markers`);
+    }
   } catch (err) {
-    captureException(err, { tags: { component: 'sync-providers-model-allow-list-cleanup' } });
+    const code = getPostgresErrorCode(err);
+    if (code && RETRYABLE_TRANSACTION_SQLSTATES.has(code)) {
+      console.warn(
+        `[sync-providers] model allow list cleanup deferred (${code}); retrying next cycle`
+      );
+    } else {
+      console.error('[sync-providers] model allow list cleanup failed', err);
+      captureException(err, { tags: { component: 'sync-providers-model-allow-list-cleanup' } });
+    }
   }
 
   return { id: row.id, data: row.data, previousSnapshot };

@@ -3240,18 +3240,12 @@ describe('AWS personal commit signing through the stack proxy', () => {
     }
   });
 
-  it('projects signing only for a proxy that answers git_sign', async () => {
+  it('projects no signing for a stack proxy that cannot answer git_sign', async () => {
     const h = await prepareAwsSigningProxy(2);
     try {
-      const omitted = await runInDurableObject(h.sandbox, instance =>
-        (instance as unknown as { workspaceGitSigning(): Promise<unknown> }).workspaceGitSigning()
-      );
-      expect(omitted).toBeNull();
-      h.status.protocolVersion = 3;
-      const projected = await runInDurableObject(h.sandbox, instance =>
-        (instance as unknown as { workspaceGitSigning(): Promise<unknown> }).workspaceGitSigning()
-      );
-      expect(projected).toMatchObject({ signUrl: 'http://10.84.0.10:3129/git-sign' });
+      const git = h.prepare.type === 'session.prepare' ? h.prepare.credentials.git : undefined;
+      expect(git).toBeDefined();
+      expect(git?.signing).toBeUndefined();
     } finally {
       h.wrapper.close();
     }

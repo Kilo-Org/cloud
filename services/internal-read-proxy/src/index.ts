@@ -569,6 +569,15 @@ export async function handleRequest(
             await ledgerAuth(env, ledger, 'revokeTokenFromFeed')
           )
         ).catch(() => undefined);
+        if (rev?.authFailure !== undefined) {
+          console.warn(
+            JSON.stringify({
+              event: 'internal_read_proxy.feed_revocation_auth_failed',
+              service,
+              authFailure: rev.authFailure,
+            })
+          );
+        }
         deniedRecorded = rev?.deniedRecorded === true;
       } else {
         const rec = await plainRpcResult(
@@ -617,7 +626,10 @@ export async function handleRequest(
         recordAudit: async event => {
           const shard = queryAuditShard(authToken.tokenId);
           const auditStub = auditShardStub(env, config, shard);
-          disposeRpcResult(await auditStub.record(shard, event, await auditAuth(env, auditStub)));
+          const recorded = await auditStub.record(shard, event, await auditAuth(env, auditStub));
+          const ok = recorded.ok;
+          disposeRpcResult(recorded);
+          if (!ok) throw new Error('audit_record_refused');
         },
         releaseLease: async outcomeEvent => {
           try {
@@ -973,6 +985,16 @@ export async function sweepActiveTokensAgainstUtsFeed(
               await ledgerAuth(env, ledger, 'applyFeedSweepBatch')
             )
           );
+          if (res.authFailure !== undefined) {
+            ledger = tokenLedgerStub(env, config, service);
+            console.warn(
+              JSON.stringify({
+                event: 'internal_read_proxy.revocation_sweep_failed',
+                service,
+                error: `do_rpc_auth_${res.authFailure}`,
+              })
+            );
+          }
           revoked += res.revoked;
         } catch (error) {
           // After an RPC exception, later chunks require a fresh stub.

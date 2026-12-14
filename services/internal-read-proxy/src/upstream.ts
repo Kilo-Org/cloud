@@ -46,42 +46,89 @@ async function readProxySecret(
   }
 }
 
-/** Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned. */
-export type DoRpcHmacSecrets = { current?: string; previous?: string };
+/**
+ * Provisioned DO RPC HMAC keys; either field is absent while that key is not yet provisioned.
+ * `invalid` names keys that ARE present but malformed: callers must fail closed
+ * (`unavailable`), never treat them as simply unprovisioned.
+ */
+export type DoRpcHmacSecrets = {
+  current?: string;
+  previous?: string;
+  invalid?: readonly string[];
+};
 
-const DoRpcHmacKeySchema = z.string().min(16).max(512);
+// 32+ UTF-8 bytes (matching the STS 32-char floor), counted in bytes not UTF-16 units, and
+// never all-whitespace: provisioning generates long random values.
+const DoRpcHmacKeySchema = z.string().refine(value => {
+  const bytes = utf8ByteLength(value);
+  return bytes >= 32 && bytes <= 512 && value.trim().length > 0;
+}, 'do rpc hmac key must be 32-512 utf-8 bytes');
 
-function doRpcHmacKey(value: string | null | undefined): string | undefined {
-  if (value === null || value === undefined) return undefined;
+type DoRpcHmacKeyRead = { kind: 'valid'; value: string } | { kind: 'absent' } | { kind: 'invalid' };
+
+function classifyDoRpcHmacKey(name: string, value: string | null | undefined): DoRpcHmacKeyRead {
+  if (value === null || value === undefined || value === '') return { kind: 'absent' };
   const parsed = DoRpcHmacKeySchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
+  if (parsed.success) return { kind: 'valid', value: parsed.data };
+  console.error(
+    JSON.stringify({ event: 'irp.do_rpc.key_malformed', secret: name, reason: 'schema' })
+  );
+  return { kind: 'invalid' };
 }
 
 /**
- * Reads the optional DO RPC HMAC keys. A direct env binding wins per key; otherwise the STS
- * bundle answers. Missing, ungranted, empty, or malformed values are absent keys (the DO RPC
- * auth layer falls back to legacy mode). Bundle transport failures throw, so callers classify
- * the call `unavailable` instead of silently accepting it.
+ * Reads the optional DO RPC HMAC keys. A valid direct env binding wins per key (test/local
+ * override); otherwise the STS bundle answers and is the production source when no direct
+ * value is set. Missing/ungranted/empty values are absent keys; present-but-malformed values
+ * are reported in `invalid` so callers fail closed. A bundle transport failure throws UNLESS
+ * a direct key already resolved, in which case the resolved keys proceed and only the
+ * optional previous-key grace is skipped.
  */
 export async function readDoRpcHmacSecrets(
   env: Env,
   ctx?: SecretsExecutionContext
 ): Promise<DoRpcHmacSecrets> {
-  const directCurrent = doRpcHmacKey(env.IRP_DO_RPC_HMAC_KEY);
-  const directPrevious = doRpcHmacKey(env.IRP_DO_RPC_HMAC_KEY_PREVIOUS);
+  const directCurrent = classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', env.IRP_DO_RPC_HMAC_KEY);
+  const directPrevious = classifyDoRpcHmacKey(
+    'IRP_DO_RPC_HMAC_KEY_PREVIOUS',
+    env.IRP_DO_RPC_HMAC_KEY_PREVIOUS
+  );
   const needed: InternalReadProxySecretName[] = [
-    ...(directCurrent === undefined ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
-    ...(directPrevious === undefined ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
+    ...(directCurrent.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY'] as const) : []),
+    ...(directPrevious.kind === 'absent' ? (['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] as const) : []),
   ];
   let bundled: Readonly<Partial<Record<string, string>>> = {};
   if (needed.length > 0 && env.STS !== undefined) {
-    bundled = (await workerSecretsFor(env.STS).getMany(needed, ctx)).values;
+    try {
+      bundled = (await workerSecretsFor(env.STS).getMany(needed, ctx)).values;
+    } catch (error) {
+      if (directCurrent.kind !== 'valid' && directPrevious.kind !== 'valid') throw error;
+      console.warn(
+        JSON.stringify({
+          event: 'irp.do_rpc.bundle_skipped',
+          reason: error instanceof Error ? error.name : 'Error',
+        })
+      );
+    }
   }
-  const current = directCurrent ?? doRpcHmacKey(bundled.IRP_DO_RPC_HMAC_KEY);
-  const previous = directPrevious ?? doRpcHmacKey(bundled.IRP_DO_RPC_HMAC_KEY_PREVIOUS);
+  const bundledCurrent =
+    directCurrent.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY', bundled.IRP_DO_RPC_HMAC_KEY)
+      : directCurrent;
+  const bundledPrevious =
+    directPrevious.kind === 'absent'
+      ? classifyDoRpcHmacKey('IRP_DO_RPC_HMAC_KEY_PREVIOUS', bundled.IRP_DO_RPC_HMAC_KEY_PREVIOUS)
+      : directPrevious;
+  const current = bundledCurrent.kind === 'valid' ? bundledCurrent.value : undefined;
+  const previous = bundledPrevious.kind === 'valid' ? bundledPrevious.value : undefined;
+  const invalid = [
+    ...(bundledCurrent.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY'] : []),
+    ...(bundledPrevious.kind === 'invalid' ? ['IRP_DO_RPC_HMAC_KEY_PREVIOUS'] : []),
+  ];
   return {
     ...(current === undefined ? {} : { current }),
     ...(previous === undefined ? {} : { previous }),
+    ...(invalid.length === 0 ? {} : { invalid }),
   };
 }
 

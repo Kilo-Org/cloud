@@ -35,15 +35,23 @@ export class AuditDO extends DurableObject<Env> {
     }
   }
 
-  async record(shard: 0 | 1 | 2 | 3, rawEvent: AuditEvent, auth?: string): Promise<{ ok: true }> {
+  async record(
+    shard: 0 | 1 | 2 | 3,
+    rawEvent: AuditEvent,
+    auth?: string
+  ): Promise<
+    { ok: true } | { ok: false; reason: 'do_rpc_auth_refused' | 'do_rpc_auth_unavailable' }
+  > {
     const authz = await verifyDoRpcAuth(this.env, {
       className: 'AuditDO',
       method: 'record',
       objectIdentity: this.ctx.id.toString(),
       ...(auth === undefined ? {} : { auth }),
     });
-    if (authz.mode === 'refused') throw new Error('do_rpc_auth_refused');
-    if (authz.mode === 'unavailable') throw new Error('do_rpc_auth_unavailable');
+    // Return a result union instead of throwing across the RPC boundary: a throw surfaces in
+    // workerd as an unhandled exception even when the client awaits/catches it.
+    if (authz.mode === 'refused') return { ok: false, reason: 'do_rpc_auth_refused' };
+    if (authz.mode === 'unavailable') return { ok: false, reason: 'do_rpc_auth_unavailable' };
     // Check-and-pin shard synchronously via SQLite KV (zero await gap between read and write).
     const existingShard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
     if (existingShard !== undefined && existingShard !== shard) {

@@ -17,6 +17,8 @@
     "STS_ISSUER": "http://localhost:8825",
     "WEB_ORIGIN": "http://localhost:3000",
     "IRP_DO_RPC_HMAC_KEY": "irp-do-rpc-test-hmac-key-0123456789",
+    "IRP_DO_RPC_HMAC_KEY_PREVIOUS": "irp-do-rpc-prev-hmac-key-0123456789",
+    "IRP_DO_RPC_AUTH_MODE": "dual-accept",
   },
 
   "queues": {

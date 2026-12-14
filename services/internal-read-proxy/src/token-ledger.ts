@@ -817,9 +817,17 @@ export class TokenLedgerDO extends DurableObject<Env> {
       deniedEvent?: AuditEvent;
     },
     auth?: string
-  ): Promise<{ revoked: boolean; deniedRecorded?: true }> {
+  ): Promise<{
+    revoked: boolean;
+    deniedRecorded?: true;
+    authFailure?: 'refused' | 'unavailable';
+  }> {
     const authz = await this.#authorizeRpc('revokeTokenFromFeed', auth);
-    if (authz.mode === 'refused' || authz.mode === 'unavailable') return { revoked: false };
+    if (authz.mode === 'refused' || authz.mode === 'unavailable') {
+      // Distinct from the legitimate missing/already-revoked no-op: the caller must log this
+      // and must not present it as a completed revocation; the next authority check retries.
+      return { revoked: false, authFailure: authz.mode };
+    }
     const now = input.nowMs ?? Date.now();
     let deniedRecorded = false;
     const revoked = this.#transactionSync((): boolean => {
@@ -865,9 +873,12 @@ export class TokenLedgerDO extends DurableObject<Env> {
       nowMs?: number;
     },
     auth?: string
-  ): Promise<{ revoked: number }> {
+  ): Promise<{ revoked: number; authFailure?: 'refused' | 'unavailable' }> {
     const authz = await this.#authorizeRpc('applyFeedSweepBatch', auth);
-    if (authz.mode === 'refused' || authz.mode === 'unavailable') return { revoked: 0 };
+    if (authz.mode === 'refused' || authz.mode === 'unavailable') {
+      // Distinct from a legitimate empty sweep: the caller logs it and retries next sweep.
+      return { revoked: 0, authFailure: authz.mode };
+    }
     if (input.checks.length === 0) return { revoked: 0 };
     const { service, checks } = input;
     const now = input.nowMs ?? Date.now();
@@ -1199,7 +1210,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
   ): Promise<{ outcomeRecorded: boolean; live?: boolean }> {
     const authz = await this.#authorizeRpc('releaseConcurrencyLease', auth);
     if (authz.mode === 'refused' || authz.mode === 'unavailable') {
-      return { outcomeRecorded: false };
+      // `live: false` is load-bearing: callers deliver unless `live === false`, so omitting it
+      // here would fail open and deliver output for a token revoked mid-query.
+      return { outcomeRecorded: false, live: false };
     }
     const { service, outcomeEvent, leaseId } = input;
     const kvKey = `inflight:${input.subject}`;

@@ -1,11 +1,23 @@
 import { env, runInDurableObject } from 'cloudflare:test';
-import { describe, expect, it } from 'vitest';
-import { createDoRpcAuthToken } from '../../src/do-rpc-auth';
+import { describe, expect, it, vi } from 'vitest';
+import { createDoRpcAuthToken, signDoRpcCall, verifyDoRpcAuth } from '../../src/do-rpc-auth';
+import type { Env } from '../../src/env';
 import { sha256Hex } from '../../src/token-ledger';
+import { readDoRpcHmacSecrets } from '../../src/upstream';
 
-// Mirrors the `IRP_DO_RPC_HMAC_KEY` var in wrangler.test.jsonc.
+// Mirrors the `IRP_DO_RPC_HMAC_KEY` / `_PREVIOUS` vars in wrangler.test.jsonc.
 const TEST_KEY = 'irp-do-rpc-test-hmac-key-0123456789';
+const PREVIOUS_KEY = 'irp-do-rpc-prev-hmac-key-0123456789';
 const WRONG_KEY = 'irp-do-rpc-wrong-hmac-key-9876543210';
+
+const keylessEnv: Env = {
+  ...env,
+  STS: undefined,
+  IRP_DO_RPC_HMAC_KEY: undefined,
+  IRP_DO_RPC_HMAC_KEY_PREVIOUS: undefined,
+  IRP_DO_RPC_AUTH_MODE: 'dual-accept',
+};
+const keyedEnv: Env = { ...keylessEnv, IRP_DO_RPC_HMAC_KEY: TEST_KEY };
 
 function ledgerStub(name: string) {
   return env.TOKEN_LEDGER_DO.get(env.TOKEN_LEDGER_DO.idFromName(name));
@@ -146,7 +158,12 @@ describe('DO RPC HMAC caller authentication (dual-accept)', () => {
       },
     };
     const forged = await createDoRpcAuthToken(WRONG_KEY, 'AuditDO', 'record', stub.id.toString());
-    await expect(stub.record(0, event, forged)).rejects.toThrow();
+    // A result union, not a throw across the RPC boundary (workerd reports RPC throws as
+    // unhandled exceptions even when the client catches them).
+    expect(await stub.record(0, event, forged)).toEqual({
+      ok: false,
+      reason: 'do_rpc_auth_refused',
+    });
     const rowsAfterRefusal = await runInDurableObject(stub, (_inst, state) =>
       state.storage.sql.exec('SELECT seq FROM audit_event').toArray()
     );
@@ -158,5 +175,225 @@ describe('DO RPC HMAC caller authentication (dual-accept)', () => {
       state.storage.sql.exec('SELECT seq FROM audit_event').toArray()
     );
     expect(rowsAfterAccept).toHaveLength(1);
+  });
+
+  it('accepts a previous-key token during rotation and refuses an expired-bucket token', async () => {
+    const stub = ledgerStub('rpc-auth-rotation');
+    const previous = await createDoRpcAuthToken(
+      PREVIOUS_KEY,
+      'TokenLedgerDO',
+      'mint',
+      stub.id.toString()
+    );
+    expect((await stub.mint({ ...MINT, nowMs: Date.now() }, previous)).status).toBe('minted');
+
+    const expiredStub = ledgerStub('rpc-auth-expired');
+    const base = Math.floor(Date.now() / 30_000) * 30_000;
+    const expired = await createDoRpcAuthToken(
+      TEST_KEY,
+      'TokenLedgerDO',
+      'mint',
+      expiredStub.id.toString(),
+      base - 120_000
+    );
+    expect(await expiredStub.mint({ ...MINT, nowMs: Date.now() }, expired)).toEqual({
+      status: 'forbidden',
+      reason: 'do_rpc_auth_refused',
+    });
+    expect(await ledgerCounts(expiredStub)).toEqual({ tokens: 0, auditRows: 0 });
+  });
+
+  it('refuses delivery on the lease-release fence for forged auth and for a revoked token', async () => {
+    const stub = ledgerStub('rpc-auth-fence');
+    const now = Date.now();
+    const minted = await stub.mint({ ...MINT, nowMs: now }, await ledgerToken(stub, 'mint'));
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const release = {
+      subject: MINT.subject,
+      leaseId: 'lease-fence',
+      service: 'db' as const,
+      tokenId: minted.summary.tokenId,
+      permissionGeneration: 1,
+      nowMs: now + 1_000,
+    };
+    const forged = await createDoRpcAuthToken(
+      WRONG_KEY,
+      'TokenLedgerDO',
+      'releaseConcurrencyLease',
+      stub.id.toString()
+    );
+    // Regression: auth-refused release must carry `live: false`, never fail open to deliver.
+    expect(await stub.releaseConcurrencyLease(release, forged)).toEqual({
+      outcomeRecorded: false,
+      live: false,
+    });
+
+    await stub.revoke(
+      {
+        subject: MINT.subject,
+        tokenId: minted.summary.tokenId,
+        service: 'db',
+        nowMs: now + 2_000,
+      },
+      await ledgerToken(stub, 'revoke')
+    );
+    expect(
+      await stub.releaseConcurrencyLease(
+        { ...release, nowMs: now + 3_000 },
+        await ledgerToken(stub, 'releaseConcurrencyLease')
+      )
+    ).toEqual({ outcomeRecorded: false, live: false });
+  });
+
+  it('returns a distinct authFailure for feed revocation and sweep on forged auth', async () => {
+    const stub = ledgerStub('rpc-auth-feed');
+    const forgedRevoke = await createDoRpcAuthToken(
+      WRONG_KEY,
+      'TokenLedgerDO',
+      'revokeTokenFromFeed',
+      stub.id.toString()
+    );
+    expect(
+      await stub.revokeTokenFromFeed(
+        { tokenId: crypto.randomUUID(), service: 'db', reason: 'revoked_session' },
+        forgedRevoke
+      )
+    ).toEqual({ revoked: false, authFailure: 'refused' });
+    const forgedSweep = await createDoRpcAuthToken(
+      WRONG_KEY,
+      'TokenLedgerDO',
+      'applyFeedSweepBatch',
+      stub.id.toString()
+    );
+    expect(await stub.applyFeedSweepBatch({ service: 'db', checks: [] }, forgedSweep)).toEqual({
+      revoked: 0,
+      authFailure: 'refused',
+    });
+  });
+});
+
+describe('verifyDoRpcAuth / signDoRpcCall units', () => {
+  const input = {
+    className: 'TokenLedgerDO' as const,
+    method: 'mint',
+    objectIdentity: 'object-unit-1',
+  };
+
+  it('accepts ±1 bucket and refuses ±2 buckets', async () => {
+    const base = Math.floor(Date.now() / 30_000) * 30_000;
+    const token = await createDoRpcAuthToken(
+      TEST_KEY,
+      'TokenLedgerDO',
+      'mint',
+      'object-unit-1',
+      base
+    );
+    for (const nowMs of [base - 30_000, base, base + 30_000]) {
+      expect(await verifyDoRpcAuth(keyedEnv, { ...input, auth: token, nowMs })).toEqual({
+        mode: 'verified',
+      });
+    }
+    for (const nowMs of [base - 60_000, base + 60_000]) {
+      expect(await verifyDoRpcAuth(keyedEnv, { ...input, auth: token, nowMs })).toEqual({
+        mode: 'refused',
+      });
+    }
+  });
+
+  it('refuses malformed tokens and never accepts a presented token without a key', async () => {
+    expect(await verifyDoRpcAuth(keyedEnv, { ...input, auth: 'not-a-token' })).toEqual({
+      mode: 'refused',
+    });
+    expect(await verifyDoRpcAuth(keyedEnv, { ...input, auth: 'A'.repeat(43) })).toEqual({
+      mode: 'refused',
+    });
+    expect(await verifyDoRpcAuth(keylessEnv, { ...input, auth: 'A'.repeat(43) })).toEqual({
+      mode: 'unavailable',
+    });
+    expect(await verifyDoRpcAuth(keylessEnv, { ...input })).toEqual({
+      mode: 'legacy',
+      reason: 'secret_missing',
+    });
+  });
+
+  it('refuses an absent token in enforce mode once keyed, accepts it in dual-accept', async () => {
+    expect(await verifyDoRpcAuth(keyedEnv, { ...input })).toEqual({
+      mode: 'legacy',
+      reason: 'absent',
+    });
+    const enforceEnv: Env = { ...keyedEnv, IRP_DO_RPC_AUTH_MODE: 'enforce' };
+    expect(await verifyDoRpcAuth(enforceEnv, { ...input })).toEqual({ mode: 'refused' });
+  });
+
+  it('fails closed as unavailable on a present-but-malformed key (incl. the old 16-char floor)', async () => {
+    for (const bad of ['short', '0123456789abcdef', ' '.repeat(40)]) {
+      const badEnv: Env = { ...keylessEnv, IRP_DO_RPC_HMAC_KEY: bad };
+      expect(await verifyDoRpcAuth(badEnv, { ...input })).toEqual({ mode: 'unavailable' });
+      expect(await verifyDoRpcAuth(badEnv, { ...input, auth: 'A'.repeat(43) })).toEqual({
+        mode: 'unavailable',
+      });
+      expect((await readDoRpcHmacSecrets(badEnv)).invalid).toEqual(['IRP_DO_RPC_HMAC_KEY']);
+    }
+  });
+
+  it('round-trips signDoRpcCall, including previous-only provisioning', async () => {
+    const signed = await signDoRpcCall(keyedEnv, 'TokenLedgerDO', 'mint', 'object-unit-1');
+    if (signed === undefined) throw new Error('expected signed token');
+    expect(await verifyDoRpcAuth(keyedEnv, { ...input, auth: signed })).toEqual({
+      mode: 'verified',
+    });
+    const previousOnly: Env = { ...keylessEnv, IRP_DO_RPC_HMAC_KEY_PREVIOUS: PREVIOUS_KEY };
+    const signedPrevious = await signDoRpcCall(
+      previousOnly,
+      'TokenLedgerDO',
+      'mint',
+      'object-unit-1'
+    );
+    if (signedPrevious === undefined) throw new Error('expected previous-signed token');
+    expect(await verifyDoRpcAuth(previousOnly, { ...input, auth: signedPrevious })).toEqual({
+      mode: 'verified',
+    });
+    expect(
+      await signDoRpcCall(keylessEnv, 'TokenLedgerDO', 'mint', 'object-unit-1')
+    ).toBeUndefined();
+  });
+
+  it('keeps a direct current key usable when the bundle read for previous fails', async () => {
+    const bundleDown: Env = {
+      ...keylessEnv,
+      IRP_DO_RPC_HMAC_KEY: TEST_KEY,
+      STS: {
+        mintTokens: vi.fn(async () => {
+          throw new Error('no mint expected');
+        }),
+        getBundle: vi.fn(async () => {
+          throw new Error('bundle down');
+        }),
+      },
+    };
+    expect(await readDoRpcHmacSecrets(bundleDown)).toEqual({ current: TEST_KEY });
+    const token = await createDoRpcAuthToken(TEST_KEY, 'TokenLedgerDO', 'mint', 'object-unit-1');
+    expect(await verifyDoRpcAuth(bundleDown, { ...input, auth: token })).toEqual({
+      mode: 'verified',
+    });
+  });
+
+  it('bounds a slow bundle read and answers unavailable instead of stalling', async () => {
+    // Deliberately exercises the real 500ms platform-clock race in readSecretsBounded against
+    // a bundle that never answers; fake timers cannot drive workerd's isolate clock here.
+    const slow: Env = {
+      ...keylessEnv,
+      STS: {
+        mintTokens: vi.fn(async () => {
+          throw new Error('no mint expected');
+        }),
+        getBundle: vi.fn(async () => await Promise.withResolvers<never>().promise),
+      },
+    };
+    const started = Date.now();
+    expect(await verifyDoRpcAuth(slow, { ...input, auth: 'A'.repeat(43) })).toEqual({
+      mode: 'unavailable',
+    });
+    expect(Date.now() - started).toBeLessThan(1_500);
   });
 });

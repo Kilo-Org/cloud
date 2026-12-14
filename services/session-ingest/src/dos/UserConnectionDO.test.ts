@@ -705,6 +705,67 @@ describe('UTS CLI relay authorization', () => {
     }
   });
 
+  it('keeps a subscription notice on a non-personal grant while the viewers move', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+      kiloSessionId: 'fixture-session',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'granted-cli',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: false,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const firstViewer = addWebSocket(mockCtx, 'viewer-1');
+    const secondViewer = addWebSocket(mockCtx, 'viewer-2');
+    try {
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+      expect(allSent(cli)).toContainEqual({ type: 'subscribe', sessionId: 'personal' });
+
+      // Hold the unsubscribe's grant check until the second viewer has subscribed.
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<{ ok: true }>();
+      verify.mockImplementationOnce(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'unsubscribe', sessionId: 'personal' })
+      );
+      await entered.promise;
+      await doInstance.webSocketMessage(
+        secondViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+      release.resolve({ ok: true });
+      await flushAsync();
+
+      const sent = allSent(cli).filter(message => message.sessionId === 'personal');
+      expect(sent.filter(message => message.type === 'subscribe')).toHaveLength(2);
+      expect(sent.filter(message => message.type === 'unsubscribe')).toHaveLength(1);
+    } finally {
+      verify.mockRestore();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockReset();
+    }
+  });
+
   it('routes a grandchild to its verified root and drops sends after an owner transfer', async () => {
     const { doInstance, mockCtx, ctx } = setup(databaseEnv());
     const db = drizzle(async () => ({ rows: [] }));

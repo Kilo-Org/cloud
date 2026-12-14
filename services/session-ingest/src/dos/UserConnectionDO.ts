@@ -3645,12 +3645,16 @@ export class UserConnectionDO extends DurableObject<Env> {
       )
         return false;
     }
-    // A subscription notice states what the viewers want now. An await above can
-    // outlast the viewer that caused it, so a notice that no longer matches the
-    // current subscriptions is dropped: a late unsubscribe would stop events for
-    // a viewer that subscribed during the wait.
-    if (msg.type === 'subscribe' && !this.webSubscriptions.has(msg.sessionId)) return false;
-    if (msg.type === 'unsubscribe' && this.webSubscriptions.has(msg.sessionId)) return false;
+    // The personal relay's lineage read repeats once on a transport fault, and a
+    // viewer can leave and another can subscribe while that read waits. A
+    // subscription notice that no longer matches the current viewers is dropped:
+    // a late unsubscribe would stop events for a viewer that subscribed during
+    // the wait. Non-personal grants keep the notice, because the repeat does not
+    // apply to their path.
+    if (attachment.grant?.personal) {
+      if (msg.type === 'subscribe' && !this.webSubscriptions.has(msg.sessionId)) return false;
+      if (msg.type === 'unsubscribe' && this.webSubscriptions.has(msg.sessionId)) return false;
+    }
     return this.writeCliFrame(ws, msg);
   }
 

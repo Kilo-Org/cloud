@@ -424,7 +424,12 @@ try {
     redirect: 'manual',
     signal: AbortSignal.timeout(60_000),
   });
-  assert.equal(start.status, 403, 'the local sign-in entry refuses an unapproved origin');
+  assert.equal(start.status, 200, 'a cross-site arrival must wait for confirmation');
+  assert.equal(start.headers.get('location'), null);
+  assert.deepEqual(start.headers.getSetCookie(), []);
+  const confirmation = await start.text();
+  assert(confirmation.includes('<form method="post"'));
+  assert(confirmation.includes(`action="${web}/api/auth/uts/start`));
   await Promise.all([
     fetch(`${web}/users/sign_in?signup=true`, { signal: AbortSignal.timeout(90_000) }).then(
       response => assert.equal(response.status, 200)

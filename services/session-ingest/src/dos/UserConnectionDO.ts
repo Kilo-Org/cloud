@@ -1400,14 +1400,9 @@ export class UserConnectionDO extends DurableObject<Env> {
   private async fireReadyPushes(now: number): Promise<void> {
     const sessionIds = this.takeDueReadyPushSessions(now);
     if (sessionIds.length === 0) return;
-
-    let pending: Map<string, ReadyPushEntry>;
-    try {
-      pending = await this.readReadyPushEntries(sessionIds);
-    } catch (error: unknown) {
-      console.error('Failed to list readyPush entries', { errorClass: errorClass(error) });
-      return;
-    }
+    // A failed read escapes to `runAlarmPhase`, which records the phase and
+    // still lets the later phases run and the alarm re-arm.
+    const pending = await this.readReadyPushEntries(sessionIds);
     const heartbeatTitles = this.buildHeartbeatTitleIndex();
 
     for (const sessionId of sessionIds) {
@@ -1449,6 +1444,9 @@ export class UserConnectionDO extends DurableObject<Env> {
         } else {
           const fireAt = now + READY_PUSH_RETRY_BACKOFF_MS;
           await this.ctx.storage.put(key, { ...entry, attempts, fireAt });
+          // Re-insert so a failed push yields its slot: a tick that outlasts the
+          // backoff would otherwise reselect the same leading entries first.
+          this.readyPushFireAt.delete(sessionId);
           this.readyPushFireAt.set(sessionId, fireAt);
           console.error('Session-ready push claim failed; will retry', {
             attempts,
@@ -2977,14 +2975,9 @@ export class UserConnectionDO extends DurableObject<Env> {
   private async firePendingAttentionResets(now: number): Promise<void> {
     const sessionIds = this.takeAttentionResetBatch(now);
     if (sessionIds.length === 0) return;
-
-    let pending: Map<string, PendingAttentionResetEntry>;
-    try {
-      pending = await this.readPendingAttentionResetEntries(sessionIds);
-    } catch (error: unknown) {
-      console.error('Failed to list held attention resets', { errorClass: errorClass(error) });
-      return;
-    }
+    // A failed read escapes to `runAlarmPhase`, which records the phase and
+    // still lets the later phases run and the alarm re-arm.
+    const pending = await this.readPendingAttentionResetEntries(sessionIds);
 
     for (const sessionId of sessionIds) {
       const key = `${ATTENTION_RESET_KEY_PREFIX}${sessionId}`;
@@ -3016,6 +3009,10 @@ export class UserConnectionDO extends DurableObject<Env> {
       } catch (error: unknown) {
         const dueAt = now + UserConnectionDO.ATTENTION_RESET_RETRY_BACKOFF_MS;
         await this.ctx.storage.put(key, { ...entry, dueAt });
+        // Re-insert so a failed clear yields its slot: without this a tick that
+        // outlasts the backoff reselects the same leading batch, and later
+        // clears never run while the delegate keeps failing.
+        this.pendingAttentionResetAt.delete(sessionId);
         this.pendingAttentionResetAt.set(sessionId, dueAt);
         console.error('Failed to reset attention status after the CLI absence window', {
           dueAt,

@@ -19,23 +19,47 @@ export const ALLOWED_FIREWALL_WRAPPERS = new Set([
 const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const NON_PROD_FILE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|fixtures|stories)\/|\.(?:test|spec|stories|d)\.[^/]+$/;
-const COMMENT_LINE = /^\s*(?:\/\/|\/\*|\*)/;
-const DIRECT_FIREWALL_IMPORT =
-  /from\s+['"]@vercel\/firewall['"]|require\(\s*['"]@vercel\/firewall['"]\s*\)/;
-const DIRECT_CHECK_CALL = /\bcheckRateLimit\s*\(/;
+
+// Whole-file patterns (after stripping comments) catch multiline static imports,
+// re-exports, dynamic `import()`, CommonJS `require()`, and direct calls.
+const DIRECT_FIREWALL_PATTERNS = [
+  /\bfrom\s*['"]@vercel\/firewall['"]/g,
+  /\bimport\s*\(\s*['"]@vercel\/firewall['"]\s*\)/g,
+  /\brequire\s*\(\s*['"]@vercel\/firewall['"]\s*\)/g,
+  /\bcheckRateLimit\s*\(/g,
+];
+
+function stripCommentsPreservingLines(source) {
+  return source
+    .replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '))
+    .replace(/\/\/[^\n]*/g, '');
+}
 
 export function listTrackedProductionFiles(repoRoot) {
-  const out = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard'], {
+  const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
     cwd: repoRoot,
     encoding: 'utf8',
     maxBuffer: 32 * 1024 * 1024,
   });
   return out
-    .split('\n')
-    .map(line => line.trim())
+    .split('\0')
     .filter(Boolean)
     .map(file => file.replace(/\\/g, '/'))
     .filter(file => SOURCE_FILE.test(file) && !NON_PROD_FILE.test(file));
+}
+
+export function scanSourceForDirectFirewallUsage(file, source) {
+  const cleaned = stripCommentsPreservingLines(source);
+  const violations = [];
+  for (const pattern of DIRECT_FIREWALL_PATTERNS) {
+    pattern.lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(cleaned)) !== null) {
+      const line = cleaned.slice(0, match.index).split('\n').length;
+      violations.push({ file, line, text: match[0].replace(/\s+/g, ' ').trim() });
+    }
+  }
+  return violations;
 }
 
 export function scanDirectFirewallUsages(repoRoot) {
@@ -46,17 +70,11 @@ export function scanDirectFirewallUsages(repoRoot) {
     let text;
     try {
       text = readFileSync(resolve(repoRoot, normalized), 'utf8');
-    } catch {
-      continue;
+    } catch (error) {
+      if (error && typeof error === 'object' && error.code === 'ENOENT') continue;
+      throw error;
     }
-    const lines = text.split('\n');
-    for (let i = 0; i < lines.length; i++) {
-      const line = lines[i];
-      if (COMMENT_LINE.test(line)) continue;
-      if (DIRECT_FIREWALL_IMPORT.test(line) || DIRECT_CHECK_CALL.test(line)) {
-        violations.push({ file: normalized, line: i + 1, text: line.trim() });
-      }
-    }
+    violations.push(...scanSourceForDirectFirewallUsage(normalized, text));
   }
   return violations;
 }

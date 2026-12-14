@@ -5,10 +5,33 @@ import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_FIREWALL_WRAPPERS,
   scanDirectFirewallUsages,
+  scanSourceForDirectFirewallUsage,
   validateManifestParity,
 } from './firewall-rule-inventory.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+test('scanSourceForDirectFirewallUsage catches multiline, dynamic, and re-export bypasses', () => {
+  const bypasses = [
+    `import {\n  checkRateLimit as rl,\n} from '@vercel/firewall';`,
+    `const mod = await import('@vercel/firewall');`,
+    `export { checkRateLimit } from "@vercel/firewall";`,
+    `const fw = require('@vercel/firewall');`,
+  ];
+  for (const src of bypasses) {
+    assert.ok(
+      scanSourceForDirectFirewallUsage('apps/web/src/fake.ts', src).length > 0,
+      `expected violation for: ${src}`
+    );
+  }
+  assert.deepEqual(
+    scanSourceForDirectFirewallUsage(
+      'apps/web/src/ok.ts',
+      `// from '@vercel/firewall'\n/* import('@vercel/firewall') */\nexport const x = 1;`
+    ),
+    []
+  );
+});
 
 test('no production file outside the typed wrappers imports @vercel/firewall or calls checkRateLimit', () => {
   const violations = scanDirectFirewallUsages(REPO_ROOT);

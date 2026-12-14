@@ -57,7 +57,9 @@ jobs:
         id: vercel_oidc
         uses: ./.github/actions/vercel-oidc-token
         with:
-          policy-id: pol_3fbd6516-2427-4c5e-ba46-e43664562c71
+          # Dedicated read-only Vercel OIDC policy pinned to check-vercel-firewall-rules.yml
+          # with Firewall read access on kilocode-app and kilocode-ai-gateway.
+          policy-id: ${{ vars.VERCEL_FIREWALL_OIDC_POLICY_ID }}
 
       - name: Verify live Vercel Firewall rules for kilocode-app and kilocode-ai-gateway
         env:

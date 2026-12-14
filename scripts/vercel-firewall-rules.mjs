@@ -19,19 +19,103 @@ export const DEFAULT_MANIFEST_PATH = resolve(
   'packages/web-shared/src/lib/vercel-firewall-rules.json'
 );
 
-export function loadManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
-  const raw = readFileSync(manifestPath, 'utf8');
-  return JSON.parse(raw);
+export function validateManifest(manifest, source = 'manifest') {
+  if (!manifest || typeof manifest !== 'object' || !manifest.projects || typeof manifest.projects !== 'object') {
+    throw new Error(`${source}: missing top-level 'projects' object`);
+  }
+  const projectEntries = Object.entries(manifest.projects);
+  if (projectEntries.length === 0) {
+    throw new Error(`${source}: 'projects' must not be empty`);
+  }
+  for (const [projectName, project] of projectEntries) {
+    if (!project || !Array.isArray(project.rules) || project.rules.length === 0) {
+      throw new Error(`${source}: project '${projectName}' must declare a non-empty rules array`);
+    }
+    const seen = new Set();
+    for (const rule of project.rules) {
+      if (!rule || typeof rule !== 'object') {
+        throw new Error(`${source}: project '${projectName}' contains an invalid rule entry`);
+      }
+      if (typeof rule.id !== 'string' || rule.id.trim() === '') {
+        throw new Error(`${source}: project '${projectName}' rule is missing non-empty 'id'`);
+      }
+      if (seen.has(rule.id)) {
+        throw new Error(`${source}: project '${projectName}' has duplicate rule id '${rule.id}'`);
+      }
+      seen.add(rule.id);
+      if (typeof rule.name !== 'string' || rule.name.trim() === '' || rule.name.startsWith('-')) {
+        throw new Error(
+          `${source}: ${projectName}/${rule.id} 'name' must be a non-empty string not starting with '-'`
+        );
+      }
+      if (rule.action !== 'rate_limit') {
+        throw new Error(`${source}: ${projectName}/${rule.id} action must be 'rate_limit'`);
+      }
+      if (rule.algo !== 'fixed_window') {
+        throw new Error(`${source}: ${projectName}/${rule.id} algo must be 'fixed_window'`);
+      }
+      if (
+        !Array.isArray(rule.keys) ||
+        rule.keys.length === 0 ||
+        !rule.keys.every(k => typeof k === 'string' && k.length > 0) ||
+        !rule.keys.includes('header:x-vercel-rate-limit-key')
+      ) {
+        throw new Error(
+          `${source}: ${projectName}/${rule.id} keys must be a non-empty string array including 'header:x-vercel-rate-limit-key'`
+        );
+      }
+      if (!Number.isInteger(rule.limit) || rule.limit <= 0) {
+        throw new Error(`${source}: ${projectName}/${rule.id} limit must be a positive integer`);
+      }
+      if (!Number.isInteger(rule.window) || rule.window <= 0) {
+        throw new Error(`${source}: ${projectName}/${rule.id} window must be a positive integer`);
+      }
+      if (!Number.isInteger(rule.minLimit) || rule.minLimit <= 0 || rule.minLimit > rule.limit) {
+        throw new Error(`${source}: ${projectName}/${rule.id} minLimit must be in (0, limit]`);
+      }
+      if (!Number.isInteger(rule.maxWindow) || rule.maxWindow < rule.window) {
+        throw new Error(`${source}: ${projectName}/${rule.id} maxWindow must be >= window`);
+      }
+    }
+  }
+  return manifest;
 }
 
-function ruleMatchesApiId(liveRule, apiId) {
+export function loadManifest(manifestPath = DEFAULT_MANIFEST_PATH) {
+  const raw = readFileSync(manifestPath, 'utf8');
+  return validateManifest(JSON.parse(raw), manifestPath);
+}
+
+/**
+ * Matches a base rule covering `apiId`: at least one condition group must carry
+ * a positive (`neg !== true`) `rate_limit_api_id == apiId` condition, and any
+ * sibling conditions in that group must be negated exemptions (`neg === true`)
+ * rather than positive narrowers (such as a bot-only prefix override).
+ */
+function ruleMatchesBaseApiId(liveRule, apiId) {
   const groups = Array.isArray(liveRule?.conditionGroup) ? liveRule.conditionGroup : [];
   return groups.some(group => {
     const conditions = Array.isArray(group?.conditions) ? group.conditions : [];
-    return conditions.some(
-      c => c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId
+    const hasPositiveApiId = conditions.some(
+      c =>
+        c?.type === 'rate_limit_api_id' &&
+        c?.op === 'eq' &&
+        c?.value === apiId &&
+        c?.neg !== true
+    );
+    if (!hasPositiveApiId) return false;
+    return conditions.every(
+      c =>
+        (c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true) ||
+        c?.neg === true
     );
   });
+}
+
+function sameKeySet(liveKeys, expectedKeys) {
+  if (!Array.isArray(liveKeys) || liveKeys.length !== expectedKeys.length) return false;
+  const liveSet = new Set(liveKeys);
+  return liveSet.size === expectedKeys.length && expectedKeys.every(k => liveSet.has(k));
 }
 
 /**
@@ -42,6 +126,9 @@ export function evaluateProjectFirewallRules(manifestRules, activeConfig, { stri
   const errors = [];
   const warnings = [];
 
+  if (!Array.isArray(manifestRules) || manifestRules.length === 0) {
+    return { ok: false, errors: ['Manifest rules array must be non-empty'], warnings };
+  }
   if (!activeConfig || typeof activeConfig !== 'object') {
     return {
       ok: false,
@@ -49,27 +136,29 @@ export function evaluateProjectFirewallRules(manifestRules, activeConfig, { stri
       warnings,
     };
   }
-  if (activeConfig.firewallEnabled === false) {
-    errors.push('Vercel Firewall is disabled (firewallEnabled === false)');
+  if (activeConfig.firewallEnabled !== true) {
+    errors.push(
+      `Vercel Firewall is not enabled (firewallEnabled=${String(activeConfig.firewallEnabled)})`
+    );
   }
 
   const liveRules = Array.isArray(activeConfig.rules) ? activeConfig.rules : [];
 
   for (const expected of manifestRules) {
-    const matching = liveRules.filter(r => ruleMatchesApiId(r, expected.id));
+    const matching = liveRules.filter(r => ruleMatchesBaseApiId(r, expected.id));
     if (matching.length === 0) {
-      errors.push(`Missing active firewall rule for rate_limit_api_id '${expected.id}'`);
+      errors.push(`Missing active base firewall rule for rate_limit_api_id '${expected.id}'`);
       continue;
     }
 
-    const activeMatching = matching.filter(r => r.active === true);
+    const activeMatching = matching.filter(r => r.active === true && r.valid !== false);
     if (activeMatching.length === 0) {
-      errors.push(`Firewall rule '${expected.id}' exists but is inactive (active !== true)`);
+      errors.push(
+        `Firewall rule '${expected.id}' exists but is inactive or invalid (active !== true or valid === false)`
+      );
       continue;
     }
 
-    // A project can have multiple rules for one apiId (e.g., an exempt-prefix override).
-    // At least one active rule must satisfy the base contract.
     const ruleFailures = [];
     let anySatisfies = false;
 
@@ -79,19 +168,20 @@ export function evaluateProjectFirewallRules(manifestRules, activeConfig, { stri
       const rl = mitigate?.rateLimit;
 
       if (mitigate?.action !== expected.action) {
-        reasons.push(`action=${String(mitigate?.action)} (expected ${expected.action})`);
+        reasons.push(`mitigate.action=${String(mitigate?.action)} (expected ${expected.action})`);
       }
       if (!rl || typeof rl !== 'object') {
         reasons.push('missing rateLimit block');
       } else {
+        if (rl.action !== expected.action) {
+          reasons.push(`rateLimit.action=${String(rl.action)} (expected ${expected.action})`);
+        }
         if (rl.algo !== expected.algo) {
           reasons.push(`algo=${String(rl.algo)} (expected ${expected.algo})`);
         }
         const liveKeys = Array.isArray(rl.keys) ? rl.keys : [];
-        for (const reqKey of expected.keys) {
-          if (!liveKeys.includes(reqKey)) {
-            reasons.push(`keys=[${liveKeys.join(',')}] missing '${reqKey}'`);
-          }
+        if (!sameKeySet(liveKeys, expected.keys)) {
+          reasons.push(`keys=[${liveKeys.join(',')}] (expected [${expected.keys.join(',')}])`);
         }
         if (typeof rl.limit !== 'number' || rl.limit < expected.minLimit) {
           reasons.push(`limit=${String(rl.limit)} < minLimit ${expected.minLimit}`);
@@ -136,9 +226,7 @@ async function fetchActiveFirewallConfig({ projectId, orgId, token }) {
     signal: AbortSignal.timeout(15_000),
   });
   if (!response.ok) {
-    throw new Error(
-      `Vercel Firewall API returned HTTP ${response.status} for project ${projectId}`
-    );
+    throw new Error(`Vercel Firewall API returned HTTP ${response.status} for project ${projectId}`);
   }
   return response.json();
 }
@@ -223,24 +311,21 @@ function runSync(flags) {
   const projectId = JSON.parse(projectJson).id;
   const activeJson = execFileSync(
     'vercel',
-    [
-      'api',
-      `/v1/security/firewall/config/active?projectId=${projectId}`,
-      '--scope',
-      scope,
-      '--raw',
-    ],
+    ['api', `/v1/security/firewall/config/active?projectId=${projectId}`, '--scope', scope, '--raw'],
     { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
   );
   const activeConfig = JSON.parse(activeJson);
   const liveRules = Array.isArray(activeConfig.rules) ? activeConfig.rules : [];
 
   const missing = projectEntry.rules.filter(
-    expected => !liveRules.some(live => live.active === true && ruleMatchesApiId(live, expected.id))
+    expected =>
+      !liveRules.some(
+        live => live.active === true && live.valid !== false && ruleMatchesBaseApiId(live, expected.id)
+      )
   );
 
   if (missing.length === 0) {
-    console.log(`[firewall-sync] ${project}: no missing active rules.`);
+    console.log(`[firewall-sync] ${project}: no missing active base rules.`);
     return 0;
   }
 
@@ -257,9 +342,7 @@ function runSync(flags) {
     execFileSync(
       'vercel',
       ['link', '--yes', '--project', project, '--scope', scope, '--cwd', workDir],
-      {
-        stdio: 'inherit',
-      }
+      { stdio: 'inherit' }
     );
     const diffOut = execFileSync('vercel', ['firewall', 'diff', '--json', '--cwd', workDir], {
       encoding: 'utf8',
@@ -273,6 +356,7 @@ function runSync(flags) {
     }
 
     for (const rule of missing) {
+      const keyFlags = rule.keys.flatMap(k => ['--rate-limit-keys', k]);
       execFileSync(
         'vercel',
         [
@@ -291,8 +375,7 @@ function runSync(flags) {
           String(rule.limit),
           '--rate-limit-window',
           String(rule.window),
-          '--rate-limit-keys',
-          rule.keys.join(','),
+          ...keyFlags,
           '--rate-limit-algo',
           rule.algo,
           '--rate-limit-action',

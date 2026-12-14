@@ -3164,6 +3164,7 @@ export const OpenRouterEndpoint = z.object({
     .object({
       training: z.boolean().optional(),
       retainsPrompts: z.boolean().optional(),
+      safetyRetention: z.boolean().optional(),
     })
     .nullish(),
   /**

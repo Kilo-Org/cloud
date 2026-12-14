@@ -25,6 +25,7 @@ import {
   vercelGatewayModelsSource,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { openRouterProvidersSource } from '@/lib/providers/openrouter/sync-providers';
+import { openRouterZdrSource } from '@/lib/providers/openrouter/endpoint-retention';
 import { openRouterProviderModelsSource } from '@/lib/providers/openrouter/fetch-provider-models';
 import { modelsDevCatalogSource } from '@/lib/providers/direct-byok/models-dev';
 import { directByokMetadataSources } from '@/lib/providers/direct-byok/sync-direct-byok';
@@ -60,6 +61,7 @@ function catalogSources(): MetadataSource<unknown>[] {
     openRouterGatewayModelsSource,
     vercelGatewayModelsSource,
     openRouterProvidersSource,
+    openRouterZdrSource,
     modelsDevCatalogSource,
     ...directByokMetadataSources,
   ];

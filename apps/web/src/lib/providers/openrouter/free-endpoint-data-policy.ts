@@ -1,5 +1,13 @@
 import { familyHasUnavailableFreeModel } from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
-import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
+import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
+import {
+  getOpenRouterAliasTarget,
+  type GatewayModelMap,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
+import {
+  getSnapshotModelVariantId,
+  normalizeModelId,
+} from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
@@ -32,26 +40,36 @@ export function getOpenRouterFreeEndpoints(
   return endpoints;
 }
 
-export function applyFreeEndpointDataPolicy({
+export async function applyFreeEndpointDataPolicy({
   providerModelData,
   openRouterFreeEndpoints,
+  storedModels,
+  unavailableModelIds,
 }: {
   providerModelData: ProviderModels;
   openRouterFreeEndpoints: ReadonlyArray<OpenRouterFreeEndpoint>;
-}): void {
+  storedModels: GatewayModelMap;
+  unavailableModelIds: ReadonlySet<string>;
+}): Promise<void> {
+  const kiloFree = new Map<string, boolean>();
   for (const { provider, models } of providerModelData) {
     const providerId = normalizeInferenceProviderId(provider.slug);
     for (const model of models) {
       if (!model.endpoint) continue;
 
-      const modelId = normalizeModelId(model.slug);
+      const servedId =
+        getOpenRouterAliasTarget(storedModels, model.slug) ?? getSnapshotModelVariantId(model);
+      const modelId = normalizeModelId(servedId);
       const hasFreeOpenRouterEndpoint = openRouterFreeEndpoints.some(
         endpoint => endpoint.modelId === modelId && endpoint.providerId === providerId
       );
-      if (!hasFreeOpenRouterEndpoint) continue;
+      if (!hasFreeOpenRouterEndpoint) {
+        if (unavailableModelIds.has(servedId)) continue;
+        if (!kiloFree.has(servedId)) kiloFree.set(servedId, await isFreeModel(servedId));
+        if (!kiloFree.get(servedId)) continue;
+      }
 
       model.endpoint.data_policy = {
-        ...model.endpoint.data_policy,
         training: true,
         retainsPrompts: true,
       };

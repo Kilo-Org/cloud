@@ -3,6 +3,10 @@ import type { CustomPricingTiers } from '@kilocode/db/schema-types';
 import type { CustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { buildPublicCustomLlmSnapshotModels } from './public-custom-llm-snapshot';
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: async () => ({ free_models: ['acme/promo'] }),
+}));
+
 const baseDefinition = {
   display_name: 'Acme Model',
   context_length: 64_000,
@@ -152,6 +156,22 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
       is_free: false,
       pricing: { prompt: '0', completion: '0' },
     });
+  });
+
+  test('makes no guarantees for a free model even under a synthesized provider', async () => {
+    const models = await buildPublicCustomLlmSnapshotModels(
+      [
+        {
+          ...publicCustomLlm,
+          public_id: 'acme/promo',
+          definition: { ...publicCustomLlm.definition, pricing, may_train_on_prompts: false },
+        },
+      ],
+      new Set(),
+      '2026-10-08T00:00:00.000Z'
+    );
+    expect(models[0].provider).toMatchObject({ training: true, retainsPrompts: true });
+    expect(models[0].model.endpoint?.data_policy).toEqual({ training: true, retainsPrompts: true });
   });
 
   test('marks a priced public custom LLM that sets may_train_on_prompts: false as not training', async () => {

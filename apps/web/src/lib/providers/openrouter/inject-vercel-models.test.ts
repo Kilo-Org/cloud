@@ -3,7 +3,7 @@ import { injectVercelModels } from '@/lib/providers/openrouter/inject-vercel-mod
 import {
   modelRetainsPrompts,
   modelTrains,
-  withWorstProviderDataPolicy,
+  withSnapshotDataPolicy,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { buildDataCollectionRequiredModelIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type {
@@ -667,6 +667,37 @@ describe('injectVercelModels with models only Vercel serves', () => {
 });
 
 describe('injectVercelModels data policy of paid Vercel-only models under OpenRouter providers', () => {
+  test.each([
+    [true, { training: false, retainsPrompts: false, safetyRetention: true }],
+    [false, { training: false, retainsPrompts: true }],
+  ])('merges a safety-only route with Vercel has_zdr=%s', async (has_zdr, expected) => {
+    const model = nvidiaModel();
+    if (!model.endpoint) throw new Error('expected endpoint');
+    model.endpoint.is_free = false;
+    model.endpoint.data_policy = { training: false, retainsPrompts: false, safetyRetention: true };
+    const data = [
+      {
+        provider: provider('nvidia', 'NVIDIA', {
+          training: false,
+          retainsPrompts: true,
+          canPublish: false,
+        }),
+        models: [model],
+      },
+    ];
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: model.name,
+          endpoints: [{ provider_name: 'nvidia', has_zdr, has_no_training: true }],
+        },
+      },
+      data
+    );
+    expect(toSnapshot(data).providers[0]?.models[0]?.endpoint?.data_policy).toEqual(expected);
+  });
+
   const VERCEL_ONLY_MODEL = 'tencent/hy-mt2-lite';
 
   /** Tencent's OpenRouter-wide policy neither trains on nor retains prompts. */
@@ -706,7 +737,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
   function toSnapshot(data: ProviderModelData): NormalizedOpenRouterResponse {
     const providers = data.map(({ provider, models }) => ({
       ...provider,
-      models: models.map(model => withWorstProviderDataPolicy(model, provider.dataPolicy)),
+      models: models.map(model => withSnapshotDataPolicy(model, provider.dataPolicy)),
     }));
     return {
       providers,
@@ -801,7 +832,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     }
   );
 
-  test('applies the guarantees under every OpenRouter provider alias', async () => {
+  test('uses Vercel-only retention under every alias regardless of OpenRouter defaults', async () => {
     const data = [
       {
         provider: provider('amazon-bedrock', 'Amazon Bedrock', {
@@ -824,9 +855,11 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
       { provider_name: 'bedrock', has_no_training: true, has_zdr: true },
     ]);
 
-    expect(data.map(({ models }) => models[0]?.endpoint?.data_policy)).toEqual([
+    expect(
+      toSnapshot(data).providers.map(({ models }) => models[0]?.endpoint?.data_policy)
+    ).toEqual([
       { training: false, retainsPrompts: false },
-      { training: false, retainsPrompts: true },
+      { training: false, retainsPrompts: false },
     ]);
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });

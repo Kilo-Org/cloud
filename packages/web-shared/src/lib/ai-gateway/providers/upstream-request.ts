@@ -72,17 +72,17 @@ type UpstreamFetchFailureFamily =
 export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
 
 /**
- * Exhaustive pool tier map per provider type. Only code-owned shared platform
- * providers whose upstream hostnames are hardcoded receive the higher platform
- * socket cap; customer-configured origins (BYOK private providers, custom LLMs)
- * stay on the stricter default cap in their own partitioned pool.
+ * Exhaustive pool tier map per provider type. Only the two high-volume,
+ * code-owned shared gateway providers receive elevated pools within the shared
+ * 512-socket platform budget (`openrouter`: 384, `vercel`: 128); all other
+ * providers and customer-configured origins stay on the 64-socket default pool.
  */
 const POOL_TIER_BY_PROVIDER_TYPE: Readonly<Record<ProviderType, UpstreamPoolTier>> = {
-  openrouter: 'platform',
-  vercel: 'platform',
-  mistral: 'platform',
-  'openai-chatgpt': 'platform',
-  'claude-billing': 'platform',
+  openrouter: 'platform-primary',
+  vercel: 'platform-secondary',
+  mistral: 'default',
+  'openai-chatgpt': 'default',
+  'claude-billing': 'default',
   'direct-byok': 'default',
   custom: 'default',
   'custom-public': 'default',

@@ -345,21 +345,80 @@ describe('upstreamDispatcherFor', () => {
       checkExpiry(),
       'default'
     );
-    const platformPool = upstreamDispatcherFor(
+    const primaryPool = upstreamDispatcherFor(
       'shared.example',
       [PUBLIC_IPV4],
       checkExpiry(),
-      'platform'
+      'platform-primary'
     );
-    const platformAgain = upstreamDispatcherFor(
+    const primaryAgain = upstreamDispatcherFor(
       'SHARED.example.',
       [PUBLIC_IPV4],
       checkExpiry(),
-      'platform'
+      'platform-primary'
+    );
+    const secondaryPool = upstreamDispatcherFor(
+      'secondary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-secondary'
     );
 
-    expect(platformPool).not.toBe(defaultPool);
-    expect(platformAgain).toBe(platformPool);
+    expect(primaryPool).not.toBe(defaultPool);
+    expect(primaryAgain).toBe(primaryPool);
+    expect(secondaryPool).not.toBe(primaryPool);
+  });
+
+  it('bounds aggregate elevated platform capacity and falls back to default once full', () => {
+    const primary = upstreamDispatcherFor(
+      'primary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-primary'
+    );
+    const secondary = upstreamDispatcherFor(
+      'secondary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-secondary'
+    );
+    // Combined budget (384 + 128 = 512) is now full, so a third elevated host
+    // must fall back to the bounded default pool instead of allocating more.
+    const overflow = upstreamDispatcherFor(
+      'overflow.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-secondary'
+    );
+    const overflowDefault = upstreamDispatcherFor(
+      'overflow.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'default'
+    );
+
+    expect(primary).not.toBe(secondary);
+    expect(overflow).toBe(overflowDefault);
+  });
+
+  it('does not evict elevated platform pools when default hosts churn past the LRU bound', () => {
+    const closeSpy = jest.spyOn(Agent.prototype, 'close');
+
+    const primary = upstreamDispatcherFor(
+      'primary.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform-primary'
+    );
+    for (let index = 0; index < 70; index += 1) {
+      upstreamDispatcherFor(`default-${index}.example`, [PUBLIC_IPV4], checkExpiry(), 'default');
+    }
+
+    const closed = new Set(closeSpy.mock.contexts);
+    expect(closed.has(primary)).toBe(false);
+    expect(
+      upstreamDispatcherFor('primary.example', [PUBLIC_IPV4], checkExpiry(), 'platform-primary')
+    ).toBe(primary);
   });
 
   it('closes the oldest dispatcher when the pool passes its bound', () => {
@@ -520,16 +579,17 @@ describe('pinned connections and fetch', () => {
         'concurrent-platform.test',
         ['127.0.0.1'],
         checkExpiry(),
-        'platform'
+        'platform-primary'
       );
 
-      // Observe every request outcome from launch so an early socket failure cannot
-      // surface as an unhandled rejection before the barrier completes.
+      // Observe every request outcome from launch and enforce an independent
+      // per-fetch deadline so teardown always runs before Jest's timeout.
+      const fetchSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(4_000)]);
       requestsSettled = Promise.allSettled(
         Array.from({ length: concurrentRequests }, () =>
           undiciFetch(`http://concurrent-platform.test:${port}/`, {
             dispatcher,
-            signal: requestAbort.signal,
+            signal: fetchSignal,
           }).then(async response => {
             await response.text();
             return response.status;
@@ -621,12 +681,16 @@ describe('pinned connections and fetch', () => {
         checkExpiry(),
         'default'
       );
+      const origin = `http://concurrent-default.test:${port}`;
 
+      // Independent fetch deadline ensures `await requestsSettled` always
+      // unwinds into `finally` even if a queued request fails to dispatch.
+      const fetchSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(4_000)]);
       requestsSettled = Promise.allSettled(
         Array.from({ length: concurrentRequests }, () =>
-          undiciFetch(`http://concurrent-default.test:${port}/`, {
+          undiciFetch(`${origin}/`, {
             dispatcher,
-            signal: requestAbort.signal,
+            signal: fetchSignal,
           }).then(async response => {
             await response.text();
             return response.status;
@@ -634,26 +698,24 @@ describe('pinned connections and fetch', () => {
         )
       );
 
-      // Wait until the 64 open slots fill, then give the 65th request a short
-      // real-clock window to verify it remains queued behind the default cap.
+      // Wait until the 64 open slots fill, then inspect undici's pool stats
+      // while all 64 responses are held open to prove the 65th request is
+      // queued in the dispatcher rather than merely slow to connect.
       const capFailsafe = Promise.withResolvers<void>();
       const capSignal = AbortSignal.timeout(2_000);
       const onCapFailsafe = () => capFailsafe.resolve();
       capSignal.addEventListener('abort', onCapFailsafe, { once: true });
+      let queuedWhileFull: number | undefined;
       try {
         await Promise.race([capReached.promise, capFailsafe.promise]);
+        if (dispatcher instanceof Agent) {
+          const originStats = dispatcher.stats[origin];
+          if (originStats && 'queued' in originStats) {
+            queuedWhileFull = originStats.queued;
+          }
+        }
       } finally {
         capSignal.removeEventListener('abort', onCapFailsafe);
-      }
-
-      const settleWindow = Promise.withResolvers<void>();
-      const settleSignal = AbortSignal.timeout(150);
-      const onSettle = () => settleWindow.resolve();
-      settleSignal.addEventListener('abort', onSettle, { once: true });
-      try {
-        await settleWindow.promise;
-      } finally {
-        settleSignal.removeEventListener('abort', onSettle);
         releaseResponses();
       }
 
@@ -661,6 +723,7 @@ describe('pinned connections and fetch', () => {
       const statuses = outcomes.map(outcome =>
         outcome.status === 'fulfilled' ? outcome.value : outcome.reason
       );
+      expect(queuedWhileFull).toBe(1);
       expect(maxInFlight).toBe(defaultCap);
       expect(statuses).toEqual(Array.from({ length: concurrentRequests }, () => 200));
     } finally {

@@ -2,6 +2,7 @@ import type { Dispatcher } from 'undici';
 import { captureException } from '@sentry/nextjs';
 import { buildDirectProvider } from './build-direct-provider';
 import { createUserOpenRouterProvider } from './definitions/openrouter';
+import { createUserVercelAiGatewayProvider } from './definitions/vercel';
 import {
   UpstreamAddressUnverifiedError,
   clearUpstreamConnectionCache,
@@ -165,26 +166,43 @@ describe('upstreamRequest upstream URL policy', () => {
       );
     });
 
-    it('uses the partitioned platform pool for OpenRouter and keeps BYOK/custom providers on default', async () => {
+    it('uses partitioned platform pools for OpenRouter/Vercel and keeps BYOK/custom providers on default', async () => {
       mockResolve4.mockResolvedValue(['104.18.2.115']);
       const fetchMock = mockFetch();
 
       await send(createUserOpenRouterProvider('test-key'));
+      await send(createUserVercelAiGatewayProvider('test-key'));
       await send(directProvider('https://openrouter.ai/api/v1'));
       await send({ ...directProvider('https://openrouter.ai/api/v1'), type: 'direct-byok' });
 
       const openRouterDispatcher = (
         fetchMock.mock.calls[0]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
       )?.dispatcher;
-      const customDispatcher = (
+      const vercelDispatcher = (
         fetchMock.mock.calls[1]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
       )?.dispatcher;
-      const directByokDispatcher = (
+      const customDispatcher = (
         fetchMock.mock.calls[2]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
+      )?.dispatcher;
+      const directByokDispatcher = (
+        fetchMock.mock.calls[3]?.[1] as (RequestInit & { dispatcher?: Dispatcher }) | undefined
       )?.dispatcher;
 
       expect(openRouterDispatcher).toBe(
-        upstreamDispatcherFor('openrouter.ai', ['104.18.2.115'], FUTURE_EXPIRY(), 'platform')
+        upstreamDispatcherFor(
+          'openrouter.ai',
+          ['104.18.2.115'],
+          FUTURE_EXPIRY(),
+          'platform-primary'
+        )
+      );
+      expect(vercelDispatcher).toBe(
+        upstreamDispatcherFor(
+          'ai-gateway.vercel.sh',
+          ['104.18.2.115'],
+          FUTURE_EXPIRY(),
+          'platform-secondary'
+        )
       );
       expect(customDispatcher).toBe(
         upstreamDispatcherFor('openrouter.ai', ['104.18.2.115'], FUTURE_EXPIRY(), 'default')

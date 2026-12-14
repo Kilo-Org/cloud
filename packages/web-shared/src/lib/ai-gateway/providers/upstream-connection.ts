@@ -34,29 +34,31 @@ import { refreshUpstreamHostAddresses } from './upstream-url-policy';
 export { normalizeUpstreamHostname };
 
 /**
- * Trust class for an upstream connection pool.
+ * Trust and capacity class for an upstream connection pool.
  *
  * - `default`: customer-configured or ad-hoc origins (BYOK private providers,
- *   custom LLMs, policy-checked fetches). Kept at a tight per-host socket cap
- *   so one slow or hostile origin cannot exhaust shared instance file
- *   descriptors.
- * - `platform`: code-owned shared platform providers (OpenRouter, Vercel AI
- *   Gateway, Mistral, ChatGPT, Claude billing). Given a higher finite cap so
- *   Fluid Compute instances multiplexing many long-lived streams do not queue
- *   short requests behind active streams to the same host, while still bounding
- *   file descriptors against EMFILE exhaustion.
+ *   custom LLMs, policy-checked fetches) and low-volume routes. Capped at 64
+ *   sockets per host inside a bounded LRU map.
+ * - `platform-primary` (384) and `platform-secondary` (128): code-owned shared
+ *   high-volume gateway providers (OpenRouter and Vercel AI Gateway). Their
+ *   combined socket budget is capped at 512 across all elevated pools, leaving
+ *   headroom below a 1,024-descriptor runtime ceiling for Node, database/Redis
+ *   clients, incoming requests, and default pools.
  */
-export type UpstreamPoolTier = 'default' | 'platform';
+export type UpstreamPoolTier = 'default' | 'platform-primary' | 'platform-secondary';
 
 /** How long a checked address list stays usable for a connection. */
 const UPSTREAM_PIN_TTL_MS = 60 * 1000;
 const UPSTREAM_PIN_MAX_HOSTS = 1000;
 const UPSTREAM_AGENT_MAX_ENTRIES = 64;
+const UPSTREAM_DEFAULT_CONNECTIONS_PER_HOST = 64;
+const UPSTREAM_PLATFORM_MAX_TOTAL_CONNECTIONS = 512;
 
-const UPSTREAM_AGENT_CONNECTIONS_PER_HOST: Readonly<Record<UpstreamPoolTier, number>> = {
-  default: 64,
-  platform: 512,
-};
+const PLATFORM_CONNECTIONS_BY_TIER: Readonly<Record<Exclude<UpstreamPoolTier, 'default'>, number>> =
+  {
+    'platform-primary': 384,
+    'platform-secondary': 128,
+  };
 
 type UpstreamPin = { addresses: string[]; expiresAt: number };
 
@@ -66,11 +68,18 @@ type UpstreamPin = { addresses: string[]; expiresAt: number };
  */
 const pinnedAddresses = new Map<string, UpstreamPin>();
 /**
- * One connection pool per `(tier, normalized hostname)`, unused longest first.
- * Partitioning by tier prevents a customer-configured origin pointing at a
- * platform hostname from sharing the higher-concurrency platform pool.
+ * One default-tier connection pool per normalized hostname, unused longest
+ * first. Separate from `platformDispatchers` so customer-host churn cannot
+ * evict elevated platform pools or leave draining elevated pools behind.
  */
-const upstreamDispatchers = new Map<string, Agent>();
+const defaultDispatchers = new Map<string, Agent>();
+/**
+ * Non-evicting elevated platform pools keyed by `${tier}:${normalized}`. Their
+ * aggregate configured socket cap never exceeds
+ * `UPSTREAM_PLATFORM_MAX_TOTAL_CONNECTIONS`.
+ */
+const platformDispatchers = new Map<string, Agent>();
+let allocatedPlatformConnections = 0;
 
 export class UpstreamAddressUnverifiedError extends Error {
   readonly code = 'ERR_UPSTREAM_ADDRESS_UNVERIFIED';
@@ -145,26 +154,45 @@ export function upstreamDispatcherFor(
   pinUpstreamAddresses(hostname, addresses, checkExpiresAt);
 
   const normalized = normalizeUpstreamHostname(hostname);
-  const poolKey = `${tier}:${normalized}`;
-  const cached = upstreamDispatchers.get(poolKey);
-  if (cached) {
+  if (tier !== 'default') {
+    const poolKey = `${tier}:${normalized}`;
+    const cachedPlatform = platformDispatchers.get(poolKey);
+    if (cachedPlatform) return cachedPlatform;
+
+    const requestedConnections = PLATFORM_CONNECTIONS_BY_TIER[tier];
+    if (
+      allocatedPlatformConnections + requestedConnections <=
+      UPSTREAM_PLATFORM_MAX_TOTAL_CONNECTIONS
+    ) {
+      const agent = new Agent({
+        connect: { lookup: lookupPinnedUpstreamAddress },
+        connections: requestedConnections,
+      });
+      platformDispatchers.set(poolKey, agent);
+      allocatedPlatformConnections += requestedConnections;
+      return agent;
+    }
+  }
+
+  const cachedDefault = defaultDispatchers.get(normalized);
+  if (cachedDefault) {
     // Re-inserting moves the pool to the newest position, so the bound evicts
     // the pool that has gone unused the longest, matching the pin map.
-    upstreamDispatchers.delete(poolKey);
-    upstreamDispatchers.set(poolKey, cached);
-    return cached;
+    defaultDispatchers.delete(normalized);
+    defaultDispatchers.set(normalized, cachedDefault);
+    return cachedDefault;
   }
 
   const agent = new Agent({
     connect: { lookup: lookupPinnedUpstreamAddress },
-    connections: UPSTREAM_AGENT_CONNECTIONS_PER_HOST[tier],
+    connections: UPSTREAM_DEFAULT_CONNECTIONS_PER_HOST,
   });
-  upstreamDispatchers.set(poolKey, agent);
-  while (upstreamDispatchers.size > UPSTREAM_AGENT_MAX_ENTRIES) {
-    const oldest = upstreamDispatchers.keys().next();
+  defaultDispatchers.set(normalized, agent);
+  while (defaultDispatchers.size > UPSTREAM_AGENT_MAX_ENTRIES) {
+    const oldest = defaultDispatchers.keys().next();
     if (oldest.done) break;
-    const evicted = upstreamDispatchers.get(oldest.value);
-    upstreamDispatchers.delete(oldest.value);
+    const evicted = defaultDispatchers.get(oldest.value);
+    defaultDispatchers.delete(oldest.value);
     void evicted?.close().catch(() => {});
   }
   return agent;
@@ -243,7 +271,10 @@ export const lookupPinnedUpstreamAddress: LookupFunction = (hostname, options, c
 
 /** Test hook. Closes every pool and forgets every pin. */
 export function clearUpstreamConnectionCache(): void {
-  for (const dispatcher of upstreamDispatchers.values()) void dispatcher.close().catch(() => {});
-  upstreamDispatchers.clear();
+  for (const dispatcher of defaultDispatchers.values()) void dispatcher.close().catch(() => {});
+  for (const dispatcher of platformDispatchers.values()) void dispatcher.close().catch(() => {});
+  defaultDispatchers.clear();
+  platformDispatchers.clear();
+  allocatedPlatformConnections = 0;
   pinnedAddresses.clear();
 }

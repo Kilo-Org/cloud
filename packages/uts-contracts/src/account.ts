@@ -49,16 +49,30 @@ const CreatePatBaseFields = {
 /**
  * Create-PAT request: accepts either legacy single `scope` or multi-scope `scopes` (1–16 unique
  * PAT-eligible scopes). Context (`org`) is immutable once minted.
+ *
+ * Kept as a refined `strictObject` (not a `z.union`) so `.shape.name` remains directly accessible
+ * to form validators such as `AccountCredentialsCard`.
  */
-export const CreatePatRequestSchema = z.union([
-  z.strictObject({ ...CreatePatBaseFields, scope: UtsScopeSchema }),
-  z.strictObject({ ...CreatePatBaseFields, scopes: z.array(UtsScopeSchema).min(1).max(16) }),
-]);
+export const CreatePatRequestSchema = z
+  .strictObject({
+    ...CreatePatBaseFields,
+    scope: UtsScopeSchema.optional(),
+    scopes: z.array(UtsScopeSchema).min(1).max(16).optional(),
+  })
+  .refine(
+    data => (data.scope !== undefined) !== (data.scopes !== undefined),
+    'provide exactly one of scope or scopes'
+  );
 export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
 
 /** Deduplicated, canonically sorted (ascending byte order) non-empty scope list from a parsed `CreatePatRequest`. */
 export function requestedPatScopes(request: CreatePatRequest): readonly [string, ...string[]] {
-  const raw = 'scopes' in request ? request.scopes : [request.scope];
+  const raw =
+    request.scopes !== undefined
+      ? request.scopes
+      : request.scope !== undefined
+        ? [request.scope]
+        : [];
   const [first, ...rest] = [...new Set(raw)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (first === undefined) {
     throw new Error('CreatePatRequest requires at least one scope');

@@ -424,7 +424,7 @@ describe('uts.mint_workflow_token', () => {
     );
 
     const migration = await readFile(
-      new URL('../../drizzle/0078_workflow_grant_proof_repair.sql', import.meta.url),
+      new URL('../../drizzle/0078_workflow_grant_proof_repair.sql', import.meta.url).pathname,
       'utf8'
     );
     await owner.query('BEGIN');

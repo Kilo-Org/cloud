@@ -17,29 +17,26 @@ scopes:
 # and never mints a multi-repo token.
 dynamic:
   - grant: github-app-token
-    installation: kilo-maintainer
+    installation: kwf-readonly
     repositories:
       - Kilo-Org/cloud
     permissions:
       contents: read
       pull_requests: read
-      checks: read
     maxPerHour: 30
   - grant: github-app-token
-    installation: kilo-maintainer
+    installation: kwf-readonly
     repositories:
       - Kilo-Org/bouncer
     permissions:
       contents: read
       pull_requests: read
-      checks: read
     maxPerHour: 30
   - grant: github-app-token
-    installation: kilo-maintainer
+    installation: kwf-readonly
     repositories:
       - Kilo-Org/kilocode
     permissions:
       contents: read
       pull_requests: read
-      checks: read
     maxPerHour: 30

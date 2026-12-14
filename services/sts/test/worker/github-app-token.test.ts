@@ -17,6 +17,7 @@ import {
   GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
+  KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   MINTING_FOLDER,
 } from '../../src/constants';
 import migrations from '../../drizzle.github-app-token/migrations';
@@ -37,6 +38,9 @@ const WORKFLOWS = 'acme/maintainer/.github/workflows';
 const WORKFLOW = `${WORKFLOWS}/publish.yml@refs/heads/main`;
 const CLIENT_ID = 'Iv23liaoCOSZgYYc58tR';
 const INSTALLATION_ID = 77;
+const KWF_CLIENT_ID = 'Iv23liMlEYSrUC604QEa';
+const KWF_INSTALLATION_ID = 192631215;
+const KWF_SLUG = 'kilo-kwf-readonly';
 /** The installation's owner: every repository in the grant must belong to it. */
 const OWNER = 'Kilo-Org';
 const TOKEN_PATH = '/v1/ci/github-app-token';
@@ -235,6 +239,15 @@ function installFakes(
                   secretPath: MINTING_FOLDER,
                   secretValueHidden: false,
                 },
+                {
+                  id: 'kwf-key-id',
+                  secretKey: KWF_READONLY_APP_PRIVATE_KEY_SECRET,
+                  secretValue: kwfKey.pem,
+                  version: 3,
+                  type: 'shared',
+                  secretPath: MINTING_FOLDER,
+                  secretValueHidden: false,
+                },
               ]
             : [];
         return Response.json({ secrets, imports: [] });
@@ -269,6 +282,40 @@ function installFakes(
         ? { [GITHUB_RELAY_UPSTREAM_HEADER]: GITHUB_RELAY_UPSTREAM_VALUE }
         : {};
 
+    // The App a JWT names by `iss`: each App's key verifies only its own assertions, so a mint
+    // signed with the other App's key fails closed here exactly as GitHub would refuse it.
+    const appFor = (iss: unknown) =>
+      iss === KWF_CLIENT_ID
+        ? {
+            publicKey: kwfKey.publicKey,
+            clientId: KWF_CLIENT_ID,
+            slug: KWF_SLUG,
+            installationId: KWF_INSTALLATION_ID,
+          }
+        : {
+            publicKey,
+            clientId: CLIENT_ID,
+            slug: 'kilo-maintainer',
+            installationId: INSTALLATION_ID,
+          };
+    const jwtIss = (value: string | null): unknown => {
+      if (value === null) return null;
+      try {
+        const payload = value
+          .slice('Bearer '.length)
+          .split('.')[1]
+          .replace(/-/g, '+')
+          .replace(/_/g, '/');
+        const claims: unknown = JSON.parse(atob(payload));
+        return typeof claims === 'object' && claims !== null && 'iss' in claims
+          ? Reflect.get(claims, 'iss')
+          : null;
+      } catch {
+        return null;
+      }
+    };
+    const app = appFor(jwtIss(authorization));
+
     if (path === '/orgs/Kilo-Org/installation' && method === 'GET') {
       if (faults.installationStatus !== 200) {
         const responseHeaders = {
@@ -291,12 +338,12 @@ function installFakes(
               headers: responseHeaders,
             });
       }
-      if (authorization === null || publicKey === null) {
+      if (authorization === null || app.publicKey === null) {
         return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       try {
-        await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
-          issuer: CLIENT_ID,
+        await jwtVerify(authorization.slice('Bearer '.length), app.publicKey, {
+          issuer: app.clientId,
           algorithms: ['RS256'],
         });
       } catch {
@@ -304,14 +351,18 @@ function installFakes(
       }
       return Response.json(
         faults.installationBody ?? {
-          id: INSTALLATION_ID,
-          app_slug: 'kilo-maintainer',
+          id: app.installationId,
+          app_slug: app.slug,
           account: { login: 'Kilo-Org' },
         },
         { headers: relayUpstreamHeaders }
       );
     }
-    if (path === `/app/installations/${INSTALLATION_ID}/access_tokens` && method === 'POST') {
+    if (
+      (path === `/app/installations/${INSTALLATION_ID}/access_tokens` ||
+        path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`) &&
+      method === 'POST'
+    ) {
       if (faults.createStatus !== 200) {
         const responseHeaders = {
           ...relayUpstreamHeaders,
@@ -328,12 +379,21 @@ function installFakes(
               headers: responseHeaders,
             });
       }
-      if (authorization === null || publicKey === null) {
+      if (authorization === null || app.publicKey === null) {
+        return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
+      }
+      // The mint path pins its installation: a JWT for the other App is refused here.
+      const pathApp = appFor(
+        path === `/app/installations/${KWF_INSTALLATION_ID}/access_tokens`
+          ? KWF_CLIENT_ID
+          : CLIENT_ID
+      );
+      if (app.clientId !== pathApp.clientId) {
         return new Response('unauthorized', { status: 401, headers: relayUpstreamHeaders });
       }
       try {
-        await jwtVerify(authorization.slice('Bearer '.length), publicKey, {
-          issuer: CLIENT_ID,
+        await jwtVerify(authorization.slice('Bearer '.length), app.publicKey, {
+          issuer: app.clientId,
           algorithms: ['RS256'],
         });
       } catch {
@@ -382,12 +442,15 @@ let pending: Promise<unknown>[] = [];
 let github: TestProvider;
 let vercel: TestProvider;
 let key: { publicKey: CryptoKey; pem: string };
+let kwfKey: { publicKey: CryptoKey; pem: string };
 
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, config.issuer);
   vercel = await createProvider(VERCEL_ISSUER, config.issuer);
   const pair = await generateKeyPair('RS256', { extractable: true });
   key = { publicKey: pair.publicKey, pem: await exportPKCS8(pair.privateKey) };
+  const kwfPair = await generateKeyPair('RS256', { extractable: true });
+  kwfKey = { publicKey: kwfPair.publicKey, pem: await exportPKCS8(kwfPair.privateKey) };
   GithubAppTokenDO.policyIndexOverride = authority.policies;
 });
 
@@ -1618,6 +1681,79 @@ dynamic:
         grant: writingGcpGrant,
         repositories: ['Kilo-Org/bouncer'],
         permissions: { contents: 'read' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
+  });
+
+  it('mints for kwf-readonly with its own key, client id and installation, and refuses writes', async () => {
+    const kwfIndex = loadPolicies({
+      'kwf-fixer.yaml': `
+workload: kwf-fixer
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-fixer@kilocode.iam.gserviceaccount.com
+  subject: '102614159542622075779'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kwf-readonly
+    repositories: [Kilo-Org/cloud, Kilo-Org/bouncer, Kilo-Org/kilocode]
+    permissions:
+      contents: read
+      pull_requests: read
+      checks: read
+      statuses: read
+    maxPerHour: 30
+`,
+    });
+    const policy = kwfIndex.get('production', 'kwf-fixer');
+    const kwfGrant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (kwfGrant === undefined) throw new Error('no kwf grant');
+    expect(kwfGrant.installation).toBe('kwf-readonly');
+    GithubAppTokenDO.policyIndexOverride = {
+      ...kwfIndex,
+      get: (_environment, workload) => kwfIndex.get('production', workload),
+    };
+    const installed = fake();
+    const caller = {
+      workload: 'kwf-fixer',
+      identity: 'gcp',
+      channel: 'http',
+      run: null,
+    } as const;
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      policyIdentityDigest: await fixtureIdentityDigest(kwfIndex, 'production', 'kwf-fixer'),
+      caller,
+      grant: kwfGrant,
+      repositories: ['Kilo-Org/bouncer'],
+      permissions: { checks: 'read', statuses: 'read' },
+      requestedAt: Date.now(),
+    });
+    // The fake GitHub verifies the App JWT with the KWF key under the KWF client id and
+    // refuses any other App's assertion, so a cross-signed mint could not be created here.
+    expect(result.status).toBe('minted');
+    const lookup = installed.calls.find(call => call.method === 'GET');
+    expect(lookup?.path).toBe('/orgs/Kilo-Org/installation');
+    expect(decodeJwt(lookup?.authorization?.slice('Bearer '.length) ?? '')).toMatchObject({
+      iss: KWF_CLIENT_ID,
+    });
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.path).toBe(`/app/installations/${KWF_INSTALLATION_ID}/access_tokens`);
+    expect(create?.body).toEqual({
+      repositories: ['bouncer'],
+      permissions: { checks: 'read', statuses: 'read' },
+    });
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        policyIdentityDigest: await fixtureIdentityDigest(kwfIndex, 'production', 'kwf-fixer'),
+        caller,
+        grant: kwfGrant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'write' },
         requestedAt: Date.now(),
       })
     ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });

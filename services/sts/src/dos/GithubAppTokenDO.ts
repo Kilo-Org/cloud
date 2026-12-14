@@ -21,7 +21,6 @@ import {
 import { AuditLog, AlarmTracker } from '../audit/log';
 import {
   GITHUB_APP_INSTALLATIONS,
-  GITHUB_APP_PRIVATE_KEY_SECRET,
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
@@ -47,6 +46,7 @@ import {
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
   GithubAppTokenGrantSchema,
   githubAppTokenGrants,
+  type GithubAppInstallationName,
   type GithubAppTokenGrant,
 } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
@@ -171,14 +171,27 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   readonly #github: GithubAppTokens;
   readonly #alarm: AlarmTracker;
   /**
-   * The imported App key and its public thumbprint, read through the manager at most once per
-   * cache period. The thumbprint names the key for cache validation; it holds no key material.
+   * The imported App key and its public thumbprint per installation, read through the manager at
+   * most once per cache period each. The thumbprint names the key for cache validation; it holds
+   * no key material. One cache per installation keeps `kilo-maintainer` and `kwf-readonly` from
+   * ever cross-signing: each mint reads only its own installation's `privateKeySecret`.
    */
-  readonly #privateKey = new MintingSecretCache<{ key: CryptoKey; thumbprint: string }>(
-    async () => {
-      const read = await this.#manager.readMintingSecret(GITHUB_APP_PRIVATE_KEY_SECRET);
+  readonly #privateKeys = new Map<
+    string,
+    MintingSecretCache<{ key: CryptoKey; thumbprint: string }>
+  >();
+
+  /** The key cache for one installation, created on first use. */
+  #privateKeyFor(
+    installation: GithubAppInstallationName
+  ): MintingSecretCache<{ key: CryptoKey; thumbprint: string }> {
+    let cache = this.#privateKeys.get(installation);
+    if (cache !== undefined) return cache;
+    const privateKeySecret = GITHUB_APP_INSTALLATIONS[installation].privateKeySecret;
+    cache = new MintingSecretCache(async () => {
+      const read = await this.#manager.readMintingSecret(privateKeySecret);
       if (read.status === 'missing') {
-        return { status: 'missing', detail: `${GITHUB_APP_PRIVATE_KEY_SECRET} is missing` };
+        return { status: 'missing', detail: `${privateKeySecret} is missing` };
       }
       if (read.status !== 'ok') return { status: 'unavailable', detail: read.detail };
       const key = await importAppPrivateKey(read.value);
@@ -189,8 +202,10 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         return { status: 'missing', detail: 'the app key public half could not be read' };
       }
       return { status: 'ok', value: { key, thumbprint } };
-    }
-  );
+    });
+    this.#privateKeys.set(installation, cache);
+    return cache;
+  }
   /**
    * The installation id resolved from the App JWT, with the `(owner, slug, clientId,
    * keyThumbprint)` it was resolved under; memory only, mirrored in KV storage.
@@ -379,7 +394,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             () => null,
             () => null
           );
-    const [key] = await Promise.all([this.#privateKey.get(), relayWarm]);
+    const [key] = await Promise.all([this.#privateKeyFor(grant.installation).get(), relayWarm]);
     if (key.status !== 'ok') {
       console.error('sts: github app token refused: no usable app key', {
         workload: caller.workload,
@@ -609,7 +624,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   #noteGithubRefusal(httpStatus: number | null, installationName: string): void {
     if (httpStatus === 401) {
       this.#jwtGeneration += 1;
-      this.#privateKey.invalidate();
+      this.#privateKeys.get(installationName)?.invalidate();
       this.#appJwt = null;
       this.#invalidateInstallation(installationName);
     }

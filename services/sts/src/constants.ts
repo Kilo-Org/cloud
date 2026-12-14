@@ -252,6 +252,12 @@ export const CLOUDFLARE_MINTING_TOKEN_SECRET = 'CLOUDFLARE_MINTING_TOKEN';
 export const GITHUB_APP_PRIVATE_KEY_SECRET = 'KILOCODE_MAINTAINER_APP_PRIVATE_KEY';
 
 /**
+ * The read-only KWF App's private key, PEM-encoded, in `MINTING_FOLDER`. PKCS#1 RSA PEM as
+ * provisioned; the App JWT signer accepts PKCS#1 and PKCS#8. Never grantable in any bundle.
+ */
+export const KWF_READONLY_APP_PRIVATE_KEY_SECRET = 'KWF_READONLY_APP_PRIVATE_KEY';
+
+/**
  * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
  * in `MINTING_FOLDER` and never grantable in any bundle policy.
  */
@@ -261,6 +267,7 @@ export const DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_UTS_
 export const MINTING_SECRET_NAMES: readonly string[] = [
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   GITHUB_APP_PRIVATE_KEY_SECRET,
+  KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
 ];
@@ -275,6 +282,13 @@ export const GITHUB_APP_INSTALLATIONS = {
     clientId: STS_GITHUB_APP_RELAY.clientId,
     owner: STS_GITHUB_APP_RELAY.owner,
     slug: STS_GITHUB_APP_RELAY.appSlug,
+    privateKeySecret: GITHUB_APP_PRIVATE_KEY_SECRET,
+  },
+  'kwf-readonly': {
+    clientId: 'Iv23liMlEYSrUC604QEa',
+    owner: 'Kilo-Org',
+    slug: 'kilo-kwf-readonly',
+    privateKeySecret: KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   },
 } as const;
 

@@ -338,6 +338,30 @@ describe('upstreamDispatcherFor', () => {
     expect(other).not.toBe(first);
   });
 
+  it('partitions platform and default dispatchers even for the same hostname', () => {
+    const defaultPool = upstreamDispatcherFor(
+      'shared.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'default'
+    );
+    const platformPool = upstreamDispatcherFor(
+      'shared.example',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform'
+    );
+    const platformAgain = upstreamDispatcherFor(
+      'SHARED.example.',
+      [PUBLIC_IPV4],
+      checkExpiry(),
+      'platform'
+    );
+
+    expect(platformPool).not.toBe(defaultPool);
+    expect(platformAgain).toBe(platformPool);
+  });
+
   it('closes the oldest dispatcher when the pool passes its bound', () => {
     const closeSpy = jest.spyOn(Agent.prototype, 'close');
 
@@ -450,7 +474,7 @@ describe('pinned connections and fetch', () => {
     }
   });
 
-  it('opens more than 64 concurrent connections to one host without queueing', async () => {
+  it('opens more than 64 concurrent connections for a platform pool without queueing', async () => {
     const concurrentRequests = 65;
     let inFlight = 0;
     let maxInFlight = 0;
@@ -480,8 +504,7 @@ describe('pinned connections and fetch', () => {
     }
     const { port } = address;
 
-    allowLoopbackForConcurrencyTest = true;
-    const dispatcher = upstreamDispatcherFor('concurrent-pool.test', ['127.0.0.1'], checkExpiry());
+    const requestAbort = new AbortController();
     const releaseResponses = () => {
       released = true;
       for (const response of pendingResponses.splice(0)) {
@@ -489,13 +512,29 @@ describe('pinned connections and fetch', () => {
         response.end('ok');
       }
     };
+    let requestsSettled: Promise<PromiseSettledResult<number>[]> | undefined;
 
     try {
-      const requests = Array.from({ length: concurrentRequests }, () =>
-        undiciFetch(`http://concurrent-pool.test:${port}/`, { dispatcher }).then(async response => {
-          await response.text();
-          return response.status;
-        })
+      allowLoopbackForConcurrencyTest = true;
+      const dispatcher = upstreamDispatcherFor(
+        'concurrent-platform.test',
+        ['127.0.0.1'],
+        checkExpiry(),
+        'platform'
+      );
+
+      // Observe every request outcome from launch so an early socket failure cannot
+      // surface as an unhandled rejection before the barrier completes.
+      requestsSettled = Promise.allSettled(
+        Array.from({ length: concurrentRequests }, () =>
+          undiciFetch(`http://concurrent-platform.test:${port}/`, {
+            dispatcher,
+            signal: requestAbort.signal,
+          }).then(async response => {
+            await response.text();
+            return response.status;
+          })
+        )
       );
 
       // Wait until all 65 connections reach the server simultaneously; a 64-socket
@@ -510,14 +549,125 @@ describe('pinned connections and fetch', () => {
       } finally {
         failsafeSignal.removeEventListener('abort', onFailsafe);
         releaseResponses();
+        if (maxInFlight < concurrentRequests) {
+          requestAbort.abort();
+        }
       }
 
-      const statuses = await Promise.all(requests);
+      const outcomes = await requestsSettled;
+      const statuses = outcomes.map(outcome =>
+        outcome.status === 'fulfilled' ? outcome.value : outcome.reason
+      );
       expect(maxInFlight).toBe(concurrentRequests);
       expect(statuses).toEqual(Array.from({ length: concurrentRequests }, () => 200));
     } finally {
       allowLoopbackForConcurrencyTest = false;
       releaseResponses();
+      requestAbort.abort();
+      if (requestsSettled) await requestsSettled;
+      clearUpstreamConnectionCache();
+      const closed = Promise.withResolvers<void>();
+      server.close(() => closed.resolve());
+      await closed.promise;
+    }
+  });
+
+  it('keeps the default pool capped at 64 concurrent connections per host', async () => {
+    const defaultCap = 64;
+    const concurrentRequests = defaultCap + 1;
+    let inFlight = 0;
+    let maxInFlight = 0;
+    let released = false;
+    const pendingResponses: ServerResponse[] = [];
+    const capReached = Promise.withResolvers<void>();
+
+    const server = createServer((_request, response) => {
+      if (released) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('ok');
+        return;
+      }
+      inFlight += 1;
+      if (inFlight > maxInFlight) maxInFlight = inFlight;
+      pendingResponses.push(response);
+      if (inFlight === defaultCap) {
+        capReached.resolve();
+      }
+    });
+    const listening = Promise.withResolvers<void>();
+    server.listen(0, '127.0.0.1', listening.resolve);
+    await listening.promise;
+    const address = server.address();
+    if (!address || typeof address === 'string') {
+      throw new Error('Expected TCP listening address');
+    }
+    const { port } = address;
+
+    const requestAbort = new AbortController();
+    const releaseResponses = () => {
+      released = true;
+      for (const response of pendingResponses.splice(0)) {
+        response.writeHead(200, { 'content-type': 'text/plain' });
+        response.end('ok');
+      }
+    };
+    let requestsSettled: Promise<PromiseSettledResult<number>[]> | undefined;
+
+    try {
+      allowLoopbackForConcurrencyTest = true;
+      const dispatcher = upstreamDispatcherFor(
+        'concurrent-default.test',
+        ['127.0.0.1'],
+        checkExpiry(),
+        'default'
+      );
+
+      requestsSettled = Promise.allSettled(
+        Array.from({ length: concurrentRequests }, () =>
+          undiciFetch(`http://concurrent-default.test:${port}/`, {
+            dispatcher,
+            signal: requestAbort.signal,
+          }).then(async response => {
+            await response.text();
+            return response.status;
+          })
+        )
+      );
+
+      // Wait until the 64 open slots fill, then give the 65th request a short
+      // real-clock window to verify it remains queued behind the default cap.
+      const capFailsafe = Promise.withResolvers<void>();
+      const capSignal = AbortSignal.timeout(2_000);
+      const onCapFailsafe = () => capFailsafe.resolve();
+      capSignal.addEventListener('abort', onCapFailsafe, { once: true });
+      try {
+        await Promise.race([capReached.promise, capFailsafe.promise]);
+      } finally {
+        capSignal.removeEventListener('abort', onCapFailsafe);
+      }
+
+      const settleWindow = Promise.withResolvers<void>();
+      const settleSignal = AbortSignal.timeout(150);
+      const onSettle = () => settleWindow.resolve();
+      settleSignal.addEventListener('abort', onSettle, { once: true });
+      try {
+        await settleWindow.promise;
+      } finally {
+        settleSignal.removeEventListener('abort', onSettle);
+        releaseResponses();
+      }
+
+      const outcomes = await requestsSettled;
+      const statuses = outcomes.map(outcome =>
+        outcome.status === 'fulfilled' ? outcome.value : outcome.reason
+      );
+      expect(maxInFlight).toBe(defaultCap);
+      expect(statuses).toEqual(Array.from({ length: concurrentRequests }, () => 200));
+    } finally {
+      allowLoopbackForConcurrencyTest = false;
+      releaseResponses();
+      requestAbort.abort();
+      if (requestsSettled) await requestsSettled;
       clearUpstreamConnectionCache();
       const closed = Promise.withResolvers<void>();
       server.close(() => closed.resolve());

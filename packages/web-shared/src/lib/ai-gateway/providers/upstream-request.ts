@@ -7,7 +7,7 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { ATTRIBUTION_HEADERS } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/attribution-headers';
 import { getReasoningEffortTimeoutSuggestion } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
-import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { Provider, ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { after, NextResponse } from 'next/server';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
@@ -25,6 +25,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-url-policy';
 import {
   UpstreamAddressUnverifiedError,
+  type UpstreamPoolTier,
   upstreamDispatcherFor,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-connection';
 import type { Dispatcher } from 'undici';
@@ -69,6 +70,25 @@ type UpstreamFetchFailureFamily =
  * and classified `headers_timeout`), and that limit stops once headers arrive.
  */
 export const UPSTREAM_DURATION_BUDGET_MS = 1600 * 1000;
+
+/**
+ * Exhaustive pool tier map per provider type. Only code-owned shared platform
+ * providers whose upstream hostnames are hardcoded receive the higher platform
+ * socket cap; customer-configured origins (BYOK private providers, custom LLMs)
+ * stay on the stricter default cap in their own partitioned pool.
+ */
+const POOL_TIER_BY_PROVIDER_TYPE: Readonly<Record<ProviderType, UpstreamPoolTier>> = {
+  openrouter: 'platform',
+  vercel: 'platform',
+  mistral: 'platform',
+  'openai-chatgpt': 'platform',
+  'claude-billing': 'platform',
+  'direct-byok': 'default',
+  custom: 'default',
+  'custom-public': 'default',
+  partner: 'default',
+  'dev-tools': 'default',
+};
 
 /**
  * What a route's `maxDuration` must keep beyond its upstream budget for the
@@ -599,11 +619,15 @@ async function sendUpstreamFetch({
     // addresses the policy checked for that exact URL. The secure-proxy
     // `targetUrl` is a body field the relay dials itself, so only the policy
     // check applies to it.
+    const poolTier: UpstreamPoolTier = provider.secureProxy
+      ? 'default'
+      : POOL_TIER_BY_PROVIDER_TYPE[provider.type];
     const dispatcher = urlPolicy
       ? upstreamDispatcherFor(
           urlPolicy.dialed.hostname,
           urlPolicy.dialed.addresses,
-          urlPolicy.dialed.expiresAt
+          urlPolicy.dialed.expiresAt,
+          poolTier
         )
       : undefined;
 

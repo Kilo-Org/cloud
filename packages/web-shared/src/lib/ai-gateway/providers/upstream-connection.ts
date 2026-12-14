@@ -33,10 +33,30 @@ import { refreshUpstreamHostAddresses } from './upstream-url-policy';
 
 export { normalizeUpstreamHostname };
 
+/**
+ * Trust class for an upstream connection pool.
+ *
+ * - `default`: customer-configured or ad-hoc origins (BYOK private providers,
+ *   custom LLMs, policy-checked fetches). Kept at a tight per-host socket cap
+ *   so one slow or hostile origin cannot exhaust shared instance file
+ *   descriptors.
+ * - `platform`: code-owned shared platform providers (OpenRouter, Vercel AI
+ *   Gateway, Mistral, ChatGPT, Claude billing). Given a higher finite cap so
+ *   Fluid Compute instances multiplexing many long-lived streams do not queue
+ *   short requests behind active streams to the same host, while still bounding
+ *   file descriptors against EMFILE exhaustion.
+ */
+export type UpstreamPoolTier = 'default' | 'platform';
+
 /** How long a checked address list stays usable for a connection. */
 const UPSTREAM_PIN_TTL_MS = 60 * 1000;
 const UPSTREAM_PIN_MAX_HOSTS = 1000;
 const UPSTREAM_AGENT_MAX_ENTRIES = 64;
+
+const UPSTREAM_AGENT_CONNECTIONS_PER_HOST: Readonly<Record<UpstreamPoolTier, number>> = {
+  default: 64,
+  platform: 512,
+};
 
 type UpstreamPin = { addresses: string[]; expiresAt: number };
 
@@ -45,7 +65,11 @@ type UpstreamPin = { addresses: string[]; expiresAt: number };
  * no entry here is refused at connect time.
  */
 const pinnedAddresses = new Map<string, UpstreamPin>();
-/** One connection pool per normalized hostname, unused longest first. */
+/**
+ * One connection pool per `(tier, normalized hostname)`, unused longest first.
+ * Partitioning by tier prevents a customer-configured origin pointing at a
+ * platform hostname from sharing the higher-concurrency platform pool.
+ */
 const upstreamDispatchers = new Map<string, Agent>();
 
 export class UpstreamAddressUnverifiedError extends Error {
@@ -107,7 +131,8 @@ function pinUpstreamAddresses(
 export function upstreamDispatcherFor(
   hostname: string,
   addresses: readonly string[],
-  checkExpiresAt: number
+  checkExpiresAt: number,
+  tier: UpstreamPoolTier = 'default'
 ): Dispatcher {
   if (addresses.length === 0) {
     throw new UpstreamAddressUnverifiedError(hostname, 'the URL policy returned no address');
@@ -120,23 +145,21 @@ export function upstreamDispatcherFor(
   pinUpstreamAddresses(hostname, addresses, checkExpiresAt);
 
   const normalized = normalizeUpstreamHostname(hostname);
-  const cached = upstreamDispatchers.get(normalized);
+  const poolKey = `${tier}:${normalized}`;
+  const cached = upstreamDispatchers.get(poolKey);
   if (cached) {
-    // Re-inserting moves the host to the newest position, so the bound evicts
+    // Re-inserting moves the pool to the newest position, so the bound evicts
     // the pool that has gone unused the longest, matching the pin map.
-    upstreamDispatchers.delete(normalized);
-    upstreamDispatchers.set(normalized, cached);
+    upstreamDispatchers.delete(poolKey);
+    upstreamDispatchers.set(poolKey, cached);
     return cached;
   }
 
-  // Leave per-host socket concurrency unbounded (undici's default, matching
-  // Node's global fetch): Fluid Compute multiplexes many long-lived upstream
-  // streams onto one instance, so a small per-host cap queues short requests
-  // behind active streams to the same host.
   const agent = new Agent({
     connect: { lookup: lookupPinnedUpstreamAddress },
+    connections: UPSTREAM_AGENT_CONNECTIONS_PER_HOST[tier],
   });
-  upstreamDispatchers.set(normalized, agent);
+  upstreamDispatchers.set(poolKey, agent);
   while (upstreamDispatchers.size > UPSTREAM_AGENT_MAX_ENTRIES) {
     const oldest = upstreamDispatchers.keys().next();
     if (oldest.done) break;

@@ -1669,6 +1669,53 @@ describe('server runtime credential proxy', () => {
     }
   );
 
+  it('forwards the organization browser policy for the session organization', async () => {
+    const env = createEnv();
+    env.SANDBOX_SESSION.get.mockReturnValue({
+      resolveRuntimeCredentialProxyGrant: vi.fn().mockResolvedValue({
+        token: 'https://api.kilo.ai:backing-token',
+        organizationId: 'org_proxy',
+        runtimeAuthorization: {
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+        },
+      }),
+    });
+    const policy = { browserControl: 'allow', browserAllowedOrigins: [] };
+    const upstream = vi.fn(async (request: Request) => {
+      expect(request.method).toBe('GET');
+      expect(request.url).toBe('https://api.kilo.ai/api/organizations/org_proxy/browser-policy');
+      await expect(
+        verifyRuntimeProxyAttestation({
+          value: request.headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
+          secret,
+          audience: 'kilo-api',
+          userId: 'usr_proxy',
+          authorizationId: '11111111-1111-4111-8111-111111111111',
+          resourceId: 'workspace_proxy',
+          bearer: 'https://api.kilo.ai:backing-token',
+        })
+      ).resolves.toBe(true);
+      return Response.json(policy);
+    });
+    vi.stubGlobal('fetch', upstream);
+    try {
+      const response = await fetchWorker(
+        new Request(
+          'https://worker.test/api/runtime-credential-proxy/backend/api/organizations/org_proxy/browser-policy',
+          { headers: { Authorization: `Bearer ${await handle()}` } }
+        ),
+        env
+      );
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual(policy);
+      expect(upstream).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('forwards allowlisted Exa requests with a kilo-gateway attestation', async () => {
     const env = createEnv();
     const backingToken = jwt.sign({ exp: 4_000_000_000 }, secret);

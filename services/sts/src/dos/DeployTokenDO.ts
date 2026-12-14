@@ -37,6 +37,7 @@ import {
   type ReturnedTokenPolicy,
 } from '../cloudflare/client';
 import {
+  ACCOUNT_WIDE_SCRIPTS_WORKLOADS,
   CLOUDFLARE_DEPLOY_PINS,
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   DEPLOY_TOKEN_ACCOUNT_LIMIT_RETRY_AFTER_SECONDS,
@@ -408,13 +409,32 @@ function selectedTagsForRow(
   return everyTag;
 }
 
-/** The script name a selected tag maps under, when it is reserved for another workload or name. */
+/**
+ * The script name a selected tag maps under, when it is reserved for another workload or name,
+ * or `*` when the grant would mint account-wide Workers Scripts Write outside the sole
+ * exceptions: `deployTokenPolicies` puts `scriptsWriteGroupId` on resource `*` exactly when no
+ * tags are selected, which can deploy every reserved Worker. That path is allowed only for
+ * `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` (`ci-deploy-o11y` and `ci-deploy-kilo-bench`, until T6-A1/A2
+ * tags their Workers) with no `scriptTags` at all; with `scriptTags` declared but none selected
+ * it fails closed for every workload. A grant without that group cannot write scripts
+ * account-wide, so an unscoped mint of its other groups is no reserved-tag violation.
+ */
 function reservedScriptTagViolation(
   pins: CloudflareDeployPins,
   workload: string,
-  scriptTags: Readonly<Record<string, string>> | undefined,
+  grant: Pick<CloudflareDeployGrant, 'permissionGroups' | 'scriptTags'>,
   selectedTags: readonly string[] | undefined
 ): string | undefined {
+  const { scriptTags } = grant;
+  const hasAccountWideScripts = grant.permissionGroups.some(
+    group => group.id === pins.scriptsWriteGroupId && group.scope === 'account'
+  );
+  if (hasAccountWideScripts && selectedTags === undefined) {
+    if (scriptTags === undefined && ACCOUNT_WIDE_SCRIPTS_WORKLOADS.includes(workload)) {
+      return undefined;
+    }
+    return '*';
+  }
   if (scriptTags === undefined || selectedTags === undefined) return undefined;
   for (const [name, tag] of Object.entries(scriptTags)) {
     if (!selectedTags.includes(tag)) continue;
@@ -669,12 +689,13 @@ export class DeployTokenDO extends DurableObject<Env> {
       selectedTags = Object.values(scriptTags);
     }
     // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
-    // workload under its own script name, whatever a (stale or direct) grant maps. This runs
-    // before any manager or Cloudflare call.
+    // workload under its own script name, and account-wide Scripts Write only by the sole
+    // allowlisted exceptions, whatever a (stale or direct) grant maps. This runs before any
+    // manager or Cloudflare call.
     const reservedViolation = reservedScriptTagViolation(
       pins,
       caller.workload,
-      scriptTags,
+      grant,
       selectedTags
     );
     if (reservedViolation !== undefined) {
@@ -1260,7 +1281,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         reservedViolation = reservedScriptTagViolation(
           pins,
           row.workload,
-          live.grant.scriptTags,
+          live.grant,
           selectedTagsForRow(live.grant, rowScripts)
         );
       }

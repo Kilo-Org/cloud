@@ -432,6 +432,27 @@ dynamic:
     }
   );
 
+  it('refuses the owner workload mapping its reserved tag under a wrong script name at load', () => {
+    const owner = policyIndex.get('production', 'ci-deploy-sts');
+    if (owner === null) throw new Error('no ci-deploy-sts policy');
+    const grant = owner.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no ci-deploy-sts grant');
+    // Right workload, wrong name: ci-deploy-sts owns this tag only as `sts`.
+    const wrong = {
+      ...owner,
+      dynamic: [
+        {
+          ...grant,
+          intendedScripts: ['innocent-worker'],
+          scriptTags: { 'innocent-worker': '1c85818c62ee49379f27b2592db9330a' },
+        },
+      ],
+    };
+    expect(policyFileProblems(wrong).join('\n')).toContain(
+      'scriptTags maps innocent-worker to the script tag of sts, which is reserved for ci-deploy-sts'
+    );
+  });
+
   it('refuses the shared deploy identity a scoped token for sts, uts or uts-feed', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');

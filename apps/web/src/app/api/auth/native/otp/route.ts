@@ -7,11 +7,16 @@ import {
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import * as z from 'zod';
-import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import {
+  checkEmailSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
 import {
   ADMISSION_REQUIRED,
   classifyAdmissionPayload,
   countAdmissionCondition,
+  KeyCollisionError,
+  reportAttestedKeyCollision,
   rollAdmissionWindowIfNeeded,
   verifyAdmissionAsync,
 } from '@/lib/auth/native-admission';
@@ -57,7 +62,11 @@ async function checkOtpAdmission(admission: unknown): Promise<OtpAdmissionCheck>
       return { kind: 'present-invalid' };
     }
     return { kind: 'present-valid' };
-  } catch {
+  } catch (error) {
+    if (error instanceof KeyCollisionError) {
+      reportAttestedKeyCollision();
+      return { kind: 'present-invalid' };
+    }
     captureMessage('native_admission_unavailable');
     return { kind: 'present-unavailable' };
   }
@@ -113,6 +122,17 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
 
   const { email, admission } = validation.data;
 
+  // The per-address / per-caller firewall budget runs first, before any
+  // admission proof is decoded, so an unauthenticated flood cannot burn Play
+  // Integrity decode quota (or Apple attestation work) ahead of the rate
+  // limit. Admission still runs strictly before eligibility (SSO-domain and
+  // account lookup), code issuance, and mail. `sendBudgetAlreadyChecked`
+  // stops eligibility from spending the same firewall allowance twice.
+  if (await isSendBudgetRefused(email, request)) {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: 'SIGNUP-RATE-LIMITED' }, { status: 429 });
+  }
+
   const admissionCheck = await checkOtpAdmission(admission);
   if (admissionCheck.kind === 'present-invalid') {
     await enforceResponseFloor(startTime);
@@ -126,7 +146,9 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
     countAdmissionCondition('native_otp_without_admission');
   }
 
-  const eligibility = await checkEmailSignInEligibility(email, request);
+  const eligibility = await checkEmailSignInEligibility(email, request, {
+    sendBudgetAlreadyChecked: true,
+  });
   // Deliver the code so the response does not reveal account existence; the
   // token exchange refuses the signup with a step-up shipped apps can render.
   if (!eligibility.ok && eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED') {

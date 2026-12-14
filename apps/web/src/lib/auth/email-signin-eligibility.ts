@@ -42,8 +42,13 @@ async function getMagicLinkEmailRateLimitKey(email: string): Promise<string> {
  * an email leaves only when the budget was confirmed. Rules run in order so a
  * per-address refusal never spends the caller's IP allowance.
  * Runs before the eligibility rules: these refusals cost nothing downstream.
+ *
+ * Exported so a caller can run this budget check before an expensive
+ * pre-eligibility step (the native OTP route runs it before device-proof
+ * admission) and then pass `sendBudgetAlreadyChecked` below, so the firewall
+ * allowance is spent exactly once per request.
  */
-async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
+export async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
   const rules: Array<[string, string]> = [
     [MAGIC_LINK_EMAIL_RATE_LIMIT_ID, await getMagicLinkEmailRateLimitKey(email)],
     [
@@ -250,9 +255,10 @@ export async function isNewAccountEligibleForMagicLink(email: string): Promise<b
  */
 export async function checkEmailSignInEligibility(
   email: string,
-  request: Request
+  request: Request,
+  options: { sendBudgetAlreadyChecked?: boolean } = {}
 ): Promise<EmailSignInEligibility> {
-  if (await isSendBudgetRefused(email, request)) {
+  if (!options.sendBudgetAlreadyChecked && (await isSendBudgetRefused(email, request))) {
     return {
       ok: false,
       status: 429,

@@ -1,9 +1,14 @@
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, web_session_signout_attempts, type User } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  web_session_revoked_sessions,
+  web_session_signout_attempts,
+  type User,
+} from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, gt, lt } from 'drizzle-orm';
 import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
+import { hashWebSessionId, revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { webAccountCopyEnabled } from './uts-bff/account-import-config';
@@ -56,6 +61,76 @@ export async function hasWebSessionSignOutAttempt(
     )
     .limit(1);
   return row !== undefined;
+}
+
+/**
+ * Revoke one legacy web session by id, without rotating the account pepper:
+ * a local sign-out ends only this browser's session, so a copied JWT from it
+ * must stop resolving while the account's other sessions stay live. The row
+ * stores the session id's SHA-256 hash, never the raw id, and expires with
+ * the caller-supplied bound (a legacy JWT cannot outlive it). Idempotent:
+ * revoking the same session twice keeps the first row. Safe inside a caller's
+ * transaction, where a failure aborts the whole revocation.
+ */
+export async function revokeWebSessionById(
+  userId: User['id'],
+  webSessionId: string,
+  expiresAt: Date,
+  fromDb: DrizzleConnection = db
+): Promise<void> {
+  await fromDb
+    .insert(web_session_revoked_sessions)
+    .values({
+      session_id_hash: hashWebSessionId(webSessionId),
+      kilo_user_id: userId,
+      expires_at: expiresAt.toISOString(),
+    })
+    .onConflictDoNothing();
+}
+
+/**
+ * Whether this exact legacy web session was revoked by a local sign-out and
+ * its revocation has not expired. Read from the primary: a revocation must
+ * take effect before a copied JWT can be replayed.
+ */
+export async function isWebSessionRevoked(
+  webSessionId: string,
+  fromDb: DrizzleConnection = db
+): Promise<boolean> {
+  const [row] = await fromDb
+    .select({ session_id_hash: web_session_revoked_sessions.session_id_hash })
+    .from(web_session_revoked_sessions)
+    .where(
+      and(
+        eq(web_session_revoked_sessions.session_id_hash, hashWebSessionId(webSessionId)),
+        gt(web_session_revoked_sessions.expires_at, new Date().toISOString())
+      )
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+/** Delete a user's revoked-session rows as part of hard deletion/anonymization. */
+export async function deleteWebSessionRevocationsForUser(
+  fromDb: DrizzleConnection,
+  kiloUserId: User['id']
+): Promise<void> {
+  await fromDb
+    .delete(web_session_revoked_sessions)
+    .where(eq(web_session_revoked_sessions.kilo_user_id, kiloUserId));
+}
+
+/**
+ * Delete revoked-session rows past their expiry. An expired row no longer
+ * refuses anything (legacy resolution only honors unexpired rows), so the
+ * cron sweep keeps the table bounded. Resolves the number of rows deleted.
+ */
+export async function cleanupExpiredWebSessionRevocations(now: Date = new Date()): Promise<number> {
+  const deleted = await db
+    .delete(web_session_revoked_sessions)
+    .where(lt(web_session_revoked_sessions.expires_at, now.toISOString()))
+    .returning({ session_id_hash: web_session_revoked_sessions.session_id_hash });
+  return deleted.length;
 }
 
 /** The account a revocation signed out, read from the revoking update itself. */

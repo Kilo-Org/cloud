@@ -3333,6 +3333,13 @@
       "when": 1797250024624,
       "tag": "0475_auto_routing_savings_measures",
       "breakpoints": true
+    },
+    {
+      "idx": 476,
+      "version": "7",
+      "when": 1797264893130,
+      "tag": "0476_web_session_revocation_and_play_budget",
+      "breakpoints": true
     }
   ]
 }

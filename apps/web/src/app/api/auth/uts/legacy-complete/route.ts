@@ -18,7 +18,11 @@ import {
   existingBrowserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserSessionPepperBinding,
+  cookieValues,
+  isBrowserSessionBindingCurrent,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   ownsBrowserReservation,
@@ -32,6 +36,7 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
+  consumeRecoveryBindingReceipt,
   consumeWorkOsProvenanceReceipt,
   legacyBrowserFactsSchema,
   legacyBrowserReturnPath,
@@ -154,6 +159,14 @@ export async function POST(request: NextRequest): Promise<Response> {
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;
+    // A park that named no account stores no sibling receipt: capture this read's pepper
+    // binding here so settlement can refuse it if the account's generation rotates while
+    // the proof is claimed. A park that named the account is bound by its sibling receipt
+    // (checked after the claim below) instead.
+    const recoveryBindingAtRead =
+      proof.user_id === null && existing
+        ? browserSessionPepperBinding(existing.web_session_pepper ?? null)
+        : null;
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
     const browserState = reauth
       ? ({ status: 'signed_out' } as const)
@@ -305,6 +318,25 @@ export async function POST(request: NextRequest): Promise<Response> {
       connectionId = provenance?.connectionId;
       if (!organizationId || !connectionId) return refused(409, 'fresh_sign_in_required');
     }
+    if (proof.user_id !== null) {
+      // The park named this account, so it captured the account's pepper binding on a
+      // sibling receipt. Consume it now and compare against a fresh primary read: a
+      // rotation between park and claim (sign-out everywhere, recovery) refuses the
+      // proof here, before any settlement publishes a session.
+      const binding = await consumeRecoveryBindingReceipt(
+        proof.proof_hash,
+        authority.binding_hash,
+        authority.generation
+      );
+      if (!binding) return refused(409, 'fresh_sign_in_required');
+      const fresh = await findUserById(proof.user_id, db);
+      if (
+        !fresh ||
+        !isBrowserSessionBindingCurrent(binding.pepperBinding, fresh.web_session_pepper ?? null)
+      ) {
+        return refused(409, 'fresh_sign_in_required');
+      }
+    }
 
     const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
       request.headers
@@ -329,6 +361,12 @@ export async function POST(request: NextRequest): Promise<Response> {
       if (!primaryDomain) return refused(409, 'fresh_sign_in_required');
       const sso = await resolveSsoAuthorityForDomain(primaryDomain);
       if (sso.status !== 'required') return refused(409, 'fresh_sign_in_required');
+      if (
+        recoveryBindingAtRead !== null &&
+        !isBrowserSessionBindingCurrent(recoveryBindingAtRead, user.web_session_pepper ?? null)
+      ) {
+        return refused(409, 'fresh_sign_in_required');
+      }
       const response = await publishLegacyBrowserSignIn(
         request,
         authority,
@@ -402,6 +440,18 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(403, result.error, legacyBrowserReturnPath(failure, setup.appOrigin));
     }
     if (isBlockedAccount(result.user)) return refused(403, 'BLOCKED');
+    if (recoveryBindingAtRead !== null) {
+      // The park named no account, so no sibling receipt exists: compare the binding
+      // captured at proof-read time against the settled account re-read from the
+      // primary, and publish nothing on a rotation in between.
+      const fresh = await findUserById(result.user.id, db);
+      if (
+        !fresh ||
+        !isBrowserSessionBindingCurrent(recoveryBindingAtRead, fresh.web_session_pepper ?? null)
+      ) {
+        return refused(409, 'fresh_sign_in_required');
+      }
+    }
     const response = await publishLegacyBrowserSignIn(
       request,
       authority,

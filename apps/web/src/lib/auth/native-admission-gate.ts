@@ -4,6 +4,7 @@ import { captureMessage } from '@sentry/nextjs';
 import {
   ADMISSION_REQUIRED,
   countAdmissionCondition,
+  PlayIntegrityDecodeBudgetExhaustedError,
   requireAdmissionPayload,
   verifyAdmissionAsync,
   type VerifyAdmissionOk,
@@ -73,7 +74,22 @@ export async function verifyNativeAdmissionOrRefuse(
     }
     telemetry?.admissionPassed(verified.platform);
     return { ok: true, verification: verified };
-  } catch {
+  } catch (error) {
+    if (error instanceof PlayIntegrityDecodeBudgetExhaustedError) {
+      // The daily Play Integrity decode budget is spent: a retryable 503
+      // until the Pacific day rolls over, never a refusal of this device.
+      telemetry?.admissionProviderFault();
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { error: 'PLAY_INTEGRITY_DECODE_BUDGET_SPENT', retryable: true },
+          {
+            status: 503,
+            headers: { 'Retry-After': String(error.retryAfterSeconds) },
+          }
+        ),
+      };
+    }
     captureMessage('native_admission_unavailable');
     telemetry?.admissionProviderFault();
     return {

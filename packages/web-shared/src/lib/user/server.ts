@@ -89,7 +89,10 @@ import type {
 } from '@kilocode/web-shared/lib/admin/admin-network';
 import { z } from 'zod';
 import { v5 as uuidv5 } from 'uuid';
-import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  isWebSessionCurrent,
+  isWebSessionRevoked,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   browserSessionCookieNames,
   browserSessionReadEpoch,
@@ -768,6 +771,9 @@ async function resolveScopedBrowserSession(
   ) {
     return ended();
   }
+  // A local sign-out revoked this exact legacy session: a copied JWT must not resolve again,
+  // while the account's other sessions (different ids) stay live.
+  if (await isWebSessionRevoked(token.data.webSessionId)) return ended();
   return {
     auth: await validateUserAuthorization({
       kiloUserId: current.user_id,
@@ -2663,6 +2669,12 @@ async function resolveNextAuthSession(
 
   if (!isWebSessionCurrent(session.webSessionPepper, user))
     return authError(401, 'Reauthentication required', maybeKiloUserId);
+
+  // A local sign-out revoked this exact legacy session: a copied JWT must not resolve again.
+  // Pre-claim tokens without a webSessionId name no session to revoke and skip the check.
+  if (session.webSessionId && (await isWebSessionRevoked(session.webSessionId))) {
+    return authError(401, 'Reauthentication required', maybeKiloUserId);
+  }
 
   // NOTE: we currently do not thread organization id through here as its only used for extension-originated requests
   return await validateUserAuthorization({

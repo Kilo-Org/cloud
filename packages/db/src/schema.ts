@@ -709,6 +709,32 @@ export const web_session_signout_attempts = pgTable(
 );
 
 /**
+ * One row per legacy web session a local sign-out revoked. The row names the
+ * session by its SHA-256 hash (never the raw session id), so a copied legacy
+ * JWT replayed after local sign-out is refused at legacy session resolution
+ * while the account's other sessions stay live. `expires_at` bounds the row:
+ * a legacy JWT cannot outlive it, and the cleanup cron deletes expired rows.
+ *
+ * No foreign key to `kilocode_users`, matching `web_session_signout_attempts`:
+ * anonymization deletes the account's rows in `anonymizeCloudUserData`.
+ */
+export const web_session_revoked_sessions = pgTable(
+  'web_session_revoked_sessions',
+  {
+    session_id_hash: text('session_id_hash').primaryKey().notNull(),
+    kilo_user_id: text('kilo_user_id').notNull(),
+    expires_at: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  table => [index('IDX_web_session_revoked_sessions_expires_at').on(table.expires_at)]
+);
+
+export type WebSessionRevokedSession = typeof web_session_revoked_sessions.$inferSelect;
+export type NewWebSessionRevokedSession = typeof web_session_revoked_sessions.$inferInsert;
+
+/**
  * Outbox of internal read proxy revocations. Revoking platform admin access or the read proxy
  * permission bumps `kilocode_users.internal_read_proxy_generation` and inserts a row here in the
  * same transaction; a worker delivers `target_generation` to the proxy and sets `delivered_at`.
@@ -13181,6 +13207,24 @@ export const native_attested_keys = pgTable(
 );
 
 export type NativeAttestedKey = typeof native_attested_keys.$inferSelect;
+
+/**
+ * Durable per-Pacific-day budget for web Play Integrity decodes. One row per
+ * budget day (`America/Los_Angeles`), incremented atomically before Google
+ * decodes a token and never refunded, so every isolate shares one count
+ * against Google's daily decode quota.
+ */
+export const play_integrity_decode_budget = pgTable(
+  'play_integrity_decode_budget',
+  {
+    budget_day: date('budget_day', { mode: 'string' }).primaryKey().notNull(),
+    decodes: integer('decodes').notNull(),
+  },
+  table => [check('play_integrity_decode_budget_decodes_positive', sql`${table.decodes} >= 1`)]
+);
+
+export type PlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferSelect;
+export type NewPlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferInsert;
 
 /**
  * The devices and networks a user has signed in from, so a sign-in from an

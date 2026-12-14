@@ -181,6 +181,12 @@ const telemetryEnv = {
   CF_VERSION_METADATA: { id: 'sentry-worker-test-version' },
 };
 
+/** The two Sentry vars a probe Durable Object needs to be instrumented, without a release id. */
+export const SENTRY_PROBE_CREDENTIALS = {
+  CLOUD_AGENT_SENTRY_DSN: telemetryEnv.CLOUD_AGENT_SENTRY_DSN,
+  CLOUD_AGENT_SENTRY_ENVIRONMENT: telemetryEnv.CLOUD_AGENT_SENTRY_ENVIRONMENT,
+};
+
 function telemetryProbe(component: string) {
   const InstrumentedProbe = instrumentCloudAgentDurableObject(SentryDurableObjectProbe, component);
   return class extends InstrumentedProbe {

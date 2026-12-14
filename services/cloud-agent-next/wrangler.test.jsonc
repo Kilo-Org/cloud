@@ -13,7 +13,11 @@
     "WORKER_URL": "https://worker.example.com",
     "NEXTAUTH_SECRET": "cloud-agent-integration-test-secret",
     "RUNTIME_PROXY_ORIGIN_ENFORCE_IDS": "*",
+    // The feed Worker's own environment var, read by the locally bound FeedReader probe.
+    "UTS_ENVIRONMENT": "development",
   },
+  // The feed Worker's cache segment, read by the locally bound FeedReader probe.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   "durable_objects": {
     "bindings": [
@@ -68,6 +72,14 @@
       },
       { "class_name": "AwsStackProxy", "name": "AWS_STACK_PROXY" },
       { "class_name": "VercelSnapshotBuild", "name": "VERCEL_SNAPSHOT_BUILD" },
+      {
+        "class_name": "SentrySessionStreamProbe",
+        "name": "SENTRY_SESSION_STREAM_PROBE",
+      },
+      {
+        "class_name": "SentrySessionStreamDownProbe",
+        "name": "SENTRY_SESSION_STREAM_DOWN_PROBE",
+      },
     ],
   },
   "migrations": [
@@ -130,6 +142,10 @@
       "new_sqlite_classes": ["LegacyOutcomeSessionProbe"],
       "tag": "legacy-outcome-probe",
     },
+    {
+      "new_sqlite_classes": ["SentrySessionStreamProbe", "SentrySessionStreamDownProbe"],
+      "tag": "sentry-stream-probes",
+    },
   ],
   "r2_buckets": [
     { "binding": "RUNTIME_RELEASE_BUCKET", "bucket_name": "cloud-agent-runtime-test" },
@@ -158,6 +174,27 @@
       "binding": "GIT_COMMIT_SIGNER",
       "service": "git-token-service-dev",
       "entrypoint": "GitCommitSigningRPCEntrypoint",
+    },
+    // The feed Worker's own FeedReader entrypoint and its two upstream reads, bound locally so
+    // the stream tests read a real signed feed over a real service binding.
+    {
+      "binding": "UTS_FEED",
+      "service": "cloud-agent-test",
+      "entrypoint": "ProductionFeedReader",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    {
+      "binding": "UTS_FEED_DOWN",
+      "service": "cloud-agent-test",
+      "entrypoint": "ProductionFeedReaderDown",
+      "props": { "caller": "cloud-agent-next" },
+    },
+    { "binding": "UTS_MINT", "service": "cloud-agent-test", "entrypoint": "SignerKeysProbe" },
+    { "binding": "UTS_FEED_READS", "service": "cloud-agent-test", "entrypoint": "FeedReadsProbe" },
+    {
+      "binding": "UTS_FEED_READS_DOWN",
+      "service": "cloud-agent-test",
+      "entrypoint": "FeedReadsDownProbe",
     },
   ],
 }

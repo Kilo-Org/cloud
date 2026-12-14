@@ -2,7 +2,6 @@ import { createRequire } from 'node:module';
 import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 import { FAKE_DOWNLOADED_RUNTIME_ENV } from './test/integration/helpers/fake-runtime-env.js';
-import { UTS_FEED_PROBE_SCRIPT } from './test/integration/helpers/uts-feed-probe-script.js';
 
 /**
  * An auxiliary Worker behind a real service binding. It throws the same typed
@@ -65,18 +64,6 @@ export default defineConfig({
         serviceBindings: {
           GIT_TOKEN_SERVICE_RPC_TEST: { name: 'git-token-service-rpc-stub' },
           GIT_COMMIT_SIGNER: { name: 'git-commit-signer-stub' },
-          // The production binding name, so the probe exercises the binding the Durable
-          // Objects read under it.
-          UTS_FEED: {
-            name: 'uts-feed-probe-live',
-            entrypoint: 'FeedReader',
-            props: { unavailable: false },
-          },
-          UTS_FEED_DOWN: {
-            name: 'uts-feed-probe-down',
-            entrypoint: 'FeedReader',
-            props: { unavailable: true },
-          },
         },
         workers: [
           {
@@ -90,18 +77,6 @@ export default defineConfig({
             compatibilityDate: '2026-10-01',
             modules: true,
             script: GIT_COMMIT_SIGNER_STUB,
-          },
-          {
-            name: 'uts-feed-probe-live',
-            compatibilityDate: '2026-10-01',
-            modules: true,
-            script: UTS_FEED_PROBE_SCRIPT,
-          },
-          {
-            name: 'uts-feed-probe-down',
-            compatibilityDate: '2026-10-01',
-            modules: true,
-            script: UTS_FEED_PROBE_SCRIPT,
           },
         ],
         // Faster queue processing in tests

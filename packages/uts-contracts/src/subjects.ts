@@ -268,7 +268,9 @@ export const WebMirrorImportRequestSchema = z.union([
   AccountImportSnapshotSchema.safeExtend({
     mode: z.literal('web_mirror'),
     // Older mirror writers include a role. It is not proof of organization access.
-    sso_authority: z.strictObject({ ...SsoAuthorityIds, role: OrgRoleSchema.optional() }).nullable(),
+    sso_authority: z
+      .strictObject({ ...SsoAuthorityIds, role: OrgRoleSchema.optional() })
+      .nullable(),
     passkeys: z.array(ImportedPasskeySchema).max(UTS_WEB_MIRROR_PASSKEY_LIMIT),
     rp_id: z.string().min(1).max(253),
   }),

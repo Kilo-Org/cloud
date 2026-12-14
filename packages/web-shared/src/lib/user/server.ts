@@ -688,9 +688,10 @@ async function resolveScopedBrowserSession(
     !freshIssuerRead &&
     hasWarmScopedUtsSessionReadFn !== null &&
     hasWarmScopedUtsSessionReadFn(cookieHeader);
-  const authority = canReusePreloadedUser
+  const preloaded = canReusePreloadedUser
     ? await readBrowserAuthorityWithUser(cookieHeader, secure)
-    : await readBrowserAuthority(cookieHeader, secure);
+    : undefined;
+  const authority = preloaded ?? (await readBrowserAuthority(cookieHeader, secure));
   if (authority.kind === 'initial' || authority.kind === 'unbound' || authority.kind === 'stale') {
     // An unused binding alone must not outrank a switch-off legacy session.
     return tagged ? { ...browserSignedOut(), authorityRead: authority } : null;
@@ -703,8 +704,9 @@ async function resolveScopedBrowserSession(
   }
   if (authority.kind !== 'current') return { ...browserSignedOut(), authorityRead: authority };
   const { credential, authority: current } = authority;
+  const preloadedUser = preloaded?.kind === 'current' ? preloaded : undefined;
   const authorityRead: BrowserAuthorityRead =
-    'user' in authority ? { kind: 'current', authority: current, credential } : authority;
+    preloadedUser === undefined ? authority : { kind: 'current', authority: current, credential };
   const ended = () => ({ ...browserSignedOut(), authorityRead });
   if (current.user_id === null) return ended();
   if (current.family === 'uts') {
@@ -714,8 +716,8 @@ async function resolveScopedBrowserSession(
       {
         credential,
         authority: current,
-        user: 'user' in authority ? authority.user : undefined,
-        ssoAuthority: 'ssoAuthority' in authority ? authority.ssoAuthority : undefined,
+        user: preloadedUser?.user,
+        ssoAuthority: preloadedUser?.ssoAuthority,
       },
       freshIssuerRead
     );
@@ -801,9 +803,13 @@ export async function getBrowserSessionStateWithAuthority(): Promise<{
   state: BrowserSessionState;
   authorityRead?: BrowserAuthorityRead;
 }> {
-  const result = await resolveBrowserSession({ adminOnly: false }, (await headers()).get('cookie'), {
-    includeVerifiedExpiry: true,
-  });
+  const result = await resolveBrowserSession(
+    { adminOnly: false },
+    (await headers()).get('cookie'),
+    {
+      includeVerifiedExpiry: true,
+    }
+  );
   if (result === null) return { state: { status: 'signed_out' } };
   const { status, authorityRead } = result;
   switch (status) {
@@ -1582,7 +1588,8 @@ export async function getBrowserSignInOrRedirect(
   return {
     user: await userOrRedirect(auth, loggedOutRedirectUrl),
     authProvider: result?.status === 'signed_in' ? result.authProvider : undefined,
-    ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
+    ssoSourceOrganizationId:
+      result?.status === 'signed_in' ? result.auth.ssoSourceOrganizationId : undefined,
   };
 }
 
@@ -2486,7 +2493,7 @@ async function resolveBrowserSession(
       ? await readSessionWithVerifiedExpiry(cookieHeader, requestHeaders)
       : null;
     const session = includeVerifiedExpiry
-      ? verified?.session ?? null
+      ? (verified?.session ?? null)
       : await readSession(cookieHeader, undefined, requestHeaders);
     if (session === null) return null;
     return await resolveNextAuthSession(session, opts, verified?.expires ?? null);

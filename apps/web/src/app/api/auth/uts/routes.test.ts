@@ -435,7 +435,9 @@ describe('UTS browser session routes', () => {
     expect(bindingName).not.toBe(first.slice(0, first.indexOf('=')));
     expect(bindingName).not.toBe(second.slice(0, second.indexOf('=')));
     expect(binding?.pair).toBeDefined();
-    const issuedTransaction = setCookies.map(firstPair).find(pair => pair.startsWith('kilo-web-tx-'));
+    const issuedTransaction = setCookies
+      .map(firstPair)
+      .find(pair => pair.startsWith('kilo-web-tx-'));
     if (!issuedTransaction) throw new Error('Expected the replacement transaction');
     const transaction = browser.get(pairName(issuedTransaction))?.pair ?? '';
 

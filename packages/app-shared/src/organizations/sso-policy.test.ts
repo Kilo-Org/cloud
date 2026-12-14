@@ -297,9 +297,9 @@ describe('admitsSsoPolicy', () => {
   });
 
   it('admits browser provenance only through the source, the target, or the bound WorkOS org', () => {
-    expect(admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: PARENT_ID }))).toBe(
-      true
-    );
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: PARENT_ID }))
+    ).toBe(true);
     expect(admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: CHILD_ID }))).toBe(
       true
     );
@@ -328,7 +328,10 @@ describe('admitsSsoPolicy', () => {
         interactiveSsoProof({ amr: ['sso'], workosOrganizationId: 'org_workos_other' })
       )
     ).toBe(false);
-    const unbound: EffectiveOrganizationSsoPolicy = { ...required, workosOrganizationId: undefined };
+    const unbound: EffectiveOrganizationSsoPolicy = {
+      ...required,
+      workosOrganizationId: undefined,
+    };
     expect(
       admitsSsoPolicy(
         unbound,
@@ -367,7 +370,7 @@ describe('admitsSsoPolicy', () => {
     const policy = {
       status: 'required',
       sourceOrganizationId: authority.sourceOrganizationId,
-      workosOrganizationId: authority.workosOrganizationId,
+      workosOrganizationId: authority.workosOrganizationId ?? undefined,
     } as const;
     expect(admitsSsoPolicy(policy, interactiveSsoProof({ amr: ['sso'] }))).toBe(true);
     expect(

@@ -3,10 +3,7 @@ import { eq } from 'drizzle-orm';
 
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  admitsSsoPolicy,
-  browserSsoProof,
-} from '@kilocode/app-shared/organizations/sso-policy';
+import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,

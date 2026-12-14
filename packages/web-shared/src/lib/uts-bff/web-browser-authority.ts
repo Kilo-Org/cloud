@@ -624,7 +624,8 @@ export async function readBrowserAuthorityWithUser(
 ): Promise<BrowserAuthorityWithUserRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
+  if (parsed === null)
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
   const { bindings, credentials } = parsed;
   if (bindings.size === 0) return { kind: 'unbound' };
 
@@ -681,7 +682,8 @@ async function selectBrowserAuthority(
 ): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
+  if (parsed === null)
+    return rejectBrowserAuthority({ kind: 'unavailable', reason: 'cookie_parse' });
   const { bindings, credentials } = parsed;
   // An authority cookie whose binding cookie is gone can never be selected again: signed out.
   if (bindings.size === 0) return { kind: 'unbound' };

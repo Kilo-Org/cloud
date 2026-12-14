@@ -53,7 +53,7 @@ beforeAll(async () => {
 });
 afterAll(() => db?.drop());
 
-function account(): Snapshot {
+function account(): Snapshot & { sso_authority: null } {
   const id = randomUUID();
   const email = `${id}@example.test`;
   return {

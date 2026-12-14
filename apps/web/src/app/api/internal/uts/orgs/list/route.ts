@@ -140,8 +140,7 @@ export async function POST(request: Request): Promise<Response> {
   if (!admission.ok) return admission.response;
   const parsed = UtsOrgsListRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
-  const signinPurpose =
-    request.headers.get(UTS_ORGS_PURPOSE_HEADER) === UTS_ORGS_PURPOSE_SIGNIN;
+  const signinPurpose = request.headers.get(UTS_ORGS_PURPOSE_HEADER) === UTS_ORGS_PURPOSE_SIGNIN;
   // The explicit verdict rides the body only for a reader that negotiated it; a reader that did
   // not keeps the legacy header, and a picker read carries no verdict at all.
   const explicitAdmission =

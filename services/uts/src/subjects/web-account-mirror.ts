@@ -107,9 +107,7 @@ function snapshotHash(request: WebMirrorImportRequest, previousHash?: Buffer): B
     .map(({ continuity: _proof, ...identity }) => JSON.stringify(identity))
     .sort();
   const passkeys = request.passkeys
-    .map(({ sign_count: _counter, backed_up: _backup, name: _name, ...key }) =>
-      JSON.stringify(key)
-    )
+    .map(({ sign_count: _counter, backed_up: _backup, name: _name, ...key }) => JSON.stringify(key))
     .sort();
   const hashOf = (sso: LiveSnapshot['sso_authority']) =>
     digest([

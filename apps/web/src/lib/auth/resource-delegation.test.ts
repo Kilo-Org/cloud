@@ -205,9 +205,9 @@ beforeEach(() => {
   // Default to the real policy read; a test overrides once for the policy-error cases.
   mockSsoPolicy.mockImplementation((organizationId: string) =>
     jest
-      .requireActual<{ resolveEffectiveOrganizationSsoPolicy: typeof resolveEffectiveOrganizationSsoPolicy }>(
-        '@kilocode/web-shared/lib/organizations/organization-sso-policy'
-      )
+      .requireActual<{
+        resolveEffectiveOrganizationSsoPolicy: typeof resolveEffectiveOrganizationSsoPolicy;
+      }>('@kilocode/web-shared/lib/organizations/organization-sso-policy')
       .resolveEffectiveOrganizationSsoPolicy(organizationId)
   );
 });

@@ -258,7 +258,9 @@ export function decideOrganizationSsoPolicy(
  * {@link kiloOrganizationId} at the boundary that reads the value.
  */
 declare const kiloOrganizationIdBrand: unique symbol;
-export type KiloOrganizationId = string & { readonly [kiloOrganizationIdBrand]: 'kilo-organization' };
+export type KiloOrganizationId = string & {
+  readonly [kiloOrganizationIdBrand]: 'kilo-organization';
+};
 
 declare const workosOrganizationIdBrand: unique symbol;
 export type WorkosOrganizationId = string & {
@@ -292,7 +294,11 @@ export function workosOrganizationId(organizationId: string): WorkosOrganization
  */
 export type SsoProof =
   | { kind: 'none' }
-  | { kind: 'browser'; kiloSourceOrganizationId?: KiloOrganizationId; workosOrganizationId?: WorkosOrganizationId }
+  | {
+      kind: 'browser';
+      kiloSourceOrganizationId?: KiloOrganizationId;
+      workosOrganizationId?: WorkosOrganizationId;
+    }
   | {
       kind: 'interactive';
       amr: readonly string[] | undefined;

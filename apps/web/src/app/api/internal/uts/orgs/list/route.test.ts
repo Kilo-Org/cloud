@@ -668,9 +668,9 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     const userId = `user-${randomUUID()}`;
     const email = `member@${domain}`;
     userIds.push(userId);
-    await db.insert(kilocode_users).values(
-      defineTestUserInsert({ id: userId, google_user_email: email })
-    );
+    await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert({ id: userId, google_user_email: email }));
     const organizationId = await seedOrganization({ name: 'Explicit SSO', domains: [domain] });
     await seedRestorationInvite({ userId, email, organizationId, inviteAgeDays: 1 });
 
@@ -698,9 +698,9 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     const userId = `user-${randomUUID()}`;
     const email = `member@${domain}`;
     userIds.push(userId);
-    await db.insert(kilocode_users).values(
-      defineTestUserInsert({ id: userId, google_user_email: email })
-    );
+    await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert({ id: userId, google_user_email: email }));
     const staleOrg = await seedOrganization({ name: 'Stale Explicit', domains: [domain] });
     await seedRestorationInvite({ userId, email, organizationId: staleOrg, inviteAgeDays: 4 });
     const bareOrg = await seedOrganization({ name: 'Bare Explicit' });

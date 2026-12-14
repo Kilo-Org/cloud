@@ -9,10 +9,7 @@ import {
   routes as routesTable,
 } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
-import {
-  WORKTREE_DELETION_PREFIX,
-  WorktreeDeletionIncompleteError,
-} from '../../src/control-plane/sandbox/worktree-deletion.js';
+import { WorktreeDeletionIncompleteError } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import { generateSandboxId, hashToSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { getWorktreeWorkspacePath } from '../../src/workspace.js';
@@ -716,7 +713,7 @@ describe('worktree deletion on the V2 Sandbox DO (B10)', () => {
     expect((failure as WorktreeDeletionIncompleteError).retryable).toBe(true);
     // The prepare-discovered child survives the failed delete (Fix 3).
     const journal = await runInDurableObject(sandbox, (_instance, state) =>
-      state.storage.get<{ sessionIds: string[] }>(`${WORKTREE_DELETION_PREFIX}${worktreeA}`)
+      state.storage.get<{ sessionIds: string[] }>(`worktree_deletion/${worktreeA}`)
     );
     expect(journal?.sessionIds).toEqual([kiloA, discovered]);
     await expect(sandbox.status({ sessionId: sessionA })).resolves.not.toMatchObject({

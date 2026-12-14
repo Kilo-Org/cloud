@@ -8,7 +8,7 @@ import type {
   ControlRuntimeCredentialProxyFence,
   ControlRuntimeCredentialProxyFenceScope,
   RuntimeProxyScopeViewUnavailableReason,
-} from '../sandbox/sandbox-do.js';
+} from '../sandbox/session-peers.js';
 import type { ScopeGrantView } from '../sandbox/scope-view.js';
 import { RuntimeTokenDestinationRequiredError } from '../../session/runtime-authorization-persistence.js';
 import { SessionIngestRuntimeDeniedError } from '../../session-ingest-runtime-token.js';

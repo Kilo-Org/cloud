@@ -4,7 +4,7 @@ import {
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
 import { readCustomerBillingFailure } from '../../persistence/customer-billing-failure.js';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import { type CustomerBillingFailure } from '@kilocode/session-ingest-contracts';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import {
@@ -23,6 +23,7 @@ import {
   type ControlPlaneWorkspaceFailureSubtype,
 } from '../../shared/control-plane-protocol.js';
 import { projectStoredRouteSpec } from '../../shared/runtime-profile.js';
+import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
 import {
   SessionCredentialUpgradeRequiredError,
   type SessionCredentialGrant,
@@ -318,6 +319,88 @@ export async function earliestRouteDeadlineAt(db: RouteDatabase): Promise<number
     .map(row => row.at)
     .filter((value): value is number => typeof value === 'number');
   return values.length === 0 ? null : Math.min(...values);
+}
+
+/**
+ * The rows as stored, unparsed: the cold start must see a grant written before scope grants
+ * existed, which `routeFromRow` cannot read.
+ */
+export function readStoredRoutes(db: RouteDatabase): RouteRow[] {
+  return db.select().from(routesTable).all();
+}
+
+/**
+ * True when a stored route's credentials are not a scope grant this sandbox still holds: a
+ * per-route grant written before scope grants existed, or a ready route whose scope grant is gone.
+ */
+export function storedRouteGrantLost(db: RouteDatabase, route: RouteRow): boolean {
+  return (
+    route.grant?.trimStart().startsWith('{') ||
+    (route.state === 'ready' &&
+      route.credential_source !== null &&
+      (route.grant === null || readScopeGrant(db, route.grant) === null))
+  );
+}
+
+/**
+ * Drops every stored route's grant and fails each one not already failed with `agent_restarted`.
+ * Runs inside the caller's transaction, which retires the scope grants and stops the allocation.
+ */
+export function failStoredRoutesOnRestart(
+  tx: Pick<RouteDatabase, 'update'>,
+  routes: readonly RouteRow[],
+  now: number
+): void {
+  for (const route of routes) {
+    tx.update(routesTable)
+      .set({
+        grant: null,
+        ...(route.state === 'failed' ? {} : { state: 'failed', reason: 'agent_restarted' }),
+        updated_at: now,
+      })
+      .where(eq(routesTable.session_id, route.session_id))
+      .run();
+  }
+}
+
+/**
+ * True when the routes keep the interactive idle window: one is still preparing, one's credential
+ * source is unreadable, or their origins ask for it. Read from the table on every call, so no
+ * route write can leave it stale; SQLite extracts only the origin.
+ */
+export function routesKeepInteractiveIdle(db: RouteDatabase): boolean {
+  const source = routesTable.credential_source;
+  const routes = db
+    .select({
+      state: routesTable.state,
+      readable: sql<number>`coalesce(json_valid(${source}), 1)`,
+      origin: sql<unknown>`case when json_valid(${source}) then json_extract(${source}, '$.createdOnPlatform') end`,
+    })
+    .from(routesTable)
+    .all();
+  return (
+    routes.some(route => route.state === 'preparing' || route.readable === 0) ||
+    sandboxIdlePolicyForOrigins(routes.map(route => route.origin)) === 'interactive'
+  );
+}
+
+/**
+ * The state and the two identifying spec fields of the named routes, unparsed: a scope grant's
+ * members are authorized from these alone.
+ */
+export function readRouteIdentities(db: RouteDatabase, sessionIds: string[]) {
+  return db
+    .select({
+      sessionId: routesTable.session_id,
+      state: routesTable.state,
+      spec: {
+        kiloSessionId: sql<unknown>`json_extract(${routesTable.spec}, '$.kiloSessionId')`,
+        directory: sql<unknown>`json_extract(${routesTable.spec}, '$.directory')`,
+      },
+    })
+    .from(routesTable)
+    .where(inArray(routesTable.session_id, sessionIds))
+    .all();
 }
 
 /**

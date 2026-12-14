@@ -17,7 +17,7 @@ import { constantTimeEqual } from './accepted-handles.js';
  * started earlier may run with a network policy that does not add the proof,
  * so it stays exempt until it stops.
  */
-export const RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY = 'runtime_proxy_origin_allocation';
+const RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY = 'runtime_proxy_origin_allocation';
 
 type OriginStorage = {
   get(key: string): unknown;

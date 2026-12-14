@@ -18,7 +18,7 @@ import type {
   ControlPlaneControlResult,
   ControlPlaneWorktreeCaptureInput,
 } from '../../shared/control-plane-protocol.js';
-import { WORKTREE_DELETION_PREFIX } from './worktree-deletion.js';
+import { worktreeDeletionStarted } from './worktree-deletion.js';
 
 export type SharedWorktreeChangesInput = {
   context: WorktreeChangesContext;
@@ -49,10 +49,10 @@ export function createSharedWorktreeChanges(deps: {
 
   function manager(input: SharedWorktreeChangesInput) {
     const { context } = input;
-    if (!context.worktreeId) throw new Error('Shared worktree changes require a worktree');
-    const prefix = `worktree_changes/${context.worktreeId}/`;
-    const deleted = () =>
-      deps.storage.kv.get(`${WORKTREE_DELETION_PREFIX}${context.worktreeId}`) !== undefined;
+    const { worktreeId } = context;
+    if (!worktreeId) throw new Error('Shared worktree changes require a worktree');
+    const prefix = `worktree_changes/${worktreeId}/`;
+    const deleted = () => worktreeDeletionStarted(deps.storage.kv, worktreeId);
     const storage = {
       kv: {
         get: (key: string) => deps.storage.kv.get(`${prefix}${key}`),

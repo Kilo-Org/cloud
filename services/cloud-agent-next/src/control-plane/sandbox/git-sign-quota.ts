@@ -5,7 +5,7 @@
 export const GIT_SIGN_ATTEMPTS_PER_UTC_DAY = 1_000;
 
 /** The single durable record: `{ utcDay: 'YYYY-MM-DD', count: number }`. */
-export const GIT_SIGN_QUOTA_KEY = 'git_sign_quota';
+const GIT_SIGN_QUOTA_KEY = 'git_sign_quota';
 
 export type GitSignQuota = { utcDay: string; count: number };
 

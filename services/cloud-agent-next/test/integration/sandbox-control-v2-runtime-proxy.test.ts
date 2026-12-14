@@ -9,16 +9,13 @@ import {
 import jwt from 'jsonwebtoken';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { recordSessionIngestRuntimeParent } from '../../src/session-ingest-runtime-token.js';
-import {
-  SandboxControlV2,
-  type ControlPlaneSessionPeer,
-} from '../../src/control-plane/sandbox/sandbox-do.js';
+import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import type { ControlPlaneSessionPeer } from '../../src/control-plane/sandbox/session-peers.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import {
   parseSessionMetadata,
   type SessionMetadata,
 } from '../../src/persistence/session-metadata.js';
-import { GIT_SIGN_QUOTA_KEY } from '../../src/control-plane/sandbox/git-sign-quota.js';
 import {
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeProxyHandleGrantId,
@@ -32,7 +29,6 @@ import {
 import worker from '../../src/server.js';
 import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
 import { RUNTIME_PROXY_ORIGIN_HEADER } from '../../src/runtime-credential-proxy-origin.js';
-import { RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY } from '../../src/control-plane/sandbox/runtime-proxy-origin-gate.js';
 import { logger } from '../../src/logger.js';
 import type { AgentSandboxProvider, Env } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
@@ -587,7 +583,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
 
   function readQuota(sandbox: DurableObjectStub<SandboxControlV2>) {
     return runInDurableObject(sandbox, (_instance, state) =>
-      state.storage.get<{ utcDay: string; count: number }>(GIT_SIGN_QUOTA_KEY)
+      state.storage.get<{ utcDay: string; count: number }>('git_sign_quota')
     );
   }
 
@@ -620,7 +616,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const utcDay = new Date().toISOString().slice(0, 10);
     try {
       await runInDurableObject(sandbox, (_instance, state) =>
-        state.storage.put(GIT_SIGN_QUOTA_KEY, { utcDay, count: 999 })
+        state.storage.put('git_sign_quota', { utcDay, count: 999 })
       );
       const responses = await Promise.all([
         requestGitSign(handle, origin, signingCommit('first'), signer),
@@ -641,7 +637,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const utcDay = new Date().toISOString().slice(0, 10);
     try {
       await runInDurableObject(sandbox, (_instance, state) =>
-        state.storage.put(GIT_SIGN_QUOTA_KEY, { utcDay, count: 5 })
+        state.storage.put('git_sign_quota', { utcDay, count: 5 })
       );
       const response = await requestGitSign(
         handle,
@@ -1992,7 +1988,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
 
       // An allocation that started before origin proofs stays exempt until it stops.
       await runInDurableObject(sandboxStub, (_instance, state) => {
-        state.storage.kv.delete(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY);
+        state.storage.kv.delete('runtime_proxy_origin_allocation');
       });
       expect(
         await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
@@ -2027,7 +2023,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
 
     await runInDurableObject(sandbox, (instance, state) => {
       expect(instance['env'].RUNTIME_PROXY_ORIGIN_ENFORCE_IDS).toBe('*');
-      expect(state.storage.kv.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY)).toBe(allocationId);
+      expect(state.storage.kv.get('runtime_proxy_origin_allocation')).toBe(allocationId);
     });
     const handle = frame.credentials.proxy.handle;
     await expect(
@@ -3033,7 +3029,7 @@ describe('AWS personal commit signing through the stack proxy', () => {
 
   function readAwsQuota(sandbox: DurableObjectStub<SandboxControlV2>) {
     return runInDurableObject(sandbox, (_instance, state) =>
-      state.storage.get<{ utcDay: string; count: number }>(GIT_SIGN_QUOTA_KEY)
+      state.storage.get<{ utcDay: string; count: number }>('git_sign_quota')
     );
   }
 

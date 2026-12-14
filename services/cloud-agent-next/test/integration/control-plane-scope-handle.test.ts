@@ -1,8 +1,5 @@
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
-import {
-  RUNTIME_CONTRACT_KEY,
-  readRuntimeContract,
-} from '../../src/control-plane/sandbox/runtime-contract.js';
+import { readRuntimeContract } from '../../src/control-plane/sandbox/runtime-contract.js';
 import { createExecutionContext, runInDurableObject, env, reset } from 'cloudflare:test';
 import { sealRuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization';
 import jwt from 'jsonwebtoken';
@@ -360,7 +357,7 @@ async function createSharedScope(
   const { credential, allocationId } = launchIdentity(provider);
   if (options.allocation === 'existing') {
     await runInDurableObject(sandbox, (_instance, state) => {
-      state.storage.kv.delete(RUNTIME_CONTRACT_KEY);
+      state.storage.kv.delete('allocation_runtime_contract');
     });
   }
   const wrapper = await FakeWrapper.connect({

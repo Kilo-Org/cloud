@@ -4,7 +4,6 @@ import { z } from 'zod';
 import { environmentReferenceSchema } from '../../environment-build/reference.js';
 import { sandboxKindSchema } from '../../sandbox-placement.js';
 import { environmentSetupCommandCountSchema } from '../../shared/setup-script.js';
-import type { WorkspaceSnapshotIdentity } from './workspace-snapshot.js';
 import { workspaceSpec as workspaceSpecTable } from './sqlite-schema.js';
 
 export type WorkspaceSpecDatabase = ReturnType<typeof drizzle>;
@@ -370,27 +369,22 @@ export function isSandboxV1Workspace(record: WorkspaceSpecRecord | null): boolea
   return record?.contract === 'sandbox_v1';
 }
 
+/**
+ * True when the stored workspace is a sandbox v1 workspace: this sandbox must refuse a wrapper
+ * without the sandbox-v1 runtime.
+ */
+export function requiresSandboxV1(db: WorkspaceSpecDatabase): boolean {
+  return isSandboxV1Workspace(readWorkspaceSpec(db));
+}
+
+/** False once the workspace is being deleted; a sandbox with no workspace spec is mutable. */
+export function workspaceMutable(db: WorkspaceSpecDatabase): boolean {
+  return readWorkspaceSpec(db)?.desiredState !== 'deleted';
+}
+
 /** The workspace record, or a fault when there is none or it is being deleted. */
 export function requireLiveWorkspace(record: WorkspaceSpecRecord | null): WorkspaceSpecRecord {
   if (record === null) throw new Error('The workspace has no persisted spec');
   if (record.desiredState === 'deleted') throw new Error('The workspace is deleted');
   return record;
-}
-
-/**
- * The snapshot owner a zero-chat workspace already has. Snapshot capture and
- * restore must not wait for `routes`: the workspace spec carries the identity.
- */
-export function workspaceSpecSnapshotOwner(
-  sandboxId: string,
-  record: WorkspaceSpecRecord | null
-): WorkspaceSnapshotIdentity | null {
-  if (record === null) return null;
-  return {
-    sandboxId,
-    directory: record.spec.directory,
-    workspaceId: record.workspaceId as WorkspaceSnapshotIdentity['workspaceId'],
-    userId: record.spec.owner.userId,
-    ...(record.spec.owner.orgId === null ? {} : { orgId: record.spec.owner.orgId }),
-  };
 }

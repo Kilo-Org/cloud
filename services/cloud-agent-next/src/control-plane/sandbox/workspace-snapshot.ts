@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Env } from '../../types.js';
 import { isOrgInList } from '../../sandbox-id.js';
+import { resolveSandboxIdClass } from '../../sandbox-placement.js';
 import type {
   ControlPlaneCredentialSource,
   ControlPlaneRouteSpec,
@@ -15,10 +16,19 @@ import {
 } from '../../sandbox-control/snapshots.js';
 export { workspaceSnapshotIdentitySchema, type WorkspaceSnapshotIdentity };
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
+import { sandboxIdlePolicyForOrigins } from '../../shared/control-plane-timers.js';
 import { SandboxWorkspaceSnapshotSchema } from '../../shared/sandbox-status.js';
 import type { AllocationState } from './allocation.js';
-import type { RouteDatabase, RouteRecord } from './routes.js';
+import type { Platform } from './platform.js';
+import type { StoredProviderPin } from './provider-adapters.js';
+import { listRoutes, type RouteDatabase, type RouteRecord } from './routes.js';
 import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema.js';
+import {
+  readWorkspaceSpec,
+  requiresSandboxV1,
+  type WorkspaceSpecDatabase,
+  type WorkspaceSpecRecord,
+} from './workspace-spec.js';
 
 export const WORKSPACE_SNAPSHOT_IDLE_MS = 60_000;
 /** A captured workspace is restorable for 30 days. After that the descriptor is kept but unusable. */
@@ -486,6 +496,40 @@ export function workspaceSnapshotOwner(
 }
 
 /**
+ * The workspace snapshot identity. A zero-chat workspace has no route, so the
+ * persisted workspace spec owns the identity; routes remain the fallback for a
+ * legacy workspace written before the spec table existed.
+ */
+export function snapshotOwner(
+  db: WorkspaceSpecDatabase,
+  sandboxId: string,
+  routes: RouteRecord[]
+): WorkspaceSnapshotIdentity | null {
+  return (
+    workspaceSpecSnapshotOwner(sandboxId, readWorkspaceSpec(db)) ??
+    workspaceSnapshotOwner(sandboxId, routes)
+  );
+}
+
+/**
+ * The snapshot owner a zero-chat workspace already has. Snapshot capture and
+ * restore must not wait for `routes`: the workspace spec carries the identity.
+ */
+function workspaceSpecSnapshotOwner(
+  sandboxId: string,
+  record: WorkspaceSpecRecord | null
+): WorkspaceSnapshotIdentity | null {
+  if (record === null) return null;
+  return {
+    sandboxId,
+    directory: record.spec.directory,
+    workspaceId: record.workspaceId as WorkspaceSnapshotIdentity['workspaceId'],
+    userId: record.spec.owner.userId,
+    ...(record.spec.owner.orgId === null ? {} : { orgId: record.spec.owner.orgId }),
+  };
+}
+
+/**
  * Why a launch for these routes cannot restore the owner's tail, or undefined
  * when it can. The launch deadline and the restore selection share this rule.
  */
@@ -702,4 +746,167 @@ export async function captureIdleWorkspaceSnapshot(input: {
     });
     return 'stored' as const;
   });
+}
+
+/**
+ * The workspace disk snapshot's one idle capture in flight. A fence cancels it, so a capture that
+ * overlapped admitted work is never published.
+ */
+export function createWorkspaceSnapshotState(db: RouteDatabase) {
+  let capture: AbortController | null = null;
+  return {
+    capturing: (): boolean => capture !== null,
+    /** Starts the capture flight; the caller has checked that none is in flight. */
+    beginCapture(): AbortSignal {
+      capture = new AbortController();
+      return capture.signal;
+    },
+    endCapture(): void {
+      capture = null;
+    },
+    abortCapture(): void {
+      capture?.abort();
+    },
+    /** Cancels the capture in flight and fences the disk: the workspace is about to change. */
+    fence(reason = 'mutation', sessionId?: string): void {
+      capture?.abort();
+      fenceWorkspaceSnapshot(db, reason, sessionId);
+    },
+  };
+}
+
+type WorkspaceSnapshotState = ReturnType<typeof createWorkspaceSnapshotState>;
+
+/** The owners the idle capture asks. Each answer is read when it is used. */
+type CaptureOwners = {
+  snapshots: WorkspaceSnapshotState;
+  allocation: { read(): Promise<AllocationState> };
+  wrapper: {
+    bound(state: AllocationState): WebSocket | null;
+    capturesWorkspace(socket: WebSocket): boolean;
+  };
+  pending: { requests(): number };
+  stop: { inFlight(): boolean };
+  provider: { adapter(): ProviderAdapter; pin(): StoredProviderPin | null };
+  wakeup: {
+    /** Whether a cloud wakeup asks for the disk to be captured before the usual idle time. */
+    earlyCapture(): boolean;
+    /** How long the workspace must be idle before a capture. */
+    snapshotIdleMs(): number;
+  };
+  /** Sends the status snapshot to every status socket that may receive it. */
+  status: { broadcast(state: AllocationState): void };
+};
+
+/** Whether this route's sessions may use the workspace disk snapshot; logs why not. */
+export function workspaceSnapshotRouteEligible(
+  platform: Platform,
+  db: WorkspaceSpecDatabase,
+  owners: Pick<CaptureOwners, 'provider'>,
+  route: RouteRecord
+): boolean {
+  const result = (reason: string) => {
+    logControlDiagnostic(
+      'workspace_snapshot_eligibility',
+      {
+        sandboxId: platform.sandboxId,
+        workspaceId: route.credentialSource?.workspaceId,
+        sessionId: route.sessionId,
+        reason,
+        configured: Boolean(platform.env().WORKSPACE_SNAPSHOT_IDS?.trim()),
+      },
+      'info',
+      {
+        coalesceIdentity: `workspace_snapshot_eligibility:${platform.sandboxId}:${route.sessionId}`,
+      }
+    );
+    return reason === 'eligible';
+  };
+  if (owners.provider.adapter().workspaceSnapshots === undefined)
+    return result('unsupported_provider');
+  // A sandbox_v1 workspace owns its snapshot identity through its persisted
+  // spec, so eligibility does not depend on a chat route's credentials.
+  if (requiresSandboxV1(db)) return result('eligible');
+  if (route.credentialSource === null) return result('missing_credentials');
+  if (!workspaceSnapshotsEnabled(platform.env(), route.credentialSource))
+    return result('not_allowlisted');
+  if (sandboxIdlePolicyForOrigins([route.credentialSource.createdOnPlatform]) !== 'interactive')
+    return result('non_interactive');
+  if (route.credentialSource.workspaceId === undefined) return result('unregistered_workspace');
+  if (
+    workspaceSnapshotIdentity(platform.sandboxId, route.spec.directory, route.credentialSource) ===
+    null
+  )
+    return result('scope_mismatch');
+  try {
+    const kind = resolveSandboxIdClass({
+      sandboxId: platform.sandboxId,
+      sandboxKind: owners.provider.pin()?.sandboxKind,
+    });
+    return result(
+      kind === 'isolated-small' || kind === 'isolated-standard' ? 'eligible' : 'unsupported_class'
+    );
+  } catch {
+    return result('invalid_class');
+  }
+}
+
+/**
+ * Captures the workspace disk once it has been idle long enough, unless a capture or a stop is in
+ * flight. Rearms the alarm when it ends, whatever the outcome.
+ */
+export async function runIdleSnapshotCapture(
+  platform: Platform,
+  db: RouteDatabase,
+  owners: CaptureOwners
+): Promise<void> {
+  const provider = owners.provider.adapter().workspaceSnapshots;
+  if (!provider?.capture || owners.snapshots.capturing() || owners.stop.inFlight()) return;
+  const signal = owners.snapshots.beginCapture();
+  try {
+    await captureIdleWorkspaceSnapshot({
+      db,
+      sandboxId: platform.sandboxId,
+      provider,
+      signal,
+      idleMs: () => owners.wakeup.snapshotIdleMs(),
+      enqueue: operation =>
+        platform.enqueue(async () => {
+          const result = await operation();
+          await platform.reschedule();
+          return result;
+        }),
+      eligible: route => workspaceSnapshotRouteEligible(platform, db, owners, route),
+      allowNoRoutes: requiresSandboxV1(db),
+      stored: async () => {
+        if (owners.wakeup.earlyCapture() && !requiresSandboxV1(db)) {
+          await platform.dispatch({
+            type: 'stop-requested',
+            at: Date.now(),
+            reason: 'sandbox_stopped',
+          });
+        } else owners.status.broadcast(await owners.allocation.read());
+      },
+      read: async () => {
+        const state = await owners.allocation.read();
+        const socket = owners.wrapper.bound(state);
+        return {
+          state,
+          routes: await listRoutes(db),
+          capable:
+            owners.pending.requests() === 0 &&
+            socket !== null &&
+            owners.wrapper.capturesWorkspace(socket),
+        };
+      },
+    });
+  } catch (error) {
+    logControlDiagnostic('workspace_snapshot_capture_failed', {
+      sandboxId: platform.sandboxId,
+      error: error instanceof Error ? error.name : 'unknown',
+    });
+  } finally {
+    owners.snapshots.endCapture();
+    await platform.enqueue(async () => platform.reschedule());
+  }
 }

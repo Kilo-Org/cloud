@@ -3645,6 +3645,12 @@ export class UserConnectionDO extends DurableObject<Env> {
       )
         return false;
     }
+    // A subscription notice states what the viewers want now. An await above can
+    // outlast the viewer that caused it, so a notice that no longer matches the
+    // current subscriptions is dropped: a late unsubscribe would stop events for
+    // a viewer that subscribed during the wait.
+    if (msg.type === 'subscribe' && !this.webSubscriptions.has(msg.sessionId)) return false;
+    if (msg.type === 'unsubscribe' && this.webSubscriptions.has(msg.sessionId)) return false;
     return this.writeCliFrame(ws, msg);
   }
 

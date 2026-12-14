@@ -626,6 +626,85 @@ describe('UTS CLI relay authorization', () => {
     }
   });
 
+  it('drops a stale unsubscribe that a new viewer overtakes during the lineage retry', async () => {
+    const { doInstance, mockCtx } = setup(databaseEnv());
+    const personalRow = { id: 'personal', parent: null, root: 'personal' };
+    const repeatStarted = Promise.withResolvers<void>();
+    const repeatFinish = Promise.withResolvers<{ rows: (typeof personalRow)[] }>();
+    let reads = 0;
+    const db = drizzle(async () => ({ rows: [] }));
+    vi.mocked(getWorkerDb).mockReturnValue(
+      Object.assign(db, {
+        execute: async () => {
+          reads += 1;
+          if (reads === 2) throw new Error('Connection terminated unexpectedly');
+          if (reads === 3) {
+            repeatStarted.resolve();
+            return repeatFinish.promise;
+          }
+          return { rows: [personalRow] };
+        },
+      }) as never
+    );
+    const verify = vi.spyOn(relayAuth, 'checkCliRelayGrant').mockResolvedValue({ ok: true });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    sessionAccessMocks.resolveAccessibleKiloSession.mockResolvedValue({
+      kiloSessionId: 'fixture-session',
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    const cli = createMockWs(['cli', 'uts-cli'], {
+      role: 'cli',
+      connectionId: 'personal',
+      kiloUserId: 'fixture-user',
+      sessions: [makeSession('personal')],
+      grant: {
+        sid: FIXTURE_SESSION,
+        kid: 'uts-token-fixture',
+        issuedAt: Math.floor(Date.now() / 1000),
+        expiresAt: Date.now() + 60_000,
+        personal: true,
+      },
+    });
+    mockCtx.addSocket(cli);
+    const firstViewer = addWebSocket(mockCtx, 'viewer-1');
+    const secondViewer = addWebSocket(mockCtx, 'viewer-2');
+    try {
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+      expect(allSent(cli)).toContainEqual({ type: 'subscribe', sessionId: 'personal' });
+
+      await doInstance.webSocketMessage(
+        firstViewer as never,
+        JSON.stringify({ type: 'unsubscribe', sessionId: 'personal' })
+      );
+      await repeatStarted.promise;
+      await doInstance.webSocketMessage(
+        secondViewer as never,
+        JSON.stringify({ type: 'subscribe', sessionId: 'personal' })
+      );
+      await flushAsync();
+
+      repeatFinish.resolve({ rows: [personalRow] });
+      await flushAsync();
+
+      const sent = allSent(cli).filter(message => message.sessionId === 'personal');
+      expect(sent.filter(message => message.type === 'subscribe')).toHaveLength(2);
+      expect(sent.filter(message => message.type === 'unsubscribe')).toEqual([]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ event: 'db_operation_retry', operation: 'relay_lineage_read' })
+      );
+    } finally {
+      warn.mockRestore();
+      verify.mockRestore();
+      sessionAccessMocks.resolveAccessibleKiloSession.mockReset();
+      vi.mocked(getWorkerDb).mockReset();
+    }
+  });
+
   it('routes a grandchild to its verified root and drops sends after an owner transfer', async () => {
     const { doInstance, mockCtx, ctx } = setup(databaseEnv());
     const db = drizzle(async () => ({ rows: [] }));

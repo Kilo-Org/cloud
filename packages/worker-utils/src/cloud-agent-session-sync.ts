@@ -41,6 +41,7 @@ export function encodeSessionTranscriptClaims(claims: SessionTranscriptClaims): 
 
 /** The untrusted claims header value as unknown JSON, or null when it is not base64url JSON. */
 export function decodeSessionTranscriptClaims(value: string): unknown {
+  if (value.length === 0 || value.length > 4096) return null;
   try {
     const base64 = value.replaceAll('-', '+').replaceAll('_', '/');
     const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '='));

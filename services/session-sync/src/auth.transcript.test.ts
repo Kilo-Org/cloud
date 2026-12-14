@@ -94,6 +94,21 @@ async function stsRequest(
   });
 }
 
+async function validStsToken(): Promise<string> {
+  return signToken(
+    signer,
+    serviceClaims({
+      issuer: STS_ISSUERS.production,
+      workload: 'session-ingest',
+      audience: STS_SESSION_SYNC_TRANSCRIPT_READ.audience,
+      scope: STS_SESSION_SYNC_TRANSCRIPT_READ.scope,
+    })
+  );
+}
+function rawTranscriptRequest(headers: Record<string, string>): Request {
+  return new Request(`https://session-sync.test/v1/sessions/${SESSION_ID}`, { headers });
+}
+
 async function legacyRequest(payload: SessionTranscriptClaims): Promise<Request> {
   const { sub, iat, exp, ...rest } = payload;
   const token = await new SignJWT(rest)
@@ -176,6 +191,54 @@ describe('authorizeTranscript', () => {
       userID: USER,
       tenant: { type: 'organization', id: ORGANIZATION },
     });
+  });
+
+  it('refuses claims whose session id is a lone surrogate instead of throwing', async () => {
+    const result = await authorizeTranscript(
+      await stsRequest(claims({ sessionID: 'ses_\ud800x' })),
+      env()
+    );
+    expect(result).toBeInstanceOf(Response);
+    if (result instanceof Response) expect(result.status).toBe(401);
+  });
+
+  it('refuses a claims header without a valid STS bearer instead of falling through', async () => {
+    const claimsHeader = encodeSessionTranscriptClaims(claims());
+    const headerCases: Record<string, string>[] = [
+      { [SESSION_TRANSCRIPT_CLAIMS_HEADER]: claimsHeader },
+      { authorization: 'Basic dXNlcjpwYXNz', [SESSION_TRANSCRIPT_CLAIMS_HEADER]: claimsHeader },
+      {
+        authorization: 'Bearer not-a-valid-sts-token',
+        [SESSION_TRANSCRIPT_CLAIMS_HEADER]: claimsHeader,
+      },
+    ];
+    for (const headers of headerCases) {
+      const result = await authorizeTranscript(rawTranscriptRequest(headers), env());
+      expect(result).toBeInstanceOf(Response);
+      if (result instanceof Response) expect(result.status).toBe(401);
+    }
+  });
+
+  it('refuses a valid STS bearer with a malformed claims header', async () => {
+    const token = await validStsToken();
+    const b64 = (text: string) =>
+      btoa(text).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+    for (const header of [
+      'not-base64url!!',
+      b64('not json'),
+      b64('{}'),
+      b64(JSON.stringify({ sub: USER })),
+    ]) {
+      const result = await authorizeTranscript(
+        rawTranscriptRequest({
+          authorization: `Bearer ${token}`,
+          [SESSION_TRANSCRIPT_CLAIMS_HEADER]: header,
+        }),
+        env()
+      );
+      expect(result).toBeInstanceOf(Response);
+      if (result instanceof Response) expect(result.status).toBe(401);
+    }
   });
 
   it('leaves a Bearer without the claims header to the human credential checks', async () => {

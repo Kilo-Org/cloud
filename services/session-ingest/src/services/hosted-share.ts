@@ -87,7 +87,6 @@ async function transcriptToken(
 ): Promise<TranscriptCredential | null> {
   const mode = senderAuth(env.TRANSCRIPT_AUTH);
   if (mode === null) return null;
-  const now = Math.floor(Date.now() / 1000);
   if (mode === 'sts') {
     if (!mintsTokens(env.STS)) return null;
     const read = await readStsToken(
@@ -101,6 +100,7 @@ async function transcriptToken(
     // A retryable STS outage and a denied mint both leave no credential: the caller answers its
     // existing `unavailable` share result and never falls back to the shared secret.
     if (read.kind !== 'token') return null;
+    const now = Math.floor(Date.now() / 1000);
     return {
       kind: 'sts',
       token: read.token,
@@ -121,6 +121,7 @@ async function transcriptToken(
     return null;
   }
   if (!secret) return null;
+  const now = Math.floor(Date.now() / 1000);
   const token = await new SignJWT({
     sessionID: identity.sessionId,
     ...(identity.organizationId ? { organizationID: identity.organizationId } : {}),

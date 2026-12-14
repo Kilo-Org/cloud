@@ -354,6 +354,72 @@ describe('hosted share transcript credential switch', () => {
     expect(claims.exp - claims.iat).toBe(60);
   });
 
+  it('propagates the organization identity in the STS claims header', async () => {
+    const organizationId = '00000000-0000-4000-8000-000000000001';
+    const { binding, headers } = sessionSyncBinding({ withLateBatch: false });
+
+    await expect(
+      readHostedSessionRevision(stsEnvWith(binding, issuingMint()), {
+        ...identity,
+        organizationId,
+      })
+    ).resolves.toBe(6);
+
+    const claims = decodeSessionTranscriptClaims(
+      headers[0]?.[SESSION_TRANSCRIPT_CLAIMS_HEADER] ?? ''
+    ) as SessionTranscriptClaims;
+    expect(claims.organizationID).toBe(organizationId);
+    expect(claims.sub).toBe(USER_ID);
+    expect(claims.sessionID).toBe(SESSION_ID);
+  });
+
+  it('sends the STS bearer and claims header on entities and blob subrequests', async () => {
+    const hash = 'e'.repeat(64);
+    const bytes = new Uint8Array([1, 2, 3]);
+    const fileMessage = entity('message', 'msg_file', 4, {
+      seq: 1,
+      message: {
+        id: 'msg_file',
+        type: 'user',
+        time: { created: 11 },
+        files: [{ mime: 'image/png', uri: `media:${hash}`, source: { type: 'inline' } }],
+      },
+    });
+    const asset = entity('asset', 'asset-file', 4, {
+      entity: { kind: 'message', id: 'msg_file' },
+      pointer: '/message/files/0',
+      reference: `media:${hash}`,
+      mime: 'image/png',
+      blob: { hash, bytes: bytes.byteLength },
+    });
+    const { binding, paths, headers } = sessionSyncBinding({
+      withLateBatch: false,
+      extraEntities: [fileMessage, asset],
+      blobs: { [`/v1/sessions/${SESSION_ID}/blobs/${hash}`]: bytes },
+    });
+
+    const read = await readHostedShareTranscript(stsEnvWith(binding, issuingMint()), {
+      ...identity,
+      ...publication,
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+
+    expect(read.kind).toBe('snapshot');
+    expect(paths).toContain(`/v1/sessions/${SESSION_ID}/entities`);
+    expect(paths).toContain(`/v1/sessions/${SESSION_ID}/blobs/${hash}`);
+    expect(headers.length).toBe(paths.length);
+    expect(headers.length).toBeGreaterThan(1);
+    for (const sent of headers) {
+      expect(sent.authorization).toBe('Bearer sts-token');
+      const claims = decodeSessionTranscriptClaims(
+        sent[SESSION_TRANSCRIPT_CLAIMS_HEADER] ?? ''
+      ) as SessionTranscriptClaims;
+      expect(claims.sessionID).toBe(SESSION_ID);
+      expect(claims.sub).toBe(USER_ID);
+    }
+  });
+
   it('answers the unavailable share result when STS is retryably unavailable', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const { binding, paths } = sessionSyncBinding({ withLateBatch: false });

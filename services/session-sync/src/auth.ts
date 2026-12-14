@@ -45,7 +45,7 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
-import { internalReceiver, SESSION_TRANSCRIPT_ROUTE } from './internal';
+import { internalReceiver, SESSION_TRANSCRIPT_ROUTE } from './internal-receiver';
 import {
   localSessionSyncPolicyQuery,
   readLocalSessionSyncPolicy,
@@ -901,9 +901,15 @@ function transcriptPrincipal(
 ) {
   const claims = transcriptClaims.safeParse(payload);
   const now = Math.floor(Date.now() / 1000);
+  let encodedSessionID: string;
+  try {
+    encodedSessionID = claims.success ? encodeURIComponent(claims.data.sessionID) : '';
+  } catch {
+    return invalidCredential('The session transcript credential is invalid or expired');
+  }
   if (
     !claims.success ||
-    encodeURIComponent(claims.data.sessionID) !== pathSession ||
+    encodedSessionID !== pathSession ||
     claims.data.env !== env.ENVIRONMENT ||
     claims.data.iat > now + AUTH_CLOCK_SKEW_SECONDS ||
     claims.data.exp - claims.data.iat > SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS ||
@@ -949,6 +955,8 @@ export async function authorizeTranscript(
   if (pathSession === undefined) return invalidCredential();
 
   if (!legacy) {
+    // Trust boundary: session-ingest is a trusted same-system workload granted `session-sync:transcript.read`, so its bearer must stay unlogged and never leave session-ingest.
+    // SessionSyncDO still enforces session creator/tenant ownership on the declared principal below.
     // A claims header without an STS bearer proves nothing: refuse it here instead of letting a
     // later credential check answer for a header it never reads.
     if (!authorization?.startsWith('Bearer ')) {

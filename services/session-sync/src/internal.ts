@@ -1,16 +1,7 @@
 import { getWorkerDb } from '@kilocode/db/client';
-import {
-  STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE,
-  STS_SESSION_SYNC_INTERNAL_CALL,
-  STS_SESSION_SYNC_SUMMARIES_READ,
-  STS_SESSION_SYNC_TRANSCRIPT_READ,
-} from '@kilocode/sts-contracts';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
-import {
-  createInternalServiceReceiver,
-  type InternalRouteContract,
-} from '@kilocode/worker-utils/internal-service-receiver';
+import type { InternalRouteContract } from '@kilocode/worker-utils/internal-service-receiver';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
 import {
   hostedDeleteRequestSchema,
@@ -24,6 +15,13 @@ import {
 } from '@kilocode/worker-utils/session-sync-internal-contract';
 import { Hono, type Context } from 'hono';
 
+import {
+  HOSTED_LIFECYCLE_ROUTE,
+  internalReceiver,
+  LOOKUP_ROUTE,
+  SUMMARIES_ROUTE,
+  USER_ERASE_ROUTE,
+} from './internal-receiver';
 import { jsonResponse } from './metrics';
 import {
   ERROR_STATUS,
@@ -51,76 +49,6 @@ type InternalRouteLabel =
   | 'summaries'
   | 'list'
   | 'lookup';
-
-/** `POST /internal/users/:userID/erase`, sent only by the web app's account deletion. */
-const USER_ERASE_ROUTE: InternalRouteContract = {
-  label: 'user_erase',
-  scope: STS_SESSION_SYNC_INTERNAL_CALL.scope,
-  workloads: ['web'],
-  legacyHeader: 'X-Internal-Secret',
-};
-
-/**
- * The Cloud Agent control plane owns hosted session creation, producer replacement and metadata.
- * The session-ingest Worker sends the deletion of a session it deletes through the durable
- * worktree-deletion journal and the user rename of a chat; it never creates or advances a hosted
- * session. The web app has no hosted lifecycle authority, so the scope admits two workloads.
- */
-const HOSTED_LIFECYCLE_ROUTE: InternalRouteContract = {
-  label: 'session_sync_hosted_lifecycle',
-  scope: STS_SESSION_SYNC_HOSTED_LIFECYCLE_WRITE.scope,
-  workloads: ['cloud-agent-next', 'session-ingest'],
-  legacyHeader: 'X-Internal-Secret',
-};
-
-/** The web app and the Cloud Agent control plane read the same compact summary index. */
-const SUMMARIES_ROUTE: InternalRouteContract = {
-  label: 'session_sync_summaries',
-  scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
-  workloads: ['web', 'cloud-agent-next'],
-  legacyHeader: 'X-Internal-Secret',
-};
-
-/**
- * The single-session lookup the session-ingest Worker uses to capture a frozen share's title and
- * to show a live share's current title. It is the only summaries-scope route it may call: the
- * tenant list stays closed to it, so it names no tenant on the wire.
- */
-const LOOKUP_ROUTE: InternalRouteContract = {
-  label: 'session_sync_lookup',
-  scope: STS_SESSION_SYNC_SUMMARIES_READ.scope,
-  workloads: ['web', 'cloud-agent-next', 'session-ingest'],
-  legacyHeader: 'X-Internal-Secret',
-};
-
-/**
- * Session Ingest's public-share transcript reads (`GET /v1/sessions/:id[/entities|/blobs/:hash]`,
- * admitted in `src/auth.ts` beside its claims check). It rides on this receiver's STS verifier
- * and metadata, not on an `/internal` route: the route table records its scope and its one
- * workload, and `authorizeTranscript` runs the claims bounds after `admitSts` returns.
- */
-export const SESSION_TRANSCRIPT_ROUTE: InternalRouteContract = {
-  label: 'session_sync_transcript',
-  scope: STS_SESSION_SYNC_TRANSCRIPT_READ.scope,
-  workloads: ['session-ingest'],
-};
-
-/**
- * The internal routes are their own protected resource, `<origin>/internal`: the origin root's
- * metadata names the UTS user resource (src/auth.ts).
- */
-export const internalReceiver = createInternalServiceReceiver({
-  receiver: 'session-sync',
-  audience: STS_SESSION_SYNC_INTERNAL_CALL.audience,
-  routes: [
-    USER_ERASE_ROUTE,
-    HOSTED_LIFECYCLE_ROUTE,
-    SUMMARIES_ROUTE,
-    LOOKUP_ROUTE,
-    SESSION_TRANSCRIPT_ROUTE,
-  ],
-  resourcePath: '/internal',
-});
 
 /**
  * The live organization check every internal route applies after STS admits the workload. Postgres

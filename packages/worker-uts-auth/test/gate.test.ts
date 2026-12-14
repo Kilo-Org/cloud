@@ -218,7 +218,7 @@ describe('legacyAccept', () => {
         [READ]: { allowedClients: [FIXTURE_CLIENT], delegable: true },
       }),
     });
-    const decide = (token: string | null, environment: string) =>
+    const decide = (token: string | null, environment: string | undefined) =>
       gate.decide(token, { environment, feed: fixture.feed }, 'read', () => {});
     return { fixture, decide };
   }
@@ -236,6 +236,17 @@ describe('legacyAccept', () => {
   it('sends a legacy bearer to the legacy path in development', async () => {
     const { decide } = await denyProductionSetup();
     expect(await decide(LEGACY_TOKEN, 'development')).toEqual({ kind: 'legacy' });
+  });
+
+  it('refuses a legacy bearer with a challenged 401 and no resource metadata for an unknown environment', async () => {
+    const { decide } = await denyProductionSetup();
+    for (const environment of [undefined, 'staging']) {
+      const refused = await refusal(decide(LEGACY_TOKEN, environment));
+      expect([refused.status, refused.reason]).toEqual([401, 'legacy_not_accepted']);
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+      expect(refused.headers.get('www-authenticate')).toBe('Bearer error="invalid_token"');
+      expect(refused.headers.get('www-authenticate')).not.toContain('resource_metadata');
+    }
   });
 
   it('keeps a missing bearer on the legacy path in production', async () => {

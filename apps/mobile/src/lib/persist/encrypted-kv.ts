@@ -389,6 +389,18 @@ function isEnvironmentSignal(error: unknown): boolean {
   return carriesSignal(error, ENVIRONMENT_SIGNALS);
 }
 
+/**
+ * Whether a store failure is a device storage limit (full disk, read-only
+ * file, denied permission, unopenable path) rather than a defect. Callers
+ * that report per-operation failures (drafts) demote these to a breadcrumb:
+ * the limit repeats on every retry until space frees, so filing an event per
+ * attempt is a write storm naming no new defect. The open/recovery path keeps
+ * using {@link isEnvironmentSignal} directly with the same signals.
+ */
+export function isStorageEnvironmentError(error: unknown): boolean {
+  return isEnvironmentSignal(error);
+}
+
 function probeSchema(db: KVDatabase): void {
   // A wrong key or a corrupt file makes this throw (DEC-01 step 3).
   db.get(sql`SELECT count(*) FROM sqlite_master`);

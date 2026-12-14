@@ -308,6 +308,27 @@ const HANDLED_FORBIDDEN_PROCEDURES: ReadonlySet<string> = new Set([
  */
 const SUPPORT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
 
+const PRECONDITION_FAILED_STATUS = 412;
+
+/**
+ * The procedures whose `PRECONDITION_FAILED` (412) a screen already renders
+ * as the answer, so filing it would name no defect:
+ * - `githubPrReview.listInbox` / `githubPrReview.getPullRequest`: the PR
+ *   inbox and review screens present the precondition failure (the provider
+ *   connection or repository state no longer meets the call's precondition)
+ *   in their own copy.
+ * - `securityAgent.triggerSync` (and its organization twin): the security
+ *   screens render a refused sync as their inline state.
+ * Any unlisted 412, or a 412 whose tRPC code is not `PRECONDITION_FAILED`,
+ * stays reported.
+ */
+const HANDLED_PRECONDITION_FAILED_PROCEDURES: ReadonlySet<string> = new Set([
+  'githubPrReview.listInbox',
+  'githubPrReview.getPullRequest',
+  'securityAgent.triggerSync',
+  'organizations.securityAgent.triggerSync',
+]);
+
 /**
  * True when a status is an expected answer: one of
  * {@link EXPECTED_HTTP_STATUSES}, a 403 with no tRPC error code, a
@@ -325,6 +346,14 @@ const SUPPORT_LOOKUP_FAILED_REASON = 'support_grant_lookup_failed';
  */
 function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
   if (EXPECTED_HTTP_STATUSES.has(status)) {
+    return true;
+  }
+  if (
+    status === PRECONDITION_FAILED_STATUS &&
+    trpc.code === 'PRECONDITION_FAILED' &&
+    trpc.path !== undefined &&
+    HANDLED_PRECONDITION_FAILED_PROCEDURES.has(trpc.path)
+  ) {
     return true;
   }
   if (status !== FORBIDDEN_STATUS) {

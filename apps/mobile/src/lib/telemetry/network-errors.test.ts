@@ -1182,6 +1182,76 @@ describe('createNetworkErrorFetch status policy', () => {
     ]);
   });
 
+  it.each([
+    'githubPrReview.listInbox',
+    'githubPrReview.getPullRequest',
+    'securityAgent.triggerSync',
+    'organizations.securityAgent.triggerSync',
+  ])('records a rendered PRECONDITION_FAILED on %s as a breadcrumb', async procedure => {
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'precondition failed',
+            code: -32_012,
+            data: { code: 'PRECONDITION_FAILED', httpStatus: 412, path: procedure },
+          },
+        },
+        { status: 412 }
+      )
+    );
+
+    expect(events).toHaveLength(0);
+    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+      `POST /api/trpc/${procedure} -> 412`,
+    ]);
+  });
+
+  it('still reports a 412 PRECONDITION_FAILED from an unlisted procedure', async () => {
+    const procedure = 'user.getMe';
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'precondition failed',
+            code: -32_012,
+            data: { code: 'PRECONDITION_FAILED', httpStatus: 412, path: procedure },
+          },
+        },
+        { status: 412 }
+      )
+    );
+
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.412'],
+    ]);
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
+  it('still reports a 412 without the PRECONDITION_FAILED code on a listed procedure', async () => {
+    const procedure = 'githubPrReview.listInbox';
+    await respond(
+      `https://example.com/api/trpc/${procedure}`,
+      Response.json(
+        {
+          error: {
+            message: 'boom',
+            code: -32_603,
+            data: { code: 'INTERNAL_SERVER_ERROR', httpStatus: 412, path: procedure },
+          },
+        },
+        { status: 412 }
+      )
+    );
+
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['network-error', 'trpc', procedure, 'http.412'],
+    ]);
+    expect(breadcrumbs).toHaveLength(0);
+  });
+
   it('still reports a 500 from a procedure whose FORBIDDEN is rendered', async () => {
     const procedure = 'organizations.reviewAgent.toggleReviewAgent';
     await respond(

@@ -2243,6 +2243,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy demotion revocation; granted to web in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
+    'kiloclaw:platform.status.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'kiloclaw:platform.gateway-token.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'kiloclaw:platform.gmail-history.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'kiloclaw:platform.gmail-oidc.read': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'kiloclaw:platform.inbound-email.deliver': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'kiloclaw:platform.lifecycle.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
+    'web:kiloclaw.billing-side-effects.write': 'T3-I1 INTERNAL_API_SECRET dual-accept cutover',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {

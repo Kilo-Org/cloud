@@ -518,6 +518,26 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     expect(JSON.stringify(events)).not.toContain('private-');
   });
 
+  it('does not carry a value-less RPC method into a later built-in handler error', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_tag_sequence');
+    await expect(async () => await stub.rpcRejectsUndefined()).rejects.toThrow('undefined');
+    await captured(1);
+    expect(events[0]?.tags?.rpcMethod).toBe('rpcRejectsUndefined');
+
+    // The same instance keeps no method tag after that invocation ends.
+    await expect(async () => await stub.fetch('https://probe.test/helper-failure')).rejects.toThrow(
+      'private-fetch-helper-failure'
+    );
+    await captured(2);
+    expect(events[1]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_tag_sequence',
+      errorClass: 'Error',
+    });
+    expect(events[1]?.tags).not.toHaveProperty('rpcMethod');
+    expect(events[1]?.fingerprint).toEqual(['{{ default }}', 'Error']);
+  });
+
   it('leaves constructors, synchronous returns, errors, and transport untouched without a DSN', async () => {
     const stub = probes.SENTRY_DISABLED_PROBE.getByName('private-owner:workspace_disabled');
     expect(await stub.snapshot()).toMatchObject({

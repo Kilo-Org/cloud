@@ -511,6 +511,9 @@ export const SENTRY_ERROR_OPTIONS = {
     cookies: false,
     httpHeaders: false,
     httpBodies: [] as HttpBodyCollectionTarget[],
+    // A stream ticket or a tRPC input can sit in a query value, and the SDK
+    // filters every value only for the keys an allowlist names.
+    urlQueryParams: { allow: [] as string[] },
     genAI: { inputs: false, outputs: false },
     databaseQueryData: false,
     graphQL: { document: false, variables: false },

@@ -439,7 +439,17 @@ describe('Cloud Agent Worker SDK capture', () => {
     ).rejects.toThrow('private-prompt-and-token');
     await Promise.all(pending);
     expect(events).toHaveLength(1);
-    expect(options.dataCollection?.userInfo).toBe(false);
+    expect(options.dataCollection).toEqual({
+      userInfo: false,
+      cookies: false,
+      httpHeaders: false,
+      httpBodies: [],
+      urlQueryParams: { allow: [] },
+      genAI: { inputs: false, outputs: false },
+      databaseQueryData: false,
+      graphQL: { document: false, variables: false },
+      queues: false,
+    });
     expect(events[0]).not.toHaveProperty('user');
     expect(events[0]?.tags).not.toHaveProperty('orgId');
     expect(events[0]?.release).toBe('worker-version');

@@ -112,9 +112,7 @@ test('runHttpOperatorLoop rejects stalled cursors and preserves progress on fail
   const oidcServer = await startJsonServer(() => ({ body: { value: 'oidc-jwt' } }));
   const stsServer = await startJsonServer(() => ({
     body: {
-      tokens: [
-        { status: 'issued', audience: 'web', scope: 'web:operator.read', token: 'sts-jwt' },
-      ],
+      tokens: [{ status: 'issued', audience: 'web', scope: 'web:operator.read', token: 'sts-jwt' }],
     },
   }));
   let call = 0;

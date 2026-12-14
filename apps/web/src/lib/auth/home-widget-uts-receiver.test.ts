@@ -124,16 +124,20 @@ describe('UTS Home widget receipt', () => {
     });
 
     verifyAs({ amr: ['sso'] }, organizationId);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject({
-      userId,
-      organizationId,
-    });
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId,
+      }
+    );
 
     verifyAs({ amr: ['sso'], sso_org: 'org-bound' }, organizationId);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject({
-      userId,
-      organizationId,
-    });
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId,
+      }
+    );
   });
 
   it('denies an SSO-required organization when the token signed in through a foreign WorkOS org', async () => {
@@ -167,16 +171,20 @@ describe('UTS Home widget receipt', () => {
     });
 
     verifyAs({ org: undefined, amr: ['sso'] }, null);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject({
-      userId,
-      organizationId: null,
-    });
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId: null,
+      }
+    );
 
     verifyAs({ org: undefined, amr: ['sso'], sso_org: 'org-bound' }, null);
-    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject({
-      userId,
-      organizationId: null,
-    });
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId: null,
+      }
+    );
   });
 
   it('denies a personal widget for an SSO-required domain with a foreign WorkOS org', async () => {

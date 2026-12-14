@@ -114,8 +114,7 @@ export async function authenticateUtsHomeWidget(
       sso.status === 'misconfigured' ||
       (sso.status === 'required' &&
         (!amrSatisfiesSso(parsed.data.amr) ||
-          (parsed.data.sso_org !== undefined &&
-            parsed.data.sso_org !== sso.workosOrganizationId)))
+          (parsed.data.sso_org !== undefined && parsed.data.sso_org !== sso.workosOrganizationId)))
     ) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }

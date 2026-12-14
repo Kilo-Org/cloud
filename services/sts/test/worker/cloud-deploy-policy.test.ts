@@ -21,6 +21,8 @@ const DEPLOY_O11Y = 'Kilo-Org/cloud/.github/workflows/deploy-o11y.yml@refs/heads
 const DEPLOY_STS = 'Kilo-Org/cloud/.github/workflows/deploy-sts.yml@refs/heads/main';
 const DEPLOY_UTS = 'Kilo-Org/cloud/.github/workflows/deploy-uts.yml@refs/heads/main';
 const DEPLOY_UTS_FEED = 'Kilo-Org/cloud/.github/workflows/deploy-uts-feed.yml@refs/heads/main';
+const DEPLOY_AUDIT_RELAY =
+  'Kilo-Org/cloud/.github/workflows/deploy-audit-relay.yml@refs/heads/main';
 const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
 const KILOAPPS_ZONE = '9f7103cbcadbe93a052c120f231e8507';
 const SCRIPTS = 'e086da7e2179491d91ee5f35b3ca210a';
@@ -162,7 +164,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     expect(production).toMatchObject({
       maxActive: 2,
       maxPerHour: 12,
-      maxPerRun: 40,
+      maxPerRun: 39,
       ttlSeconds: 3600,
     });
   });
@@ -278,7 +280,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   );
 
-  it('registers sts, uts and uts-feed dedicated identities, one script tag each', () => {
+  it('registers sts, uts, uts-feed and audit-relay dedicated identities, one script tag each', () => {
     // uts and uts-feed deploy from these policies today; ci-deploy-sts is staged for the Phase 2
     // cutover and already registered so the switch is a workflow-only follow-up.
     const dedicated = [
@@ -308,6 +310,15 @@ describe('Kilo-Org/cloud deploy policies', () => {
         permissionSet: 'cloud-uts-feed-deploy',
         queues: false,
       },
+      {
+        workload: 'ci-deploy-audit-relay',
+        workflow: DEPLOY_AUDIT_RELAY,
+        script: 'audit-relay',
+        tag: '154c59e51d944e0bbd17e07a3eb5e334',
+        permissionSet: 'cloud-audit-relay-deploy',
+        queues: true,
+        r2: true,
+      },
     ] as const;
     const callers = [
       'Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main',
@@ -316,6 +327,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ];
     for (const entry of dedicated) {
       const { workload, workflow, script, tag, permissionSet, queues } = entry;
+      const r2 = 'r2' in entry ? entry.r2 : false;
       const ttlSeconds = 'ttlSeconds' in entry ? entry.ttlSeconds : 3600;
       const maxActive = 'maxActive' in entry ? entry.maxActive : 1;
       const maxPerHour = 12;
@@ -344,20 +356,13 @@ describe('Kilo-Org/cloud deploy policies', () => {
       for (const other of ['sts', 'uts', 'uts-feed', 'o11y', 'audit-relay']) {
         if (other !== script) expect(grant.scriptTags?.[other]).toBeUndefined();
       }
-      expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual(
-        queues
-          ? [
-              ['Workers Scripts Write', 'account'],
-              ['Workers Routes Write', 'zone'],
-              ['Zone Read', 'zone'],
-              ['Queues Write', 'account'],
-            ]
-          : [
-              ['Workers Scripts Write', 'account'],
-              ['Workers Routes Write', 'zone'],
-              ['Zone Read', 'zone'],
-            ]
-      );
+      expect(grant.permissionGroups.map(group => [group.name, group.scope])).toEqual([
+        ['Workers Scripts Write', 'account'],
+        ['Workers Routes Write', 'zone'],
+        ['Zone Read', 'zone'],
+        ...(queues ? [['Queues Write', 'account'] as const] : []),
+        ...(r2 ? [['Workers R2 Storage Write', 'account'] as const] : []),
+      ]);
       // The mint replaces the account-wide script group with the per-Worker group on this tag.
       const policies = deployTokenPolicies(ACCOUNT, grant, {
         scriptTags: [tag],
@@ -453,10 +458,10 @@ dynamic:
     );
   });
 
-  it('refuses the shared deploy identity a scoped token for sts, uts or uts-feed', () => {
+  it('refuses the shared deploy identity a scoped token for sts, uts, uts-feed or audit-relay', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');
-    for (const script of ['sts', 'uts', 'uts-feed']) {
+    for (const script of ['sts', 'uts', 'uts-feed', 'audit-relay']) {
       expect(shared.intendedScripts).not.toContain(script);
       expect(Object.hasOwn(shared.scriptTags ?? {}, script)).toBe(false);
       expect(shared.scriptTags?.[script]).toBeUndefined();
@@ -479,6 +484,7 @@ dynamic:
       DEPLOY_STS,
       DEPLOY_UTS,
       DEPLOY_UTS_FEED,
+      DEPLOY_AUDIT_RELAY,
       RUNTIME_PUBLISH,
     ]);
   });

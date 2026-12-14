@@ -43,15 +43,15 @@ dynamic:
     # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
     # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
     # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
-    # account-wide Workers Scripts Write group; sts, uts and uts-feed deploy through their own
-    # workflows and policies (ci-deploy-sts.yaml, ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml) so
+    # account-wide Workers Scripts Write group; sts, uts, uts-feed and audit-relay deploy through
+    # their own workflows and policies (ci-deploy-sts.yaml, ci-deploy-uts.yaml,
+    # ci-deploy-uts-feed.yaml, ci-deploy-audit-relay.yaml) so
     # their tokens are scoped to one script tag and no job here can ask for them. STS rollback floor:
     # never pin sts to a version created before 2026-12-09T20:07:00Z (the first release that
     # bundled ci-deploy-sts.yaml); deploy-sts.yml enforces that floor on every pin.
     # scripts/deployment-workflows.test.mjs holds these names plus the dedicated policies' to the
     # services/*/wrangler.jsonc ones it discovers.
     intendedScripts:
-      - audit-relay
       - auto-routing
       - auto-routing-benchmark
       - cloud-agent-next
@@ -90,7 +90,6 @@ dynamic:
     # account-wide Workers Scripts Write. A Worker missing here, or a name outside this mapping,
     # is refused rather than minted account-wide.
     scriptTags:
-      audit-relay: '154c59e51d944e0bbd17e07a3eb5e334'
       auto-routing: 'b1c7fc7e1dc64dbbbf775550bef6a86b'
       auto-routing-benchmark: '0f8732bb28094ecd8b00b54b852c230a'
       cloud-agent-next: 'c9d11be997b14c28934f5ba5161bfa96'
@@ -140,4 +139,4 @@ dynamic:
     ttlSeconds: 3600
     maxActive: 2
     maxPerHour: 12
-    maxPerRun: 40
+    maxPerRun: 39

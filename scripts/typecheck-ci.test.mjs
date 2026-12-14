@@ -294,6 +294,7 @@ const UNCACHED_INSTALL_JOBS = new Set([
   'deploy-sts.yml:deploy',
   'deploy-uts.yml:deploy',
   'deploy-uts-feed.yml:deploy',
+  'deploy-audit-relay.yml:deploy',
   // The UTS migration launcher runs these trees with the identity store's admin
   // login, so no shared cache another workflow can write feeds them.
   'uts-production-migrations.yml:build',

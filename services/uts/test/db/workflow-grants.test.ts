@@ -379,6 +379,58 @@ describe('uts.mint_workflow_token', () => {
     expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
   });
 
+  it('recovers the creation-session SSO proof for an org-bound grant stored before the proof columns', async () => {
+    const org = randomUUID();
+    const accountId = await insertAccount(owner);
+    authorityFixture.member(accountId, org, 'member');
+    const workosOrganization = `org_${randomUUID()}`;
+    const connectionId = `conn_${randomUUID()}`;
+    const connection = authorityFixture.connection(org, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.policy(org, 'required');
+    const session = await sessionFor(accountId);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+      [session.sessionId, connectionId, workosOrganization, connection.selectedSsoActivation]
+    );
+    const created = await grants.create({
+      environment,
+      handleHash: sha256(session.handle),
+      assertion: assertion(),
+      purpose: 'code-review',
+      requestingWorkload: 'web',
+      scopes: [SCOPE],
+      orgId: org,
+    });
+    if (created.outcome !== 'created') throw new Error(`legacy consent: ${created.outcome}`);
+    const grantId = created.grantId;
+    // The row predates the proof columns: its consent carried the proof, but the row stores none.
+    await owner.query(
+      'UPDATE uts.workflow_grants SET sso_connection_id = NULL, sso_organization_id = NULL WHERE id = $1',
+      [grantId]
+    );
+
+    expect((await mint(accountId, grantId)).outcome).toBe('issued');
+    const recovered = await owner.query(
+      'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(recovered.rows[0]).toEqual({
+      sso_connection_id: connectionId,
+      sso_organization_id: workosOrganization,
+    });
+
+    // A rotated connection still refuses: the recovered proof is compared with the live authority.
+    authorityFixture.replaceConnection(org, `conn_${randomUUID()}`);
+    await owner.query(
+      'UPDATE uts.workflow_grants SET sso_connection_id = NULL, sso_organization_id = NULL WHERE id = $1',
+      [grantId]
+    );
+    expect((await mint(accountId, grantId)).outcome).toBe('membership_denied');
+  });
+
   it('retries safely when subject-wide operations hold the subject lock', async () => {
     const accountId = await member();
     const grantId = await liveGrant(accountId);

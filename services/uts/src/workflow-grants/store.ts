@@ -5,7 +5,7 @@ import {
   type UtsOrgRole,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, sql, type Column, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, sql, type Column, type SQL } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
 import { acceptClientAssertion, lockWebSessionForWrite } from '../bff/session-queries';
@@ -20,6 +20,7 @@ import {
   accounts,
   auditEvents,
   authorityHolds,
+  browserSessions,
   retiredWorkflowMigrations,
   revocations,
   workflowGrants,
@@ -491,6 +492,50 @@ async function grantProvenance(
   return created.source === 'server_migration' ? 'server_migration' : 'browser';
 }
 
+type WorkflowGrantSsoProof = { connection: string; organization: string };
+
+/**
+ * The SSO proof the browser session that consented this grant carried. The proof columns were
+ * added after some org-bound grants existed, so those rows store NULL even though their consent
+ * was admitted under the organization's SSO requirement. The creation audit event names the
+ * session; its proof is the fact the mint compares with the organization's live authority.
+ * The session need not be live: its proof is historical, and the live comparison decides.
+ */
+async function creationSessionSsoProof(
+  tx: UtsDb,
+  grant: { grantId: string; accountId: string; createdAt: string }
+): Promise<WorkflowGrantSsoProof | null> {
+  const [created] = await tx
+    .select({
+      sessionId: sql<string | null>`${auditEvents.event} -> 'data' -> 'attributes' ->> 'sessionId'`,
+    })
+    .from(auditEvents)
+    .where(
+      and(
+        sql`${auditEvents.createdAt} between ${grant.createdAt}::timestamptz - interval '1 minute'
+          and ${grant.createdAt}::timestamptz + interval '1 minute'`,
+        eq(auditEvents.eventType, 'ai.kilo.uts.workflow_grant.created'),
+        eq(auditEvents.accountId, grant.accountId),
+        sql`${auditEvents.event} -> 'data' -> 'attributes' ->> 'grantId' = ${grant.grantId}`
+      )
+    )
+    .limit(1);
+  if (!created?.sessionId) return null;
+  const [session] = await tx
+    .select({
+      connection: browserSessions.ssoConnectionId,
+      organization: browserSessions.ssoOrganizationId,
+    })
+    .from(browserSessions)
+    .where(
+      and(eq(browserSessions.id, created.sessionId), eq(browserSessions.accountId, grant.accountId))
+    )
+    .limit(1);
+  return session?.connection && session.organization
+    ? { connection: session.connection, organization: session.organization }
+    : null;
+}
+
 type BitbucketRevocation = { environment: UtsEnvironment; grantId: string; organizationId: string };
 
 async function revokeBitbucketGrant(tx: UtsDb, input: BitbucketRevocation, codeReview: boolean) {
@@ -685,6 +730,7 @@ export function identityStoreWorkflowGrants(
                   scopes: workflowGrants.allowedScopes,
                   ssoConnectionId: workflowGrants.ssoConnectionId,
                   ssoOrganizationId: workflowGrants.ssoOrganizationId,
+                  createdAt: workflowGrants.createdAt,
                   grantStatus: workflowGrants.status,
                   accountStatus: accounts.status,
                   notRevoked: subjectNotRevoked(workflowGrants.createdAt),
@@ -708,6 +754,41 @@ export function identityStoreWorkflowGrants(
           !workloadName.test(workload)
         )
           invalidInput();
+        // The proof columns postdate some org-bound grants: their consent was admitted under the
+        // organization's SSO requirement, but the row stores no proof. Recover it from the
+        // creation session once, persist it, and let the same live comparison decide.
+        const proof = {
+          connection: grant?.ssoConnectionId ?? null,
+          organization: grant?.ssoOrganizationId ?? null,
+        };
+        if (
+          grant !== undefined &&
+          grant.orgId !== null &&
+          (proof.connection === null || proof.organization === null)
+        ) {
+          const recovered = await creationSessionSsoProof(tx, {
+            grantId,
+            accountId: grant.accountId,
+            createdAt: grant.createdAt,
+          });
+          if (recovered !== null) {
+            await tx
+              .update(workflowGrants)
+              .set({
+                ssoConnectionId: recovered.connection,
+                ssoOrganizationId: recovered.organization,
+              })
+              .where(
+                and(
+                  eq(workflowGrants.id, grantId),
+                  isNull(workflowGrants.ssoConnectionId),
+                  isNull(workflowGrants.ssoOrganizationId)
+                )
+              );
+            proof.connection = recovered.connection;
+            proof.organization = recovered.organization;
+          }
+        }
         const outcome =
           grant === undefined
             ? 'grant_inactive'
@@ -723,10 +804,7 @@ export function identityStoreWorkflowGrants(
                       ? 'purpose_not_allowed'
                       : grant.orgId !== null &&
                           (!orgAuthorityIsMember(authority) ||
-                            !selectedOrgAuthorityIsCurrent(authority, {
-                              connection: grant.ssoConnectionId,
-                              organization: grant.ssoOrganizationId,
-                            }) ||
+                            !selectedOrgAuthorityIsCurrent(authority, proof) ||
                             !allowsScopes([scope], orgAuthorityRole(authority)))
                         ? 'membership_denied'
                         : 'issued';

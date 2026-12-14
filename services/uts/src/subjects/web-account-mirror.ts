@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type {
-  AccountImportAnswer,
-  UtsEnvironment,
-  WebMirrorImportRequest,
+import {
+  OrgRoleSchema,
+  type AccountImportAnswer,
+  type UtsEnvironment,
+  type WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
 import { and, eq, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -94,26 +95,54 @@ function methodKey(provider: string, subject: string) {
   return `${provider}\0${subject}`;
 }
 
-function snapshotHash(request: WebMirrorImportRequest) {
+function snapshotHash(request: WebMirrorImportRequest, previousHash?: Buffer): Buffer | undefined {
+  const digest = (state: unknown[]) => createHash('sha256').update(JSON.stringify(state)).digest();
+  const matches = (hash: Buffer) => previousHash === undefined || previousHash.equals(hash);
+  if (request.status === 'deleted') {
+    const hash = digest([request.status]);
+    return matches(hash) ? hash : undefined;
+  }
   // Assertion state and display names change outside the Web credential revision.
-  const state =
-    request.status === 'deleted'
-      ? [request.status]
-      : [
-          request.status,
-          request.primary_email,
-          request.passkeys.length === 0 ? null : request.rp_id,
-          request.sso_authority,
-          request.verified_identities
-            .map(({ continuity: _proof, ...identity }) => JSON.stringify(identity))
-            .sort(),
-          request.passkeys
-            .map(({ sign_count: _counter, backed_up: _backup, name: _name, ...key }) =>
-              JSON.stringify(key)
-            )
-            .sort(),
-        ];
-  return createHash('sha256').update(JSON.stringify(state)).digest();
+  const identities = request.verified_identities
+    .map(({ continuity: _proof, ...identity }) => JSON.stringify(identity))
+    .sort();
+  const passkeys = request.passkeys
+    .map(({ sign_count: _counter, backed_up: _backup, name: _name, ...key }) => JSON.stringify(key))
+    .sort();
+  const hashOf = (sso: LiveSnapshot['sso_authority']) =>
+    digest([
+      request.status,
+      request.primary_email,
+      passkeys.length === 0 ? null : request.rp_id,
+      sso,
+      identities,
+      passkeys,
+    ]);
+  if (request.sso_authority === null) {
+    const hash = hashOf(null);
+    return matches(hash) ? hash : undefined;
+  }
+  const { app_organization_id, workos_organization_id, workos_connection_id, role } =
+    request.sso_authority;
+  // Preserve the historical wire key order and keep a matching receipt byte-for-byte, so a replay
+  // cannot rewrite a legacy receipt into one a legacy reader rejects after rollback.
+  const ids = { app_organization_id, workos_organization_id, workos_connection_id };
+  if (role !== undefined) {
+    const legacy = hashOf({ ...ids, role });
+    if (matches(legacy)) return legacy;
+  }
+  const roleFree = hashOf(ids);
+  if (matches(roleFree)) return roleFree;
+  // A role change does not advance the credential revision. Only the role can differ from the
+  // historical receipt, regardless of which wire format the retry uses.
+  if (
+    previousHash !== undefined &&
+    OrgRoleSchema.options.some(
+      candidate => candidate !== role && previousHash.equals(hashOf({ ...ids, role: candidate }))
+    )
+  )
+    return previousHash;
+  return undefined;
 }
 
 /**
@@ -208,9 +237,9 @@ export async function reconcileWebAccount(
           feedEntries: snapshot.previousFeedEntries,
         };
   if (previous && BigInt(previous.sourceVersion) > BigInt(version)) return stale;
-  const hash = snapshotHash(request);
   const replay = previous?.sourceVersion === version ? previous : undefined;
-  if (replay && !replay.snapshotHash.equals(hash)) return conflict;
+  const hash = snapshotHash(request, replay?.snapshotHash);
+  if (hash === undefined) return conflict;
   if (previous?.deleted && request.status !== 'deleted') return deleted;
 
   const tombstones = snapshot.tombstones;

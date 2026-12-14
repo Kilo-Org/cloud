@@ -171,7 +171,7 @@ export async function POST(request: NextRequest): Promise<Response> {
         : null;
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
     const browserState = reauth
-      ? ({ status: 'signed_out' } as const)
+      ? ({ status: 'signed_out', retirement: 'none' } as const)
       : await getBrowserSessionState();
     if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
     if (browserState.status === 'refused') return refused(403, 'browser_session_refused');
@@ -213,7 +213,9 @@ export async function POST(request: NextRequest): Promise<Response> {
           : null;
     if (
       authority.family === 'uts' &&
-      (prior === null || browserState.status !== 'ended' || browserState.retirement !== 'pending')
+      (prior === null ||
+        browserState.status !== 'signed_out' ||
+        browserState.retirement !== 'pending')
     )
       return refused(409, 'browser_session_ended');
     if (
@@ -267,7 +269,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
     if (
       prior !== null &&
-      browserState.status === 'ended' &&
+      browserState.status === 'signed_out' &&
       browserState.retirement === 'pending'
     ) {
       if (

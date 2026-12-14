@@ -11,7 +11,10 @@ import {
   PLAY_INTEGRITY_PROJECT_NUMBER,
 } from '@/lib/config';
 import { ATTEST_KEY_ID_KEY } from '@/lib/storage-keys';
-import { reportAppAttestFailure } from '@/lib/telemetry/app-attest-events';
+import {
+  recordAppAttestRecoveryBreadcrumb,
+  reportAppAttestFailure,
+} from '@/lib/telemetry/app-attest-events';
 
 /** Must match `DEV_SENTINEL_PAYLOAD` in the web admission module. */
 export const DEV_SENTINEL_PAYLOAD = 'native-admission-dev-sentinel';
@@ -103,6 +106,10 @@ function isInvalidKeyError(error: unknown): boolean {
 
 const invalidInputErrorSchema = z.object({ code: z.literal('ERR_APP_INTEGRITY_INVALID_INPUT') });
 
+function isInvalidInputError(error: unknown): boolean {
+  return invalidInputErrorSchema.safeParse(error).success;
+}
+
 /**
  * Run one native App Attest call, reporting a genuine rejection before it
  * propagates. The rejection is unchanged for the caller.
@@ -132,8 +139,11 @@ async function callNativeStep<T>(
  * once, so the device is not stuck asserting against a key that is gone.
  *
  * Treat `invalidInput` on a stored-key assertion the same way: the bridge
- * hashes every challenge to 32 bytes, so retry with a fresh key once. Keep
- * reporting `invalidInput` to distinguish it from expected `invalidKey`.
+ * hashes every challenge to 32 bytes, so retry with a fresh key once. Both
+ * recoverable codes leave a breadcrumb naming the native code, so a recovered
+ * key rotation is visible on the next event's trail without opening an
+ * `App Attest failure` issue the fresh-key retry already repaired. When the
+ * fresh-key retry itself fails, its own step files the event.
  */
 async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
   const storedKeyId = await SecureStore.getItemAsync(ATTEST_KEY_ID_KEY);
@@ -148,12 +158,11 @@ async function getAppleAdmission(challenge: string): Promise<AdmissionPayload> {
         keyId: storedKeyId,
       };
     } catch (error) {
-      if (!isInvalidKeyError(error)) {
+      if (!isInvalidKeyError(error) && !isInvalidInputError(error)) {
         reportAppAttestFailure('generateAssertion', error);
-        if (!invalidInputErrorSchema.safeParse(error).success) {
-          throw error;
-        }
+        throw error;
       }
+      recordAppAttestRecoveryBreadcrumb('generateAssertion', error);
       await SecureStore.deleteItemAsync(ATTEST_KEY_ID_KEY);
     }
   }

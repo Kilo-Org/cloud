@@ -38,13 +38,7 @@
     "http_ip_id_null_pct": 2.1537245318692199,
     "vercel_ip_city_id_null_pct": 11.0145777716373111,
     "vercel_ip_country_id_null_pct": 0.06156852737504506404,
-    "ja4_digest_id_null_pct": 0.05821946988969436006,
-    "system_prompt_length_null_pct": 0.07386562185549379328,
-    "max_tokens_null_pct": 1.6336875961245095,
-    "system_prompt_length_avg": 40877.858618947705,
-    "system_prompt_length_min": 0,
-    "system_prompt_length_max": 3729845,
-    "max_tokens_avg": 32240.355089993046
+    "ja4_digest_id_null_pct": 0.05821946988969436006
   },
   "deduplication_tables": {
     "http_user_agent_count": 643,

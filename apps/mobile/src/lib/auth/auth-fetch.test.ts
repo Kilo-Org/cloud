@@ -231,7 +231,7 @@ describe('postAuth', () => {
 
       expect(events).toHaveLength(1);
       expect(events[0]).toEqual({
-        level: 'error',
+        level: 'warning',
         message: 'App Attest failure',
         tags: {
           'app_attest.step': 'post',

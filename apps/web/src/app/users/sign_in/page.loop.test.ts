@@ -57,7 +57,7 @@ async function expectUtsEntry(): Promise<void> {
 
 describe('a bound but dead UTS handle stays on the UTS entry', () => {
   it('renders the UTS entry without redirecting to the app', async () => {
-    mockBrowserState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
+    mockBrowserState.mockResolvedValue({ status: 'signed_out', retirement: 'pending' });
     await expectUtsEntry();
   });
 
@@ -68,6 +68,15 @@ describe('a bound but dead UTS handle stays on the UTS entry', () => {
       await expectUtsEntry();
     }
   );
+
+  it('offers retry instead of a new sign-in when the browser session cannot be checked', async () => {
+    mockBrowserState.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 7 });
+    await expect(SignInPage({ searchParams: Promise.resolve({}) })).rejects.toMatchObject({
+      name: 'SessionCheckUnavailableError',
+      retryAfterSeconds: 7,
+    });
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
 
   it('redirects only a live UTS session into the app', async () => {
     mockBrowserState.mockResolvedValue({

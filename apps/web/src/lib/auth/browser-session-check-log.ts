@@ -12,18 +12,7 @@ export type BrowserSessionCheckOutcome =
   | 'route_unavailable';
 
 export function browserSessionCheckOutcome(state: BrowserSessionState): BrowserSessionCheckOutcome {
-  switch (state.status) {
-    case 'signed_in':
-      return 'signed_in';
-    case 'signed_out':
-      return 'signed_out';
-    case 'ended':
-      return 'ended';
-    case 'refused':
-      return 'refused';
-    case 'unavailable':
-      return 'unavailable';
-  }
+  return state.status === 'signed_out' && state.retirement !== undefined ? 'ended' : state.status;
 }
 
 /**

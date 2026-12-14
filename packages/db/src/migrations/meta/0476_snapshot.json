@@ -1,5 +1,5 @@
 {
-  "id": "40246c0e-2ab5-4494-950c-d91fa73ccdfa",
+  "id": "d450eb78-973e-4421-975b-7632254267de",
   "prevId": "fb80dfab-92e4-49a2-92e5-0cd7c68e6c80",
   "version": "7",
   "dialect": "postgresql",
@@ -27251,18 +27251,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "system_prompt_length": {
-          "name": "system_prompt_length",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "max_tokens": {
-          "name": "max_tokens",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
         "status_code": {
           "name": "status_code",
           "type": "smallint",
@@ -33678,36 +33666,6 @@
         "platform_oauth_credentials_credential_version_check": {
           "name": "platform_oauth_credentials_credential_version_check",
           "value": "\"platform_oauth_credentials\".\"credential_version\" > 0"
-        }
-      },
-      "isRLSEnabled": false
-    },
-    "public.play_integrity_decode_budget": {
-      "name": "play_integrity_decode_budget",
-      "schema": "",
-      "columns": {
-        "budget_day": {
-          "name": "budget_day",
-          "type": "date",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "decodes": {
-          "name": "decodes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {
-        "play_integrity_decode_budget_decodes_positive": {
-          "name": "play_integrity_decode_budget_decodes_positive",
-          "value": "\"play_integrity_decode_budget\".\"decodes\" >= 1"
         }
       },
       "isRLSEnabled": false
@@ -48383,60 +48341,6 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
-    "public.web_session_revoked_sessions": {
-      "name": "web_session_revoked_sessions",
-      "schema": "",
-      "columns": {
-        "session_id_hash": {
-          "name": "session_id_hash",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "kilo_user_id": {
-          "name": "kilo_user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {
-        "IDX_web_session_revoked_sessions_expires_at": {
-          "name": "IDX_web_session_revoked_sessions_expires_at",
-          "columns": [
-            {
-              "expression": "expires_at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
     "public.web_session_signout_attempts": {
       "name": "web_session_signout_attempts",
       "schema": "",
@@ -48889,12 +48793,6 @@
           "primaryKey": false,
           "notNull": false
         },
-        "system_prompt_length": {
-          "name": "system_prompt_length",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
         "http_user_agent": {
           "name": "http_user_agent",
           "type": "text",
@@ -48903,12 +48801,6 @@
         },
         "cache_discount": {
           "name": "cache_discount",
-          "type": "bigint",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "max_tokens": {
-          "name": "max_tokens",
           "type": "bigint",
           "primaryKey": false,
           "notNull": false
@@ -49064,7 +48956,7 @@
           "notNull": false
         }
       },
-      "definition": "\n  SELECT\n    mu.id,\n    mu.kilo_user_id,\n    mu.cost,\n    mu.input_tokens,\n    mu.output_tokens,\n    mu.cache_write_tokens,\n    mu.cache_hit_tokens,\n    mu.created_at,\n    ip.http_ip AS http_x_forwarded_for,\n    city.vercel_ip_city AS http_x_vercel_ip_city,\n    country.vercel_ip_country AS http_x_vercel_ip_country,\n    ja4.ja4_digest AS http_x_vercel_ja4_digest,\n    mu.provider,\n    mu.model,\n    mu.requested_model,\n    meta.system_prompt_length,\n    ua.http_user_agent,\n    mu.cache_discount,\n    meta.max_tokens,\n    mu.has_error,\n    mu.organization_id,\n    mu.inference_provider,\n    mu.project_id,\n    meta.status_code,\n    frfr.finish_reason,\n    meta.latency,\n    meta.generation_time,\n    meta.is_byok,\n    meta.is_user_byok,\n    meta.streamed,\n    meta.cancelled,\n    edit.editor_name,\n    ak.api_kind,\n    meta.has_tools,\n    meta.machine_id,\n    feat.feature,\n    meta.session_id,\n    md.mode,\n    am.auto_model,\n    rs.reasoning_setting,\n    meta.market_cost,\n    meta.non_inference_cost,\n    meta.is_free,\n    spk.system_prompt_kind\n  FROM \"microdollar_usage\" mu\n  LEFT JOIN \"microdollar_usage_metadata\" meta ON mu.id = meta.id\n  LEFT JOIN \"http_ip\" ip ON meta.http_ip_id = ip.http_ip_id\n  LEFT JOIN \"vercel_ip_city\" city ON meta.vercel_ip_city_id = city.vercel_ip_city_id\n  LEFT JOIN \"vercel_ip_country\" country ON meta.vercel_ip_country_id = country.vercel_ip_country_id\n  LEFT JOIN \"ja4_digest\" ja4 ON meta.ja4_digest_id = ja4.ja4_digest_id\n  LEFT JOIN \"http_user_agent\" ua ON meta.http_user_agent_id = ua.http_user_agent_id\n  LEFT JOIN \"finish_reason\" frfr ON meta.finish_reason_id = frfr.finish_reason_id\n  LEFT JOIN \"editor_name\" edit ON meta.editor_name_id = edit.editor_name_id\n  LEFT JOIN \"api_kind\" ak ON meta.api_kind_id = ak.api_kind_id\n  LEFT JOIN \"feature\" feat ON meta.feature_id = feat.feature_id\n  LEFT JOIN \"mode\" md ON meta.mode_id = md.mode_id\n  LEFT JOIN \"auto_model\" am ON meta.auto_model_id = am.auto_model_id\n  LEFT JOIN \"reasoning_setting\" rs ON meta.reasoning_setting_id = rs.reasoning_setting_id\n  LEFT JOIN \"system_prompt_kind\" spk ON meta.system_prompt_kind_id = spk.system_prompt_kind_id\n",
+      "definition": "\n  SELECT\n    mu.id,\n    mu.kilo_user_id,\n    mu.cost,\n    mu.input_tokens,\n    mu.output_tokens,\n    mu.cache_write_tokens,\n    mu.cache_hit_tokens,\n    mu.created_at,\n    ip.http_ip AS http_x_forwarded_for,\n    city.vercel_ip_city AS http_x_vercel_ip_city,\n    country.vercel_ip_country AS http_x_vercel_ip_country,\n    ja4.ja4_digest AS http_x_vercel_ja4_digest,\n    mu.provider,\n    mu.model,\n    mu.requested_model,\n    ua.http_user_agent,\n    mu.cache_discount,\n    mu.has_error,\n    mu.organization_id,\n    mu.inference_provider,\n    mu.project_id,\n    meta.status_code,\n    frfr.finish_reason,\n    meta.latency,\n    meta.generation_time,\n    meta.is_byok,\n    meta.is_user_byok,\n    meta.streamed,\n    meta.cancelled,\n    edit.editor_name,\n    ak.api_kind,\n    meta.has_tools,\n    meta.machine_id,\n    feat.feature,\n    meta.session_id,\n    md.mode,\n    am.auto_model,\n    rs.reasoning_setting,\n    meta.market_cost,\n    meta.non_inference_cost,\n    meta.is_free,\n    spk.system_prompt_kind\n  FROM \"microdollar_usage\" mu\n  LEFT JOIN \"microdollar_usage_metadata\" meta ON mu.id = meta.id\n  LEFT JOIN \"http_ip\" ip ON meta.http_ip_id = ip.http_ip_id\n  LEFT JOIN \"vercel_ip_city\" city ON meta.vercel_ip_city_id = city.vercel_ip_city_id\n  LEFT JOIN \"vercel_ip_country\" country ON meta.vercel_ip_country_id = country.vercel_ip_country_id\n  LEFT JOIN \"ja4_digest\" ja4 ON meta.ja4_digest_id = ja4.ja4_digest_id\n  LEFT JOIN \"http_user_agent\" ua ON meta.http_user_agent_id = ua.http_user_agent_id\n  LEFT JOIN \"finish_reason\" frfr ON meta.finish_reason_id = frfr.finish_reason_id\n  LEFT JOIN \"editor_name\" edit ON meta.editor_name_id = edit.editor_name_id\n  LEFT JOIN \"api_kind\" ak ON meta.api_kind_id = ak.api_kind_id\n  LEFT JOIN \"feature\" feat ON meta.feature_id = feat.feature_id\n  LEFT JOIN \"mode\" md ON meta.mode_id = md.mode_id\n  LEFT JOIN \"auto_model\" am ON meta.auto_model_id = am.auto_model_id\n  LEFT JOIN \"reasoning_setting\" rs ON meta.reasoning_setting_id = rs.reasoning_setting_id\n  LEFT JOIN \"system_prompt_kind\" spk ON meta.system_prompt_kind_id = spk.system_prompt_kind_id\n",
       "name": "microdollar_usage_view",
       "schema": "public",
       "isExisting": false,

@@ -87,12 +87,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     visible: true,
   },
   {
-    key: 'max_tokens',
-    title: 'Max Tokens',
-    render: row => (row.max_tokens ?? NaN).toLocaleString(),
-    visible: false,
-  },
-  {
     key: 'http_x_vercel_ja4_digest',
     title: 'JA4',
     render: row => (
@@ -130,12 +124,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     key: 'http_x_vercel_ip_country',
     title: 'Country',
     render: row => row.http_x_vercel_ip_country || 'N/A',
-    visible: false,
-  },
-  {
-    key: 'system_prompt_length',
-    title: 'System Prompt Length',
-    render: row => (row.system_prompt_length ?? NaN).toString(),
     visible: false,
   },
   {

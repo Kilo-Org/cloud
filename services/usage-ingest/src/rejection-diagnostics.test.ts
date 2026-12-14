@@ -156,7 +156,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       { code: 'invalid_type', path: ['core', marker], expected: 'string', message: marker },
       {
         code: 'invalid_type',
-        path: ['metadata', 'max_tokens'],
+        path: ['metadata', 'status_code'],
         expected: 'number',
         message: marker,
       }
@@ -166,7 +166,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       request(
         JSON.stringify({
           ...usage,
-          metadata: { ...usage.metadata, max_tokens: null },
+          metadata: { ...usage.metadata, status_code: null },
           bouncer_usage_event: { request_id: marker, payload: { [marker]: marker } },
         })
       ),
@@ -196,7 +196,7 @@ describe('authenticated rejection diagnostics at the handler boundary', () => {
       },
       {
         code: 'invalid_type',
-        path: ['metadata', 'max_tokens'],
+        path: ['metadata', 'status_code'],
         expected_type: 'number',
         received_type: 'null',
       },

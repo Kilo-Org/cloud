@@ -123,8 +123,10 @@ function storeFailureDetails(cause: unknown): StoreFailureDetails {
 /**
  * The environment Billing response code on one Play query failure, or
  * undefined when the failure is not one of the device/store conditions: Play
- * `BillingResponseCode` FEATURE_NOT_SUPPORTED (-2), BILLING_UNAVAILABLE (3)
- * and NETWORK_ERROR (12). A failed product-details query rejects through
+ * `BillingResponseCode` SERVICE_DISCONNECTED (-1), FEATURE_NOT_SUPPORTED (-2),
+ * BILLING_UNAVAILABLE (3) and NETWORK_ERROR (12) — a service disconnect is the
+ * teardown Play runs when the person navigates away mid-lookup. A failed
+ * product-details query rejects through
  * openiap's `QueryProduct.withDiagnostics`, so expo-iap carries the raw Billing
  * code on `PurchaseError.responseCode`. Reads the already-parsed code; the
  * caller reuses the result for the breadcrumb and the report.
@@ -136,7 +138,7 @@ function storeEnvironmentResponseCode(
   if (storefront !== 'play') {
     return undefined;
   }
-  return responseCode === -2 || responseCode === 3 || responseCode === 12
+  return responseCode === -1 || responseCode === -2 || responseCode === 3 || responseCode === 12
     ? responseCode
     : undefined;
 }

@@ -23,7 +23,7 @@ describe('browserSessionCheckOutcome', () => {
       'signed_in',
     ],
     [{ status: 'signed_out' }, 'signed_out'],
-    [{ status: 'ended', retirement: 'none' }, 'ended'],
+    [{ status: 'signed_out', retirement: 'none' }, 'ended'],
     [{ status: 'refused', httpStatus: 403 }, 'refused'],
     [{ status: 'unavailable', retryAfterSeconds: null }, 'unavailable'],
   ])('reports %o as %s', (state, outcome) => {

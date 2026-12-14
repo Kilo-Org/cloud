@@ -7,7 +7,12 @@ import {
   reportAuthTerminalFailure,
   resetAuthTerminalReports,
 } from '@/lib/auth/auth-response-class';
-import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
 
 describe('parseRetryAfterMs', () => {
   afterEach(() => {
@@ -169,6 +174,7 @@ describe('classifyAuthResponse', () => {
 describe('terminal failure reporting', () => {
   afterEach(() => {
     setTelemetrySink(null);
+    setBreadcrumbSink(null);
     resetAuthTerminalReports();
   });
 
@@ -258,6 +264,88 @@ describe('terminal failure reporting', () => {
     expect(events.map(event => event.fingerprint)).toEqual([
       ['auth-terminal', '/api/auth/native/token', '400'],
       ['auth-terminal', '/api/auth/native/refresh', '400'],
+    ]);
+  });
+
+  it('leaves only a breadcrumb for a 403 with an inspected body and no Kilo code', () => {
+    const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: undefined });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, {});
+    reportAuthTerminalFailure('/api/auth/native/otp', 403, { code: undefined });
+
+    expect(events).toEqual([]);
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/token',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/token',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+      {
+        category: 'auth',
+        message: 'auth edge refusal',
+        level: 'warning',
+        data: {
+          'auth.route': '/api/auth/native/otp',
+          'http.status': 403,
+          'auth.outcome': 'edge_refusal',
+        },
+      },
+    ]);
+  });
+
+  it('files every genuine Kilo 403 at error level', () => {
+    const events: TelemetryEvent[] = [];
+    const breadcrumbs: TelemetryBreadcrumb[] = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'BLOCKED' });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'ADMISSION_REQUIRED' });
+    reportAuthTerminalFailure('/api/auth/native/token', 403, { code: 'SOME_NEW_CODE' });
+    // A caller that omitted the answer never inspected the body, so its 403
+    // is still the server's refusal as far as this process can tell.
+    reportAuthTerminalFailure('/api/auth/native/token', 403);
+
+    expect(breadcrumbs).toEqual([]);
+    expect(events.map(event => event.level)).toEqual(['error', 'error', 'error', 'error']);
+    expect(events.map(event => event.tags?.['auth.refusal'])).toEqual([
+      'attempt_blocked',
+      'admission_required',
+      undefined,
+      undefined,
+    ]);
+    expect(events.map(event => event.fingerprint)).toEqual([
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
+      ['auth-terminal', '/api/auth/native/token', '403'],
     ]);
   });
 

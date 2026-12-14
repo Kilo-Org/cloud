@@ -158,18 +158,14 @@ export function extractSystemPromptText(body: OpenRouterChatCompletionRequest): 
 
 export function extractPromptInfo(body: OpenRouterChatCompletionRequest): PromptInfo {
   try {
-    const systemPrompt = extractSystemPromptText(body);
-    return {
-      system_prompt_length: systemPrompt.length,
-      system_prompt_kind: classifySystemPrompt(systemPrompt),
-    };
+    return { system_prompt_kind: classifySystemPrompt(extractSystemPromptText(body)) };
   } catch (e) {
     captureException(e, {
       level: 'warning',
       tags: { source: 'prompt_extraction' },
       extra: promptExtractionReportFields(body),
     });
-    return { system_prompt_length: -1, system_prompt_kind: null };
+    return { system_prompt_kind: null };
   }
 }
 
@@ -199,8 +195,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     http_x_vercel_ja4_digest: usageContext.fraudHeaders.http_x_vercel_ja4_digest,
     http_user_agent: usageContext.fraudHeaders.http_user_agent,
     provider: usageContext.provider,
-    ...usageContext.promptInfo,
-    max_tokens: usageContext.max_tokens,
+    system_prompt_kind: usageContext.promptInfo.system_prompt_kind,
     project_id: anonymous ? null : usageContext.project_id,
     requested_model: usageContext.requested_model,
     is_free: usageContext.is_free,
@@ -255,12 +250,8 @@ export function stripNulBytesInPlace(obj: Record<string, unknown>, dirtyFields: 
 }
 
 type UnrecordableMetadataValue = {
-  field: 'max_tokens' | 'finish_reason' | keyof RoutingUsageMetadata;
-  /** A `typeof` result, or for numbers why the value is not a safe integer. */
+  field: 'finish_reason' | keyof RoutingUsageMetadata;
   received:
-    | 'fractional'
-    | 'non_finite'
-    | 'unsafe_integer'
     | 'string'
     | 'number'
     | 'bigint'
@@ -270,33 +261,6 @@ type UnrecordableMetadataValue = {
     | 'object'
     | 'function';
 };
-
-/**
- * `max_tokens` echoes the client request and `finish_reason` the upstream response, and
- * neither is validated at runtime. The usage contract types them as a safe integer
- * (PostgreSQL `bigint` read as a JS number) and a string, and ingress rejects the whole
- * record, billing fields included, when either is outside that type. A value the contract
- * cannot represent is therefore recorded as null, meaning not recorded: rounding would
- * invent a limit, and a number past the safe range already lost precision in `JSON.parse`.
- * Only the usage record changes; the request forwarded upstream and the billing fields do not.
- */
-function recordableMaxTokens(
-  value: unknown,
-  unrecordable: UnrecordableMetadataValue[]
-): number | null {
-  if (value == null) return null;
-  if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
-  const received =
-    typeof value !== 'number'
-      ? typeof value
-      : !Number.isFinite(value)
-        ? 'non_finite'
-        : Number.isInteger(value)
-          ? 'unsafe_integer'
-          : 'fractional';
-  unrecordable.push({ field: 'max_tokens', received });
-  return null;
-}
 
 /**
  * `finish_reason` feeds the `finish_reason` lookup table, whose unique index cannot hold a value
@@ -408,7 +372,6 @@ export async function toInsertableDbUsageRecord(
     ...metadataFromContext,
     id,
     created_at,
-    max_tokens: recordableMaxTokens(metadataFromContext.max_tokens, unrecordable),
     finish_reason: recordableFinishReason(usageStats.finish_reason, unrecordable),
     latency: usageStats.latency ?? ttfb_ms,
     generation_time: usageStats.generation_time,
@@ -1207,8 +1170,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             INSERT INTO microdollar_usage_metadata (
               id,
               created_at,
-              system_prompt_length,
-              max_tokens,
               status_code,
               latency,
               generation_time,
@@ -1265,8 +1226,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             SELECT
               ${metadataFields.id},
               ${metadataFields.created_at},
-              ${metadataFields.system_prompt_length},
-              ${metadataFields.max_tokens},
               ${metadataFields.status_code},
               ${metadataFields.latency},
               ${metadataFields.generation_time},

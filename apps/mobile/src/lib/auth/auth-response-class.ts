@@ -327,12 +327,33 @@ export function hasCurrentEpochRefreshTerminalReport(): boolean {
  * already-parsed refusal body (never raw text) and the server error code, used
  * only to tell refusals the same status cannot. Never throws; a no-op until a
  * telemetry sink is installed.
+ *
+ * One exception: a 403 whose caller inspected the body and found no Kilo
+ * `{ error: string }` code (`answer` present, `answer.code` undefined) is an
+ * edge or WAF refusal in front of the route, not the server answering. It
+ * leaves a breadcrumb only and files no event, so a firewall blocking a
+ * region or network cannot open an auth-defect issue. A caller that omits
+ * `answer` entirely never inspected the body, so its 403 keeps its event.
  */
 export function reportAuthTerminalFailure(
   route: AuthTerminalRoute,
   status: number,
   answer?: AuthRefusalAnswer
 ): void {
+  if (
+    status === 403 &&
+    answer !== undefined &&
+    answer.code === undefined &&
+    !isRefreshRefusalBody(answer.body)
+  ) {
+    addTelemetryBreadcrumb({
+      category: 'auth',
+      message: 'auth edge refusal',
+      level: 'warning',
+      data: { 'auth.route': route, 'http.status': 403, 'auth.outcome': 'edge_refusal' },
+    });
+    return;
+  }
   const refusal = refusalClassOf(route, status, answer);
   if (!claimAuthTerminalFailureReport(route, status, answer)) {
     // This epoch already filed the one event for this refusal: a repeat is a

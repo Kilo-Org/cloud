@@ -1,6 +1,8 @@
 // Client components import this module, so it must not import server-only code.
 import {
   BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS,
+  ByokPrivateBedrockEndpointSchema,
+  ByokPrivateVertexEndpointSchema,
   ReasoningDetailsTransform,
   type ByokPrivateModel,
   type ByokPrivateProviderConnection,
@@ -144,7 +146,9 @@ function getRouteConnection(
       };
     }
     case 'bedrock': {
-      const endpoint = 'endpoint' in model ? model.endpoint : 'mantle-chat';
+      const endpoint = ByokPrivateBedrockEndpointSchema.parse(
+        'endpoint' in model ? model.endpoint : undefined
+      );
       const { api, url } = AWS_BEDROCK_ENDPOINTS[endpoint];
       return {
         ...fixed(api),
@@ -155,10 +159,12 @@ function getRouteConnection(
     }
     case 'vertex': {
       const { project, location } = definition;
-      const family = 'family' in model ? model.family : 'other';
+      const endpoint = ByokPrivateVertexEndpointSchema.parse(
+        'endpoint' in model ? model.endpoint : undefined
+      );
       const openApi = getVertexOpenApiBaseUrl(project, location);
-      switch (family) {
-        case 'gemini':
+      switch (endpoint) {
+        case 'openapi-chat-and-generate-content':
           return {
             ...fixed('chat_completions'),
             apiKinds: ['chat_completions', 'generate_content'],
@@ -171,28 +177,28 @@ function getRouteConnection(
             },
             responseTransforms: ReasoningDetailsTransform.GeminiThought,
           };
-        case 'other':
+        case 'openapi-chat':
           return {
             ...fixed('chat_completions'),
             baseUrl: openApi,
             requestFormat: 'standard',
             responseTransforms: ReasoningDetailsTransform.ReasoningContent,
           };
-        case 'other-responses':
+        case 'openapi-responses':
           return {
             ...fixed('responses'),
             baseUrl: openApi,
             requestFormat: 'standard',
             responseTransforms: null,
           };
-        case 'claude':
+        case 'raw-predict-messages':
           return {
             ...fixed('messages'),
             baseUrl: getVertexLocationBaseUrl(project, location),
             requestFormat: 'vertex-anthropic',
             responseTransforms: null,
           };
-        case 'mistral':
+        case 'raw-predict-chat':
           return {
             ...fixed('chat_completions'),
             baseUrl: getVertexLocationBaseUrl(project, location),
@@ -222,7 +228,7 @@ export function getByokPrivateModelRoute(
 /**
  * Every API root of `connection`, which its saved credentials may be sent to: the base URL, or
  * every Bedrock endpoint of the region, or the Vertex AI location. It depends on the connection
- * only, so adding a model on another Bedrock endpoint or Vertex AI family keeps the credentials.
+ * only, so adding a model on another Bedrock or Vertex AI endpoint keeps the credentials.
  */
 export function getByokPrivateProviderBaseUrls(
   connection: ByokPrivateProviderConnection

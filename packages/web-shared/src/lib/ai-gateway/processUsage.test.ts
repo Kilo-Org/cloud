@@ -1041,10 +1041,7 @@ describe('usage accounting error reports', () => {
       kiloUserId: 'report-user',
       provider: 'openrouter',
       requested_model: 'anthropic/claude-3.7-sonnet',
-      promptInfo: {
-        system_prompt_length: 17,
-        system_prompt_kind: null,
-      },
+      promptInfo: { system_prompt_kind: null },
       fraudHeaders: getFraudDetectionHeaders(
         new Headers({ 'user-agent': 'zzq-agent', 'x-forwarded-for': '203.0.113.7' })
       ),
@@ -1053,7 +1050,6 @@ describe('usage accounting error reports', () => {
       session_id: contextSentinel.session_id,
       clientRequestId: contextSentinel.client_request_id,
       project_id: null,
-      max_tokens: 200,
       isStreaming: true,
       prior_microdollar_usage: 0,
       status_code: 200,
@@ -1267,11 +1263,7 @@ describe('logMicrodollarUsage', () => {
       requested_model: 'anthropic/claude-3.7-sonnet',
       is_free: false,
       custom_llm_pricing: null,
-      promptInfo: {
-        system_prompt_length: 'You are a helpful assistant'.length,
-        system_prompt_kind: null,
-      },
-      max_tokens: 200,
+      promptInfo: { system_prompt_kind: null },
       status_code: 200,
       editor_name: null,
       machine_id: null,
@@ -1711,8 +1703,6 @@ describe('logMicrodollarUsage', () => {
       expect(usageRecord?.cache_hit_tokens).toBe(5);
       expect(usageRecord?.provider).toBe('openrouter');
       expect(usageRecord?.model).toBe('anthropic/claude-3.7-sonnet');
-      expect(metadataRecord?.system_prompt_length).toBe(27);
-      expect(metadataRecord?.max_tokens).toBe(200);
       if (expected === null) {
         expect(metadataRecord?.reasoning_setting_id).toBeNull();
       } else {
@@ -1740,7 +1730,7 @@ describe('logMicrodollarUsage', () => {
     const baseContext = createBaseUsageContext(user);
     const usageContext = {
       ...baseContext,
-      promptInfo: { ...baseContext.promptInfo, system_prompt_kind: 'codex' as const },
+      promptInfo: { system_prompt_kind: 'codex' as const },
     };
 
     await logMicrodollarUsage(usageStats, usageContext);
@@ -2096,7 +2086,6 @@ describe('logMicrodollarUsage', () => {
       ...createBaseUsageContext(user),
       requested_model: 'openai/gpt-4.1',
       isStreaming: false,
-      promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     };
 
     const usageIdentity = await logMicrodollarUsage(usageStats, usageContext);
@@ -2163,7 +2152,6 @@ describe('logMicrodollarUsage', () => {
     const usageContext1: MicrodollarUsageContext = {
       ...baseContext1,
       fraudHeaders: getFraudDetectionHeaders(new Headers(req1headers)),
-      promptInfo: { system_prompt_length: 'You are helpful'.length, system_prompt_kind: null },
     };
 
     // Record 2: overlapping IP, country, and ja4 with record 1
@@ -2178,7 +2166,6 @@ describe('logMicrodollarUsage', () => {
           'x-vercel-ip-city': 'LA',
         })
       ),
-      promptInfo: { system_prompt_length: 'You are helpful'.length, system_prompt_kind: null },
     };
 
     // Record 3: overlapping user-agent and city with record 1, different others
@@ -2194,7 +2181,6 @@ describe('logMicrodollarUsage', () => {
           'x-vercel-ja4-digest': 'digest2',
         })
       ),
-      promptInfo: { system_prompt_length: 'You are an assistant'.length, system_prompt_kind: null },
     };
 
     const id1 = (await logMicrodollarUsage(usageStats1, usageContext1))?.usageId;
@@ -2243,11 +2229,6 @@ describe('logMicrodollarUsage', () => {
     // Records 1 and 2 should share the same ja4 ID (both use 'digest1')
     expect(metadata1.ja4_digest_id).toBe(metadata2.ja4_digest_id);
     expect(metadata1.ja4_digest_id).not.toBe(metadata3.ja4_digest_id);
-
-    // All records should have their expected non-shared metadata
-    expect(metadata1.max_tokens).toBe(200);
-    expect(metadata2.max_tokens).toBe(200);
-    expect(metadata3.max_tokens).toBe(200);
   });
 
   test('records organization usage against the organization', async () => {
@@ -3834,8 +3815,7 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       requested_model: 'provider/requested-model',
       is_free: false,
       custom_llm_pricing: null,
-      promptInfo: { system_prompt_length: 10, system_prompt_kind: null },
-      max_tokens: null,
+      promptInfo: { system_prompt_kind: null },
       status_code: null,
       editor_name: 'vscode',
       machine_id: 'machine',
@@ -3893,7 +3873,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     };
     const usageContext = makeUsageContext({
       requested_model: 'req\u0000model',
-      promptInfo: { system_prompt_length: 10, system_prompt_kind: null },
     });
 
     const { core, metadata } = await toInsertableDbUsageRecord(
@@ -4042,8 +4021,7 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     requested_model: 'provider/requested-model',
     is_free: false,
     custom_llm_pricing: null,
-    promptInfo: { system_prompt_length: 3, system_prompt_kind: null },
-    max_tokens: null,
+    promptInfo: { system_prompt_kind: null },
     status_code: 200,
     editor_name: null,
     machine_id: null,

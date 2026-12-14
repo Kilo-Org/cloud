@@ -2,7 +2,7 @@ import { ModelsDevProviderSchema } from '@/lib/providers/direct-byok/models-dev'
 import { parseGcpVertexModelsDevModels } from './private-provider-vertex-models';
 
 describe('parseGcpVertexModelsDevModels', () => {
-  test('routes each model family to the endpoint that serves it, Grok always through Responses', () => {
+  test('selects the endpoint that serves each model, with Grok always using Responses', () => {
     const models = {
       'gemini-3.5-flash': { id: 'gemini-3.5-flash' },
       'zai-org/glm-5.2-maas': {
@@ -29,15 +29,15 @@ describe('parseGcpVertexModelsDevModels', () => {
 
     expect(
       parseGcpVertexModelsDevModels(ModelsDevProviderSchema.parse({ models })).map(
-        ({ id, endpoint }) => ({ id, endpoint })
+        ({ raw: { id }, endpoint }) => ({ id, endpoint })
       )
     ).toEqual([
-      { id: 'gemini-3.5-flash', endpoint: 'openapi' },
-      { id: 'zai-org/glm-5.2-maas', endpoint: 'openapi' },
-      { id: 'claude-sonnet-4-6@default', endpoint: 'anthropic' },
+      { id: 'gemini-3.5-flash', endpoint: 'openapi-chat-and-generate-content' },
+      { id: 'zai-org/glm-5.2-maas', endpoint: 'openapi-chat' },
+      { id: 'claude-sonnet-4-6@default', endpoint: 'raw-predict-messages' },
       { id: 'xai/grok-4.20-reasoning', endpoint: 'openapi-responses' },
       { id: 'xai/grok-4.20-non-reasoning', endpoint: 'openapi-responses' },
-      { id: 'mistral-medium-3', endpoint: 'mistral' },
+      { id: 'mistral-medium-3', endpoint: 'raw-predict-chat' },
     ]);
   });
 });

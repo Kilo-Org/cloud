@@ -1,19 +1,22 @@
 import {
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
+  UTS_ORGS_PURPOSE_HEADER,
+  UTS_ORGS_PURPOSE_SIGNIN,
+  UTS_PENDING_WORKOS_INVITE_HEADER,
+  UTS_SIGNIN_ADMISSION_EXPLICIT,
+  UTS_SIGNIN_ADMISSION_HEADER,
   UTS_SSO_RESOLVE_PATH,
   UTS_SSO_RESOLVE_SCOPE,
   UtsOrgsListResponseSchema,
   UtsSsoResolveResponseSchema,
+  signInAdmissionOf,
 } from '@kilocode/uts-contracts';
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { readBoundedText } from '../request-body';
 import { postWeb } from '../web-internal';
 import type { OrgsDirectory, SignInOrgAdmission, SsoAuthority } from './ports';
-
-const ORGS_PURPOSE_HEADER = 'x-uts-orgs-purpose';
-const PENDING_WORKOS_INVITE_HEADER = 'x-uts-pending-workos-invite';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
 type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
@@ -174,9 +177,13 @@ export function stsOrgsDirectory(
 
 /**
  * Live WorkOS sign-in admission for one imported account in one organization, read from Web's
- * `/api/internal/uts/orgs/list` with `x-uts-orgs-purpose: signin`. Keeps the strict JSON body
- * unchanged for rolling deploys and reads `x-uts-pending-workos-invite: 1` only for sign-in, never
- * for consent pickers or token exchanges.
+ * `/api/internal/uts/orgs/list`. The call negotiates the explicit body verdict
+ * (`x-uts-signin-admission: explicit-v1`) beside the sign-in purpose: a new Web answers
+ * `signInAdmission` in the body and drops the legacy header, an old Web ignores the negotiation
+ * header, keeps its strict legacy body, and attests a pending invitation by
+ * `x-uts-pending-workos-invite: 1` alone. `signInAdmissionOf` prefers the body verdict when one
+ * arrives and falls back to the header translation otherwise, so either pairing decides the
+ * same admission. A failed call or an unreadable body is `unavailable`, never an admission.
  */
 export function stsSignInOrgAdmission(
   binding: Env['STS'],
@@ -192,19 +199,19 @@ export function stsSignInOrgAdmission(
         scope: UTS_ORGS_LIST_SCOPE,
         path: UTS_ORGS_LIST_PATH,
         body: input,
-        headers: { [ORGS_PURPOSE_HEADER]: 'signin' },
+        headers: {
+          [UTS_ORGS_PURPOSE_HEADER]: UTS_ORGS_PURPOSE_SIGNIN,
+          [UTS_SIGNIN_ADMISSION_HEADER]: UTS_SIGNIN_ADMISSION_EXPLICIT,
+        },
       },
       'uts.orgs_directory.failed'
     );
     const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
-    if (!parsed.success || parsed.data.outcome === 'retry') return 'unavailable';
-    if (parsed.data.outcome === 'not_found') return 'not_member';
-    const isMember = parsed.data.organizations.some(
-      item => item.id.toLowerCase() === input.appOrganizationId.toLowerCase()
+    if (!parsed.success) return 'unavailable';
+    return signInAdmissionOf(
+      parsed.data,
+      input.appOrganizationId,
+      answer?.headers.get(UTS_PENDING_WORKOS_INVITE_HEADER) === '1'
     );
-    if (isMember) return 'member';
-    return answer?.headers.get(PENDING_WORKOS_INVITE_HEADER) === '1'
-      ? 'pending_workos_invite'
-      : 'not_member';
   };
 }

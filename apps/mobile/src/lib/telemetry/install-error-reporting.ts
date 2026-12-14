@@ -12,14 +12,14 @@
  * failures are never user-facing (see `isTelemetryHost`). An MCP client's
  * optional SSE probe, marked at its fetch boundary, is an expected answer
  * rather than a failure, so it leaves a breadcrumb and no event (see
- * `isMcpSseProbe`).
+ * `isExpectedMcpAnswer`).
  */
 
 import * as Sentry from '@sentry/react-native';
 
 import { LATENCY_INGEST_URL } from '@/lib/config';
 import { setBreadcrumbSink, setTelemetrySink } from '@/lib/telemetry/error-sink';
-import { isMcpSseProbe } from '@/lib/telemetry/mcp-sse-probe';
+import { isExpectedMcpAnswer } from '@/lib/telemetry/mcp-sse-probe';
 import { createNetworkErrorFetch } from '@/lib/telemetry/network-errors';
 import { planSentryCapture } from '@/lib/telemetry/sentry-capture-plan';
 import { LATENCY_INGEST_URL_DEFAULT } from '@/lib/url-contract';
@@ -120,7 +120,7 @@ function installFetchWrapper(): void {
   const wrapped = createNetworkErrorFetch(globalThis.fetch, {
     source: 'fetch',
     shouldReport: isReportableAppUrl,
-    isExpectedAnswer: isMcpSseProbe,
+    isExpectedAnswer: isExpectedMcpAnswer,
   });
   try {
     globalThis.fetch = wrapped;

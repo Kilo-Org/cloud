@@ -113,6 +113,33 @@ describe('UTS Home widget receipt', () => {
     expect(mockSsoPolicy).not.toHaveBeenCalled();
   });
 
+  it('admits an SSO-required organization with amr=["sso"] when sso_org is omitted or matches', async () => {
+    mockSsoPolicy.mockResolvedValue({
+      status: 'required',
+      organizationId,
+      source: 'self',
+      sourceOrganizationId: organizationId,
+      domains: ['example.com'],
+      workosOrganizationId: 'org-bound',
+    });
+
+    verifyAs({ amr: ['sso'] }, organizationId);
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId,
+      }
+    );
+
+    verifyAs({ amr: ['sso'], sso_org: 'org-bound' }, organizationId);
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId,
+      }
+    );
+  });
+
   it('denies an SSO-required organization when the token signed in through a foreign WorkOS org', async () => {
     mockSsoPolicy.mockResolvedValue({
       status: 'required',
@@ -123,6 +150,107 @@ describe('UTS Home widget receipt', () => {
       workosOrganizationId: 'org-bound',
     });
     verifyAs({ amr: ['sso'], sso_org: 'org-foreign' }, organizationId);
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('admits a personal widget for an SSO-required domain with amr=["sso"] when sso_org is omitted or matches', async () => {
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-bound',
+    });
+
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId: null,
+      }
+    );
+
+    verifyAs({ org: undefined, amr: ['sso'], sso_org: 'org-bound' }, null);
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).resolves.toMatchObject(
+      {
+        userId,
+        organizationId: null,
+      }
+    );
+  });
+
+  it('denies a personal widget for an SSO-required domain with a foreign WorkOS org', async () => {
+    verifyAs({ org: undefined, amr: ['sso'], sso_org: 'org-foreign' }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-bound',
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
+  it('returns SERVICE_UNAVAILABLE for a personal widget when WorkOS domain authority is unresolved (503)', async () => {
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 503,
+      errorCode: 'SSO_ERROR',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-bound',
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  it('denies a personal widget when local WorkOS authority is unbound or disagrees with live eligibility', async () => {
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: null,
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-different',
+    });
 
     await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
       code: 'UNAUTHORIZED',

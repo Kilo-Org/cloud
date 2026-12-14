@@ -73,7 +73,11 @@ import { MAILBOX_OBSERVATION_WINDOW_MS, utsAuthMethodProofSchema } from './auth-
 type ImportedIdentity = AccountImportRequest['verified_identities'][number];
 
 type SnapshotMode = 'manual' | 'bulk' | 'mirror';
-type Company = NonNullable<AccountImportRequest['sso_authority']>;
+type LegacySsoAuthority = NonNullable<AccountImportRequest['sso_authority']>;
+type SsoAuthorityIds = Omit<LegacySsoAuthority, 'role'>;
+type SsoAdmission =
+  | { kind: 'member'; role: LegacySsoAuthority['role'] }
+  | { kind: 'pending_workos_invite' };
 
 type IdentityRefusal =
   | 'unsupported_provider'
@@ -292,12 +296,10 @@ export function loadUtsAccountSnapshot(
 
 export type WebAccountMirrorOptions = {
   /**
-   * When true, a WorkOS account removed from its required-SSO org may still publish its mirror
-   * snapshot if it currently holds a live, unexpired, unaccepted WorkOS restoration invitation
-   * newer than its removal tombstone. Never used by background drains; only by live WorkOS
-   * sign-in resolve so the user can reach `/users/accept-invite/[token]`.
+   * The live WorkOS sign-in's source organization, when settlement found a pending restoration
+   * invitation. Recheck that invitation in the snapshot; background drains require membership.
    */
-  allowPendingWorkosRestorationInvite?: boolean;
+  pendingWorkosRestorationFor?: string;
 };
 
 export async function loadWebAccountMirror(
@@ -483,22 +485,24 @@ async function readSnapshot(
   );
 }
 
-async function applyPendingRestorationInviteRoles(
+async function readPendingRestorationInvites(
   rows: Map<string, SnapshotRows>,
   userIds: readonly string[],
-  tx?: DrizzleTransaction
+  organizationId: string,
+  tx: DrizzleTransaction
 ): Promise<void> {
   for (const userId of userIds) {
     const entry = rowsFor(rows, userId);
     if (
-      entry.membershipRole !== undefined ||
+      entry.ssoAdmission !== undefined ||
       entry.sso?.status !== 'required' ||
+      entry.sso.sourceOrganizationId !== organizationId ||
       entry.user === undefined ||
       entry.user.is_bot
     )
       continue;
     const hasInvite = await hasPendingWorkosRestorationInvite(
-      entry.sso.sourceOrganizationId,
+      organizationId,
       {
         id: userId,
         email: entry.user.google_user_email,
@@ -506,10 +510,7 @@ async function applyPendingRestorationInviteRoles(
       },
       tx
     );
-    // UTS no longer stores or authorizes from `sso_authority.role` (every org check reads live
-    // Web `/api/internal/uts/orgs/list`); this placeholder satisfies the strict wire contract
-    // while `organization_memberships` remains absent until `/users/accept-invite/[token]`.
-    if (hasInvite) entry.membershipRole = 'member';
+    if (hasInvite) entry.ssoAdmission = { kind: 'pending_workos_invite' };
   }
 }
 
@@ -518,7 +519,7 @@ async function readMirrorSnapshots(
   continuity: ContinuityContext,
   options?: WebAccountMirrorOptions
 ): Promise<MirrorAccountRead[]> {
-  const allowRestorationInvite = options?.allowPendingWorkosRestorationInvite === true;
+  const restorationOrg = options?.pendingWorkosRestorationFor;
   const build = (rows: Map<string, SnapshotRows>) =>
     userIds.map(userId => {
       try {
@@ -528,7 +529,7 @@ async function readMirrorSnapshots(
         return { outcome: 'read_failed', error } as const;
       }
     });
-  if (!allowRestorationInvite) {
+  if (restorationOrg === undefined) {
     const direct = await readSnapshotRows(db, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1, false);
     if (direct !== null) return build(direct);
   }
@@ -536,7 +537,8 @@ async function readMirrorSnapshots(
     async (tx): Promise<MirrorAccountRead[]> => {
       const rows = await readSnapshotRows(tx, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1, true);
       if (rows === null) throw new Error('Missing snapshot rows');
-      if (allowRestorationInvite) await applyPendingRestorationInviteRoles(rows, userIds, tx);
+      if (restorationOrg !== undefined)
+        await readPendingRestorationInvites(rows, userIds, restorationOrg, tx);
       return build(rows);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
@@ -593,7 +595,7 @@ type SnapshotRows = {
    */
   pendingSessionEnd: boolean;
   sso?: SsoDomainAuthority;
-  membershipRole?: string;
+  ssoAdmission?: SsoAdmission;
   methods: MethodRow[];
   holds: HoldRow[];
   passkeys: PasskeyRow[];
@@ -876,8 +878,8 @@ async function readSnapshotRows(
       const entry = rowsFor(rows, userId);
       entry.sso = authority;
       if (authority.status === 'required') {
-        const role = roleByUser.get(userId);
-        if (role !== null && role !== undefined) entry.membershipRole = role;
+        const role = OrgRoleSchema.safeParse(roleByUser.get(userId)).data;
+        if (role !== undefined) entry.ssoAdmission = { kind: 'member', role };
       }
     } else {
       fallbackDomains.add(domain);
@@ -928,16 +930,26 @@ async function resolveFallbackSsoAuthorities(
         )
       );
     for (const membership of memberships) {
-      // A user's own primary domain names the organization whose role decides the account.
+      // The primary domain names the organization whose membership admits the account.
       if (
         required.some(
           entry =>
             entry.userId === membership.userId && entry.organizationId === membership.organizationId
         )
-      )
-        rowsFor(rows, membership.userId).membershipRole = membership.role;
+      ) {
+        const role = OrgRoleSchema.safeParse(membership.role).data;
+        if (role !== undefined)
+          rowsFor(rows, membership.userId).ssoAdmission = { kind: 'member', role };
+      }
     }
   }
+}
+
+function mirrorSsoAuthority(authority: SsoAuthorityIds, admission: SsoAdmission) {
+  // Enable only after every UTS mirror reader accepts role-free input. Until then the role is
+  // a wire compatibility field only; a restoration invite never stands for membership.
+  if (process.env.UTS_WEB_MIRROR_ROLE_FREE === 'on') return authority;
+  return { ...authority, role: admission.kind === 'member' ? admission.role : 'member' };
 }
 
 /**
@@ -1021,13 +1033,10 @@ function buildSnapshot(
       reason: sso.status === 'required' ? 'sso_domain_required' : 'sso_policy_misconfigured',
     };
   }
-  let company: Company | null = null;
-  let companyRole: Company['role'] | undefined;
-  if (sso.status === 'required') {
-    companyRole = OrgRoleSchema.safeParse(rows.membershipRole).data;
-    if (companyRole === undefined)
-      return { outcome: 'unsupported_snapshot', reason: 'workos_authority_unsynced' };
-  }
+  let company: SsoAuthorityIds | null = null;
+  const admission = rows.ssoAdmission;
+  if (sso.status === 'required' && admission === undefined)
+    return { outcome: 'unsupported_snapshot', reason: 'workos_authority_unsynced' };
   const methods = rows.methods;
   if (methods.length >= METHOD_ROWS) {
     return { outcome: 'unsupported_snapshot', reason: 'too_many_identities' } as const;
@@ -1044,12 +1053,7 @@ function buildSnapshot(
     // refusing every account that has one; once approved it maps like any continuity provider.
     if (mirror && row.provider === 'linkedin' && !continuity.approvedProviders.has('linkedin'))
       continue;
-    if (
-      mirror &&
-      row.provider === 'workos' &&
-      sso.status === 'required' &&
-      companyRole !== undefined
-    ) {
+    if (mirror && row.provider === 'workos' && sso.status === 'required') {
       const proof = utsAuthMethodProofSchema.safeParse(row.uts_import_proof).data;
       if (
         proof?.provider !== 'workos' ||
@@ -1067,7 +1071,6 @@ function buildSnapshot(
         return { outcome: 'unsupported_snapshot', reason: 'workos_authority_unsynced' };
       company = {
         app_organization_id: sso.sourceOrganizationId,
-        role: companyRole,
         workos_connection_id: proof.workosConnectionId,
         workos_organization_id: proof.workosOrganizationId,
       };
@@ -1165,7 +1168,7 @@ function buildSnapshot(
     primary_email: primaryEmail,
     status: isBlockedAccount(user) ? 'blocked' : 'active',
     verified_identities: identities,
-    sso_authority: company,
+    sso_authority: null,
     passkeys,
     source_version: version,
   } satisfies AccountImportRequest;
@@ -1173,6 +1176,7 @@ function buildSnapshot(
     const parsed = WebMirrorImportRequestSchema.safeParse({
       ...snapshot,
       mode: 'web_mirror',
+      sso_authority: company !== null && admission ? mirrorSsoAuthority(company, admission) : null,
       rp_id: getWebCopyRpId(),
     });
     if (!parsed.success)

@@ -205,7 +205,6 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
   test('enables no feature for a configuration without organization features', () => {
     expect(GatewayOrganizationFeaturesConfigSchema.parse({}).organization_features).toEqual({
       byok_private_providers: [],
-      gateway_settings: [],
       org_permission_policy: [],
     });
   });
@@ -217,7 +216,6 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
       }).organization_features
     ).toEqual({
       byok_private_providers: ['00000000-0000-4000-8000-000000000001'],
-      gateway_settings: [],
       org_permission_policy: [],
     });
   });
@@ -226,16 +224,17 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
     expect(
       GatewayOrganizationFeaturesConfigSchema.parse({
         organization_features: {
-          byok_private_providers: [],
+          byok_private_providers: ['00000000-0000-4000-8000-000000000002'],
           enkrypt_output_guardrail: ['00000000-0000-4000-8000-000000000001'],
           experimental_byok: ['00000000-0000-4000-8000-000000000001'],
+          gateway_settings: ['00000000-0000-4000-8000-000000000001'],
+          org_permission_policy: ['00000000-0000-4000-8000-000000000003'],
           request_logs: ['00000000-0000-4000-8000-000000000001'],
         },
       }).organization_features
     ).toEqual({
-      byok_private_providers: [],
-      gateway_settings: [],
-      org_permission_policy: [],
+      byok_private_providers: ['00000000-0000-4000-8000-000000000002'],
+      org_permission_policy: ['00000000-0000-4000-8000-000000000003'],
     });
   });
 });
@@ -244,14 +243,13 @@ test('lowercases stored organization IDs', () => {
   expect(
     GatewayOrganizationFeaturesConfigSchema.parse({
       organization_features: {
-        gateway_settings: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
         byok_private_providers: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
+        org_permission_policy: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
       },
     }).organization_features
   ).toEqual({
     byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
-    gateway_settings: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
-    org_permission_policy: [],
+    org_permission_policy: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
   });
 });
 
@@ -263,7 +261,6 @@ describe('OrganizationFeaturesInputSchema', () => {
           '9D278969-5453-4AE3-A51F-A8D2274A7B56',
           '9d278969-5453-4ae3-a51f-a8d2274a7b56',
         ],
-        gateway_settings: [],
         org_permission_policy: [
           '9D278969-5453-4AE3-A51F-A8D2274A7B56',
           '9d278969-5453-4ae3-a51f-a8d2274a7b56',
@@ -271,7 +268,6 @@ describe('OrganizationFeaturesInputSchema', () => {
       })
     ).toEqual({
       byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
-      gateway_settings: [],
       org_permission_policy: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
     });
   });
@@ -280,7 +276,6 @@ describe('OrganizationFeaturesInputSchema', () => {
     expect(
       OrganizationFeaturesInputSchema.safeParse({
         byok_private_providers: ['kilo'],
-        gateway_settings: [],
         org_permission_policy: [],
       }).success
     ).toBe(false);

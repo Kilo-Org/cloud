@@ -680,6 +680,14 @@ export async function disconnectGitHubInstallation(
   await settleCancelledReviews(cancelledReviews, 'user_cancelled');
 }
 
+/** Raised when the installation row is already gone inside the uninstall transaction (e.g. a concurrent uninstall or webhook won the race). */
+export class GitHubAppInstallationNotFoundError extends Error {
+  constructor(message = 'GitHub connection not found') {
+    super(message);
+    this.name = 'GitHubAppInstallationNotFoundError';
+  }
+}
+
 export async function uninstallExclusiveGitHubInstallation(input: {
   owner: Owner;
   integrationId: string;
@@ -701,7 +709,7 @@ export async function uninstallExclusiveGitHubInstallation(input: {
         )
       )
       .limit(1);
-    if (!identity?.installationId) throw new Error('GitHub connection not found');
+    if (!identity?.installationId) throw new GitHubAppInstallationNotFoundError();
     if (identity.role !== 'workflow')
       throw new Error('GitHub installation must be disconnected locally');
     // Refused before any local write, so a fixture app installation keeps its association too.
@@ -721,7 +729,7 @@ export async function uninstallExclusiveGitHubInstallation(input: {
         )
       )
       .for('update');
-    if (!lockedTarget) throw new Error('GitHub connection not found');
+    if (!lockedTarget) throw new GitHubAppInstallationNotFoundError();
     // Legacy associations can be unbound, so lock and check siblings by upstream identity.
     await tx
       .select({ id: github_app_installations.id })

@@ -18,12 +18,13 @@ import {
   countModelOverrides,
   credentialsTypeForType,
   formatTokenCount,
+  getModelEndpoint,
   getModelFieldVisibility,
   getProviderFieldVisibility,
   hasVertexMistralInGlobalLocation,
   sendsPromptCacheKeyOver,
   suggestBedrockEndpoint,
-  suggestVertexFamily,
+  suggestVertexEndpoint,
 } from './private-provider-kind';
 
 const MODEL = { id: 'm', internal_id: 'm', context_length: 1000, max_completion_tokens: 100 };
@@ -193,16 +194,16 @@ describe('importing models', () => {
 
 describe('model defaults', () => {
   test('suggests the Bedrock endpoint from the upstream id', () => {
-    expect(suggestBedrockEndpoint('global.anthropic.claude-sonnet-5')).toBe('runtime-anthropic');
+    expect(suggestBedrockEndpoint('global.anthropic.claude-sonnet-5')).toBe('runtime-messages');
     expect(suggestBedrockEndpoint('zai.glm-5')).toBe('mantle-chat');
   });
 
-  test('suggests the Vertex AI family from the upstream id', () => {
-    expect(suggestVertexFamily('claude-sonnet-4-5@20250929')).toBe('claude');
-    expect(suggestVertexFamily('gemini-3-pro')).toBe('gemini');
-    expect(suggestVertexFamily('mistral-medium-3')).toBe('mistral');
-    expect(suggestVertexFamily('codestral-2')).toBe('mistral');
-    expect(suggestVertexFamily('zai-org/glm-5-maas')).toBe('other');
+  test('suggests the Vertex AI endpoint from the upstream id', () => {
+    expect(suggestVertexEndpoint('claude-sonnet-4-5@20250929')).toBe('raw-predict-messages');
+    expect(suggestVertexEndpoint('gemini-3-pro')).toBe('openapi-chat-and-generate-content');
+    expect(suggestVertexEndpoint('mistral-medium-3')).toBe('raw-predict-chat');
+    expect(suggestVertexEndpoint('codestral-2')).toBe('raw-predict-chat');
+    expect(suggestVertexEndpoint('zai-org/glm-5-maas')).toBe('openapi-chat');
   });
 
   test('flags Mistral models in the global Vertex AI location', () => {
@@ -219,23 +220,12 @@ describe('model defaults', () => {
 });
 
 describe('getModelFieldVisibility', () => {
-  test('shows the endpoint for Bedrock and the family for Vertex AI', () => {
-    const row = toPrivateModelRow(MODEL);
-
-    expect(getModelFieldVisibility(row, formOf('bedrock'))).toMatchObject({
-      endpoint: true,
-      family: false,
-    });
-    expect(getModelFieldVisibility(row, formOf('vertex'))).toMatchObject({
-      endpoint: false,
-      family: true,
-    });
-    expect(getModelFieldVisibility(row, formOf('standard'))).toMatchObject({
-      endpoint: false,
-      family: false,
-      reasoningOptions: false,
-      reasoningEffortMap: false,
-    });
+  test('switching providers never reuses an endpoint from another type', () => {
+    const row = toPrivateModelRow({ ...MODEL, endpoint: 'runtime-responses' });
+    expect(getModelEndpoint(row, 'bedrock')).toBe('runtime-responses');
+    expect(getModelEndpoint(row, 'vertex')).toBe('openapi-chat');
+    expect(getModelEndpoint(row, 'standard')).toBeNull();
+    expect(getModelEndpoint({ ...row, endpoint: 'openapi-chat' }, 'bedrock')).toBe('mantle-chat');
   });
 
   test('shows reasoning settings for reasoning models, and an effort map that is set', () => {

@@ -23,7 +23,7 @@
 
 import * as z from 'zod';
 
-import { captureTelemetry } from '@/lib/telemetry/error-sink';
+import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /** Fixed message: the projection's discriminator, so it is never templated. */
 const APP_ATTEST_EVENT_MESSAGE = 'App Attest failure';
@@ -114,13 +114,42 @@ function nativeTags(step: AppAttestNativeStep, error: unknown): NativeAttestTags
   return { 'app_attest.step': step };
 }
 
+/** `DCError` code 4: Apple transiently cannot serve App Attest. */
+const SERVER_UNAVAILABLE_DEVICE_CHECK_CODE = 4;
+
+/** True when a native rejection is Apple's transient server unavailability. */
+function isServerUnavailable(error: unknown): boolean {
+  const parsed = integrityErrorSchema.safeParse(error);
+  return (
+    parsed.success && deviceCheckCodeFor(parsed.data.code) === SERVER_UNAVAILABLE_DEVICE_CHECK_CODE
+  );
+}
+
+/**
+ * Record a recovered App Attest key failure as a breadcrumb, never an event:
+ * the stored key stopped resolving and a fresh key is attested instead, so
+ * the failure explains a later event without opening an issue of its own. The
+ * data carries only the step and the closed-set native error — never a key
+ * id, a challenge, or a token.
+ */
+export function recordAppAttestRecoveryBreadcrumb(step: AppAttestNativeStep, error: unknown): void {
+  addTelemetryBreadcrumb({
+    category: 'auth',
+    message: 'App Attest key recovery',
+    level: 'warning',
+    data: nativeTags(step, error),
+  });
+}
+
 /**
  * File one failed native step. The caller still owns the rejection: this
- * reports and returns, and every call site rethrows.
+ * reports and returns, and every call site rethrows. Apple's transient
+ * server unavailability (`DCError` code 4) files at warning level; every
+ * other failure stays an error.
  */
 export function reportAppAttestFailure(step: AppAttestNativeStep, error: unknown): void {
   captureTelemetry({
-    level: 'error',
+    level: isServerUnavailable(error) ? 'warning' : 'error',
     message: APP_ATTEST_EVENT_MESSAGE,
     tags: nativeTags(step, error),
   });
@@ -129,11 +158,13 @@ export function reportAppAttestFailure(step: AppAttestNativeStep, error: unknown
 /**
  * File one transport failure of an iOS token POST that carried Apple proof:
  * `timeout` for the app's own deadline, `network` for any other rejection
- * before the server answered. A server verdict is never reported here.
+ * before the server answered. A server verdict is never reported here. A
+ * transport failure is the network's state, not a proof defect, so it files
+ * at warning level with the same fixed message and tags.
  */
 export function reportAppAttestPostFailure(failure: AppAttestPostFailure): void {
   captureTelemetry({
-    level: 'error',
+    level: 'warning',
     message: APP_ATTEST_EVENT_MESSAGE,
     tags: {
       'app_attest.step': 'post',

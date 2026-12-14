@@ -61,6 +61,7 @@ import {
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_SUBJECT_OPERATIONS,
+  WebMirrorImportRequestSchema,
 } from './subjects';
 import { AuthorityHoldPrepareSchema } from './authority-holds';
 import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
@@ -1107,6 +1108,48 @@ describe('subject operation contracts', () => {
     ).toBe(false);
     expect(
       AccountImportRequestSchema.safeParse({ ...base, primary_email: 'User@example.com' }).success
+    ).toBe(false);
+  });
+
+  it('allows a role-free SSO authority only on the mirror import contract', () => {
+    const ids = {
+      app_organization_id: '62113a34-104b-4cfd-b818-b89bcb695505',
+      workos_organization_id: 'org_example',
+      workos_connection_id: 'conn_example',
+    };
+    const request = {
+      app_user_id: 'account-example',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [
+        {
+          provider: 'workos',
+          provider_subject: 'example',
+          verified_email: null,
+          workos_connection_id: ids.workos_connection_id,
+          linked_at: '2025-01-01T00:00:00Z',
+        },
+      ],
+      sso_authority: ids,
+      passkeys: [],
+      source_version: 1,
+    };
+    const mirror = { ...request, mode: 'web_mirror', rp_id: 'example.com' };
+    const legacy = { ...ids, role: 'owner' };
+
+    expect(AccountImportRequestSchema.safeParse(request).success).toBe(false);
+    expect(
+      AccountImportRequestSchema.safeParse({ ...request, sso_authority: legacy }).success
+    ).toBe(true);
+    expect(WebMirrorImportRequestSchema.parse(mirror)).toEqual(mirror);
+    expect(
+      WebMirrorImportRequestSchema.safeParse({ ...mirror, sso_authority: legacy }).success
+    ).toBe(true);
+    expect(
+      WebMirrorImportRequestSchema.safeParse({
+        ...mirror,
+        sso_authority: { ...ids, role: 'unknown' },
+      }).success
     ).toBe(false);
   });
 

@@ -33,6 +33,7 @@ import {
   referral_codes,
   referral_code_usages,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
   organization_audit_logs,
@@ -203,7 +204,9 @@ import {
   linkAccountToExistingUser,
   linkAuthProviderToUser,
   prepareUnlinkAccountCopy,
+  settleWorkosMethod,
   unlinkAuthProviderFromUser,
+  SsoRequiredDomainError,
 } from '@/lib/user';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
@@ -2754,6 +2757,54 @@ describe('User', () => {
         where: eq(kilocode_users.id, existingUser.id),
       });
       expect(persistedUser?.hosted_domain).toBe('example.com');
+    });
+
+    it('refuses a non-WorkOS auto-link when the account domain flipped to SSO-required', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `sso-autolink@${domain}`;
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: email,
+        google_user_name: 'Auto Link',
+        hosted_domain: domain,
+      });
+      const organization = await createTestOrganization(
+        `SSO auto-link ${domain}`,
+        existingUser.id,
+        0
+      );
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: organization.id, domain });
+      try {
+        await expect(
+          createOrUpdateUser(
+            {
+              google_user_email: email,
+              google_user_name: 'octo',
+              google_user_image_url: '',
+              hosted_domain: hosted_domain_specials.github,
+              provider: 'github',
+              provider_account_id: `github-sso-autolink-${existingUser.id}`,
+              display_name: 'octo',
+            },
+            undefined,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            { forbidSsoRequiredDomain: true }
+          )
+        ).rejects.toBeInstanceOf(SsoRequiredDomainError);
+
+        const providers = await getUserAuthProviders(existingUser.id);
+        expect(providers.map(row => row.provider)).toEqual(['google']);
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+      }
     });
 
     it('ignores non-HTTPS incoming image URLs and backfills blank or email-shaped names on WorkOS relink', async () => {
@@ -10840,6 +10891,157 @@ describe('User', () => {
         .from(user_auth_provider)
         .where(eq(user_auth_provider.kilo_user_id, blocked.id));
       expect(rows).toHaveLength(0);
+    });
+
+    test('a WorkOS settlement revokes the delegated grants of the methods it replaces', async () => {
+      const user = await insertTestUser();
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'openai',
+        provider_account_id: `openai-settle-${user.id}`,
+        email: user.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      await db.insert(openai_chatgpt_connections).values({
+        kilo_user_id: user.id,
+        organization_id: null,
+        ...chatGptConnectionColumns('settle-token'),
+        created_by: user.id,
+      });
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'discord',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-guild',
+        provider_account_id: 'test-discord-user',
+        kilo_user_id: user.id,
+      });
+
+      await db.transaction(async tx =>
+        settleWorkosMethod(
+          tx,
+          user,
+          {
+            google_user_email: user.google_user_email,
+            google_user_name: 'SSO User',
+            google_user_image_url: '',
+            hosted_domain: 'example.com',
+            provider: 'workos',
+            provider_account_id: `workos-settle-${user.id}`,
+            organization_id: 'org_1',
+            connection_id: 'conn_1',
+          },
+          { retireRemovedMethods: true }
+        )
+      );
+
+      const connections = await db
+        .select()
+        .from(openai_chatgpt_connections)
+        .where(
+          and(
+            eq(openai_chatgpt_connections.kilo_user_id, user.id),
+            isNull(openai_chatgpt_connections.organization_id)
+          )
+        );
+      expect(connections).toEqual([]);
+      const [grant] = await db
+        .select()
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, grantId));
+      expect(grant).toMatchObject({ provider_account_id: null, revoked_at: expect.any(String) });
+    });
+
+    test('a WorkOS settlement replacing only a Discord method with a proven claim revokes bot grants and clears membership', async () => {
+      const user = await insertTestUser({
+        discord_server_membership_verified_at: '2026-01-01T00:00:00.000Z',
+      });
+      await db.insert(user_auth_provider).values([
+        {
+          kilo_user_id: user.id,
+          provider: 'discord',
+          provider_account_id: `discord-settle-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        },
+        {
+          kilo_user_id: user.id,
+          provider: 'workos',
+          provider_account_id: `workos-settle-discord-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: 'example.com',
+        },
+      ]);
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'discord',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-guild',
+        provider_account_id: 'test-discord-user',
+        kilo_user_id: user.id,
+      });
+
+      await db.transaction(async tx =>
+        settleWorkosMethod(
+          tx,
+          user,
+          {
+            google_user_email: user.google_user_email,
+            google_user_name: 'SSO User',
+            google_user_image_url: '',
+            hosted_domain: 'example.com',
+            provider: 'workos',
+            provider_account_id: `workos-settle-discord-${user.id}`,
+            organization_id: 'org_1',
+            connection_id: 'conn_1',
+          },
+          { retireRemovedMethods: true }
+        )
+      );
+
+      const [grant] = await db
+        .select()
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, grantId));
+      expect(grant).toMatchObject({ provider_account_id: null, revoked_at: expect.any(String) });
+      const [persistedUser] = await db
+        .select({
+          discord_server_membership_verified_at:
+            kilocode_users.discord_server_membership_verified_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(persistedUser?.discord_server_membership_verified_at).toBeNull();
+    });
+
+    test('signup_ip trusts the platform header, not a spoofed forwarded hop', async () => {
+      const email = `signup-ip-${randomUUID()}@example.test`;
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Platform Ip',
+          google_user_image_url: '',
+          hosted_domain: null,
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        false,
+        new Headers({
+          'x-forwarded-for': '198.51.100.9, 203.0.113.44',
+          'x-vercel-forwarded-for': '203.0.113.44',
+        })
+      );
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.user.signup_ip).toBe('203.0.113.44');
     });
   });
 });

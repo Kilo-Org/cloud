@@ -23,7 +23,7 @@ import {
   type SharedPatCache,
   type VerifyResult,
 } from '../src/index';
-import { newCallScope } from '../src/flight';
+import { MAX_WAITERS_PER_DEPENDENCY, WaiterGate, newCallScope } from '../src/flight';
 import {
   MAX_INSTANCE_ENTRIES,
   MAX_TRACKED_ADDRESSES,
@@ -948,6 +948,24 @@ describe('bounded bookkeeping', () => {
     expect(resolver.sizes().pending).toBe(100);
   });
 
+  it('bounds non-owner waiters on one in-flight lookup and refuses the excess', async () => {
+    const lookupGate = Promise.withResolvers<PatLookupResult>();
+    const resolver = createPatResolver({ lookup: () => lookupGate.promise, workload: 'w' });
+    const owner = resolver.resolve('same-hash', request('owner'), null);
+    await vi.waitFor(() => expect(resolver.sizes().pending).toBe(1));
+    const waiters = Array.from({ length: MAX_WAITERS_PER_DEPENDENCY + 2 }, (_, i) =>
+      resolver.resolve('same-hash', request(`w-${i}`), null)
+    );
+    const excess = waiters.slice(MAX_WAITERS_PER_DEPENDENCY);
+    for (const pendingExcess of excess) {
+      expect(await pendingExcess).toEqual({ status: 'unavailable', retryAfterSeconds: 1 });
+    }
+    lookupGate.resolve({ status: 'not_found' });
+    expect(await owner).toEqual({ status: 'not_found' });
+    const admitted = await Promise.all(waiters.slice(0, MAX_WAITERS_PER_DEPENDENCY));
+    expect(admitted.every(answer => answer.status === 'not_found')).toBe(true);
+  });
+
   it(`keeps at most ${MAX_INSTANCE_ENTRIES} failure records, dropping the oldest first`, async () => {
     let calls = 0;
     const resolver = createPatResolver({
@@ -1006,5 +1024,19 @@ describe('bounded bookkeeping', () => {
       await resolver.resolve(`hash-${i}`, request(`a-${i}`), null);
     }
     expect(resolver.sizes().addresses).toBe(MAX_TRACKED_ADDRESSES);
+  });
+
+  it('reclaims expired WaiterGate slots when cancelled waiters never run release()', () => {
+    const gate = new WaiterGate(2);
+    const t0 = 1_000_000;
+    const s1 = newCallScope();
+    const s2 = newCallScope();
+    const s3 = newCallScope();
+    expect(gate.acquire(s1, t0 + 5_000, t0)).toBe(true);
+    expect(gate.acquire(s2, t0 + 5_000, t0)).toBe(true);
+    expect(gate.acquire(s3, t0 + 5_000, t0 + 1_000)).toBe(false);
+    // Past the cancelled waiters' deadline, the next acquire sweeps and admits cleanly.
+    expect(gate.acquire(s3, t0 + 10_000, t0 + 5_000)).toBe(true);
+    expect(gate.active).toBe(1);
   });
 });

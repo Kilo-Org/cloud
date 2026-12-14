@@ -243,10 +243,12 @@ export async function connectSentryArray<Payload>(
         arrayBytes = nextArrayBytes;
       }
       const durationMs = Math.max(0, Date.now() - startedAt);
+      const effectiveTail =
+        filter !== undefined && rowCount === 0 ? ',"nextCursor":null,"rowCount":' : prefixTail;
       const encodedBody = encoder.encode(
         prefixHead +
           String(durationMs) +
-          prefixTail +
+          effectiveTail +
           String(rowCount) +
           mid +
           elementStrs.join(',') +

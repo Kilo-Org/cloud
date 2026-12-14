@@ -3,7 +3,10 @@ import type { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { expect, onTestFinished, vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
-import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
+import {
+  readProviderPinJson,
+  upsertAllocationState,
+} from '../../../src/control-plane/sandbox/allocation-store.js';
 import {
   markSandboxProcessRunning,
   readSandboxProcess,
@@ -50,6 +53,12 @@ export function sandboxDb(state: DurableObjectState) {
 /** The timers the DO runs with in the test Worker, before any `setTimers`. */
 export function defaultTimers() {
   return resolveControlPlaneTimers(env as unknown as Record<string, string | undefined>).sandbox;
+}
+
+/** The provider pin the DO stored in its allocation row, parsed from the stored JSON. */
+export async function storedProviderPin(state: DurableObjectState): Promise<unknown> {
+  const raw = await readProviderPinJson(sandboxDb(state));
+  return typeof raw === 'string' ? JSON.parse(raw) : null;
 }
 
 /** Writes the allocation row, to reach a state no RPC produces. */

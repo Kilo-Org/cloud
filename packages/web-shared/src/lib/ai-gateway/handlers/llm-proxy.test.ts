@@ -4373,6 +4373,74 @@ describe('POST /api/v1/chat/completions request handling', () => {
     });
   });
 
+  it.each([
+    ['  Claude-Sonnet-5 ', 'anthropic/claude-sonnet-5'],
+    ['deepseek-v4-pro', 'deepseek/deepseek-v4-pro'],
+    ['gpt-4o-mini', 'openai/gpt-4o-mini'],
+    ['gpt-5.6-luna', 'openai/gpt-5.6-luna'],
+    ['gpt-5.6-sol', 'openai/gpt-5.6-sol'],
+    ['gpt-5.6-terra', 'openai/gpt-5.6-terra'],
+    ['minimax-m3', 'minimax/minimax-m3'],
+    ['nvidia/nemotron-3.5-lightning-free', 'nvidia/nemotron-3.5-lightning:free'],
+  ])(
+    'rejects %s before checking funds or selecting a provider and suggests %s',
+    async (model, replacement) => {
+      const { handleLlmProxyRequest } = await import('./llm-proxy');
+      const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
+
+      expect(response.status).toBe(404);
+      const message = `Model ID '${model.trim().toLowerCase()}' is no longer supported. Use '${replacement}' instead.`;
+      expect(await response.json()).toMatchObject({
+        error_type: 'model_not_found',
+        error: message,
+        message,
+      });
+      expect(mockedGetBalanceAndOrgSettings).not.toHaveBeenCalled();
+      expect(mockedGetProvider).not.toHaveBeenCalled();
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    ['/messages', { ...makeBody('claude-sonnet-5'), max_tokens: 100 }],
+    ['/responses', { model: 'claude-sonnet-5', input: 'hello' }],
+    [
+      '/models/claude%2Dsonnet-5:generateContent',
+      { contents: [{ role: 'user', parts: [{ text: 'hello' }] }] },
+    ],
+  ] as const)('refuses a retired ID on %s', async (path, body) => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(body, undefined, path));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining('anthropic/claude-sonnet-5'),
+    });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'inclusionai/ling-3.0-flash-fin',
+    'qwen/qwen3.8-max',
+    'openai/gpt-4o-mini',
+    'unprefixed-model',
+  ])('leaves %s to normal routing', async model => {
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(makeBody(model)));
+    expect(response.status).toBe(200);
+    expect(mockedUpstreamRequest).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives a removed alias without a replacement the ordinary unknown-model error', async () => {
+    mockedIsValidOpenRouterModelId.mockResolvedValue(false);
+    const { handleLlmProxyRequest } = await import('./llm-proxy');
+    const response = await handleLlmProxyRequest(makeRequest(makeBody('deepseek-v4-flash')));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining("'deepseek-v4-flash' does not exist"),
+    });
+    expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+  });
+
   it.each(['openrouter', 'vercel'] as const)(
     'returns 404 when the %s model id is unknown',
     async providerType => {
@@ -7631,6 +7699,27 @@ describe('custom routers and signed auto decisions', () => {
       expect(response.headers.get('retry-after')).toBe('1');
       expect(await response.json()).toMatchObject({ error_type: 'auto_routing_unavailable' });
       expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+    });
+
+    it('rejects a retired ID selected from a saved router before provider selection', async () => {
+      const entry = { kind: 'gateway', model: 'gpt-4o-mini' } as const;
+      mockedFindDecisionPool.mockResolvedValue({
+        router: { ...personalRouter, entries: [...personalRouter.entries, entry] },
+        aliasTargets: new Map(),
+      });
+      mockedFetchCustomRouterDecision.mockResolvedValue({
+        kind: 'ok',
+        decision: { ...haikuDecision, model: entry.model, entry },
+        costUsd: 0,
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/custom/mine')));
+      expect(response.status).toBe(404);
+      expect(await response.json()).toMatchObject({
+        message: expect.stringContaining('openai/gpt-4o-mini'),
+      });
+      expect(mockedGetProvider).not.toHaveBeenCalled();
       expect(mockedUpstreamRequest).not.toHaveBeenCalled();
     });
 

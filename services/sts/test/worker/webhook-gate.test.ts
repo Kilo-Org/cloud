@@ -32,6 +32,25 @@ afterEach(() => {
 });
 
 describe('webhook gate', () => {
+  it('refuses malformed and stale signatures without loading the secret', async () => {
+    const subject = gate();
+    const body = subject.body();
+    expect(await subject.verify(body, 'not-a-signature')).toEqual({
+      status: 'rejected',
+      reason: 'malformed',
+    });
+    expect(await subject.verify(body, null)).toEqual({
+      status: 'rejected',
+      reason: 'malformed',
+    });
+    subject.advance(10 * 60 * 1000);
+    // A validly signed but old delivery is stale before any load or HMAC.
+    expect(await subject.verify(body, await signWebhook(SECRET, body))).toEqual({
+      status: 'rejected',
+      reason: 'stale',
+    });
+    expect(subject.loads()).toBe(0);
+  });
   it('lets a forged flood cost no refresher call after the first load', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const subject = gate();

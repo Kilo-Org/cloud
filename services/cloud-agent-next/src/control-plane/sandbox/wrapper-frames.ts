@@ -26,6 +26,11 @@ import { resolveControlPlaneTimers } from '../../shared/control-plane-timers.js'
 import { type AgentSandboxProvider, type Env } from '../../types.js';
 import { connectionMatches, type AllocationState } from './allocation.js';
 import {
+  touchActivity,
+  touchWorkspaceActivity,
+  type WorkspaceTouchOwners,
+} from './allocation-events.js';
+import {
   notifyPreparingRoutes,
   onRouteFailed,
   onRouteProgress,
@@ -67,6 +72,12 @@ import { getPgDb } from '../../db/pg.js';
 import { serveTransferGrant } from './transfer-grants.js';
 import { type ProviderHelloAdmission, type ProviderHelloDecision } from './provider-lifecycle.js';
 import { type PendingRequests } from './control-requests.js';
+import {
+  failPendingWorkspaceRestore,
+  failWorkspaceSnapshotStart,
+  workspaceSnapshotFailureDetail,
+  type SnapshotStartOwners,
+} from './snapshot-start.js';
 
 /**
  * Frames from the old (protocol version 1) wrapper use `request`/`event`
@@ -86,14 +97,9 @@ type FrameDatabase = ReturnType<typeof drizzle>;
  * Each answer is read when it is used.
  */
 export type FrameOwners = StopOwners &
-  WrapperOwners & {
-    allocation: {
-      read(): Promise<AllocationState>;
-      /** Moves the idle clock of a connected allocation and rearms the alarm. */
-      touch(at: number): Promise<void>;
-      /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
-      touchWorkspace(allocationId: string | null): Promise<void>;
-    };
+  WrapperOwners &
+  SnapshotStartOwners &
+  WorkspaceTouchOwners & {
     pending: PendingRequests;
     provider: { adapter(): ProviderAdapter; kind(): AgentSandboxProvider };
     snapshots: { fence(reason?: string): void };
@@ -105,12 +111,6 @@ export type FrameOwners = StopOwners &
     credentials: {
       /** Resends a route's credentials when the ones the wrapper last got are not current. */
       ensureCurrent(sessionId: string, state: AllocationState): Promise<void>;
-    };
-    launch: {
-      /** Ends a launch whose workspace restore cannot go on; false when there is none. */
-      failPendingRestore(state: AllocationState, reason: 'transient'): Promise<boolean>;
-      /** Fails the routes waiting on a workspace snapshot this wrapper cannot restore. */
-      failSnapshotStart(allocationId: string, reason: 'unsupported'): Promise<void>;
     };
     wakeup: {
       eligibility(route: RouteRecord, socket: WebSocket): ControlPlaneRouteSpec['cloudWakeup'];
@@ -336,9 +336,9 @@ export async function handleWrapperFrame(
       });
       owners.processes.acceptExit(frame);
       if (current && existing !== null) {
-        if (!requiresSandboxV1(db)) await owners.allocation.touch(Date.now());
+        if (!requiresSandboxV1(db)) await touchActivity(platform, owners, Date.now());
         else if (existing.status !== 'exited' && workspaceMutable(db))
-          await owners.allocation.touchWorkspace(currentState.allocationId);
+          await touchWorkspaceActivity(platform, db, owners, currentState.allocationId);
       }
       logControlDiagnostic('sandbox_v1_process_exited', {
         sandboxId: platform.sandboxId,
@@ -782,7 +782,7 @@ export async function finishWrapperHello(
     ws.close(1008, 'Provider launch validation failed');
     if (
       decision.reason === 'sandbox_lost' &&
-      (await owners.launch.failPendingRestore(admittedAllocation, 'transient'))
+      (await failPendingWorkspaceRestore(platform, db, owners, admittedAllocation, 'transient'))
     )
       return;
     await platform.dispatch({ type: 'provider-failed', at: Date.now(), reason: decision.reason });
@@ -812,10 +812,19 @@ export async function finishWrapperHello(
     owners.wrapper.send(ws, { type: 'shutdown', reason: 'hello_rejected' });
     ws.close(1008, 'Workspace snapshot capability required');
     if (disk.restore.retryAfterStop) {
-      await owners.launch.failPendingRestore(admittedAllocation, 'transient');
+      await failPendingWorkspaceRestore(platform, db, owners, admittedAllocation, 'transient');
       return;
     }
-    platform.waitUntil(owners.launch.failSnapshotStart(frame.allocationId, 'unsupported'));
+    platform.waitUntil(
+      failWorkspaceSnapshotStart(
+        platform,
+        db,
+        owners,
+        frame.allocationId,
+        'unsupported',
+        workspaceSnapshotFailureDetail('unsupported')
+      )
+    );
     return;
   }
   if (!acceptRuntimeContract(storage.kv, frame.allocationId, attachment?.runtimeCapability)) {
@@ -922,7 +931,7 @@ export async function finishWrapperHello(
     wrapperId: frame.wrapperId,
   });
   if (requiresSandboxV1(db) && liveSandboxProcesses(db).length > 0)
-    await owners.allocation.touch(Date.now());
+    await touchActivity(platform, owners, Date.now());
   // Only after the connection is committed may the DO send frames that can
   // produce an immediate reply (a signal can exit the process).
   owners.processes.reconcileWorkspaceProcessSignals(await owners.allocation.read());

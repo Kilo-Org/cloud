@@ -16,6 +16,7 @@ import { beginSignUp, completeSignUp, consumeSignUp, readSignUp } from '../signu
 import {
   type OrgAuthority,
   type OrgsDirectory,
+  type SignInOrgAdmission,
   type SsoAuthority,
   orgMembershipOf,
   resolveOrgAuthorityOrNull,
@@ -456,6 +457,7 @@ export function providerSignInAccess(
 export type ProviderSignInPorts = {
   freshSso?: SsoAuthority | null;
   orgs?: OrgsDirectory | null;
+  signInOrgAdmission?: SignInOrgAdmission | null;
 };
 
 /**
@@ -484,6 +486,7 @@ async function startAuthority(
 async function importedMembership(
   store: IdentityStore,
   orgs: OrgsDirectory | null,
+  signInOrgAdmission: SignInOrgAdmission | null,
   input: CompleteFlowInput,
   authority: Extract<OrgAuthority, { kind: 'ok' }>
 ): Promise<MembershipCheck> {
@@ -502,6 +505,13 @@ async function importedMembership(
   });
   if (method === undefined) return { kind: 'unavailable' };
   if (method.importedAt === null) return { kind: 'member' };
+  if (signInOrgAdmission !== null) {
+    const admitted = await signInOrgAdmission({
+      appUserId: method.accountId,
+      appOrganizationId: authority.appOrganizationId,
+    });
+    return { kind: admitted };
+  }
   if (orgs === null) return { kind: 'unavailable' };
   const membership = await orgMembershipOf(orgs, method.accountId, authority.appOrganizationId);
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
@@ -521,6 +531,7 @@ export function identityStoreProviderSignIn(
 ): ProviderSignInStore {
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.orgs ?? null;
+  const signInOrgAdmission = ports.signInOrgAdmission ?? null;
   /** The CLI organization's live authority, read before the flow's transaction. */
   const cliAuthorityOf = async (
     binding: (CliOrgSsoBinding & { sessionTokenHash: Uint8Array | null }) | undefined
@@ -580,8 +591,9 @@ export function identityStoreProviderSignIn(
       );
       const membership =
         input.provider === 'workos' && authority?.kind === 'ok'
-          ? await importedMembership(store, orgs, input, authority)
+          ? await importedMembership(store, orgs, signInOrgAdmission, input, authority)
           : null;
+
       const cliAuthority = await cliAuthorityOf(input.cliOrgSso);
       const sessionTokenHash = input.cliOrgSso?.sessionTokenHash ?? input.sessionTokenHash;
       const sessionTarget =

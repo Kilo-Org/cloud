@@ -1,4 +1,5 @@
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
+  readOpenAiChatGptConnectionState: jest.fn(),
   readOpenAiChatGptStoredConnection: jest.fn(),
   openAiChatGptOwnerKey: (
     jest.requireActual('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store') as {
@@ -15,6 +16,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector', () => 
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models', () => ({
   isOpenAiModelServed: jest.fn().mockResolvedValue(true),
+  lookupOpenAiModelSupport: jest.fn().mockResolvedValue(true),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => {
   const aliasTargets: Record<string, string> = {
@@ -52,9 +54,15 @@ jest.mock('next/server', () => ({
 import { afterAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { resolveOpenAiChatGptAccessToken } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/refresh';
-import { readOpenAiChatGptStoredConnection } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import {
+  readOpenAiChatGptConnectionState,
+  readOpenAiChatGptStoredConnection,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import { openAiChatGptConnectorGone } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/connector';
-import { isOpenAiModelServed } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
+import {
+  isOpenAiModelServed,
+  lookupOpenAiModelSupport,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/served-models';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -176,6 +184,7 @@ beforeEach(() => {
   jest.mocked(logExceptInTest).mockClear();
   resetReportWindowsForTest();
   process.env.OPENAI_CHATGPT_API_KEY = PARTNER_KEY;
+  jest.mocked(readOpenAiChatGptConnectionState).mockReset().mockResolvedValue('enabled');
   jest.mocked(readOpenAiChatGptStoredConnection).mockReset().mockResolvedValue(storedConnection());
   jest.mocked(openAiChatGptConnectorGone).mockReset().mockResolvedValue(false);
   jest.mocked(resolveOpenAiChatGptAccessToken).mockReset().mockResolvedValue({
@@ -184,6 +193,7 @@ beforeEach(() => {
     credentialKeyId: DELEGATED_CREDENTIAL_KEY_ID,
   });
   jest.mocked(isOpenAiModelServed).mockReset().mockResolvedValue(true);
+  jest.mocked(lookupOpenAiModelSupport).mockReset().mockResolvedValue(true);
 });
 
 afterAll(() => {
@@ -904,10 +914,16 @@ describe('checkOpenAiChatGptByok', () => {
     expect(buildOpenAiChatGptProvider('', DELEGATED_TOKEN, 'gpt-5-nano')).toBeNull();
   });
 
-  it('returns no provider for an ineligible request without reading the connection', async () => {
-    await expect(
-      checkOpenAiChatGptByok(routingInput({ request: chatCompletionsRequest('openai/gpt-5-nano') }))
-    ).resolves.toBeNull();
+  it('checks the served alias target for Chat Completions without opening the credential', async () => {
+    const requestedModel = '~openai/gpt-luna-latest';
+    const input = routingInput({ request: chatCompletionsRequest(requestedModel), requestedModel });
+    await expect(checkOpenAiChatGptByok(input)).resolves.toEqual({
+      kind: 'unservable',
+      reason: 'unsupported-api-kind',
+    });
+    expect(lookupOpenAiModelSupport).toHaveBeenCalledWith('gpt-5.6-luna');
+    jest.mocked(lookupOpenAiModelSupport).mockResolvedValue(false);
+    await expect(checkOpenAiChatGptByok(input)).resolves.toBeNull();
     expect(readOpenAiChatGptStoredConnection).not.toHaveBeenCalled();
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
   });
@@ -1035,12 +1051,12 @@ describe('checkOpenAiChatGptByok', () => {
       expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
     });
 
-    it('reports nothing for a request the connection could not have served', async () => {
+    it('still enforces the API mismatch for an enabled row without a payload', async () => {
       await expect(
         checkOpenAiChatGptByok(
           routingInput({ request: chatCompletionsRequest('openai/gpt-5-nano') })
         )
-      ).resolves.toBeNull();
+      ).resolves.toEqual({ kind: 'unservable', reason: 'unsupported-api-kind' });
       await expect(checkOpenAiChatGptByok(routingInput({ userId: null }))).resolves.toBeNull();
     });
 
@@ -1090,12 +1106,15 @@ describe('checkOpenAiChatGptByok', () => {
       expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
     });
 
-    it('reports nothing for a request the connection could not have served', async () => {
+    it('reports a disabled connection rather than an API mismatch for Chat Completions', async () => {
+      jest.mocked(readOpenAiChatGptConnectionState).mockResolvedValue('disabled');
       await expect(
         checkOpenAiChatGptByok(
           routingInput({ request: chatCompletionsRequest('openai/gpt-5-nano') })
         )
-      ).resolves.toBeNull();
+      ).resolves.toEqual({ kind: 'unservable', reason: 'disabled' });
+      expect(lookupOpenAiModelSupport).not.toHaveBeenCalled();
+      expect(isOpenAiModelServed).not.toHaveBeenCalled();
       await expect(
         checkOpenAiChatGptByok(
           routingInput({

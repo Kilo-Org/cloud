@@ -2,6 +2,7 @@ import { Buffer } from 'node:buffer';
 import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { SignJWT, importPKCS8 } from 'jose';
 import { z } from 'zod';
+import { readBoundedText } from '../request-body';
 
 /**
  * Google Play Integrity (design 5.5): UTS sends the app's integrity token to Google's
@@ -38,6 +39,9 @@ export type ServiceAccountKey = z.output<typeof ServiceAccountKeySchema>;
 const PLAY_INTEGRITY_SCOPE = 'https://www.googleapis.com/auth/playintegrity';
 /** Each Google call is given up after this long. */
 const GOOGLE_CALL_TIMEOUT_MS = 4_000;
+/** Google's answers are small documents; a larger body is never held whole in memory. */
+const GOOGLE_TOKEN_MAX_BYTES = 16 * 1024;
+const GOOGLE_DECODE_MAX_BYTES = 64 * 1024;
 /** A cached access token is replaced this long before it expires. */
 const TOKEN_REFRESH_MARGIN_MS = 5 * 60 * 1000;
 
@@ -123,14 +127,24 @@ async function exchangeAccessToken(
         grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
         assertion,
       }),
+      // A redirect must never re-POST the JWT assertion to another origin. Workerd rejects
+      // the error redirect mode before sending, so `manual` surfaces a redirect as a 3xx
+      // answer, which is refused here instead of being followed.
+      redirect: 'manual',
     },
     GOOGLE_CALL_TIMEOUT_MS
   );
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`token endpoint answered ${response.status}`);
+  }
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     throw new Error(`token endpoint answered ${response.status}`);
   }
-  const body = AccessTokenResponseSchema.parse(await response.json());
+  const text = await readBoundedText(response.body, GOOGLE_TOKEN_MAX_BYTES);
+  if (text === null) throw new Error('token endpoint answered an oversized body');
+  const body = AccessTokenResponseSchema.parse(JSON.parse(text));
   return {
     token: body.access_token,
     refreshAt: nowMs + body.expires_in * 1000 - TOKEN_REFRESH_MARGIN_MS,
@@ -242,6 +256,10 @@ export function playIntegrityDecoder(deps: {
           method: 'POST',
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
           body: JSON.stringify({ integrityToken }),
+          // A redirect must never re-POST the bearer-headed body to another origin. Workerd
+          // rejects the error redirect mode before sending, so `manual` surfaces a redirect
+          // as a 3xx answer, which is refused below instead of being followed.
+          redirect: 'manual',
         },
         GOOGLE_CALL_TIMEOUT_MS
       );
@@ -256,6 +274,13 @@ export function playIntegrityDecoder(deps: {
     }
     // Every non-200 answer is decided by its status alone: cancel the unread body before
     // returning so the call timeout clears instead of pinning for the full bound.
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
+      console.error(
+        JSON.stringify({ event: 'uts.attestation.play_decode_status', status: response.status })
+      );
+      return { status: 'unavailable', reason: 'upstream' };
+    }
     if (response.status === 400) {
       await response.body?.cancel().catch(() => undefined);
       return { status: 'invalid_token' };
@@ -286,7 +311,14 @@ export function playIntegrityDecoder(deps: {
     // is an invalid token.
     let body: string;
     try {
-      body = await response.text();
+      const bounded = await readBoundedText(response.body, GOOGLE_DECODE_MAX_BYTES);
+      if (bounded === null) {
+        console.error(
+          JSON.stringify({ event: 'uts.attestation.play_decode_status', status: 'oversized' })
+        );
+        return { status: 'unavailable', reason: 'upstream' };
+      }
+      body = bounded;
     } catch (error) {
       console.error(
         JSON.stringify({

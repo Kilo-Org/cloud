@@ -1362,8 +1362,10 @@ test('CI bot provisioning requires step-up', async () => {
         binding: expect.objectContaining({
           actionClass: 'sensitive_write',
           route: 'admin.internalBotUsers.provisionCiBots',
-          targetKind: 'user',
-          targetId: null,
+          // The proof binds the requested limits and overwrite flag (here
+          // the empty request) as a digest, never an unbound target.
+          targetKind: 'none',
+          targetId: expect.stringMatching(/^[0-9a-f]{64}$/),
         }),
       }),
     });

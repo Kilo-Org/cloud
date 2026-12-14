@@ -18,6 +18,7 @@ import {
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
@@ -355,14 +356,18 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
     async exchangeDelegated(input) {
       // `grantId` names a consent family for a third-party client and a refresh grant for a
       // first-party one, so the live authority is read from the table that holds it.
-      const authority = await authorityOf(
-        await store.drizzle(db =>
-          input.clientKind === 'third_party'
-            ? thirdPartyFamilyBinding(db, input.grantId)
-            : grantBinding(db, input.grantId)
-        )
+      const binding = await store.drizzle(db =>
+        input.clientKind === 'third_party'
+          ? thirdPartyFamilyBinding(db, input.grantId)
+          : grantBinding(db, input.grantId)
       );
-      return store.transaction(tx => exchangeDelegated(tx, input, authority));
+      const [authority, sessionSso] = await Promise.all([
+        authorityOf(binding),
+        binding?.ssoConnectionId == null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+      ]);
+      return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso));
     },
 
     async exchangeHomeWidget(input) {

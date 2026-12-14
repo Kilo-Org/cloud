@@ -373,6 +373,16 @@ describe('classifyAdminEdgePath', () => {
     }
   );
 
+  test.each([
+    '/admin//api/users',
+    '/admin/api/%2e%2e/users',
+    '/admin/api/..%2fusers',
+    '/admin\\api\\users',
+    '/api/trpc/admin.users.list%2fextra',
+  ])('refuses the separator-altering spelling %s under a plain admin prefix', raw => {
+    expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'encoded-admin' });
+  });
+
   test.each(['/%ZZadmin', '/admin/%4'])('refuses the malformed path %s', raw => {
     expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'malformed' });
     expect(isAdminEdgePath(raw)).toBe(false);

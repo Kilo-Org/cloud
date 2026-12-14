@@ -1524,6 +1524,43 @@ describe('organizations members trpc router', () => {
       }
     });
 
+    it('clears a child removal tombstone when re-adding a parent member to the child', async () => {
+      const childOwner = await insertTestUser({ is_admin: false });
+      const target = await insertTestUser({ is_admin: false });
+      await addUserToOrganization(testOrganization.id, target.id, 'member');
+      const child = await createChildOrganization('Child Tombstone Clear', childOwner.id);
+      const caller = await createCallerForUser(orgAdminUser.id);
+
+      try {
+        await db.insert(organization_membership_removals).values({
+          organization_id: child.id,
+          kilo_user_id: target.id,
+          previous_role: 'member',
+        });
+
+        await expect(
+          caller.organizations.members.setChildMemberships({
+            organizationId: testOrganization.id,
+            memberId: target.id,
+            childOrganizationIds: [child.id],
+          })
+        ).resolves.toEqual({ success: true, added: [child.id], removed: [] });
+
+        const [tombstone] = await db
+          .select({ id: organization_membership_removals.id })
+          .from(organization_membership_removals)
+          .where(
+            and(
+              eq(organization_membership_removals.organization_id, child.id),
+              eq(organization_membership_removals.kilo_user_id, target.id)
+            )
+          );
+        expect(tombstone).toBeUndefined();
+      } finally {
+        await cleanupChildOrganizations([child.id]);
+      }
+    });
+
     it('records only bypassed Kilo admin child-membership writes', async () => {
       const childOwner = await insertTestUser({ is_admin: false });
       const target = await insertTestUser({ is_admin: false });

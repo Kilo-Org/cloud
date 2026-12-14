@@ -146,6 +146,23 @@ export function workloadEnvironment(
 }
 
 /**
+ * Why a spawn failed. A program missing from PATH is the caller's mistake and retrying cannot fix
+ * it, so only an unexplained failure stays the retryable `unavailable`. A file that is found but
+ * cannot run (no execute bit, a missing shebang interpreter) still spawns in the sandbox and exits
+ * 127, so it needs no case here.
+ */
+function spawnRefusal(
+  error: unknown,
+  program: string
+): { ok: false; code: string; message: string } {
+  if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
+    const name = program.length > 200 ? `${program.slice(0, 200)}…` : program;
+    return { ok: false, code: 'command_not_found', message: `Command not found: ${name}` };
+  }
+  return { ok: false, code: 'unavailable', message: 'The process could not start' };
+}
+
+/**
  * Runs workspace commands as the wrapper's workload identity.
  *
  * Every process gets a private directory under the system temporary directory
@@ -306,11 +323,11 @@ export class SandboxExec {
         uid: identity.uid,
         gid: identity.gid,
       });
-    } catch {
+    } catch (error) {
       fs.closeSync(ringFd);
       fs.rmSync(ringPath, { force: true });
       this.options.log?.('sandbox_exec_spawn_failed');
-      return { ok: false, code: 'unavailable', message: 'The process could not start' };
+      return spawnRefusal(error, frame.argv[0] ?? '');
     } finally {
       resolved.close();
     }

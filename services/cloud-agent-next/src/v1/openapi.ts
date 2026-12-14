@@ -199,7 +199,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     success: BINARY,
   },
   'PUT /v1/sandboxes/:id/files': {
-    summary: 'Write one workspace file',
+    summary: 'Write one workspace file, creating missing parent directories',
     query: fileQuerySchema,
     binaryInput: true,
     success: {

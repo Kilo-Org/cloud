@@ -47,6 +47,8 @@ import {
   createOrganization,
   getOrganizationById,
   addUserToOrganization,
+  clearOrganizationMembershipRemoval,
+  lockOrganizationMembershipMutation,
   markOrganizationAsDeleted,
   mutateOrganizationSettings,
 } from '@kilocode/web-shared/lib/organizations/organizations';
@@ -797,22 +799,27 @@ export const organizationAdminRouter = createTRPCRouter({
       setAdminAuditTarget(organizationActionTarget(input.organizationId));
       const { organizationId, suppress_trial_messaging } = input;
 
-      const organization = await db.query.organizations.findFirst({
-        where: eq(organizations.id, organizationId),
+      const previousSuppressTrialMessaging = await db.transaction(async tx => {
+        const [organization] = await tx
+          .select({
+            previous: sql<boolean | null>`${organizations.settings}->'suppress_trial_messaging'`,
+          })
+          .from(organizations)
+          .where(eq(organizations.id, organizationId))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+        }
+
+        await tx
+          .update(organizations)
+          .set({
+            settings: sql`${organizations.settings} || ${JSON.stringify({ suppress_trial_messaging })}::jsonb`,
+          })
+          .where(eq(organizations.id, organizationId));
+
+        return organization.previous;
       });
-      if (!organization) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
-      }
-
-      const updatedSettings = {
-        ...organization.settings,
-        suppress_trial_messaging,
-      };
-
-      await db
-        .update(organizations)
-        .set({ settings: updatedSettings })
-        .where(eq(organizations.id, organizationId));
 
       await recordAdminAction(ctx, {
         action: 'organization.trial_messaging.set',
@@ -821,7 +828,7 @@ export const organizationAdminRouter = createTRPCRouter({
           ? 'Suppressed trial messaging'
           : 'Restored trial messaging',
         metadata: {
-          previousSuppressTrialMessaging: organization.settings.suppress_trial_messaging ?? null,
+          previousSuppressTrialMessaging,
           suppressTrialMessaging: suppress_trial_messaging,
         },
       });
@@ -1606,8 +1613,14 @@ export const organizationAdminRouter = createTRPCRouter({
         }
       }
 
-      const added = await addUserToOrganization(organizationId, userId, role);
+      const added = await withWebAuthorityWriter(async tx => {
+        await lockOrganizationMembershipMutation(tx, organizationId, userId);
+        const inserted = await addUserToOrganization(organizationId, userId, role, tx);
+        await clearOrganizationMembershipRemoval(tx, organizationId, userId);
+        return inserted;
+      });
       addAdminAuditMetadata({ userId, role, added });
+
       if (added) {
         await createAuditLog({
           organization_id: organizationId,

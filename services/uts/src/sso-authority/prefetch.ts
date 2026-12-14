@@ -39,6 +39,7 @@ export type OrgBinding = {
   accountId: string;
   orgId: string | null;
   requireSsoAuthority?: boolean;
+  ssoConnectionId?: string | null;
 };
 
 /** Whether a grant's scope always carries the selected organization's WorkOS proof. */
@@ -257,6 +258,7 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
       accountId: refreshGrants.accountId,
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
+      ssoConnectionId: refreshGrants.selectedSsoConnection,
     })
     .from(refreshGrants)
     .where(eq(refreshGrants.id, grantId));
@@ -266,6 +268,7 @@ export async function grantBinding(db: UtsDb, grantId: string): Promise<OrgBindi
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
       };
 }
 
@@ -301,6 +304,7 @@ export async function thirdPartyFamilyBinding(
       accountId: thirdPartyGrantFamilies.accountId,
       orgId: thirdPartyGrantFamilies.orgId,
       scopes: thirdPartyGrantFamilies.scopes,
+      ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
     })
     .from(thirdPartyGrantFamilies)
     .where(eq(thirdPartyGrantFamilies.id, familyId));
@@ -310,6 +314,7 @@ export async function thirdPartyFamilyBinding(
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
       };
 }
 
@@ -423,8 +428,13 @@ export async function botLeaseGrant(
 /** The account and organization a runtime delegation's grant binds. */
 export async function runtimeDelegationBinding(db: UtsDb, id: string): Promise<OrgBinding | null> {
   const [row] = await db
-    .select({ accountId: runtimeDelegations.accountId, orgId: runtimeDelegations.orgId })
+    .select({
+      accountId: runtimeDelegations.accountId,
+      orgId: runtimeDelegations.orgId,
+      ssoConnectionId: refreshGrants.selectedSsoConnection,
+    })
     .from(runtimeDelegations)
+    .leftJoin(refreshGrants, eq(refreshGrants.id, runtimeDelegations.grantId))
     .where(eq(runtimeDelegations.id, id));
   return row ?? null;
 }

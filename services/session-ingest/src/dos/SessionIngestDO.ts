@@ -82,6 +82,7 @@ import {
   runningAssistantCostMicrodollars,
   storedAssistantMessageCostUsd,
   storedMessageCostUsd,
+  terminationReasonForClose,
   type TerminationReason,
 } from './session-metrics';
 import { readSessionMetricsWindow } from './session-metrics-window';
@@ -569,10 +570,7 @@ type PartExportRow = {
 
 type IngestLifecycleEvent =
   | { type: 'session_open' }
-  | {
-      type: 'session_close';
-      reason: Extract<SessionDataItem, { type: 'session_close' }>['data']['reason'];
-    };
+  | { type: 'session_close'; reason: TerminationReason };
 
 export type IngestOrderCursor = { ingestedAt: number | null; id: number };
 
@@ -1253,7 +1251,10 @@ export class SessionIngestDO extends DurableObject<Env> {
           if (item.type === 'session_open') {
             lifecycleEvents.push({ type: 'session_open' });
           } else if (item.type === 'session_close') {
-            lifecycleEvents.push({ type: 'session_close', reason: item.data.reason });
+            lifecycleEvents.push({
+              type: 'session_close',
+              reason: terminationReasonForClose(item.data.reason),
+            });
           }
         }
       }

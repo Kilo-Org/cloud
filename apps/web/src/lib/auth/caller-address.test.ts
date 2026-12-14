@@ -11,6 +11,22 @@ describe('callerAddressOrNull', () => {
     expect(callerAddressOrNull(new Headers({ 'x-forwarded-for': '192.0.2.11' }))).toBeNull();
     expect(callerAddressOrNull(new Headers({ 'x-vercel-forwarded-for': ' ' }))).toBeNull();
   });
+
+  it('ignores a platform hop that is not an IP literal', () => {
+    expect(
+      callerAddressOrNull(
+        new Headers({ 'x-vercel-forwarded-for': 'rotated-bucket-1', 'x-real-ip': '198.51.100.4' })
+      )
+    ).toBe('198.51.100.4');
+    expect(callerAddressOrNull(new Headers({ 'x-vercel-forwarded-for': '999.1.1.1' }))).toBeNull();
+    expect(callerAddressFromHeaders(new Headers({ 'x-real-ip': 'not-an-ip' }))).toBe('unknown');
+  });
+
+  it('accepts an IPv6 platform hop', () => {
+    expect(callerAddressOrNull(new Headers({ 'x-vercel-forwarded-for': '2001:db8::7' }))).toBe(
+      '2001:db8::7'
+    );
+  });
 });
 
 describe('callerAddressFromHeaders', () => {

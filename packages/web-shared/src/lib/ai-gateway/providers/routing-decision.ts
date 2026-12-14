@@ -92,7 +92,9 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
     /**
      * `not-connected`: the stored connection is not in the connected state. `refresh-failed`: a
      * transient token refresh failure. `connector-gone`: the account that connected the
-     * organization's shared connection is gone.
+     * organization's shared connection is gone. `unsupported-api-kind`: a connection is enabled
+     * and the model is listed, but the API cannot use it. Credential health is not checked.
+     * `model-list-unavailable`: the gateway could not verify whether the model is listed.
      */
     reason: z.enum([
       'not-connected',
@@ -100,6 +102,8 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
       'unreadable-credential',
       'refresh-failed',
       'connector-gone',
+      'unsupported-api-kind',
+      'model-list-unavailable',
     ]),
   }),
   z.object({ route: z.literal('claude-billing'), reason: z.enum(['unavailable', 'reconnect']) }),
@@ -211,6 +215,8 @@ const RoutingDecisionStepSchema = z.union([
       'not-connected',
       'refresh-failed',
       'connector-gone',
+      'unsupported-api-kind',
+      'model-list-unavailable',
     ]),
   }),
   /** A catalog-mode key that serves ranks above the connection, so it is not checked. */

@@ -11,6 +11,7 @@ import {
 } from './home-widget-credential';
 
 const mockSsoPolicy = jest.fn();
+const mockEligibility = jest.fn();
 
 jest.mock('./resource-delegation', () => ({ getResourceDelegationAuthority: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
@@ -18,6 +19,10 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => (
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
+  resolveSsoAuthorityForDomain: jest.fn(async () => ({ status: 'not_required' })),
+}));
+jest.mock('./email-signin-eligibility', () => ({
+  checkDomainSignInEligibility: (...args: unknown[]) => mockEligibility(...args),
 }));
 const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -36,6 +41,7 @@ const user = {
   api_token_pepper: 'current-pepper',
   blocked_at: null,
   blocked_reason: null,
+  google_user_email: 'widget@example.com',
 } as User;
 const organizationId = '11111111-1111-4111-8111-111111111111';
 const deviceSessionId = '22222222-2222-4222-8222-222222222222';
@@ -57,6 +63,7 @@ beforeEach(() => {
   refresh.mockResolvedValue({ token_hash: 'unconsumed' } as DeviceRefreshToken);
   effectiveMembership.mockResolvedValue([{ role: 'owner', organizationId }]);
   mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
+  mockEligibility.mockResolvedValue({ ok: true, existingUser: true });
   authority.mockResolvedValue({
     user,
     credentialKind: 'device-access',
@@ -249,6 +256,19 @@ describe('dedicated Home widget credential', () => {
     await expect(authenticateHomeWidget(headers(issued.token))).resolves.toMatchObject({
       userId: user.id,
       organizationId: null,
+    });
+  });
+
+  it('refuses a personal legacy credential when the account domain became SSO-required', async () => {
+    const issued = await issueHomeWidgetCredential(user, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    await expect(authenticateHomeWidget(headers(issued.token))).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
     });
   });
 });

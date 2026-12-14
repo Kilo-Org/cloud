@@ -103,6 +103,7 @@ function relation(tokens: Token[], index: number): Dataset | 'derived' | null {
 
 type TopLevelLimit =
   | { kind: 'simple'; value: number; start: number; end: number }
+  | { kind: 'limitBy' }
   | { kind: 'other' };
 
 type GuardedSql = {
@@ -188,6 +189,19 @@ export function guardAeSql(sql: string): GuardedSql | null {
             start: next.start,
             end: next.end,
           };
+        } else if (
+          next?.kind === 'literal' &&
+          next.numericText !== undefined &&
+          /^\d+$/.test(next.numericText) &&
+          (keyword(after) === 'BY' ||
+            (keyword(after) === 'OFFSET' &&
+              offsetVal?.kind === 'literal' &&
+              offsetVal.numericText !== undefined &&
+              /^\d+$/.test(offsetVal.numericText) &&
+              keyword(tokens[i + 4]) === 'BY'))
+        ) {
+          // `LIMIT n BY …` is a per-group cap with its own tested contract; keep it verbatim.
+          topLevelLimit = { kind: 'limitBy' };
         } else {
           topLevelLimit = { kind: 'other' };
         }
@@ -207,6 +221,9 @@ export function guardAeSql(sql: string): GuardedSql | null {
     }
   }
   if (frames.length > 0) return null;
+  // Non-simple top-level LIMIT forms (expressions, `LIMIT n,m`) and standalone OFFSET cannot
+  // be clamped to the row cap, so they are rejected instead of reaching upstream uncapped.
+  if (topLevelLimit?.kind === 'other') return null;
   return {
     kind: 'select',
     normalizedSql,

@@ -13,6 +13,7 @@ import { i18n } from '@/i18n';
 import { announcingToast } from '@/lib/a11y/announcing-toast';
 import { PERSONAL_SCOPE } from '@/lib/hooks/use-code-reviewer';
 import { withInfiniteRetention } from '@/lib/query/infinite-retention';
+import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/telemetry/error-sink';
 import { trpcClient, useTRPC } from '@/lib/trpc';
 
 function isPersonal(scope: string) {
@@ -389,6 +390,26 @@ function useInvalidateReviews(scope: string) {
   };
 }
 
+type CodeReviewRefusalOperation = 'cancel' | 'retrigger' | 'createManualReview';
+
+/**
+ * The business-refusal error a code-review mutation throws when the server
+ * answers `{ success: false }`. The throw itself is load-bearing (React
+ * Query runs `onError`, which owns the toast). The telemetry declaration
+ * demotes the MutationCache report from the catch-all `error`-level issue
+ * to one warning-level event under a stable fingerprint: a domain refusal
+ * is expected, but this shape also covers worker failures, so it still
+ * reports. The `Error` instance and `.message` are unchanged.
+ */
+function handledReviewRefusalError(operation: CodeReviewRefusalOperation, message: string): Error {
+  const telemetry: TelemetryDescription = {
+    level: 'warning',
+    fingerprint: ['code-reviews-refusal', operation],
+    tags: { 'error.subsystem': 'code-reviews', 'error.operation': operation },
+  };
+  return Object.assign(new Error(message), { [TELEMETRY_DESCRIPTION_KEY]: telemetry });
+}
+
 export async function cancelReviewMutationFn(vars: { reviewId: string }) {
   // `success` is typed as `boolean` (not a `true` literal), so a domain
   // failure here must not be treated as a resolved mutation — throwing
@@ -398,7 +419,7 @@ export async function cancelReviewMutationFn(vars: { reviewId: string }) {
   // the domain reason instead of a generic literal.
   const result = await trpcClient.codeReviews.cancel.mutate({ reviewId: vars.reviewId });
   if (!result.success) {
-    throw new Error(result.error);
+    throw handledReviewRefusalError('cancel', result.error);
   }
   return result;
 }
@@ -425,7 +446,10 @@ export async function retriggerReviewMutationFn(vars: { reviewId: string }) {
   // server sentence. The detail screen owns the reason, localized from the row.
   const result = await trpcClient.codeReviews.retrigger.mutate({ reviewId: vars.reviewId });
   if (!result.success) {
-    throw new Error(i18n.t('codeReviewer.reviewDetail.retryNotStarted'));
+    throw handledReviewRefusalError(
+      'retrigger',
+      i18n.t('codeReviewer.reviewDetail.retryNotStarted')
+    );
   }
   return result;
 }
@@ -469,7 +493,10 @@ export async function createManualReviewMutationFn(scope: string, vars: CreateMa
   // used by other code-reviews mutations, so a domain failure still routes
   // to onError without treating a real success payload as a failure.
   if ((result as { success?: boolean }).success === false) {
-    throw new Error((result as { error?: string }).error ?? i18n.t('codeReviewer.unknownError'));
+    throw handledReviewRefusalError(
+      'createManualReview',
+      (result as { error?: string }).error ?? i18n.t('codeReviewer.unknownError')
+    );
   }
   return result;
 }

@@ -1,10 +1,11 @@
 import { type StsEnvironment, type WorkloadName } from '@kilocode/sts-contracts';
-import { withTimeoutSignal } from '@kilocode/worker-utils';
+import { readBoundedBody, withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   base64url,
   createRemoteJWKSet,
   customFetch,
   decodeJwt,
+  decodeProtectedHeader,
   errors,
   jwtVerify,
   type JWTPayload,
@@ -27,6 +28,21 @@ import {
   type PolicyIdentity,
   type VercelEnvironment,
 } from '../policy/schema';
+
+/** Discovery and JWKS documents are small; a larger provider body is a provider fault. */
+const PROVIDER_BODY_MAX_BYTES = 256 * 1024;
+
+async function readProviderText(response: Response): Promise<string> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > PROVIDER_BODY_MAX_BYTES) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('provider response body too large');
+  }
+  if (response.body === null) return '';
+  const read = await readBoundedBody(response.body, PROVIDER_BODY_MAX_BYTES);
+  if (!read.ok) throw new Error('provider response body could not be read');
+  return new TextDecoder().decode(read.bytes);
+}
 
 const FLY_ISSUER_PREFIX = 'https://oidc.fly.io/';
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
@@ -443,7 +459,7 @@ export class IdentityVerifier {
           throw new ProviderUnavailableError();
         }
         try {
-          return await response.text();
+          return await readProviderText(response);
         } catch {
           // A body-stream failure after 200 headers is a provider fault, not a caller rejection.
           throw new ProviderUnavailableError(signal.aborted ? 'timeout' : 'unavailable');
@@ -471,7 +487,7 @@ export class IdentityVerifier {
     }
     let text: string;
     try {
-      text = await response.text();
+      text = await readProviderText(response);
     } catch {
       throw new ProviderUnavailableError(init.signal?.aborted ? 'timeout' : 'unavailable', true);
     }
@@ -594,8 +610,17 @@ export class IdentityVerifier {
   }
 
   async verify(token: string): Promise<VerifyOutcome> {
+    // Cheap shape checks first, before any discovery or JWKS fetch: a malformed or
+    // wrong-algorithm token must not cost a provider call.
+    if (token.length > 16_384 || token.split('.').length !== 3) {
+      return { status: 'denied', reason: 'identity_rejected' };
+    }
     let unverified: JWTPayload;
     try {
+      const header = decodeProtectedHeader(token);
+      if (header.alg === undefined || !ALGORITHMS.includes(header.alg)) {
+        return { status: 'denied', reason: 'identity_rejected' };
+      }
       unverified = decodeJwt(token);
     } catch {
       return { status: 'denied', reason: 'identity_rejected' };

@@ -68,6 +68,7 @@ import {
   type CloudflareDeployPins,
 } from '../constants';
 import * as schema from '../db/deploy-token-schema';
+import { sha256Base64Url } from '../crypto/hash';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
@@ -322,10 +323,117 @@ const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
 const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
 /** Per slot: the route tuples of a grant with `intendedRoutesByScript`; removed with the row. */
 const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
+/**
+ * Per slot: the fingerprint of the minting grant's compiled privilege coverage, so narrowing a
+ * permission set under the same name marks the token owed for deletion. Rows minted before this
+ * existed hold none and keep the permission-set-name check alone.
+ */
+const SLOT_GRANT_FINGERPRINT_PREFIX = 'slot_grant_fingerprint:';
+
+/**
+ * The canonical text whose SHA-256 fingerprints a grant's compiled coverage: its permission
+ * groups (id, scope and name, sorted by id), zones, intended scripts and routes, script tags and
+ * per-script route tuples, sorted. Limits and lifetime move no privilege a minted token carries,
+ * so they stay out. Mirrors the field choice of `dynamicKey` in `policy/load.ts`.
+ */
+export function deployGrantCoverageSource(grant: CloudflareDeployGrant): string {
+  // JSON tuples, never a delimiter join: a group name may embed `+id:scope:name` text, and an
+  // unescaped join would read it back as separate groups.
+  const groups = JSON.stringify(
+    [...grant.permissionGroups]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(group => [group.id, group.scope, group.name])
+  );
+  const tags =
+    grant.scriptTags === undefined
+      ? ''
+      : `:tags:${JSON.stringify(
+          Object.entries(grant.scriptTags).sort(([left], [right]) => left.localeCompare(right))
+        )}`;
+  const routesByScript =
+    grant.intendedRoutesByScript === undefined
+      ? ''
+      : `:routesByScript:${JSON.stringify(
+          Object.entries(grant.intendedRoutesByScript)
+            .sort(([left], [right]) => left.localeCompare(right))
+            .map(([script, patterns]) => [script, [...patterns].sort()])
+        )}`;
+  const allScripts = grant.allowAllScripts === true ? ':allScripts' : '';
+  return `${groups}:${JSON.stringify([...grant.zones].sort())}:${JSON.stringify([...grant.intendedScripts].sort())}:${JSON.stringify([...grant.intendedRoutes].sort())}${tags}${allScripts}${routesByScript}`;
+}
+
+/**
+ * The selected script tags a stored row's intended scripts resolve to under the current grant:
+ * none without `scriptTags`, every tag for an allow-all mint over the grant's scripts, else the
+ * one tag of the minted script. A row whose script the grant no longer maps falls back to every
+ * tag, which cannot match the minted-policy fingerprint and so revokes it.
+ */
+function selectedTagsForRow(
+  grant: CloudflareDeployGrant,
+  intendedScripts: readonly string[]
+): readonly string[] | undefined {
+  if (grant.scriptTags === undefined) return undefined;
+  const everyTag = Object.values(grant.scriptTags);
+  const grantScripts = [...intendedScripts].sort();
+  const allGrantScripts =
+    grantScripts.length === grant.intendedScripts.length &&
+    grantScripts.every((script, index) => script === [...grant.intendedScripts].sort()[index]);
+  if (grant.allowAllScripts === true && allGrantScripts) return everyTag;
+  if (intendedScripts.length === 1) {
+    const [onlyScript] = intendedScripts;
+    const tag = onlyScript === undefined ? undefined : grant.scriptTags[onlyScript];
+    if (tag !== undefined) return [tag];
+  }
+  return everyTag;
+}
+
+/**
+ * Canonical source of a minted token's full privilege fingerprint: the grant coverage above plus
+ * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
+ * for that scope (which carries the pinned `perWorkerScriptsGroup` id and the
+ * `scriptsWriteGroupId` account-group exclusion). Re-pinning either group to narrower
+ * privileges changes this source for the tokens scoped to it, and only those.
+ */
+export function deployGrantFingerprintSource(
+  grant: CloudflareDeployGrant,
+  accountId: string | null,
+  pins: CloudflareDeployPins,
+  selectedTags: readonly string[] | undefined
+): string {
+  const canonicalPolicy = (policy: CloudflareTokenPolicy): string =>
+    JSON.stringify([
+      policy.effect,
+      policy.permission_groups.map(group => group.id).sort(),
+      Object.entries(policy.resources)
+        .map(([name, value]) => [
+          name,
+          typeof value === 'string'
+            ? value
+            : Object.entries(value).sort(([left], [right]) => left.localeCompare(right)),
+        ])
+        .sort(([left], [right]) => String(left[0]).localeCompare(String(right[0]))),
+    ]);
+  const policies = deployTokenPolicies(accountId ?? '', grant, { scriptTags: selectedTags, pins })
+    .map(canonicalPolicy)
+    .sort();
+  return JSON.stringify([
+    deployGrantCoverageSource(grant),
+    accountId,
+    selectedTags === undefined ? null : [...selectedTags].sort(),
+    policies,
+  ]);
+}
 
 const StringListSchema = z.array(z.string());
 const RoutesByScriptSchema = z.record(z.string(), z.array(z.string()));
 const ScriptBaselineSchema = z.object({ names: z.array(z.string()), listedAt: z.number() });
+const ROUTE_EVIDENCE_CURSOR_KEY = 'window_check_route_evidence_cursor';
+const RouteEvidenceCursorSchema = z.object({
+  signature: z.string(),
+  offset: z.number().int().nonnegative(),
+  /** Signature-mismatch restarts while paging this evidence; bounded by the window-check attempts. */
+  resets: z.number().int().nonnegative().default(0),
+});
 const DomainSnapshotSchema = z.object({
   domains: z.array(z.tuple([z.string(), z.string()])),
   listedAt: z.number(),
@@ -346,6 +454,18 @@ class WindowCheckFailure extends Error {
   constructor(readonly detail: string) {
     super(detail);
     this.name = 'WindowCheckFailure';
+  }
+}
+
+/**
+ * Route evidence continues on the next check: paging progress, not a failure. It must not count
+ * against a window's attempts or earn the exponential failure backoff, or a window with more
+ * paged rows than attempts × page size would be marked failed mid-evidence.
+ */
+class RouteEvidencePageIncomplete extends Error {
+  constructor() {
+    super('unexpected route evidence continues on the next check');
+    this.name = 'RouteEvidencePageIncomplete';
   }
 }
 
@@ -586,6 +706,10 @@ export class DeployTokenDO extends DurableObject<Env> {
               : {};
         this.ctx.storage.kv.put(routesByScriptKey, narrowed);
       }
+      this.ctx.storage.kv.put(
+        `${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`,
+        await sha256Base64Url(deployGrantFingerprintSource(grant, accountId, pins, selectedTags))
+      );
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
       try {
@@ -950,6 +1074,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         )
       )
       .run();
+    await this.#markWithdrawnGrants();
     await this.#endInterruptedCreations(now);
     await this.#checkWindowsIfDue(now);
     // Owed deletions run concurrently: at most `DEPLOY_TOKEN_DELETES_PER_ALARM` distinct
@@ -988,6 +1113,73 @@ export class DeployTokenDO extends DurableObject<Env> {
       .all();
     for (const { slot } of pruned) this.#forgetRouteTuples(slot);
     await this.#scheduleAlarm(Date.now(), failed, true);
+  }
+
+  /**
+   * Marks every still-live token whose workload's compiled grant is gone — or whose stored
+   * permission set no longer matches the grant's, or whose grant's compiled privilege coverage
+   * (groups, zones, script tags, …) no longer matches the fingerprint stored at mint — owed
+   * for deletion. Withdrawing or narrowing a grant stops new mints in `mint`; this closes the
+   * outstanding-token window on the next alarm instead of at each token's expiry. A row minted
+   * before fingerprints existed holds none and is judged on the permission-set name alone.
+   */
+  async #markWithdrawnGrants(): Promise<void> {
+    const rows = this.#db
+      .select({
+        slot: schema.deployToken.slot,
+        workload: schema.deployToken.workload,
+        permissionSet: schema.deployToken.permissionSet,
+        intendedScripts: schema.deployToken.intendedScripts,
+      })
+      .from(schema.deployToken)
+      .where(and(eq(schema.deployToken.state, 'active'), isNull(schema.deployToken.deleteCause)))
+      .all();
+    if (rows.length === 0) return;
+    const index = (this.constructor as typeof DeployTokenDO).policyIndexOverride ?? policyIndex;
+    const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
+    const grants = new Map<
+      string,
+      { permissionSet: string | null; grant: CloudflareDeployGrant | undefined }
+    >();
+    for (const row of rows) {
+      let live = grants.get(row.workload);
+      if (live === undefined) {
+        const policy = index.get(this.#config.environment, row.workload);
+        const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
+        live = { permissionSet: grant?.permissionSet ?? null, grant };
+        grants.set(row.workload, live);
+      }
+      const stored = this.ctx.storage.kv.get<string>(`${SLOT_GRANT_FINGERPRINT_PREFIX}${row.slot}`);
+      let fingerprintMatches = stored === undefined;
+      if (!fingerprintMatches && live.grant !== undefined) {
+        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+        const selectedTags = selectedTagsForRow(live.grant, intended.success ? intended.data : []);
+        const fingerprint = await sha256Base64Url(
+          deployGrantFingerprintSource(
+            live.grant,
+            this.#config.cloudflareDeployAccountId,
+            pins,
+            selectedTags
+          )
+        );
+        // Rows minted before policies entered the fingerprint hold its coverage-only hash;
+        // accepting it grandfathers them until expiry instead of revoking every live token
+        // on this deploy, while newly minted rows are judged on the full fingerprint.
+        const coverageOnly = await sha256Base64Url(deployGrantCoverageSource(live.grant));
+        fingerprintMatches = stored === fingerprint || stored === coverageOnly;
+      }
+      if (live.permissionSet === row.permissionSet && fingerprintMatches) {
+        continue;
+      }
+      console.warn('sts: deploy token owed for deletion; its grant was withdrawn or narrowed', {
+        workload: row.workload,
+      });
+      this.#db
+        .update(schema.deployToken)
+        .set({ deleteCause: 'grant_withdrawn' })
+        .where(eq(schema.deployToken.slot, row.slot))
+        .run();
+    }
   }
 
   /**
@@ -1228,9 +1420,10 @@ export class DeployTokenDO extends DurableObject<Env> {
     };
   }
 
-  /** Removes a slot's route tuples with its row, so KV holds none for a row that is gone. */
+  /** Removes a slot's route tuples and grant fingerprint with its row, so KV holds none for a row that is gone. */
   #forgetRouteTuples(slot: number): void {
     this.ctx.storage.kv.delete(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
+    this.ctx.storage.kv.delete(`${SLOT_GRANT_FINGERPRINT_PREFIX}${slot}`);
   }
 
   /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
@@ -1667,9 +1860,11 @@ export class DeployTokenDO extends DurableObject<Env> {
       }
       this.#endCredentialHold();
       if (scripts.dropped > 0) {
-        console.warn('sts: deploy token window check dropped unreadable scripts', {
-          dropped: scripts.dropped,
-        });
+        // An incomplete script list is no check at all: the windows stay unchecked and the
+        // baseline unmoved, so the next complete list still compares against them.
+        throw new WindowCheckFailure(
+          `cloudflare script list dropped ${scripts.dropped} unreadable scripts`
+        );
       }
       // Custom Domains overlap the zone reads: started here, awaited after the route audits.
       // It never fails the check (below), and the guard keeps a route failure, which throws
@@ -1811,7 +2006,25 @@ export class DeployTokenDO extends DurableObject<Env> {
         }
       });
     } catch (error) {
-      if (!(error instanceof WindowCheckFailure)) throw error;
+      if (error instanceof RouteEvidencePageIncomplete) {
+        // Paging progress, not a failure: the windows stay unchecked, the cursor already
+        // names the next page, and the prompt retry below re-runs the same diff. No attempt
+        // is counted and no failure backoff starts.
+        for (const { row } of batch) {
+          this.#db
+            .update(schema.deployToken)
+            .set({ windowCheckRetryAt: now + 1_000 })
+            .where(eq(schema.deployToken.slot, row.slot))
+            .run();
+        }
+        return;
+      }
+      if (!(error instanceof WindowCheckFailure)) {
+        // An unexpected error must not leave a paging cursor naming a diff this failed
+        // check never finished: the next check starts from its own recomputed diff.
+        this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+        throw error;
+      }
       await this.#windowCheckFailed(batch, now, error.detail);
     }
   }
@@ -1951,7 +2164,8 @@ export class DeployTokenDO extends DurableObject<Env> {
    * since that list. Such a route is expected only when one live token intends both its Worker
    * (`intendedScripts`) and its pattern (`intendedRoutes`), so a new or changed pattern that sends
    * traffic to an intended Worker counts too, and so does one token's pattern pointed at another
-   * token's Worker. A removed route, or one that runs no Worker, is not reported.
+   * token's Worker. A removed route, or one changed to run no Worker, counts unless one live
+   * token intended its previous (pattern, script) — a teardown of a token's own route.
    */
   async #auditUnexpectedRoutes(
     routeDiffs: Map<string, ZoneRouteDiff>,
@@ -1959,42 +2173,117 @@ export class DeployTokenDO extends DurableObject<Env> {
   ): Promise<void> {
     const unexpected: {
       zone: string;
-      route: ListedRoute & { script: string };
+      route: { id: string; pattern: string; script: string | null };
+      removed: boolean;
       previousScript: string | null;
       firstListOfZone: boolean;
+      since: number | undefined;
       live: LiveWindow[];
     }[] = [];
-    for (const { zone, since, existing, changed } of routeDiffs.values()) {
+    const intends = (live: LiveWindow[], script: string | null, pattern: string): boolean =>
+      script !== null &&
+      live.some(window =>
+        window.routesByScript !== null
+          ? (window.routesByScript.get(script)?.includes(pattern) ?? false)
+          : window.intended.includes(script) && window.routes.includes(pattern)
+      );
+    for (const { zone, since, existing, changed, removed } of routeDiffs.values()) {
       const live = windows.filter(
         window => window.zones.includes(zone) && (since === undefined || window.to >= since)
       );
       for (const route of changed) {
         const before = existing.get(route.id);
         const { script } = route;
-        if (script === null) continue;
-        if (
-          live.some(window =>
-            window.routesByScript !== null
-              ? (window.routesByScript.get(script)?.includes(route.pattern) ?? false)
-              : window.intended.includes(script) && window.routes.includes(route.pattern)
-          )
-        ) {
+        if (script !== null) {
+          if (intends(live, script, route.pattern)) continue;
+        } else if (intends(live, before?.script ?? null, before?.pattern ?? route.pattern)) {
           continue;
         }
         unexpected.push({
           zone,
-          route: { ...route, script },
+          route: { id: route.id, pattern: route.pattern, script },
+          removed: false,
           previousScript: before?.script ?? null,
           firstListOfZone: since === undefined,
+          since,
+          live,
+        });
+      }
+      for (const routeId of removed) {
+        const before = existing.get(routeId);
+        if (before === undefined) continue;
+        if (intends(live, before.script, before.pattern)) continue;
+        unexpected.push({
+          zone,
+          route: { id: routeId, pattern: before.pattern, script: null },
+          removed: true,
+          previousScript: before.script,
+          firstListOfZone: since === undefined,
+          since,
           live,
         });
       }
     }
     if (unexpected.length === 0) return;
+    unexpected.sort(
+      (left, right) =>
+        left.zone.localeCompare(right.zone) ||
+        left.route.id.localeCompare(right.route.id) ||
+        Number(left.removed) - Number(right.removed)
+    );
     console.error('sts: deploy token window check: unexpected Workers routes', {
       count: unexpected.length,
     });
-    for (const entry of unexpected.slice(0, DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK)) {
+    // Evidence past one check's row cap is paged across retries, never dropped: the cursor
+    // names this exact diff, and the page-incomplete signal keeps the windows unchecked and
+    // the zone baselines unmoved without counting a failure, so the prompt retry recomputes
+    // the same diff and continues where this check stopped. The cursor holds only a
+    // fixed-length SHA-256 of the full canonical tuples (zone, route, kind, pattern, script,
+    // previous script, first-list flag, since and live-token attribution), never the raw
+    // joined list, so KV stays far under its value limit however large the diff is.
+    const tuples = unexpected.map(entry => {
+      const live = liveTokens(entry.live);
+      return [
+        entry.zone,
+        entry.route.id,
+        entry.removed ? 'removed' : 'changed',
+        entry.route.pattern,
+        entry.route.script,
+        entry.previousScript,
+        entry.firstListOfZone,
+        entry.since ?? null,
+        [...live.tokenIds].sort(),
+        [...live.workloads].sort(),
+        [...live.runIds].sort(),
+        [...live.intendedScripts].sort(),
+      ];
+    });
+    tuples.sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right)));
+    const signature = await sha256Base64Url(JSON.stringify(tuples));
+    const cursor = RouteEvidenceCursorSchema.safeParse(
+      this.ctx.storage.kv.get(ROUTE_EVIDENCE_CURSOR_KEY)
+    );
+    let start = 0;
+    let resets = 0;
+    if (cursor.success) {
+      if (cursor.data.signature === signature) {
+        start = cursor.data.offset;
+        resets = cursor.data.resets;
+      } else if (cursor.data.offset > 0) {
+        // The diff moved mid-paging: restarting at page one on every 1s retry would
+        // livelock the oldest due batch while routes churn. Count the restart and, at the
+        // window-check attempt bound, fail the check instead (which clears the cursor).
+        resets = cursor.data.resets + 1;
+        if (resets >= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS) {
+          this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
+          throw new WindowCheckFailure('unexpected route evidence kept changing while paging');
+        }
+      }
+    }
+    for (const entry of unexpected.slice(
+      start,
+      start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK
+    )) {
       await this.#appendCheckRow(
         deployTokenUnexpectedRouteEvent({
           environment: this.#config.environment,
@@ -2002,6 +2291,7 @@ export class DeployTokenDO extends DurableObject<Env> {
           routeId: entry.route.id,
           pattern: entry.route.pattern,
           script: entry.route.script,
+          removed: entry.removed,
           previousScript: entry.previousScript,
           firstListOfZone: entry.firstListOfZone,
           ...liveTokens(entry.live),
@@ -2009,6 +2299,12 @@ export class DeployTokenDO extends DurableObject<Env> {
         })
       );
     }
+    const next = start + DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK;
+    if (next < unexpected.length) {
+      this.ctx.storage.kv.put(ROUTE_EVIDENCE_CURSOR_KEY, { signature, offset: next, resets });
+      throw new RouteEvidencePageIncomplete();
+    }
+    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
   }
 
   /** Appends one row of a window check; a failed append fails the check, which is retried. */
@@ -2027,6 +2323,8 @@ export class DeployTokenDO extends DurableObject<Env> {
    * and is no longer held (a window whose row cannot be written is tried again).
    */
   async #windowCheckFailed(batch: LiveWindow[], now: number, detail: string): Promise<void> {
+    // A failed check abandons its paging diff: no cursor may leak into a later check.
+    this.ctx.storage.kv.delete(ROUTE_EVIDENCE_CURSOR_KEY);
     console.error('sts: deploy token window check failed', { detail, windows: batch.length });
     for (const { row } of batch) {
       const attempts = row.windowCheckAttempts + 1;

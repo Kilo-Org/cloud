@@ -408,6 +408,11 @@ const UtsTokenRecordSchema = BrowserSessionRecordSchema.extend({
   kid: z.string().max(255).startsWith(UTS_TOKEN_KID_PREFIX),
 });
 
+const UtsPatRecordSchema = z.object({
+  sub: z.string().min(1).max(255),
+  patId: z.string().min(1).max(255),
+});
+
 type RecordRefusal = Extract<RecordCheckResult, { status: 401 }>['reason'];
 
 const refused = (reason: RecordRefusal): RecordCheckResult => ({ ok: false, status: 401, reason });
@@ -1134,6 +1139,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     },
     async checkUtsPatRecord(record, ctx) {
       const issuer = recordIssuer();
+      // Malformed input touches no feed.
+      const parsed = UtsPatRecordSchema.safeParse(record);
+      if (!parsed.success) return refused('invalid_record');
       const scope = newCallScope();
       try {
         const read = await recordFeed(issuer, scope, ctx.feed === 'refresh');
@@ -1145,8 +1153,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
             retryAfterSeconds: read.retryAfterSeconds,
           };
         }
-        if (read.list.revokedPatIds.has(record.patId)) return refused('revoked_pat');
-        if (read.list.blockedAccounts.has(record.sub)) return refused('account_blocked');
+        if (read.list.revokedPatIds.has(parsed.data.patId)) return refused('revoked_pat');
+        if (read.list.blockedAccounts.has(parsed.data.sub)) return refused('account_blocked');
         return { ok: true };
       } finally {
         handOff(scope, ctx.waitUntil);

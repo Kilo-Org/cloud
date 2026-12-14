@@ -22,6 +22,7 @@ import type {
 import {
   getVercelModelIdOverrides,
   mapModelIdToVercel,
+  mapResolvedModelIdToVercel,
   mapVercelModelIdToOpenRouter,
   resolveVercelModelId,
   type VercelModelIdOverrides,
@@ -29,6 +30,7 @@ import {
 import {
   getCachedVercelInferenceProviderIdsForModel,
   getCachedVercelLanguageModelEndpointsForModel,
+  getOpenRouterChatModelIdsFromDatabase,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
@@ -358,7 +360,7 @@ export async function canRouteToVercelInRegion(
 
 /**
  * Whether a request to Vercel may name the model. Vercel must serve the model, and the request must
- * name it by a Kilo model ID: an OpenRouter ID, a retained legacy alias, or the OpenRouter-style ID
+ * name it by a Kilo model ID: an OpenRouter ID or the OpenRouter-style ID
  * a Vercel-only model is listed under. Vercel's own spelling, such as `zai/glm-5` for `z-ai/glm-5`,
  * is rejected. Like `isValidOpenRouterModelId`, it assumes the model is valid while Vercel's model
  * list is unavailable, so requests through a user's own Vercel key keep working during a metadata
@@ -369,10 +371,19 @@ export async function isValidVercelModelId(requestedModel: string) {
   if (vercelModels.size === 0) return true;
   if (!vercelModels.has(vercelModelId)) return false;
 
-  return (
-    mapVercelModelIdToOpenRouter(vercelModelId, overrides) === requestedModel ||
-    (await isValidOpenRouterModelId(requestedModel))
-  );
+  if (mapVercelModelIdToOpenRouter(vercelModelId, overrides) !== requestedModel) {
+    return isValidOpenRouterModelId(requestedModel);
+  }
+  if (!overrides.has(requestedModel)) return true;
+
+  // A stale override can reverse a listed model to a retired alias. Only accept
+  // an unlisted override key if no current OpenRouter ID covers its Vercel model.
+  const openRouterIds = await getOpenRouterChatModelIdsFromDatabase();
+  if (openRouterIds.has(requestedModel)) return true;
+  for (const id of openRouterIds) {
+    if (mapResolvedModelIdToVercel(id, overrides) === vercelModelId) return false;
+  }
+  return true;
 }
 
 /**

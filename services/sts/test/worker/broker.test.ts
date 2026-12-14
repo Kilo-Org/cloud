@@ -197,7 +197,7 @@ describe('SecretsBroker', () => {
       expect.objectContaining({
         channel: 'worker-binding',
         reason: 'unknown_workload',
-        actor: 'overflow',
+        actor: 'not-a-workload',
         claims: {},
       })
     );

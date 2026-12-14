@@ -3,7 +3,7 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
-import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import type { AnswerRoutingUsage, RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
 import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 import type { OpenAI } from 'openai';
@@ -205,7 +205,7 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
 };
 
 /** Routing usage fields for one answer: every routing field except the client parent session. */
-export type AnswerRoutingUsage = Omit<RoutingUsageMetadata, 'parent_session_id'>;
+export type { AnswerRoutingUsage } from '@kilocode/usage-contracts';
 
 /**
  * Bouncer telemetry for the usage event. The decide verdict can reject a request before upstream;

@@ -377,6 +377,24 @@ beforeEach(() => {
 });
 
 describe('previewByokRouting', () => {
+  test('shows ChatGPT as skipped for Chat Completions while accounting for the fallback setting', async () => {
+    const user = await insertTestUser();
+    const preview = await previewByokRouting({
+      kiloCreditsFallback: false,
+      fromDb: db,
+      owner: { type: 'user', id: user.id },
+      requestedModel: 'openai/gpt-5-nano',
+      apiKind: 'chat_completions',
+    });
+    expect(preview).toMatchObject({
+      kind: 'routes',
+      steps: [
+        { route: 'chatgpt', outcome: 'skipped' },
+        { route: 'kilo', byokFallback: 'refused' },
+      ],
+    });
+  });
+
   test.each(KEY_SETS.map((keys, index) => [index, keys] as const))(
     'uses the route getProvider takes for key set %i',
     async (index, keys) => {

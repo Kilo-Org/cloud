@@ -136,10 +136,10 @@ describe('native token rate limits', () => {
     expect(first).not.toBe(second);
   });
 
-  it('reports a missing account rule and lets the exchange finish', async () => {
+  it('reports a missing account rule and refuses the exchange', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false, error: 'not-found' });
 
-    expect(await isNativeTokenUserRateLimited(createRequest(), 'user-1')).toBe(false);
+    expect(await isNativeTokenUserRateLimited(createRequest(), 'user-1')).toBe(true);
     expect(mockCaptureMessage).toHaveBeenCalledWith(
       "Firewall rate limit 'native-token-user' is not configured",
       { level: 'error', tags: { source: 'native_token_rate_limit' } }
@@ -157,10 +157,10 @@ describe('native token rate limits', () => {
     );
   });
 
-  it('lets the exchange finish on a blocked account answer that is not limited', async () => {
+  it('refuses the exchange on a blocked account answer that is not limited', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false, error: 'blocked' });
 
-    expect(await isNativeTokenUserRateLimited(createRequest(), 'user-1')).toBe(false);
+    expect(await isNativeTokenUserRateLimited(createRequest(), 'user-1')).toBe(true);
     expect(mockCaptureMessage).toHaveBeenCalledWith(
       "Firewall rate limit 'native-token-user' could not be evaluated",
       { level: 'error', tags: { source: 'native_token_rate_limit' } }

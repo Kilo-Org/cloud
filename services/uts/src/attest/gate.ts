@@ -484,6 +484,15 @@ export type EmailStartAttestationOutcome =
   /** The project-wide daily Play Integrity decode budget is spent; the start mails nothing. */
   | 'rate_limited';
 
+/**
+ * Whether one native email start's proof is structurally a proof at all — the same local
+ * shape check `attestEmailStart` runs — so a caller can refuse a malformed proof before
+ * charging any durable budget (a shared network's daily attestation allowance) to it.
+ */
+export function emailStartProofIsWellFormed(attestation: EmailStartAttestation): boolean {
+  return proofOf(attestation.type, attestation.proof, attestation.key_id ?? null) !== null;
+}
+
 function logEmailStartRefusal(type: UtsAttestationType, reason: string): void {
   console.error(
     JSON.stringify({ event: 'uts.attestation.refused', scope: 'email_start', type, reason })

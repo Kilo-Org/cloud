@@ -32,6 +32,8 @@ import { guardNextAuthLogger } from '@kilocode/web-shared/lib/auth/next-auth-log
 import { IS_DEVELOPMENT, ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { redirect } from 'next/navigation';
 import type { Organization, User } from '@kilocode/db/schema';
+import { kilocode_users } from '@kilocode/db/schema';
+import { eq } from 'drizzle-orm';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
@@ -664,7 +666,7 @@ async function resolveScopedBrowserSession(
   freshIssuerRead = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
-  const secure = NEXTAUTH_URL.startsWith('https://');
+  const secure = NEXTAUTH_URL.startsWith('https://') || process.env.VERCEL !== undefined;
   const tagged = hasScopedBrowserAuthority(cookieHeader);
   if (!tagged && !hasBrowserBinding(cookieHeader)) {
     return null;
@@ -1392,8 +1394,12 @@ function freshStaffSessionAuth(headers: Headers): Promise<GetAuthResponse> {
  */
 const FRESH_STAFF_READ_REUSE_MS = 5_000;
 const FRESH_STAFF_READ_REUSE_LIMIT = 10_000;
-/** Each confirmed session (by its user and the hashed cookie that carried it) until it expires. */
-const confirmedStaffSessions = new Map<string, number>();
+/**
+ * Each confirmed session (by its user and the hashed cookie that carried it) until it expires,
+ * with the browser-session read epoch it was confirmed under: a local sign-out or hold bumps
+ * the epoch, and a confirmation from before the bump must not answer a later read.
+ */
+const confirmedStaffSessions = new Map<string, { expiresAt: number; epoch: number }>();
 
 /**
  * Whether the issuer still holds the UTS browser session a staff request authenticated with, as
@@ -1416,16 +1422,18 @@ export async function freshStaffSessionRefusal(params: {
   const confirmation = createHash('sha256')
     .update(`${params.userId}\0${params.webSessionId}\0${cookie}`)
     .digest('base64');
-  const confirmedUntil = confirmedStaffSessions.get(confirmation);
-  if (confirmedUntil !== undefined) {
-    if (confirmedUntil > Date.now()) {
-      if (params.readOnly) return null;
-    } else {
+  const epoch = browserSessionReadEpoch();
+  const confirmed = confirmedStaffSessions.get(confirmation);
+  if (confirmed !== undefined) {
+    if (confirmed.epoch !== epoch || confirmed.expiresAt <= Date.now()) {
       confirmedStaffSessions.delete(confirmation);
+    } else if (params.readOnly) {
+      return null;
     }
   }
   const fresh = await freshStaffSessionAuth(headers);
   if (fresh.sessionCheckUnavailable) {
+    confirmedStaffSessions.delete(confirmation);
     return {
       kind: 'session_unavailable',
       retryAfterSeconds: fresh.sessionCheckUnavailable.retryAfterSeconds,
@@ -1443,8 +1451,16 @@ export async function freshStaffSessionRefusal(params: {
     confirmedStaffSessions.delete(confirmation);
     return { kind: 'reauth' };
   }
-  if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
-  confirmedStaffSessions.set(confirmation, Date.now() + FRESH_STAFF_READ_REUSE_MS);
+  // Cache only when the epoch still matches the one captured before the
+  // awaited issuer read: a revocation or hold that bumped the epoch while
+  // the read was in flight must not leave this confirmation reusable.
+  if (browserSessionReadEpoch() === epoch) {
+    if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
+    confirmedStaffSessions.set(confirmation, {
+      expiresAt: Date.now() + FRESH_STAFF_READ_REUSE_MS,
+      epoch,
+    });
+  }
   return null;
 }
 
@@ -1721,11 +1737,27 @@ export async function getUserFromBearerForCredentialExchange(
     user,
     opts: { adminOnly: false },
     isNewUser: false,
-    deviceSessionId: auth.claims.deviceSessionId,
   });
   if (!result.user) return result;
   if (!isKiloCredentialExchangeEligible(auth, policy)) {
     return authError(401, 'Unauthorized', auth.userId);
+  }
+  // A credential exchange mints a fresh credential, so its device-session
+  // check reads the primary like `getUserFromAccountBearer`: a session
+  // revoked on another instance must not exchange inside the per-instance
+  // cache window and extend the revoked access by the new credential's life.
+  const { deviceSessionId } = auth.claims;
+  if (deviceSessionId !== undefined) {
+    const session = await checkDeviceSession(deviceSessionId, auth.userId, {
+      read: 'primary',
+      refusal: 'rejected-credential',
+    });
+    if (!session.accepted) {
+      return authError(401, DEVICE_SESSION_INACTIVE_MESSAGE, auth.userId, {
+        credentialsRejected: session.credentialsRejected,
+      });
+    }
+    return { ...result, deviceSessionId };
   }
   return result;
 }
@@ -2331,11 +2363,52 @@ async function resolveUserFromAuth(
       });
     }
     const fromDb = scope ? db : readDb;
-    const user = await findUserById(authorizationValidationResult.kiloUserId, fromDb);
+    const replicaUser = await findUserById(authorizationValidationResult.kiloUserId, fromDb);
+    // Admission (the token pepper, the account block and the role flags) is decided on a
+    // narrow primary read, so a pepper rotation, block or role change committed on the
+    // primary refuses at once instead of waiting out replica lag; the
+    // profile and organization reads keep the replica row. The AI gateway
+    // (`KILO_BROWSER_SESSIONS=disabled`) keeps the replica admission: its
+    // inference hot path must not spend a cross-region primary read per
+    // request, and its revocation bound is the replica lag there.
+    const primaryAdmission =
+      scope || replicaUser === undefined || !acceptsBrowserSessions()
+        ? undefined
+        : ((await db.query.kilocode_users.findFirst({
+            where: eq(kilocode_users.id, replicaUser.id),
+            columns: {
+              id: true,
+              api_token_pepper: true,
+              blocked_at: true,
+              blocked_reason: true,
+              is_admin: true,
+              is_super_admin: true,
+              can_view_sessions: true,
+              can_manage_credits: true,
+              can_export_api_request_logs: true,
+              can_use_internal_read_proxy: true,
+            },
+          })) ?? null);
+    const user =
+      replicaUser !== undefined && primaryAdmission !== undefined && primaryAdmission !== null
+        ? {
+            ...replicaUser,
+            api_token_pepper: primaryAdmission.api_token_pepper,
+            blocked_at: primaryAdmission.blocked_at,
+            blocked_reason: primaryAdmission.blocked_reason,
+            is_admin: primaryAdmission.is_admin,
+            is_super_admin: primaryAdmission.is_super_admin,
+            can_view_sessions: primaryAdmission.can_view_sessions,
+            can_manage_credits: primaryAdmission.can_manage_credits,
+            can_export_api_request_logs: primaryAdmission.can_export_api_request_logs,
+            can_use_internal_read_proxy: primaryAdmission.can_use_internal_read_proxy,
+          }
+        : replicaUser;
 
     if (
       user &&
-      !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper)
+      (primaryAdmission === null ||
+        !isKiloUserCredentialPepperCurrent(authorizationValidationResult, user.api_token_pepper))
     ) {
       return authError(401, 'Invalid API token', user.id, {
         credentialsRejected: true,
@@ -2374,6 +2447,7 @@ async function resolveUserFromAuth(
       organizationId,
       internalApiUse,
       fromDb,
+      ...(primaryAdmission !== undefined && { blacklistDb: db }),
       botId,
       tokenSource,
       deviceSessionId,
@@ -2725,6 +2799,8 @@ type UserAuthorizationRequest = {
   organizationId?: Organization['id'];
   internalApiUse?: boolean;
   fromDb?: typeof db;
+  /** The admission read for the domain blacklist; the legacy bearer path pins it to the primary. */
+  blacklistDb?: typeof db;
   botId?: string;
   tokenSource?: string;
   deviceSessionId?: string;
@@ -2752,6 +2828,7 @@ async function validateUserAuthorization({
   organizationId,
   internalApiUse,
   fromDb = db,
+  blacklistDb,
   botId,
   tokenSource,
   deviceSessionId,
@@ -2772,7 +2849,12 @@ async function validateUserAuthorization({
   // The self-cleanup admission covers only the account refusals below, so every
   // other gate — including `adminOnly` — still runs for a cleanup request.
   if (!opts.allowRefusedAccountSelfCleanup) {
-    if (await isUserBlacklistedByDomain(user, webSession === undefined ? readDb : fromDb)) {
+    if (
+      await isUserBlacklistedByDomain(
+        user,
+        blacklistDb ?? (webSession === undefined ? readDb : fromDb)
+      )
+    ) {
       return authError(403, 'Access denied (R0)', loggedUserId, {
         authorizationRefused: true,
         refusalReason: 'email_domain_blocked',

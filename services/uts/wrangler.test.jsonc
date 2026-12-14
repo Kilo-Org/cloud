@@ -3,6 +3,8 @@
   // Test configuration for @cloudflare/vitest-plugin. Every value is local and synthetic.
   "name": "uts-test",
   "main": "src/index.ts",
+  "workers_dev": false,
+  "preview_urls": false,
   "compatibility_date": "2026-06-10",
   "compatibility_flags": ["nodejs_compat"],
   "observability": {

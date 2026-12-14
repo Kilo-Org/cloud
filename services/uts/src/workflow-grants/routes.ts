@@ -284,7 +284,12 @@ export async function handleWorkflowTokenRequest(
     return oauthError('invalid_request', 400, 'the body names a grant and a scope');
   }
   const { grant_id: grantId, scope } = body.data;
-  const grantWait = exchangeRetryAfter(windows, 'subject', `${workload}:${grantId}`, Date.now());
+  const grantWait = exchangeRetryAfter(
+    windows,
+    'subject',
+    `${workload}:${grantId.toLowerCase()}`,
+    Date.now()
+  );
   if (grantWait !== null) return slowDown('subject', grantWait);
   const entry = deps.scopes(scope);
   if (entry === null) {

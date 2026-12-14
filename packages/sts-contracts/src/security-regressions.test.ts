@@ -76,6 +76,27 @@ describe('postStsWithIdentityRetry onIdentityRejected', () => {
     expect(order).toEqual(['attempt:1', 'suspended', 'attempt:2']);
   });
 
+  it('fires again when the retry identity is refused too', async () => {
+    let fired = 0;
+    const identity: IdentityTokenSource = Object.assign(async () => 'fresh', {
+      invalidate: async () => true,
+    });
+    const answer = await postStsWithIdentityRetry<string>({
+      identity,
+      deadline: Date.now() + 10_000,
+      firstToken: 'first',
+      attempt: async () => 'refused',
+      classify: answer =>
+        answer === 'refused' ? { kind: 'identity_rejected' } : { kind: 'other' },
+      freshToken: async () => 'fresh',
+      onIdentityRejected: () => {
+        fired += 1;
+      },
+    });
+    expect(answer).toBe('refused');
+    expect(fired).toBe(2);
+  });
+
   it('does not fire for a non-refusal answer', async () => {
     let fired = false;
     const identity: IdentityTokenSource = async () => 'token';

@@ -7,7 +7,7 @@ import {
   type ControlPlaneSandboxRequestFrame,
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
-import type { AllocationState } from './allocation.js';
+import { touchWorkspaceActivity, type WorkspaceTouchOwners } from './allocation-events.js';
 import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import type { Platform } from './platform.js';
 import { SandboxFileTransfers } from './sandbox-files.js';
@@ -18,25 +18,21 @@ import { isSandboxV1Workspace, readWorkspaceSpec, workspaceMutable } from './wor
  * The owners Sandbox v1 workspace I/O asks, besides those its control requests ask. Each answer is
  * read when it is used.
  */
-type IoOwners = ControlOwners & {
-  allocation: {
-    read(): Promise<AllocationState>;
-    /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
-    touchWorkspace(allocationId: string | null): Promise<void>;
+type IoOwners = ControlOwners &
+  WorkspaceTouchOwners & {
+    wrapper: { send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean };
+    /** The open uploads, each with the socket that accepted its write window. */
+    pending: {
+      uploadSocket(requestId: string): WebSocket | undefined;
+      trackUpload(requestId: string, socket: WebSocket): void;
+      dropUpload(requestId: string): void;
+    };
+    stop: { inFlight(): boolean };
+    /** Whether the stored workspace is still ready on the allocation generation a request began on. */
+    prepare: { ready(generation: string | null | undefined): boolean };
+    /** Fences the workspace disk snapshot: the disk is about to change. */
+    snapshots: { fence(reason?: string): void };
   };
-  wrapper: { send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean };
-  /** The open uploads, each with the socket that accepted its write window. */
-  pending: {
-    uploadSocket(requestId: string): WebSocket | undefined;
-    trackUpload(requestId: string, socket: WebSocket): void;
-    dropUpload(requestId: string): void;
-  };
-  stop: { inFlight(): boolean };
-  /** Whether the stored workspace is still ready on the allocation generation a request began on. */
-  prepare: { ready(generation: string | null | undefined): boolean };
-  /** Fences the workspace disk snapshot: the disk is about to change. */
-  snapshots: { fence(reason?: string): void };
-};
 
 /**
  * Sandbox v1 workspace I/O: how a file or process request is admitted, fenced and sent to the
@@ -143,7 +139,7 @@ export class WorkspaceIo {
           state.allocationId === expected.allocationId &&
           state.connectionId === expected.connectionId
         ) {
-          await this.owners.allocation.touchWorkspace(state.allocationId);
+          await touchWorkspaceActivity(this.platform, this.db, this.owners, state.allocationId);
         }
       });
     }

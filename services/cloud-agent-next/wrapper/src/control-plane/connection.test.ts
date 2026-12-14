@@ -694,6 +694,28 @@ describe('acknowledged heartbeat', () => {
     });
   });
 
+  it('gives the peer a fresh acknowledgement window after its own event loop was frozen', async () => {
+    await withTestSocket(async (_connection, socket, disconnected) => {
+      socket.receive({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        heartbeatAck: true,
+      });
+      await Bun.sleep(30);
+      socket.receive({ type: 'heartbeat_ack' });
+      // A local snapshot pauses the container: no timer runs and no heartbeat goes out.
+      Bun.sleepSync(200);
+      const sentBefore = socket.frames.length;
+      await Bun.sleep(20);
+      expect(disconnected).toEqual([]);
+      expect(TestSocket.instances).toHaveLength(1);
+      expect(socket.frames.slice(sentBefore).some(frame => frame.type === 'heartbeat')).toBe(true);
+      // A peer that stays silent after the stall is still abandoned.
+      await waitFor(() => TestSocket.instances.length === 2);
+      expect(disconnected).toEqual(['heartbeat acknowledgement timeout']);
+    });
+  });
+
   it('shutdown is terminal with a watchdog and pending negotiation', async () => {
     await withTestSocket(async (connection, socket, disconnected) => {
       socket.receive({

@@ -120,7 +120,7 @@ export async function lockCredentialMailbox(tx: UtsDb, email: string) {
  * every tie rather than deciding the stricter policy does not apply.
  */
 export type RequiredSso =
-  | { kind: 'required'; orgId: string | null }
+  | { kind: 'required'; orgId: string | null; workosOrganizationId: string | null }
   | { kind: 'not_required' }
   | { kind: 'unavailable' };
 
@@ -140,10 +140,15 @@ export async function requiredSsoOrganization(
   if (sso === null) return { kind: 'unavailable' };
   const authority = await ssoAuthorityForDomain(sso, mailboxDomain(email));
   if (authority.kind === 'unavailable') return { kind: 'unavailable' };
-  if (authority.kind === 'misconfigured') return { kind: 'required', orgId: null };
+  if (authority.kind === 'misconfigured')
+    return { kind: 'required', orgId: null, workosOrganizationId: null };
   if (authority.kind !== 'ok' || authority.enforcement !== 'required')
     return { kind: 'not_required' };
-  return { kind: 'required', orgId: authority.appOrganizationId };
+  return {
+    kind: 'required',
+    orgId: authority.appOrganizationId,
+    workosOrganizationId: authority.workosOrganizationId,
+  };
 }
 
 /**

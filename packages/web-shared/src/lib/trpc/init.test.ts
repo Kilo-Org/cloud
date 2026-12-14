@@ -387,6 +387,72 @@ describe('adminProcedure origin check', () => {
   });
 });
 
+describe('baseProcedure CSRF origin check', () => {
+  const csrfRouter = createTRPCRouter({
+    write: baseProcedure.mutation(() => 'ok'),
+    read: baseProcedure.query(() => 'ok'),
+  });
+  const createCsrfCaller = createCallerFactory(csrfRouter);
+
+  function callerWith(overrides: Partial<TRPCContext>) {
+    return createCsrfCaller(ctxFor({ user: defineTestUser({}), ...overrides }));
+  }
+
+  test.each([
+    ['a sibling origin', { origin: 'https://evil.kilo.test' }],
+    ['a same-site page without Origin', { 'sec-fetch-site': 'same-site' }],
+    ['neither Origin nor Fetch Metadata', {}],
+  ])('refuses a cookie-session mutation from %s', async (_label, headers) => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({ 'x-http-method': 'POST', cookie: 's=1', ...headers }),
+    });
+
+    await expect(caller.write()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test.each([
+    ['the app Origin', { origin: APP_URL }],
+    ['Sec-Fetch-Site same-origin', { 'sec-fetch-site': 'same-origin' }],
+  ])('admits a cookie-session mutation carrying %s', async (_label, headers) => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({ 'x-http-method': 'POST', cookie: 's=1', ...headers }),
+    });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('a bearer mutation is unaffected', async () => {
+    const caller = callerWith({
+      credential: 'human_bearer',
+      authViaToken: true,
+      headersList: new Headers({ 'x-http-method': 'POST', origin: 'https://evil.kilo.test' }),
+    });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('an in-process caller is unaffected', async () => {
+    const caller = callerWith({ credential: 'session' });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('a cookie-session query is unaffected', async () => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({
+        'x-http-method': 'GET',
+        cookie: 's=1',
+        origin: 'https://evil.kilo.test',
+      }),
+    });
+
+    await expect(caller.read()).resolves.toBe('ok');
+  });
+});
+
 describe('staffRefusalKind for issuer session refusals', () => {
   test.each([
     [{ kind: 'session_ended' } as const, 'UNAUTHORIZED', 'session_ended'],

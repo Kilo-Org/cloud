@@ -4,9 +4,7 @@ import {
   decodeVercelProviderRef,
   vercelProviderLocatorSchema,
 } from '../../sandbox-control/vercel-provider.js';
-import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { initialAllocationState, type AllocationState } from './allocation.js';
-import { writeProviderPin } from './allocation-store.js';
 import type { Platform } from './platform.js';
 import type { StoredProviderPin } from './provider-adapters.js';
 
@@ -73,8 +71,6 @@ function snapshotValidatorAllocation(
   };
 }
 
-type ValidatorDatabase = ReturnType<typeof drizzle>;
-
 /** The owners the snapshot validator asks. Each answer is read when it is used. */
 type ValidatorOwners = {
   allocation: {
@@ -84,6 +80,8 @@ type ValidatorOwners = {
   };
   provider: {
     pin(): StoredProviderPin | null;
+    /** Writes the pin column without serving the pin. */
+    store(pin: StoredProviderPin): Promise<void>;
     /** Serves the sandbox from this pin's adapter; the caller has already stored the pin. */
     use(pin: StoredProviderPin): void;
   };
@@ -108,7 +106,6 @@ type ValidatorOwners = {
 export async function initializeValidator(
   platform: Platform,
   storage: DurableObjectStorage,
-  db: ValidatorDatabase,
   owners: ValidatorOwners,
   input: SnapshotValidatorInput
 ): Promise<void> {
@@ -139,7 +136,7 @@ export async function initializeValidator(
       throw new Error('Snapshot validator control is unavailable');
     }
     await storage.transaction(async () => {
-      await writeProviderPin(db, adopted.pin);
+      await owners.provider.store(adopted.pin);
       await owners.allocation.adopt(adopted.state);
       await storage.put({
         ...snapshotValidatorRefEntry(parsed.allocation.providerRef),

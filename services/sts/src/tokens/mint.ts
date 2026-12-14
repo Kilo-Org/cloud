@@ -19,7 +19,7 @@ import {
 import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
@@ -170,7 +170,9 @@ export async function serveMint(
     }
     const shard = pickTokenSignerShard();
     const started = performance.now();
-    // Rollout step 2: send the identity digest once all objects accept it, then require it.
+    // Rollout step 2: bind the digest of the exact policy that admitted this caller. The
+    // signer still accepts an absent digest from a draining older isolate (step 3 requires it).
+    const identityDigest = await policyIdentityDigest(policy);
     const outcome = await callWithDeadline(
       async () =>
         await getTokenSignerStub(env, config, shard).mint({
@@ -179,6 +181,7 @@ export async function serveMint(
           identity: caller.identity,
           attestationExp: caller.attestationExp,
           request: { tokens: allowed.map(({ audience, scope }) => ({ audience, scope })) },
+          policyIdentityDigest: identityDigest,
         }),
       TOKEN_SIGNER_DEADLINE_MS
     );

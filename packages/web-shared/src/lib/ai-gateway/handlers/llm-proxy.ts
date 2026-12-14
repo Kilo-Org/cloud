@@ -26,6 +26,7 @@ import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { legacyModelResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   allowsAnonymousCustomLlm,
   findCustomLlm,
@@ -244,6 +245,9 @@ export async function handleLlmProxyRequest(
       if (botAccountRateLimited) return botAccountRateLimited;
     }
   }
+
+  const legacyResponse = await legacyModelResponse(requestedModelLowerCased, 'direct');
+  if (legacyResponse) return legacyResponse;
 
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) ||
@@ -524,6 +528,10 @@ export async function handleLlmProxyRequest(
       request,
       autoRoutingFailureResponse(modelResolution.failure, requestedModelLowerCased)
     );
+  }
+  if (effectiveModelIdLowerCased !== requestedModelLowerCased) {
+    const routedResponse = await legacyModelResponse(effectiveModelIdLowerCased, 'routed');
+    if (routedResponse) return routedResponse;
   }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
 

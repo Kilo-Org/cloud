@@ -10,6 +10,7 @@ import {
   allowsInferenceProviderUserByok,
   getEffectiveModelDecision,
   evaluateEffectiveModelAccessPolicy,
+  type EffectiveModelDecision,
   type EffectiveOrganizationModelPolicy,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
@@ -21,6 +22,7 @@ import { isOrganizationAutoEnabled } from '@kilocode/web-shared/lib/organization
 import {
   addDirectByokCatalogAvailability,
   addUserByokAvailability,
+  type DirectByokCatalogServing,
   getEnabledByokProviders,
   hasInferenceProviderUserByokForModel,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
@@ -84,8 +86,11 @@ export async function getAvailableModelsForOrganization(
     fromDb = db,
     countryCode,
     organizationBot = false,
+    scopeProvidersToMember = false,
   }: {
     fromDb?: typeof db;
+    /** Scope inference_provider_ids to the member's policy for the dashboard summary. */
+    scopeProvidersToMember?: boolean;
     /** An organization bot key: shared-services connections only, never a member's. */
     organizationBot?: boolean;
     /** The requester's Vercel IP country; custom LLMs denied there are left out.
@@ -117,8 +122,9 @@ export async function getAvailableModelsForOrganization(
       policy,
       restrictionCandidates,
       byokProviderIds,
-      new Set(directByokCatalogServing.keys()),
-      organization
+      directByokCatalogServing,
+      organization,
+      scopeProvidersToMember
     );
 
   let availableModels = addDirectByokCatalogAvailability(
@@ -219,6 +225,31 @@ async function withoutModelsGatewaySettingsRefuse(
 }
 
 /**
+ * A model may survive a route denial solely because a key serves it. Only add back
+ * public providers whose catalog-mode keys separately passed the member's policy.
+ */
+function withMemberProviders(
+  model: OpenRouterCatalogModel,
+  decision: EffectiveModelDecision,
+  directByokCatalogServing: DirectByokCatalogServing
+): OpenRouterCatalogModel {
+  const keys = directByokCatalogServing.get(model.id);
+  if (decision.allowed && !decision.eligibleProviderRoutes && !keys) return model;
+
+  const providers = new Set(
+    decision.allowed
+      ? model.inference_provider_ids?.filter(
+          slug => decision.eligibleProviderRoutes?.has(slug) ?? true
+        )
+      : []
+  );
+  for (const key of keys ?? []) {
+    if (key.providerSlug) providers.add(key.providerSlug);
+  }
+  return { ...model, inference_provider_ids: [...providers] };
+}
+
+/**
  * Applies the effective model policy to the catalog. An unrestricted grant admits
  * every catalog model and records no provider routes, so a per-model decision would
  * only discard its own result: skip the walk and keep the request independent of the
@@ -228,8 +259,9 @@ async function applyModelPolicyToCatalog(
   policy: EffectiveOrganizationModelPolicy,
   candidates: readonly OpenRouterCatalogModel[],
   byokProviderIds: readonly UserByokProviderId[],
-  directByokCatalogModelIds: ReadonlySet<string>,
-  organization: Pick<Organization, 'id' | 'plan'>
+  directByokCatalogServing: DirectByokCatalogServing,
+  organization: Pick<Organization, 'id' | 'plan'>,
+  scopeProvidersToMember: boolean
 ): Promise<{
   filteredModels: OpenRouterCatalogModel[];
   allowedProvidersByModel: Map<string, ReadonlySet<string>>;
@@ -240,7 +272,15 @@ async function applyModelPolicyToCatalog(
   const allowedProvidersByModel = new Map<string, ReadonlySet<string>>();
   const keyOnlyModelIds = new Set<string>();
   if (policy.memberGrant.mode === 'unrestricted') {
-    filteredModels.push(...candidates);
+    if (scopeProvidersToMember && directByokCatalogServing.size > 0) {
+      for (const model of candidates) {
+        filteredModels.push(
+          withMemberProviders(model, { allowed: true }, directByokCatalogServing)
+        );
+      }
+    } else {
+      filteredModels.push(...candidates);
+    }
     return { filteredModels, allowedProvidersByModel, keyOnlyModelIds };
   }
 
@@ -256,7 +296,7 @@ async function applyModelPolicyToCatalog(
   const inferenceCheck = { checked: 0, withoutProviders: 0 };
   for (const model of candidates) {
     const decision = await getEffectiveModelDecision(policy, model.id);
-    if (!decision.allowed && !directByokCatalogModelIds.has(model.id)) {
+    if (!decision.allowed && !directByokCatalogServing.has(model.id)) {
       if (!allowsInferenceProviderUserByok(decision)) {
         continue;
       }
@@ -270,7 +310,11 @@ async function applyModelPolicyToCatalog(
         continue;
       }
     }
-    filteredModels.push(model);
+    filteredModels.push(
+      scopeProvidersToMember
+        ? withMemberProviders(model, decision, directByokCatalogServing)
+        : model
+    );
     if (decision.eligibleProviderRoutes) {
       allowedProvidersByModel.set(model.id, decision.eligibleProviderRoutes);
       if (

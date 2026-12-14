@@ -29,7 +29,11 @@ import {
   type AccountImportRequest,
 } from '@kilocode/uts-contracts';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
-import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   getDeliveredEmailAddress,
@@ -42,6 +46,7 @@ import {
   type SsoAuthorityRow,
   type SsoDomainAuthority,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
@@ -285,17 +290,33 @@ export function loadUtsAccountSnapshot(
   return readQualifiedSnapshot(userId, mode, readContinuity);
 }
 
+export type WebAccountMirrorOptions = {
+  /**
+   * When true, a WorkOS account removed from its required-SSO org may still publish its mirror
+   * snapshot if it currently holds a live, unexpired, unaccepted WorkOS restoration invitation
+   * newer than its removal tombstone. Never used by background drains; only by live WorkOS
+   * sign-in resolve so the user can reach `/users/accept-invite/[token]`.
+   */
+  allowPendingWorkosRestorationInvite?: boolean;
+};
+
 export async function loadWebAccountMirror(
   userId: string,
   readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader(),
   continuityRegistrations?: Extract<
     AccountImportContinuityRead,
     { status: 'read' }
-  >['registrations']
+  >['registrations'],
+  options?: WebAccountMirrorOptions
 ): Promise<WebMirrorSnapshotResult> {
   // One implementation for one account and many: the batch read answers `read_failed` instead of
   // throwing, and the single read rethrows it as the transaction always did.
-  const [read] = await loadWebAccountMirrors([userId], readContinuity, continuityRegistrations);
+  const [read] = await loadWebAccountMirrors(
+    [userId],
+    readContinuity,
+    continuityRegistrations,
+    options
+  );
   if (read === undefined) throw new Error('Missing Web account mirror');
   if (read.outcome === 'read_failed') throw read.error;
   return read;
@@ -330,7 +351,8 @@ export async function loadWebAccountMirrors(
   continuityRegistrations?: Extract<
     AccountImportContinuityRead,
     { status: 'read' }
-  >['registrations']
+  >['registrations'],
+  options?: WebAccountMirrorOptions
 ): Promise<WebMirrorAccountRead[]> {
   if (userIds.length === 0) return [];
   const continuity: ContinuityContext = {
@@ -343,7 +365,7 @@ export async function loadWebAccountMirrors(
   const unqualified: string[] = [];
   const results = new Map<string, WebMirrorAccountRead>();
   for (const chunk of chunkIds([...new Set(userIds)], MIRROR_READ_CHUNK)) {
-    const reads = await readMirrorSnapshots(chunk, continuity);
+    const reads = await readMirrorSnapshots(chunk, continuity, options);
     for (const [index, read] of reads.entries()) {
       const userId = chunk[index];
       if (read.outcome === 'read_failed') results.set(userId, read);
@@ -380,7 +402,7 @@ export async function loadWebAccountMirrors(
         for (const chunk of chunkIds(unqualified, MIRROR_READ_CHUNK)) {
           let reads: MirrorAccountRead[];
           try {
-            reads = await readMirrorSnapshots(chunk, qualified);
+            reads = await readMirrorSnapshots(chunk, qualified, options);
           } catch (error) {
             // A failed qualifying re-read fails only its own accounts; other chunks still answer.
             for (const userId of chunk) results.set(userId, { outcome: 'read_failed', error });
@@ -461,10 +483,42 @@ async function readSnapshot(
   );
 }
 
+async function applyPendingRestorationInviteRoles(
+  rows: Map<string, SnapshotRows>,
+  userIds: readonly string[],
+  tx?: DrizzleTransaction
+): Promise<void> {
+  for (const userId of userIds) {
+    const entry = rowsFor(rows, userId);
+    if (
+      entry.membershipRole !== undefined ||
+      entry.sso?.status !== 'required' ||
+      entry.user === undefined ||
+      entry.user.is_bot
+    )
+      continue;
+    const hasInvite = await hasPendingWorkosRestorationInvite(
+      entry.sso.sourceOrganizationId,
+      {
+        id: userId,
+        email: entry.user.google_user_email,
+        normalizedEmail: entry.user.normalized_email,
+      },
+      tx
+    );
+    // UTS no longer stores or authorizes from `sso_authority.role` (every org check reads live
+    // Web `/api/internal/uts/orgs/list`); this placeholder satisfies the strict wire contract
+    // while `organization_memberships` remains absent until `/users/accept-invite/[token]`.
+    if (hasInvite) entry.membershipRole = 'member';
+  }
+}
+
 async function readMirrorSnapshots(
   userIds: readonly string[],
-  continuity: ContinuityContext
+  continuity: ContinuityContext,
+  options?: WebAccountMirrorOptions
 ): Promise<MirrorAccountRead[]> {
+  const allowRestorationInvite = options?.allowPendingWorkosRestorationInvite === true;
   const build = (rows: Map<string, SnapshotRows>) =>
     userIds.map(userId => {
       try {
@@ -474,12 +528,15 @@ async function readMirrorSnapshots(
         return { outcome: 'read_failed', error } as const;
       }
     });
-  const direct = await readSnapshotRows(db, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1, false);
-  if (direct !== null) return build(direct);
+  if (!allowRestorationInvite) {
+    const direct = await readSnapshotRows(db, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1, false);
+    if (direct !== null) return build(direct);
+  }
   return db.transaction(
     async (tx): Promise<MirrorAccountRead[]> => {
       const rows = await readSnapshotRows(tx, userIds, UTS_WEB_MIRROR_PASSKEY_LIMIT + 1, true);
       if (rows === null) throw new Error('Missing snapshot rows');
+      if (allowRestorationInvite) await applyPendingRestorationInviteRoles(rows, userIds, tx);
       return build(rows);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
@@ -490,6 +547,7 @@ type UserRow = Pick<
   typeof kilocode_users.$inferSelect,
   | 'id'
   | 'google_user_email'
+  | 'normalized_email'
   | 'updated_at'
   | 'is_bot'
   | 'blocked_reason'
@@ -596,6 +654,7 @@ async function readSnapshotRows(
     auth_mailbox_unconfirmed: boolean | null;
     user_id: string | null;
     google_user_email: string | null;
+    normalized_email: string | null;
     updated_at: string | null;
     is_bot: boolean | null;
     blocked_reason: string | null;
@@ -621,6 +680,7 @@ async function readSnapshotRows(
         ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
         ${kilocode_users.id} AS user_id,
         ${kilocode_users.google_user_email} AS google_user_email,
+        ${kilocode_users.normalized_email} AS normalized_email,
         ${kilocode_users.updated_at}::text AS updated_at,
         ${kilocode_users.is_bot} AS is_bot,
         ${kilocode_users.blocked_reason} AS blocked_reason,
@@ -781,7 +841,9 @@ async function readSnapshotRows(
       entry.user = {
         id: r.user_id,
         google_user_email: r.google_user_email,
+        normalized_email: r.normalized_email,
         updated_at: r.updated_at,
+
         is_bot: Boolean(r.is_bot),
         blocked_reason: r.blocked_reason,
         blocked_at: r.blocked_at,

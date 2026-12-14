@@ -549,6 +549,8 @@ export function isInferenceProviderUserByok(userByok: readonly BYOKResult[] | nu
 
 /** A catalog-mode direct BYOK key that serves a catalog id: its APIs, and the one clients use. */
 export type DirectByokCatalogServingKey = {
+  /** The public policy slug, absent for a private provider. */
+  providerSlug?: string;
   chatApis: readonly GatewayChatApiKind[];
   clientApi: GatewayChatApiKind;
 };

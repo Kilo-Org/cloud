@@ -8,7 +8,7 @@ import {
 } from '@/lib/device-auth/device-auth';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { verifyDeviceAuthViewerToken } from '@/lib/device-auth/device-auth-viewer-token';
-import { checkRateLimit } from '@vercel/firewall';
+import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
 import crypto from 'node:crypto';
 import * as Sentry from '@sentry/nextjs';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -19,6 +19,7 @@ import {
   authAuditRequestFromHeaders,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 
 type RouteContext = {
   params: Promise<{ code: string }>;
@@ -34,16 +35,38 @@ export const GET = withRestTiming(ROUTE, async (request: Request, context?: Rout
   // records nothing.
   const attempt: AuthAuditAttempt = { action: 'auth.device_auth.redeem', method: 'legacy_poll' };
   return auditAuthRoute(authAuditRequestFromHeaders(request.headers, ROUTE), attempt, () =>
-    pollLegacy(attempt, context)
+    pollLegacy(request, attempt, context)
   );
 });
 
-async function pollLegacy(attempt: AuthAuditAttempt, context?: RouteContext): Promise<Response> {
+async function pollLegacy(
+  request: Request,
+  attempt: AuthAuditAttempt,
+  context?: RouteContext
+): Promise<Response> {
+  // No legacy-issuance retirement here: retirement stops new approvals, but a
+  // device code approved before it stays readable and redeemable.
   const code = (await context?.params)?.code;
 
-  if (!code) {
+  if (!code || code.length > 512) {
     attempt.failureReason = 'invalid_request';
     return NextResponse.json({ error: 'Code parameter is required' }, { status: 400 });
+  }
+
+  // Counted on the same rule and secret-digest keying as the device cancel
+  // below, plus the caller address, so one address cannot poll guesses
+  // unbounded. The shared helper strips credential headers before the
+  // firewall call and fails closed when the limiter cannot answer.
+  const pollLimit = await checkFirewallRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+    source: 'device_auth_code_poll',
+    request,
+    rateLimitKey: `${callerAddressFromHeaders(request.headers)}:${await getDeviceCancelRateLimitKey(code)}`,
+    unavailableOnThrow: true,
+  });
+  const rateLimitRefusal = firewallRateLimitRefusal(pollLimit);
+  if (rateLimitRefusal) {
+    attempt.failureReason = pollLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return rateLimitRefusal;
   }
 
   const result = await pollDeviceAuthRequest(code);
@@ -69,7 +92,7 @@ async function pollLegacy(attempt: AuthAuditAttempt, context?: RouteContext): Pr
             clientConfirmed: result.clientConfirmed === true,
             ...(result.pendingLink ? { pendingLink: result.pendingLink } : {}),
           },
-          { status: 200 }
+          { status: 200, headers: { 'Cache-Control': 'no-store' } }
         ),
         { route: 'device_auth_codes', returnedRefresh: false }
       );
@@ -136,17 +159,16 @@ async function cancelFromDevice(
   request: Request,
   attempt: AuthAuditAttempt
 ): Promise<Response> {
-  const { rateLimited } = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+  const cancelLimit = await checkFirewallRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+    source: 'device_auth_code_cancel',
     request,
     rateLimitKey: await getDeviceCancelRateLimitKey(code),
+    unavailableOnThrow: true,
   });
-
-  if (rateLimited) {
-    attempt.failureReason = 'rate_limited';
-    return NextResponse.json(
-      { error: 'Rate limit exceeded. Please try again later.' },
-      { status: 429 }
-    );
+  const cancelRefusal = firewallRateLimitRefusal(cancelLimit);
+  if (cancelRefusal) {
+    attempt.failureReason = cancelLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return cancelRefusal;
   }
 
   try {
@@ -182,17 +204,16 @@ async function denyFromViewer(
   attempt.userId = user.id;
 
   // Rate limit deny attempts
-  const { rateLimited } = await checkRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+  const denyLimit = await checkFirewallRateLimit(DEVICE_AUTH_DENY_RATE_LIMIT_ID, {
+    source: 'device_auth_code_deny',
     request,
     rateLimitKey: await getDenyRateLimitKey(user.id),
+    unavailableOnThrow: true,
   });
-
-  if (rateLimited) {
-    attempt.failureReason = 'rate_limited';
-    return NextResponse.json(
-      { error: 'Rate limit exceeded. Please try again later.' },
-      { status: 429 }
-    );
+  const denyRefusal = firewallRateLimitRefusal(denyLimit);
+  if (denyRefusal) {
+    attempt.failureReason = denyLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return denyRefusal;
   }
 
   // Verify viewer token

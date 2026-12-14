@@ -17,10 +17,8 @@ import {
 } from '@/app/api/organizations/hooks';
 import type { ProviderSelection } from '@/components/models/util';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
-import {
-  normalizeInferenceProviderId,
-  normalizeInferenceProviderIds,
-} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import { normalizeInferenceProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
 type OrganizationProvidersAndModelsConfigurationCardProps = {
   organizationId: string;
@@ -36,31 +34,33 @@ type ProviderForSummaryCard = {
 };
 
 /**
- * Groups the organization's available models by the enabled providers that
- * serve them. Availability comes from `listAvailableModels`, not from the
- * provider snapshot: the snapshot also lists models Kilo does not offer, such
- * as speech, video, and reranking models.
+ * Group the member's eligible routes by provider. The snapshot lists all
+ * endpoints, including providers that a group policy may exclude for one model
+ * but allow for another.
  */
 export function computeProviderSelectionsForSummaryCard(params: {
   openRouterProviders: ProviderForSummaryCard[];
-  providerAllowList: string[] | undefined;
-  availableModelIds: ReadonlyArray<string>;
+  availableModels: ReadonlyArray<Pick<OpenRouterCatalogModel, 'id' | 'inference_provider_ids'>>;
 }): ProviderSelection[] {
-  const { openRouterProviders, providerAllowList, availableModelIds } = params;
-
-  const providerAllowSet = providerAllowList
-    ? new Set(normalizeInferenceProviderIds(providerAllowList))
-    : null;
-  const availableModelIdSet = new Set(availableModelIds.map(id => normalizeModelId(id)));
+  const modelsByProvider = new Map<string, Set<string>>();
+  for (const model of params.availableModels) {
+    for (const id of model.inference_provider_ids ?? []) {
+      const slug = normalizeInferenceProviderId(id);
+      const models = modelsByProvider.get(slug) ?? new Set<string>();
+      models.add(normalizeModelId(model.id));
+      modelsByProvider.set(slug, models);
+    }
+  }
 
   const selections: ProviderSelection[] = [];
 
-  for (const provider of openRouterProviders) {
+  for (const provider of params.openRouterProviders) {
     const providerSlug = normalizeInferenceProviderId(provider.slug);
-    if (providerAllowSet && !providerAllowSet.has(providerSlug)) continue;
+    const eligibleModels = modelsByProvider.get(providerSlug);
+    if (!eligibleModels) continue;
 
     const availableModels = provider.models
-      .filter(model => model.endpoint && availableModelIdSet.has(normalizeModelId(model.slug)))
+      .filter(model => model.endpoint && eligibleModels.has(normalizeModelId(model.slug)))
       .map(model => model.slug);
 
     if (availableModels.length > 0) {
@@ -88,15 +88,13 @@ export function OrganizationProvidersAndModelsConfigurationCard({
     error: providerError,
   } = useOpenRouterModelsAndProviders();
   const availableModels = useOrganizationAvailableModels(organizationId);
-  const providerAllowList = organizationData?.settings?.provider_allow_list;
   const providerSelections = useMemo(() => {
     if (!availableModels.data) return [];
     return computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList,
-      availableModelIds: availableModels.data.data.map(model => model.id),
+      availableModels: availableModels.data.data,
     });
-  }, [openRouterProviders, providerAllowList, availableModels.data]);
+  }, [openRouterProviders, availableModels.data]);
 
   if (organization.isLoading || isLoading) {
     return <LoadingCard title="" description="Loading providers and models..." rowCount={3} />;

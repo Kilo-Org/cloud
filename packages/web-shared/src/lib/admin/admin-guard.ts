@@ -138,10 +138,26 @@ const SAFE_HTTP_METHODS: Record<string, true> = { GET: true, HEAD: true, OPTIONS
  * behind it. A tRPC query reads the stamp, and a REST caller names its own HTTP method; a null
  * method there is an in-process caller.
  */
+/**
+ * Whether a tRPC mutation arriving over HTTP was sent by the app's own
+ * pages: `Origin` names the app origin exactly, or carries no `Origin` and
+ * `Sec-Fetch-Site: same-origin`. An in-process caller — neither a method
+ * stamp from `proxy.ts` nor a cookie — has no browser request behind it and
+ * passes. Shared by the staff admission above and the ordinary
+ * cookie-authenticated mutation gate in `trpc/init.ts`, so both surfaces
+ * apply the one origin rule.
+ */
+export function isAppOriginMutationRequest(headers: Headers): boolean {
+  if (methodFromHeaders(headers) === null && !headers.has('cookie')) return true;
+  const origin = headers.get('origin');
+  if (origin !== null) return origin === APP_URL;
+  return headers.get('sec-fetch-site') === 'same-origin';
+}
+
 function isAppOriginStaffRequest(request: StaffAdmissionRequest): boolean {
   const { headers } = request;
   if (request.surface === 'trpc' && request.method === 'mutation') {
-    if (methodFromHeaders(headers) === null && !headers.has('cookie')) return true;
+    return isAppOriginMutationRequest(headers);
   } else {
     const method = request.surface === 'trpc' ? methodFromHeaders(headers) : request.method;
     if (method === null || SAFE_HTTP_METHODS[method.toUpperCase()] === true) return true;

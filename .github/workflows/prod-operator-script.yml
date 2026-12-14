@@ -19,6 +19,8 @@ on:
           - notify-auto-routing-pool-users-dry-run
           - revoke-device-sessions-for-secret-rotation
           - backfill-free-trial-end-at
+          - cleanup-stale-membership-removals
+
       mode:
         description: 'dry-run (read-only lane) or apply (write lane)'
         type: choice

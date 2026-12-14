@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, or, sql, type SQL } from 'drizzle-orm';
 import { type IndexColumn } from 'drizzle-orm/pg-core';
 import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import {
@@ -207,6 +207,19 @@ export async function createOpenAiChatGptConnectionSealingKey(
 /** Matches the owner's row for reads, updates and deletes. */
 export function openAiChatGptOwnerWhere(owner: OpenAiChatGptOwner): SQL {
   return openAiChatGptOwnerShape(owner).row;
+}
+
+/** An unsupported API only needs the owners' switches, never their encrypted credentials. */
+export async function readOpenAiChatGptConnectionState(
+  owners: readonly OpenAiChatGptOwner[]
+): Promise<'enabled' | 'disabled' | null> {
+  if (owners.length === 0) return null;
+  const rows = await readDb
+    .select({ enabled: openai_chatgpt_connections.is_enabled })
+    .from(openai_chatgpt_connections)
+    .where(or(...owners.map(openAiChatGptOwnerWhere)));
+  if (rows.length === 0) return null;
+  return rows.some(row => row.enabled) ? 'enabled' : 'disabled';
 }
 
 /** The name of a KMS failure, safe to log; its message is not. */

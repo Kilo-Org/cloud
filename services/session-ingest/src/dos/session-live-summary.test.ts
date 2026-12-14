@@ -252,6 +252,10 @@ describe('foldSessionLiveSummary', () => {
         kind: 'cancelled',
       }
     );
+    // A queued follow-up handoff is not a stop, so it shows no failure.
+    expect(
+      run([{ type: 'session_close', data: { reason: 'superseded' } }], null).failure
+    ).toBeNull();
   });
 
   it('reads an errored tool part as a tool failure', () => {

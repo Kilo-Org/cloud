@@ -479,3 +479,20 @@ describe('SessionItemSchema identity segments', () => {
     ).toBe(true);
   });
 });
+
+describe('SessionItemSchema session_close validation', () => {
+  it.each(['completed', 'error', 'interrupted', 'superseded'] as const)(
+    'accepts the %s close reason',
+    reason => {
+      expect(SessionItemSchema.safeParse({ type: 'session_close', data: { reason } }).success).toBe(
+        true
+      );
+    }
+  );
+
+  it('rejects a close reason the producer cannot report', () => {
+    expect(
+      SessionItemSchema.safeParse({ type: 'session_close', data: { reason: 'cancelled' } }).success
+    ).toBe(false);
+  });
+});

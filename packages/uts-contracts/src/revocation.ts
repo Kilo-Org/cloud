@@ -1,4 +1,7 @@
-import { STS_UTS_FEED_REVOCATION_READ, STS_UTS_FEED_WIDGET_READ } from '@kilocode/sts-contracts/service-names';
+import {
+  STS_UTS_FEED_REVOCATION_READ,
+  STS_UTS_FEED_WIDGET_READ,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';

@@ -2680,6 +2680,123 @@ describe('explicit sandbox session creation', () => {
       }
     );
 
+    it('fails a split registration when the environment has build commands and no usable snapshot', async () => {
+      const doStub = makeDoStub();
+      const ctx = selectedContext(doStub);
+      const buildId = '33333333-3333-4333-8333-333333333333';
+      ctx.env.ENVIRONMENT_BUILD = {
+        getByName: () => ({
+          resolveSnapshot: async () => ({
+            snapshot: null,
+            reason: 'missing',
+            admission: { status: 'admitted', buildId },
+            build: { buildId, state: 'queued', outcome: null, failureReason: null },
+          }),
+        }),
+      } as unknown as Env['ENVIRONMENT_BUILD'];
+      const request = environmentRequest(v2Environment, 'cloudflare-containers-standard-3');
+      request.profile = { resolved: { environmentSetupCommandCount: 1 } };
+
+      await expect(registerNewSession(request, ctx)).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'Environment is building. Retry when it finishes.',
+      });
+      expect(admitOperationMock).not.toHaveBeenCalled();
+      expect(createCliSessionMock).not.toHaveBeenCalled();
+      expect(doStub.registerSessionFromMetadata).not.toHaveBeenCalled();
+    });
+
+    it('starts a split registration when the environment has build commands and a usable snapshot', async () => {
+      const doStub = makeDoStub();
+      const ctx = selectedContext(doStub);
+      ctx.env.ENVIRONMENT_BUILD = {
+        getByName: () => ({
+          resolveSnapshot: async () => ({
+            snapshot: {
+              snapshotId: 'snap-1',
+              baseImage: 'registry.example/app:1',
+              provider: 'cloudflare-containers',
+              revision: 1,
+              capturedAt: Date.parse('2026-10-24T21:32:19Z'),
+              buildId: '22222222-2222-4222-8222-222222222222',
+              stale: null,
+            },
+            reason: 'eligible',
+            admission: { status: 'not_needed' },
+            build: null,
+          }),
+        }),
+      } as unknown as Env['ENVIRONMENT_BUILD'];
+      const request = environmentRequest(v2Environment, 'cloudflare-containers-standard-3');
+      request.profile = { resolved: { environmentSetupCommandCount: 1 } };
+
+      await expect(registerNewSession(request, ctx)).resolves.toMatchObject({
+        cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      });
+      expect(doStub.registerSessionFromMetadata).toHaveBeenCalled();
+    });
+
+    it('fails a ledger create when the environment has build commands and no usable snapshot', async () => {
+      const doStub = makeDoStub();
+      const ctx = selectedContext(doStub);
+      const buildId = '33333333-3333-4333-8333-333333333333';
+      ctx.env.ENVIRONMENT_BUILD = {
+        getByName: () => ({
+          resolveSnapshot: async () => ({
+            snapshot: null,
+            reason: 'missing',
+            admission: { status: 'admitted', buildId },
+            build: { buildId, state: 'queued', outcome: null, failureReason: null },
+          }),
+        }),
+      } as unknown as Env['ENVIRONMENT_BUILD'];
+      const request = environmentRequest(v2Environment, 'cloudflare-containers-standard-3');
+      request.profile = { resolved: { environmentSetupCommandCount: 1 } };
+
+      await expect(runCreate(ctx, request)).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'Environment is building. Retry when it finishes.',
+      });
+      // The ledger admits the row first, then settles it failed at the sandbox
+      // stage: no ownership row and no Session DO registration is created.
+      expect(admitOperationMock).toHaveBeenCalled();
+      expect(createCliSessionMock).not.toHaveBeenCalled();
+      expect(doStub.createSessionWithInitialAdmission).not.toHaveBeenCalled();
+      expect(settleOptions(0)?.outboxEvent).toMatchObject({
+        properties: { outcome: 'failed', admission: 'new', failure_stage: 'sandbox' },
+      });
+    });
+
+    it('starts a ledger create when the environment has build commands and a usable snapshot', async () => {
+      const doStub = makeDoStub();
+      const ctx = selectedContext(doStub);
+      ctx.env.ENVIRONMENT_BUILD = {
+        getByName: () => ({
+          resolveSnapshot: async () => ({
+            snapshot: {
+              snapshotId: 'snap-1',
+              baseImage: 'registry.example/app:1',
+              provider: 'cloudflare-containers',
+              revision: 1,
+              capturedAt: Date.parse('2026-10-24T21:32:19Z'),
+              buildId: '22222222-2222-4222-8222-222222222222',
+              stale: null,
+            },
+            reason: 'eligible',
+            admission: { status: 'not_needed' },
+            build: null,
+          }),
+        }),
+      } as unknown as Env['ENVIRONMENT_BUILD'];
+      const request = environmentRequest(v2Environment, 'cloudflare-containers-standard-3');
+      request.profile = { resolved: { environmentSetupCommandCount: 1 } };
+
+      await expect(runCreate(ctx, request)).resolves.toMatchObject({
+        cloudAgentSessionId: WORKSPACE_SESSION_ID,
+      });
+      expect(doStub.createSessionWithInitialAdmission).toHaveBeenCalled();
+    });
+
     it('starts on an isolated sandbox', async () => {
       const doStub = makeDoStub();
 

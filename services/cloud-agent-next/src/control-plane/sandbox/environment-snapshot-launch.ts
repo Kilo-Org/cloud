@@ -1,13 +1,11 @@
 import { withTimeout } from '@kilocode/worker-utils';
-import { workspaceFailureUserMessage } from '@kilocode/worker-utils/cloud-agent-failure';
+import { ENVIRONMENT_SNAPSHOT_START_MESSAGES } from '@kilocode/worker-utils/cloud-agent-failure';
+import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from './workspace-spec.js';
 import type { EnvironmentBuild } from '../../environment-build/environment-build-do.js';
 import type { SnapshotResolution } from '../../environment-build/coordinator.js';
 import { SNAPSHOT_LOOKUP_BUDGET_MS } from '../../environment-build/policy.js';
-import {
-  sameEnvironmentScope,
-  type SessionEnvironmentReference,
-} from '../../environment-build/reference.js';
+import { sameEnvironmentScope, type EnvironmentScope } from '../../environment-build/reference.js';
 import type { BuildState } from '../../environment-build/sqlite-schema.js';
 import type {
   SnapshotProvider,
@@ -21,7 +19,7 @@ import {
 import type { RouteRecord } from './routes.js';
 
 export type EnvironmentLaunchCandidate = {
-  reference: SessionEnvironmentReference;
+  reference: EnvironmentScope;
   actorUserId: string;
   /**
    * How many leading setup commands the admitted environment supplies. A
@@ -148,6 +146,39 @@ export async function lookupEnvironmentSnapshot(input: {
   return { kind: 'unavailable' };
 }
 
+/**
+ * Refuses a create whose selected environment supplies build commands but no
+ * usable snapshot, at request time, so no session is created. A transient
+ * lookup returns instead of failing: the launch path still retries it.
+ */
+export async function assertEnvironmentSnapshotUsableAtCreate(input: {
+  namespace: DurableObjectNamespace<EnvironmentBuild> | undefined;
+  reference: EnvironmentScope | undefined;
+  actorUserId: string;
+  buildCommands: number;
+  provider: SnapshotProvider | undefined;
+}): Promise<void> {
+  if (input.reference === undefined || input.provider === undefined || input.buildCommands === 0) {
+    return;
+  }
+  const candidate: EnvironmentLaunchCandidate = {
+    reference: input.reference,
+    actorUserId: input.actorUserId,
+    buildCommands: input.buildCommands,
+  };
+  const lookup = await lookupEnvironmentSnapshot({
+    namespace: input.namespace,
+    candidate,
+    provider: input.provider,
+    launchDeadlineAt: Date.now() + SNAPSHOT_LOOKUP_BUDGET_MS,
+  });
+  if (lookup.kind !== 'resolved') return;
+  const decision = environmentSnapshotDecision(candidate, lookup);
+  if (decision.kind === 'blocked') {
+    throw new TRPCError({ code: 'PRECONDITION_FAILED', message: decision.block.detail });
+  }
+}
+
 export function snapshotStart(resolution: SnapshotResolution): SnapshotRestoreRequest | undefined {
   const snapshot = resolution.snapshot;
   if (snapshot === null) return undefined;
@@ -193,19 +224,10 @@ export type EnvironmentSnapshotDecision =
   | { kind: 'start'; snapshot: SnapshotRestoreRequest | undefined }
   | { kind: 'blocked'; block: EnvironmentSnapshotBlock };
 
-// Keep user-facing recovery instructions consistent while retaining precise
-// failure reasons in the control plane and diagnostics.
-export const ENVIRONMENT_SNAPSHOT_MESSAGES = {
-  rebuild: 'Environment snapshot is unavailable. Rebuild the environment.',
-  startFailed: `${workspaceFailureUserMessage('environment_snapshot_required')}. Send the message again to retry. Rebuild the environment only if this failure repeats.`,
-  retry: 'Environment snapshot is temporarily unavailable. Try again.',
-  networkSecretConfiguration:
-    'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
-  unsupported: 'Environment snapshots are not supported for this session.',
-  newSession: 'This session cannot use the environment snapshot. Start a new session.',
-  providerMismatch:
-    "This session runs on different compute than the environment's snapshot. Use the environment's compute.",
-} as const;
+// Keep user-facing recovery instructions consistent across the create refusal
+// and the launch path; both read the shared map so the client can recognise the
+// refusal by its message.
+export const ENVIRONMENT_SNAPSHOT_MESSAGES = ENVIRONMENT_SNAPSHOT_START_MESSAGES;
 
 function buildIdOf(resolution: SnapshotResolution): string | null {
   if (resolution.admission.status === 'admitted' || resolution.admission.status === 'active') {
@@ -249,7 +271,7 @@ function blockedEnvironment(
     case 'deleted':
       return {
         reason: 'environment_snapshot_unavailable',
-        detail: 'This environment was deleted. Choose another environment.',
+        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.deleted,
         environmentId,
         buildId,
       };
@@ -283,7 +305,7 @@ function blockedEnvironment(
     case 'active':
       return {
         reason: 'environment_building',
-        detail: 'Environment is building. Retry when it finishes.',
+        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.building,
         environmentId,
         buildId,
       };
@@ -300,7 +322,7 @@ function blockedEnvironment(
           if (buildIsActive(resolution)) {
             return {
               reason: 'environment_building',
-              detail: 'Environment is building. Retry when it finishes.',
+              detail: ENVIRONMENT_SNAPSHOT_MESSAGES.building,
               environmentId,
               buildId,
             };
@@ -308,20 +330,20 @@ function blockedEnvironment(
           return resolution.build?.state === 'failed' || resolution.build?.outcome === 'failed'
             ? {
                 reason: 'environment_build_failed',
-                detail: 'Environment build failed. Check the build logs and rebuild.',
+                detail: ENVIRONMENT_SNAPSHOT_MESSAGES.buildFailed,
                 environmentId,
                 buildId,
               }
             : {
                 reason: 'environment_build_backoff',
-                detail: 'Environment build paused after failures. Try again later.',
+                detail: ENVIRONMENT_SNAPSHOT_MESSAGES.backoff,
                 environmentId,
                 buildId,
               };
         case 'container_limit_reached':
           return {
             reason: 'environment_build_unavailable',
-            detail: 'Container limit reached. Retry when a container is available.',
+            detail: ENVIRONMENT_SNAPSHOT_MESSAGES.buildUnavailable,
             environmentId,
             buildId,
           };
@@ -329,7 +351,7 @@ function blockedEnvironment(
         case 'cleanup_pending':
           return {
             reason: 'environment_building',
-            detail: 'Environment is building. Retry when it finishes.',
+            detail: ENVIRONMENT_SNAPSHOT_MESSAGES.building,
             environmentId,
             buildId,
           };
@@ -350,7 +372,7 @@ function blockedEnvironment(
         case 'environment_deleted':
           return {
             reason: 'environment_snapshot_unavailable',
-            detail: 'This environment was deleted. Choose another environment.',
+            detail: ENVIRONMENT_SNAPSHOT_MESSAGES.deleted,
             environmentId,
             buildId,
           };
@@ -366,7 +388,7 @@ function blockedEnvironment(
     case 'not_needed':
       return {
         reason: 'environment_not_built',
-        detail: 'Environment has no snapshot. Build the environment first.',
+        detail: ENVIRONMENT_SNAPSHOT_MESSAGES.noSnapshot,
         environmentId,
         buildId,
       };

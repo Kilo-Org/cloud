@@ -1,6 +1,7 @@
 import { readCloudAgentErrorFields } from '@kilocode/app-shared/cloud-agent-error';
 import type { CustomerBillingFailure, SessionConfig } from '@kilocode/cloud-agent-sdk';
 import { isNetworkSecretStoreRejectionMessage } from '@kilocode/worker-utils/network-secrets';
+import { isEnvironmentSnapshotStartRefusal } from '@kilocode/worker-utils/cloud-agent-failure';
 import type { StoredMessage, StoredSession } from '../types';
 import { getChatDisplayTitle } from '../utils/session-title';
 import type { LocalSessionAttempt, LocalSessionRequest } from './local-session-request';
@@ -24,13 +25,17 @@ export type LocalSessionSync =
 /**
  * The server's own reason for a refused create, when the refusal is one the
  * user can act on. A stored-network-secret refusal answers a valid request with
- * where to use the secrets; `formatSessionError` keeps its generic copy, so the
- * failure banner shows this sentence instead. Every other refusal, including a
- * validation payload, stays on the generic copy.
+ * where to use the secrets, and an environment-snapshot create refusal answers
+ * with what to do about the environment; `formatSessionError` keeps its generic
+ * copy, so the failure banner shows this sentence instead. Every other refusal,
+ * including a validation payload, stays on the generic copy.
  */
 export function localSessionFailureReason(error: unknown): string | undefined {
   if (!(error instanceof Error)) return undefined;
   const { code, httpStatus } = readCloudAgentErrorFields(error);
+  if (code === 'PRECONDITION_FAILED') {
+    return isEnvironmentSnapshotStartRefusal(error.message) ? error.message : undefined;
+  }
   if (code !== 'BAD_REQUEST' && httpStatus !== 400) return undefined;
   return isNetworkSecretStoreRejectionMessage(error.message) ? error.message : undefined;
 }

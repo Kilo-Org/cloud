@@ -1,5 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import { NETWORK_SECRET_STORE_REJECTION_MESSAGES } from '@kilocode/worker-utils/network-secrets';
+import { ENVIRONMENT_SNAPSHOT_START_MESSAGES } from '@kilocode/worker-utils/cloud-agent-failure';
 import type { StoredSession } from '../types';
 import {
   localSessionFailureReason,
@@ -75,6 +76,27 @@ describe('localSessionFailureReason', () => {
     const message = NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo;
 
     expect(localSessionFailureReason(serverError(message, { httpStatus: 400 }))).toBe(message);
+  });
+
+  it.each([
+    ['building', ENVIRONMENT_SNAPSHOT_START_MESSAGES.building],
+    ['backoff', ENVIRONMENT_SNAPSHOT_START_MESSAGES.backoff],
+    ['expired', ENVIRONMENT_SNAPSHOT_START_MESSAGES.rebuild],
+  ])(
+    'returns the environment-snapshot create refusal the server answered with PRECONDITION_FAILED: %s',
+    (_label, message) => {
+      expect(localSessionFailureReason(serverError(message, { code: 'PRECONDITION_FAILED' }))).toBe(
+        message
+      );
+    }
+  );
+
+  it('returns nothing for a PRECONDITION_FAILED that is not an environment-snapshot refusal', () => {
+    expect(
+      localSessionFailureReason(
+        serverError('Something else is wrong', { code: 'PRECONDITION_FAILED' })
+      )
+    ).toBeUndefined();
   });
 
   it.each([

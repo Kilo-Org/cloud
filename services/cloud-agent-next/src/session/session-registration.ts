@@ -158,6 +158,7 @@ import {
   type DelegatedRuntimeTokens,
 } from './runtime-authorization-persistence.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
+import { assertEnvironmentSnapshotUsableAtCreate } from '../control-plane/sandbox/environment-snapshot-launch.js';
 import {
   createCloudAgentSessionReport,
   recordCloudAgentSandboxIdentity,
@@ -1517,6 +1518,18 @@ async function allocateNewSession(
 
   try {
     assertEgressPolicyAllocation(input, { sandboxProvider });
+  } catch (error) {
+    rethrowAllocationFailure(ledger, 'sandbox', error);
+  }
+
+  try {
+    await assertEnvironmentSnapshotUsableAtCreate({
+      namespace: ctx.env.ENVIRONMENT_BUILD,
+      reference: input.environment,
+      actorUserId: ctx.userId,
+      buildCommands: input.profile?.resolved?.environmentSetupCommandCount ?? 0,
+      provider: sandboxProvider === 'cloudflare' ? undefined : sandboxProvider,
+    });
   } catch (error) {
     rethrowAllocationFailure(ledger, 'sandbox', error);
   }

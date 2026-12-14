@@ -532,11 +532,14 @@ try {
       'LinkedIn-only account signs in as the same user by fresh email link',
       async (page, context) => {
         assert.equal(await open(page, linkedin), 409);
-        await existingAccountPrompt(page, linkedin);
+        const notice = await page.getByRole('alert').innerText();
+        assert(notice.includes('This sign-in does not prove the email address'));
+        assert(!notice.includes(linkedin.email));
         await noLink(context, linkedin, 1, 1);
-        await page.getByRole('link', { name: 'Back' }).click();
-        await page.getByLabel('Email address').fill(linkedin.email);
-        await page.getByRole('button', { name: 'Continue with email' }).click();
+        const address = page.getByLabel('Email address');
+        assert.equal(await address.inputValue(), '', 'an unverified address is not prefilled');
+        await address.fill(linkedin.email);
+        await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
         await page.getByRole('heading', { name: 'Check your email' }).waitFor();
         const outbox = await fetch(
           `${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email }).toString()}`,

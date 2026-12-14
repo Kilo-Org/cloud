@@ -135,10 +135,11 @@ export async function authenticateUtsHomeWidget(
         eligibility.status === 403 &&
         eligibility.errorCode === 'SSO_ERROR' &&
         authority?.status === 'required' &&
+        authority.workosOrganizationId !== null &&
+        eligibility.ssoOrganizationId === authority.workosOrganizationId &&
         amrSatisfiesSso(parsed.data.amr) &&
         (parsed.data.sso_org === undefined ||
-          (authority.workosOrganizationId !== null &&
-            parsed.data.sso_org === authority.workosOrganizationId));
+          parsed.data.sso_org === authority.workosOrganizationId);
       if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }

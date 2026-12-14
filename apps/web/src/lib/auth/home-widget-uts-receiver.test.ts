@@ -226,6 +226,37 @@ describe('UTS Home widget receipt', () => {
     });
   });
 
+  it('denies a personal widget when local WorkOS authority is unbound or disagrees with live eligibility', async () => {
+    verifyAs({ org: undefined, amr: ['sso'] }, null);
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-bound',
+    });
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: null,
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+
+    mockDomainAuthority.mockResolvedValue({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: organizationId,
+      workosOrganizationId: 'org-different',
+    });
+
+    await expect(authenticateUtsHomeWidget('Bearer uts-token', 'uts-token')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
   it('denies a personal widget for an SSO-required domain without SSO provenance', async () => {
     verifyAs({ org: undefined }, null);
     mockEligibility.mockResolvedValue({

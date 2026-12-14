@@ -319,14 +319,15 @@ export async function getResourceDelegationAuthority(
     }
     if (options?.organizationId !== undefined) {
       const policy = await resolveOrganizationSsoPolicyOrUnavailable(options.organizationId);
-      const browserSso = {
-        ...(session.ssoSourceOrganizationId !== undefined && {
-          ssoOrganizationId: session.ssoSourceOrganizationId.toLowerCase(),
-        }),
-        ...(session.browserSessionSsoOrganization !== undefined && {
-          workosOrganizationId: session.browserSessionSsoOrganization,
-        }),
-      };
+      // Require live WorkOS organization provenance from a UTS browser session for
+      // SSO-required organizations (matching `/api/organizations/[id]/user-tokens`
+      // and `scoped-browser-client.ts`): legacy NextAuth cookies carry only the
+      // Kilo UUID, which survives an IdP replacement.
+      const browserSso =
+        session.browserSessionFamily === 'uts' &&
+        session.browserSessionSsoOrganization !== undefined
+          ? { workosOrganizationId: session.browserSessionSsoOrganization }
+          : {};
       if (!admitsBrowserSsoOrganizationPolicy(policy, browserSso)) {
         forbidden('This organization requires SSO sign-in');
       }

@@ -983,7 +983,7 @@ describe('UTS Cloud Agent control tokens', () => {
 });
 
 describe('SSO enforcement per credential family in getResourceDelegationAuthority', () => {
-  test('admits SSO-proven browser sessions (NextAuth and UTS WorkOS) and rejects non-SSO or foreign sessions with 403', async () => {
+  test('admits WorkOS-bound UTS browser sessions and rejects legacy NextAuth, non-SSO, or foreign sessions with 403', async () => {
     const current = await user();
     const workosOrgId = `org_workos_${crypto.randomUUID().slice(0, 8)}`;
     const parent = await organizationFor(current.id, { externalOrgId: workosOrgId });
@@ -998,12 +998,13 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
       { organization_id: child.id, kilo_user_id: current.id, role: 'member' },
     ]);
 
-    // NextAuth browser session signed through source SSO org admits direct and inherited child org,
-    // including uppercase UUID inputs, and signs canonical lowercase organizationId into control tokens.
+    // UTS browser session carrying matching WorkOS org admits inherited child org with uppercase UUID
+    // input and signs canonical lowercase organizationId into modern control tokens.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
-      ssoSourceOrganizationId: parent.id.toUpperCase(),
+      browserSessionFamily: 'uts',
+      browserSessionSsoOrganization: workosOrgId,
     });
     const issued = await createControlTokenForRequest(current, 'cloud-agent-next', {
       headers: new Headers(),
@@ -1011,10 +1012,11 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     });
     expect(jwt.decode(issued.token)).toMatchObject({ organizationId: child.id });
 
-    // UTS browser session carrying WorkOS org admits SSO org even without ssoSourceOrganizationId.
+    // UTS browser session carrying WorkOS org admits direct SSO org even without ssoSourceOrganizationId.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
+      browserSessionFamily: 'uts',
       browserSessionSsoOrganization: workosOrgId,
     });
     await expect(
@@ -1023,6 +1025,19 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
         organizationId: parent.id,
       })
     ).resolves.toMatchObject({ credentialKind: 'human-api', user: { id: current.id } });
+
+    // Legacy NextAuth browser session carrying only Kilo UUID (no WorkOS org provenance) is refused (403).
+    jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
+      user: current,
+      authFailedResponse: null,
+      ssoSourceOrganizationId: parent.id,
+    });
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: new Headers(),
+        organizationId: parent.id,
+      })
+    ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
 
     // Non-SSO browser session is forbidden (403).
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
@@ -1040,6 +1055,7 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
+      browserSessionFamily: 'uts',
       browserSessionSsoOrganization: 'org_workos_other',
     });
     await expect(
@@ -1070,6 +1086,7 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: current,
       authFailedResponse: null,
+      browserSessionFamily: 'uts',
       browserSessionSsoOrganization: workosOrgId,
     });
     mockResolveSsoPolicy.mockRejectedValueOnce(new Error('db unavailable'));

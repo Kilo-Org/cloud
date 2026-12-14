@@ -2,9 +2,11 @@ import {
   FeedListHashSchema,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
+  UTS_FEED_COUNT,
+  UTS_FEED_LIST_BODY_LIMIT,
   encodeBase64Url,
   feedListHash,
-  UTS_FEED_COUNT,
+  readCapped,
   type FeedReadsBinding,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -613,8 +615,15 @@ export async function serveList(
   const key = feedCacheKey(config, `list/${hash.data}`);
   const cached = await caches.default.match(key);
   if (cached !== undefined) {
-    const bytes = new Uint8Array(await cached.arrayBuffer());
-    if ((await feedListHash(bytes)) === hash.data) {
+    // Stream-cap before hashing: content-addressed zone-cache keys are predictable to a sibling
+    // Worker in the same zone, so an oversized planted entry must cancel instead of buffering whole.
+    let bytes: Uint8Array<ArrayBuffer> | null = null;
+    try {
+      bytes = await readCapped(cached, UTS_FEED_LIST_BODY_LIMIT);
+    } catch {
+      bytes = null;
+    }
+    if (bytes !== null && (await feedListHash(bytes)) === hash.data) {
       // The same bytes are cached in the isolate and served: their hash is verified above,
       // and no caller mutates a verified list, so no copy is made for either store.
       listL1Put(l1Key, bytes);

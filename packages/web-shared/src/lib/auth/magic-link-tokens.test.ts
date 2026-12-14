@@ -888,21 +888,32 @@ describe('Magic Link Tokens', () => {
       it('serializes independent wrong-guess allowances per mode', async () => {
         const { code, challengeId } = await createSignInCode(testEmail);
         const wrongCode = code === '000000' ? '111111' : '000000';
-        const results = await Promise.all(
-          Array.from({ length: 20 }, async (_, index) => ({
-            mode: index % 2 === 0 ? 'challenge' : 'legacy',
-            result: await reserveSignInCode(
-              testEmail,
-              wrongCode,
-              index % 2 === 0 ? challengeId : undefined
-            ),
-          }))
-        );
 
-        // Each mode spends only its own allowance: 10 challenge guesses label 5
-        // invalid, 10 legacy guesses label 5 invalid, the rest are exhausted.
-        expect(results.filter(result => result.result === 'invalid')).toHaveLength(10);
-        expect(results.filter(result => result.result === 'too_many_attempts')).toHaveLength(10);
+        // Phase 1: 10 concurrent legacy guesses serialize to 5 invalid + 5 exhausted
+        // without touching the challenge allowance (`attempts` stays 0).
+        const legacyResults = await Promise.all(
+          Array.from({ length: 10 }, () => reserveSignInCode(testEmail, wrongCode))
+        );
+        expect(legacyResults.filter(result => result === 'invalid')).toHaveLength(5);
+        expect(legacyResults.filter(result => result === 'too_many_attempts')).toHaveLength(5);
+
+        const [afterLegacy] = await db
+          .select({
+            attempts: magic_link_tokens.attempts,
+            legacy_attempts: magic_link_tokens.legacy_attempts,
+            consumed_at: magic_link_tokens.consumed_at,
+          })
+          .from(magic_link_tokens)
+          .where(eq(magic_link_tokens.email, testEmail));
+        expect(afterLegacy).toEqual({ attempts: 0, legacy_attempts: 5, consumed_at: null });
+
+        // Phase 2: 10 concurrent challenge guesses still receive their full independent
+        // 5-guess allowance even after legacy is exhausted.
+        const challengeResults = await Promise.all(
+          Array.from({ length: 10 }, () => reserveSignInCode(testEmail, wrongCode, challengeId))
+        );
+        expect(challengeResults.filter(result => result === 'invalid')).toHaveLength(5);
+        expect(challengeResults.filter(result => result === 'too_many_attempts')).toHaveLength(5);
 
         const [row] = await db
           .select({

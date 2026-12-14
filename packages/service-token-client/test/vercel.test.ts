@@ -348,6 +348,7 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
       };
       const { fetchFn, presented } = sts(() => true);
       const instances: ServiceTokens[] = [];
+      const inFlight: Promise<unknown>[] = [];
 
       // Vercel starts a new instance every 10 s for 5 minutes; each serves a request every 5 s.
       const durationMs = 300_000;
@@ -367,7 +368,9 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
             })
           );
         }
-        for (const tokens of instances) void tokens.get(INGEST).catch(() => undefined);
+        for (const tokens of instances) {
+          inFlight.push(tokens.get(INGEST).catch(() => undefined));
+        }
         await vi.advanceTimersByTimeAsync(5_000);
       }
 
@@ -380,7 +383,14 @@ describe('a shared-cache identity STS refuses (identity_rejected)', () => {
       for (let i = 1; i < exchangedAt.length; i += 1) {
         expect(exchangedAt[i] - exchangedAt[i - 1]).toBeGreaterThanOrEqual(DENIED_RECHECK_MS);
       }
+
+      // Drain every started get() before restoring real timers so no late continuation
+      // schedules a timer into a subsequent test's fake-timer clock.
+      const drained = Promise.allSettled(inFlight);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await drained;
     } finally {
+      vi.clearAllTimers();
       vi.useRealTimers();
     }
   });

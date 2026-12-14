@@ -6,8 +6,10 @@ import {
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { env, runInDurableObject } from 'cloudflare:test';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
-import { sha256Hex } from '../../src/token-ledger';
+import { buildTokenHistoryBatchQuery, sha256Hex } from '../../src/token-ledger';
+import * as tokenLedgerSchema from '../../src/token-ledger/sqlite-schema';
 
 function ledgerStub(name: string) {
   return env.TOKEN_LEDGER_DO.get(env.TOKEN_LEDGER_DO.idFromName(name));
@@ -1004,72 +1006,61 @@ describe('TokenLedgerDO', () => {
         insert(`plan-other-${String(i).padStart(3, '0')}`, 'other-user', 'db', now - i * 1000);
       }
     });
-    const explain = (query: string, ...params: (string | number)[]) =>
-      runInDurableObject(stub, (_instance, state) =>
-        state.storage.sql
-          .exec<{ detail: string }>(`EXPLAIN QUERY PLAN ${query}`, ...params)
+    const explainProductionBatch = (input: {
+      service?: 'db';
+      cursor: { createdAt: number; tokenId: string } | null;
+    }) =>
+      runInDurableObject(stub, (_instance, state) => {
+        const built = buildTokenHistoryBatchQuery(
+          drizzle(state.storage, { schema: tokenLedgerSchema }),
+          {
+            subject: 'plan-user',
+            service: input.service,
+            now,
+            cursor: input.cursor,
+            batchSize: 100,
+          }
+        ).toSQL();
+        return state.storage.sql
+          .exec<{ detail: string }>(
+            `EXPLAIN QUERY PLAN ${built.sql}`,
+            ...(built.params as (string | number | null)[])
+          )
           .toArray()
           .map(row => row.detail)
-          .join('\n')
-      );
-    const cursor = now - 150_000;
+          .join('\n');
+      });
+    const cursor = { createdAt: now - 150_000, tokenId: 'plan-150' };
     const cases = [
       {
         index: 'idx_read_proxy_token_subject_service_created_token',
-        detail: await explain(
-          `SELECT * FROM read_proxy_token
-           WHERE subject = ? AND service = ?
-             AND (revoked_at IS NOT NULL OR expires_at <= ?)
-             AND (created_at, token_id) < (?, ?)
-           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
-          'plan-user',
-          'db',
-          now,
-          cursor,
-          'plan-150'
-        ),
+        hasCursor: true,
+        detail: await explainProductionBatch({ service: 'db', cursor }),
       },
       {
         index: 'idx_read_proxy_token_subject_created_token',
-        detail: await explain(
-          `SELECT * FROM read_proxy_token
-           WHERE subject = ?
-             AND (revoked_at IS NOT NULL OR expires_at <= ?)
-             AND (created_at, token_id) < (?, ?)
-           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
-          'plan-user',
-          now,
-          cursor,
-          'plan-150'
-        ),
+        hasCursor: true,
+        detail: await explainProductionBatch({ cursor }),
       },
       {
         index: 'idx_read_proxy_token_subject_service_created_token',
-        detail: await explain(
-          `SELECT * FROM read_proxy_token
-           WHERE subject = ? AND service = ?
-             AND (revoked_at IS NOT NULL OR expires_at <= ?)
-           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
-          'plan-user',
-          'db',
-          now
-        ),
+        hasCursor: false,
+        detail: await explainProductionBatch({ service: 'db', cursor: null }),
       },
       {
         index: 'idx_read_proxy_token_subject_created_token',
-        detail: await explain(
-          `SELECT * FROM read_proxy_token
-           WHERE subject = ?
-             AND (revoked_at IS NOT NULL OR expires_at <= ?)
-           ORDER BY created_at DESC, token_id DESC LIMIT 100`,
-          'plan-user',
-          now
-        ),
+        hasCursor: false,
+        detail: await explainProductionBatch({ cursor: null }),
       },
     ];
-    for (const { index, detail } of cases) {
+    for (const { index, hasCursor, detail } of cases) {
       expect(detail).toContain(`SEARCH read_proxy_token USING INDEX ${index}`);
       expect(detail).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+      if (hasCursor) {
+        // Row-value cursor must seek directly by `(created_at,token_id)<(?,?)` on the
+        // composite index, not scan from the newest row and post-filter an OR expression.
+        expect(detail).toContain('(created_at,token_id)<(?,?)');
+      }
     }
   });
 });

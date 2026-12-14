@@ -58,6 +58,41 @@ function feedVerifiedKey(tokenId: string): string {
 }
 type LedgerDb = DrizzleSqliteDODatabase<typeof schema>;
 type TokenRow = typeof schema.readProxyToken.$inferSelect;
+
+/**
+ * Builds the exact keyset-paged history batch query used by `TokenLedgerDO.list`.
+ * Exported so the query-plan regression test can `EXPLAIN QUERY PLAN` the production Drizzle query.
+ */
+export function buildTokenHistoryBatchQuery(
+  db: LedgerDb,
+  input: {
+    subject: string;
+    service?: InternalReadProxyKnownService;
+    now: number;
+    cursor: { createdAt: number; tokenId: string } | null;
+    batchSize: number;
+  }
+) {
+  const t = schema.readProxyToken;
+  const scoped =
+    input.service === undefined
+      ? eq(t.subject, input.subject)
+      : and(eq(t.subject, input.subject), eq(t.service, input.service));
+  return db
+    .select()
+    .from(t)
+    .where(
+      and(
+        scoped,
+        or(isNotNull(t.revokedAt), lte(t.expiresAt, input.now)),
+        input.cursor === null
+          ? undefined
+          : sql`(${t.createdAt}, ${t.tokenId}) < (${input.cursor.createdAt}, ${input.cursor.tokenId})`
+      )
+    )
+    .orderBy(desc(t.createdAt), desc(t.tokenId))
+    .limit(input.batchSize);
+}
 const sweepTokenColumns = {
   tokenId: schema.readProxyToken.tokenId,
   subject: schema.readProxyToken.subject,
@@ -375,21 +410,13 @@ export class TokenLedgerDO extends DurableObject<Env> {
     let cursor: { createdAt: number; tokenId: string } | null = null;
     while (tokens.length < limit && scanned < MAX_HISTORY_SCAN_ROWS) {
       const batchSize = Math.min(HISTORY_SCAN_BATCH_SIZE, MAX_HISTORY_SCAN_ROWS - scanned);
-      const historyRows: TokenRow[] = this.#db
-        .select()
-        .from(t)
-        .where(
-          and(
-            scoped,
-            or(isNotNull(t.revokedAt), lte(t.expiresAt, now)),
-            cursor === null
-              ? undefined
-              : sql`(${t.createdAt}, ${t.tokenId}) < (${cursor.createdAt}, ${cursor.tokenId})`
-          )
-        )
-        .orderBy(desc(t.createdAt), desc(t.tokenId))
-        .limit(batchSize)
-        .all();
+      const historyRows: TokenRow[] = buildTokenHistoryBatchQuery(this.#db, {
+        subject: input.subject,
+        service: input.service,
+        now,
+        cursor,
+        batchSize,
+      }).all();
       if (historyRows.length === 0) break;
       scanned += historyRows.length;
       for (const row of historyRows) {

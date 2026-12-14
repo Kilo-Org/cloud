@@ -65,21 +65,23 @@ export async function verifyExportDispatchTarget(
 ): Promise<boolean> {
   if (input.token === null) return false;
   const token = input.token;
-  if (await verifyWithSecret(input, token, input.secret)) return true;
+  // Sampled once so the primary and fallback attempts judge expiry against the same instant.
+  const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
+  if (await verifyWithSecret(input, token, input.secret, now)) return true;
   return (
     input.fallbackSecret !== undefined &&
     input.fallbackSecret.length > 0 &&
     input.fallbackSecret !== input.secret &&
-    (await verifyWithSecret(input, token, input.fallbackSecret))
+    (await verifyWithSecret(input, token, input.fallbackSecret, now))
   );
 }
 
 async function verifyWithSecret(
-  input: DispatchTarget & { nowSeconds?: number },
+  input: DispatchTarget,
   token: string,
-  secret: string
+  secret: string,
+  now: number
 ): Promise<boolean> {
-  const now = input.nowSeconds ?? Math.floor(Date.now() / 1000);
   try {
     const { payload } = await jwtVerify(token, new TextEncoder().encode(secret), {
       audience: EXPORT_DISPATCH_TARGET_AUDIENCE,

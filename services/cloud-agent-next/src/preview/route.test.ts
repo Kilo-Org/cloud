@@ -321,6 +321,32 @@ describe('preview entry', () => {
     expect(resolvePreviewTarget).toHaveBeenCalledTimes(1);
   });
 
+  it('refuses to mint a preview cookie when the only session secret is an empty NEXTAUTH_SECRET', async () => {
+    const { deps, validateAccess } = fixture();
+    const streamSecret = 'fixture-stream-ticket-secret';
+    const ticket = jwt.sign(
+      {
+        type: 'stream_ticket',
+        purpose: 'preview',
+        userId: 'user-1',
+        cloudAgentSessionId: SESSION_ID,
+        port: PORT,
+        nonce: 'nonce-empty-nextauth',
+      },
+      streamSecret,
+      { algorithm: 'HS256', expiresIn: 3600, audience: 'cloud-agent-preview' }
+    );
+    const emptyEnv = {
+      NEXTAUTH_SECRET: '',
+      CLOUD_AGENT_STREAM_TICKET_SECRET: streamSecret,
+      PREVIEW_HOST_SUFFIX: SUFFIX,
+    } as unknown as Env;
+    const response = await handlePreviewRequest(entryRequest(ticket), emptyEnv, deps);
+    expect(response.status).toBe(401);
+    expect(response.headers.get('set-cookie')).toBeNull();
+    expect(validateAccess).not.toHaveBeenCalled();
+  });
+
   it('resolves a workspace target and binds the cookie to its allocation', async () => {
     const { deps, validateAccess, resolveWorkspaceTarget } = fixture();
     const response = await handlePreviewRequest(

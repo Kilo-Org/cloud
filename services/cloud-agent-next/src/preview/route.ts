@@ -371,7 +371,7 @@ async function handleEntry(
     const previewSessionSecret =
       (await readOptionalCloudAgentNextSecret(env, 'CLOUD_AGENT_PREVIEW_SESSION_SECRET', ctx)) ??
       secret;
-    if (previewSessionSecret === null) {
+    if (!previewSessionSecret) {
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     claims = ticket.claims;

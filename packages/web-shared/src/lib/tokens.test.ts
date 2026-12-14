@@ -2,6 +2,7 @@ import { describe, test, expect } from '@jest/globals';
 import jwt from 'jsonwebtoken';
 import { KILO_TOKEN_VERSION } from '@kilocode/worker-utils/kilo-token';
 import {
+  readDedicatedOrNextAuthSecret,
   readKiloBearerSecret,
   readNextAuthSecret,
   validateAuthorizationHeader,
@@ -102,6 +103,86 @@ test('the replacement read error keeps the STS failure code and drops its cause'
   } finally {
     globalThis.__kilocodeServerSecretRead = previousRead;
   }
+});
+
+describe('readDedicatedOrNextAuthSecret', () => {
+  const nextAuth = 'fixture-nextauth-secret';
+  const dedicatedName = 'FIXTURE_DEDICATED_SECRET';
+
+  async function withRead(
+    dedicated: () => Promise<string>,
+    run: (read: jest.Mock<Promise<string>, [string, string]>) => Promise<void>
+  ): Promise<void> {
+    const previousRead = globalThis.__kilocodeServerSecretRead;
+    const read = jest
+      .fn<Promise<string>, [string, string]>()
+      .mockImplementation((name: string) =>
+        name === dedicatedName ? dedicated() : Promise.resolve(nextAuth)
+      );
+    installServerSecretRead(
+      Object.assign(read, { fromSts: (name: string) => name === 'NEXTAUTH_SECRET' })
+    );
+    try {
+      await run(read);
+    } finally {
+      globalThis.__kilocodeServerSecretRead = previousRead;
+    }
+  }
+
+  test('uses the dedicated secret when one is provisioned', async () => {
+    await withRead(
+      () => Promise.resolve('fixture-dedicated-secret'),
+      async () => {
+        await expect(readDedicatedOrNextAuthSecret(dedicatedName)).resolves.toBe(
+          'fixture-dedicated-secret'
+        );
+      }
+    );
+  });
+
+  test.each(['missing', 'blank'] as const)(
+    'falls back to NEXTAUTH_SECRET when the dedicated secret is %s',
+    async failure => {
+      const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+      await withRead(
+        () =>
+          failure === 'missing'
+            ? Promise.reject(new SecretUnavailableError('missing', { secretName: dedicatedName }))
+            : Promise.resolve(' \t '),
+        async read => {
+          await expect(readDedicatedOrNextAuthSecret(dedicatedName)).resolves.toBe(nextAuth);
+          expect(read).toHaveBeenCalledWith('NEXTAUTH_SECRET', '');
+        }
+      );
+    }
+  );
+
+  test.each(['denied', 'not_granted', 'unavailable'] as const)(
+    'rethrows a %s dedicated read failure instead of falling back',
+    async reason => {
+      const { SecretUnavailableError } = await import('@kilocode/secrets-client');
+      await withRead(
+        () => Promise.reject(new SecretUnavailableError(reason, { secretName: dedicatedName })),
+        async read => {
+          await expect(readDedicatedOrNextAuthSecret(dedicatedName)).rejects.toMatchObject({
+            reason,
+          });
+          expect(read).not.toHaveBeenCalledWith('NEXTAUTH_SECRET', expect.anything());
+        }
+      );
+    }
+  );
+
+  test('rethrows an unclassified dedicated read failure instead of falling back', async () => {
+    const failure = new Error('fixture transport failure');
+    await withRead(
+      () => Promise.reject(failure),
+      async read => {
+        await expect(readDedicatedOrNextAuthSecret(dedicatedName)).rejects.toBe(failure);
+        expect(read).not.toHaveBeenCalledWith('NEXTAUTH_SECRET', expect.anything());
+      }
+    );
+  });
 });
 
 describe('validateAuthorizationHeader (C15 device-session compatibility)', () => {

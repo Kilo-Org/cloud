@@ -386,8 +386,9 @@ describe('personal export download from a UTS browser session', () => {
             audience: EXPORT_DISPATCH_TARGET_AUDIENCE,
           })
         ).not.toThrow();
+        expect(process.env.NEXTAUTH_SECRET).toBeTruthy();
         expect(() =>
-          jwt.verify(targetHeader ?? '', 'wrong-secret', {
+          jwt.verify(targetHeader ?? '', process.env.NEXTAUTH_SECRET ?? '', {
             algorithms: ['HS256'],
             audience: EXPORT_DISPATCH_TARGET_AUDIENCE,
           })

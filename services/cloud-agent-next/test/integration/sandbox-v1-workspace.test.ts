@@ -73,6 +73,7 @@ import {
 } from '../../src/control-plane/sandbox/workspace-teardown.js';
 import { workspaceDiskCanRestore } from '../../src/control-plane/sandbox/workspace-prepare.js';
 import { DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS } from '../../src/control-plane/sandbox/retained-workspace-release.js';
+import { routeNetworkSecretSnapshot } from '../../src/control-plane/sandbox/network-secret-snapshot.js';
 import {
   ProviderCreationError,
   type ProviderAdapter,
@@ -508,8 +509,6 @@ afterEach(async () => {
     // Bound each quiesce so a stuck socket cannot use the whole hook timeout
     // and leave the next test with this test's storage.
     const stub = sandboxNamespace.getByName(SANDBOX_ID);
-    // Bound the quiesce so a stuck socket cannot use the whole hook timeout
-    // and leave the next test with this test's storage.
     await quiesceSandbox(stub, 'default');
     // A placed object a test opened beside the default one holds its own queue.
     const placed = placedSandbox;
@@ -4486,11 +4485,13 @@ describe('sandbox v1 workspace credential grant', () => {
 
   /**
    * A stopped environment-backed workspace whose four-hour preparation grant
-   * expired through the real alarm, with its captured disk waiting for a wake.
-   * The grant is renewed from the environment and profile references, which a
-   * Workers test stubs because loading them needs PostgreSQL.
+   * expired, with its captured disk waiting for a wake. The grant is renewed
+   * from the environment and profile references, which a Workers test stubs
+   * because loading them needs PostgreSQL. `expiry` selects the production
+   * alarm cleanup, or only the lapse that leaves the grant and its aliases
+   * stored until the alarm runs.
    */
-  async function expiredLayeredGrantWorkspace() {
+  async function expiredLayeredGrantWorkspace(expiry: 'alarm' | 'grant_row' = 'alarm') {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
       modulusLength: 2048,
       publicKeyEncoding: { type: 'spki', format: 'pem' },
@@ -4549,7 +4550,6 @@ describe('sandbox v1 workspace credential grant', () => {
     };
 
     await stub.prepareWorkspaceSandbox({
-      ensure: {},
       spec: preparation,
       credentials: {
         sessionId: prepareSpec.sessionId,
@@ -4593,10 +4593,11 @@ describe('sandbox v1 workspace credential grant', () => {
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
     wrapper.close();
 
-    // Expire the four-hour preparation grant the way production does: the alarm
-    // revokes the grant and drops the aliases it minted.
+    // Expire the four-hour preparation grant. The alarm is the production
+    // cleanup; the other mode keeps it pending, so the expired grant and the
+    // aliases in its snapshot are still stored when the wake arrives.
     await runInDurableObject(stub, async instance => {
-      await instance['armAlarm'](await instance.getAllocationState());
+      await instance['platform'].reschedule();
     });
     await runInDurableObject(stub, async (_instance, state) => {
       drizzle(state.storage, { logger: false })
@@ -4605,13 +4606,15 @@ describe('sandbox v1 workspace credential grant', () => {
         .where(eq(workspacePrepareGrantTable.workspace_id, WORKSPACE_ID))
         .run();
     });
-    expect(await runDurableObjectAlarm(stub)).toBe(true);
-    await runInDurableObject(stub, async (_instance, state) => {
-      const db = drizzle(state.storage, { logger: false });
-      expect(db.select().from(workspacePrepareGrantTable).get()).toBeUndefined();
-      expect(db.select().from(networkSecretSnapshotsTable).all()).toEqual([]);
-    });
-    await expect(resolve(alias)).resolves.toBeNull();
+    if (expiry === 'alarm') {
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await runInDurableObject(stub, async (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        expect(db.select().from(workspacePrepareGrantTable).get()).toBeUndefined();
+        expect(db.select().from(networkSecretSnapshotsTable).all()).toEqual([]);
+      });
+      await expect(resolve(alias)).resolves.toBeNull();
+    }
 
     // The handle a start route resolves: the real Durable Object behind the
     // control surface, and the public stopped status after the stop.
@@ -4716,6 +4719,57 @@ describe('sandbox v1 workspace credential grant', () => {
     });
     next.wrapper.send({ type: 'sandbox.process.exit', processId: start.processId, exitCode: 0 });
     await expect(started).resolves.toMatchObject({ ok: true });
+    await expect(resolve(renewed)).resolves.toMatchObject({
+      type: 'network',
+      value: 'wake-fixture-value',
+    });
+    next.wrapper.close();
+  });
+
+  it('mints a new alias when the wake follows expiry but not the cleanup alarm', async () => {
+    const { stub, provider, networkSecrets, alias, resolve, allocationId, handle, startEnv, auth } =
+      await expiredLayeredGrantWorkspace('grant_row');
+    vi.mocked(resolveSandboxNetworkSecrets).mockResolvedValue(networkSecrets);
+
+    // The expired grant and its snapshot are still stored: its aliases must not
+    // come back when the renewal mints the next grant.
+    await expect(startSandbox(startEnv, auth as never, handle)).resolves.toMatchObject({
+      status: 'starting',
+    });
+    const next = await connect(provider, 1);
+    expect(provider.launchOptions[1]?.snapshot).toMatchObject({ snapshotId: 'grant-snapshot' });
+    await next.wrapper.hello({
+      wrapperId: 'wr_grant_wake_unexpired',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const restored = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
+    expect(restored.spec.workspaceSnapshot).toMatchObject({
+      workspaceId: WORKSPACE_ID,
+      directory: '/workspace/app',
+      sourceAllocationId: allocationId,
+    });
+    const renewed = restored.spec.env?.SERVICE_TOKEN;
+    if (renewed === undefined) throw new Error('Expected a renewed workspace alias');
+    expect(renewed).not.toBe(alias);
+    next.wrapper.send({
+      type: 'sandbox.result',
+      requestId: restored.requestId,
+      ok: true,
+      result: { outcome: 'adopted', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+
+    // Only the alias of the new grant resolves; the expired one stays dead.
+    await expect(resolve(alias)).resolves.toBeNull();
     await expect(resolve(renewed)).resolves.toMatchObject({
       type: 'network',
       value: 'wake-fixture-value',
@@ -4890,7 +4944,6 @@ describe('sandbox v1 workspace credential grant', () => {
     const renewal = secrets(20);
 
     await stub.prepareWorkspaceSandbox({
-      ensure: {},
       spec: prepareSpec,
       credentials: { sessionId: prepareSpec.sessionId, networkSecrets: initial },
     });
@@ -4930,7 +4983,7 @@ describe('sandbox v1 workspace credential grant', () => {
     wrapper.close();
 
     await runInDurableObject(stub, async instance => {
-      await instance['armAlarm'](await instance.getAllocationState());
+      await instance['platform'].reschedule();
     });
     await runInDurableObject(stub, async (_instance, state) => {
       drizzle(state.storage, { logger: false })
@@ -4979,9 +5032,9 @@ describe('sandbox v1 workspace credential grant', () => {
       const db = drizzle(state.storage, { logger: false });
       expect(db.select().from(workspacePrepareGrantTable).get()).toBeUndefined();
       expect(db.select().from(networkSecretSnapshotsTable).all()).toEqual([]);
-      const pin = Reflect.get(instance, 'providerPin') as { egressAllowlist?: string[] };
+      const pin = instance['owners'].provider.pin();
       // The launch keeps a policy the AWS proxy grant accepts.
-      expect(awsStackProxyGrantSchema.shape.allowlist.safeParse(pin.egressAllowlist).success).toBe(
+      expect(awsStackProxyGrantSchema.shape.allowlist.safeParse(pin?.egressAllowlist).success).toBe(
         true
       );
     });
@@ -5006,6 +5059,213 @@ describe('sandbox v1 workspace credential grant', () => {
     next.wrapper.close();
     // The placed object has its own teardown: let it commit the disconnect and
     // drain its queue before the shared reset deletes every object.
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).not.toBe('connected'));
+    await runInDurableObject(stub, async instance => {
+      const internals = instance as unknown as {
+        enqueue<T>(task: () => Promise<T>): Promise<T>;
+      };
+      await internals.enqueue(async () => undefined);
+    });
+  });
+
+  it('refuses an AWS renewal that would strand a retained chat route snapshot', async () => {
+    const placedId = `sbx-${'d'.repeat(48)}`;
+    const installation = '11111111-1111-4111-8111-111111111111';
+    const kiloSessionId = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const provider = fakeProvider();
+    const stub = sandboxNamespace.getByName(placedId);
+    placedSandbox = stub;
+    await installTestDoubles(stub, provider);
+    await stub.adoptWorkspace({
+      workspaceId: WORKSPACE_ID,
+      contract: 'sandbox_v1',
+      origin: 'sandbox-v1',
+      spec: spec({
+        mode: 'blank',
+        provider: 'aws-ec2',
+        allocation: 'aws-ec2-8g',
+        providerBinding: {
+          kind: 'aws-ec2',
+          source: { kind: 'byoc', userId: USER_ID, credentialId: EC2_CREDENTIAL_ID },
+        },
+        placement: {
+          sandboxKind: 'isolated',
+          egressMode: 'allowlist',
+          egressAllowlist: ['base.example.com'],
+        },
+      }),
+    });
+    Object.assign(provider.adapter, {
+      retainedWorkspace: {
+        available: async () => true,
+        generation: async () => undefined,
+        verifyCurrentDisk: async () => true,
+        stopVerified: async () => 'terminal' as const,
+        destroy: async () => 'terminal' as const,
+      },
+    });
+    const parameter = (suffix: string) =>
+      `/kilo/${installation}/secrets/22222222-2222-4222-8222-2222222222${suffix}`;
+    const secret = (host: string, suffix: string) => ({
+      SERVICE_TOKEN: {
+        aws: { installation, parameter: parameter(suffix), version: 1 },
+        allowedHosts: [host],
+        locations: ['header'],
+      },
+    });
+    const chatSource = {
+      userId: USER_ID,
+      kiloSessionId,
+      kiloToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN,
+      workspaceId: WORKSPACE_ID,
+      scopeId: WORKSPACE_ID,
+      networkSecrets: secret('api.example.com', '01'),
+    };
+
+    await stub.prepareWorkspaceSandbox({
+      spec: prepareSpec,
+      credentials: {
+        sessionId: prepareSpec.sessionId,
+        networkSecrets: secret('api.example.com', '01'),
+      },
+    });
+    const { wrapper, allocationId } = await connect(provider, 0, placedId);
+    await wrapper.hello({
+      wrapperId: 'wr_aws_route_wake',
+      allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const prepare = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (prepare?.type !== 'sandbox.prepare') throw new Error('Expected sandbox preparation');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: prepare.requestId,
+      ok: true,
+      result: { outcome: 'blank', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+
+    // A chat route keeps this snapshot across a stop: the same function a chat
+    // preparation calls pins the current secret host at the workspace scope.
+    await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      routeNetworkSecretSnapshot(db, {
+        env: instance.env,
+        source: chatSource,
+        sandboxId: placedId,
+        sessionId: prepareSpec.sessionId,
+      });
+      expect(
+        db
+          .select()
+          .from(networkSecretSnapshotsTable)
+          .all()
+          .some(row => row.secrets.includes('api.example.com'))
+      ).toBe(true);
+    });
+
+    wrapper.heartbeat(false, false, []);
+    await waitFor(async () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+        expect(disk).toMatchObject({ allocationId, prepared: true });
+        expect(disk?.idleConnectionId).toBeTruthy();
+      })
+    );
+    await expect(stub.stopWorkspaceSandbox()).resolves.toMatchObject({ stopRequested: true });
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+    wrapper.close();
+    const before = await runInDurableObject(stub, async (_instance, state) =>
+      drizzle(state.storage, { logger: false }).select().from(workspacePrepareGrantTable).get()
+    );
+
+    // The environment now names another host. Renewing it would re-pin the proxy
+    // without the host the retained chat needs, so the wake keeps the live grant
+    // and restores the disk without a new one.
+    await expect(
+      stub.wakeWorkspaceSandbox({
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          networkSecrets: secret('b.example.com', '02'),
+        },
+        renewNetworkSecrets: true,
+      })
+    ).resolves.toMatchObject({ preparing: true });
+    const next = await connect(provider, 1, placedId);
+    await next.wrapper.hello({
+      wrapperId: 'wr_aws_route_wake_restore',
+      allocationId: next.allocationId,
+      sandboxV1: true,
+      workspaceSnapshots: true,
+    });
+    const restored = await next.wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.release',
+    ]);
+    if (restored?.type !== 'sandbox.prepare') throw new Error('Expected the restored preparation');
+    expect(restored.spec.workspaceSnapshot).toMatchObject({
+      workspaceId: WORKSPACE_ID,
+      directory: DIRECTORY,
+      sourceAllocationId: allocationId,
+    });
+    // The frame keeps the alias of the grant that is still live.
+    expect(restored.spec.env?.SERVICE_TOKEN).toBe(prepare.spec.env?.SERVICE_TOKEN);
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      expect(db.select().from(workspacePrepareGrantTable).get()).toEqual(before);
+      const snapshots = JSON.stringify(db.select().from(networkSecretSnapshotsTable).all());
+      expect(snapshots).toContain('api.example.com');
+      expect(snapshots).not.toContain('b.example.com');
+    });
+    await waitFor(async () =>
+      runInDurableObject(stub, async (_instance, state) => {
+        const disk = readWorkspaceSnapshotAllocation(drizzle(state.storage, { logger: false }));
+        expect(disk).toMatchObject({
+          allocationId: next.allocationId,
+          restore: { sourceAllocationId: allocationId, confirmed: true, retained: true },
+        });
+      })
+    );
+    next.wrapper.send({
+      type: 'sandbox.result',
+      requestId: restored.requestId,
+      ok: true,
+      result: { outcome: 'adopted', setupExecuted: false },
+    });
+    await waitFor(async () =>
+      expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('ready')
+    );
+
+    // The retained chat's next preparation reads its snapshot and finds its host
+    // in the proxy pin, so it starts instead of failing with a configuration
+    // conflict.
+    await runInDurableObject(stub, instance => {
+      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+        userId: USER_ID,
+        kiloSessionId,
+      }));
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+      });
+    });
+    await expect(
+      stub.prepare({
+        spec: {
+          sessionId: prepareSpec.sessionId,
+          kiloSessionId,
+          directory: DIRECTORY,
+          attemptId: 'chat-after-wake',
+        },
+        credentials: chatSource,
+        // The work arrives after the stop, so it is new intent, not a stale wake.
+        intentAt: Date.now(),
+      })
+    ).resolves.toMatchObject({ state: 'preparing' });
+    next.wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).not.toBe('connected'));
     await runInDurableObject(stub, async instance => {
       const internals = instance as unknown as {
@@ -5052,7 +5312,6 @@ describe('sandbox v1 workspace credential grant', () => {
     });
 
     await stub.prepareWorkspaceSandbox({
-      ensure: {},
       spec: prepareSpec,
       credentials: {
         sessionId: prepareSpec.sessionId,

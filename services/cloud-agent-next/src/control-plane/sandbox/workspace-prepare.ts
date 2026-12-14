@@ -17,6 +17,7 @@ import { type ProviderAdapter, ProviderCreationError } from '../../sandbox-contr
 import {
   deleteWorkspaceNetworkSecretGrants,
   replaceWorkspaceNetworkSecretGrants,
+  retainedRouteNetworkSecretHosts,
 } from './network-secret-snapshot.js';
 import {
   networkSecretEnvironment,
@@ -527,6 +528,11 @@ export async function startWorkspacePrepare(
           now + platform.timers().credentialGrantMs
         );
         if (expiresAt <= now) return { error: PREPARE_CREDENTIAL_EXPIRED };
+        // An expired grant no longer authorizes the aliases in its snapshot,
+        // even while its cleanup alarm is still pending. Drop it before the new
+        // grant so a renewal mints fresh aliases instead of reviving the ones
+        // the expired grant left behind.
+        expireWorkspacePrepareGrant(platform, db);
         // restart_required is thrown inside the transaction, so the new grants roll back.
         try {
           db.transaction(() => {
@@ -943,7 +949,8 @@ function renewalRequiresHostRestart(
   hosts: readonly string[]
 ): boolean {
   if (state.kind === 'stopped') return false;
-  const pinnedHosts = provider === 'aws-ec2' ? (pin?.networkSecretHosts ?? []) : pin?.egressAllowlist;
+  const pinnedHosts =
+    provider === 'aws-ec2' ? (pin?.networkSecretHosts ?? []) : pin?.egressAllowlist;
   return pinnedHosts !== undefined && hosts.some(host => !pinnedHosts.includes(host));
 }
 
@@ -968,13 +975,30 @@ function renewalExceedsAwsProxyAllowlist(
 }
 
 /**
+ * Whether a retained chat route snapshot pins a secret host the renewed grants
+ * do not carry. The wake re-pins a stopped AWS stack proxy to the renewed
+ * hosts, so that chat's next preparation would fail with
+ * invalid_configuration. The renewal is declined instead, and the live grant
+ * keeps the hosts the retained route needs.
+ */
+function retainedRouteNeedsOtherHosts(
+  db: PrepareDatabase,
+  workspaceId: string,
+  hosts: readonly string[]
+): boolean {
+  return retainedRouteNetworkSecretHosts(db, workspaceId).some(host => !hosts.includes(host));
+}
+
+/**
  * The renewal-only references a wake may use: the current network-secret
  * references the caller re-read from the workspace's environment and profile.
  * A reference that moved provider, names an excluded destination, cannot be
- * minted, needs a host the live allocation does not carry, or would push an AWS
- * stack proxy past its grant host limit is dropped before any write, so an
- * unusable renewal never keeps the files on a verified disk away. Every other
- * wake failure is not a renewal refusal and still fails the start.
+ * minted, needs a host the live allocation does not carry, would push an AWS
+ * stack proxy past its grant host limit, or would leave a retained chat route
+ * snapshot needing a host the renewed grants do not carry is dropped before
+ * any write, so an unusable renewal never keeps the files on a verified disk
+ * away. Every other wake failure is not a renewal refusal and still fails the
+ * start.
  */
 async function renewableNetworkSecretCredentials(
   platform: Platform,
@@ -998,6 +1022,8 @@ async function renewableNetworkSecretCredentials(
       renewalExceedsAwsProxyAllowlist(platform, ensure, hosts, spec.git?.url)
     )
       reason = 'proxy_allowlist_too_large';
+    else if (provider === 'aws-ec2' && retainedRouteNeedsOtherHosts(db, spec.workspaceId, hosts))
+      reason = 'route_hosts_incompatible';
     else if (renewalRequiresHostRestart(state, provider, owners.provider.pin(), hosts))
       reason = 'hosts_require_restart';
     else

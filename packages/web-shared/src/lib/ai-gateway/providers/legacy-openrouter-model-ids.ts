@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import type { GatewayModelMap } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import {
@@ -75,6 +76,7 @@ export async function legacyModelResponse(modelId: string) {
   if ((await vercelOnlyIds(openRouter)).has(modelId)) return null;
 
   const error = `Model ID '${modelId}' is no longer supported. Use '${replacement}' instead.`;
+  warnExceptInTest('[legacyModelResponse] Rejected retired model ID', { modelId, replacement });
   return NextResponse.json(
     { error, error_type: ProxyErrorType.model_not_found, message: error },
     { status: 404 }

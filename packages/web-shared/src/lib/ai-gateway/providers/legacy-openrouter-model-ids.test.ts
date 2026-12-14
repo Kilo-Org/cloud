@@ -1,4 +1,5 @@
 import { beforeEach, expect, it } from '@jest/globals';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isCustomLlm } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import {
   getOpenRouterModelsMetadataFromDatabase,
@@ -7,6 +8,10 @@ import {
 import { getVercelModelIdOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { legacyModelResponse } from './legacy-openrouter-model-ids';
 
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  warnExceptInTest: jest.fn(),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog', () => ({
   isCustomLlm: jest.fn(),
 }));
@@ -43,6 +48,11 @@ beforeEach(() => {
 
 it('does not mistake a stale override for a catalog listing', async () => {
   expect((await legacyModelResponse(alias))?.status).toBe(404);
+  expect(warnExceptInTest).toHaveBeenCalledTimes(1);
+  expect(warnExceptInTest).toHaveBeenCalledWith(expect.stringContaining('legacyModelResponse'), {
+    modelId: alias,
+    replacement: model,
+  });
 });
 
 it('defers to OpenRouter if a retired ID is listed again', async () => {
@@ -50,6 +60,7 @@ it('defers to OpenRouter if a retired ID is listed again', async () => {
     [alias]: { id: alias, name: 'GPT-4o mini', endpoints: [] },
   });
   expect(await legacyModelResponse(alias)).toBeNull();
+  expect(warnExceptInTest).not.toHaveBeenCalled();
 });
 
 it('rechecks a Vercel-only listing when either its overrides or its metadata change', async () => {

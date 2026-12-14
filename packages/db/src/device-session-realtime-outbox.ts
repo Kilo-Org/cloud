@@ -276,18 +276,8 @@ export async function purgeTerminalDeviceSessionRealtimeCloses(
   limit = DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT
 ): Promise<{ deliveredPurged: number; failedPurged: number }> {
   const safeLimit = Math.max(1, Math.min(limit, DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT));
-  const delivered = await database
-    .delete(device_session_realtime_closes)
-    .where(
-      sql`${device_session_realtime_closes.id} IN (
-        SELECT id FROM ${device_session_realtime_closes}
-        WHERE ${device_session_realtime_closes.status} = 'delivered'
-          AND ${device_session_realtime_closes.delivered_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})
-        ORDER BY ${device_session_realtime_closes.delivered_at} ASC
-        LIMIT ${safeLimit}
-      )`
-    )
-    .returning({ id: device_session_realtime_closes.id });
+  // Delete failed rows before delivered rows so an older superseded failed row
+  // cannot transiently become the latest tuple row between statements.
   const failed = await database
     .delete(device_session_realtime_closes)
     .where(
@@ -296,6 +286,18 @@ export async function purgeTerminalDeviceSessionRealtimeCloses(
         WHERE ${device_session_realtime_closes.status} = 'failed'
           AND ${device_session_realtime_closes.created_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})
         ORDER BY ${device_session_realtime_closes.created_at} ASC
+        LIMIT ${safeLimit}
+      )`
+    )
+    .returning({ id: device_session_realtime_closes.id });
+  const delivered = await database
+    .delete(device_session_realtime_closes)
+    .where(
+      sql`${device_session_realtime_closes.id} IN (
+        SELECT id FROM ${device_session_realtime_closes}
+        WHERE ${device_session_realtime_closes.status} = 'delivered'
+          AND ${device_session_realtime_closes.delivered_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})
+        ORDER BY ${device_session_realtime_closes.delivered_at} ASC
         LIMIT ${safeLimit}
       )`
     )

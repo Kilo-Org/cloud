@@ -163,8 +163,8 @@ describe('device-session realtime close outbox', () => {
           device_session_id: crypto.randomUUID(),
           receiver: 'session-ingest',
           status: 'delivered',
-          created_at: daysAgo(20),
-          delivered_at: daysAgo(15),
+          created_at: daysAgo(35),
+          delivered_at: daysAgo(31),
         },
         {
           kilo_user_id: kiloUserId,

@@ -314,10 +314,10 @@ export async function dispatchClaimedDeviceSessionRealtimeCloses(
   return counts;
 }
 
-export async function closeDeviceSessionRealtimeConnections({
-  kiloUserId,
-  deviceSessionId,
-}: Revocation): Promise<UnconfirmedDeviceClosures> {
+export async function closeDeviceSessionRealtimeConnections(
+  { kiloUserId, deviceSessionId }: Revocation,
+  options?: { persist?: boolean }
+): Promise<UnconfirmedDeviceClosures> {
   const [sessionIngest, eventService] = await Promise.all([
     sendClose(
       'session-ingest',
@@ -349,7 +349,9 @@ export async function closeDeviceSessionRealtimeConnections({
       receiver: 'event-service',
     });
   }
-  await enqueueClosesBestEffort(unconfirmedInputs);
+  if (options?.persist !== false) {
+    await enqueueClosesBestEffort(unconfirmedInputs);
+  }
   return result;
 }
 
@@ -448,7 +450,7 @@ export async function scheduleDeviceSessionRealtimeClose(
         await Promise.all(
           requests
             .slice(offset, offset + CLAIMED_CLOSE_DISPATCH_CONCURRENCY)
-            .map(request => closeDeviceSessionRealtimeConnections(request))
+            .map(request => closeDeviceSessionRealtimeConnections(request, options))
         );
       }
     }, onSchedulingFailure);

@@ -21,33 +21,48 @@ function museToolChoiceLabel(toolChoice: unknown) {
  * Tool history in `messages` is kept, because it records calls that already happened. A
  * `"required"` or named choice is left as sent, since rewriting it to `"auto"` would relax a
  * restriction the client set. The caller decides that the model is Muse; only the request kind is
- * checked here.
+ * checked here. Returns true when the client asked for no tool call, so the caller can keep tools
+ * out of the request after a provider transform.
  */
-export function normalizeMuseToolChoice(request: GatewayRequest) {
+export function normalizeMuseToolChoice(request: GatewayRequest): boolean {
   if (request.kind !== 'chat_completions') {
-    return;
+    return false;
   }
   const { body } = request;
   const { tool_choice: toolChoice } = body;
   if (toolChoice === undefined) {
-    return;
+    return false;
   }
   const label = museToolChoiceLabel(toolChoice);
   if (label === 'auto') {
-    return;
+    return false;
   }
   const normalizes = label === 'none';
   const removedToolCount = normalizes && Array.isArray(body.tools) ? body.tools.length : 0;
   if (normalizes) {
-    delete body.tool_choice;
-    delete body.tools;
+    dropMuseTools(request);
   }
+  // No model or provider id: a private provider route names the organization's provider in
+  // `body.model`, and this line would carry it.
   console.debug('[normalizeMuseToolChoice] found an unsupported Muse tool choice', {
-    model: body.model,
     toolChoice: label,
     normalized: normalizes,
     removedToolCount,
   });
+  return normalizes;
+}
+
+/**
+ * Removes the tool definitions and the choice from a Muse request whose client asked for no tool
+ * call. A provider's own transform can add tools from its configuration, so the caller applies
+ * this again after that transform.
+ */
+export function dropMuseTools(request: GatewayRequest) {
+  if (request.kind !== 'chat_completions') {
+    return;
+  }
+  delete request.body.tool_choice;
+  delete request.body.tools;
 }
 
 /**

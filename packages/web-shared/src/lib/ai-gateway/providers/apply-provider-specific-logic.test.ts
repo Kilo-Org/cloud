@@ -2241,6 +2241,25 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
     });
   });
 
+  it('removes tools a provider transform adds after a none choice', async () => {
+    const provider: Provider = {
+      ...makeProvider(null),
+      type: 'custom',
+      async transformRequest({ request }) {
+        if (request.kind !== 'chat_completions') return;
+        request.body.tools = tools;
+      },
+    };
+    const request = makeMuseRequest();
+    request.body.tool_choice = 'none';
+
+    const body = await apply(request, provider);
+
+    expect(body).not.toHaveProperty('tool_choice');
+    expect(body).not.toHaveProperty('tools');
+    expect(body.messages).toEqual(toolHistory);
+  });
+
   it('drops a none choice for the model a latest alias is pinned to', async () => {
     const request = makeMuseRequest('~meta/muse-ember-latest');
     request.body.tool_choice = 'none';
@@ -2296,6 +2315,19 @@ describe('applyProviderSpecificLogic Muse tool_choice', () => {
     expect(lines).toHaveLength(1);
     expect(lines[0]?.[1]).toMatchObject({ toolChoice: 'named', normalized: false });
     expect(JSON.stringify(lines[0])).not.toContain('internal_secret_tool');
+  });
+
+  it('logs no model or provider id for a private provider route', async () => {
+    const privateModel = 'private-a1b2c3d4e5/muse-ember-private';
+    const request = makeMuseRequest(privateModel);
+    request.body.tool_choice = 'none';
+
+    const lines = await normalizeLogLines(() => apply(request, OPENROUTER, privateModel));
+
+    expect(lines).toHaveLength(1);
+    expect(lines[0]?.[1]).toMatchObject({ toolChoice: 'none', normalized: true });
+    expect(JSON.stringify(lines[0])).not.toContain('private-a1b2c3d4e5');
+    expect(JSON.stringify(lines[0])).not.toContain('muse-ember-private');
   });
 
   it('leaves a none choice unchanged for a model that is not Muse', async () => {

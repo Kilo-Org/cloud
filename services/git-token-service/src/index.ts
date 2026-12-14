@@ -1017,9 +1017,24 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
     orgId?: string;
     expectedIntegrationId: string;
     repositoryId: number;
+    accessPurpose?: 'workflow' | 'agent';
   }): Promise<GetCloudAgentAuthForRepoResult> {
-    const installation =
-      await this.installationLookupService.findInstallationForRepositoryId(params);
+    // Only an organization-scoped agent request that names its association may use a shared
+    // association. The direct repository-ID token RPC keeps the generic workflow rule.
+    const sharedAssociationAdmission =
+      params.accessPurpose === 'agent' && params.orgId !== undefined;
+    const lookup = {
+      userId: params.userId,
+      ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
+      expectedIntegrationId: params.expectedIntegrationId,
+      repositoryId: params.repositoryId,
+      ...(params.accessPurpose !== undefined ? { accessPurpose: params.accessPurpose } : {}),
+    };
+    const installation = sharedAssociationAdmission
+      ? await this.installationLookupService.findInstallationForRepositoryId(lookup, {
+          authorizationMode: 'managed',
+        })
+      : await this.installationLookupService.findInstallationForRepositoryId(lookup);
     if (!installation.success) {
       return {
         success: false,
@@ -1191,6 +1206,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                     ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
                     expectedIntegrationId: params.expectedIntegrationId,
                     repositoryId: params.repositoryId,
+                    ...(params.accessPurpose === undefined
+                      ? {}
+                      : { accessPurpose: params.accessPurpose }),
                   })
                 : await this.resolveCloudAgentAuthForRepo({
                     ...params,
@@ -1338,7 +1356,8 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             const repositoryId = claims.repositoryId;
             const integrationId = claims.integrationId;
             return redeemLegacyGitHubCapability(params, claims, {
-              // A capability bound to a repository ID is always redeemed by that ID.
+              // A capability bound to a repository ID is always redeemed by that ID, and its
+              // purpose comes from the sealed claims, never from the request.
               resolveAuth: params =>
                 repositoryId !== undefined && integrationId !== undefined
                   ? this.resolveRepositoryIdAuth({
@@ -1346,6 +1365,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
                       ...(params.orgId !== undefined ? { orgId: params.orgId } : {}),
                       expectedIntegrationId: integrationId,
                       repositoryId,
+                      ...(params.accessPurpose === undefined
+                        ? {}
+                        : { accessPurpose: params.accessPurpose }),
                     })
                   : this.resolveCloudAgentAuthForRepo(params),
               resolveUserAuth: params => this.redeemPinnedUserAuthorization(params),

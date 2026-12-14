@@ -450,6 +450,87 @@ describe('delegated Code Review grants', () => {
     });
   });
 
+  it('keeps a delegated review grant marked so the runtime resolver can re-check it', async () => {
+    assignmentCheck.mockResolvedValue(undefined);
+    const input = delegatedPreparation();
+    const issue = delegatedIssue();
+    Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
+
+    const { grant } = await prepareCredentialGrant(input);
+
+    expect(grant.delegatedCodeReview).toBe(true);
+    assignmentCheck.mockRejectedValueOnce(
+      new DelegatedReviewRepositoryUnavailableError('assignment_missing')
+    );
+    const cached = await resolveSessionCredential({
+      env: input.env,
+      grant,
+      credential: grant.scm!.alias!,
+      url: 'https://github.com/acme/widgets.git',
+      method: 'GET',
+      outboundContainerId: 'allocation-binding',
+      now: input.now! + 1,
+    });
+
+    expect(cached).toBeNull();
+    expect(issue).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to renew a delegated review capability after the assignment is removed', async () => {
+    assignmentCheck.mockResolvedValue(undefined);
+    const input = delegatedPreparation();
+    const issue = delegatedIssue();
+    Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
+    const { grant } = await prepareCredentialGrant(input);
+
+    assignmentCheck.mockRejectedValueOnce(
+      new DelegatedReviewRepositoryUnavailableError('assignment_missing')
+    );
+    const renewed = await resolveSessionCredential({
+      env: input.env,
+      grant,
+      credential: grant.scm!.alias!,
+      url: 'https://github.com/acme/widgets.git',
+      method: 'GET',
+      outboundContainerId: 'allocation-binding',
+      now: grant.scm!.capability!.expiresAt + 1,
+    });
+
+    expect(renewed).toBeNull();
+    expect(issue).toHaveBeenCalledTimes(1);
+  });
+
+  it('serves and renews a delegated review capability while the assignment holds', async () => {
+    assignmentCheck.mockResolvedValue(undefined);
+    const input = delegatedPreparation();
+    const issue = delegatedIssue();
+    Object.assign(input.env, { GIT_TOKEN_SERVICE: { issueGitHubSessionCapability: issue } });
+    const { grant } = await prepareCredentialGrant(input);
+
+    const cached = await resolveSessionCredential({
+      env: input.env,
+      grant,
+      credential: grant.scm!.alias!,
+      url: 'https://github.com/acme/widgets.git',
+      method: 'GET',
+      outboundContainerId: 'allocation-binding',
+      now: input.now! + 1,
+    });
+    const renewed = await resolveSessionCredential({
+      env: input.env,
+      grant,
+      credential: grant.scm!.alias!,
+      url: 'https://github.com/acme/widgets.git',
+      method: 'GET',
+      outboundContainerId: 'allocation-binding',
+      now: grant.scm!.capability!.expiresAt + 1,
+    });
+
+    expect(cached?.credential).toBe('kgh2.delegated');
+    expect(renewed?.credential).toBe('kgh2.delegated');
+    expect(issue).toHaveBeenCalledTimes(2);
+  });
+
   it('does not check an assignment for a workflow review session', async () => {
     const input = localPreparation();
     input.source.orgId = '123e4567-e89b-42d3-a456-426614174099';

@@ -27,6 +27,12 @@ export type FindInstallationForRepositoryIdParams = {
   userId: string;
   orgId?: string;
   expectedIntegrationId: string;
+  /**
+   * How the caller asks for the repository: `agent` work may use a shared
+   * (`agent_only`) association when it also names the association and the
+   * organization. Absent or `workflow` keeps the ordinary workflow rule.
+   */
+  accessPurpose?: 'workflow' | 'agent';
 };
 
 const InstallationLookupResultSchema = z.object({
@@ -407,9 +413,15 @@ export class InstallationLookupService {
    * Selects the exact integration for a repository identified by its immutable GitHub ID.
    * The repository name plays no part: the integration must be the expected one for this
    * owner, and a selected-repositories installation must list the ID.
+   *
+   * `authorizationMode` is `managed` only for capability issuance and redemption of an
+   * organization-scoped agent request that names its association. That mode admits a shared
+   * (`agent_only`) association; every other caller keeps the generic workflow rule, so the
+   * direct repository-ID token RPC and the Security Agent path are unchanged.
    */
   async findInstallationForRepositoryId(
-    params: FindInstallationForRepositoryIdParams
+    params: FindInstallationForRepositoryIdParams,
+    options: { authorizationMode?: 'generic' | 'managed' } = {}
   ): Promise<
     | (InstallationLookupSuccess & { permissions?: Record<string, unknown> | null })
     | InstallationLookupFailure
@@ -429,7 +441,7 @@ export class InstallationLookupService {
       this.getDb(),
       { ...params, githubRepo: '' },
       undefined,
-      'generic'
+      options.authorizationMode ?? 'generic'
     ).limit(1);
     const selected = ExactManagedInstallationLookupResultSchema.extend({
       repositories: z.array(z.object({ id: z.number() })).nullable(),

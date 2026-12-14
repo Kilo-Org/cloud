@@ -287,6 +287,13 @@ const sessionCredentialGrantShape = z
     orgId: organizationIdSchema.optional(),
     provider: agentSandboxProviderSchema,
     outboundContainerId: z.string().min(1).optional(),
+    /**
+     * Server-owned marker: this grant serves a delegated Code Review on a shared
+     * (`agent_only`) GitHub association. Written only from the authenticated review
+     * origin at preparation, so the runtime resolver and every renewal can re-check the
+     * review repository assignment from the persisted grant.
+     */
+    delegatedCodeReview: z.literal(true).optional(),
     members: z.array(memberSchema).min(1),
     repository: repositorySchema.optional(),
     additionalRepositories: z.array(additionalScmRepositorySchema).min(1).optional(),
@@ -326,6 +333,16 @@ function refinePersistedSessionCredentialGrant(
     (grant.containmentEnabled !== false &&
       providerUsesOutboundCredentialProxy(grant.provider) &&
       !grant.outboundContainerId)
+  ) {
+    reject();
+  }
+  if (
+    grant.delegatedCodeReview === true &&
+    (grant.orgId === undefined ||
+      grant.repository?.type !== 'github' ||
+      grant.repository.accessPurpose !== 'agent' ||
+      grant.repository.expectedIntegrationId === undefined ||
+      grant.repository.githubRepositoryId === undefined)
   ) {
     reject();
   }
@@ -1044,19 +1061,17 @@ export async function refreshScmCapability(
     sandboxId: string;
     /** The sandbox provider decides whether a personal signing grant may be kept. */
     provider?: AgentSandboxProvider;
+    /**
+     * Persisted marker of a delegated Code Review. It comes from the grant, never from a
+     * request, so the runtime resolver re-reads the assignment on every redemption.
+     */
+    delegatedCodeReview?: true;
   },
   repository: CredentialRepository,
   outboundContainerId: string,
   now: number,
   existingScm: ScmGrant | undefined = undefined,
-  diagnostic?: GrantDiagnostic,
-  /**
-   * Set only when the persisted session origin is the Code Reviewer's. A review
-   * that runs on a shared association is served by a current repository
-   * assignment, checked here again so a saved input from before the assignment
-   * changed cannot obtain a new credential.
-   */
-  delegatedCodeReview = false
+  diagnostic?: GrantDiagnostic
 ): Promise<ScmGrant> {
   if (repository.type === 'git') {
     throw new Error('A git repository carries no contained capability');
@@ -1082,7 +1097,11 @@ export async function refreshScmCapability(
       throw new ScmCapabilityIssueError('github', authorized.error.reason);
     }
   }
-  if (delegatedCodeReview && repository.type === 'github' && repository.accessPurpose === 'agent') {
+  if (
+    grant.delegatedCodeReview === true &&
+    repository.type === 'github' &&
+    repository.accessPurpose === 'agent'
+  ) {
     await assertDelegatedReviewCapabilityInput(env, grant, repository, diagnostic);
   }
   if (
@@ -1677,6 +1696,12 @@ export async function prepareCredentialGrant(
     invalidCredentials();
   }
   const kiloToken = token.data;
+  // The grant remembers the delegated-review identity the authenticated origin established, so
+  // the runtime resolver and every renewal can re-check the assignment from server-owned state.
+  const delegatedCodeReview =
+    source.billingOrigin === 'code-review' &&
+    repository?.type === 'github' &&
+    repository.accessPurpose === 'agent';
   let grant: SessionCredentialGrant = {
     version: 1,
     scopeId: scopeId.data,
@@ -1686,6 +1711,7 @@ export async function prepareCredentialGrant(
     ...(source.orgId === undefined ? {} : { orgId: source.orgId }),
     provider,
     ...(input.outboundContainerId ? { outboundContainerId: input.outboundContainerId } : {}),
+    ...(delegatedCodeReview ? { delegatedCodeReview: true as const } : {}),
     members: members.some(current => current.sessionId === member.data.sessionId)
       ? [...members]
       : [...members, member.data],
@@ -1729,7 +1755,6 @@ export async function prepareCredentialGrant(
       });
     }
     if (repository !== undefined && repository.type !== 'git') {
-      const delegatedCodeReview = source.billingOrigin === 'code-review';
       const prepareScm = async (
         member: CredentialRepository,
         existingScm: ScmGrant | undefined,
@@ -1742,8 +1767,7 @@ export async function prepareCredentialGrant(
           outboundContainerId,
           now,
           input.refreshBacking ? withoutCachedScmCapability(existingScm) : existingScm,
-          memberDiagnostic,
-          delegatedCodeReview
+          memberDiagnostic
         );
         return hosted === undefined ? scm : { ...scm, hostedRepositoryVerifiedAt: now };
       };

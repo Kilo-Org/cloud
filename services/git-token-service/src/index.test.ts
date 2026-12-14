@@ -2083,6 +2083,79 @@ describe('GitTokenRPCEntrypoint GitHub session capability RPCs', () => {
     expect(serviceMocks.getTokenForRepositoryIds).not.toHaveBeenCalled();
   });
 
+  it('selects the managed repository-ID lookup only for an organization-scoped agent pin', async () => {
+    serviceMocks.findInstallationForRepositoryId.mockResolvedValue({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'standard',
+      permissions: { contents: 'write' },
+    });
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockResolvedValue('repository-id-token');
+    const orgId = '00000000-0000-4000-8000-000000000001';
+    const expectedIntegrationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    const issued = await createService().issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      orgId,
+      outboundContainerId,
+      expectedIntegrationId,
+      repositoryId: 4242,
+      accessPurpose: 'agent',
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+
+    expect(serviceMocks.findInstallationForRepositoryId).toHaveBeenCalledWith(
+      {
+        userId: 'user_1',
+        orgId,
+        expectedIntegrationId,
+        repositoryId: 4242,
+        accessPurpose: 'agent',
+      },
+      { authorizationMode: 'managed' }
+    );
+
+    serviceMocks.findInstallationForRepositoryId.mockClear();
+    const redeemed = await createService().redeemGitHubSessionCapability({
+      capability: issued.capability,
+      outboundContainerId,
+      requestMethod: 'GET',
+      requestUrl: 'https://api.github.com/repos/acme/repo',
+    });
+    expect(redeemed).toMatchObject({ success: true, source: 'installation' });
+    // The purpose comes from the sealed capability, so the redemption selects the same mode.
+    expect(serviceMocks.findInstallationForRepositoryId).toHaveBeenLastCalledWith(
+      expect.objectContaining({ repositoryId: 4242, accessPurpose: 'agent' }),
+      { authorizationMode: 'managed' }
+    );
+  });
+
+  it('keeps the generic repository-ID lookup for a personal or workflow request', async () => {
+    serviceMocks.findInstallationForRepositoryId.mockResolvedValue({
+      success: true,
+      installationId: '123',
+      accountLogin: 'acme',
+      githubAppType: 'standard',
+      permissions: { contents: 'write' },
+    });
+    serviceMocks.getRepositoryOnlyTokenForRepositoryIds.mockResolvedValue('repository-id-token');
+    const expectedIntegrationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+    const issued = await createService().issueGitHubSessionCapability({
+      githubRepo: 'acme/repo',
+      userId: 'user_1',
+      expectedIntegrationId,
+      repositoryId: 4242,
+      accessPurpose: 'agent',
+      outboundContainerId,
+    });
+    if (!issued.success) throw new Error('Expected successful issuance');
+
+    expect(serviceMocks.findInstallationForRepositoryId.mock.calls[0]).toHaveLength(1);
+  });
+
   it('refuses a repository ID together with user authorization or a task scope', async () => {
     const service = createService();
     const base = {

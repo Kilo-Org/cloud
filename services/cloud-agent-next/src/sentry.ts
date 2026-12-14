@@ -237,7 +237,14 @@ export function instrumentCloudAgentDurableObject<
         }),
         target
       );
-      const instance = Reflect.construct(instrumented, args, newTarget) as T;
+      // `instrumentPrototypeMethods` also makes the SDK append a trailing trace-metadata
+      // argument to every RPC the instrumented `env` makes. A callee that reads a trailing
+      // parameter reads that object as its value; the UTS feed reads it as an STS `auth` token
+      // and refuses the read as malformed auth, which closes every open chat stream it rechecks.
+      // The feed binding therefore reaches the Durable Object as the deployment bound it.
+      const platformEnv: Env =
+        env.UTS_FEED === undefined ? env : envWithPlainFeed(env, env.UTS_FEED);
+      const instance = Reflect.construct(instrumented, [ctx, platformEnv], newTarget) as T;
       const propagated = new WeakSet<object>();
       return new Proxy(instance, {
         get(targetInstance, property, receiver) {
@@ -253,6 +260,29 @@ export function instrumentCloudAgentDurableObject<
           return value;
         },
       });
+    },
+  });
+}
+
+/**
+ * The Durable Object's `env` with its UTS feed binding behind a plain forwarder, which the SDK
+ * does not recognize as an RPC binding and so does not wrap. Every call reaches the real binding
+ * with exactly the arguments the caller supplied, and every other binding keeps its
+ * instrumentation. The forwarder carries the four verifier reads this Worker makes; the feed's
+ * widget-grant read belongs to the notifications Worker, which binds the feed directly.
+ */
+function envWithPlainFeed(env: Env, feed: NonNullable<Env['UTS_FEED']>): Env {
+  const plain: NonNullable<Env['UTS_FEED']> = {
+    head: (...args) => feed.head(...args),
+    list: (...args) => feed.list(...args),
+    bootstrap: (...args) => feed.bootstrap(...args),
+    jwks: (...args) => feed.jwks(...args),
+  };
+  return new Proxy(env, {
+    get(target, property, receiver) {
+      if (property === 'UTS_FEED') return plain;
+      const value: unknown = Reflect.get(target, property, receiver);
+      return value;
     },
   });
 }

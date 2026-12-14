@@ -660,6 +660,7 @@ const PREPARING_STEP_PUBLIC: Record<ControlPlanePreparationStep, string> = {
   snapshot: 'workspace_backup',
   kilo_runtime: 'kilo_server',
   kilo_session: 'kilo_session',
+  workspace_reset: 'workspace_reset',
 };
 
 const PREPARING_STEP_MESSAGE: Record<ControlPlanePreparationStep, string> = {
@@ -674,6 +675,7 @@ const PREPARING_STEP_MESSAGE: Record<ControlPlanePreparationStep, string> = {
   snapshot: 'Saving repository for faster starts',
   kilo_runtime: 'Starting Kilo runtime',
   kilo_session: 'Preparing Kilo session',
+  workspace_reset: 'Workspace files were reset',
 };
 
 /**

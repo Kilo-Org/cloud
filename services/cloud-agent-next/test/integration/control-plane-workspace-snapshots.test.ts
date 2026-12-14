@@ -546,7 +546,7 @@ describe('idle workspace disk checkpoint', () => {
           allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
           retained: true,
         }),
-        destroy: async () => 'terminal',
+        destroy: async () => 'destroyed',
       },
     });
     const first = await test.checkpoint();
@@ -595,7 +595,7 @@ describe('idle workspace disk checkpoint', () => {
           allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
           retained: true,
         }),
-        destroy: async () => 'terminal',
+        destroy: async () => 'destroyed',
       },
     });
     const goIdle = async (wrapper: FakeWrapper) => {
@@ -674,7 +674,7 @@ describe('idle workspace disk checkpoint', () => {
         destroy: async disk => {
           destroyed.push(disk.generation);
           retained = false;
-          return 'terminal';
+          return 'destroyed';
         },
       },
     });

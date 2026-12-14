@@ -123,6 +123,13 @@ export type RetainedWorkspaceTeardown = {
   allocationId?: string;
 };
 
+/**
+ * One retained-disk teardown. `refused` means the provider no longer holds the
+ * named disk: a newer allocation reserved it, or it is already gone. A caller
+ * that reports a completed release must require `destroyed`.
+ */
+export type RetainedWorkspaceDestroyResult = 'destroyed' | 'refused' | 'retryable';
+
 export class ProviderStoppedError extends Error {
   constructor() {
     super('The sandbox provider stopped the allocation');
@@ -279,7 +286,7 @@ export type ProviderAdapter = {
      * Destroy the named disk. A named allocation is verified in the same
      * provider lock as the teardown, so another allocation keeps the disk.
      */
-    destroy(disk: RetainedWorkspaceTeardown): Promise<StopResult>;
+    destroy(disk: RetainedWorkspaceTeardown): Promise<RetainedWorkspaceDestroyResult>;
   };
   /**
    * Present on a provider that can start a session from an environment snapshot.

@@ -54,6 +54,7 @@ import {
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
 const RETAINED_WORKSPACE_RELEASE_KEY = 'retained_workspace_release';
 const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
+const WORKSPACE_RESET_KEY = 'workspace_reset';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
 /** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
 const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
@@ -85,7 +86,19 @@ const retainedWorkspaceReleaseSchema = z.object({
    * the kind existed reads as unattended.
    */
   graceKind: z.enum(['unattended', 'interactive']).optional(),
+  /**
+   * The grace in milliseconds when this release was scheduled. Optional: an
+   * older record derives it from `dueAt - scheduledAt`.
+   */
+  graceMs: z.number().int().nonnegative().optional(),
 });
+/**
+ * A confirmed release of an interactive workspace's disk, kept until the first
+ * interactive resume reports it. The grace period is stored so the notice names
+ * the period that applied, not a compile-time default.
+ */
+const workspaceResetSchema = z.object({ graceMs: z.number().int().nonnegative() });
+type WorkspaceResetMarker = z.infer<typeof workspaceResetSchema>;
 type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
 
 /**
@@ -171,6 +184,15 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
     forgetInteractive(): void {
       kv.delete(WORKSPACE_INTERACTIVE_KEY);
     },
+    /** The one-time reset notice for the first interactive resume after a release. */
+    resetMarker: (): WorkspaceResetMarker | undefined =>
+      workspaceResetSchema.optional().parse(kv.get(WORKSPACE_RESET_KEY)),
+    writeResetMarker(marker: WorkspaceResetMarker): void {
+      kv.put(WORKSPACE_RESET_KEY, marker);
+    },
+    forgetResetMarker(): void {
+      kv.delete(WORKSPACE_RESET_KEY);
+    },
   };
 }
 
@@ -243,6 +265,7 @@ export async function deleteWorkspace(
     // The deletion owns the disk now, so a scheduled release stops tracking it.
     await cancelRetainedWorkspaceRelease(platform, owners, 'workspace_deleted');
     owners.teardown.forgetInteractive();
+    owners.teardown.forgetResetMarker();
     owners.snapshots.fence('workspace_deleted');
     logControlDiagnostic('sandbox_v1_workspace_delete_started', {
       sandboxId: platform.sandboxId,
@@ -598,7 +621,7 @@ async function confirmWorktreeRemoval(
       platform.timers().providerStopAttemptMs,
       'Worktree provider deletion timed out'
     ).then(
-      result => result === 'terminal',
+      result => result === 'destroyed',
       () => false
     );
   }
@@ -663,6 +686,9 @@ export type RetainedWorkspaceReleaseState = Pick<
   | 'putRelease'
   | 'forgetRelease'
   | 'retained'
+  | 'resetMarker'
+  | 'writeResetMarker'
+  | 'forgetResetMarker'
 >;
 
 /** The owners the retained-disk release asks: its record, the allocation and the provider disk. */
@@ -724,6 +750,7 @@ export async function scheduleRetainedWorkspaceRelease(
     dueAt: now + grace.ms,
     retryAt: now + grace.ms,
     graceKind: grace.kind,
+    graceMs: grace.ms,
   });
   logControlDiagnostic('retained_workspace_release_scheduled', {
     sandboxId: platform.sandboxId,
@@ -843,8 +870,10 @@ export async function reconcileRetainedWorkspaceRelease(
       generation: claimed.generation,
       allocationId: claimed.allocationId,
     });
-    if (destroyed === 'terminal') {
-      await platform.enqueue(async () => finishRetainedWorkspaceRelease(platform, owners, claimed));
+    if (destroyed !== 'retryable') {
+      await platform.enqueue(async () =>
+        finishRetainedWorkspaceRelease(platform, owners, claimed, destroyed)
+      );
       return;
     }
   } catch (error) {
@@ -875,21 +904,31 @@ export async function reconcileRetainedWorkspaceRelease(
   }
 }
 
-/** Removes the release once its disk is gone, and reports the outcome. */
+/**
+ * Removes the release once its disk is gone, and reports the outcome. Only a
+ * teardown the provider confirmed writes the reset notice: a refusal means a
+ * newer allocation owns the disk, so nothing was deleted and nothing was reset.
+ */
 function finishRetainedWorkspaceRelease(
   platform: Platform,
   owners: RetainedWorkspaceReleaseOwners,
-  release: RetainedWorkspaceRelease
+  release: RetainedWorkspaceRelease,
+  outcome: 'destroyed' | 'refused'
 ): void {
   const record = owners.teardown.release();
   if (record?.generation !== release.generation || record.allocationId !== release.allocationId)
     return;
   owners.teardown.forgetRelease();
+  if (outcome === 'destroyed' && (record.graceKind ?? 'unattended') === 'interactive')
+    owners.teardown.writeResetMarker({
+      graceMs: record.graceMs ?? Math.max(0, record.dueAt - record.scheduledAt),
+    });
   logControlDiagnostic('retained_workspace_release_succeeded', {
     sandboxId: platform.sandboxId,
     idleMs: Math.max(0, Date.now() - record.scheduledAt),
     attempts: record.attempts ?? 1,
     graceKind: record.graceKind ?? 'unattended',
+    outcome,
     diskSizeGiB: owners.provider.adapter().retainedWorkspace?.diskSizeGiB,
   });
 }
@@ -903,7 +942,7 @@ async function reconcileRetainedWorkspaceDeletion(
   const provider = owners.provider.adapter().retainedWorkspace;
   if (!provider) throw new Error('Retained workspace provider is unavailable');
   owners.teardown.retain({ ...deletion, retryAt: Date.now() + 15_000 });
-  if ((await provider.destroy({ generation: deletion.generation })) !== 'terminal') return;
+  if ((await provider.destroy({ generation: deletion.generation })) === 'retryable') return;
   await platform.enqueue(async () => {
     if (owners.teardown.retained()?.generation !== deletion.generation) return;
     owners.teardown.forgetRetained();

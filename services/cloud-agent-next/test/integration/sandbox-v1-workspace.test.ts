@@ -384,7 +384,7 @@ function retainDisk(provider: ReturnType<typeof fakeProvider>) {
         return true;
       },
       stopVerified: () => disk.stopVerified(),
-      destroy: async () => 'terminal' as const,
+      destroy: async () => 'destroyed' as const,
     },
   });
   return disk;
@@ -5137,7 +5137,7 @@ describe('retained workspace release', () => {
     graceMs: number,
     options: {
       contract?: 'sandbox_v1' | 'legacy_chat_workspace';
-      destroyResults?: Array<'terminal' | 'retryable'>;
+      destroyResults?: Array<'destroyed' | 'retryable'>;
       interactiveGraceMs?: number;
     } = {}
   ) {
@@ -5172,7 +5172,7 @@ describe('retained workspace release', () => {
         diskSizeGiB: 32,
         available: async () => {
           availableCalls.push(Date.now());
-          return true;
+          return retained.phase === 'retained';
         },
         verifyCurrentDisk: async () => true,
         stopVerified: async () => 'terminal' as const,
@@ -5185,15 +5185,15 @@ describe('retained workspace release', () => {
           // Record every call, including a refused fence, so a Sandbox DO claim
           // regression fails here and not only in the lifecycle unit tests.
           destroyCalls.push(disk);
-          if (disk.generation !== retained.generation) return 'terminal' as const;
+          if (disk.generation !== retained.generation) return 'refused' as const;
           if (disk.allocationId !== undefined) {
             if (retained.phase !== 'retained' && retained.phase !== 'destroying')
-              return 'terminal' as const;
-            if (disk.allocationId !== retained.allocationId) return 'terminal' as const;
+              return 'refused' as const;
+            if (disk.allocationId !== retained.allocationId) return 'refused' as const;
           }
           retained.phase = 'destroying';
           destroyed.push(disk.generation);
-          return results.shift() ?? ('terminal' as const);
+          return results.shift() ?? ('destroyed' as const);
         },
       },
     });
@@ -5305,6 +5305,226 @@ describe('retained workspace release', () => {
     expect(scheduled).toMatchObject({ graceKind: 'interactive' });
     expect(scheduled.dueAt - scheduled.scheduledAt).toBe(interactiveGraceMs);
     expect(destroyed).toEqual([]);
+  });
+
+  /** The web chat registration a one-off interactive chat sends. */
+  function webRegistration(sessionId: string, createdAt = 1) {
+    return buildControlPlaneSessionRegistration(
+      {
+        metadataSchemaVersion: 2,
+        identity: { sessionId, userId: USER_ID, createdOnPlatform: 'cloud-agent-web' },
+        auth: { kiloSessionId: KILO_SESSION, kilocodeToken: FAKE_RUNTIME_AUTHORIZED_KILO_TOKEN },
+        workspace: {
+          sandboxId: 'ses-0123456789abcdef',
+          sandboxProvider: 'cloudflare-containers',
+          worktreeId: WORKSPACE_ID,
+          workspacePath: DIRECTORY,
+        },
+        lifecycle: { version: 1, timestamp: createdAt },
+      },
+      { provider: 'cloudflare-containers' }
+    );
+  }
+
+  /** Starts one chat preparation and waits for its wrapper to report ready. */
+  async function chatReady(
+    stub: DurableObjectStub<SandboxControlV2>,
+    provider: ReturnType<typeof fakeProvider>,
+    input: ReturnType<typeof webRegistration>
+  ) {
+    const prepared = await stub.prepare(input);
+    expect(prepared).toMatchObject({ state: 'preparing' });
+    await waitFor(() => expect(provider.launchEnvs.length).toBeGreaterThan(0));
+    const launch = provider.launchEnvs.at(-1)!;
+    const credential = launch.SANDBOX_CONTROL_CREDENTIAL;
+    const allocationId = launch.CONTROL_PLANE_ALLOCATION_ID;
+    if (!credential || !allocationId) throw new Error('launch environment is missing identity');
+    const wrapper = trackWrapper(await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential }));
+    const hello = await wrapper.hello({
+      wrapperId: `wr_${allocationId.slice(0, 8)}`,
+      allocationId,
+    });
+    if (hello?.type !== 'welcome') throw new Error('hello refused');
+    let frame = await wrapper.nextSkipping([
+      'heartbeat_ack',
+      'sandbox.process.credit',
+      'session.credentials',
+    ]);
+    while (frame !== null && frame.type !== 'session.prepare') {
+      frame = await wrapper.nextSkipping([
+        'heartbeat_ack',
+        'sandbox.process.credit',
+        'session.credentials',
+      ]);
+    }
+    if (frame?.type !== 'session.prepare')
+      throw new Error(
+        `expected session.prepare, got ${JSON.stringify(await stub.status({ sessionId: input.spec.sessionId }))}`
+      );
+    wrapper.send({ type: 'session.ready', sessionId: input.spec.sessionId });
+    await waitFor(async () =>
+      expect((await stub.status({ sessionId: input.spec.sessionId })).view.state).toBe('ready')
+    );
+    return { wrapper, allocationId };
+  }
+
+  /** Schedules one interactive release and leaves it due for the first attempt. */
+  async function scheduledInteractiveRelease(
+    unattendedMs = 600_000,
+    interactiveMs = 1_209_600_000
+  ) {
+    const setup = await adoptedRetained(unattendedMs, { interactiveGraceMs: interactiveMs });
+    await runInDurableObject(setup.stub, instance => {
+      const peer = createRuntimeProxyMintingPeer(instance.env, () => ({
+        userId: USER_ID,
+        kiloSessionId: KILO_SESSION,
+      }));
+      Object.assign(instance, {
+        sessionPeerFor: (_ownerId: string, sessionId: string) => peer(sessionId),
+      });
+    });
+    const input = webRegistration(SESSION);
+    const { wrapper } = await chatReady(setup.stub, setup.provider, input);
+    // The release retires the chat route; the workspace keeps the interactive mark.
+    await expect(setup.stub.release({ sessionId: SESSION })).resolves.toBeUndefined();
+    wrapper.close();
+    await waitFor(async () =>
+      expect((await setup.stub.getAllocationState()).kind).toBe('disconnected')
+    );
+    await runInDurableObject(setup.stub, instance =>
+      instance['platform'].enqueue(() =>
+        instance['platform'].dispatch({
+          type: 'stop-requested',
+          at: Date.now(),
+          reason: 'sandbox_stopped',
+        })
+      )
+    );
+    await waitFor(async () => expect((await setup.stub.getAllocationState()).kind).toBe('stopped'));
+    expect(await release(setup.stub)).toMatchObject({ graceKind: 'interactive' });
+    await moveReleaseDue(setup.stub);
+    return setup;
+  }
+
+  it('records one reset notice after a confirmed interactive release only', async () => {
+    const interactiveMs = 1_209_600_000;
+    const { stub, destroyed } = await scheduledInteractiveRelease(600_000, interactiveMs);
+    await runInDurableObject(stub, instance =>
+      reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
+    );
+    expect(destroyed).toEqual([GENERATION]);
+    expect(
+      await runInDurableObject(stub, instance => instance['owners'].teardown.resetMarker())
+    ).toEqual({ graceMs: interactiveMs });
+    expect(await release(stub)).toBeUndefined();
+  });
+
+  it('records no reset notice for an unattended release', async () => {
+    const { stub, provider, destroyed } = await adoptedRetained(600_000);
+    await prepareAndStop(stub, provider, 'webhook');
+    await moveReleaseDue(stub);
+    await runInDurableObject(stub, instance =>
+      reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
+    );
+    expect(destroyed).toEqual([GENERATION]);
+    expect(
+      await runInDurableObject(stub, instance => instance['owners'].teardown.resetMarker())
+    ).toBeUndefined();
+  });
+
+  it('records no reset notice when the provider refuses the teardown', async () => {
+    const { stub, retained, destroyed } = await scheduledInteractiveRelease();
+    // A newer provider allocation reserved the disk after the release started.
+    retained.allocationId = 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff';
+    await runInDurableObject(stub, async (_instance, state) => {
+      const record = state.storage.kv.get<Record<string, unknown>>(RELEASE_KEY);
+      if (!record) throw new Error('expected a scheduled release');
+      state.storage.kv.put(RELEASE_KEY, {
+        ...record,
+        retryAt: Date.now() - 1,
+        startedAt: Date.now(),
+      });
+    });
+    await runInDurableObject(stub, instance =>
+      reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
+    );
+    expect(destroyed).toEqual([]);
+    expect(await release(stub)).toBeUndefined();
+    expect(
+      await runInDurableObject(stub, instance => instance['owners'].teardown.resetMarker())
+    ).toBeUndefined();
+  });
+
+  it('completes the first send on a fresh VM and reports the reset once', async () => {
+    const interactiveMs = 1_209_600_000;
+    const { stub, provider } = await scheduledInteractiveRelease(600_000, interactiveMs);
+    await runInDurableObject(stub, instance =>
+      reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
+    );
+
+    const notices: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    await runInDurableObject(stub, instance => {
+      Reflect.set(
+        instance['owners'].sessions,
+        'notify',
+        (_sessionId: string, notification: unknown) => {
+          notices.push(notification as { kind: string; payload: Record<string, unknown> });
+        }
+      );
+    });
+
+    const input = webRegistration(SESSION);
+    // The first interactive resume after the release starts a fresh VM.
+    const launches = provider.launchEnvs.length;
+    const prepared = await stub.prepare(input);
+    expect(prepared).toMatchObject({ state: 'preparing' });
+    const attemptId = prepared.state === 'preparing' ? prepared.attemptId : undefined;
+    expect(notices).toContainEqual({
+      kind: 'route',
+      payload: expect.objectContaining({
+        state: 'preparing',
+        attemptId,
+        step: 'workspace_reset',
+        detail:
+          'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.',
+      }),
+    });
+    expect(
+      await runInDurableObject(stub, instance => instance['owners'].teardown.resetMarker())
+    ).toBeUndefined();
+
+    const resumed = await chatReady(stub, provider, input);
+    expect(provider.launchEnvs).toHaveLength(launches + 1);
+    expect(resumed.allocationId).not.toBe(
+      provider.launchEnvs[launches - 1]?.CONTROL_PLANE_ALLOCATION_ID
+    );
+
+    const delivered = await stub.deliver({
+      sessionId: SESSION,
+      messages: [
+        {
+          messageId: 'message-1',
+          turn: { type: 'prompt', prompt: 'hello' },
+          agent: { mode: 'code', model: 'test/model' },
+        },
+      ],
+    });
+    expect(delivered).toBe('sent');
+    // The one send reaches the wrapper once, and the route stays ready.
+    let promptFrames = 0;
+    for (
+      let frame = await resumed.wrapper.next();
+      frame !== null;
+      frame = await resumed.wrapper.next()
+    ) {
+      if (frame.type === 'session.prompt') {
+        promptFrames += 1;
+        expect(frame.sessionId).toBe(SESSION);
+        break;
+      }
+    }
+    expect(promptFrames).toBe(1);
+    expect((await stub.status({ sessionId: SESSION })).view).toMatchObject({ state: 'ready' });
   });
 
   it('blocks the release for a preparing route and a pending retained restore', async () => {

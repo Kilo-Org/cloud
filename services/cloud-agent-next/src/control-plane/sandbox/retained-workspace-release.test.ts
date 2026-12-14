@@ -8,6 +8,7 @@ import {
   retainedWorkspaceInteractiveReleaseMs,
   retainedWorkspaceReleaseBlocker,
   retainedWorkspaceReleaseMs,
+  workspaceResetNotice,
   type RetainedWorkspaceReleaseInput,
 } from './retained-workspace-release.js';
 
@@ -168,6 +169,15 @@ describe('retained workspace release policy', () => {
         })
       ).toBe(DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS);
     }
+  });
+
+  it('names the recorded period in the reset notice', () => {
+    expect(workspaceResetNotice(14 * 24 * 60 * 60 * 1_000)).toBe(
+      'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.'
+    );
+    expect(workspaceResetNotice(24 * 60 * 60 * 1_000)).toBe(
+      'Your workspace files were reset because the workspace was not used for 1 day. This session started on a fresh VM.'
+    );
   });
 
   it('selects the grace period from the persisted interactive mark', () => {

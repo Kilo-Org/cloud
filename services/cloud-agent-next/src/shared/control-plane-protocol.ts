@@ -85,6 +85,7 @@ export const CONTROL_PLANE_PREPARATION_STEPS = [
   'snapshot',
   'kilo_runtime',
   'kilo_session',
+  'workspace_reset',
 ] as const;
 export type ControlPlanePreparationStep = (typeof CONTROL_PLANE_PREPARATION_STEPS)[number];
 

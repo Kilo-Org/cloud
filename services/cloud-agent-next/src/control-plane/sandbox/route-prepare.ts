@@ -23,6 +23,7 @@ import {
   isInteractiveSessionOrigin,
 } from '../../shared/control-plane-permission.js';
 import { ProviderCreationError } from '../../sandbox-control/provider.js';
+import { workspaceResetNotice } from './retained-workspace-release.js';
 import { STARTUP_FAILURES } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
 import type { WorkspaceTeardownState } from './workspace-teardown.js';
@@ -237,7 +238,10 @@ export type RouteOwners = Pick<LeaseOwners, 'lease'> &
     credentials: RouteCredentials;
     attempts: Pick<AttemptAnnouncements, 'track'>;
     /** The retained-disk release: an interactive origin marks the longer grace, and a started teardown blocks a prepare. */
-    teardown: Pick<WorkspaceTeardownState, 'markInteractive' | 'releaseStarted'>;
+    teardown: Pick<
+      WorkspaceTeardownState,
+      'forgetResetMarker' | 'markInteractive' | 'releaseStarted' | 'resetMarker'
+    >;
   };
 
 /**
@@ -693,6 +697,28 @@ export async function runPrepare(
   );
   if (route.state !== 'failed') {
     if (started) await platform.reschedule(state);
+    // A confirmed release leaves one notice for the first interactive resume on
+    // a cold start. Hand it to this attempt and drop the marker so a later
+    // retry or send cannot repeat it.
+    if (
+      started &&
+      state.kind === 'stopped' &&
+      isInteractiveSessionOrigin(source.createdOnPlatform)
+    ) {
+      const reset = owners.teardown.resetMarker();
+      if (reset !== undefined) {
+        owners.sessions.notify(route.sessionId, {
+          kind: 'route',
+          payload: {
+            state: 'preparing',
+            attemptId: route.attemptId,
+            step: 'workspace_reset',
+            detail: workspaceResetNotice(reset.graceMs),
+          },
+        });
+        owners.teardown.forgetResetMarker();
+      }
+    }
     if (state.kind === 'stopped') {
       await platform.dispatch({
         type: 'ensure',

@@ -237,7 +237,7 @@ describe('EC2 retained workspace lifecycle', () => {
     });
     await expect(f.controller.launch(ref, startup, 5000)).rejects.toThrow('Build cancelled');
     expect(f.ec2.runInstance).not.toHaveBeenCalled();
-    expect(await f.controller.destroy({ generation: f.workspace().generation })).toBe('ready');
+    expect(await f.controller.destroy({ generation: f.workspace().generation })).toBe('destroyed');
   });
 
   it('launches a pinned size and checks tier support before RunInstances', async () => {
@@ -505,10 +505,10 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await f.controller.destroy({ generation })).toBe('pending');
     await expect(f.controller.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
     f.deleteTestVolumes();
-    expect(await f.controller.destroy({ generation })).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('destroyed');
     await f.controller.reserve(nextAllocation);
     expect(f.workspace().generation).not.toBe(generation);
-    expect(await f.controller.destroy({ generation })).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('refused');
     expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
   });
 
@@ -533,7 +533,7 @@ describe('EC2 retained workspace lifecycle', () => {
         generation: workspace.generation,
         allocationId: nextAllocation,
       })
-    ).toBe('ready');
+    ).toBe('refused');
     expect(f.ec2.terminate).not.toHaveBeenCalled();
 
     expect(
@@ -563,7 +563,9 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await f.controller.retainedDisk()).toMatchObject({ retained: false });
 
     // A first release may only target a retained disk.
-    expect(await f.controller.destroy({ generation, allocationId: firstAllocation })).toBe('ready');
+    expect(await f.controller.destroy({ generation, allocationId: firstAllocation })).toBe(
+      'refused'
+    );
     expect(f.ec2.terminate).not.toHaveBeenCalled();
     expect(f.workspace().phase).toBe('reserved');
   });
@@ -626,7 +628,7 @@ describe('EC2 retained workspace lifecycle', () => {
     expect(await f.controller.destroy({ generation })).toBe('pending');
     expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
     f.deleteTestVolumes();
-    expect(await f.controller.destroy({ generation })).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('destroyed');
   });
 
   it('keeps the grant private when a volume fails validation', async () => {

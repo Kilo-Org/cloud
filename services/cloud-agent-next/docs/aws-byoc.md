@@ -58,7 +58,13 @@ generation and allocation id, and the retained-or-destroying phase, inside its w
 a newer allocation that reserved the same generation keeps its disk. A resumed workspace
 cancels a pending release and keeps its disk; a workspace that resumes after the release cold-starts
 on a new disk. Deleting the whole workspace keeps its immediate path and destroys the disk at
-once. Each release is logged as `retained_workspace_release_scheduled`, `_cancelled`, `_succeeded`
+once.
+
+A release of an interactive workspace leaves one notice for its first interactive resume, written
+only after the provider confirms the disk is gone. That resume starts a fresh VM and its preparation
+row reports that the workspace files were reset and the period the workspace was unused. The notice
+is recorded once per workspace, dropped after that resume, and cleared with the workspace. A warm
+resume, a refused teardown or an unattended release leaves no notice. Each release is logged as `retained_workspace_release_scheduled`, `_cancelled`, `_succeeded`
 or `_failed`: a schedule carries the grace kind (`unattended` or `interactive`), the grace period and
 the 32 GiB disk size; a cancellation carries its reason and the idle age since the stop, and a
 success carries the idle age, the attempt count and the grace kind; an attempt failure carries the

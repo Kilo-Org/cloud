@@ -62,6 +62,16 @@ export function retainedWorkspaceGrace(
 }
 
 /**
+ * The one-time notice on the first interactive resume after a confirmed
+ * release. The period comes from the release record, so the copy names the
+ * grace that actually applied.
+ */
+export function workspaceResetNotice(graceMs: number): string {
+  const days = Math.max(1, Math.round(graceMs / 86_400_000));
+  return `Your workspace files were reset because the workspace was not used for ${days} ${days === 1 ? 'day' : 'days'}. This session started on a fresh VM.`;
+}
+
+/**
  * A durable reason the retained disk must stay. Every value names a state the
  * caller can read; the release runs only when none applies.
  */

@@ -154,7 +154,7 @@ describe('one alarm run', () => {
       }),
       destroy: async disk => {
         destroyed.push(disk.generation);
-        return 'terminal';
+        return 'destroyed';
       },
     };
     // The DO holds this adapter, so the disk is seen from the next alarm on.
@@ -254,7 +254,7 @@ describe('one alarm run', () => {
       }),
       destroy: async disk => {
         order.push(`destroy ${disk.generation}`);
-        return 'terminal';
+        return 'destroyed';
       },
     };
     Object.assign(sandbox.adapter, { retainedWorkspace });

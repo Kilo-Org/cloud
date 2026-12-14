@@ -712,23 +712,7 @@ export async function runPrepare(
     // A confirmed release leaves one notice for the first interactive resume on
     // a cold start. Hand it to this attempt and drop the marker so a later
     // retry or send cannot repeat it.
-    if (
-      started &&
-      state.kind === 'stopped' &&
-      isInteractiveSessionOrigin(source.createdOnPlatform)
-    ) {
-      const reset = owners.teardown.resetMarker();
-      if (reset !== undefined) {
-        // The Session DO confirms that a queued user turn owns this attempt.
-        // A branch operation has none, so the marker stays for the next send.
-        const recorded = await owners.sessions.recordWorkspaceReset(
-          route.sessionId,
-          route.attemptId,
-          workspaceResetNotice(reset.graceMs)
-        );
-        if (recorded) owners.teardown.forgetResetMarker();
-      }
-    }
+    if (started && state.kind === 'stopped') await recordWorkspaceResetNotice(owners, route);
     if (state.kind === 'stopped') {
       await platform.dispatch({
         type: 'ensure',
@@ -786,6 +770,24 @@ export async function withContainer<T extends ControlPlaneRouteUpdate>(
       .warn('Sandbox runtime metadata could not be projected; the route is unaffected');
     return view;
   }
+}
+
+/**
+ * Offers the one-time reset notice to the Session DO for the current turn. The
+ * marker is dropped only when the Session DO confirms that it stored the step
+ * for an open turn. Both the first prepare of a stopped allocation and the
+ * first delivery to a branch-woken ready route call this.
+ */
+async function recordWorkspaceResetNotice(owners: RouteOwners, route: RouteRecord): Promise<void> {
+  if (!isInteractiveSessionOrigin(route.credentialSource?.createdOnPlatform)) return;
+  const reset = owners.teardown.resetMarker();
+  if (reset === undefined) return;
+  const recorded = await owners.sessions.recordWorkspaceReset(
+    route.sessionId,
+    route.attemptId,
+    workspaceResetNotice(reset.graceMs)
+  );
+  if (recorded) owners.teardown.forgetResetMarker();
 }
 
 export async function runDeliver(
@@ -865,6 +867,10 @@ export async function runDeliver(
   // the current canonical before the prompt so it never runs on a superseded
   // handle.
   if (adopted) await owners.credentials.ensureCurrent(payload.sessionId, state);
+
+  // A branch operation can wake the runtime before the first turn exists. The
+  // first send then arrives on a ready route, so the notice is offered here.
+  await recordWorkspaceResetNotice(owners, route);
 
   let pendingNote = await pendingCommandFailureNote(storage, payload.sessionId, route.attemptId);
   for (const message of payload.messages) {

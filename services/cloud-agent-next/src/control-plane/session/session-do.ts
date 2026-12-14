@@ -4777,7 +4777,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // The prepare may already have accepted the turn, so any open turn owns it.
     const head = oldestOpenMessage(this.messages);
     if (head === undefined) return false;
-    this.preparationRecorder(parsed.attemptId, head.messageId).onProgress(
+    this.preparationRecorder(parsed.attemptId, head.messageId).recordNotice(
       'workspace_reset',
       parsed.detail
     );

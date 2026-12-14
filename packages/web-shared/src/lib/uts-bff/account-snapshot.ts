@@ -488,7 +488,6 @@ async function applyPendingRestorationInviteRoles(
   userIds: readonly string[],
   tx?: DrizzleTransaction
 ): Promise<void> {
-
   for (const userId of userIds) {
     const entry = rowsFor(rows, userId);
     if (

@@ -554,7 +554,6 @@ export async function hasPendingWorkosRestorationInvite(
       normalizedEmail: user.normalizedEmail,
     })
   );
-
 }
 
 export async function lockOrganizationMembershipMutation(

@@ -1758,6 +1758,7 @@ describe('functions', () => {
       'uts.guard_operator_audit_event()',
       'uts.guard_operator_key_revocation()',
       'uts.guard_passkey_counter_use()',
+      'uts.guard_pat_sso_provenance()',
       'uts.guard_pending_mailbox_version()',
       'uts.guard_play_decode_budget()',
       'uts.guard_preview_ticket_redemption()',

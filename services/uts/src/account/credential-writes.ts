@@ -229,7 +229,7 @@ export async function createPat(
       token_hash, last_four, scope, scopes, audience, gate_pass_id, expires_at)
     values (${accountId}, ${orgId}, ${ssoOrganizationId}, ${ssoConnectionId}, ${name},
       ${byteaParameter(tokenHash)}, ${lastFour}, ${primaryScope},
-      ${`{${patScopes.join(',')}}`}::uts.scope_set, ${primaryScope.split(':', 1)[0]},
+      ${`{${patScopes.join(',')}}`}::text[], ${primaryScope.split(':', 1)[0]},
       ${gatePassId}, now() + make_interval(days => ${lifetimeDays}))
     returning id, created_at::text as "createdAt", expires_at::text as "expiresAt"
   `);

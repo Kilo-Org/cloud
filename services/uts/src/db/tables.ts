@@ -920,7 +920,7 @@ export const personalAccessTokens = uts.table(
       .default(sql`'active'::uts.credential_status`),
     revokedAt: timestamp('revoked_at', { withTimezone: true, mode: 'string' }),
     revokeReason: revokeReason('revoke_reason'),
-    scopes: scopeSet('scopes'),
+    scopes: text('scopes').array(),
     ssoOrganizationId: text('sso_organization_id'),
     ssoConnectionId: text('sso_connection_id'),
   },
@@ -957,8 +957,12 @@ export const personalAccessTokens = uts.table(
       sql`(((status = 'active'::uts.credential_status) AND (revoked_at IS NULL) AND (revoke_reason IS NULL)) OR ((status = 'revoked'::uts.credential_status) AND (revoked_at IS NOT NULL) AND (revoke_reason IS NOT NULL)))`
     ),
     check(
+      'personal_access_tokens_scopes_valid',
+      sql`((scopes IS NULL) OR uts.is_scope_set(scopes))`
+    ),
+    check(
       'personal_access_tokens_scope_in_scopes',
-      sql`((scopes IS NULL) OR ((scope)::text = ANY ((scopes)::text[])))`
+      sql`((scopes IS NULL) OR ((scope)::text = ANY (scopes)))`
     ),
     check(
       'personal_access_tokens_sso_shape',

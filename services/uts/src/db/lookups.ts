@@ -58,16 +58,23 @@ export async function lookupPat(
         : null;
   const row = await store.maybeOne(
     allowed === null
-      ? { text: 'SELECT * FROM uts.lookup_pat_v2($1)', values: [hash] }
+      ? {
+          text: `SELECT * FROM uts.lookup_pat_v2($1)
+                 WHERE audience = split_part(scope, ':', 1)`,
+          values: [hash],
+        }
       : {
           text: `SELECT * FROM uts.lookup_pat_v2($1)
-                 WHERE scopes && $2::text[]
+                 WHERE audience = split_part(scope, ':', 1)
+                   AND scopes && $2::text[]
                    AND expires_at >= date_trunc('second', statement_timestamp()) + interval '1 second'`,
           values: [hash, allowed],
         },
     PatLookupRowSchema
   );
-  if (row === null || allowed === null) return row;
+  if (row === null) return null;
+  if (row.audience !== audienceOfScope(row.scope)) return null;
+  if (allowed === null) return row;
   const matchedScopes = row.scopes.filter(s => allowed.includes(s));
   const primaryScope = matchedScopes[0];
   if (primaryScope === undefined) return null;

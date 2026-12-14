@@ -10,4 +10,6 @@ secrets:
   - INTERNAL_API_SECRET
 scopes:
   - kiloclaw:platform.status.read
+  - kiloclaw:platform.gateway-token.read
+  - kiloclaw:platform.gmail-history.write
   - kiloclaw:platform.gmail-oidc.read

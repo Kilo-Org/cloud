@@ -4,7 +4,10 @@ import { Hono } from 'hono';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { AppEnv } from '../types';
-import { internalApiMiddleware } from './middleware';
+import { internalApiMiddleware, kiloclawServiceReceiver } from './middleware';
+
+const GATEWAY_TOKEN_SCOPE = 'kiloclaw:platform.gateway-token.read';
+const GMAIL_HISTORY_SCOPE = 'kiloclaw:platform.gmail-history.write';
 
 vi.mock('@kilocode/worker-utils/device-session-auth', () => ({
   findActiveDeviceSession: vi.fn(),
@@ -52,7 +55,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function stsToken(workload: string): Promise<string> {
+async function stsToken(workload: string, scope: string = SCOPE): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   return new SignJWT({
     iss: ISSUER,
@@ -62,7 +65,7 @@ async function stsToken(workload: string): Promise<string> {
     client_id: workload,
     iat: now,
     jti: crypto.randomUUID(),
-    scope: SCOPE,
+    scope,
     req: workload,
     env: 'production',
   })
@@ -72,8 +75,14 @@ async function stsToken(workload: string): Promise<string> {
 
 function testApp() {
   const app = new Hono<AppEnv>();
+  app.get(
+    kiloclawServiceReceiver.metadataPath,
+    c => kiloclawServiceReceiver.protectedResourceMetadata(c.env) ?? c.notFound()
+  );
   app.use('/api/platform/*', internalApiMiddleware);
   app.get('/api/platform/status', c => c.json({ ok: true }));
+  app.get('/api/platform/gateway-token', c => c.json({ ok: true }));
+  app.post('/api/platform/gmail-history-id', c => c.json({ ok: true }));
   return app;
 }
 
@@ -126,6 +135,112 @@ describe('internalApiMiddleware dual-accept (expand phase)', () => {
   it('refuses a request with neither credential with 401', async () => {
     const res = await testApp().request('/api/platform/status?userId=u1', {}, env(), ctx);
     expect(res.status).toBe(401);
+  });
+
+  it('refuses a kiloclaw-billing token on gateway-token with 403, even carrying the gateway scope', async () => {
+    const res = await testApp().request(
+      '/api/platform/gateway-token?userId=u1',
+      {
+        headers: {
+          authorization: `Bearer ${await stsToken('kiloclaw-billing', GATEWAY_TOKEN_SCOPE)}`,
+        },
+      },
+      env(),
+      ctx
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('refuses a kiloclaw-billing token on gmail-history-id with 403, even carrying the gmail-history scope', async () => {
+    const res = await testApp().request(
+      '/api/platform/gmail-history-id',
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await stsToken('kiloclaw-billing', GMAIL_HISTORY_SCOPE)}`,
+        },
+      },
+      env(),
+      ctx
+    );
+    expect(res.status).toBe(403);
+  });
+
+  it('refuses a kiloclaw-billing status token on gateway-token and gmail-history-id with 403', async () => {
+    const app = testApp();
+    const gatewayRes = await app.request(
+      '/api/platform/gateway-token?userId=u1',
+      { headers: { authorization: `Bearer ${await stsToken('kiloclaw-billing')}` } },
+      env(),
+      ctx
+    );
+    expect(gatewayRes.status).toBe(403);
+    const historyRes = await app.request(
+      '/api/platform/gmail-history-id',
+      {
+        method: 'POST',
+        headers: { authorization: `Bearer ${await stsToken('kiloclaw-billing')}` },
+      },
+      env(),
+      ctx
+    );
+    expect(historyRes.status).toBe(403);
+  });
+
+  it('admits a cloudflare-gmail-push token on gateway-token and gmail-history-id', async () => {
+    const app = testApp();
+    const gatewayRes = await app.request(
+      '/api/platform/gateway-token?userId=u1',
+      {
+        headers: {
+          authorization: `Bearer ${await stsToken('cloudflare-gmail-push', GATEWAY_TOKEN_SCOPE)}`,
+        },
+      },
+      env(),
+      ctx
+    );
+    expect(gatewayRes.status).toBe(200);
+    const historyRes = await app.request(
+      '/api/platform/gmail-history-id',
+      {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${await stsToken('cloudflare-gmail-push', GMAIL_HISTORY_SCOPE)}`,
+        },
+      },
+      env(),
+      ctx
+    );
+    expect(historyRes.status).toBe(200);
+  });
+
+  it('serves the RFC 9728 metadata URL advertised in a 401 challenge', async () => {
+    const app = testApp();
+    const requestEnv = env();
+    const challenge = await app.request(
+      '/api/platform/status?userId=u1',
+      { headers: { authorization: 'Bearer not-a-token' } },
+      requestEnv,
+      ctx
+    );
+    expect(challenge.status).toBe(401);
+    const wwwAuthenticate = challenge.headers.get('www-authenticate') ?? '';
+    const metadataUrl = /resource_metadata="([^"]+)"/.exec(wwwAuthenticate)?.[1];
+    expect(metadataUrl).toBeTruthy();
+    const metadataPath = new URL(metadataUrl as string).pathname;
+    expect(metadataPath).toBe(kiloclawServiceReceiver.metadataPath);
+    const res = await app.request(metadataPath, {}, requestEnv, ctx);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      resource: string;
+      authorization_servers: string[];
+      scopes_supported: string[];
+    };
+    expect(body.resource).toBe(`${new URL(metadataUrl as string).origin}/api/platform`);
+    expect(body.authorization_servers).toEqual([ISSUER]);
+    expect(body.scopes_supported).toContain(GATEWAY_TOKEN_SCOPE);
+    expect(body.scopes_supported).toContain(GMAIL_HISTORY_SCOPE);
+    expect(body.scopes_supported).toContain(SCOPE);
   });
 
   it('answers 503 while the STS key set is unavailable', async () => {

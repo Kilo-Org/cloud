@@ -18,6 +18,8 @@ import {
 } from '@kilocode/worker-utils/internal-auth-observation';
 import { KILOCLAW_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import {
+  STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
+  STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
   STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ,
   STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER,
   STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE,
@@ -27,7 +29,19 @@ import {
 const PLATFORM_STATUS_ROUTE: LegacyInternalRouteContract = {
   label: 'platform_status',
   scope: STS_KILOCLAW_PLATFORM_STATUS_READ.scope,
-  workloads: ['cloudflare-gmail-push', 'kiloclaw-billing'],
+  workloads: ['cloudflare-gmail-push'],
+  legacyHeader: 'x-internal-api-key',
+};
+const PLATFORM_GATEWAY_TOKEN_ROUTE: LegacyInternalRouteContract = {
+  label: 'platform_gateway_token',
+  scope: STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ.scope,
+  workloads: ['cloudflare-gmail-push'],
+  legacyHeader: 'x-internal-api-key',
+};
+const PLATFORM_GMAIL_HISTORY_ROUTE: LegacyInternalRouteContract = {
+  label: 'platform_gmail_history',
+  scope: STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE.scope,
+  workloads: ['cloudflare-gmail-push'],
   legacyHeader: 'x-internal-api-key',
 };
 const PLATFORM_GMAIL_OIDC_ROUTE: LegacyInternalRouteContract = {
@@ -51,8 +65,8 @@ const PLATFORM_LIFECYCLE_ROUTE: LegacyInternalRouteContract = {
 
 /**
  * The STS contract of one platform route, or null for a route that keeps only the legacy
- * shared secret in this expand phase. `gateway-token` and `gmail-history-id` ride the status
- * family: Gmail Push reads them in the same status lookup as `status`.
+ * shared secret in this expand phase. `gateway-token` and `gmail-history-id` carry their own
+ * scopes, granted only to Gmail Push, never to KiloClaw Billing's lifecycle scope.
  */
 export function kiloclawPlatformRouteContract(
   method: string,
@@ -61,9 +75,11 @@ export function kiloclawPlatformRouteContract(
   const key = `${method.toUpperCase()} ${pathname}`;
   switch (key) {
     case 'GET /api/platform/status':
-    case 'GET /api/platform/gateway-token':
-    case 'POST /api/platform/gmail-history-id':
       return PLATFORM_STATUS_ROUTE;
+    case 'GET /api/platform/gateway-token':
+      return PLATFORM_GATEWAY_TOKEN_ROUTE;
+    case 'POST /api/platform/gmail-history-id':
+      return PLATFORM_GMAIL_HISTORY_ROUTE;
     case 'GET /api/platform/gmail-oidc-email':
       return PLATFORM_GMAIL_OIDC_ROUTE;
     case 'POST /api/platform/inbound-email':
@@ -78,11 +94,13 @@ export function kiloclawPlatformRouteContract(
   }
 }
 
-const kiloclawServiceReceiver = createInternalServiceReceiver({
+export const kiloclawServiceReceiver = createInternalServiceReceiver({
   receiver: 'kiloclaw',
   audience: KILOCLAW_AUDIENCE,
   routes: [
     PLATFORM_STATUS_ROUTE,
+    PLATFORM_GATEWAY_TOKEN_ROUTE,
+    PLATFORM_GMAIL_HISTORY_ROUTE,
     PLATFORM_GMAIL_OIDC_ROUTE,
     PLATFORM_INBOUND_EMAIL_ROUTE,
     PLATFORM_LIFECYCLE_ROUTE,

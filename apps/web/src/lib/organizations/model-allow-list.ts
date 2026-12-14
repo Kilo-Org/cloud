@@ -47,8 +47,8 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  * - Each provider sync first applies its catalog change (`logAutoModelChangesForAllOrgs`): for an
  *   organization with the policy that gains models it audits as disabled, the same row-locked write
  *   records them on the deny list and drops removed models (`modelAccessListsAfterSync`).
- * - Then it reconciles every enterprise organization in batched, set-based updates
- *   (`reconcileModelAllowLists`) with the same rules: models that left the catalog are dropped from
+ * - Then `reconcileModelAllowLists` reconciles active enterprise organizations and repairs legacy
+ *   lists on other rows in batches. Models that left the catalog are dropped from
  *   the allow list and the models the organization has not seen are classified. An unmarked list
  *   is initialized from the catalog minus the deny list; with the policy, the models new to the
  *   catalog this cycle are left out, so a model the cycle should have disabled stays off.
@@ -408,9 +408,11 @@ function reconcileSql(settings: SQL) {
   ), '[]'::jsonb) ELSE '[]'::jsonb END)`;
 
   return {
+    // Repair legacy arrays before retiring the marker, including on Teams and deleted rows
+    // that could later be upgraded or restored. Once marked, those rows leave the pass.
     owned: sql`(
-      ${organizations.plan} = 'enterprise'
-      AND ${organizations.deleted_at} IS NULL
+      (${organizations.plan} = 'enterprise' AND ${organizations.deleted_at} IS NULL)
+      OR (jsonb_typeof(${storedModelAllowList}) = 'array' AND NOT ${hasMarkedModelAllowList})
     )`,
     needsWrite: sql`(
       NOT ${hasMarkedModelAllowList}
@@ -435,8 +437,8 @@ export type ReconcileModelAllowListsResult = {
 };
 
 /**
- * Brings `model_allow_list`, with its marker, in line for every non-deleted enterprise
- * organization whose stored list or marker differs (see the header for the rules): models that
+ * Brings `model_allow_list` in line for active enterprise organizations and initializes any
+ * remaining unmarked lists on other rows (see the header for the rules): models that
  * left the catalog are dropped, and the catalog models the organization has not seen are added to
  * the allow list, or with `disable_new_models` appended to the deny list. An organization with the
  * policy whose list is unmarked starts from the catalog without `newModelIds`, the models new to

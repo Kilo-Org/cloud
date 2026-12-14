@@ -1120,7 +1120,7 @@ export async function listWorkspaceChats(
   const db = getPgDb(env);
   const organizationId = auth.principal.orgId;
   const [workspace] = await db
-    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest, ...uncachedRead })
     .from(cloud_agent_worktrees)
     .where(
       and(
@@ -1193,6 +1193,7 @@ export async function loadChat(
       worktreeId: cloud_agent_worktrees.worktree_id,
       orgId: cloud_agent_worktrees.organization_id,
       sessionManifest: cloud_agent_worktrees.session_manifest,
+      ...uncachedRead,
     })
     .from(cloud_agent_worktrees)
     .where(

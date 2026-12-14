@@ -1063,7 +1063,7 @@ async function listChats(
     isNull(cloud_agent_worktrees.deletion_completed_at)
   );
   const workspaces = await db
-    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest, ...uncachedRead })
     .from(cloud_agent_worktrees)
     .where(ownership);
   const manifestChats = workspaces.flatMap(workspace =>

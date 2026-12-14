@@ -3,7 +3,7 @@ import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
-import { createDrizzleClient } from '@kilocode/db/client';
+import { createDrizzleClient, pg } from '@kilocode/db/client';
 import {
   agent_environment_profiles,
   cli_sessions_v2,
@@ -25,7 +25,12 @@ import type * as Admission from '../../src/v1/admission.js';
 import type { V1Auth } from '../../src/v1/auth.js';
 import { claimIdempotency } from '../../src/v1/idempotency.js';
 import { registerV1Routes } from '../../src/v1/routes.js';
-import { loadChat, publicSandboxId, sandboxIdForWorktree } from '../../src/v1/workspaces.js';
+import {
+  listWorkspaceChats,
+  loadChat,
+  publicSandboxId,
+  sandboxIdForWorktree,
+} from '../../src/v1/workspaces.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from '../../src/v1/workspace-peer.js';
 
 vi.mock('../../src/v1/auth.js', () => ({
@@ -849,6 +854,63 @@ it('keeps the quota error visible and retries implicit wake when capacity return
     status: 'running',
     errorCode: null,
   });
+});
+
+it('reads a manifest-only chat immediately from the global list, the workspace list and by id', async () => {
+  const worktreeId = workspaceId();
+  const kiloId = `ses_${randomUUID().replaceAll('-', '').slice(0, 26)}`;
+  const chatId = `workspace_${randomUUID()}`;
+  await client.db.insert(cloud_agent_worktrees).values({
+    worktree_id: worktreeId,
+    version: 2,
+    created_at: now,
+    kilo_user_id: userId,
+    session_manifest: [{ sessionId: kiloId, cloudAgentSessionId: chatId, createdAt: now }],
+  });
+
+  const captured: string[] = [];
+  const originalQuery = pg.Pool.prototype.query;
+  (pg.Pool.prototype as unknown as { query: (...args: unknown[]) => unknown }).query = function (
+    this: unknown,
+    ...args: unknown[]
+  ) {
+    const first = args[0];
+    const text =
+      typeof first === 'string'
+        ? first
+        : typeof first === 'object' && first !== null && 'text' in first
+          ? String((first as { text: unknown }).text)
+          : '';
+    if (text !== '') captured.push(text);
+    return (originalQuery as (...callArgs: unknown[]) => unknown).apply(this, args);
+  };
+  try {
+    const list = await http('GET', '/v1/chats');
+    expect(list.status).toBe(200);
+    expect(await list.json()).toMatchObject({
+      items: [{ id: chatId, kiloSessionId: kiloId, status: 'idle' }],
+    });
+
+    await expect(listWorkspaceChats(env, auth, worktreeId)).resolves.toEqual([
+      { sessionId: kiloId, cloudAgentSessionId: chatId },
+    ]);
+    await expect(loadChat(env, auth, chatId)).resolves.toEqual({
+      sessionId: kiloId,
+      cloudAgentSessionId: chatId,
+      worktreeId,
+      orgId: null,
+    });
+  } finally {
+    (pg.Pool.prototype as unknown as { query: unknown }).query = originalQuery;
+  }
+
+  // Every manifest read that follows a create must bypass the Hyperdrive cache, as the
+  // workspace and legacy chat reads already do.
+  const manifestReads = captured.filter(
+    text => /^\s*select/i.test(text) && text.includes('session_manifest')
+  );
+  expect(manifestReads.length).toBeGreaterThanOrEqual(3);
+  for (const text of manifestReads) expect(text).toMatch(/\bnow\(\)/i);
 });
 
 it('deletes the canonical chat and its descendants, leaves its sibling, and replays after deletion', async () => {

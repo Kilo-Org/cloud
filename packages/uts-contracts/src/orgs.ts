@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
+import {
+  OrgRoleSchema,
+  SourceVersionSchema,
+  SsoEnforcementSchema,
+  UtsOrganizationNameSchema,
+} from './subjects';
 
 /**
  * The organizations a Web account may act in, read live by Web for UTS (Option 1). A third-party
@@ -40,13 +45,18 @@ export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;
 
 /**
  * The answer. `ok` carries the sorted list, which is empty for an account in no organization.
- * `not_found` is an account that does not exist or is blocked, which is never an error. `retry`
- * means the live read failed and the same question may succeed later.
+ * Its `authority_version`, when present, is the account's user-stream authority version read in
+ * the same snapshot as the memberships (`0` when the account has no version row), so UTS can
+ * fence a cached copy of this answer against a later membership write. It is optional only for
+ * the expand window in which an older Web may answer without it. `not_found` is an account that
+ * does not exist or is blocked, which is never an error. `retry` means the live read failed and
+ * the same question may succeed later.
  */
 export const UtsOrgsListResponseSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('ok'),
     organizations: z.array(UtsOrgsListItemSchema).max(UTS_ORGS_LIST_MAX),
+    authority_version: SourceVersionSchema.optional(),
   }),
   z.strictObject({ outcome: z.literal('not_found') }),
   z.strictObject({ outcome: z.literal('retry') }),

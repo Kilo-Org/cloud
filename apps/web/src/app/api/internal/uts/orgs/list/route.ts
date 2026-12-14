@@ -14,6 +14,7 @@ import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizat
 import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { readAuthoritySourceVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 
 /**
@@ -35,78 +36,102 @@ function byNameAndId(a: Membership, b: Membership): number {
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+/**
+ * One `REPEATABLE READ` snapshot holds the account row, its memberships, the SSO policies and
+ * the account's authority version, so `authority_version` names exactly the state of the
+ * memberships and policies this answer carries — never a version read from a later commit.
+ */
 async function listOrganizations(
   appUserId: string,
   appOrganizationId?: string,
   checkPendingWorkosInvite = false
 ): Promise<{ body: UtsOrgsListResponse; pendingWorkosInvite: boolean }> {
-  const user = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, appUserId),
-    columns: {
-      blocked_at: true,
-      blocked_reason: true,
-      is_bot: true,
-      google_user_email: true,
-      normalized_email: true,
-    },
-  });
-  if (!user || isBlockedAccount(user)) {
-    return { body: { outcome: 'not_found' }, pendingWorkosInvite: false };
-  }
-  const normalizedOrgId = appOrganizationId?.toLowerCase();
-  // A named organization is looked up by key, independent of the picker limit. The same read
-  // handles direct and inherited memberships; if both apply, keep the higher-priority role.
-  const rows = await loadEffectiveMembershipNames(appUserId, normalizedOrgId);
-  if (rows.length === 0) {
-    const pendingWorkosInvite =
-      checkPendingWorkosInvite &&
-      normalizedOrgId !== undefined &&
-      !user.is_bot &&
-      (await hasPendingWorkosRestorationInvite(normalizedOrgId, {
-        id: appUserId,
-        email: user.google_user_email,
-        normalizedEmail: user.normalized_email,
-      }));
-    return { body: { outcome: 'ok', organizations: [] }, pendingWorkosInvite };
-  }
-  const memberships = new Map<string, Membership>();
-  for (const row of rows) {
-    const current = memberships.get(row.organizationId);
-    if (
-      current !== undefined &&
-      ORGANIZATION_ROLE_PRIORITY.indexOf(current.role) <=
-        ORGANIZATION_ROLE_PRIORITY.indexOf(row.role)
-    )
-      continue;
-    memberships.set(row.organizationId, {
-      id: row.organizationId,
-      name: utsOrganizationDisplayName(row.name, row.organizationId),
-      role: row.role,
-    });
-  }
+  return db.transaction(
+    async tx => {
+      const [user] = await tx
+        .select({
+          blocked_at: users.blocked_at,
+          blocked_reason: users.blocked_reason,
+          is_bot: users.is_bot,
+          google_user_email: users.google_user_email,
+          normalized_email: users.normalized_email,
+        })
+        .from(users)
+        .where(eq(users.id, appUserId))
+        .limit(1);
+      if (!user || isBlockedAccount(user)) {
+        return { body: { outcome: 'not_found' } as const, pendingWorkosInvite: false };
+      }
+      const authorityVersion = await readAuthoritySourceVersion(tx, 'user', appUserId);
+      const normalizedOrgId = appOrganizationId?.toLowerCase();
+      // A named organization is looked up by key, independent of the picker limit. The same read
+      // handles direct and inherited memberships; if both apply, keep the higher-priority role.
+      const rows = await loadEffectiveMembershipNames(appUserId, normalizedOrgId, tx);
+      if (rows.length === 0) {
+        const pendingWorkosInvite =
+          checkPendingWorkosInvite &&
+          normalizedOrgId !== undefined &&
+          !user.is_bot &&
+          (await hasPendingWorkosRestorationInvite(
+            normalizedOrgId,
+            {
+              id: appUserId,
+              email: user.google_user_email,
+              normalizedEmail: user.normalized_email,
+            },
+            tx
+          ));
+        const empty: UtsOrgsListResponse = {
+          outcome: 'ok',
+          organizations: [],
+          authority_version: authorityVersion,
+        };
+        return { body: empty, pendingWorkosInvite };
+      }
+      const memberships = new Map<string, Membership>();
+      for (const row of rows) {
+        const current = memberships.get(row.organizationId);
+        if (
+          current !== undefined &&
+          ORGANIZATION_ROLE_PRIORITY.indexOf(current.role) <=
+            ORGANIZATION_ROLE_PRIORITY.indexOf(row.role)
+        )
+          continue;
+        memberships.set(row.organizationId, {
+          id: row.organizationId,
+          name: utsOrganizationDisplayName(row.name, row.organizationId),
+          role: row.role,
+        });
+      }
 
-  const list = [...memberships.values()].sort(byNameAndId);
-  if (list.length > UTS_ORGS_LIST_MAX) {
-    console.warn(
-      JSON.stringify({ event: 'uts.orgs_list.truncated', reason: 'organization_limit' })
-    );
-    list.length = UTS_ORGS_LIST_MAX;
-  }
-  const policies = await resolveEffectiveOrganizationSsoPolicies(list.map(({ id }) => id));
-  // The SSO enforcement comes from Postgres alone: `required` holds every member to SSO and `off`
-  // does not, while an unresolvable policy reports `required`, so the picker never offers a weaker
-  // sign-in than the organization demands. UTS asks WorkOS through `sso/resolve` only about
-  // the organization the person picks.
-  return {
-    body: {
-      outcome: 'ok',
-      organizations: list.map(membership => ({
-        ...membership,
-        ssoEnforcement: policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
-      })),
+      const list = [...memberships.values()].sort(byNameAndId);
+      if (list.length > UTS_ORGS_LIST_MAX) {
+        console.warn(
+          JSON.stringify({ event: 'uts.orgs_list.truncated', reason: 'organization_limit' })
+        );
+        list.length = UTS_ORGS_LIST_MAX;
+      }
+      const policies = await resolveEffectiveOrganizationSsoPolicies(
+        list.map(({ id }) => id),
+        tx
+      );
+      // The SSO enforcement comes from Postgres alone: `required` holds every member to SSO and `off`
+      // does not, while an unresolvable policy reports `required`, so the picker never offers a weaker
+      // sign-in than the organization demands. UTS asks WorkOS through `sso/resolve` only about
+      // the organization the person picks.
+      const body: UtsOrgsListResponse = {
+        outcome: 'ok',
+        organizations: list.map(membership => ({
+          ...membership,
+          ssoEnforcement:
+            policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
+        })),
+        authority_version: authorityVersion,
+      };
+      return { body, pendingWorkosInvite: false };
     },
-    pendingWorkosInvite: false,
-  };
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
 }
 
 export async function POST(request: Request): Promise<Response> {

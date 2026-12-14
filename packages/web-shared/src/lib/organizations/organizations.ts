@@ -5,6 +5,7 @@ import type {
   OrganizationSeatsPurchase,
 } from '@kilocode/db/schema';
 import {
+  advanceOrganizationAuthorityVersion,
   enqueueMembershipRemoved,
   membershipRemovedEvent,
   userAuthorityActor,
@@ -1699,6 +1700,7 @@ export async function markOrganizationAsDeleted(
     await tx
       .delete(organization_sso_domains)
       .where(eq(organization_sso_domains.organization_id, organizationId));
+    await advanceOrganizationAuthorityVersion(tx, organizationId);
 
     const members = await tx
       .select({ id: organization_memberships.kilo_user_id })

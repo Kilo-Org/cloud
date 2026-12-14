@@ -35,6 +35,7 @@ import {
   organization_sso_domains,
   organizations,
   support_access_grants,
+  uts_web_authority_versions,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
@@ -106,6 +107,19 @@ describe('organization SSO router', () => {
     return created;
   }
 
+  async function readOrganizationAuthorityVersion(organizationId: string) {
+    const [row] = await db
+      .select({ source_version: uts_web_authority_versions.source_version })
+      .from(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'organization'),
+          eq(uts_web_authority_versions.subject, organizationId)
+        )
+      );
+    return row?.source_version ?? null;
+  }
+
   async function readSsoDomains(organizationId: string) {
     const rows = await db
       .select({ domain: organization_sso_domains.domain })
@@ -132,6 +146,14 @@ describe('organization SSO router', () => {
       .set({ parent_organization_id: null })
       .where(inArray(organizations.id, createdOrganizationIds));
     for (const organizationId of createdOrganizationIds) {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(
+          and(
+            eq(uts_web_authority_versions.stream, 'organization'),
+            eq(uts_web_authority_versions.subject, organizationId)
+          )
+        );
       await db
         .delete(organization_audit_logs)
         .where(eq(organization_audit_logs.organization_id, organizationId));
@@ -966,6 +988,26 @@ describe('organization SSO router', () => {
   });
 
   describe('removeSsoDomain', () => {
+    test('advances the organization authority version on a domain add and again on remove', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const target = await createSsoOrganization('Authority Version Organization', null);
+      await expect(readOrganizationAuthorityVersion(target.id)).resolves.toBeNull();
+
+      await caller.organizations.sso.addSsoDomain({
+        organizationId: target.id,
+        domain: 'authority-bump.test',
+      });
+      const afterAdd = await readOrganizationAuthorityVersion(target.id);
+      if (afterAdd === null) throw new Error('expected an organization authority version');
+      expect(afterAdd).toBeGreaterThan(0);
+
+      await caller.organizations.sso.removeSsoDomain({
+        organizationId: target.id,
+        domain: 'authority-bump.test',
+      });
+      await expect(readOrganizationAuthorityVersion(target.id)).resolves.toBeGreaterThan(afterAdd);
+    });
+
     test('releases the recorded domain and lets another organization claim it', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const target = await createSsoOrganization('Cleared Domain Organization', 'cleared.test');

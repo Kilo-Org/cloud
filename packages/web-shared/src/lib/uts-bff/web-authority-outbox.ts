@@ -321,6 +321,52 @@ export async function advanceUserAuthorityVersion(
     );
 }
 /**
+ * Advances one organization's authority version in the writer's transaction, under the same
+ * monotonic rule as the user stream: `greatest(now_ms, previous + 1)`. Every write that can move
+ * an organization's SSO policy answer (its claimed domains, its WorkOS binding, or its parent)
+ * calls this in the same transaction, so a versioned live read can fence the policy snapshot it
+ * returns. The organization stream enqueues nothing and marks no account copy, so the advance is
+ * unconditional: the row must exist before any consumer starts enforcing on it.
+ */
+export async function advanceOrganizationAuthorityVersion(
+  tx: DrizzleTransaction,
+  organizationId: string
+): Promise<number> {
+  const updated = await tx.execute<{ source_version: number }>(sql`
+    INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
+    VALUES ('organization', ${organizationId},
+      floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+    ON CONFLICT (stream, subject) DO UPDATE
+      SET source_version = greatest(v.source_version + 1, excluded.source_version)
+    RETURNING source_version::float8 AS source_version
+  `);
+  return updated.rows[0].source_version;
+}
+
+/**
+ * One subject's stored authority version on one stream, read in the caller's transaction: `0`
+ * when the subject has no row. Unlike {@link readUserAuthorityVersions} this read is not gated
+ * on the authority feed, because a versioned live answer must report the row its own snapshot
+ * holds whether or not the outbox drain is enabled.
+ */
+export async function readAuthoritySourceVersion(
+  tx: DrizzleTransaction,
+  stream: 'user' | 'organization',
+  subject: string
+): Promise<number> {
+  const [row] = await tx
+    .select({ source_version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, stream),
+        eq(uts_web_authority_versions.subject, subject)
+      )
+    );
+  return row?.source_version ?? 0;
+}
+
+/**
  * Whether the subject's authority row is enrolled in an operator-held mutation. Such a row belongs
  * to its prepared hold, so an ordinary authority mutation must not advance or enqueue for it.
  */

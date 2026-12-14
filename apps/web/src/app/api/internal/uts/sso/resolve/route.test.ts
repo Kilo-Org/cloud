@@ -1,6 +1,10 @@
 import { randomUUID } from 'node:crypto';
-import { inArray } from 'drizzle-orm';
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { and, eq, inArray } from 'drizzle-orm';
+import {
+  organization_sso_domains,
+  organizations,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { UtsSsoResolveResponseSchema } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
@@ -122,6 +126,14 @@ beforeEach(() => {
 afterEach(async () => {
   jest.restoreAllMocks();
   if (organizationIds.length > 0) {
+    await db
+      .delete(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'organization'),
+          inArray(uts_web_authority_versions.subject, organizationIds)
+        )
+      );
     // A child's `parent_organization_id` is a RESTRICT reference, so break the links first.
     await db
       .update(organizations)
@@ -185,6 +197,36 @@ function seedWorkosOrganization(input: {
 }
 
 describe('the domain branch', () => {
+  it('carries the exact stored organization authority version, and 0 when no version row exists', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({ name: 'Versioned', domains: [domain] });
+    seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_versioned1' }],
+    });
+
+    const before = await callJson({ kind: 'domain', domain });
+    expect(UtsSsoResolveResponseSchema.parse(before.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      organization_authority_version: 0,
+    });
+
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organizationId,
+      source_version: 424_242,
+    });
+
+    const after = await callJson({ kind: 'domain', domain });
+    expect(UtsSsoResolveResponseSchema.parse(after.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      organization_authority_version: 424_242,
+    });
+  });
+
   it('answers not_found without a provider call when no policy claims the domain', async () => {
     const { status, cache, body } = await callJson({ kind: 'domain', domain: uniqueDomain() });
 
@@ -217,6 +259,7 @@ describe('the domain branch', () => {
       workosConnectionId: null,
       verifiedDomains: [domain],
       enforcement: 'required',
+      organization_authority_version: 0,
     });
     expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(organizationId);
   });
@@ -327,6 +370,7 @@ describe('the organization branch', () => {
       workosConnectionId: 'conn_abc123',
       verifiedDomains: ['acme.example.test'],
       enforcement: 'optional',
+      organization_authority_version: 0,
     });
   });
 
@@ -508,6 +552,7 @@ describe('the connection branch', () => {
       workosConnectionId: fixture.connectionId,
       verifiedDomains: [fixture.domain],
       enforcement: 'required',
+      organization_authority_version: 0,
     });
   });
 

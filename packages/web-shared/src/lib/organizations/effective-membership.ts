@@ -141,12 +141,14 @@ export async function loadEffectiveMembershipRowsWithOrganization(
 
 export async function loadEffectiveMembershipNames(
   userId: string,
-  organizationId?: string
+  organizationId?: string,
+  fromDb: MembershipReader = db
 ): Promise<CallerRoleRowWithName[]> {
   return selectCallerRoleRows(
     userId,
     column => (organizationId === undefined ? sql`true` : eq(column, organizationId)),
-    callerRoleWithNameFields
+    callerRoleWithNameFields,
+    fromDb
   );
 }
 

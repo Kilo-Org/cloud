@@ -2,6 +2,7 @@ import { organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull, or } from 'drizzle-orm';
 import { isUniqueViolation } from '@/lib/db-errors';
+import { advanceOrganizationAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 /**
  * A WorkOS organization cannot be recorded as this Kilo organization's
@@ -27,19 +28,23 @@ export async function linkWorkOsOrganization(
   workOsOrganizationId: string
 ): Promise<void> {
   try {
-    const { rowCount } = await db
-      .update(organizations)
-      .set({ external_org_id: workOsOrganizationId })
-      .where(
-        and(
-          eq(organizations.id, organizationId),
-          isNull(organizations.deleted_at),
-          or(
-            isNull(organizations.external_org_id),
-            eq(organizations.external_org_id, workOsOrganizationId)
+    const { rowCount } = await db.transaction(async tx => {
+      const updated = await tx
+        .update(organizations)
+        .set({ external_org_id: workOsOrganizationId })
+        .where(
+          and(
+            eq(organizations.id, organizationId),
+            isNull(organizations.deleted_at),
+            or(
+              isNull(organizations.external_org_id),
+              eq(organizations.external_org_id, workOsOrganizationId)
+            )
           )
-        )
-      );
+        );
+      if (updated.rowCount === 1) await advanceOrganizationAuthorityVersion(tx, organizationId);
+      return updated;
+    });
     if (rowCount === 1) return;
 
     const [organization] = await db

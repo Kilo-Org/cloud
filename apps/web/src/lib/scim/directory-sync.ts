@@ -14,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
+  advanceOrganizationAuthorityVersion,
   enqueueUserAuthority,
   membershipRemovedEvent,
   primaryEmailAuthorityEvent,
@@ -289,6 +290,7 @@ async function adoptUnboundRoot(
         directory_adopted_at: new Date().toISOString(),
       })
       .where(eq(organizations.id, candidate.id));
+    await advanceOrganizationAuthorityVersion(tx, candidate.id);
     return { id: candidate.id };
   });
 }
@@ -457,18 +459,22 @@ export async function upsertDirectoryOrganization(
   // before binding so a failure in the binding transaction leaves a live row
   // that a replay can adopt.
   const created = await createOrganization(input.name, null, false);
-  const { rowCount } = await db
-    .update(organizations)
-    .set({ external_org_id: input.workOSOrganizationId })
-    .where(
-      and(
-        eq(organizations.id, created.id),
-        liveOrganization,
-        isNull(organizations.parent_organization_id),
-        isNull(organizations.external_org_id),
-        isNull(organizations.directory_id)
-      )
-    );
+  const { rowCount } = await db.transaction(async tx => {
+    const updated = await tx
+      .update(organizations)
+      .set({ external_org_id: input.workOSOrganizationId })
+      .where(
+        and(
+          eq(organizations.id, created.id),
+          liveOrganization,
+          isNull(organizations.parent_organization_id),
+          isNull(organizations.external_org_id),
+          isNull(organizations.directory_id)
+        )
+      );
+    if (updated.rowCount === 1) await advanceOrganizationAuthorityVersion(tx, created.id);
+    return updated;
+  });
   if (rowCount !== 1) throw directoryNotFound(directoryId);
 
   await captureDirectoryDomain(
@@ -614,6 +620,7 @@ async function captureDirectoryDomain(
       organization_id: organizationId,
       domain: capturedDomain,
     });
+    await advanceOrganizationAuthorityVersion(tx, organizationId);
 
     // The same action a human capture writes, with a null actor, which is how
     // this repo records a system-initiated organization change.
@@ -778,6 +785,7 @@ export async function bindDirectorySubOrganization(
       .where(eq(organizations.id, input.organizationId));
     let leftFamily: BindDirectorySubOrganizationResult['leftFamily'] = null;
     if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
+      for (const id of candidateOrganizationIds) await advanceOrganizationAuthorityVersion(tx, id);
       await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(input.organizationId, tx);
       leftFamily = {
         organizationId: input.organizationId,
@@ -2084,6 +2092,7 @@ async function retireDirectoryOrganization(
           ...(isRoot ? { external_org_id: null } : {}),
         })
         .where(eq(organizations.id, organizationId));
+      if (isRoot) await advanceOrganizationAuthorityVersion(tx, organizationId);
     };
 
     // Children first, root last: soft-deleting the root while a group is still

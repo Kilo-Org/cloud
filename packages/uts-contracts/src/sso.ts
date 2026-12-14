@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { WorkosConnectionIdSchema } from './signin';
-import { SsoDomainSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
+import {
+  SourceVersionSchema,
+  SsoDomainSchema,
+  SsoEnforcementSchema,
+  UtsOrganizationNameSchema,
+} from './subjects';
 
 /**
  * The organization SSO authority, read live by Web for UTS (design 5.2, Option 1): the app
@@ -55,7 +60,12 @@ export type UtsSsoResolveRequest = z.output<typeof UtsSsoResolveRequestSchema>;
  * organization or provider fact that does not exist (no SSO policy claims the domain, no WorkOS
  * organization maps the app organization, an inactive connection), which is never an error.
  * `misconfigured` names one fixed reason for a policy or provider state the app refuses to apply.
- * `retry` means the live read failed and the same question may succeed later.
+ * `retry` means the live read failed and the same question may succeed later. No account is
+ * named by this lookup, so the `ok` answer carries no user `authority_version`; its
+ * `organization_authority_version`, when present, is instead the organization-stream authority
+ * version of `appOrganizationId` (the policy source) read in the same Postgres snapshot as the
+ * policy (`0` when that organization has no version row). It fences the Postgres policy facts
+ * only: the WorkOS facts are read live outside that snapshot.
  */
 export const UtsSsoResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
@@ -67,6 +77,7 @@ export const UtsSsoResolveResponseSchema = z.discriminatedUnion('outcome', [
     workosConnectionId: WorkosConnectionIdSchema.nullable(),
     verifiedDomains: z.array(SsoDomainSchema).max(UTS_SSO_MAX_VERIFIED_DOMAINS),
     enforcement: SsoEnforcementSchema,
+    organization_authority_version: SourceVersionSchema.optional(),
   }),
   z.strictObject({ outcome: z.literal('not_found') }),
   z.strictObject({ outcome: z.literal('misconfigured'), reason: UtsSsoMisconfiguredReasonSchema }),

@@ -96,6 +96,28 @@ describe('the organizations list contract', () => {
     expect(UtsOrgsListResponseSchema.parse({ outcome: 'retry' })).toEqual({ outcome: 'retry' });
   });
 
+  it('carries the account authority version on an ok answer and refuses an invalid one', () => {
+    expect(
+      UtsOrgsListResponseSchema.parse({ outcome: 'ok', organizations: [], authority_version: 0 })
+    ).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
+    expect(
+      UtsOrgsListResponseSchema.parse({
+        outcome: 'ok',
+        organizations: [item],
+        authority_version: 1_700_000_000_000,
+      })
+    ).toMatchObject({ authority_version: 1_700_000_000_000 });
+    for (const authority_version of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '7']) {
+      expect(
+        UtsOrgsListResponseSchema.safeParse({ outcome: 'ok', organizations: [], authority_version })
+          .success
+      ).toBe(false);
+    }
+    expect(
+      UtsOrgsListResponseSchema.safeParse({ outcome: 'not_found', authority_version: 0 }).success
+    ).toBe(false);
+  });
+
   it('refuses an unknown outcome and a list over the limit', () => {
     expect(UtsOrgsListResponseSchema.safeParse({ outcome: 'empty' }).success).toBe(false);
     expect(

@@ -405,7 +405,7 @@ describe('AccountCredentialsCard create panel', () => {
       container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')
     ).find(input => input.closest('label')?.textContent?.includes(labelText));
     if (!checkbox) throw new Error(`checkbox not found: ${labelText}`);
-    act(() => reactProps(checkbox).onChange?.({ target: { checked: !checkbox.checked } }));
+    act(() => reactProps(checkbox).onChange?.({ target: { value: checkbox.value } }));
   }
 
   async function submit(container: HTMLElement, value = 'CI') {

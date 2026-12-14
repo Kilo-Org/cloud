@@ -603,6 +603,33 @@ ORDER BY r.rolname;
           RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I holds %s directly on schema %I; run: REVOKE %s ON SCHEMA %I FROM %I',
             v_readonly, v_priv, v_schema, v_priv, v_schema, v_readonly);
+        ELSIF v_schema = 'pgsodium'
+          AND v_priv = 'USAGE'
+          AND NOT pg_catalog.has_schema_privilege(v_oid, 'pgsodium', 'CREATE') THEN
+          -- Match setup-internal-read-proxy.sql: Supabase's managed `pgsodium` grants PUBLIC
+          -- USAGE (never CREATE) with zero relation/sequence privileges and 8 pinned helpers
+          -- checked below.
+          SELECT count(*) INTO v_count
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'pgsodium'
+            AND (
+              (c.relkind = 'S' AND (
+                pg_catalog.has_sequence_privilege(v_oid, c.oid, 'USAGE')
+                OR pg_catalog.has_sequence_privilege(v_oid, c.oid, 'SELECT')
+                OR pg_catalog.has_sequence_privilege(v_oid, c.oid, 'UPDATE')
+              ))
+              OR (c.relkind IN ('r', 'p', 'v', 'm', 'f') AND (
+                pg_catalog.has_table_privilege(v_oid, c.oid, 'SELECT')
+                OR pg_catalog.has_table_privilege(v_oid, c.oid, 'INSERT')
+                OR pg_catalog.has_table_privilege(v_oid, c.oid, 'UPDATE')
+                OR pg_catalog.has_table_privilege(v_oid, c.oid, 'DELETE')
+                OR pg_catalog.has_any_column_privilege(v_oid, c.oid, 'SELECT,INSERT,UPDATE,REFERENCES')
+              ))
+            );
+          IF v_count <> 0 THEN
+            RAISE EXCEPTION 'reporting role % holds relation or sequence privileges in schema pgsodium', v_readonly;
+          END IF;
         ELSE
           RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I has %s on schema %I inherited from PUBLIC (a platform or managed extension such as pg_net). Do not revoke it from PUBLIC: a PUBLIC grant applies to every role, so revoking it affects every consumer, and it may fail on a platform-owned schema. The ACL source is PUBLIC; fail closed here and escalate to the platform owner to remove the PUBLIC grant on this schema (or confirm the extension can be disabled).',
@@ -633,6 +660,20 @@ ORDER BY r.rolname;
           RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I holds EXECUTE directly on SECURITY DEFINER routine %s; run: REVOKE EXECUTE ON ROUTINE %s FROM %I',
             v_readonly, v_relname, v_relname, v_readonly);
+        ELSIF v_rel::regprocedure::text IN (
+          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
+          'pgsodium.disable_security_label_trigger()',
+          'pgsodium.enable_security_label_trigger()',
+          'pgsodium.get_key_by_id(uuid)',
+          'pgsodium.get_key_by_name(text)',
+          'pgsodium.get_named_keys(text)',
+          'pgsodium.mask_role(regrole,text,text)',
+          'pgsodium.update_mask(oid,boolean)'
+        ) THEN
+          CONTINUE;
+        ELSIF v_rel::regprocedure::text = 'repack.repack_trigger()'
+          AND NOT pg_catalog.has_schema_privilege(v_oid, 'repack', 'USAGE') THEN
+          CONTINUE;
         ELSE
           RAISE EXCEPTION '%', pg_catalog.format(
             'reporting role %I can execute SECURITY DEFINER routine %s through the default PUBLIC EXECUTE (a platform or managed extension). Do not revoke it from PUBLIC: a PUBLIC grant applies to every role, so revoking it affects every consumer, and it may fail on a platform-owned routine. The ACL source is PUBLIC; fail closed here and escalate to the platform owner to remove the PUBLIC grant on this routine (or confirm the extension can be disabled).',

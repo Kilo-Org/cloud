@@ -77,8 +77,10 @@ test('an authorized run uses the separate routing lock and reports failed builds
     built: ['2026-12-14T10:00:00.000Z'],
     failed: ['2026-12-14T09:00:00.000Z'],
     overBudget: [],
-    remaining: 3,
+    deferred: ['2026-12-14T08:00:00.000Z'],
+    remaining: 2,
     withoutTaskCoverage: ['2026-12-14T10:00:00.000Z'],
+    retryStateAvailable: true,
   };
   jest.mocked(buildScheduledAutoRoutingUsageHours).mockResolvedValue(summary);
 
@@ -93,7 +95,8 @@ test('an authorized run uses the separate routing lock and reports failed builds
     built: 1,
     failed: summary.failed,
     overBudget: [],
-    remaining: 3,
+    deferred: 1,
+    remaining: 2,
     hoursWithoutTaskCoverage: 1,
     success: false,
   });

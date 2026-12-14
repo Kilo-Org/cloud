@@ -1,4 +1,10 @@
-import { type Href, usePathname, useRootNavigationState, useRouter } from 'expo-router';
+import {
+  type Href,
+  useNavigationContainerRef,
+  usePathname,
+  useRootNavigationState,
+  useRouter,
+} from 'expo-router';
 import { useEffect, useRef } from 'react';
 
 import {
@@ -28,12 +34,18 @@ export function SharePayloadNavigator(): null {
   const router = useRouter();
   const pathname = usePathname();
   const rootState = useRootNavigationState();
+  const navigationRef = useNavigationContainerRef();
   const navigationReady = useRootNavigationReady();
   const pathnameRef = useRef(pathname);
   pathnameRef.current = pathname;
 
   useEffect(() => {
-    if (!navigationReady) {
+    // `navigationReady` is a state boolean: it can still read true in the
+    // commit where the container detached, because its effect only schedules
+    // `setReady(false)` for the next render. Re-read the container's own
+    // ready bit before consuming a pending share, or `setParams`/`push`
+    // asserts "Attempted to navigate before mounting the Root Layout".
+    if (!navigationReady || !navigationRef.isReady()) {
       return;
     }
     if (navigationContainsShareGate(rootState)) {
@@ -46,7 +58,7 @@ export function SharePayloadNavigator(): null {
     }
 
     deliver(pending, router, pathnameRef.current);
-  }, [navigationReady, rootState, router]);
+  }, [navigationReady, navigationRef, rootState, router]);
 
   return null;
 }

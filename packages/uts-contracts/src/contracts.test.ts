@@ -89,6 +89,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  UTS_FEED_WIDGET_SCOPE,
   withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
@@ -700,6 +701,63 @@ describe('revocation feed shapes', () => {
     ).toThrow();
   });
 
+  it('forwards a provided STS token as trailing auth and keeps tokenless calls byte-identical', async () => {
+    const signal = new AbortController().signal;
+    const bytes = new TextEncoder().encode('{}');
+    const calls: unknown[][] = [];
+    const binding: FeedReaderBinding = {
+      head: async (...args: unknown[]) => {
+        calls.push(['head', ...args]);
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async (...args: unknown[]) => {
+        calls.push(['list', ...args]);
+        return { status: 'ok', list: bytes };
+      },
+      bootstrap: async (...args: unknown[]) => {
+        calls.push(['bootstrap', ...args]);
+        return {
+          status: 'ok',
+          jwks: { keys: [] },
+          keyAges: { newest: 1, oldest: 2 },
+          head: 'a.b.c',
+          list: bytes,
+        };
+      },
+      jwks: async (...args: unknown[]) => {
+        calls.push(['jwks', ...args]);
+        return { status: 'ok', jwks: { keys: [] }, keyAges: { newest: 1, oldest: 2 } };
+      },
+    };
+    const authed = feedReaderSources(binding, async () => 'sts-token-1');
+    await authed.feed.head(signal);
+    await authed.feed.head(signal, 'held-hash');
+    await authed.feed.list('some-hash', signal);
+    await authed.bootstrap(signal);
+    await authed.jwks(signal);
+    expect(calls).toEqual([
+      ['head', undefined, 'sts-token-1'],
+      ['head', { heldListHash: 'held-hash' }, 'sts-token-1'],
+      ['list', 'some-hash', 'sts-token-1'],
+      ['bootstrap', { incompleteSigners: true }, 'sts-token-1'],
+      ['jwks', { incompleteSigners: true }, 'sts-token-1'],
+    ]);
+    calls.length = 0;
+    // No provider, and a provider resolving undefined, both keep the legacy argument lists.
+    const legacy = feedReaderSources(binding);
+    await legacy.feed.head(signal);
+    await legacy.feed.list('some-hash', signal);
+    const undef = feedReaderSources(binding, async () => undefined);
+    await undef.feed.head(signal);
+    await undef.jwks(signal);
+    expect(calls).toEqual([
+      ['head'],
+      ['list', 'some-hash'],
+      ['head'],
+      ['jwks', { incompleteSigners: true }],
+    ]);
+  });
+
   it('disposes a result its schema refuses exactly once', async () => {
     const dispose: unknown = Reflect.get(Symbol, 'dispose');
     if (typeof dispose !== 'symbol') throw new Error('this runtime has no Symbol.dispose');
@@ -989,6 +1047,7 @@ describe('revocation feed shapes', () => {
   it('name the STS audience, scope and admitted workloads of the HTTPS feed', () => {
     expect(UTS_FEED_AUDIENCE).toBe('uts-feed');
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
+    expect(UTS_FEED_WIDGET_SCOPE).toBe('uts-feed:widget-revocations.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
       production: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],

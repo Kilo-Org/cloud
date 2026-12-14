@@ -7,6 +7,8 @@ import type {
 } from '@kilocode/uts-contracts';
 import {
   FeedListHashSchema,
+  UTS_FEED_READ_SCOPE,
+  UTS_FEED_WIDGET_SCOPE,
   WidgetGrantRevocationsSchema,
   WidgetGrantStatusOptionsSchema,
   WidgetGrantStatusSidsSchema,
@@ -15,6 +17,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { serveBootstrap } from './bootstrap';
 import { readConfig, type Env } from './env';
+import { verifyFeedToken } from './https-auth';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import { FEED_RETRY_AFTER_SECONDS, inlineHeldListBytes, serveHead, serveList } from './revocation';
 import { timedRpcCall } from './rpc';
@@ -131,6 +134,10 @@ function askedHeldListHash(options: unknown): string | undefined {
   return HeldListHashOptionsSchema.safeParse(options).data?.heldListHash;
 }
 
+const AuthTokenSchema = z.string().min(1).max(8192);
+
+type ReaderGate = { status: 'admitted' } | { status: 'refused' } | { status: 'unavailable' };
+
 /**
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
  * (`UTS_FEED_READER_ENTRYPOINT`), the transport of `feedReaderSources` in
@@ -176,13 +183,47 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     return false;
   }
 
-  async jwks(options?: unknown): Promise<FeedReaderJwks> {
-    if (!this.#admitted('jwks')) return { status: 'refused' };
+  /**
+   * Dual-accept gate (expand window): the legacy `ctx.props.caller` admission always runs.
+   * No `auth` keeps that path unchanged and counts the legacy use; a presented `auth` must
+   * additionally verify as an STS token for `requiredScope` whose workload is byte-identical
+   * to `ctx.props.caller`, so a token can never widen or impersonate the binding's caller.
+   */
+  async #gate(method: string, requiredScope: string, auth: unknown): Promise<ReaderGate> {
+    if (!this.#admitted(method)) return { status: 'refused' };
+    if (auth === undefined) {
+      console.log(
+        JSON.stringify({
+          event: 'uts_feed.reader.legacy_tokenless',
+          method,
+          caller: this.#caller(),
+        })
+      );
+      return { status: 'admitted' };
+    }
+    const parsed = AuthTokenSchema.safeParse(auth);
+    if (!parsed.success) return { status: 'refused' };
+    const verified = await verifyFeedToken(
+      parsed.data,
+      readConfig(this.env),
+      this.ctx,
+      requiredScope
+    );
+    if (!verified.ok) return { status: verified.kind };
+    return verified.workload === this.#caller() ? { status: 'admitted' } : { status: 'refused' };
+  }
+
+  async jwks(options?: unknown, auth?: unknown): Promise<FeedReaderJwks> {
+    const gate = await this.#gate('jwks', UTS_FEED_READ_SCOPE, auth);
+    if (gate.status === 'refused') return { status: 'refused' };
+    if (gate.status === 'unavailable') return UNAVAILABLE;
     return await readerJwks(this.env, this.ctx, askedForIncompleteSigners(options));
   }
 
-  async head(options?: unknown): Promise<FeedReaderHead> {
-    if (!this.#admitted('head')) return { status: 'refused' };
+  async head(options?: unknown, auth?: unknown): Promise<FeedReaderHead> {
+    const gate = await this.#gate('head', UTS_FEED_READ_SCOPE, auth);
+    if (gate.status === 'refused') return { status: 'refused' };
+    if (gate.status === 'unavailable') return UNAVAILABLE;
     const config = readConfig(this.env);
     const read = await serveHead(this.env.UTS_FEED_READS, config, this.ctx, undefined, {
       owner: this.#caller(),
@@ -198,8 +239,10 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       : { status: 'ok', head: read.head, list };
   }
 
-  async list(listHash: unknown): Promise<FeedReaderList> {
-    if (!this.#admitted('list')) return { status: 'refused' };
+  async list(listHash: unknown, auth?: unknown): Promise<FeedReaderList> {
+    const gate = await this.#gate('list', UTS_FEED_READ_SCOPE, auth);
+    if (gate.status === 'refused') return { status: 'refused' };
+    if (gate.status === 'unavailable') return UNAVAILABLE;
     const read = await serveList(
       this.env.UTS_FEED_READS,
       readConfig(this.env),
@@ -212,8 +255,10 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
   }
 
-  async widgetRevocations(sids: unknown, options?: unknown): Promise<unknown> {
-    if (!this.#admitted('widgetRevocations')) return { status: 'refused' };
+  async widgetRevocations(sids: unknown, options?: unknown, auth?: unknown): Promise<unknown> {
+    const gate = await this.#gate('widgetRevocations', UTS_FEED_WIDGET_SCOPE, auth);
+    if (gate.status === 'refused') return { status: 'refused' };
+    if (gate.status === 'unavailable') return UNAVAILABLE;
     const parsed = WidgetGrantStatusSidsSchema.safeParse(sids);
     if (!parsed.success) return { status: 'refused' };
     const binding = this.env.UTS_WIDGET_GRANTS;
@@ -233,8 +278,10 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       : timed.data;
   }
 
-  async bootstrap(options?: unknown): Promise<FeedReaderBootstrap> {
-    if (!this.#admitted('bootstrap')) return { status: 'refused' };
+  async bootstrap(options?: unknown, auth?: unknown): Promise<FeedReaderBootstrap> {
+    const gate = await this.#gate('bootstrap', UTS_FEED_READ_SCOPE, auth);
+    if (gate.status === 'refused') return { status: 'refused' };
+    if (gate.status === 'unavailable') return UNAVAILABLE;
     const withIncompleteSigners = askedForIncompleteSigners(options);
     const read = await serveBootstrap(
       this.env,

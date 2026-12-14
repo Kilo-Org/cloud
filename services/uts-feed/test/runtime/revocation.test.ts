@@ -8,6 +8,8 @@ import {
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_FEED_READ_SCOPE,
+  UTS_FEED_WIDGET_SCOPE,
   UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
   type FeedReaderBinding,
@@ -702,6 +704,24 @@ describe('routes', () => {
   });
 });
 
+/** A `FeedReader` for `caller` whose STS issuer is the stand-in in `./sts`. */
+function stsReader(
+  caller: string,
+  id: string,
+  widgetStatus?: (sids: readonly string[], options?: { held?: boolean }) => Promise<unknown>
+) {
+  const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+  const reader = new FeedReader(ctx, {
+    UTS_ENVIRONMENT: 'development',
+    STS_URL: TEST_STS_ISSUER,
+    UTS_MINT: { signerKeys: async () => null },
+    UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+    ...(widgetStatus === undefined ? {} : { UTS_WIDGET_GRANTS: { status: widgetStatus } }),
+    CF_VERSION_METADATA: { ...VERSION, id },
+  });
+  return { ctx, reader };
+}
+
 describe('FeedReader entrypoint', () => {
   const allowed = [
     'cloud-agent-next',
@@ -964,6 +984,66 @@ describe('FeedReader entrypoint', () => {
     }
     expect(signerKeys).not.toHaveBeenCalled();
     expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('admits a valid STS token whose workload matches the caller, per required scope', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    const status = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+    const { ctx, reader } = stsReader('notifications', 'reader-sts-valid', status);
+    const readToken = await stsToken({ workload: 'notifications', scope: UTS_FEED_READ_SCOPE });
+    expect(await reader.head(undefined, readToken)).toMatchObject({ status: 'ok' });
+    const widgetToken = await stsToken({
+      workload: 'notifications',
+      scope: UTS_FEED_WIDGET_SCOPE,
+    });
+    expect(
+      await reader.widgetRevocations(
+        ['00000000-0000-4000-8000-000000000001'],
+        undefined,
+        widgetToken
+      )
+    ).toEqual({ status: 'ok', revoked: [] });
+    expect(status).toHaveBeenCalledOnce();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('refuses a valid STS token whose workload differs from props.caller', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const { ctx, reader } = stsReader('notifications', 'reader-sts-mismatch');
+    const token = await stsToken({ workload: 'web', scope: UTS_FEED_READ_SCOPE });
+    expect(await reader.head(undefined, token)).toEqual({ status: 'refused' });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('refuses widgetRevocations for a token missing the widget scope', async () => {
+    resetFeedVerifier();
+    await serveStsKeySet();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const status = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+    const { ctx, reader } = stsReader('notifications', 'reader-sts-widget-scope', status);
+    const token = await stsToken({ workload: 'notifications', scope: UTS_FEED_READ_SCOPE });
+    expect(
+      await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'], undefined, token)
+    ).toEqual({ status: 'refused' });
+    expect(status).not.toHaveBeenCalled();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('still admits an omitted auth (dual-accept) and counts the legacy tokenless path', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const { ctx, reader } = stsReader('notifications', 'reader-sts-legacy');
+    expect(await reader.head()).toMatchObject({ status: 'ok' });
+    expect(log).toHaveBeenCalledWith(
+      JSON.stringify({
+        event: 'uts_feed.reader.legacy_tokenless',
+        method: 'head',
+        caller: 'notifications',
+      })
+    );
     await waitOnExecutionContext(ctx);
   });
 

@@ -58,6 +58,7 @@ export const UTS_BOOTSTRAP_PATH = '/revocation/bootstrap';
  */
 export const UTS_FEED_AUDIENCE = 'uts-feed';
 export const UTS_FEED_READ_SCOPE = 'uts-feed:revocation.read';
+export const UTS_FEED_WIDGET_SCOPE = 'uts-feed:widget-revocations.read';
 
 /**
  * The STS workloads whose tokens the HTTPS feed admits, per environment: the web app (`web`, the
@@ -285,23 +286,27 @@ export type WidgetGrantReadsBinding = {
 
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */
 export type FeedReaderBinding = {
-  head(options?: FeedReaderHeadOptions): Promise<unknown>;
-  list(listHash: string): Promise<unknown>;
+  head(options?: FeedReaderHeadOptions, auth?: string): Promise<unknown>;
+  list(listHash: string, auth?: string): Promise<unknown>;
   /**
    * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
    * answer for. A reader asks for it only when it treats such a key as unavailable (503): a feed
    * Worker of an earlier release parses the answer strictly and would refuse a field it does not
    * know, so the default answer never carries it.
    */
-  bootstrap(options?: { incompleteSigners?: boolean }): Promise<unknown>;
+  bootstrap(options?: { incompleteSigners?: boolean }, auth?: string): Promise<unknown>;
   /** `options.incompleteSigners` as for `bootstrap`. */
-  jwks(options?: { incompleteSigners?: boolean }): Promise<unknown>;
+  jwks(options?: { incompleteSigners?: boolean }, auth?: string): Promise<unknown>;
   /**
    * Which of these widget grants the identity store no longer holds as active. It reads the
    * grant rows, not the shared revocation feed, so a long-lived widget needs no feed entry.
    * `options.held` also names the live grants a prepared authority hold masks.
    */
-  widgetRevocations?(sids: readonly string[], options?: { held?: boolean }): Promise<unknown>;
+  widgetRevocations?(
+    sids: readonly string[],
+    options?: { held?: boolean },
+    auth?: string
+  ): Promise<unknown>;
 };
 
 /**
@@ -516,17 +521,30 @@ function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
  * `createVerifier` shares one UTS trust cache instead of one per call site. A binding is a
  * Worker's own service binding, stable for the isolate's lifetime.
  */
-const readerSources = new WeakMap<FeedReaderBinding, UtsFeedSources & { jwks: JwksSourcePort }>();
+type ReaderSources = UtsFeedSources & { jwks: JwksSourcePort };
+const NO_AUTH: unique symbol = Symbol('feedReaderSources.noAuth');
+const readerSources = new WeakMap<FeedReaderBinding, Map<object | typeof NO_AUTH, ReaderSources>>();
 
 /**
  * The feed, bootstrap and key-set ports over a `FeedReader` service binding, for Worker
- * verifiers.
+ * verifiers. `auth`, when given, supplies a raw STS bearer token per call as the trailing
+ * `auth` argument; when omitted (or it resolves `undefined`) every binding call is
+ * byte-identical to the legacy tokenless call.
  */
 export function feedReaderSources(
-  binding: FeedReaderBinding
-): UtsFeedSources & { jwks: JwksSourcePort } {
-  const cached = readerSources.get(binding);
+  binding: FeedReaderBinding,
+  auth?: () => Promise<string | undefined>
+): ReaderSources {
+  const cacheKey: object | typeof NO_AUTH = auth ?? NO_AUTH;
+  let byAuth = readerSources.get(binding);
+  if (byAuth === undefined) {
+    byAuth = new Map();
+    readerSources.set(binding, byAuth);
+  }
+  const cached = byAuth.get(cacheKey);
   if (cached !== undefined) return cached;
+  const token = async (): Promise<string | undefined> =>
+    auth === undefined ? undefined : await auth();
   async function head(signal: AbortSignal): Promise<string>;
   async function head(
     signal: AbortSignal,
@@ -536,8 +554,14 @@ export function feedReaderSources(
     // Ask for the changed list inline only when the caller holds a list: a feed Worker of
     // an earlier release ignores the argument and answers head-only, which the schema
     // above accepts exactly as before. Unasked, the answer is the legacy head string.
+    const authToken = await token();
     const read = await rpcCall(
-      () => (heldListHash === undefined ? binding.head() : binding.head({ heldListHash })),
+      () =>
+        authToken === undefined
+          ? heldListHash === undefined
+            ? binding.head()
+            : binding.head({ heldListHash })
+          : binding.head(heldListHash === undefined ? undefined : { heldListHash }, authToken),
       FeedReaderHeadSchema,
       signal
     );
@@ -546,18 +570,28 @@ export function feedReaderSources(
       ? read.head
       : { head: read.head, list: copyBytes(read.list) };
   }
-  const sources: UtsFeedSources & { jwks: JwksSourcePort } = {
+  const sources: ReaderSources = {
     feed: {
       head,
       async list(listHash, signal) {
-        const read = await rpcCall(() => binding.list(listHash), FeedReaderListSchema, signal);
+        const authToken = await token();
+        const read = await rpcCall(
+          () =>
+            authToken === undefined ? binding.list(listHash) : binding.list(listHash, authToken),
+          FeedReaderListSchema,
+          signal
+        );
         if (read.status !== 'ok') throw new Error(`feed list ${read.status}`);
         return copyBytes(read.list);
       },
     },
     async bootstrap(signal) {
+      const authToken = await token();
       const read = await rpcCall(
-        () => binding.bootstrap({ incompleteSigners: true }),
+        () =>
+          authToken === undefined
+            ? binding.bootstrap({ incompleteSigners: true })
+            : binding.bootstrap({ incompleteSigners: true }, authToken),
         FeedReaderBootstrapSchema,
         signal
       );
@@ -573,8 +607,12 @@ export function feedReaderSources(
       };
     },
     async jwks(signal) {
+      const authToken = await token();
       const read = await rpcCall(
-        () => binding.jwks({ incompleteSigners: true }),
+        () =>
+          authToken === undefined
+            ? binding.jwks({ incompleteSigners: true })
+            : binding.jwks({ incompleteSigners: true }, authToken),
         FeedReaderJwksSchema,
         signal
       );
@@ -589,7 +627,7 @@ export function feedReaderSources(
       };
     },
   };
-  readerSources.set(binding, sources);
+  byAuth.set(cacheKey, sources);
   return sources;
 }
 

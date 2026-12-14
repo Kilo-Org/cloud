@@ -45,8 +45,10 @@ import { BotKeyRecordSchema, type BotKeyConfig, type BotKeyRecord } from './bot-
 import {
   createCredentialResolver,
   createPatResolver,
+  patRecordScopes,
   type CredentialResolver,
   type PatConfig,
+  type PatLookup,
   type PatRecord,
   type PatRequest,
   type PatResolver,
@@ -211,6 +213,8 @@ export type Route = {
 export type VerifyContext<RequireAddress extends boolean = true> = {
   /** The request's own `waitUntil`; background refreshes this request starts run under it. */
   waitUntil: WaitUntil;
+  /** Optional per-request PAT lookup override so a shared isolate verifier never shares mutable request bindings. */
+  patLookup?: PatLookup;
 } & (RequireAddress extends true
   ? { clientAddress: string | null }
   : { clientAddress?: string | null });
@@ -225,7 +229,14 @@ export type Caller =
       sessionId: string | null;
       actor: Actor | null;
     }
-  | { kind: 'pat'; subject: string; patId: string; org: string | null }
+  | {
+      kind: 'pat';
+      subject: string;
+      patId: string;
+      org: string | null;
+      scopes: readonly string[];
+      ssoOrg: string | null;
+    }
   | { kind: 'bot_key'; botKeyId: string; org: string };
 
 export type VerifySuccess =
@@ -867,18 +878,33 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       return failures.invalidToken(credential.kind === 'pat' ? 'pat_expired' : 'bot_key_expired');
     }
 
-    if (credential.record.audience !== audience)
-      return failures.insufficientScope('audience', route.scope);
-    const entry = issuer.scopeRegistry(audience, credential.record.scope);
-    if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
-    if (!entry.patEligible) {
-      return failures.insufficientScope(
-        credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
-        route.scope
-      );
+    let entry: UtsScopeEntry | null;
+    if (credential.kind === 'pat' && credential.record.scopes !== undefined) {
+      const prefix = `${audience}:`;
+      const audienceScopes = credential.record.scopes.filter((s: string) => s.startsWith(prefix));
+      if (audienceScopes.length === 0) {
+        return failures.insufficientScope('audience', route.scope);
+      }
+      if (!audienceScopes.includes(route.scope)) {
+        return failures.insufficientScope('scope_mismatch', route.scope);
+      }
+      entry = issuer.scopeRegistry(audience, route.scope);
+      if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+      if (!entry.patEligible) return failures.insufficientScope('pat_not_eligible', route.scope);
+    } else {
+      if (credential.record.audience !== audience)
+        return failures.insufficientScope('audience', route.scope);
+      entry = issuer.scopeRegistry(audience, credential.record.scope);
+      if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+      if (!entry.patEligible) {
+        return failures.insufficientScope(
+          credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
+          route.scope
+        );
+      }
+      if (credential.record.scope !== route.scope)
+        return failures.insufficientScope('scope_mismatch', route.scope);
     }
-    if (credential.record.scope !== route.scope)
-      return failures.insufficientScope('scope_mismatch', route.scope);
     if (!orgMatches(route, credential.record.org)) return failures.orgMismatch();
     // A PAT or bot key names no session, so a session-bound route or scope refuses it.
     if (route.requiresSession === true || entry.requiresSession) {
@@ -904,7 +930,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('pat_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest = {
+      clientAddress,
+      waitUntil: ctx.waitUntil,
+      scope,
+      ...(ctx.patLookup === undefined ? {} : { lookup: ctx.patLookup }),
+    };
     // The hash and the shared-cache read run alongside the key-set and feed reads.
     const prepared = hashPat(parsed.pat).then(hash => ({
       hash,
@@ -941,7 +972,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       credential: 'pat',
       issuerKind: 'uts',
       pat: record,
-      caller: { kind: 'pat', subject: record.subject, patId: record.patId, org: record.org },
+      caller: {
+        kind: 'pat',
+        subject: record.subject,
+        patId: record.patId,
+        org: record.org,
+        scopes: patRecordScopes(record),
+        ssoOrg: record.ssoOrg ?? null,
+      },
     };
   }
 
@@ -962,7 +1000,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('bot_key_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest<BotKeyRecord> = { clientAddress, waitUntil: ctx.waitUntil, scope };
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const loadFailure = await loadUtsIssuer(issuer, scope);

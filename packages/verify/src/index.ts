@@ -81,6 +81,7 @@ export {
   PAT_RETRY_MS,
   PAT_SHARED_CACHE_TIMEOUT_MS,
   PatRecordSchema,
+  patRecordScopes,
   type PatCacheKey,
   type PatCacheKeys,
   type PatConfig,

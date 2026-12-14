@@ -7,10 +7,12 @@ import {
   organization_sso_domains,
   organizations,
 } from '@kilocode/db/schema';
+import { patSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   admitsInteractiveOrganizationCredential,
   findEffectiveOrganizationSsoStatus,
   readInteractiveOrganizationAccess,
+  readOrganizationCredentialAccess,
 } from '../../src/organization-sso';
 
 let client: DrizzleClient;
@@ -513,5 +515,75 @@ describe('readInteractiveOrganizationAccess', () => {
         amr: ['sso'],
       })
     ).resolves.toBe('not_member');
+  });
+});
+
+describe('readOrganizationCredentialAccess (PAT provenance)', () => {
+  it('admits an org-bound PAT with matching WorkOS SSO provenance and refuses pre-SSO or rotated PATs', async () => {
+    const kiloUserId = await insertUser();
+    const parent = await createOrganization(
+      { name: 'PAT SSO Parent', external_org_id: 'org_pat_parent_w1' },
+      [domain()]
+    );
+    const child = await createOrganization({
+      name: 'PAT SSO Child',
+      parent_organization_id: parent.id,
+    });
+    await insertMembership(parent.id, kiloUserId, 'owner');
+
+    await expect(
+      readOrganizationCredentialAccess(client.db, {
+        kiloUserId,
+        organizationId: child.id,
+        proof: patSsoProof({
+          tokenOrganizationId: child.id,
+          workosOrganizationId: 'org_pat_parent_w1',
+        }),
+      })
+    ).resolves.toBe('admitted');
+
+    await expect(
+      readOrganizationCredentialAccess(client.db, {
+        kiloUserId,
+        organizationId: child.id,
+        proof: patSsoProof({ tokenOrganizationId: child.id, workosOrganizationId: null }),
+      })
+    ).resolves.toBe('sso_required');
+
+    await expect(
+      readOrganizationCredentialAccess(client.db, {
+        kiloUserId,
+        organizationId: child.id,
+        proof: patSsoProof({
+          tokenOrganizationId: child.id,
+          workosOrganizationId: 'org_pat_rotated_w2',
+        }),
+      })
+    ).resolves.toBe('sso_required');
+
+    await expect(
+      readOrganizationCredentialAccess(client.db, {
+        kiloUserId,
+        organizationId: child.id,
+        proof: patSsoProof({
+          tokenOrganizationId: null,
+          workosOrganizationId: 'org_pat_parent_w1',
+        }),
+      })
+    ).resolves.toBe('sso_required');
+  });
+
+  it('admits an org-bound PAT without SSO provenance on an organization that does not require SSO', async () => {
+    const kiloUserId = await insertUser();
+    const organization = await createOrganization({ name: 'PAT Non-SSO Org' });
+    await insertMembership(organization.id, kiloUserId, 'member');
+
+    await expect(
+      readOrganizationCredentialAccess(client.db, {
+        kiloUserId,
+        organizationId: organization.id,
+        proof: patSsoProof({ tokenOrganizationId: organization.id, workosOrganizationId: null }),
+      })
+    ).resolves.toBe('admitted');
   });
 });

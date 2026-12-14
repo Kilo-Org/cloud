@@ -49,6 +49,12 @@ import {
 } from './ci';
 import { InternalBotAccountInputSchema } from './bot-token';
 import {
+  PatSummarySchema,
+  UtsPatLookupResultSchema,
+  UtsPatRecordSchema,
+  utsPatRecordScopes,
+} from './account';
+import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
@@ -2009,5 +2015,54 @@ describe('client vs server UTS access-token claim schemas', () => {
       workflow_root: '00000000-0000-4000-8000-000000000003',
     };
     expect(UtsClientAccessTokenClaimsSchema.safeParse(invalidWorkflowRoot).success).toBe(false);
+  });
+
+  it('tolerates both legacy single-scope PAT records and expanded multi-scope + ssoOrg PAT records', () => {
+    const legacy = {
+      patId: '00000000-0000-4000-8000-000000000010',
+      subject: 'user-1',
+      audience: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sandboxes.v1.use',
+      org: '00000000-0000-4000-8000-000000000020',
+      expiresAt: 1_900_000_000,
+    };
+    const parsedLegacy = UtsPatRecordSchema.parse(legacy);
+    expect(utsPatRecordScopes(parsedLegacy)).toEqual(['cloud-agent-next:sandboxes.v1.use']);
+    expect(parsedLegacy.ssoOrg).toBeUndefined();
+
+    const expanded = {
+      ...legacy,
+      scopes: ['cloud-agent-next:sandboxes.v1.use', 'cloud-agent-next:sandboxes.v1.config'],
+      ssoOrg: 'org_workos_123',
+    };
+    const parsedExpanded = UtsPatRecordSchema.parse(expanded);
+    expect(utsPatRecordScopes(parsedExpanded)).toEqual([
+      'cloud-agent-next:sandboxes.v1.use',
+      'cloud-agent-next:sandboxes.v1.config',
+    ]);
+    expect(parsedExpanded.ssoOrg).toBe('org_workos_123');
+    expect(
+      UtsPatLookupResultSchema.safeParse({ status: 'found', record: parsedExpanded }).success
+    ).toBe(true);
+    expect(UtsPatRecordSchema.safeParse({ ...legacy, scopes: [] }).success).toBe(false);
+    expect(UtsPatRecordSchema.safeParse({ ...legacy, unknownField: true }).success).toBe(false);
+
+    const summary = {
+      id: '00000000-0000-4000-8000-000000000010',
+      name: 'ci-token',
+      audience: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      scopes: ['kilo-gateway:inference', 'cloud-agent-next:sandboxes.v1.use'],
+      org: '00000000-0000-4000-8000-000000000020',
+      sso_org: 'org_workos_123',
+      last_four: 'abcd',
+      created_at: '2026-12-14T00:00:00Z',
+      expires_at: '2027-03-14T00:00:00Z',
+      last_used_at: null,
+    };
+    expect(PatSummarySchema.safeParse(summary).success).toBe(true);
+    expect(PatSummarySchema.safeParse({ ...summary, sso_org: null }).success).toBe(true);
+    const { sso_org: _omitted, ...legacySummary } = summary;
+    expect(PatSummarySchema.safeParse(legacySummary).success).toBe(true);
   });
 });

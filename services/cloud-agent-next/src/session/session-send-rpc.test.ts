@@ -1,8 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
-import type { SessionStubEnv } from '../sandbox-session/session-stub.js';
 import { createDOReplayBudget } from '../utils/do-replay-budget.js';
-import { sendSessionDO, UNCONFIRMED_MESSAGE_SEND_MESSAGE } from './session-send-rpc.js';
+import {
+  sendSessionDO,
+  UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+  type SessionSendEnv,
+} from './session-send-rpc.js';
 
 const { logFields, info, warn } = vi.hoisted(() => ({
   logFields: vi.fn(),
@@ -22,16 +25,26 @@ const intent = {
   agent: { mode: 'code', model: 'test/model' },
 } as unknown as ControlPlanePromptPayload;
 
-function setup(...sends: Array<(intent: ControlPlanePromptPayload) => Promise<{ type: 'ok' }>>) {
+function setupEnv(
+  envExtras: Partial<Pick<SessionSendEnv, 'ENVIRONMENT' | 'DEV_FAULT_SESSION_SEND_RESET'>>,
+  sends: Array<(intent: ControlPlanePromptPayload) => Promise<{ type: 'ok' }>>
+) {
   const id = {};
   const idFromName = vi.fn(() => id);
   const stubs = sends.map(send => ({ send: vi.fn(send) }));
   const get = vi.fn();
   for (const stub of stubs) get.mockReturnValueOnce(stub);
-  const env = { SANDBOX_SESSION: { idFromName, get } } as unknown as SessionStubEnv;
+  const env = {
+    SANDBOX_SESSION: { idFromName, get },
+    ...envExtras,
+  } as unknown as SessionSendEnv;
   const send = (budget = createDOReplayBudget()) =>
     sendSessionDO(env, 'user-1', sessionId, intent, budget);
   return { stubs, idFromName, id, get, send };
+}
+
+function setup(...sends: Array<(intent: ControlPlanePromptPayload) => Promise<{ type: 'ok' }>>) {
+  return setupEnv({}, sends);
 }
 
 beforeEach(() => {
@@ -140,5 +153,55 @@ describe('scoped session send', () => {
     expect(logFields).toHaveBeenLastCalledWith(
       expect.objectContaining({ outcome: 'cancelled', addedWaitMs: 5 })
     );
+  });
+});
+
+describe('development-only reset seam', () => {
+  const ok = async () => ({ type: 'ok' as const });
+
+  it('is inert outside development', async () => {
+    const { send, get, stubs } = setupEnv(
+      { ENVIRONMENT: 'production', DEV_FAULT_SESSION_SEND_RESET: 'twice' },
+      [ok, ok]
+    );
+    await expect(send()).resolves.toEqual({ type: 'ok' });
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(stubs[0]?.send).toHaveBeenCalledTimes(1);
+    expect(logFields).not.toHaveBeenCalled();
+  });
+
+  it('raises the reset after the first send so the replay returns the stored result', async () => {
+    const { send, get, stubs } = setupEnv(
+      { ENVIRONMENT: 'development', DEV_FAULT_SESSION_SEND_RESET: 'once' },
+      [ok, ok]
+    );
+    const pending = send();
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(pending).resolves.toEqual({ type: 'ok' });
+    expect(get).toHaveBeenCalledTimes(2);
+    for (const stub of stubs) expect(stub.send).toHaveBeenCalledTimes(1);
+    expect(logFields).toHaveBeenCalledWith({
+      event: 'session_send_rpc_replay',
+      rpcMethod: 'send',
+      cfKind: 'code_updated_reset',
+      outcome: 'recovered',
+      addedWaitMs: 25,
+    });
+  });
+
+  it('raises the reset after the replay too, so the caller answers the retryable refusal', async () => {
+    const { send, get } = setupEnv(
+      { ENVIRONMENT: 'development', DEV_FAULT_SESSION_SEND_RESET: 'twice' },
+      [ok, ok]
+    );
+    const pending = expect(send()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: UNCONFIRMED_MESSAGE_SEND_MESSAGE,
+      cause: { error: 'SERVICE_UNAVAILABLE', retryable: true },
+    });
+    await vi.advanceTimersByTimeAsync(25);
+    await pending;
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });

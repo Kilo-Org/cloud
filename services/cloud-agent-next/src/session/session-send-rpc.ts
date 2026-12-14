@@ -8,13 +8,19 @@
 import { TRPCError } from '@trpc/server';
 import type { ControlPlaneSendResult } from '../control-plane/session/session-do.js';
 import { logger } from '../logger.js';
-import { getSandboxSessionStub, type SessionStubEnv } from '../sandbox-session/session-stub.js';
+import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { ControlPlanePromptPayload } from '../shared/control-plane-protocol.js';
 import { confirmedTransientCloudflareErrorKind } from '../shared/sentry.js';
+import type { Env } from '../types.js';
 import type { DOReplayBudget } from '../utils/do-replay-budget.js';
 
 /** The answer when neither the send nor its replay reached a definite outcome. */
 export const UNCONFIRMED_MESSAGE_SEND_MESSAGE = 'Message delivery could not be confirmed';
+
+export type SessionSendEnv = Pick<
+  Env,
+  'SANDBOX_SESSION' | 'ENVIRONMENT' | 'DEV_FAULT_SESSION_SEND_RESET'
+>;
 
 function unconfirmedMessageSend(cause: unknown): TRPCError {
   return new TRPCError({
@@ -25,15 +31,32 @@ function unconfirmedMessageSend(cause: unknown): TRPCError {
 }
 
 export async function sendSessionDO(
-  env: SessionStubEnv,
+  env: SessionSendEnv,
   userId: string,
   sessionId: string,
   intent: ControlPlanePromptPayload,
   budget: DOReplayBudget
 ): Promise<ControlPlaneSendResult> {
+  // Development-only fault seam: raise the platform reset at the caller boundary
+  // after a real send resolves, so the replay and the refusal can be exercised
+  // locally. A fault thrown inside the DO arrives `remote` and is not replayed.
+  const forcedResets =
+    env.ENVIRONMENT === 'development'
+      ? env.DEV_FAULT_SESSION_SEND_RESET === 'twice'
+        ? 2
+        : env.DEV_FAULT_SESSION_SEND_RESET === 'once'
+          ? 1
+          : 0
+      : 0;
+  let sent = 0;
   // A stub that threw may stay broken, so every attempt gets a fresh one.
-  const send = (): Promise<ControlPlaneSendResult> =>
-    getSandboxSessionStub(env, userId, sessionId).send(intent);
+  const send = async (): Promise<ControlPlaneSendResult> => {
+    const result = await getSandboxSessionStub(env, userId, sessionId).send(intent);
+    if (sent++ < forcedResets) {
+      throw new Error('Durable Object reset because its code was updated.');
+    }
+    return result;
+  };
   try {
     return await send();
   } catch (error) {

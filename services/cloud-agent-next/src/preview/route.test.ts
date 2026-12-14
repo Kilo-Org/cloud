@@ -982,6 +982,7 @@ describe('sandbox v1 preview entry', () => {
         new Request(`${WORKTREE_ORIGIN}/ws`, {
           headers: {
             cookie: cookiePair,
+            origin: WORKTREE_ORIGIN,
             upgrade: 'websocket',
             connection: 'Upgrade',
           },

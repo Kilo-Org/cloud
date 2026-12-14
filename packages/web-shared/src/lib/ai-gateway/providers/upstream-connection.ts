@@ -25,7 +25,7 @@
  * ships.
  */
 import type { LookupFunction } from 'node:net';
-import { Agent } from 'undici';
+import { Agent, Pool } from 'undici';
 import type { Dispatcher } from 'undici';
 import { isPublicIp } from './ip-address';
 import { normalizeUpstreamHostname } from './upstream-hostname';
@@ -74,11 +74,14 @@ const pinnedAddresses = new Map<string, UpstreamPin>();
  */
 const defaultDispatchers = new Map<string, Agent>();
 /**
- * Non-evicting elevated platform pools keyed by `${tier}:${normalized}`. Their
- * aggregate configured socket cap never exceeds
+ * Non-evicting elevated platform `Pool` instances keyed by
+ * `${tier}:${origin}`. Using `Pool` directly instead of `Agent` avoids
+ * undici's `Agent` `connectionError` handler detaching and gracefully closing
+ * an in-flight origin pool while creating a replacement pool alongside it.
+ * Their aggregate configured socket cap never exceeds
  * `UPSTREAM_PLATFORM_MAX_TOTAL_CONNECTIONS`.
  */
-const platformDispatchers = new Map<string, Agent>();
+const platformDispatchers = new Map<string, Pool>();
 let allocatedPlatformConnections = 0;
 
 export class UpstreamAddressUnverifiedError extends Error {
@@ -123,6 +126,26 @@ function pinUpstreamAddresses(
   });
 }
 
+function resolvePlatformOrigin(normalizedHostname: string, origin: string | undefined): string {
+  if (origin === undefined) return `https://${normalizedHostname}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    throw new UpstreamAddressUnverifiedError(normalizedHostname, 'invalid platform pool origin');
+  }
+  if (
+    parsed.origin === 'null' ||
+    normalizeUpstreamHostname(parsed.hostname) !== normalizedHostname
+  ) {
+    throw new UpstreamAddressUnverifiedError(
+      normalizedHostname,
+      'platform pool origin does not match verified hostname'
+    );
+  }
+  return parsed.origin;
+}
+
 /**
  * The connection pool for `hostname`. `addresses` and `checkExpiresAt` must be
  * the checked list and expiry an allowed `UpstreamUrlDecision` carried; this
@@ -141,7 +164,8 @@ export function upstreamDispatcherFor(
   hostname: string,
   addresses: readonly string[],
   checkExpiresAt: number,
-  tier: UpstreamPoolTier = 'default'
+  tier: UpstreamPoolTier = 'default',
+  origin?: string
 ): Dispatcher {
   if (addresses.length === 0) {
     throw new UpstreamAddressUnverifiedError(hostname, 'the URL policy returned no address');
@@ -155,7 +179,8 @@ export function upstreamDispatcherFor(
 
   const normalized = normalizeUpstreamHostname(hostname);
   if (tier !== 'default') {
-    const poolKey = `${tier}:${normalized}`;
+    const poolOrigin = resolvePlatformOrigin(normalized, origin);
+    const poolKey = `${tier}:${poolOrigin}`;
     const cachedPlatform = platformDispatchers.get(poolKey);
     if (cachedPlatform) return cachedPlatform;
 
@@ -164,13 +189,13 @@ export function upstreamDispatcherFor(
       allocatedPlatformConnections + requestedConnections <=
       UPSTREAM_PLATFORM_MAX_TOTAL_CONNECTIONS
     ) {
-      const agent = new Agent({
+      const pool = new Pool(poolOrigin, {
         connect: { lookup: lookupPinnedUpstreamAddress },
         connections: requestedConnections,
       });
-      platformDispatchers.set(poolKey, agent);
+      platformDispatchers.set(poolKey, pool);
       allocatedPlatformConnections += requestedConnections;
-      return agent;
+      return pool;
     }
   }
 

@@ -1,4 +1,4 @@
-import { Agent, fetch as undiciFetch } from 'undici';
+import { Agent, Pool, fetch as undiciFetch } from 'undici';
 import type { Dispatcher } from 'undici';
 import { createServer } from 'node:http';
 import type { ServerResponse } from 'node:http';
@@ -364,9 +364,22 @@ describe('upstreamDispatcherFor', () => {
       'platform-secondary'
     );
 
+    expect(primaryPool).toBeInstanceOf(Pool);
     expect(primaryPool).not.toBe(defaultPool);
     expect(primaryAgain).toBe(primaryPool);
     expect(secondaryPool).not.toBe(primaryPool);
+  });
+
+  it('refuses a platform origin whose hostname does not match the verified hostname', () => {
+    expect(() =>
+      upstreamDispatcherFor(
+        'openrouter.ai',
+        [PUBLIC_IPV4],
+        checkExpiry(),
+        'platform-primary',
+        'https://other.example'
+      )
+    ).toThrow(UpstreamAddressUnverifiedError);
   });
 
   it('bounds aggregate elevated platform capacity and falls back to default once full', () => {
@@ -402,7 +415,7 @@ describe('upstreamDispatcherFor', () => {
   });
 
   it('does not evict elevated platform pools when default hosts churn past the LRU bound', () => {
-    const closeSpy = jest.spyOn(Agent.prototype, 'close');
+    const poolCloseSpy = jest.spyOn(Pool.prototype, 'close');
 
     const primary = upstreamDispatcherFor(
       'primary.example',
@@ -414,7 +427,7 @@ describe('upstreamDispatcherFor', () => {
       upstreamDispatcherFor(`default-${index}.example`, [PUBLIC_IPV4], checkExpiry(), 'default');
     }
 
-    const closed = new Set(closeSpy.mock.contexts);
+    const closed = new Set(poolCloseSpy.mock.contexts);
     expect(closed.has(primary)).toBe(false);
     expect(
       upstreamDispatcherFor('primary.example', [PUBLIC_IPV4], checkExpiry(), 'platform-primary')
@@ -575,11 +588,13 @@ describe('pinned connections and fetch', () => {
 
     try {
       allowLoopbackForConcurrencyTest = true;
+      const origin = `http://concurrent-platform.test:${port}`;
       const dispatcher = upstreamDispatcherFor(
         'concurrent-platform.test',
         ['127.0.0.1'],
         checkExpiry(),
-        'platform-primary'
+        'platform-primary',
+        origin
       );
 
       // Observe every request outcome from launch and enforce an independent
@@ -587,7 +602,7 @@ describe('pinned connections and fetch', () => {
       const fetchSignal = AbortSignal.any([requestAbort.signal, AbortSignal.timeout(4_000)]);
       requestsSettled = Promise.allSettled(
         Array.from({ length: concurrentRequests }, () =>
-          undiciFetch(`http://concurrent-platform.test:${port}/`, {
+          undiciFetch(`${origin}/`, {
             dispatcher,
             signal: fetchSignal,
           }).then(async response => {

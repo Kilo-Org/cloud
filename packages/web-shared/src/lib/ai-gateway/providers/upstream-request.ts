@@ -627,7 +627,8 @@ async function sendUpstreamFetch({
           urlPolicy.dialed.hostname,
           urlPolicy.dialed.addresses,
           urlPolicy.dialed.expiresAt,
-          poolTier
+          poolTier,
+          poolTier === 'default' ? undefined : new URL(outgoing.url).origin
         )
       : undefined;
 

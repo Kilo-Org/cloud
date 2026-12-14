@@ -121,7 +121,11 @@ export type SsoDecision = {
  * Web's organization list before the transaction. `unavailable` refuses with a retry: a removed
  * member must never keep signing in through an identity provider that still accepts them.
  */
-export type MembershipCheck = { kind: 'member' } | { kind: 'not_member' } | { kind: 'unavailable' };
+export type MembershipCheck =
+  | { kind: 'member' }
+  | { kind: 'pending_workos_invite' }
+  | { kind: 'not_member' }
+  | { kind: 'unavailable' };
 
 /** The sign-in an SSO gate applies to: the account it would open a session for, however found. */
 export type SignInSubject =
@@ -446,7 +450,9 @@ export async function signInWithMethod(
     provider: identity.provider,
     accountCreated,
     methodLinked,
+    ...(membership?.kind === 'pending_workos_invite' ? { restorationInvite: true } : {}),
   });
+
   return {
     outcome: 'signed_in',
     signedIn: {

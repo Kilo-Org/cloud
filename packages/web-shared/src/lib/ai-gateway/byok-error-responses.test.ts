@@ -128,6 +128,11 @@ describe('byokKiloCreditsFallbackRefusedResponse', () => {
       'The BYOK key for anthropic could not authenticate with its provider.',
     ],
     [
+      'a ChatGPT connection on Chat Completions',
+      { route: 'chatgpt', reason: 'unsupported-api-kind' },
+      'The ChatGPT connection does not support Chat Completions or Messages. Use the Responses API (/v1/responses) instead.',
+    ],
+    [
       'a ChatGPT connection that is not connected',
       { route: 'chatgpt', reason: 'not-connected' },
       'The ChatGPT connection is not connected. Reconnect it.',

@@ -202,6 +202,30 @@ describe('openai-chatgpt owner scope (real database)', () => {
     ).resolves.toMatchObject({ kind: 'provider' });
   });
 
+  it('applies the Chat Completions fallback check only to the request owner', async () => {
+    const check = (organizationId: string | undefined, botId?: string) =>
+      checkOpenAiChatGptByok({
+        request: { kind: 'chat_completions', body: { model: REQUESTED_MODEL, messages: [] } },
+        requestedModel: REQUESTED_MODEL,
+        userId: user.id,
+        organizationId,
+        botId,
+      });
+    const mismatch = { kind: 'unservable', reason: 'unsupported-api-kind' };
+    await expect(check(undefined)).resolves.toEqual(mismatch);
+    await expect(check(orgA.id)).resolves.toEqual(mismatch);
+    await expect(check(orgB.id)).resolves.toBeNull();
+
+    await db.insert(openai_chatgpt_connections).values({
+      organization_id: orgB.id,
+      is_shared_services: true,
+      created_by: user.id,
+      kilo_user_id: user.id,
+    });
+    await expect(check(orgB.id)).resolves.toBeNull();
+    await expect(check(orgB.id, 'reviewer')).resolves.toEqual(mismatch);
+  });
+
   it('keeps two members of the same organization on their own connections', async () => {
     const first = await getOpenAiChatGptStoredConnection({
       kiloUserId: user.id,

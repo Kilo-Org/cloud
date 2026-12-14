@@ -262,6 +262,10 @@ describe('describeStep for the ChatGPT connection skipped for the fallback reaso
     ['not-connected', 'The ChatGPT connection is not connected.'],
     ['refresh-failed', 'The ChatGPT connection could not be refreshed.'],
     ['connector-gone', 'The account that connected the ChatGPT connection is gone.'],
+    [
+      'unsupported-api-kind',
+      'ChatGPT connections require the Responses API, not Chat Completions or Messages.',
+    ],
   ])('describes a skipped step with reason %s', (reason, detail) => {
     expect(describeStep({ step: 'chatgpt', outcome: 'skipped', reason }).detail).toBe(detail);
   });
@@ -390,6 +394,10 @@ describe('describeStep for the Kilo credits fallback', () => {
     [
       { route: 'chatgpt', reason: 'connector-gone' },
       'The account that connected the ChatGPT connection is gone',
+    ],
+    [
+      { route: 'chatgpt', reason: 'unsupported-api-kind' },
+      'ChatGPT connections require the Responses API, not Chat Completions or Messages',
     ],
     [
       { route: 'claude-billing', reason: 'unavailable' },

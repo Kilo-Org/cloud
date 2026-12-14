@@ -282,6 +282,8 @@ const CHATGPT_SKIP_REASON_LABELS: Record<string, string> = {
   'not-connected': 'The ChatGPT connection is not connected',
   'refresh-failed': 'The ChatGPT connection could not be refreshed',
   'connector-gone': 'The account that connected the ChatGPT connection is gone',
+  'unsupported-api-kind':
+    'ChatGPT connections require the Responses API, not Chat Completions or Messages',
 };
 
 const CHATGPT_SKIP_LABELS = { ...CHATGPT_SKIP_ONLY_REASON_LABELS, ...CHATGPT_SKIP_REASON_LABELS };

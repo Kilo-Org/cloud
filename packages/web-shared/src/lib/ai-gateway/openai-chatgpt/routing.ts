@@ -6,6 +6,7 @@ import { claimReportWindow } from '@kilocode/web-shared/lib/ai-gateway/report-wi
 import { markByokAvailable } from '@kilocode/web-shared/lib/ai-gateway/byok/available-model';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import { isGptOssModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
+import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type {
   GatewayRequest,
@@ -17,6 +18,7 @@ import { openAiChatGptConnectorGone } from './connector';
 import {
   openAiChatGptOwnerKey,
   openAiChatGptSharedServicesOwner,
+  readOpenAiChatGptConnectionState,
   readOpenAiChatGptStoredConnection,
   type OpenAiChatGptOwner,
   type OpenAiChatGptStoredConnection,
@@ -156,7 +158,7 @@ export type OpenAiChatGptRoutingResult =
        * connection the owner turned off never blocks it.
        */
       kind: 'unservable';
-      reason: OpenAiChatGptUnservableReason;
+      reason: OpenAiChatGptUnservableReason | 'unsupported-api-kind';
     };
 
 /**
@@ -213,14 +215,14 @@ async function resolveOpenAiChatGptUpstreamModel(modelId: string): Promise<strin
 }
 
 /**
- * The api.openai.com model a ChatGPT connection could serve the request with, before the
- * connection and served-model checks; null when the request can never take the delegated route.
+ * A candidate for ChatGPT billing, before the connection and served-model checks. Only Responses
+ * can use the connection, but all APIs that can spend Kilo credits must respect the fallback setting.
  */
 export async function getOpenAiChatGptCandidateModel(
   apiKind: GatewayRequest['kind'],
   requestedModel: string
 ): Promise<string | null> {
-  if (apiKind !== 'responses') return null;
+  if (!KILO_GATEWAY_CHAT_APIS.includes(apiKind)) return null;
   return resolveOpenAiChatGptUpstreamModel(requestedModel);
 }
 
@@ -685,6 +687,17 @@ export async function checkOpenAiChatGptByok(
   if (apiKey === null) return null;
 
   const candidates = openAiChatGptOwnerCandidates(input);
+  if (input.request.kind !== 'responses') {
+    const model = await getOpenAiChatGptCandidateModel(input.request.kind, input.requestedModel);
+    if (!model) return null;
+    // Avoid a cold upstream model-list lookup when the caller has no connection.
+    const state = await readOpenAiChatGptConnectionState(candidates);
+    if (!state || !(await isOpenAiModelServed(model))) return null;
+    return {
+      kind: 'unservable',
+      reason: state === 'enabled' ? 'unsupported-api-kind' : 'disabled',
+    };
+  }
   let unservable: OpenAiChatGptUnservableReason | undefined;
 
   for (const owner of candidates) {

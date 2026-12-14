@@ -1367,7 +1367,7 @@ async function previewStep(
         },
       ];
     case 'chatgpt':
-      return [{ route: 'chatgpt', outcome: 'conditional' }];
+      return [{ route: 'chatgpt', outcome: apiKind === 'responses' ? 'conditional' : 'skipped' }];
     // The preview ignores no provider, so its plan never falls back to an ignored key.
     case 'ignored-key-fallback':
       return [];

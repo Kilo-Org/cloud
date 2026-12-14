@@ -1,4 +1,9 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  brokerProofFromEnv,
+  verifyBrokerCallerProof,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { honoExecutionCtx, readStsToken, senderAuth } from './sts-sender.js';
 
@@ -46,6 +51,27 @@ describe('readStsToken', () => {
     expect(await readStsToken(sts, TARGET)).toEqual({ kind: 'token', token: MINTED });
     expect(sts.mintTokens).toHaveBeenCalledTimes(1);
     expect(sts.mintTokens).toHaveBeenCalledWith({ tokens: [TARGET] });
+  });
+
+  it('attaches a verifying broker caller proof when options carry one', async () => {
+    const key = 'uts-broker-key-that-is-long-enough-01234567890';
+    let presented: string | undefined;
+    const sts = {
+      mintTokens: vi.fn(async (request: MintRequest, proof?: string) => {
+        presented = proof;
+        return issue(request);
+      }),
+    };
+
+    expect(
+      await readStsToken(sts, TARGET, undefined, {
+        brokerProof: brokerProofFromEnv({ STS_BROKER_CALLER_HMAC_KEY: key }, 'uts', 'production'),
+      })
+    ).toEqual({ kind: 'token', token: MINTED });
+    expect(presented).toBeDefined();
+    await expect(
+      verifyBrokerCallerProof(key, 'mintTokens', 'production', 'uts', presented)
+    ).resolves.toBe(true);
   });
 
   it('hands a renewal to the invocation it is given', async () => {

@@ -14,6 +14,7 @@ import {
   type UtsSignInResolveRequest,
   type UtsSignInResolveResponse,
 } from '@kilocode/uts-contracts';
+import type { BrokerProofOptions } from '@kilocode/sts-contracts';
 import type { Env, UtsConfig } from '../env';
 import { postWeb } from '../web-internal';
 
@@ -116,7 +117,8 @@ function logLazyImportFailed(failure: LazyImportFailure): void {
 export function signInResolver(
   binding: Env['STS'],
   config: UtsConfig,
-  context: ExecutionContext
+  context: ExecutionContext,
+  brokerProof?: BrokerProofOptions
 ): SignInResolver {
   return async (input, signIn) => {
     const startedAt = Date.now();
@@ -125,6 +127,7 @@ export function signInResolver(
       scope: UTS_SIGN_IN_RESOLVE_SCOPE,
       path: UTS_SIGN_IN_RESOLVE_PATH,
       body: input,
+      ...(brokerProof === undefined ? {} : { brokerProof }),
       headers: {
         // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
         // before that answer would parse it as invalid and retry.
@@ -231,7 +234,8 @@ export function signInResolver(
 export function signUpCreator(
   binding: Env['STS'],
   config: UtsConfig,
-  context: ExecutionContext
+  context: ExecutionContext,
+  brokerProof?: BrokerProofOptions
 ): SignInCreator {
   return async input => {
     const startedAt = Date.now();
@@ -251,6 +255,7 @@ export function signUpCreator(
       path: UTS_SIGN_IN_CREATE_PATH,
       body: input,
       timeoutMs: 10_000,
+      ...(brokerProof === undefined ? {} : { brokerProof }),
     });
     if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
     if (posted.status === 'token_failed') return failed('token', posted.reason);

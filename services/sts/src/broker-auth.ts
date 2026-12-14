@@ -1,5 +1,6 @@
 import {
   BrokerCallerKeySchema,
+  WorkloadNameSchema,
   verifyBrokerCallerProof,
   type BrokerMethod,
   type StsEnvironment,
@@ -23,9 +24,16 @@ import type { StsConfig } from './env';
  *   call that already carries a proof (caller-first rollout) also runs, logged
  *   `legacy/unconfigured_with_token`, so provisioning a caller key before the STS map can
  *   never break that caller.
- * - Unparseable top-level JSON, a non-object map, or an invalid
- *   `STS_BROKER_CALLER_AUTH_MODE` fails closed for every workload (`malformed`): a mistyped
- *   secret must never silently disable the check the operator meant to turn on.
+ * - Unparseable top-level JSON, a non-object map, an invalid `STS_BROKER_CALLER_AUTH_MODE`, or
+ *   any workload name in the key map or the enforce list that `WorkloadNameSchema` refuses
+ *   fails closed for every workload (`malformed`): a mistyped secret must never silently
+ *   disable the check the operator meant to turn on (a typo'd enforce entry that simply never
+ *   matched a caller would leave that soak dual-accepting forever).
+ * - A configured map that holds no entry for this caller, while the caller is not enforced:
+ *   the caller is unconfigured from its own point of view, so an absent proof answers
+ *   `legacy/absent` and a presented one `legacy/unconfigured_with_token` — a caller-first
+ *   rollout stays safe in any order for every workload, not only before the first canary's
+ *   key lands in the map. Present-but-invalid still refuses once the caller holds a key.
  * - One workload's malformed entry (bad key shape or length) refuses only that workload: a
  *   typo on one canary must not knock out unrelated production workloads whose keys are fine.
  * - Configured, proof present but invalid: always `refused`, even during dual-accept.
@@ -115,6 +123,9 @@ export function brokerCallerConfig(env: BrokerCallerEnv): BrokerCallerConfig {
       .map(workload => workload.trim())
       .filter(workload => workload.length > 0)
   );
+  for (const workload of enforceWorkloads) {
+    if (!WorkloadNameSchema.safeParse(workload).success) return { kind: 'malformed' };
+  }
   const rawKeys = env.STS_BROKER_CALLER_HMAC_KEYS;
   if (
     (rawKeys === undefined || rawKeys === '') &&
@@ -136,6 +147,7 @@ export function brokerCallerConfig(env: BrokerCallerEnv): BrokerCallerConfig {
       return { kind: 'malformed' };
     }
     for (const [workload, value] of Object.entries(parsed)) {
+      if (!WorkloadNameSchema.safeParse(workload).success) return { kind: 'malformed' };
       const entry = CallerKeysSchema.safeParse(value);
       if (!entry.success) {
         malformedWorkloads.add(workload);
@@ -205,6 +217,22 @@ export async function verifyBrokerCaller(
       reason: 'absent',
     });
     return { mode: 'legacy', reason: 'absent' };
+  }
+  if (keys === undefined && !enforced) {
+    // The map is configured for other workloads but holds no entry for this caller yet: the
+    // caller-first rollout case after the first canary. Dual-accept it exactly like the fully
+    // unconfigured case instead of refusing a proof STS cannot check yet.
+    console.warn(
+      'sts: broker call carried a caller proof but no caller key is configured for it yet',
+      {
+        event: 'sts.broker.caller_legacy',
+        caller,
+        method,
+        environment,
+        reason: 'unconfigured_with_token',
+      }
+    );
+    return { mode: 'legacy', reason: 'unconfigured_with_token' };
   }
   if (
     keys !== undefined &&

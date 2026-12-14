@@ -58,6 +58,25 @@ describe('brokerCallerConfig', () => {
     });
   });
 
+  it('reads an invalid workload name in the enforce list or the key map as malformed', () => {
+    for (const enforce of ['O11Y', 'o11y;', 'o11y, bad name', '-o11y']) {
+      expect(
+        brokerCallerConfig(configuredEnv({ STS_BROKER_CALLER_ENFORCE_WORKLOADS: enforce }))
+      ).toEqual({ kind: 'malformed' });
+    }
+    // An invalid enforce entry alone (no key map yet) is malformed too, never unconfigured.
+    expect(brokerCallerConfig({ STS_BROKER_CALLER_ENFORCE_WORKLOADS: 'O11Y' })).toEqual({
+      kind: 'malformed',
+    });
+    for (const workload of ['O11Y', 'o11y;', 'bad name', '']) {
+      expect(
+        brokerCallerConfig({
+          STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify({ [workload]: O11Y_KEY, uts: UTS_KEY }),
+        })
+      ).toEqual({ kind: 'malformed' });
+    }
+  });
+
   it('keeps one malformed entry per-workload and the valid siblings configured', () => {
     const parsed = brokerCallerConfig({
       STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify({
@@ -182,6 +201,51 @@ describe('verifyBrokerCaller rollout matrix', () => {
     await expect(
       verifyBrokerCaller(env, CONFIG, 'secretCrudChallenge', 'uts', proof, NOW)
     ).resolves.toEqual({ mode: 'verified' });
+  });
+
+  it('dual-accepts a presented proof from a workload the configured map holds no key for yet', async () => {
+    // Caller-first rollout after the first canary: the map covers o11y only, uts already
+    // holds its key and presents proofs STS cannot check yet.
+    const env = configuredEnv({
+      STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify({ o11y: O11Y_KEY }),
+    });
+    const proof = await mintBrokerCallerProof(UTS_KEY, 'getBundle', 'development', 'uts', NOW);
+    await expect(verifyBrokerCaller(env, CONFIG, 'getBundle', 'uts', proof, NOW)).resolves.toEqual({
+      mode: 'legacy',
+      reason: 'unconfigured_with_token',
+    });
+    await expect(
+      verifyBrokerCaller(env, CONFIG, 'getBundle', 'uts', undefined, NOW)
+    ).resolves.toEqual({ mode: 'legacy', reason: 'absent' });
+    // Enforced (named for the soak or globally) without a key: still refused fail-closed.
+    const soak = { ...env, STS_BROKER_CALLER_ENFORCE_WORKLOADS: 'uts' };
+    await expect(verifyBrokerCaller(soak, CONFIG, 'getBundle', 'uts', proof, NOW)).resolves.toEqual(
+      {
+        mode: 'refused',
+      }
+    );
+    const global = { ...env, STS_BROKER_CALLER_AUTH_MODE: 'enforce' };
+    await expect(
+      verifyBrokerCaller(global, CONFIG, 'getBundle', 'uts', proof, NOW)
+    ).resolves.toEqual({ mode: 'refused' });
+  });
+
+  it('refuses instead of dual-accepting when a workload name in the config is invalid', async () => {
+    for (const env of [
+      configuredEnv({ STS_BROKER_CALLER_ENFORCE_WORKLOADS: 'O11Y' }),
+      configuredEnv({ STS_BROKER_CALLER_ENFORCE_WORKLOADS: 'o11y;' }),
+      configuredEnv({
+        STS_BROKER_CALLER_HMAC_KEYS: JSON.stringify({ O11Y: O11Y_KEY, uts: UTS_KEY }),
+      }),
+    ]) {
+      await expect(
+        verifyBrokerCaller(env, CONFIG, 'getBundle', 'o11y', undefined, NOW)
+      ).resolves.toEqual({ mode: 'refused' });
+      const proof = await mintBrokerCallerProof(O11Y_KEY, 'getBundle', 'development', 'o11y', NOW);
+      await expect(
+        verifyBrokerCaller(env, CONFIG, 'getBundle', 'o11y', proof, NOW)
+      ).resolves.toEqual({ mode: 'refused' });
+    }
   });
 
   it('refuses every call while enforcing with no key map at all', async () => {

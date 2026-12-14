@@ -2,15 +2,13 @@ import { z } from 'zod';
 import { StsEnvironmentSchema, WorkloadNameSchema, type StsEnvironment } from './bundle';
 
 // Uses Cloudflare Workers' `crypto.subtle.timingSafeEqual` when present, falling back to a
-// constant-time XOR loop in standard WebCrypto / Node runtimes (avoids augmenting global
-// `SubtleCrypto`, which conflicts with `@cloudflare/workers-types`'s `declare class SubtleCrypto`).
-type SubtleWithTimingSafeEqual = SubtleCrypto & {
-  timingSafeEqual?: (a: Uint8Array, b: Uint8Array) => boolean;
-};
-
+// constant-time XOR loop in standard WebCrypto / Node runtimes (typed structurally only, never
+// via the global `SubtleCrypto` name, which is a value — not a type — under `@types/node`).
 function constantTimeEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.byteLength !== b.byteLength) return false;
-  const subtle = crypto.subtle as SubtleWithTimingSafeEqual;
+  const subtle = crypto.subtle as {
+    timingSafeEqual?: (a: Uint8Array, b: Uint8Array) => boolean;
+  };
   if (typeof subtle.timingSafeEqual === 'function') {
     return subtle.timingSafeEqual(a, b);
   }

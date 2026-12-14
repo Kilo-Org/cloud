@@ -5,8 +5,11 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
-  amrSatisfiesSso,
 } from '@kilocode/uts-contracts';
+import {
+  admitsSsoPolicy,
+  interactiveSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
@@ -104,16 +107,19 @@ export async function authenticateUtsHomeWidget(
     // live parent accepts exactly where the picker offered it, and a lost role still denies.
     const memberships = await loadEffectiveMembershipRows(userId, organizationId);
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
-    // `amr` alone only says some SSO happened: where the policy names the
-    // WorkOS organization it binds, the token must have signed in through
-    // that organization, not a foreign IdP the user also belongs to.
+    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+    // The token's `amr` and `sso_org` (when it carries one) answer to the live policy through
+    // the shared decision: a foreign WorkOS organization never admits, and a legacy token that
+    // omits `sso_org` keeps `amr`-only admission.
     if (
-      sso.status === 'misconfigured' ||
-      (sso.status === 'required' &&
-        (!amrSatisfiesSso(parsed.data.amr) ||
-          (sso.workosOrganizationId !== undefined &&
-            parsed.data.sso_org !== sso.workosOrganizationId)))
+      !admitsSsoPolicy(
+        sso,
+        interactiveSsoProof({
+          amr: parsed.data.amr,
+          tokenOrganizationId: organizationId,
+          workosOrganizationId: parsed.data.sso_org,
+        })
+      )
     ) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
@@ -130,9 +136,19 @@ export async function authenticateUtsHomeWidget(
       const ssoProven =
         eligibility.errorCode === 'SSO_ERROR' &&
         authority?.status === 'required' &&
-        amrSatisfiesSso(parsed.data.amr) &&
-        authority.workosOrganizationId !== null &&
-        parsed.data.sso_org === authority.workosOrganizationId;
+        admitsSsoPolicy(
+          {
+            status: 'required',
+            sourceOrganizationId: authority.sourceOrganizationId,
+            ...(authority.workosOrganizationId !== null && {
+              workosOrganizationId: authority.workosOrganizationId,
+            }),
+          },
+          interactiveSsoProof({
+            amr: parsed.data.amr,
+            workosOrganizationId: parsed.data.sso_org,
+          })
+        );
       if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }

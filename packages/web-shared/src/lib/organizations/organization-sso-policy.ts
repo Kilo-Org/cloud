@@ -5,6 +5,8 @@ import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import {
+  admitsSsoPolicy,
+  browserSsoProof,
   decideDomainAuthority,
   decideOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
@@ -248,32 +250,6 @@ export type InteractiveOrganizationSsoContext = {
 };
 
 /**
- * Whether a browser session's verified SSO provenance admits an organization
- * policy: a non-SSO organization admits every browser credential, a required
- * policy admits only a session that signed through its source (or the
- * organization itself, for an inherited policy), and a misconfigured policy
- * admits none.
- */
-export function admitsBrowserSsoOrganizationPolicy(
-  policy: EffectiveOrganizationSsoPolicy,
-  browserSso: { ssoOrganizationId?: string; workosOrganizationId?: string }
-): boolean {
-  if (policy.status === 'not_required') return true;
-  if (policy.status !== 'required') return false;
-  if (
-    browserSso.ssoOrganizationId !== undefined &&
-    (browserSso.ssoOrganizationId === policy.sourceOrganizationId ||
-      browserSso.ssoOrganizationId === policy.organizationId)
-  )
-    return true;
-  return (
-    browserSso.workosOrganizationId !== undefined &&
-    policy.workosOrganizationId !== undefined &&
-    browserSso.workosOrganizationId === policy.workosOrganizationId
-  );
-}
-
-/**
  * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
  * the procedure or route names it: a personal bearer carries no route organization, so the bearer
  * gate could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso`
@@ -299,7 +275,15 @@ export async function assertOrganizationSso(
         message: 'Organization SSO policy is unavailable',
       });
     }
-    if (!admitsBrowserSsoOrganizationPolicy(policy, ctx.browserSso)) {
+    if (
+      !admitsSsoPolicy(
+        policy,
+        browserSsoProof({
+          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+          workosOrganizationId: ctx.browserSso.workosOrganizationId,
+        })
+      )
+    ) {
       throw new TRPCError({
         code: 'FORBIDDEN',
         message: 'This organization requires SSO sign-in',

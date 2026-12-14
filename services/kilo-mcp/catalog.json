@@ -35464,6 +35464,9 @@
             "member",
             "shared_services"
           ]
+        },
+        "scopeProvidersToMember": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -35475,9 +35478,10 @@
       "settings",
       "listavailablemodels",
       "organizationid",
-      "audience"
+      "audience",
+      "scopeproviderstomember"
     ],
-    "searchBlob": "organizations.settings.listAvailableModels List the AI models available to an organization's members according to its model access policy. organizations settings listavailablemodels organizationid audience organizationId audience"
+    "searchBlob": "organizations.settings.listAvailableModels List the AI models available to an organization's members according to its model access policy. organizations settings listavailablemodels organizationid audience scopeproviderstomember organizationId audience scopeProvidersToMember"
   },
   "organizations.settings.setOrganizationAutoRoute": {
     "path": "organizations.settings.setOrganizationAutoRoute",

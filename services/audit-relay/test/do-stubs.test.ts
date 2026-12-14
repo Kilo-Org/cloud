@@ -47,8 +47,8 @@ it('stub helpers name the same objects as the idFromName routing they replaced',
   );
 });
 
-/** A namespace that records how it was opened; its `'eu'` view's ids always match the caller. */
-function recordingNamespace() {
+/** A namespace that records how it was opened; its `'eu'` view returns real matching ids when backed by `realNs`. */
+function recordingNamespace(realNs?: { idFromName(name: string): DurableObjectId }) {
   const calls = {
     jurisdiction: [] as string[],
     getByName: [] as string[],
@@ -57,7 +57,7 @@ function recordingNamespace() {
   const eu = {
     idFromName(name: string) {
       calls.idFromName.push(name);
-      return { equals: () => true };
+      return realNs ? realNs.idFromName(name) : { equals: () => true };
     },
     getByName(name: string) {
       calls.getByName.push(name);
@@ -76,7 +76,7 @@ function recordingNamespace() {
   const base = {
     idFromName(name: string) {
       calls.idFromName.push(name);
-      return { equals: () => false };
+      return realNs ? realNs.idFromName(`base-mismatch:${name}`) : { equals: () => false };
     },
     getByName(name: string) {
       calls.getByName.push(name);
@@ -162,7 +162,7 @@ it('eu jurisdiction opens every namespace through jurisdiction(eu) for stub rout
 
 it('eu jurisdiction routes the VerifierDO identity guard through the eu sub-namespace', async () => {
   const stream = uniqueStream('jurisdiction-eu-verifier');
-  const verifierNs = recordingNamespace();
+  const verifierNs = recordingNamespace(env.AUDIT_VERIFIER);
   const stub = getVerifierDOStub(env, stream);
   await runInDurableObject(stub, async instance => {
     Object.defineProperty(instance, 'env', {
@@ -185,7 +185,7 @@ it('eu jurisdiction routes the VerifierDO identity guard through the eu sub-name
 
 it('eu jurisdiction routes the StreamDO ownsStream guard through the eu sub-namespace', async () => {
   const stream = uniqueStream('jurisdiction-eu-stream');
-  const streamNs = recordingNamespace();
+  const streamNs = recordingNamespace(env.AUDIT_STREAM);
   const stub = getStreamDOStub(env, stream);
   await runInDurableObject(stub, async (instance, state) => {
     Object.defineProperty(instance, 'env', {

@@ -5,7 +5,7 @@ import {
   runDurableObjectAlarm,
   runInDurableObject,
 } from 'cloudflare:test';
-import type { ErrorEvent } from '@sentry/core';
+import { getAsyncContextStrategy, getMainCarrier, type ErrorEvent } from '@sentry/core';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { setBillingContext } from '@kilocode/container-usage';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -77,6 +77,14 @@ afterEach(async () => {
 async function captured(count: number): Promise<void> {
   await waitFor(() => expect(events).toHaveLength(count));
   expect(envelopeTypes).toEqual(Array.from({ length: count }, () => 'event'));
+}
+
+/**
+ * The storage the SDK's async context strategy reads scopes from. A cold Durable
+ * Object start that creates another one drops the scopes of every call in flight.
+ */
+function asyncContextStorage(): unknown {
+  return getAsyncContextStrategy(getMainCarrier()).getTracingChannelBinding?.()?.asyncLocalStorage;
 }
 
 const telemetryEnv = {
@@ -591,5 +599,29 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     );
 
     expect(marked).toBe(true);
+  });
+
+  it('keeps the async context storage and the scope of an in-flight call across a cold DO start', async () => {
+    const session = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_cold_start');
+    const failure = expect(async () => await session.heldFailure('type')).rejects.toThrow(
+      'private-concurrent-session-failure'
+    );
+    await waitFor(async () => expect(await session.hasHeldFailure()).toBe(true));
+    const storage = asyncContextStorage();
+    expect(storage).toBeDefined();
+    // A second Durable Object class starts while the first call holds its scope.
+    expect(
+      await probes.SENTRY_SANDBOX_CONTROL_PROBE.getByName('sandbox_cold_start').snapshot()
+    ).toMatchObject({ constructed: true, hasSentryClient: true });
+    expect(asyncContextStorage()).toBe(storage);
+    await session.releaseFailure();
+    await failure;
+    await captured(1);
+    expect(events[0]?.contexts?.cloud_agent).toEqual({
+      component: 'session',
+      sessionId: 'workspace_cold_start',
+      errorClass: 'TypeError',
+      rpcMethod: 'heldFailure',
+    });
   });
 });

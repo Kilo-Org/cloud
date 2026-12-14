@@ -1,4 +1,10 @@
-import type { DebugImage, ErrorEvent, EventHint, StackFrame } from '@sentry/core';
+import type {
+  DebugImage,
+  ErrorEvent,
+  EventHint,
+  HttpBodyCollectionTarget,
+  StackFrame,
+} from '@sentry/core';
 
 export type CloudAgentSentryIdentity = {
   userId?: string;
@@ -497,14 +503,24 @@ export function sanitizeSentryEvent(
 
 export const SENTRY_ERROR_OPTIONS = {
   defaultIntegrations: false,
-  sendDefaultPii: false,
+  // v11 replaced `sendDefaultPii: false` with per-category switches whose
+  // default is more permissive. Keep the restrictive v10 posture for every
+  // category this Worker can collect.
+  dataCollection: {
+    userInfo: false,
+    cookies: false,
+    httpHeaders: false,
+    httpBodies: [] as HttpBodyCollectionTarget[],
+    genAI: { inputs: false, outputs: false },
+    databaseQueryData: false,
+    graphQL: { document: false, variables: false },
+    queues: false,
+  },
   sendClientReports: false,
-  enableLogs: false,
   tracesSampleRate: 0,
   // An incoming `sentry-trace` header with a positive decision outranks the
-  // rate; a sampler outranks the header. Transactions skip beforeSend.
+  // rate; a sampler outranks the header.
   tracesSampler: () => 0,
-  beforeSendTransaction: () => null,
   maxBreadcrumbs: 0,
   // Never throws: a throw makes core send an internal event that skips this hook.
   beforeSend: (event: ErrorEvent, hint?: EventHint) => {

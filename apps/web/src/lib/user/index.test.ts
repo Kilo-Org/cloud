@@ -154,6 +154,7 @@ import {
   claude_billing_connections,
   operation_ledgers,
   analytics_event_outbox,
+  device_session_realtime_closes,
   bouncer_credit_event_outbox,
   webhook_events_v2,
   bouncer_usage_event_outbox,
@@ -428,6 +429,7 @@ describe('User', () => {
     await db.delete(user_deletion_requests);
     await db.delete(operation_ledgers);
     await db.delete(analytics_event_outbox);
+    await db.delete(device_session_realtime_closes);
     await db.delete(user_data_export_parts);
     await db.delete(user_data_export_outbox);
     await db.delete(user_data_exports);
@@ -4851,6 +4853,26 @@ describe('User', () => {
         throw new Error('Failed to seed ledger or outbox rows');
       }
 
+      const [userClose, otherClose] = await db
+        .insert(device_session_realtime_closes)
+        .values([
+          {
+            kilo_user_id: user.id,
+            device_session_id: crypto.randomUUID(),
+            receiver: 'session-ingest',
+            status: 'delivered',
+            delivered_at: new Date().toISOString(),
+          },
+          {
+            kilo_user_id: otherUser.id,
+            device_session_id: crypto.randomUUID(),
+            receiver: 'session-ingest',
+            status: 'pending',
+          },
+        ])
+        .returning();
+      if (!userClose || !otherClose) throw new Error('Failed to seed realtime close rows');
+
       await softDeleteUser(user.id);
 
       expect(
@@ -4867,6 +4889,12 @@ describe('User', () => {
             inArray(analytics_event_outbox.id, [userOutbox.id, fallbackOutbox.id, otherOutbox.id])
           )
       ).toEqual([expect.objectContaining({ id: otherOutbox.id })]);
+      expect(
+        await db
+          .select()
+          .from(device_session_realtime_closes)
+          .where(inArray(device_session_realtime_closes.id, [userClose.id, otherClose.id]))
+      ).toEqual([expect.objectContaining({ id: otherClose.id })]);
     });
 
     it("deletes the user's activity tokens and leaves other users' tokens", async () => {

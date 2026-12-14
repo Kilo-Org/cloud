@@ -180,6 +180,7 @@ import {
   coding_plan_subscriptions,
   operation_ledgers,
   analytics_event_outbox,
+  device_session_realtime_closes,
   bouncer_credit_event_outbox,
   bouncer_usage_event_outbox,
   custom_llm_data_consents,
@@ -1930,6 +1931,9 @@ export async function assertUserCanBeSoftDeleted(userId: string): Promise<void> 
  *   user id, client ip, and card fingerprint)
  * - bouncer_usage_event_outbox (every row for the user; its payload carries the
  *   account id, client ip, and client-fingerprint digest)
+ * - device_session_realtime_closes (every row for the user, keyed by
+ *   kilo_user_id; terminal rows are otherwise retained only for the outbox
+ *   purge windows)
  * - custom_llm_data_consents (the user's model data consents)
  * - kiloclaw_instances.admin_size_override JSONB (contains admin actorEmail
  *   + free-form reason; cleared on the deleted user's retained destroyed
@@ -2039,6 +2043,9 @@ export async function anonymizeCloudUserData(
   // Bouncer usage-event payloads carry the account id, client ip, and JA4
   // digest. The usage-event drainer also rechecks the owner before sending.
   await tx.delete(bouncer_usage_event_outbox).where(eq(bouncer_usage_event_outbox.user_id, userId));
+  await tx
+    .delete(device_session_realtime_closes)
+    .where(eq(device_session_realtime_closes.kilo_user_id, userId));
   await tx
     .delete(custom_llm_data_consents)
     .where(eq(custom_llm_data_consents.user_numeric_id, user.user_numeric_id));

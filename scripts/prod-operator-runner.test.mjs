@@ -940,7 +940,7 @@ test('revoke with --require-realtime-close exits 1 but still parses unconfirmed 
       env: {
         ...leaseEnv('write'),
         STUB_EXIT: '1',
-        STUB_STDERR: `Realtime closes missing or failed for secret-rotation sessions; rerun with --retry-realtime-closes.\nFatal: ${SECRET}\n`,
+        STUB_STDERR: `Realtime closes missing or failed for secret-rotation sessions; rerun with --retry-realtime-closes --require-realtime-close.\nFatal: ${SECRET}\n`,
         STUB_STDOUT: [
           'Mode: execute',
           'Created before: 2026-01-01T00:00:00.000Z',
@@ -970,6 +970,33 @@ test('revoke with --require-realtime-close exits 1 but still parses unconfirmed 
   assert.equal(result.summary.result.realtimeClosesPending, 4);
   assert.equal(result.summary.result.realtimeClosesFailed, 2);
   assert.match(result.argv, /--require-realtime-close/);
+  assert.ok(!JSON.stringify(result.summary).includes(SECRET));
+});
+
+test('revoke apply without realtime counters fails the parse instead of reporting nulls', () => {
+  const result = runCli(
+    args(
+      'revoke-device-sessions-for-secret-rotation',
+      'apply',
+      'write',
+      JSON.stringify(['--created-before=2026-01-01T00:00:00Z'])
+    ),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_STDOUT: [
+          'Mode: execute',
+          'Created before: 2026-01-01T00:00:00.000Z',
+          'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
+          'Revoked: 7 in 1 batches',
+          SECRET,
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.parseStatus, 'unparsed');
+  assert.equal(result.summary.result, null);
   assert.ok(!JSON.stringify(result.summary).includes(SECRET));
 });
 

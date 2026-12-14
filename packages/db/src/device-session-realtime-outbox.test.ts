@@ -10,6 +10,7 @@ import {
   enqueueDeviceSessionRealtimeCloses,
   markDeviceSessionRealtimeCloseDelivered,
   markDeviceSessionRealtimeCloseRetryOrFailed,
+  purgeTerminalDeviceSessionRealtimeCloses,
   reclaimStaleDeviceSessionRealtimeCloses,
 } from './device-session-realtime-outbox';
 import { device_session_realtime_closes } from './schema';
@@ -149,6 +150,58 @@ describe('device-session realtime close outbox', () => {
 
     const reclaimed = await reclaimStaleDeviceSessionRealtimeCloses(outboxTestDb.db);
     expect(reclaimed.some(r => r.id === row.id)).toBe(true);
+  });
+
+  it('purges terminal rows past retention and keeps recent and active rows', async () => {
+    const daysAgo = (days: number) =>
+      new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+    const [oldDelivered, recentDelivered, oldFailed, active] = await outboxTestDb.db
+      .insert(device_session_realtime_closes)
+      .values([
+        {
+          kilo_user_id: kiloUserId,
+          device_session_id: crypto.randomUUID(),
+          receiver: 'session-ingest',
+          status: 'delivered',
+          created_at: daysAgo(20),
+          delivered_at: daysAgo(15),
+        },
+        {
+          kilo_user_id: kiloUserId,
+          device_session_id: crypto.randomUUID(),
+          receiver: 'session-ingest',
+          status: 'delivered',
+          delivered_at: daysAgo(1),
+        },
+        {
+          kilo_user_id: kiloUserId,
+          device_session_id: crypto.randomUUID(),
+          receiver: 'event-service',
+          status: 'failed',
+          created_at: daysAgo(31),
+        },
+        {
+          kilo_user_id: kiloUserId,
+          device_session_id: crypto.randomUUID(),
+          receiver: 'event-service',
+          status: 'pending',
+          created_at: daysAgo(31),
+        },
+      ])
+      .returning({ id: device_session_realtime_closes.id });
+    if (!oldDelivered || !recentDelivered || !oldFailed || !active) {
+      throw new Error('seed insert failed');
+    }
+
+    const purged = await purgeTerminalDeviceSessionRealtimeCloses(outboxTestDb.db);
+    expect(purged.deliveredPurged).toBeGreaterThanOrEqual(1);
+    expect(purged.failedPurged).toBeGreaterThanOrEqual(1);
+
+    const remaining = await outboxTestDb.db
+      .select({ id: device_session_realtime_closes.id })
+      .from(device_session_realtime_closes)
+      .where(eq(device_session_realtime_closes.kilo_user_id, kiloUserId));
+    expect(remaining.map(row => row.id).sort()).toEqual([recentDelivered.id, active.id].sort());
   });
 
   it('bounds last_error to the fixed reason enum', () => {

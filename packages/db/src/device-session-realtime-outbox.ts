@@ -40,6 +40,10 @@ export const DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS = 5 * 60 * 10
 export const DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
 export const DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 
+/** Retention windows for terminal rows, enforced by the cron drainer purge. */
+export const DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS = 14;
+export const DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS = 30;
+
 /** Receivers a realtime close is delivered to. Mirrors the CHECK constraint. */
 export const DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS = ['session-ingest', 'event-service'] as const;
 export type DeviceSessionRealtimeCloseReceiver =
@@ -250,6 +254,39 @@ export async function markDeviceSessionRealtimeCloseFailed(
     )
     .returning();
   return updated ?? null;
+}
+
+// ----- purge -------------------------------------------------------------------
+
+/**
+ * Deletes terminal rows past their retention windows: `delivered` rows older
+ * than {@link DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS} by
+ * `delivered_at`, and `failed` rows older than
+ * {@link DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS} by `created_at`.
+ * Without this the outbox retains user and session identifiers indefinitely.
+ */
+export async function purgeTerminalDeviceSessionRealtimeCloses(
+  database: LedgerDatabase
+): Promise<{ deliveredPurged: number; failedPurged: number }> {
+  const delivered = await database
+    .delete(device_session_realtime_closes)
+    .where(
+      and(
+        eq(device_session_realtime_closes.status, 'delivered'),
+        sql`${device_session_realtime_closes.delivered_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})`
+      )
+    )
+    .returning({ id: device_session_realtime_closes.id });
+  const failed = await database
+    .delete(device_session_realtime_closes)
+    .where(
+      and(
+        eq(device_session_realtime_closes.status, 'failed'),
+        sql`${device_session_realtime_closes.created_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})`
+      )
+    )
+    .returning({ id: device_session_realtime_closes.id });
+  return { deliveredPurged: delivered.length, failedPurged: failed.length };
 }
 
 // ----- reclaim -----------------------------------------------------------------

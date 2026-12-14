@@ -13420,8 +13420,7 @@ export const device_session_realtime_closes = pgTable(
 );
 
 export type DeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferSelect;
-export type NewDeviceSessionRealtimeCloseRow =
-  typeof device_session_realtime_closes.$inferInsert;
+export type NewDeviceSessionRealtimeCloseRow = typeof device_session_realtime_closes.$inferInsert;
 
 /**
  * Durable outbox for live side effects that must be written atomically with

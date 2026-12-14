@@ -79,8 +79,10 @@ no service credentials, so an `apply` run writes one durable
 (`dispatch-device-session-realtime-closes`, every minute) delivers them with retry. Apply
 always passes `--require-realtime-close` exactly once, which fails the run when any
 secret-rotation session lacks outbox rows for a receiver or has a terminally failed close.
-`--retry-realtime-closes` enqueues rows for sessions an earlier run revoked and reports the
-outbox pending/sending/failed counts; the parsed summary carries
+On a direct script run, `--retry-realtime-closes` enqueues rows for sessions an earlier run
+revoked and reports the outbox pending/sending/failed counts; it is inert in dry-run. In
+runner `apply` it adds nothing, because the forced `--require-realtime-close` already runs
+the same authoritative enqueue pass and reports those counts. The parsed summary carries
 `realtimeClosesEnqueued` and `realtimeClosesPending` (plus sending/failed) as counts only.
 
 `--preflight` validates every input, including each script's full argument grammar and ISO

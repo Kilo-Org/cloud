@@ -32,6 +32,7 @@ import {
   closeBlockedAccounts,
   closeDeviceSessionRealtimeConnections,
   dispatchClaimedDeviceSessionRealtimeClose,
+  dispatchClaimedDeviceSessionRealtimeCloses,
   scheduleDeviceSessionRealtimeClose,
 } from './device-session-realtime';
 
@@ -328,7 +329,7 @@ it('marks a claimed close delivered when the drainer send is confirmed', async (
 
 it('marks a claimed close failed on a terminal send outcome', async () => {
   const row = claimedRow({ receiver: 'event-service' });
-  jest.mocked(fetch).mockImplementation(async () => new Response(null, { status: 403 }));
+  jest.mocked(fetch).mockImplementation(async () => new Response(null, { status: 400 }));
   const log = jest.spyOn(console, 'error').mockImplementation(() => {});
 
   await expect(dispatchClaimedDeviceSessionRealtimeClose(row)).resolves.toBe('failed');
@@ -338,4 +339,70 @@ it('marks a claimed close failed on a terminal send outcome', async () => {
     reason: 'http_status',
   });
   expect(log).toHaveBeenCalled();
+});
+it.each([401, 403, 404])(
+  'marks a claimed close for retry on fixable receiver HTTP %i',
+  async status => {
+    const row = claimedRow({ receiver: 'event-service' });
+    mockMarkRetry.mockResolvedValue({ outcome: 'retried', row: { ...row, status: 'pending' } });
+    jest.mocked(fetch).mockImplementation(async () => new Response(null, { status }));
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(dispatchClaimedDeviceSessionRealtimeClose(row)).resolves.toBe('retried');
+    expect(mockMarkRetry).toHaveBeenCalledWith(expect.anything(), {
+      id: 'close-row-1',
+      claimedAt: '2026-11-25T12:00:00.000Z',
+      reason: 'http_status',
+    });
+    expect(mockMarkFailed).not.toHaveBeenCalled();
+  }
+);
+
+it('marks a claimed close for retry when the credential is refused', async () => {
+  const row = claimedRow();
+  mint.mockRejectedValueOnce(new Error('denied'));
+  tokenFailure.mockReturnValueOnce({
+    errorName: 'ServiceTokenError',
+    reason: 'denied',
+    deniedReason: 'unknown_scope',
+  });
+  mockMarkRetry.mockResolvedValue({ outcome: 'retried', row: { ...row, status: 'pending' } });
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  await expect(dispatchClaimedDeviceSessionRealtimeClose(row)).resolves.toBe('retried');
+  expect(mockMarkRetry).toHaveBeenCalledWith(expect.anything(), {
+    id: 'close-row-1',
+    claimedAt: '2026-11-25T12:00:00.000Z',
+    reason: 'credential_refused',
+  });
+  expect(mockMarkFailed).not.toHaveBeenCalled();
+});
+
+it('falls back to the direct send when the scheduled enqueue fails', async () => {
+  // Regression: the schedule path discarded the best-effort enqueue result,
+  // so a transient insert failure silently dropped the socket close.
+  mockEnqueue.mockRejectedValueOnce(new Error('db unavailable'));
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+  jest.mocked(runAfterResponse).mockImplementationOnce(async (work: () => Promise<void>) => {
+    await work();
+  });
+
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: 'user-1', deviceSessionId: 'session-1' });
+
+  // The direct close runs for both receivers and no outbox claim is attempted.
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(mockClaimDue).not.toHaveBeenCalled();
+});
+
+it('isolates one row mark failure from the rest of a claimed batch', async () => {
+  const first = claimedRow({ id: 'close-row-1' });
+  const second = claimedRow({ id: 'close-row-2', receiver: 'event-service' });
+  mockMarkDelivered
+    .mockRejectedValueOnce(new Error('deadlock'))
+    .mockResolvedValue({ ...second, status: 'delivered' });
+  jest.spyOn(console, 'error').mockImplementation(() => {});
+
+  await expect(
+    dispatchClaimedDeviceSessionRealtimeCloses([first, second], Date.now() + 10_000)
+  ).resolves.toEqual({ delivered: 1, retried: 0, failed: 1 });
 });

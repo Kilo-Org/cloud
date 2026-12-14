@@ -9,11 +9,15 @@ jest.mock('@/lib/auth/dispatch-device-session-realtime-closes', () => ({
 }));
 
 import { dispatchQueuedDeviceSessionRealtimeCloses } from '@/lib/auth/dispatch-device-session-realtime-closes';
-import { GET } from './route';
+import { GET, maxDuration } from './route';
 
 const mockDispatch = jest.mocked(dispatchQueuedDeviceSessionRealtimeCloses);
 
 describe('GET /api/cron/dispatch-device-session-realtime-closes', () => {
+  it('bounds the function to 60s', () => {
+    expect(maxDuration).toBe(60);
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -37,6 +41,8 @@ describe('GET /api/cron/dispatch-device-session-realtime-closes', () => {
       delivered: 2,
       retried: 1,
       failed: 0,
+      deliveredPurged: 4,
+      failedPurged: 1,
     });
 
     const response = await GET(
@@ -53,7 +59,15 @@ describe('GET /api/cron/dispatch-device-session-realtime-closes', () => {
     await expect(response.json()).resolves.toEqual(
       expect.objectContaining({
         success: true,
-        summary: { reclaimed: 1, claimed: 3, delivered: 2, retried: 1, failed: 0 },
+        summary: {
+          reclaimed: 1,
+          claimed: 3,
+          delivered: 2,
+          retried: 1,
+          failed: 0,
+          deliveredPurged: 4,
+          failedPurged: 1,
+        },
         timestamp: expect.any(String),
       })
     );

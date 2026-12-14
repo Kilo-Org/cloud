@@ -223,7 +223,7 @@ async function main(): Promise<void> {
     (closeSummary.failed > 0 || closeSummary.coveredTuples < closeSummary.sessions * 2)
   ) {
     console.error(
-      'Realtime closes missing or failed for secret-rotation sessions; rerun with --retry-realtime-closes.'
+      'Realtime closes missing or failed for secret-rotation sessions; rerun with --retry-realtime-closes --require-realtime-close.'
     );
     process.exitCode = 1;
   }

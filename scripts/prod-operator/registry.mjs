@@ -256,6 +256,12 @@ export const SCRIPTS = {
       const pending = /^Realtime closes pending: (\d+), sending: (\d+), failed: (\d+)$/m.exec(
         stdout
       );
+      // Execute runs always print the realtime gate evidence (apply forces
+      // --require-realtime-close); missing counters must fail the parse
+      // instead of reporting nulls where the gate's evidence belongs.
+      if (mode === 'execute' && (unconfirmed === null || enqueued === null || pending === null)) {
+        fail('missing_realtime_close_counts');
+      }
       return {
         mode: mode === 'execute' ? 'apply' : 'dry-run',
         createdBefore,

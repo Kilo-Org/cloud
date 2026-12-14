@@ -84,14 +84,16 @@ export function accumulateUnconfirmedDeviceClosures(
 
 /**
  * Enqueues unconfirmed closes into the durable outbox, best-effort: a failed
- * enqueue logs a fixed reason and returns 0 instead of throwing into the
+ * enqueue logs a fixed reason and returns null instead of throwing into the
  * revocation path, whose return counts must survive. The cron drainer is
  * not the only safety net — the immediate-send counts stay authoritative.
- * Returns the number of newly inserted rows.
+ * Returns the number of newly inserted rows (0 can mean every tuple already
+ * has an active row), or null when the insert itself failed, so callers that
+ * rely on the outbox for durability can fall back to a direct send.
  */
 async function enqueueClosesBestEffort(
   inputs: readonly DeviceSessionRealtimeCloseEnqueueInput[]
-): Promise<number> {
+): Promise<number | null> {
   if (inputs.length === 0) return 0;
   try {
     const inserted = await enqueueDeviceSessionRealtimeCloses(db, inputs);
@@ -104,7 +106,7 @@ async function enqueueClosesBestEffort(
         count: inputs.length,
       })
     );
-    return 0;
+    return null;
   }
 }
 
@@ -145,14 +147,17 @@ async function sendClose(
     };
   }
   if (sender.kind !== 'sts') {
+    // Sender resolution failures (misconfigured receiver URL, STS scope or
+    // environment gates) are operator-fixable, so they retry within the
+    // outbox attempt cap instead of failing the close permanently.
     const rawReason = sender.kind === 'refused' ? sender.reason : 'credential_refused';
     const reason: RealtimeCloseReason =
       rawReason === 'sts_production_only' ? 'sts_production_only' : 'credential_refused';
-    if (count !== undefined) return failure(reason, 'terminal');
+    if (count !== undefined) return failure(reason, 'retryable');
     console.warn(
       JSON.stringify({ event: 'device_session_realtime_close_skipped', target, reason: rawReason })
     );
-    return { outcome: { kind: 'terminal', reason }, unconfirmed: 1 };
+    return { outcome: { kind: 'retryable', reason }, unconfirmed: 1 };
   }
 
   let phase: 'credential' | 'request' | 'response' = 'credential';
@@ -180,16 +185,24 @@ async function sendClose(
     if (!response.ok || count === undefined) {
       await untilAborted(response.body?.cancel() ?? Promise.resolve(), signal).catch(() => {});
       if (response.ok) return { outcome: { kind: 'confirmed' }, unconfirmed: 0 };
+      // 401/403/404 are receiver auth/config faults an operator can fix
+      // (rotation, scope grant, deploy), so they retry; terminal is reserved
+      // for unretryable client payload errors such as 400.
       const retryable =
-        response.status >= 500 || response.status === 408 || response.status === 429;
+        response.status >= 500 ||
+        response.status === 401 ||
+        response.status === 403 ||
+        response.status === 404 ||
+        response.status === 408 ||
+        response.status === 429;
       return failure('http_status', retryable ? 'retryable' : 'terminal', response.status);
     }
     phase = 'response';
     const parsed = deviceCloseBatchResult.safeParse(await untilAborted(response.json(), signal));
-    if (!parsed.success) return failure('invalid_response', 'terminal', response.status);
+    if (!parsed.success) return failure('invalid_response', 'retryable', response.status);
     const { confirmed, failed, timedOut, unattempted } = parsed.data;
     if (confirmed + failed + timedOut + unattempted !== count)
-      return failure('invalid_response', 'terminal', response.status);
+      return failure('invalid_response', 'retryable', response.status);
     const unconfirmed = count - confirmed;
     return {
       outcome:
@@ -209,9 +222,9 @@ async function sendClose(
             : phase === 'response'
               ? 'invalid_response'
               : 'network';
-    const kind =
-      reason === 'credential_refused' || reason === 'invalid_response' ? 'terminal' : 'retryable';
-    return failure(reason, kind);
+    // Credential refusals and malformed responses are fixable receiver or
+    // configuration faults; every caught send failure retries within the cap.
+    return failure(reason, 'retryable');
   }
 }
 
@@ -258,6 +271,47 @@ export async function dispatchClaimedDeviceSessionRealtimeClose(
     reason: outcome.reason,
   });
   return marked?.outcome === 'failed' ? 'failed' : 'retried';
+}
+
+/** Rows dispatched concurrently by one drain pass. */
+export const CLAIMED_CLOSE_DISPATCH_CONCURRENCY = 8;
+
+/**
+ * Dispatches claimed rows with bounded concurrency until `deadlineAt`. Each
+ * row is isolated: a mark that throws (for example a transient deadlock) is
+ * logged with a fixed reason, counted failed for this pass, and never aborts
+ * the remaining rows — its claim stays `sending` for the stale reclaim.
+ * Rows not started before the deadline are left for reclaim and the next pass.
+ */
+export async function dispatchClaimedDeviceSessionRealtimeCloses(
+  rows: readonly DeviceSessionRealtimeCloseRow[],
+  deadlineAt: number
+): Promise<Record<ClaimedCloseDispatchOutcome, number>> {
+  const counts: Record<ClaimedCloseDispatchOutcome, number> = {
+    delivered: 0,
+    retried: 0,
+    failed: 0,
+  };
+  for (let offset = 0; offset < rows.length; offset += CLAIMED_CLOSE_DISPATCH_CONCURRENCY) {
+    if (Date.now() >= deadlineAt) break;
+    await Promise.all(
+      rows.slice(offset, offset + CLAIMED_CLOSE_DISPATCH_CONCURRENCY).map(async row => {
+        try {
+          counts[await dispatchClaimedDeviceSessionRealtimeClose(row)] += 1;
+        } catch {
+          counts.failed += 1;
+          console.error(
+            JSON.stringify({
+              event: 'device_session_realtime_close_failed',
+              target: row.receiver,
+              reason: 'dispatch_failed',
+            })
+          );
+        }
+      })
+    );
+  }
+  return counts;
 }
 
 export async function closeDeviceSessionRealtimeConnections({
@@ -357,15 +411,29 @@ export async function closeBlockedAccounts(
   return result;
 }
 
+/** Wall-clock budget for the after-response dispatch attempt. */
+const AFTER_RESPONSE_DISPATCH_BUDGET_MS = 20_000;
+/** Rows claimed per sub-batch, so a pass that hits its budget strands few rows. */
+const CLAIM_SUB_BATCH_SIZE = 25;
+
 export async function scheduleDeviceSessionRealtimeClose(
   params: Revocation | Revocation[]
 ): Promise<void> {
   const requests = Array.isArray(params) ? params : [params];
   if (requests.length === 0) return;
+  const onSchedulingFailure = () => {
+    console.error(
+      JSON.stringify({
+        event: 'device_session_realtime_close_failed',
+        target: 'both',
+        reason: 'scheduling',
+      })
+    );
+  };
   // Enqueue first so the close is durable even when the after-response
   // attempt never runs; the immediate attempt below then claims and sends
   // due rows (its own included) and marks them delivered/retry.
-  await enqueueClosesBestEffort(
+  const enqueued = await enqueueClosesBestEffort(
     requests.flatMap(({ kiloUserId, deviceSessionId }) =>
       receivers.map(receiver => ({
         kiloUserId,
@@ -374,22 +442,35 @@ export async function scheduleDeviceSessionRealtimeClose(
       }))
     )
   );
-  await runAfterResponse(
-    async () => {
-      const limit = Math.min(200, Math.max(2, requests.length * receivers.length));
-      const claimed = await claimDueDeviceSessionRealtimeCloses(db, limit);
-      for (const row of claimed) {
-        await dispatchClaimedDeviceSessionRealtimeClose(row);
+  if (enqueued === null) {
+    // The durable insert failed (a DB blip or a not-yet-applied migration),
+    // so no outbox row will ever deliver this close. Fall back to the direct
+    // HTTP attempt, which does not depend on the DB, rather than silently
+    // dropping a security-relevant socket close.
+    await runAfterResponse(async () => {
+      const deadlineAt = Date.now() + AFTER_RESPONSE_DISPATCH_BUDGET_MS;
+      for (let offset = 0; offset < requests.length; offset += CLAIMED_CLOSE_DISPATCH_CONCURRENCY) {
+        if (Date.now() >= deadlineAt) break;
+        await Promise.all(
+          requests
+            .slice(offset, offset + CLAIMED_CLOSE_DISPATCH_CONCURRENCY)
+            .map(request => closeDeviceSessionRealtimeConnections(request))
+        );
       }
-    },
-    () => {
-      console.error(
-        JSON.stringify({
-          event: 'device_session_realtime_close_failed',
-          target: 'both',
-          reason: 'scheduling',
-        })
+    }, onSchedulingFailure);
+    return;
+  }
+  await runAfterResponse(async () => {
+    const deadlineAt = Date.now() + AFTER_RESPONSE_DISPATCH_BUDGET_MS;
+    let remaining = Math.min(200, Math.max(2, requests.length * receivers.length));
+    while (remaining > 0 && Date.now() < deadlineAt) {
+      const claimed = await claimDueDeviceSessionRealtimeCloses(
+        db,
+        Math.min(CLAIM_SUB_BATCH_SIZE, remaining)
       );
+      if (claimed.length === 0) break;
+      remaining -= claimed.length;
+      await dispatchClaimedDeviceSessionRealtimeCloses(claimed, deadlineAt);
     }
-  );
+  }, onSchedulingFailure);
 }

@@ -7,6 +7,7 @@ import { NextResponse } from 'next/server';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { ProviderRoute } from './get-provider';
 import type { UserByokProviderId } from './openrouter/inference-provider-id';
+import type { GatewayRequest } from './openrouter/types';
 import { GatewayRoutingConfigUnavailableError } from './routing-config';
 import type { ByokFailoverAttempt } from './routing-decision';
 import type { Provider, ProviderType } from './types';
@@ -310,7 +311,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       };
     }
 
-    describe('ChatGPT Responses stream admission failures', () => {
+    describe('stream admission failures', () => {
       const chatGpt = { ...route('chatgpt', 'openai', 'openai-chatgpt'), userByok: null };
       const requestInput = {
         ...input(chatGpt),
@@ -355,6 +356,109 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         answerAfter(10, { type: 'success', response, toolsAvailable: [], toolsUsed: [] });
         return response;
       }
+
+      const chat = {
+        kind: 'chat_completions',
+        body: { model: 'openai/gpt-4o', messages: [], stream: true },
+      } satisfies GatewayRequest;
+      const messages = {
+        kind: 'messages',
+        body: { model: 'anthropic/claude', messages: [], max_tokens: 32, stream: true },
+      } satisfies GatewayRequest;
+      const chatRefusal = `data: ${JSON.stringify({ error })}\n\n`;
+      const messagesRefusal =
+        'event: error\ndata: {"type":"error","error":{"type":"rate_limit_error","message":"Rate limited"}}\n\n';
+
+      it.each([
+        ['Responses', requestInput.request, rejected, 'rate_limit_exceeded'],
+        ['Chat Completions', chat, chatRefusal, 'rate_limit_exceeded'],
+        ['Messages', messages, messagesRefusal, 'rate_limit_error'],
+      ] as const)(
+        'uses the next configured key on a %s admission refusal outside ChatGPT',
+        async (_, request, body, code) => {
+          const primary = route(
+            'primary-key',
+            request.kind === 'messages' ? 'anthropic' : 'openai'
+          );
+          const key = route('next-key', 'openrouter', 'openrouter');
+          streamAttempt(body);
+          answerAfter(10, servedAttempt());
+          const result = await sendUpstreamAttemptWithByokFailover(
+            { ...input(primary), request },
+            failoverTo(key)
+          );
+          expect(result.providerContext).toBe(key);
+          expect(await failoverAttemptsOf(result)).toMatchObject([
+            { status: 200, outcome: 'failed-over', error_code: code },
+            { outcome: 'served' },
+          ]);
+        }
+      );
+
+      it.each([
+        [chat, 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n' + chatRefusal],
+        [chat, chatRefusal + 'data: {"usage":{"prompt_tokens":1}}\n\n'],
+        [chat, chatRefusal.replace('{"error":', '{"usage":{"prompt_tokens":1},"error":')],
+        [
+          messages,
+          'event: message_start\ndata: {"type":"message_start","message":{"usage":{"input_tokens":1}}}\n\n' +
+            messagesRefusal,
+        ],
+        [
+          messages,
+          messagesRefusal.replace('"type":"error"', '"type":"error","usage":{"input_tokens":1}'),
+        ],
+        [messages, messagesRefusal.replace('rate_limit_error', 'overloaded_error')],
+        [messages, chatRefusal],
+        [chat, messagesRefusal],
+      ] as const)(
+        'rejects usage, extra frames and mismatched wire formats (case %#)',
+        async (request, body) => {
+          const response = streamAttempt(body);
+          const routes = failoverTo(kiloRoute());
+          await sendUpstreamAttemptWithByokFailover(
+            { ...input(route('primary')), request },
+            routes
+          );
+          expect(routes[0]).not.toHaveBeenCalled();
+          expect(await response.text()).toBe(body);
+        }
+      );
+
+      it('records a streamed refusal on an intermediate key even if no later route can serve', async () => {
+        answerAfter(10, failedAttempt(503));
+        const response = streamAttempt(rejected);
+        const key = route('second');
+        const result = await sendUpstreamAttemptWithByokFailover(
+          requestInput,
+          failoverTo(key, null)
+        );
+        expect(result.providerContext).toBe(key);
+        expect(await failoverAttemptsOf(result)).toMatchObject([
+          { status: 503, outcome: 'failed-over' },
+          {
+            status: 200,
+            outcome: 'failed',
+            error_code: 'rate_limit_exceeded',
+            stop_reason: 'no-keys-left',
+          },
+        ]);
+        expect(await response.text()).toBe(rejected);
+      });
+
+      it('does not probe the final route or carry forward the previous rate limit', async () => {
+        streamAttempt(rejected);
+        const response = streamAttempt('data: ok\n\n');
+        const clone = jest.spyOn(response, 'clone');
+        const result = await sendUpstreamAttemptWithByokFailover(
+          requestInput,
+          failoverTo(kiloRoute())
+        );
+        expect(clone).not.toHaveBeenCalled();
+        const attempts = await failoverAttemptsOf(result);
+        expect(attempts[1].outcome).toBe('served');
+        expect(attempts[1]).not.toHaveProperty('error_code');
+      });
 
       it.each([rejected, (rejected + failed({})).replaceAll('\n', '\r\n')])(
         'fails over on a complete token refusal, preserving HTTP status and error code (case %#)',

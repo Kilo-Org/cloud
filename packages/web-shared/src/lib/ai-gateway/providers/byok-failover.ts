@@ -1,6 +1,5 @@
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
-import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
-import { isChatGptStreamRateLimit } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/stream-rate-limit';
+import { readStreamRateLimit } from '@kilocode/web-shared/lib/ai-gateway/providers/stream-rate-limit';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { ByokFailoverAttempt } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
@@ -74,14 +73,6 @@ async function readErrorCode(response: Response): Promise<string | undefined> {
  * organization policy refuses. */
 export type FailoverRoute = () => Promise<ProviderRoute | null>;
 
-async function firstUsable(routes: Iterator<FailoverRoute>): Promise<ProviderRoute | null> {
-  for (let next = routes.next(); !next.done; next = routes.next()) {
-    const route = await next.value();
-    if (route) return route;
-  }
-  return null;
-}
-
 function remainingBudgetMs(startedAt: number): number {
   // Node's AbortSignal.timeout throws for a fractional delay.
   return Math.floor(UPSTREAM_DURATION_BUDGET_MS - (performance.now() - startedAt));
@@ -92,8 +83,8 @@ type PendingAttempt = Omit<ByokFailoverAttempt, 'error_code'> & {
 };
 
 /**
- * Sends the request through its first route and, on an unsuccessful status or ChatGPT's
- * streamed token admission refusal, through the next of `failoverRoutes`. When every route fails, the last
+ * Sends the request through its first route and, on an unsuccessful status or a streamed
+ * rate-limit refusal before inference, through the next route. When every route fails, the last
  * failure is returned. `getProvider` lists only the owner's BYOK routes after a BYOK route, so
  * failover never reaches another payer's connection from one, and reaches Kilo's route only as
  * the last route, when the owner's setting allows falling back to Kilo credits. A partner route
@@ -123,7 +114,8 @@ export async function sendUpstreamAttemptWithByokFailover(
   // Error codes are read off the request path, so reading a slow error body never delays failover
   // or the response.
   const pending: PendingAttempt[] = [];
-  const remainingRoutes = failoverRoutes.values();
+  let nextRouteIndex = 0;
+  let streamErrorCode: string | undefined;
   let attemptStartedAt = startedAt;
   let attempt = await sendUpstreamAttempt({
     ...input,
@@ -137,12 +129,11 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'model-unavailable';
       break;
     }
-    const streamRateLimited =
-      providerContext.provider.type === OPENAI_CHATGPT_PROVIDER_ID &&
-      request.kind === 'responses' &&
-      request.body.stream === true &&
-      (await isChatGptStreamRateLimit(attempt.response, input.signal));
-    const failed = streamRateLimited ? attempt.response : failedResponse(attempt);
+    // Never hold back a stream when there is no route left to try.
+    if (nextRouteIndex < failoverRoutes.length) {
+      streamErrorCode = await readStreamRateLimit(request, attempt.response, input.signal);
+    }
+    const failed = streamErrorCode ? attempt.response : failedResponse(attempt);
     if (!failed) break;
     if (input.signal?.aborted) {
       stopReason = 'client-disconnected';
@@ -155,9 +146,11 @@ export async function sendUpstreamAttemptWithByokFailover(
       stopReason = 'budget-exhausted';
       break;
     }
-    let next: ProviderRoute | null;
+    let next: ProviderRoute | null = null;
     try {
-      next = await firstUsable(remainingRoutes);
+      while (!next && nextRouteIndex < failoverRoutes.length) {
+        next = await failoverRoutes[nextRouteIndex++]();
+      }
     } catch (error) {
       if (error instanceof GatewayRoutingConfigUnavailableError) {
         // Keep the last invoked attempt for failover telemetry so earlier pending attempts do not
@@ -189,16 +182,18 @@ export async function sendUpstreamAttemptWithByokFailover(
       failedProviderType: providerContext.provider.type,
       nextProviderType: next.provider.type,
       status: failed.status,
+      ...(streamErrorCode && { errorCode: streamErrorCode }),
       failedProviderIds: byokProviderIds(providerContext),
       nextProviderIds: byokProviderIds(next),
     });
     pending.push({
       ...attemptRoute(providerContext),
       status: failed.status,
-      errorCode: streamRateLimited ? Promise.resolve('rate_limit_exceeded') : readErrorCode(failed),
+      errorCode: streamErrorCode ? Promise.resolve(streamErrorCode) : readErrorCode(failed),
       duration_ms: attemptDurationMs,
       outcome: 'failed-over',
     });
+    streamErrorCode = undefined;
     providerContext = next;
     request = structuredClone(original);
     attemptStartedAt = performance.now();
@@ -220,9 +215,9 @@ export async function sendUpstreamAttemptWithByokFailover(
     ...attemptRoute(providerContext),
     status: attemptStatus(telemetryAttempt),
     // The client still reads the failure, so the code comes from a copy.
-    errorCode: failed ? readErrorCode(failed.clone()) : Promise.resolve(undefined),
+    errorCode: failed ? readErrorCode(failed.clone()) : Promise.resolve(streamErrorCode),
     duration_ms: attemptDurationMs,
-    ...(failed || telemetryAttempt.type === 'unknown-gateway-model'
+    ...(failed || streamErrorCode || telemetryAttempt.type === 'unknown-gateway-model'
       ? { outcome: 'failed' as const, stop_reason: stopReason ?? 'no-keys-left' }
       : { outcome: 'served' as const }),
   });

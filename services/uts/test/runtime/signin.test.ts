@@ -1,3 +1,4 @@
+import { createExecutionContext } from 'cloudflare:test';
 import {
   DeviceAuthorizationResponseSchema,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
@@ -11,6 +12,7 @@ import { sessionSyncRelayResource } from '@kilocode/worker-utils/cloud-agent-ses
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { handleRequest } from '../../src/http';
 import type { AuthorizationSignInHint, PendingAuthorization } from '../../src/oauth/authorize';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { type DeviceDeps, handleDeviceAuthorization } from '../../src/signin/device/authorization';
@@ -2960,14 +2962,15 @@ describe('one-time tickets', () => {
 });
 
 describe('sign-in routes', () => {
-  it('serve the page script from the issuer origin with its type', async () => {
-    const response = await handleOAuthRequest(
+  it('serves the page script from the issuer origin', async () => {
+    const response = await handleRequest(
       new Request(`${config.endpoints.issuer}/signin/assets/signin.js`),
-      '/signin/assets/signin.js',
-      oauthDeps(fakeGrants().access)
+      env,
+      createExecutionContext()
     );
-    expect(response?.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
-    expect(await response?.text()).toContain('navigator.credentials.get');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
+    expect(await response.text()).toContain('navigator.credentials.get');
   });
 
   it('do not serve the device pages without the user-code secret', async () => {

@@ -4,7 +4,7 @@ import {
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import type { CLIENT_KINDS } from '../db/enums';
+import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -199,7 +199,7 @@ export type IntrospectInput = {
   proof: DpopProof | null;
 };
 export type ActiveRefreshToken = {
-  kind: (typeof CLIENT_KINDS)[number];
+  kind: (typeof clientKind.enumValues)[number];
   grantId: string;
   subjectId: string;
   scopes: string[];
@@ -219,7 +219,7 @@ export type IntrospectResult =
  */
 export type DelegatedExchangeInput = {
   environment: UtsEnvironment;
-  clientKind: (typeof CLIENT_KINDS)[number];
+  clientKind: (typeof clientKind.enumValues)[number];
   accountId: string;
   clientId: string;
   grantId: string;

@@ -13,6 +13,7 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
@@ -98,9 +99,7 @@ function grantProofIsCurrent(
  * instead of the terminal refusal that would make a client delete its credentials.
  */
 async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
-  const { rows } = await tx.execute<{ locked: boolean }>(sql`
-    SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked`);
-  if (!rows[0]?.locked) return 'temporary';
+  if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
   const [row] = await tx
     .select({ savedStatus: authorityHolds.savedStatus })
     .from(authorityHolds)
@@ -289,8 +288,9 @@ export async function refreshFirstParty(
     outcome: 'issued',
     subjectId: grant.accountId,
     orgId: mintedOrgId,
-    // Silent org mints never assert a different organization's SSO proof.
-    ssoOrganizationId: silentOrgId !== null ? null : grant.ssoOrganizationId,
+    // Emit the device session's real SSO organization even on a silent cross-organization
+    // mint, so the token carries true provenance instead of an `amr`-only admission.
+    ssoOrganizationId: grant.ssoOrganizationId,
     orgRole: mintedOrgRole,
     authTime: new Date(grant.authTime),
     amr: grant.amr,

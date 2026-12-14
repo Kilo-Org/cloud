@@ -8,6 +8,7 @@ import migrations from '../../drizzle.signer/migrations';
 import { loadOrCreateKey } from '../crypto/key-store';
 import * as schema from '../db/signer-schema';
 import { readConfig, type Env, type ManagerLoginClaims, type ManagerPrincipal } from '../env';
+import { ensureSchemaVersion } from './common';
 
 type SignerDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -62,7 +63,6 @@ const SIGNING_KEY_NAME = 'manager-signing-key';
  * table reads and DDL on each cold start.
  */
 const SCHEMA_VERSION = migrations.journal.entries.length;
-const SCHEMA_VERSION_KEY = 'schema-version';
 
 const StoredSigningKeySchema = z.strictObject({
   kid: z.string().min(1),
@@ -147,11 +147,9 @@ export class SignerDO extends DurableObject<Env> {
    * the marker, migrates as it did before; the marker is an optimization, never a precondition.
    */
   async #ensureSchema(): Promise<void> {
-    const stored = await this.ctx.storage.get(SCHEMA_VERSION_KEY);
-    const applied = z.number().int().nonnegative().safeParse(stored);
-    if (applied.success && applied.data >= SCHEMA_VERSION) return;
-    await migrate(this.#db, migrations);
-    await this.ctx.storage.put(SCHEMA_VERSION_KEY, SCHEMA_VERSION);
+    await ensureSchemaVersion(this.ctx.storage, SCHEMA_VERSION, () =>
+      migrate(this.#db, migrations)
+    );
   }
 
   async #loadOrCreateKey(): Promise<SigningState> {

@@ -7,19 +7,36 @@ import { INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS } from '@kilocode/sts-contrac
 //   `pg_locks`, `pg_lock_status`, `pg_prepared_statements`, `pg_cursors`, `pg_settings`,
 //   `pg_file_settings`, `pg_hba_file_rules`),
 // - signal backends, hold advisory locks, sleep, touch server files/large objects, or mutate config.
-// Harmless `pg_*` scalar/size helpers a read query may use; every other `pg_*` identifier
+// Harmless `pg_*` scalar helpers a read query may use; every other `pg_*` identifier
 // (catalog views/functions such as `pg_tables`, `pg_stat_get_activity`, `pg_get_viewdef`,
 // `pg_sleep`, `pg_prepared_statement`) is rejected by the allowlist check in
-// `normalizeSingleStatementSql`, so new catalog surface is denied by default.
-const ALLOWED_PG_HELPERS = new Set([
-  'pg_typeof',
-  'pg_size_pretty',
-  'pg_column_size',
-  'pg_table_size',
-  'pg_indexes_size',
-  'pg_total_relation_size',
-  'pg_relation_size',
-  'pg_database_size',
+// `normalizeSingleStatementSql`, so new catalog surface is denied by default. Relation and
+// database size helpers (`pg_relation_size`, `pg_table_size`, `pg_database_size`, …) are NOT
+// allowed: they size relations the caller may have no ACL for; approved size metrics belong
+// in a separate pinned route. `pg_size_pretty`/`pg_column_size` only format a value already
+// in hand, so they stay.
+const ALLOWED_PG_HELPERS = new Set(['pg_typeof', 'pg_size_pretty', 'pg_column_size']);
+// Server identity/address metadata routines, rejected in call form so ordinary columns that
+// share a name (`SELECT version FROM t`) stay readable. Bare-keyword forms of the session
+// identity keywords are rejected too (they need no parentheses in PostgreSQL).
+const FORBIDDEN_META_FUNCTIONS = new Set([
+  'inet_server_addr',
+  'inet_server_port',
+  'inet_client_addr',
+  'inet_client_port',
+  'version',
+  'current_database',
+  'current_schemas',
+  'pg_postmaster_start_time',
+]);
+const FORBIDDEN_META_KEYWORDS = new Set([
+  'current_user',
+  'session_user',
+  'current_role',
+  'current_catalog',
+  // `current_schema` needs no parentheses in PostgreSQL, so its bare form is the identity
+  // function too, exactly like `current_user`: bare and call forms are both rejected.
+  'current_schema',
 ]);
 const FORBIDDEN_IDENT_PATTERN =
   /^(?:current_setting$|lo_|dblink|query_to_xml|table_to_xml|cursor_to_xml|schema_to_xml|database_to_xml|ts_stat$|ts_rewrite$|set_config$)/;
@@ -323,25 +340,14 @@ function keywordLower(token: SqlToken | undefined): string | null {
  * side-effecting/pool-stalling Postgres admin, lock, sleep, and row-locking clauses before
  * dispatching to PostgreSQL extended protocol.
  */
-export function normalizeSingleStatementSql(
-  rawSql: string
-): { ok: true; sql: string } | { ok: false; message: string } {
-  const trimmed = rawSql.trim();
-  if (trimmed.length === 0) {
-    return { ok: false, message: 'SQL statement must not be empty' };
-  }
-  // Never execute SQL containing raw bearer token or Postgres URI prefixes (prevents credential
-  // exposure and blocks using credential markers inside comments to suppress audit previews).
-  if (RAW_CREDENTIAL_PREFIX.test(trimmed)) {
-    return {
-      ok: false,
-      message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
-    };
-  }
+export type NormalizedSqlResult = { ok: true; sql: string } | { ok: false; message: string };
 
-  const lexed = lexPostgresSql(trimmed);
-  if (!lexed.ok) return lexed;
-  const { tokens } = lexed;
+export type AnalyzedSql = {
+  normalized: NormalizedSqlResult;
+  preview: string;
+};
+
+function normalizeLexedTokens(trimmed: string, tokens: SqlToken[]): NormalizedSqlResult {
   if (tokens.length === 0) {
     return { ok: false, message: 'SQL statement must not be empty' };
   }
@@ -398,6 +404,24 @@ export function normalizeSingleStatementSql(
       FORBIDDEN_IDENT_PATTERN.test(name)
     ) {
       return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+    }
+    if (FORBIDDEN_META_KEYWORDS.has(name)) {
+      return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+    }
+    // Bare unquoted `user` is PostgreSQL's synonym for `current_user` and needs no
+    // parentheses. A qualified `t.user` or a quoted `"user"` is an ordinary column, and
+    // `users` is a different identifier entirely, so only the bare word is rejected.
+    if (name === 'user' && effectiveTokens[idx].kind === 'word') {
+      const prev = effectiveTokens[idx - 1];
+      if (!(prev?.kind === 'punct' && prev.text === '.')) {
+        return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+      }
+    }
+    if (FORBIDDEN_META_FUNCTIONS.has(name)) {
+      const nextTok = effectiveTokens[idx + 1];
+      if (nextTok?.kind === 'punct' && nextTok.text === '(') {
+        return { ok: false, message: `Forbidden PostgreSQL function or view: ${name}` };
+      }
     }
     // Schema-qualified catalog calls (`pg_catalog.…`, `information_schema.…`, `pgsodium.…`) reach
     // backing metadata or extension routines the proxy must never invoke; reject the qualifier itself.
@@ -470,9 +494,27 @@ export function normalizeSingleStatementSql(
   return { ok: true, sql: trimmed };
 }
 
+export function normalizeSingleStatementSql(rawSql: string): NormalizedSqlResult {
+  const trimmed = rawSql.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: 'SQL statement must not be empty' };
+  }
+  // Never execute SQL containing raw bearer token or Postgres URI prefixes (prevents credential
+  // exposure and blocks using credential markers inside comments to suppress audit previews).
+  if (RAW_CREDENTIAL_PREFIX.test(trimmed)) {
+    return {
+      ok: false,
+      message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
+    };
+  }
+  const lexed = lexPostgresSql(trimmed);
+  if (!lexed.ok) return lexed;
+  return normalizeLexedTokens(trimmed, lexed.tokens);
+}
+
 const RAW_CREDENTIAL_PREFIX = /kilo_irp_|postgres(?:ql)?:\/\//i;
 const MAX_AUDIT_RELATIONS = 12;
-const MAX_REL_SUFFIX_CHARS = 160;
+const MAX_PAREN_UNWRAP = 16;
 const FROM_CLAUSE_ENDERS = new Set([
   'where',
   'group',
@@ -510,6 +552,8 @@ function readRelationNameAt(
           break;
         }
       }
+      // Bounded lookahead: a long paren run after FROM is preview-hostile, not a relation.
+      if (look - idx > MAX_PAREN_UNWRAP) return null;
       const afterParens = keywordLower(tokens[look]);
       if (afterParens !== null && SUBQUERY_STARTERS.has(afterParens)) {
         return null;
@@ -548,6 +592,11 @@ function readRelationNameAt(
   return { name, nextIdx, unwrappedParens };
 }
 
+/**
+ * One bounded linear pass over the tokens. A stack of open FROM contexts tracks comma-separated
+ * FROM items at the FROM's own paren depth; clause enders and closing parens pop contexts. Each
+ * token is visited once (relation lookaheads are capped), so nested FROMs cannot rescan spans.
+ */
 function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; overflow: number } {
   const seen = new Set<string>();
   const names: string[] = [];
@@ -558,71 +607,58 @@ function extractReferencedRelations(tokens: SqlToken[]): { names: string[]; over
     if (names.length < MAX_AUDIT_RELATIONS) names.push(name);
     else overflow += 1;
   };
+  const recordAt = (idx: number) => {
+    const rel = readRelationNameAt(tokens, idx);
+    if (rel !== null) record(rel.name);
+  };
 
+  let depth = 0;
+  const fromDepths: number[] = [];
   for (let idx = 0; idx < tokens.length; idx += 1) {
-    const kw = keywordLower(tokens[idx]);
-    if (kw !== 'from' && kw !== 'join' && kw !== 'table') continue;
-    const first = readRelationNameAt(tokens, idx + 1);
-    if (first) {
-      record(first.name);
-    } else if (kw !== 'from') {
+    const tok = tokens[idx];
+    if (tok.kind === 'punct' && tok.text === '(') {
+      depth += 1;
       continue;
     }
-
-    if (kw === 'from') {
-      // Walk comma-separated FROM items (`FROM (SELECT 1) AS sub, a JOIN b ON ..., c`) at depth 0.
-      let cursor = first ? first.nextIdx : idx + 1;
-      let depth = first ? first.unwrappedParens : 0;
-      while (cursor < tokens.length) {
-        const tok = tokens[cursor];
-        if (tok.kind === 'semicolon') break;
-        if (tok.kind === 'punct' && tok.text === '(') {
-          depth += 1;
-          cursor += 1;
-          continue;
-        }
-        if (tok.kind === 'punct' && tok.text === ')') {
-          if (depth === 0) break;
-          depth -= 1;
-          cursor += 1;
-          continue;
-        }
-        if (depth === 0) {
-          const lower = keywordLower(tok);
-          if (lower !== null && FROM_CLAUSE_ENDERS.has(lower)) break;
-          if (tok.kind === 'punct' && tok.text === ',') {
-            const item = readRelationNameAt(tokens, cursor + 1);
-            if (item) {
-              record(item.name);
-              depth += item.unwrappedParens;
-              cursor = item.nextIdx;
-              continue;
-            }
-          }
-        }
-        cursor += 1;
+    if (tok.kind === 'punct' && tok.text === ')') {
+      depth = Math.max(0, depth - 1);
+      while (fromDepths.length > 0 && fromDepths[fromDepths.length - 1] > depth) {
+        fromDepths.pop();
       }
+      continue;
+    }
+    if (tok.kind === 'semicolon') {
+      fromDepths.length = 0;
+      continue;
+    }
+    const kw = keywordLower(tok);
+    if (kw !== null && FROM_CLAUSE_ENDERS.has(kw)) {
+      while (fromDepths.length > 0 && fromDepths[fromDepths.length - 1] === depth) {
+        fromDepths.pop();
+      }
+      continue;
+    }
+    if (kw === 'from') {
+      recordAt(idx + 1);
+      fromDepths.push(depth);
+    } else if (kw === 'join' || kw === 'table') {
+      recordAt(idx + 1);
+    } else if (
+      tok.kind === 'punct' &&
+      tok.text === ',' &&
+      fromDepths.length > 0 &&
+      fromDepths[fromDepths.length - 1] === depth
+    ) {
+      recordAt(idx + 1);
     }
   }
   return { names, overflow };
 }
 
 function formatRelationSuffix(rels: { names: string[]; overflow: number }): string {
-  if (rels.names.length === 0) return '';
   const totalCount = rels.names.length + rels.overflow;
-  const kept: string[] = [];
-  for (const name of rels.names) {
-    const remainingAfter = totalCount - (kept.length + 1);
-    const tail = remainingAfter > 0 ? ` +${remainingAfter}` : '';
-    const candidate = ` [tables: ${[...kept, name].join(', ')}${tail}]`;
-    if (candidate.length > MAX_REL_SUFFIX_CHARS) break;
-    kept.push(name);
-  }
-  if (kept.length === 0) {
-    return ` [tables: +${totalCount}]`;
-  }
-  const omitted = totalCount - kept.length;
-  return ` [tables: ${kept.join(', ')}${omitted > 0 ? ` +${omitted}` : ''}]`;
+  // Shape-only: relation names never enter the audit preview, only their count.
+  return totalCount === 0 ? '' : ` [tables: ${totalCount}]`;
 }
 
 /**
@@ -634,30 +670,98 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
  * - Captures referenced FROM/JOIN relations (including ONLY and comma-separated lists) without
  *   ever truncating the `+N` overflow marker.
  */
+// Shape-only previews: only this safe SQL keyword inventory survives verbatim; every other
+// word, quoted identifier, and literal becomes `?`, so sensitive identifier text (credential-
+// like names, emails, tokens split across markers) can never reach the audit preview.
+const PREVIEW_KEYWORDS = new Set([
+  'select',
+  'from',
+  'where',
+  'group',
+  'by',
+  'having',
+  'order',
+  'limit',
+  'offset',
+  'fetch',
+  'union',
+  'all',
+  'intersect',
+  'except',
+  'join',
+  'inner',
+  'left',
+  'right',
+  'full',
+  'outer',
+  'cross',
+  'natural',
+  'on',
+  'using',
+  'as',
+  'and',
+  'or',
+  'not',
+  'null',
+  'is',
+  'in',
+  'like',
+  'ilike',
+  'between',
+  'exists',
+  'case',
+  'when',
+  'then',
+  'else',
+  'end',
+  'distinct',
+  'asc',
+  'desc',
+  'nulls',
+  'first',
+  'last',
+  'with',
+  'recursive',
+  'values',
+  'explain',
+  'cast',
+  'at',
+  'time',
+  'zone',
+  'interval',
+  'true',
+  'false',
+  'only',
+  'lateral',
+  'window',
+  'over',
+  'partition',
+  'returning',
+  'insert',
+  'update',
+  'delete',
+  'into',
+  'set',
+  'primary',
+  'key',
+]);
 const SQL_AUTH_HEADER_RE =
   /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 
-export function redactSqlPreview(sql: string): string {
-  if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {
-    // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or
-    // pasted Authorization header is itself lexable as identifiers); execution is already rejected.
-    return '[redacted credential in sql]';
-  }
-  const lexed = lexPostgresSql(sql);
-  if (!lexed.ok) {
-    return '[unparseable sql]';
-  }
+function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
   const parts: string[] = [];
-  for (const tok of lexed.tokens) {
+  for (const tok of tokens) {
     switch (tok.kind) {
       case 'string_literal':
       case 'number_literal':
         parts.push('?');
         break;
       case 'quoted_ident':
-        parts.push(SAFE_QUOTED_IDENT.test(tok.inner) ? tok.raw : '"?"');
+        parts.push('?');
         break;
       case 'word':
+        parts.push(PREVIEW_KEYWORDS.has(tok.lower) ? tok.text : '?');
+        break;
       case 'param':
       case 'punct':
         parts.push(tok.text);
@@ -686,10 +790,62 @@ export function redactSqlPreview(sql: string): string {
   const collapsed = joined.replace(FULL_TOKEN_OR_DSN, '[redacted]').replace(/\s+/g, ' ').trim();
   if (collapsed.length <= INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS) return collapsed;
 
-  const rels = extractReferencedRelations(lexed.tokens);
+  const rels = extractReferencedRelations(tokens);
   const boundedRelSuffix = formatRelationSuffix(rels);
   const bodyBudget = INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS - boundedRelSuffix.length;
   const keepHead = Math.floor((bodyBudget - 5) / 2);
   const keepTail = bodyBudget - 5 - keepHead;
   return `${collapsed.slice(0, keepHead)} ... ${collapsed.slice(-keepTail)}${boundedRelSuffix}`;
+}
+
+export function redactSqlPreview(sql: string): string {
+  if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {
+    // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or
+    // pasted Authorization header is itself lexable as identifiers); execution is already rejected.
+    return '[redacted credential in sql]';
+  }
+  const lexed = lexPostgresSql(sql);
+  if (!lexed.ok) {
+    return '[unparseable sql]';
+  }
+  return formatRedactedPreviewFromTokens(lexed.tokens);
+}
+
+/**
+ * Produces both the normalized single-statement policy result and the redacted audit preview
+ * from a single tokenization pass (`lexPostgresSql`), preserving exact suppression and error
+ * precedence of `normalizeSingleStatementSql` and `redactSqlPreview`.
+ */
+export function analyzeSingleStatementSql(rawSql: string): AnalyzedSql {
+  const hasRawCred = RAW_CREDENTIAL_PREFIX.test(rawSql);
+  const hasAuthHeader = !hasRawCred && SQL_AUTH_HEADER_RE.test(rawSql);
+  const trimmed = rawSql.trim();
+  if (trimmed.length === 0) {
+    return {
+      normalized: { ok: false, message: 'SQL statement must not be empty' },
+      preview: '',
+    };
+  }
+  if (hasRawCred) {
+    return {
+      normalized: {
+        ok: false,
+        message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
+      },
+      preview: '[redacted credential in sql]',
+    };
+  }
+  const lexed = lexPostgresSql(trimmed);
+  if (!lexed.ok) {
+    return {
+      normalized: lexed,
+      preview: hasAuthHeader ? '[redacted credential in sql]' : '[unparseable sql]',
+    };
+  }
+  return {
+    normalized: normalizeLexedTokens(trimmed, lexed.tokens),
+    preview: hasAuthHeader
+      ? '[redacted credential in sql]'
+      : formatRedactedPreviewFromTokens(lexed.tokens),
+  };
 }

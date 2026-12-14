@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { RevocationListWireSchema } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   dropExpired,
   FeedEntriesSchema,
@@ -62,6 +62,24 @@ describe('feed entry schemas', () => {
     expect(RevocationListWireSchema.parse(JSON.parse(text)).revoked_sids).toEqual([widest]);
   });
 
+  it('short-circuits the code-point count for an id of at most 255 code units', () => {
+    const from = vi.spyOn(Array, 'from');
+    try {
+      // 255 code units can hold at most 255 code points, so no scan runs for this id.
+      expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: 'a'.repeat(255) })).success).toBe(
+        true
+      );
+      expect(from).not.toHaveBeenCalled();
+      // Past 255 code units the scan runs and still counts code points, not code units.
+      expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: '𐀀'.repeat(200) })).success).toBe(
+        true
+      );
+      expect(from).toHaveBeenCalled();
+    } finally {
+      from.mockRestore();
+    }
+  });
+
   it('read the columns the identity store returns', () => {
     expect(
       StatementFeedEntriesSchema.parse([
@@ -95,6 +113,34 @@ describe('mergeEntry', () => {
     expect(mergeEntry(entries, later)).toBe(true);
     expect(mergeEntry(entries, entry({ kind: 'subject', id: 'u' }))).toBe(false);
     expect([...entries.values()]).toEqual([later]);
+  });
+
+  it('returns the held entry itself when a merge raises nothing, and a fresh entry only when it does', () => {
+    const entries: FeedEntries = new Map();
+    const held = entry({ kind: 'subject', id: 'u' });
+    expect(mergeEntry(entries, held)).toBe(true);
+    // An older or equal copy raises no held time: no fresh object replaces the held one.
+    expect(mergeEntry(entries, entry({ kind: 'subject', id: 'u' }))).toBe(false);
+    expect(entries.get('subject\u0000u')).toBe(held);
+    const older = entry({
+      kind: 'subject',
+      id: 'u',
+      revokedBefore: T0 - MINUTE,
+      revokedAt: T0 - MINUTE,
+      expiresAt: T0 + 19 * MINUTE,
+    });
+    expect(mergeEntry(entries, older)).toBe(false);
+    expect(entries.get('subject\u0000u')).toBe(held);
+    const later = entry({
+      kind: 'subject',
+      id: 'u',
+      revokedBefore: T0 + MINUTE,
+      revokedAt: T0 + MINUTE,
+      expiresAt: T0 + 21 * MINUTE,
+    });
+    expect(mergeEntry(entries, later)).toBe(true);
+    expect(entries.get('subject\u0000u')).not.toBe(held);
+    expect(entries.get('subject\u0000u')).toEqual(later);
   });
 
   it('keeps entries of different kinds with the same id apart', () => {

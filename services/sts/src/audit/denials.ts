@@ -366,6 +366,7 @@ type DenialSend = (counts: DenialCount[]) => Promise<void>;
  */
 export class DenialBuffer {
   private readonly pending = new Map<string, Pending>();
+  private pendingNamed = 0;
   /** Ended or returned counts for the next hop, keyed by minute and denial. */
   private retry = new Map<string, DenialCount>();
   private failures = 0;
@@ -388,18 +389,21 @@ export class DenialBuffer {
       if (entry.minute === minute) continue;
       if (entry.unsent > 0) this.keep(this.countOf(entry));
       this.pending.delete(key);
+      if (!entry.overflow) this.pendingNamed -= 1;
     }
 
     for (const denial of denials) {
+      const namedKey = denial.reason === 'unknown_workload' ? null : denialKey(denial);
       const overflow =
-        !this.pending.has(denialKey(denial)) &&
-        this.pending.size >= MAX_ISOLATE_DISTINCT_PER_MINUTE;
-      const key = overflow ? overflowKey(denial) : denialKey(denial);
+        namedKey === null ||
+        (!this.pending.has(namedKey) && this.pendingNamed >= MAX_ISOLATE_DISTINCT_PER_MINUTE);
+      const key = overflow || namedKey === null ? overflowKey(denial) : namedKey;
       let entry = this.pending.get(key);
       if (entry === undefined) {
         const recorded = overflow ? overflowDenial(denial) : denial;
         entry = { minute, denial: recorded, overflow, unsent: 0, sent: false };
         this.pending.set(key, entry);
+        if (!overflow) this.pendingNamed += 1;
       }
       entry.unsent += 1;
     }
@@ -431,8 +435,10 @@ export class DenialBuffer {
   private async dispatch(send: DenialSend, batch: DenialCount[]): Promise<void> {
     try {
       await send(batch);
-      this.failures = 0;
-      this.holdUntil = 0;
+      if (this.now() >= this.holdUntil) {
+        this.failures = 0;
+        this.holdUntil = 0;
+      }
     } catch (error) {
       this.failures += 1;
       this.holdUntil =
@@ -465,17 +471,18 @@ export class DenialBuffer {
 const buffers = new Map<string, DenialBuffer>();
 
 /**
- * Counts refused requests in this isolate's buffer and returns the one denial-object hop to pass
- * to `waitUntil`, or null. A failed hop is logged and its counts are kept for the next hop: the
- * request is refused either way. A denial the denial object would refuse (`DenialSchema`) is
- * logged and dropped here, so it never makes the valid denials of its hop, or of later hops it
- * would be retried with, fail too.
+ * Counts refused requests in this isolate's buffer and hands the one denial-object hop, if any, to
+ * `waitUntil`, so it runs after the response. A failed hop is logged and its counts are kept for
+ * the next hop: the request is refused either way. A denial the denial object would refuse
+ * (`DenialSchema`) is logged and dropped here, so it never makes the valid denials of its hop, or
+ * of later hops it would be retried with, fail too.
  */
 export function recordDenial(
   env: Env,
   config: StsConfig,
+  waitUntil: (promise: Promise<unknown>) => void,
   ...denials: Denial[]
-): Promise<void> | null {
+): void {
   const recordable = denials.filter(denial => {
     if (DenialSchema.safeParse(denial).success) return true;
     console.error('sts: denial does not fit a denial row; dropped', {
@@ -484,7 +491,7 @@ export function recordDenial(
     });
     return false;
   });
-  if (recordable.length === 0) return null;
+  if (recordable.length === 0) return;
   let buffer = buffers.get(config.environment);
   if (buffer === undefined) {
     buffer = new DenialBuffer(
@@ -498,7 +505,8 @@ export function recordDenial(
     );
     buffers.set(config.environment, buffer);
   }
-  return buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  const hop = buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  if (hop !== null) waitUntil(hop);
 }
 
 /** Test seam: forgets every isolate buffer, so a test's first denial is sent again. */

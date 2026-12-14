@@ -1,9 +1,9 @@
 import {
-  assertRelayable,
-  encodeAuditBatch,
+  AuditEventSchema,
+  assertRelayableSerialized,
+  encodePrevalidatedAuditBatchJson,
   relayAudit,
   type AuditEvent,
-  type AuditRelayStore,
 } from '@kilocode/sts-contracts';
 import { and, asc, between, count, desc, eq, gt, lt, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -15,6 +15,7 @@ import {
 } from '../constants';
 import { auditEvent, auditPrune, auditWatermark } from '../db/audit-tables';
 import { bundleDeliveredKey } from '../db/bundle-schema';
+import { isValidatedAuditEvent } from './events';
 
 /** Rows deleted per statement, and statements per prune, so one alarm stays short. */
 const PRUNE_BATCH_ROWS = 5_000;
@@ -30,8 +31,6 @@ export const BUNDLE_DELIVERED_KEY_CHECKPOINT = 'bundle-delivered-key-index-v1-th
  */
 export const BUNDLE_DELIVERED_KEY_LIVE_SUFFIX = 'bundle-delivered-key-index-v1-live-suffix';
 type LiveIndexedSuffix = { start: number; end: number };
-/** Index rows per INSERT, comfortably inside SQLite's bind-parameter limit. */
-const DELIVERED_KEY_INSERT_CHUNK = 25;
 
 function readLiveIndexedSuffix(kv: DurableObjectStorage['kv']): LiveIndexedSuffix | undefined {
   const raw = kv.get<unknown>(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
@@ -53,13 +52,20 @@ function readLiveIndexedSuffix(kv: DurableObjectStorage['kv']): LiveIndexedSuffi
 /** One secret key a `bundle.delivered` event names, and whether it proved own-folder provenance. */
 export type BundleDeliveredKeyProjection = { key: string; ownFolder: 0 | 1 };
 
+/** The `json_each` values `insertDeliveredKeys` binds for `rows`, as one JSON string. */
+export function bundleDeliveredKeyValuesJson(
+  rows: readonly BundleDeliveredKeyProjection[]
+): string {
+  return JSON.stringify(rows.map(row => [row.key, row.ownFolder]));
+}
+
 /**
  * Projects one event onto the delivered-key index. A `secrets[i]` entry (`<key>:<version>`)
  * contributes its key with `ownFolder: 0` only for a direct shared fallback
- * (`sources[i] === 'shared'`); missing, short or `'unknown'` provenance counts as own-folder
- * (fail closed, exactly like `deliveryTail`). Each `ref:/shared/<key>` source independently
- * contributes that key with `ownFolder: 0`. Duplicate keys merge with logical OR, so one
- * event contributes at most one row per key. Non-delivery events project to nothing.
+ * (`sources[i] === 'shared'`) or a group-folder delivery (`sources[i] === 'group'`);
+ * missing, short or `'unknown'` provenance counts as own-folder (fail closed, exactly like
+ * `deliveryTail`). Each `ref:/shared/<key>` source independently contributes that key with
+ * `ownFolder: 0`. Duplicate keys merge with logical OR, so one event contributes at most one row per key. Non-delivery events project to nothing.
  * A delivery whose attributes are unreadable (no secret list, a non-string entry, a name
  * with no `:` separator, a non-string source) throws: backfill must fail closed on it
  * rather than swallow it as zero hits.
@@ -103,7 +109,10 @@ export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliv
     }
     const separator = entry.indexOf(':');
     if (separator <= 0) throw new Error('malformed bundle.delivered audit attributes');
-    add(entry.slice(0, separator), sources[index] === 'shared' ? 0 : 1);
+    add(
+      entry.slice(0, separator),
+      sources[index] === 'shared' || sources[index] === 'group' ? 0 : 1
+    );
   });
   for (const source of sources) {
     const text = source as string;
@@ -118,7 +127,7 @@ export type AuditLogRetention = { retentionMs: number; pruneIntervalMs: number }
 /** The local delivery tail `deliveryTail` and its indexed form return to the delete gate. */
 export type DeliveryTail = {
   deliveriesNamingKey: number;
-  unrelayed: number;
+  unrelayedCount: number;
   scannedAll: boolean;
   /** Highest sequence this producer ever emitted (0 when it never has). */
   producerHighSeq: number;
@@ -127,6 +136,51 @@ export type DeliveryTail = {
   scannedMaxSeq: number;
 };
 
+export class AlarmTracker {
+  #known = false;
+  #alarmAt: number | null = null;
+  readonly #storage: DurableObjectStorage;
+
+  constructor(storage: DurableObjectStorage) {
+    this.#storage = storage;
+  }
+
+  clear(): void {
+    this.#known = false;
+    this.#alarmAt = null;
+  }
+
+  async scheduleAt(at: number): Promise<void> {
+    if (
+      this.#known &&
+      this.#alarmAt !== null &&
+      this.#alarmAt <= at &&
+      this.#alarmAt > Date.now()
+    ) {
+      return;
+    }
+    try {
+      const armed = await scheduleAlarmAt(this.#storage, at);
+      this.#known = true;
+      this.#alarmAt = armed;
+    } catch (error) {
+      this.clear();
+      throw error;
+    }
+  }
+
+  async replaceAt(at: number): Promise<void> {
+    try {
+      await this.#storage.setAlarm(at);
+      this.#known = true;
+      this.#alarmAt = at;
+    } catch (error) {
+      this.clear();
+      throw error;
+    }
+  }
+}
+
 /**
  * One Durable Object's audit stream: rows appended in the call that performs the action, relayed
  * to the audit queue in order, and deleted a retention period (7 days unless the owner sets
@@ -134,6 +188,12 @@ export type DeliveryTail = {
  */
 export class AuditLog {
   private readonly db: DrizzleSqliteDODatabase;
+  #latestSeq: number | undefined;
+  #relayedSeq: number | undefined;
+  #checkpoint: number | undefined;
+  #hasLiveSuffix: boolean | undefined;
+  /** Lowest sequence validated by this isolate under the current `AuditEventSchema`. */
+  #validatedFromSeq: number | null = null;
 
   constructor(
     private readonly storage: DurableObjectStorage,
@@ -146,22 +206,95 @@ export class AuditLog {
     this.db = drizzle(storage);
   }
 
+  #invalidateCaches(): void {
+    this.#latestSeq = undefined;
+    this.#relayedSeq = undefined;
+    this.#checkpoint = undefined;
+    this.#hasLiveSuffix = undefined;
+    this.#validatedFromSeq = null;
+  }
+
+  #markValidated(seq: number): void {
+    if (this.#validatedFromSeq === null || seq < this.#validatedFromSeq) {
+      this.#validatedFromSeq = seq;
+    }
+  }
+
+  #seedLatestSeq(): number {
+    if (this.#latestSeq !== undefined) return this.#latestSeq;
+    const newest = this.db
+      .select({ seq: auditEvent.seq })
+      .from(auditEvent)
+      .orderBy(desc(auditEvent.seq))
+      .limit(1)
+      .get();
+    this.#latestSeq = Math.max(this.watermark(), newest?.seq ?? 0);
+    return this.#latestSeq;
+  }
+
+  #insertJson(eventJson: string): number {
+    const rows = this.storage.sql
+      .exec<{ seq: number }>(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
+        eventJson,
+        Date.now()
+      )
+      .toArray();
+    const seq = rows[0].seq;
+    this.#latestSeq = seq;
+    this.#markValidated(seq);
+    return seq;
+  }
+
   /** Appends one event to `stream`, or throws; the caller's action fails with it (design 8.1). */
   async append(stream: string, event: AuditEvent): Promise<void> {
-    await assertRelayable(stream, event);
-    this.insert(event);
+    try {
+      const eventJson = await assertRelayableSerialized(stream, event, {
+        prevalidated: isValidatedAuditEvent(event),
+      });
+      this.#insertJson(eventJson);
+    } catch (error) {
+      this.#invalidateCaches();
+      throw error;
+    }
   }
 
   /** Prepares audit inserts for the caller to commit with its state in a synchronous transaction. */
   async prepareAppend(stream: string, events: readonly AuditEvent[]): Promise<() => void> {
-    await Promise.all(events.map(event => assertRelayable(stream, event)));
+    let eventJsons: string[];
+    try {
+      eventJsons = await Promise.all(
+        events.map(event =>
+          assertRelayableSerialized(stream, event, {
+            prevalidated: isValidatedAuditEvent(event),
+          })
+        )
+      );
+    } catch (error) {
+      this.#invalidateCaches();
+      throw error;
+    }
     return () => {
-      for (const event of events) this.insert(event);
+      try {
+        // The caller commits this closure inside its own transaction: never publish a
+        // `#latestSeq` the transaction can still roll back. Clearing it leaves the next
+        // read to reseed from committed rows only.
+        this.#latestSeq = undefined;
+        for (const eventJson of eventJsons) {
+          const inserted = this.storage.sql
+            .exec<{ seq: number }>(
+              'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
+              eventJson,
+              Date.now()
+            )
+            .toArray()[0];
+          if (inserted !== undefined) this.#markValidated(inserted.seq);
+        }
+      } catch (error) {
+        this.#invalidateCaches();
+        throw error;
+      }
     };
-  }
-
-  private insert(event: AuditEvent): void {
-    this.db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
   }
 
   /**
@@ -176,44 +309,92 @@ export class AuditLog {
   async appendBundleDelivery(
     stream: string,
     event: AuditEvent,
-    kv?: DurableObjectStorage['kv']
+    kv?: DurableObjectStorage['kv'],
+    options?: {
+      /** `bundleDeliveredKeyValuesJson(...)`, cached by the caller beside its bundle. */
+      precomputedKeyValuesJson?: string;
+      onCommit?: (seq: number, now: number) => void;
+    }
   ): Promise<number> {
-    await assertRelayable(stream, event);
-    const projected = projectBundleDeliveredKeys(event);
     const store = kv ?? this.storage.kv;
-    return this.storage.transactionSync(() => {
-      const checkpoint = store.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
-      const previous = this.db
-        .select({ seq: auditEvent.seq })
-        .from(auditEvent)
-        .orderBy(desc(auditEvent.seq))
-        .limit(1)
-        .get();
-      const inserted = this.db
-        .insert(auditEvent)
-        .values({ event, createdAt: Date.now() })
-        .returning({ seq: auditEvent.seq })
-        .get();
-      this.insertDeliveredKeys(inserted.seq, projected);
-      const previousSeq = previous?.seq ?? 0;
-      if (checkpoint === inserted.seq - 1 || checkpoint === previousSeq) {
-        store.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, inserted.seq);
-        store.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
-      } else {
-        const suffix = readLiveIndexedSuffix(store);
-        if (
-          suffix !== undefined &&
-          (suffix.end === inserted.seq - 1 || suffix.end === previousSeq)
-        ) {
-          store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: suffix.start, end: inserted.seq });
-        } else {
-          // No prior suffix, or an unindexed writer appended after `suffix.end`: only the new
-          // contiguous range starting at `inserted.seq` is proven indexed.
-          store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: inserted.seq, end: inserted.seq });
+    const isDefaultKv = store === this.storage.kv;
+    let finalCheckpoint: number | undefined;
+    let finalHasLiveSuffix: boolean | undefined;
+    let insertedSeq = 0;
+    try {
+      const eventJson = await assertRelayableSerialized(stream, event, {
+        prevalidated: isValidatedAuditEvent(event),
+      });
+      const valuesJson =
+        options?.precomputedKeyValuesJson ??
+        bundleDeliveredKeyValuesJson(projectBundleDeliveredKeys(event));
+      insertedSeq = this.storage.transactionSync(() => {
+        const now = Date.now();
+        const checkpoint =
+          isDefaultKv && this.#checkpoint !== undefined
+            ? this.#checkpoint
+            : (store.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0);
+        if (isDefaultKv) this.#checkpoint = checkpoint;
+        const inserted = this.storage.sql
+          .exec<{ seq: number }>(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
+            eventJson,
+            now
+          )
+          .toArray()[0];
+        this.insertDeliveredKeysJson(inserted.seq, valuesJson);
+        finalCheckpoint = checkpoint;
+        finalHasLiveSuffix = isDefaultKv ? this.#hasLiveSuffix : undefined;
+        // `seq` is autoincrement, so `checkpoint === inserted.seq - 1` proves no unindexed row
+        // exists below `inserted.seq` without an extra SQL read on the steady-state hot path.
+        let contiguous = checkpoint === inserted.seq - 1;
+        let previousSeq = inserted.seq - 1;
+        if (!contiguous) {
+          const previous = this.storage.sql
+            .exec<{ seq: number }>(
+              'SELECT seq FROM audit_event WHERE seq < ? ORDER BY seq DESC LIMIT 1',
+              inserted.seq
+            )
+            .toArray()[0];
+          previousSeq = previous?.seq ?? 0;
+          contiguous = checkpoint === previousSeq;
         }
-      }
-      return inserted.seq;
-    });
+        if (contiguous) {
+          store.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, inserted.seq);
+          finalCheckpoint = inserted.seq;
+          if (!(isDefaultKv && this.#hasLiveSuffix === false)) {
+            store.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
+          }
+          finalHasLiveSuffix = false;
+        } else {
+          const suffix = readLiveIndexedSuffix(store);
+          if (
+            suffix !== undefined &&
+            (suffix.end === inserted.seq - 1 || suffix.end === previousSeq)
+          ) {
+            store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, { start: suffix.start, end: inserted.seq });
+          } else {
+            store.put(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX, {
+              start: inserted.seq,
+              end: inserted.seq,
+            });
+          }
+          finalHasLiveSuffix = true;
+        }
+        options?.onCommit?.(inserted.seq, now);
+        return inserted.seq;
+      });
+    } catch (error) {
+      this.#invalidateCaches();
+      throw error;
+    }
+    this.#latestSeq = insertedSeq;
+    this.#markValidated(insertedSeq);
+    if (isDefaultKv) {
+      if (finalCheckpoint !== undefined) this.#checkpoint = finalCheckpoint;
+      if (finalHasLiveSuffix !== undefined) this.#hasLiveSuffix = finalHasLiveSuffix;
+    }
+    return insertedSeq;
   }
 
   /**
@@ -235,94 +416,112 @@ export class AuditLog {
     if (maxKeys !== Number.POSITIVE_INFINITY && (!Number.isInteger(maxKeys) || maxKeys < 1)) {
       throw new RangeError('backfillDeliveredKeys maxKeys must be a positive integer');
     }
-    return this.storage.transactionSync(() => {
-      let checkpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
-      let suffix = readLiveIndexedSuffix(kv);
-      if (suffix !== undefined && suffix.start <= checkpoint) {
-        kv.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
-        if (suffix.end > checkpoint) {
-          checkpoint = suffix.end;
-          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, checkpoint);
-        }
-        suffix = undefined;
-      }
-      // Scan only the fixed unindexed gap `(checkpoint, suffix.start)` when a contiguous
-      // live-indexed suffix exists, so physical SQLite reads stay strictly bounded by `maxRows`
-      // regardless of how many live deliveries (including zero-key ones) arrive after cutover.
-      const cursor =
-        suffix !== undefined
-          ? this.storage.sql.exec<{ seq: number; event: string }>(
-              'SELECT seq, event FROM audit_event WHERE seq > ? AND seq < ? ORDER BY seq ASC LIMIT ?',
-              checkpoint,
-              suffix.start,
-              maxRows
-            )
-          : this.storage.sql.exec<{ seq: number; event: string }>(
-              'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
-              checkpoint,
-              maxRows
-            );
-      let scanned = checkpoint;
-      let indexedKeys = 0;
-      let fetchedRows = 0;
-      for (const row of cursor) {
-        fetchedRows += 1;
-        const parsed: unknown = JSON.parse(row.event);
-        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-          throw new Error('malformed audit event');
-        }
-        // `projectBundleDeliveredKeys` validates `type` and every `data.attributes` field at runtime.
-        const projected = projectBundleDeliveredKeys(parsed as AuditEvent);
-        if (fetchedRows > 1 && indexedKeys + projected.length > maxKeys) {
-          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
-          return { done: false, checkpoint: scanned, indexedKeys };
-        }
-        this.insertDeliveredKeys(row.seq, projected);
-        indexedKeys += projected.length;
-        scanned = row.seq;
-      }
-      if (fetchedRows < maxRows) {
-        if (suffix !== undefined) {
+    const isDefaultKv = kv === this.storage.kv;
+    let result: { done: boolean; checkpoint: number; indexedKeys: number };
+    try {
+      result = this.storage.transactionSync(() => {
+        const rawCheckpoint =
+          isDefaultKv && this.#checkpoint !== undefined
+            ? this.#checkpoint
+            : kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT);
+        let checkpoint = rawCheckpoint ?? 0;
+        let suffix = readLiveIndexedSuffix(kv);
+        if (suffix !== undefined && suffix.start <= checkpoint) {
           kv.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
-          const high = this.producerHighSeq();
-          if (high <= suffix.end) {
-            kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
-            return { done: true, checkpoint: high, indexedKeys };
+          if (suffix.end > checkpoint) {
+            checkpoint = suffix.end;
+            kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, checkpoint);
           }
-          // An unindexed rollback writer appended past `suffix.end`: advance through the
-          // proven suffix and let the next bounded slice index `(suffix.end, high]`.
-          kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, suffix.end);
-          return { done: false, checkpoint: suffix.end, indexedKeys };
+          suffix = undefined;
         }
-        const high = this.producerHighSeq();
-        kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
-        return { done: true, checkpoint: high, indexedKeys };
-      }
-      kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
-      return { done: false, checkpoint: scanned, indexedKeys };
-    });
+        // Scan only the fixed unindexed gap `(checkpoint, suffix.start)` when a contiguous
+        // live-indexed suffix exists, so physical SQLite reads stay strictly bounded by `maxRows`
+        // regardless of how many live deliveries (including zero-key ones) arrive after cutover.
+        const cursor =
+          suffix !== undefined
+            ? this.storage.sql.exec<{ seq: number; event: string }>(
+                'SELECT seq, event FROM audit_event WHERE seq > ? AND seq < ? ORDER BY seq ASC LIMIT ?',
+                checkpoint,
+                suffix.start,
+                maxRows
+              )
+            : this.storage.sql.exec<{ seq: number; event: string }>(
+                'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+                checkpoint,
+                maxRows
+              );
+        let scanned = checkpoint;
+        let indexedKeys = 0;
+        let fetchedRows = 0;
+        for (const row of cursor) {
+          fetchedRows += 1;
+          const parsed: unknown = JSON.parse(row.event);
+          if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+            throw new Error('malformed audit event');
+          }
+          // `projectBundleDeliveredKeys` validates `type` and every `data.attributes` field at runtime.
+          const projected = projectBundleDeliveredKeys(parsed as AuditEvent);
+          if (fetchedRows > 1 && indexedKeys + projected.length > maxKeys) {
+            kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
+            return { done: false, checkpoint: scanned, indexedKeys };
+          }
+          this.insertDeliveredKeys(row.seq, projected);
+          indexedKeys += projected.length;
+          scanned = row.seq;
+        }
+        if (fetchedRows < maxRows) {
+          if (suffix !== undefined) {
+            kv.delete(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
+            const high = this.producerHighSeq();
+            if (high <= suffix.end) {
+              if (rawCheckpoint === undefined || high !== checkpoint) {
+                kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
+              }
+              return { done: true, checkpoint: high, indexedKeys };
+            }
+            // An unindexed rollback writer appended past `suffix.end`: advance through the
+            // proven suffix and let the next bounded slice index `(suffix.end, high]`.
+            kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, suffix.end);
+            return { done: false, checkpoint: suffix.end, indexedKeys };
+          }
+          const high = this.producerHighSeq();
+          if (rawCheckpoint === undefined || high !== checkpoint) {
+            kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, high);
+          }
+          return { done: true, checkpoint: high, indexedKeys };
+        }
+        kv.put(BUNDLE_DELIVERED_KEY_CHECKPOINT, scanned);
+        return { done: false, checkpoint: scanned, indexedKeys };
+      });
+    } catch (error) {
+      this.#invalidateCaches();
+      throw error;
+    }
+    if (isDefaultKv) {
+      this.#checkpoint = result.checkpoint;
+      this.#hasLiveSuffix = readLiveIndexedSuffix(kv) !== undefined;
+    }
+    return result;
   }
 
   private insertDeliveredKeys(seq: number, rows: readonly BundleDeliveredKeyProjection[]): void {
-    for (let at = 0; at < rows.length; at += DELIVERED_KEY_INSERT_CHUNK) {
-      const chunk = rows.slice(at, at + DELIVERED_KEY_INSERT_CHUNK);
-      this.db
-        .insert(bundleDeliveredKey)
-        .values(chunk.map(row => ({ seq, key: row.key, ownFolder: row.ownFolder })))
-        .onConflictDoNothing()
-        .run();
-    }
+    if (rows.length === 0) return;
+    this.insertDeliveredKeysJson(seq, bundleDeliveredKeyValuesJson(rows));
+  }
+
+  private insertDeliveredKeysJson(seq: number, valuesJson: string): void {
+    if (valuesJson === '[]') return;
+    this.storage.sql.exec(
+      `INSERT OR IGNORE INTO bundle_delivered_key (seq, key, own_folder)
+       SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
+      seq,
+      valuesJson
+    );
   }
 
   /** Highest sequence this producer ever emitted (0 when it never has). */
   private producerHighSeq(): number {
-    const newest = this.db
-      .select({ seq: auditEvent.seq })
-      .from(auditEvent)
-      .orderBy(desc(auditEvent.seq))
-      .limit(1)
-      .get();
-    return Math.max(this.watermark(), newest?.seq ?? 0);
+    return this.#seedLatestSeq();
   }
 
   /**
@@ -331,25 +530,59 @@ export class AuditLog {
    * (two single-row index reads instead of a range scan).
    */
   unrelayedCount(): number {
-    const latest = this.db
-      .select({ seq: auditEvent.seq })
-      .from(auditEvent)
-      .orderBy(desc(auditEvent.seq))
-      .limit(1)
-      .get();
-    if (latest === undefined) return 0;
-    return Math.max(0, latest.seq - this.watermark());
+    const latest = this.#seedLatestSeq();
+    const relayed = this.#relayedSeq ?? this.watermark();
+    return Math.max(0, latest - relayed);
   }
 
   /** Sends every unrelayed row as batches of `stream`; throws when the queue refuses one. */
   async relay(stream: string): Promise<number> {
-    return await relayAudit({
-      store: this.store(),
-      stream,
-      send: async batch => {
-        await this.queue.send(await encodeAuditBatch(batch), { contentType: 'bytes' });
-      },
-    });
+    try {
+      return await relayAudit<string>({
+        store: {
+          nextRows: (afterSeq, limit) =>
+            this.storage.sql
+              .exec<{ seq: number; event: string }>(
+                'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+                afterSeq,
+                limit
+              )
+              .toArray(),
+          watermark: () => this.watermark(),
+          advanceWatermark: toSeq => this.#advanceWatermark(toSeq),
+        },
+        stream,
+        encode: ({ stream: batchStream, fromSeq, toSeq, rows }) => {
+          // Rows written before this isolate started may come from an older schema or build:
+          // revalidate them against the current `AuditEventSchema` so an unrelayable row fails
+          // closed with the watermark unchanged instead of quarantining a batch downstream.
+          if (this.#validatedFromSeq === null || fromSeq < this.#validatedFromSeq) {
+            for (const raw of rows) AuditEventSchema.parse(JSON.parse(raw));
+          }
+          return encodePrevalidatedAuditBatchJson({
+            stream: batchStream,
+            fromSeq,
+            toSeq,
+            rawEventJsons: rows,
+          });
+        },
+        send: async bytes => {
+          await this.queue.send(bytes, { contentType: 'bytes' });
+        },
+      });
+    } catch (error) {
+      this.#invalidateCaches();
+      throw error;
+    }
+  }
+
+  #advanceWatermark(toSeq: number): void {
+    this.db
+      .insert(auditWatermark)
+      .values({ id: 1, relayedSeq: toSeq })
+      .onConflictDoUpdate({ target: auditWatermark.id, set: { relayedSeq: toSeq } })
+      .run();
+    this.#relayedSeq = toSeq;
   }
 
   /**
@@ -391,10 +624,10 @@ export class AuditLog {
       contiguous = retained !== undefined && retained.n === rows.length;
     }
     let deliveriesNamingKey = 0;
-    let unrelayed = 0;
+    let unrelayedCount = 0;
     let allWellFormed = true;
     for (const row of rows) {
-      if (row.seq > watermark) unrelayed += 1;
+      if (row.seq > watermark) unrelayedCount += 1;
       if (row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
       try {
         const projected = projectBundleDeliveredKeys(row.event);
@@ -411,7 +644,7 @@ export class AuditLog {
     }
     return {
       deliveriesNamingKey,
-      unrelayed,
+      unrelayedCount,
       scannedAll: rows.length <= 5_000 && contiguous && allWellFormed,
       producerHighSeq,
       scannedFromSeq,
@@ -435,12 +668,18 @@ export class AuditLog {
     sinceMs: number,
     ownFolderOnly = false
   ): DeliveryTail {
-    const producerHighSeq = this.producerHighSeq();
+    const watermark = this.watermark();
+    const newest = this.db
+      .select({ seq: auditEvent.seq })
+      .from(auditEvent)
+      .orderBy(desc(auditEvent.seq))
+      .limit(1)
+      .get();
+    const producerHighSeq = Math.max(watermark, newest?.seq ?? 0);
     const checkpoint = kv.get<number>(BUNDLE_DELIVERED_KEY_CHECKPOINT) ?? 0;
     if (checkpoint !== producerHighSeq) {
       return this.deliveryTail(key, sinceMs, ownFolderOnly);
     }
-    const watermark = this.watermark();
     const range = this.db
       .select({
         minSeq: sql<number | null>`min(${auditEvent.seq})`,
@@ -452,7 +691,7 @@ export class AuditLog {
     if (range === undefined || range.minSeq === null || range.maxSeq === null) {
       return {
         deliveriesNamingKey: 0,
-        unrelayed: this.unrelayedCount(),
+        unrelayedCount: this.unrelayedCount(),
         scannedAll: true,
         producerHighSeq,
         scannedFromSeq: watermark + 1,
@@ -486,7 +725,7 @@ export class AuditLog {
       .get();
     return {
       deliveriesNamingKey: counted?.n ?? 0,
-      unrelayed: this.unrelayedCount(),
+      unrelayedCount: this.unrelayedCount(),
       scannedAll: holeRow === undefined,
       producerHighSeq,
       scannedFromSeq,
@@ -567,6 +806,93 @@ export class AuditLog {
     }
   }
 
+  pruneBundleDeliveredKeysIfDue(
+    now: number,
+    maxChildKeys = 5_000
+  ): { pruned: boolean; more: boolean } {
+    if (!Number.isInteger(maxChildKeys) || maxChildKeys < 1) {
+      throw new RangeError('pruneBundleDeliveredKeysIfDue maxChildKeys must be a positive integer');
+    }
+    try {
+      const cutoff = now - this.retention.retentionMs;
+      const watermark = this.watermark();
+      // One-row probe first: when the oldest row is unrelayed or still within retention, no
+      // parent scan runs at all (the common 0-expired prune touches exactly one row).
+      const oldest = this.storage.sql
+        .exec<{ seq: number; created_at: number }>(
+          'SELECT seq, created_at FROM audit_event ORDER BY seq ASC LIMIT 1'
+        )
+        .toArray()[0];
+      if (oldest === undefined || oldest.seq > watermark || oldest.created_at >= cutoff) {
+        this.recordPrune(now);
+        return { pruned: false, more: false };
+      }
+      // Bound eligible parents to a small primary-key range before joining child rows, so even
+      // the widest (95-key) deliveries aggregate at most 200 parents instead of a 5,000-row
+      // batch. Always include the oldest eligible parent (`rn = 1`) so a single parent above
+      // `maxChildKeys` still makes forward progress.
+      const eligibleTo = Math.min(watermark, oldest.seq + 200 - 1);
+      const selected = this.storage.sql
+        .exec<{ seq: number }>(
+          `WITH eligible AS (
+             SELECT seq
+             FROM audit_event
+             WHERE seq BETWEEN ? AND ? AND created_at < ?
+             ORDER BY seq ASC
+           ),
+           counted AS (
+             SELECT e.seq AS seq,
+                    ROW_NUMBER() OVER (ORDER BY e.seq ASC) AS rn,
+                    SUM(COUNT(k.seq)) OVER (ORDER BY e.seq ASC) AS cum
+             FROM eligible e
+             LEFT JOIN bundle_delivered_key k ON k.seq = e.seq
+             GROUP BY e.seq
+           )
+           SELECT seq FROM counted WHERE rn = 1 OR cum <= ? ORDER BY seq ASC`,
+          oldest.seq,
+          eligibleTo,
+          cutoff,
+          maxChildKeys
+        )
+        .toArray();
+      const lastSeq = selected.length > 0 ? selected[selected.length - 1].seq : eligibleTo;
+      let more = false;
+      this.storage.transactionSync(() => {
+        if (selected.length > 0) {
+          this.storage.sql.exec(
+            `DELETE FROM bundle_delivered_key WHERE seq IN (
+               SELECT seq FROM audit_event WHERE seq BETWEEN ? AND ? AND created_at < ?
+             )`,
+            selected[0].seq,
+            lastSeq,
+            cutoff
+          );
+          this.storage.sql.exec(
+            'DELETE FROM audit_event WHERE seq BETWEEN ? AND ? AND created_at < ?',
+            selected[0].seq,
+            lastSeq,
+            cutoff
+          );
+        }
+        // One-row primary-key lookup past the deleted range decides whether more is due; the
+        // prune interval is recorded in the same transaction only when nothing remains.
+        const next = this.storage.sql
+          .exec<{ created_at: number }>(
+            'SELECT created_at FROM audit_event WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT 1',
+            lastSeq,
+            watermark
+          )
+          .toArray()[0];
+        more = next !== undefined && next.created_at < cutoff;
+        if (!more) this.recordPrune(now);
+      });
+      return { pruned: selected.length > 0, more };
+    } catch (error) {
+      this.#invalidateCaches();
+      throw error;
+    }
+  }
+
   private recordPrune(now: number): void {
     this.db
       .insert(auditPrune)
@@ -576,30 +902,10 @@ export class AuditLog {
   }
 
   private watermark(): number {
-    return (
-      this.db.select().from(auditWatermark).where(eq(auditWatermark.id, 1)).get()?.relayedSeq ?? 0
-    );
-  }
-
-  private store(): AuditRelayStore {
-    return {
-      nextRows: (afterSeq, limit) =>
-        this.db
-          .select({ seq: auditEvent.seq, event: auditEvent.event })
-          .from(auditEvent)
-          .where(gt(auditEvent.seq, afterSeq))
-          .orderBy(asc(auditEvent.seq))
-          .limit(limit)
-          .all(),
-      watermark: () => this.watermark(),
-      advanceWatermark: toSeq => {
-        this.db
-          .insert(auditWatermark)
-          .values({ id: 1, relayedSeq: toSeq })
-          .onConflictDoUpdate({ target: auditWatermark.id, set: { relayedSeq: toSeq } })
-          .run();
-      },
-    };
+    const relayed =
+      this.db.select().from(auditWatermark).where(eq(auditWatermark.id, 1)).get()?.relayedSeq ?? 0;
+    this.#relayedSeq = relayed;
+    return relayed;
   }
 }
 
@@ -610,8 +916,12 @@ export class AuditLog {
 export async function scheduleAlarmAt(
   storage: DurableObjectStorage,
   at: number | null
-): Promise<void> {
-  if (at === null) return;
+): Promise<number> {
+  if (at === null) return (await storage.getAlarm()) ?? 0;
   const current = await storage.getAlarm();
-  if (current === null || current > at) await storage.setAlarm(at);
+  if (current === null || current > at) {
+    await storage.setAlarm(at);
+    return at;
+  }
+  return current;
 }

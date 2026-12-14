@@ -498,7 +498,17 @@ describe('relay batches', () => {
       },
       { timeout: 30_000, interval: 100 }
     );
-    expect(rows.every(row => row.shard === 3)).toBe(true);
+    // Exactly the shard's first unrelayed rows in (txid, id) order, read independently.
+    const expected = await owner.query<{ id_text: string }>(
+      `SELECT id::text AS id_text FROM uts.audit_events
+       WHERE shard = $1
+         AND (txid, id) > (SELECT last_txid, last_id FROM uts.audit_relay_watermarks
+                           WHERE shard = $1)
+       ORDER BY txid, id
+       LIMIT $2`,
+      [3, AUDIT_BATCH_MAX_EVENTS]
+    );
+    expect(rows.map(row => String(row.id))).toEqual(expected.rows.map(row => row.id_text));
 
     const read = rows.map(row => row.event);
     const messages = await encodeWithSplits(read);

@@ -1,7 +1,7 @@
 import { and, eq, gt, inArray, isNotNull, notExists, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../db/client';
-import { AUTH_METHODS } from '../db/enums';
+import { authMethod } from '../db/tables';
 import {
   accounts,
   browserSessions,
@@ -14,8 +14,9 @@ import {
 } from '../db/schema';
 import type { AccountSession } from './store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 
-const AuthMethods = z.array(z.enum(AUTH_METHODS)).nullable();
+const AuthMethods = z.array(z.enum(authMethod.enumValues)).nullable();
 const now = sql`now()`;
 type AuthMethod = (typeof deviceSessions.$inferSelect)['amr'][number];
 export type CredentialHolder = {
@@ -51,7 +52,7 @@ export async function lockAccountSession(db: UtsDb, { accountId, grantId }: Acco
  * an emergency removal stands even after its 24-hour key-set hold, so the tombstone row (kept for
  * good) and the feed's `kid` entry both refuse the token here, whatever the session's own state.
  */
-function tokenKidLive(db: UtsDb, kid: string) {
+export function tokenKidLive(db: UtsDb, kid: string) {
   return [
     notExists(
       db
@@ -143,7 +144,24 @@ export function accountSession(db: UtsDb, { accountId, grantId, kid }: AccountSe
     );
 }
 
-export async function readPats(db: UtsDb, input: AccountSession & { orgId: string | null }) {
+export async function readPats(
+  db: UtsDb,
+  input: AccountSession & { orgId: string | null },
+  sessionSso?: OrgAuthority | null
+) {
+  // The holder's original WorkOS connection must still be live, exactly as the issuer read
+  // enforces for the browser session itself (the PAT statement below stays one snapshot).
+  if (sessionSso !== undefined) {
+    const [holder] = await accountSession(db, input).limit(1);
+    if (holder === undefined) return undefined;
+    if (
+      !originalConnectionLive(sessionSso, {
+        connection: holder.selectedSsoConnection,
+        organization: holder.selectedSsoOrganization,
+      })
+    )
+      return undefined;
+  }
   const session = db.$with('holder').as(accountSession(db, input));
   const pats = personalAccessTokens;
   const scope = input.orgId === null ? sql`` : sql`and ${pats.orgId} = ${input.orgId}::uuid`;
@@ -178,10 +196,23 @@ export type BotKeyRead =
 export async function readBotKeys(
   db: UtsDb,
   input: AccountSession & { orgId: string },
-  authority: OrgAuthority | null
+  authority: OrgAuthority | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<BotKeyRead> {
+  // Lock the authorizing session for the transaction, and read the holder only under that
+  // lock: a revocation either commits before the lock (the holder read refuses) or waits
+  // for this transaction, so the live-session check and the bot-key query below cannot be
+  // split by a concurrent sign-out.
+  await lockAccountSession(db, input);
   const [holder] = await accountSession(db, input).limit(1);
   if (holder === undefined) return { outcome: 'invalid_session' };
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
+    })
+  )
+    return { outcome: 'invalid_session' };
   if (
     authority !== null &&
     !proofMatches(authority, {

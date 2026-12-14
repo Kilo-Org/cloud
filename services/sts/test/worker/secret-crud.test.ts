@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
   SECRET_CRUD_PATHS,
+  SecretFolderSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
@@ -53,11 +54,14 @@ import {
   checkProductionValue,
   checkProductionWriteTarget,
   checkZeroPolicyRefs,
+  gateForOperation,
   duplicateOfShared,
   readerWorkloads,
   sha256Hex,
   valueReferencesSecret,
 } from '../../src/secret-crud/gates';
+import { bundleDeliveredEvent } from '../../src/audit/events';
+import { projectBundleDeliveredKeys } from '../../src/audit/log';
 import {
   secretCrudAttemptedAction,
   secretCrudTargetEnvironment,
@@ -163,6 +167,87 @@ describe('secret-crud production gates', () => {
       ok: false,
       reason: 'minting_folder_blocked',
     });
+  });
+
+  it('shared folder: refuses every automated mutation on the reserved group folder, member or not', () => {
+    // Proposal goes through gateForOperation; execution re-checks checkZeroPolicyRefs for
+    // deletes and checkProductionWriteTarget for writes. The group folder has no owning
+    // workload, so zero references can never be proven for it.
+    expect(checkZeroPolicyRefs(policies, '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual({
+      ok: false,
+      reason: 'still_referenced_in_policy',
+    });
+    expect(checkZeroPolicyRefs([], '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual({
+      ok: false,
+      reason: 'still_referenced_in_policy',
+    });
+    expect(gateForOperation(policies, 'delete', '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'still_referenced_in_policy',
+      }
+    );
+    expect(checkProductionWriteTarget(policies, '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'folder_not_canonical_owner',
+      }
+    );
+    expect(gateForOperation(policies, 'create', '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'folder_not_canonical_owner',
+      }
+    );
+    expect(gateForOperation(policies, 'update', '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'folder_not_canonical_owner',
+      }
+    );
+  });
+
+  it('shared folder: a group source is delivered as group and projects out of own-folder evidence only', () => {
+    const event = bundleDeliveredEvent({
+      environment: 'production',
+      workload: 'kwf-janitor',
+      etag: '"etag"',
+      stale: false,
+      secrets: [
+        { name: 'GROUP_KEY', version: 1, source: 'group' },
+        { name: 'OWN_KEY', version: 1, source: 'own' },
+        { name: 'SHARED_KEY', version: 1, source: 'shared' },
+        { name: 'LEGACY_KEY', version: 1 },
+      ],
+      missing: [],
+      run: null,
+    });
+    expect(event.data.attributes).toMatchObject({
+      sources: ['group', 'own', 'shared', 'unknown'],
+    });
+    // Group (like shared) is not own-folder evidence; absent provenance still is (fail
+    // closed). The broad tier keeps every key, group included.
+    expect(projectBundleDeliveredKeys(event)).toEqual(
+      expect.arrayContaining([
+        { key: 'GROUP_KEY', ownFolder: 0 },
+        { key: 'OWN_KEY', ownFolder: 1 },
+        { key: 'SHARED_KEY', ownFolder: 0 },
+        { key: 'LEGACY_KEY', ownFolder: 1 },
+      ])
+    );
+  });
+
+  it('accepts a shared key only if a declaring policy permits shared storage', () => {
+    const local = policies.map(policy => ({ ...policy, localOnlySecrets: ['SHARED_KEY'] }));
+    expect(checkProductionWriteTarget(local, '/shared', 'SHARED_KEY')).toMatchObject({ ok: false });
+    expect(checkProductionWriteTarget([...local, ...policies], '/shared', 'SHARED_KEY')).toEqual({
+      ok: true,
+    });
+  });
+
+  it.each(['/ci/', '/workloads/'])('bounds the folder segment under %s', prefix => {
+    expect(SecretFolderSchema.safeParse(prefix + 'a'.repeat(63)).success).toBe(true);
+    expect(SecretFolderSchema.safeParse(prefix + 'a'.repeat(64)).success).toBe(false);
   });
 
   it('refuses undeclared keys and unknown folder owners, accepts declared ones', () => {
@@ -855,6 +940,7 @@ describe('axiom delete gate', () => {
     expect(own).toContain('mv-expand with_itemindex=idx secrets_arr');
     expect(own).toContain('extend src = tostring(sources_arr[toint(idx)])');
     expect(own).toContain(`src != 'shared'`);
+    expect(own).toContain(`src != 'group'`);
     expect(own).not.toContain('zip(');
     expect(own).not.toContain('repeat(');
     expect(own).not.toContain('mv-expand pair');
@@ -1310,7 +1396,6 @@ describe('secret-crud serve flow', () => {
       },
       deliveryTail: async () => ({
         deliveriesNamingKey: 0,
-        unrelayed: 0,
         unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
@@ -2178,7 +2263,6 @@ describe('secret-crud serve flow', () => {
       tails.push({ workload, sinceMs });
       return {
         deliveriesNamingKey: 0,
-        unrelayed: 0,
         unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
@@ -2215,7 +2299,6 @@ describe('secret-crud serve flow', () => {
       tailed.push(workload);
       return {
         deliveriesNamingKey: 0,
-        unrelayed: 0,
         unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
@@ -2386,7 +2469,6 @@ describe('secret-crud serve flow', () => {
     let producerLastEventAt = NOW - 744 * 60 * 60 * 1000;
     d.deliveryTail = async () => ({
       deliveriesNamingKey: 0,
-      unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
@@ -2425,7 +2507,6 @@ describe('secret-crud serve flow', () => {
     d.axiomToken = 't';
     d.deliveryTail = async () => ({
       deliveriesNamingKey: 0,
-      unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
@@ -2457,7 +2538,6 @@ describe('secret-crud serve flow', () => {
     );
     const unstamped = {
       deliveriesNamingKey: 0,
-      unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
@@ -2513,10 +2593,16 @@ describe('secret-crud serve flow', () => {
     }
   });
 
-  it('delete refuses when another folder imports the target folder', async () => {
+  it('delete refuses an imported folder on the scan alone, before workload discovery or Axiom', async () => {
     const d = deps([entry('/shared', 'ORPHAN_KEY', 'stale-value')], { imported: true });
     d.axiomToken = 't';
-    stubAxiomOk();
+    let discoveries = 0;
+    d.knownWorkloads = async () => {
+      discoveries += 1;
+      return { workloads: [], indexedSinceMs: 0 };
+    };
+    const axiomQuery = vi.fn(async () => new Response('{}', { status: 500 }));
+    vi.stubGlobal('fetch', axiomQuery);
     try {
       const requestId = await approvedDelete(d, '/shared', 'ORPHAN_KEY');
       await expect(
@@ -2527,9 +2613,23 @@ describe('secret-crud serve flow', () => {
           d
         )
       ).resolves.toEqual({ status: 'refused', reason: 'imported_by_folder' });
+      expect(discoveries).toBe(0);
+      expect(axiomQuery).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('dev export refuses a folder with secrets the dev identity cannot see', async () => {
+    const d = deps([entry('/workloads/fly-app', 'APP_SECRET', 'dev-val')], { hidden: 1 });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_EXPORT_PATH,
+        { environment: 'dev', folder: '/workloads/fly-app' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'incomplete_visibility' });
   });
 
   it('a challenge issued for one decision cannot settle the other', async () => {
@@ -4367,12 +4467,12 @@ describe('secret-crud serve flow', () => {
         d
       );
       if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('slot failed');
-      d.ledger = ledgerWith(stub, {
-        markFailed: params =>
-          runInDurableObject(stub, (_instance, state) =>
-            new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
-          ),
-      });
+      const markFailed = vi.fn<SecretCrudDO['markFailed']>(params =>
+        runInDurableObject(stub, (_instance, state) =>
+          new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
+        )
+      );
+      d.ledger = ledgerWith(stub, { markFailed });
       if (d.client === null) throw new Error('missing CRUD client');
       let subjectlessTarget: unknown;
       let subjectlessSettlement: unknown;
@@ -4402,6 +4502,12 @@ describe('secret-crud serve flow', () => {
         mutationOutcome === 'not_applied'
           ? { status: 'not_configured' }
           : { status: 'unavailable', retryAfterSeconds: 30 }
+      );
+      expect(markFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          failureCode:
+            mutationOutcome === 'unknown' ? 'mutation_outcome_unknown' : 'infisical_unavailable',
+        })
       );
       expect(subjectlessTarget).toBeNull();
       expect(subjectlessSettlement).toEqual({ ok: false, reason: 'not_staff' });
@@ -4460,6 +4566,16 @@ describe('secret-crud serve flow', () => {
         stub.claimDelete({ ...params, deadlineMs: now + 10_000, protocolVersion: 2 })
       ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
       await stub[method](params);
+      const released = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+          .map(row => JSON.parse(row.event))
+      );
+      expect(released.at(-1)).toMatchObject({
+        type: 'ai.kilo.sts.secret_crud.production_delete_claim_released',
+        data: { attributes: { requestId } },
+      });
       await expect(stub.target({ requestId, staffSub: 'admin-1', now })).resolves.toMatchObject({
         status: 'approved_awaiting_write',
       });
@@ -5639,6 +5755,45 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
         devOnlyDisabled
       )
     ).resolves.toMatchObject({ status: 'ok' });
+  });
+
+  it('shared folder: devWrite and devDelete refuse the reserved group folder with zero manager calls', async () => {
+    const d = deps([], {
+      production: [entry('/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN', 'prod-v')],
+    });
+    d.policies = [];
+    if (d.client === null || d.devClient === null) throw new Error('expected client and devClient');
+    const hasSpy = vi.spyOn(d.client, 'hasSecretForCrud');
+    const writeSpy = vi.spyOn(d.devClient, 'writeSecretForCrud');
+    const ensureSpy = vi.spyOn(d.devClient, 'ensureFolderForCrud');
+    const deleteSpy = vi.spyOn(d.devClient, 'deleteSecretForCrud');
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/kwf',
+          key: 'KWF_GITHUB_REPO_TOKEN',
+          value: 'x',
+          operation: 'update',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'folder_not_canonical_owner' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_DELETE_PATH,
+        { environment: 'dev', folder: '/workloads/kwf', key: 'KWF_GITHUB_REPO_TOKEN' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'still_referenced_in_policy' });
+    expect(hasSpy).not.toHaveBeenCalled();
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(ensureSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
   });
 
   it('devWrite enforces production parity on create and update, fails closed when unreachable, and lazily creates missing dev folders on create only', async () => {

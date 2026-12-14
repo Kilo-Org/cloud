@@ -347,6 +347,47 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
   });
 
+  it('accepts sentry release.get and workload-actor audit events, and rejects axiom release.get', () => {
+    const sentryAttrs = {
+      ...AXIOM_REQUEST_ATTRS,
+      service: 'sentry',
+      operation: 'release.get',
+      target: 'org',
+    };
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', sentryAttrs)
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.executed', {
+          ...sentryAttrs,
+          resultStatus: 'ok',
+          durationMs: 40,
+          bytesOut: 2048,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...sentryAttrs,
+          service: 'axiom',
+        })
+      )
+    ).toBe(false);
+    const workloadEvent = eventWith('ai.kilo.internal_read_proxy.query.executed', {
+      ...sentryAttrs,
+      resultStatus: 'ok',
+      durationMs: 40,
+      bytesOut: 2048,
+    });
+    workloadEvent.data.actor = { kind: 'workload', id: 'kwf-janitor-sentry' };
+    expect(isInternalReadProxyAuditEvent(workloadEvent)).toBe(true);
+    expect(isInternalReadProxyAuditEvent(sampleEvent())).toBe(true);
+  });
+
   it('rejects an operation that belongs to another service', () => {
     expect(
       isInternalReadProxyAuditEvent(
@@ -408,6 +449,8 @@ describe('internal-read-proxy contracts', () => {
       ['sk', '-proj-', 'a'.repeat(20)].join(''),
       ['gh', 'p_', 'a'.repeat(36)].join(''),
       ['github', '_pat_', 'a'.repeat(40)].join(''),
+      ['kilo', '_pat_', 'a'.repeat(43), 'bcdefg'].join(''),
+      ['kilo', '_bot_', 'a'.repeat(43), 'bcdefg'].join(''),
       'Authorization: Bearer abc.def-ghi',
       'authorization: Basic dXNlcjpwYXNz',
       ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
@@ -587,7 +630,7 @@ describe('internal-read-proxy contracts', () => {
       isInternalReadProxyAuditEvent(
         eventWith('ai.kilo.internal_read_proxy.token.issued', {
           ...issued,
-          allowedBuckets: ['kilo-audit-archive', 'cloud-agent-runtime'],
+          allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime'],
         })
       )
     ).toBe(true);
@@ -596,6 +639,8 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
     for (const allowedBuckets of [
       [],
+      ['kilo-audit-archive'],
+      ['user-data-export'],
       ['not-an-allowlisted-bucket'],
       ['Bad_Bucket!'],
       ['ab'],

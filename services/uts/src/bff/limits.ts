@@ -1,3 +1,5 @@
+import { type Window, windowRetryAfter } from '../windows';
+
 /**
  * The per-handle limit of the browser-session API (design 3): each isolate lets one session handle
  * make at most 60 calls a minute across `read`, `token`, `end`, `end-all`, `devices/list` and
@@ -9,11 +11,8 @@
  * the store bound.
  */
 export const CALLS_PER_MINUTE_PER_HANDLE = 60;
-const WINDOW_MS = 60_000;
-/** The map holds at most this many windows; past it, the oldest window is dropped first. */
-const MAX_HANDLES = 10_000;
 
-export type HandleWindows = Map<string, { startedAt: number; count: number }>;
+export type HandleWindows = Map<string, Window>;
 
 /** Null when one more call fits the handle's window (and counts it), else the `Retry-After`. */
 export function handleRetryAfter(
@@ -21,20 +20,5 @@ export function handleRetryAfter(
   handleKey: string,
   now: number
 ): number | null {
-  const held = windows.get(handleKey);
-  if (held !== undefined && now - held.startedAt < WINDOW_MS) {
-    if (held.count >= CALLS_PER_MINUTE_PER_HANDLE) {
-      return Math.max(1, Math.ceil((held.startedAt + WINDOW_MS - now) / 1000));
-    }
-    held.count += 1;
-    return null;
-  }
-  // A new window moves the handle to the end, so the first entry is always the oldest window.
-  windows.delete(handleKey);
-  windows.set(handleKey, { startedAt: now, count: 1 });
-  if (windows.size > MAX_HANDLES) {
-    const oldest = windows.keys().next();
-    if (oldest.done !== true) windows.delete(oldest.value);
-  }
-  return null;
+  return windowRetryAfter(windows, CALLS_PER_MINUTE_PER_HANDLE, handleKey, now);
 }

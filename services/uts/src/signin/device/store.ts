@@ -19,7 +19,7 @@ import { identifyClient } from '../../oauth/clients';
 import { accountOnlyRefusal, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
 import { grantConsent } from '../../third-party/consent-store';
 import { type GrantConsentResult, declaresDeviceGrant } from '../../third-party/store';
-import type { OrgAuthorityAnswer } from '../../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../../sso-authority/ports';
 import {
   browserSessionSatisfiesOrgSso,
   isCliOrgPermissionPolicy,
@@ -133,9 +133,10 @@ async function approvalContext(
 export async function readDeviceEntrySession(
   tx: UtsDb,
   sessionTokenHash: Uint8Array,
-  rpId: string
+  rpId: string,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceEntrySession | null> {
-  const live = await liveBrowserSession(tx, sessionTokenHash);
+  const live = await liveBrowserSession(tx, sessionTokenHash, sessionSso);
   if (!live) return null;
   if (live.email === null) throw new Error('live browser session has no account email');
   // The entry page is activity: renew a session the issuer has not seen for 5 minutes, exactly as
@@ -152,12 +153,32 @@ export async function readDeviceEntrySession(
   };
 }
 
+function effectiveDeviceSessionSso(
+  sessionSso: OrgAuthority | null | undefined,
+  authority: OrgAuthorityAnswer | null
+): OrgAuthority | null | undefined {
+  if (sessionSso === undefined || sessionSso === null || sessionSso.kind === 'ok')
+    return sessionSso;
+  // An organization-resolved authority proves a live connection even when the org holds no
+  // verified domain (for non-CLI scopes where IdP-initiated domain routing is not required).
+  if (
+    sessionSso.kind !== 'unavailable' &&
+    authority?.kind === 'member' &&
+    authority.sso.kind === 'ok'
+  ) {
+    return authority.sso;
+  }
+  return sessionSso;
+}
+
 export async function readDeviceCode(
   tx: UtsDb,
   entry: UserCodeEntry,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceCodeRead> {
-  const live = await liveBrowserSession(tx, entry.sessionTokenHash);
+  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const live = await liveBrowserSession(tx, entry.sessionTokenHash, effectiveSso);
   if (!live) return { outcome: 'no_session' };
   const result = await checkUserCode(tx, live.accountId, entry.clientIp, async () =>
     tx
@@ -257,14 +278,16 @@ function organizationOf(
 export async function decideDeviceCode(
   tx: UtsDb,
   input: DeviceDecisionInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<DeviceDecision> {
   const { environment, sessionTokenHash, userCodeHash, source, approve, clientIp } = input;
   requireInputs(environment, sessionTokenHash, userCodeHash, source, approve);
   // The page names the row it rendered: the hash alone would decide a newer row that reused the
   // same short code after this one expired or was cleaned up.
   const expected = and(pendingUserCode(userCodeHash), eq(c.id, input.deviceCodeId));
-  const initial = await liveBrowserSession(tx, sessionTokenHash);
+  const effectiveSso = effectiveDeviceSessionSso(sessionSso, authority);
+  const initial = await liveBrowserSession(tx, sessionTokenHash, effectiveSso);
   if (!initial) return 'no_session';
   await lockAccount(tx, initial.accountId);
   const b = browserSessions;
@@ -273,7 +296,7 @@ export async function decideDeviceCode(
     .from(b)
     .where(eq(b.id, initial.id))
     .for('no key update');
-  const live = await liveBrowserSession(tx, sessionTokenHash);
+  const live = await liveBrowserSession(tx, sessionTokenHash, effectiveSso);
   if (!live || live.id !== initial.id || live.accountId !== initial.accountId) {
     if (
       approve &&
@@ -451,8 +474,8 @@ export async function decideDeviceCode(
         orgId,
         scopes: code.scopes,
       },
-      true,
-      authority
+      authority,
+      sessionSso
     );
     if (consent.outcome !== 'granted') {
       return consent.outcome === 'unknown_client' ? 'client_denied' : consent.outcome;

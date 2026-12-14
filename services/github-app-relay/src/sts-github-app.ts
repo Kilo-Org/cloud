@@ -5,12 +5,19 @@ import {
   GITHUB_RELAY_UPSTREAM_VALUE,
   GithubAppPermissionMapSchema,
   STS_GITHUB_APP_RELAY,
+  STS_GITHUB_APP_RELAY_INSTALLATIONS,
+  stsGithubAppRelayInstallationByClientId,
   type GithubAppPermissionLevel,
+  type StsGithubAppRelayInstallationName,
 } from '@kilocode/sts-contracts';
 
 const STS_INSTALLATION_PATH = `${STS_GITHUB_APP_RELAY.prefix}/orgs/${STS_GITHUB_APP_RELAY.owner}/installation`;
-const STS_ACCESS_TOKENS_PATH = `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${STS_GITHUB_APP_RELAY.installationId}/access_tokens`;
 const STS_REVOKE_PATH = `${STS_GITHUB_APP_RELAY.prefix}/installation/token`;
+
+/** The relay mint path for one installation, pinned to its installation id. */
+function stsAccessTokensPath(name: StsGithubAppRelayInstallationName): string {
+  return `${STS_GITHUB_APP_RELAY.prefix}/app/installations/${STS_GITHUB_APP_RELAY_INSTALLATIONS[name].installationId}/access_tokens`;
+}
 
 const GITHUB_API_VERSION = '2022-11-28';
 const GITHUB_IAT_BACKDATE_SECONDS = 60;
@@ -47,6 +54,11 @@ export type StsGithubAppRoute = {
   name: 'sts-installation' | 'sts-access-tokens' | 'sts-revoke';
   method: 'GET' | 'POST' | 'DELETE';
   upstreamPath: string;
+  /**
+   * The installation a mint is pinned to. Null on the lookup and revoke routes: the lookup's
+   * App is the JWT's `iss`, and revocation authenticates with the token itself.
+   */
+  installationName: StsGithubAppRelayInstallationName | null;
 };
 
 export type StsTargetMatch =
@@ -55,11 +67,12 @@ export type StsTargetMatch =
   | { matched: true; allowed: true; route: StsGithubAppRoute };
 
 /**
- * Exact allow-list for STS's Kilo Maintainer GitHub App calls: no query string, no dot segments,
- * no other organization or installation id.
+ * Exact allow-list for STS's GitHub App calls: no query string, no dot segments, no other
+ * organization or installation id. A mint path pins its installation; the App JWT must name that
+ * same installation (`stsAppAssertionInstallation`), so one App's key can never mint for another.
  */
 export function matchStsGithubAppTarget(target: string): StsTargetMatch {
-  const { prefix, owner, installationId } = STS_GITHUB_APP_RELAY;
+  const { prefix, owner } = STS_GITHUB_APP_RELAY;
   if (
     target !== prefix &&
     !target.startsWith(`${prefix}/`) &&
@@ -76,19 +89,26 @@ export function matchStsGithubAppTarget(target: string): StsTargetMatch {
         name: 'sts-installation',
         method: 'GET',
         upstreamPath: `/orgs/${owner}/installation`,
+        installationName: null,
       },
     };
   }
-  if (target === STS_ACCESS_TOKENS_PATH) {
-    return {
-      matched: true,
-      allowed: true,
-      route: {
-        name: 'sts-access-tokens',
-        method: 'POST',
-        upstreamPath: `/app/installations/${installationId}/access_tokens`,
-      },
-    };
+  for (const name of Object.keys(STS_GITHUB_APP_RELAY_INSTALLATIONS) as [
+    StsGithubAppRelayInstallationName,
+    ...StsGithubAppRelayInstallationName[],
+  ]) {
+    if (target === stsAccessTokensPath(name)) {
+      return {
+        matched: true,
+        allowed: true,
+        route: {
+          name: 'sts-access-tokens',
+          method: 'POST',
+          upstreamPath: `/app/installations/${STS_GITHUB_APP_RELAY_INSTALLATIONS[name].installationId}/access_tokens`,
+          installationName: name,
+        },
+      };
+    }
   }
   if (target === STS_REVOKE_PATH) {
     return {
@@ -98,6 +118,7 @@ export function matchStsGithubAppTarget(target: string): StsTargetMatch {
         name: 'sts-revoke',
         method: 'DELETE',
         upstreamPath: '/installation/token',
+        installationName: null,
       },
     };
   }
@@ -108,7 +129,28 @@ function parseJwtPart(part: string): unknown {
   return JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
 }
 
-/** Shape and lifetime check for the Kilo Maintainer App JWT; GitHub verifies the signature. */
+/**
+ * The installation an App JWT assertion names by its `iss` client id, or null when STS signs for
+ * no such App. Shape only: GitHub verifies the signature.
+ */
+export function stsAppAssertionInstallation(
+  authorization: string | null
+): StsGithubAppRelayInstallationName | null {
+  if (authorization === null || authorization.length > MAX_AUTHORIZATION_LENGTH) return null;
+  const jwt = /^Bearer ([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/.exec(authorization);
+  if (jwt === null) return null;
+  try {
+    const claims: unknown = parseJwtPart(jwt[2]);
+    if (typeof claims !== 'object' || claims === null || !('iss' in claims)) return null;
+    const iss: unknown = Reflect.get(claims, 'iss');
+    if (typeof iss !== 'string') return null;
+    return stsGithubAppRelayInstallationByClientId(iss)?.name ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Shape and lifetime check for an STS App JWT; GitHub verifies the signature. */
 export function isStsAppAssertion(
   authorization: string | null,
   now: number
@@ -130,7 +172,8 @@ export function isStsAppAssertion(
       typeof claims !== 'object' ||
       claims === null ||
       !('iss' in claims) ||
-      claims.iss !== STS_GITHUB_APP_RELAY.clientId ||
+      typeof claims.iss !== 'string' ||
+      stsGithubAppRelayInstallationByClientId(claims.iss) === null ||
       !('iat' in claims) ||
       !('exp' in claims) ||
       Object.keys(claims).length !== 3
@@ -263,24 +306,28 @@ type ValidatedInstallationReply = {
   account: { login: string };
 };
 
-function validateInstallationReply(value: unknown): ValidatedInstallationReply | null {
+function validateInstallationReply(
+  value: unknown,
+  expected: StsGithubAppRelayInstallationName
+): ValidatedInstallationReply | null {
+  const pinned = STS_GITHUB_APP_RELAY_INSTALLATIONS[expected];
   if (typeof value !== 'object' || value === null) return null;
   const id: unknown = Reflect.get(value, 'id');
   const appSlug: unknown = Reflect.get(value, 'app_slug');
   const account: unknown = Reflect.get(value, 'account');
   if (
-    id !== STS_GITHUB_APP_RELAY.installationId ||
-    appSlug !== STS_GITHUB_APP_RELAY.appSlug ||
+    id !== pinned.installationId ||
+    appSlug !== pinned.appSlug ||
     typeof account !== 'object' ||
     account === null ||
-    Reflect.get(account, 'login') !== STS_GITHUB_APP_RELAY.owner
+    Reflect.get(account, 'login') !== pinned.owner
   ) {
     return null;
   }
   return {
-    id: STS_GITHUB_APP_RELAY.installationId,
-    app_slug: STS_GITHUB_APP_RELAY.appSlug,
-    account: { login: STS_GITHUB_APP_RELAY.owner },
+    id: pinned.installationId,
+    app_slug: pinned.appSlug,
+    account: { login: pinned.owner },
   };
 }
 
@@ -305,7 +352,8 @@ function validateAccessTokenReply(
   value: unknown,
   requestedRepos: readonly string[],
   requestedPermissions: Readonly<Record<string, GithubAppPermissionLevel>>,
-  now: number
+  now: number,
+  owner: string
 ): { ok: true; reply: ValidatedAccessTokenReply } | { ok: false; unverifiedToken: string | null } {
   const unverifiedToken = extractUnverifiedToken(value);
   if (typeof value !== 'object' || value === null || unverifiedToken === null) {
@@ -334,9 +382,7 @@ function validateAccessTokenReply(
     return { ok: false, unverifiedToken };
   }
 
-  const expectedRepos = new Set(
-    requestedRepos.map(name => `${STS_GITHUB_APP_RELAY.owner}/${name}`.toLowerCase())
-  );
+  const expectedRepos = new Set(requestedRepos.map(name => `${owner}/${name}`.toLowerCase()));
   const repositories: { full_name: string }[] = [];
   const seenRepos = new Set<string>();
   for (const entry of rawRepos) {
@@ -524,7 +570,9 @@ export async function forwardStsGithubAppRequest(options: {
       };
     }
     const parsed = await readBoundedJson(upstream.body, MAX_INSTALLATION_REPLY_BYTES, signal);
-    const validated = parsed.ok ? validateInstallationReply(parsed.value) : null;
+    const expected = stsAppAssertionInstallation(githubAuthorization);
+    const validated =
+      parsed.ok && expected !== null ? validateInstallationReply(parsed.value, expected) : null;
     if (validated === null) {
       return {
         response: relayErrorResponse(502, 'upstream_unavailable', 'upstream_invalid_response'),
@@ -552,14 +600,20 @@ export async function forwardStsGithubAppRequest(options: {
     };
   }
   const parsed = await readBoundedJson(upstream.body, MAX_ACCESS_TOKEN_REPLY_BYTES, signal);
-  const validated = parsed.ok
-    ? validateAccessTokenReply(
-        parsed.value,
-        mintRequest.repositories,
-        mintRequest.permissions,
-        now()
-      )
-    : { ok: false as const, unverifiedToken: null };
+  const pinned =
+    route.installationName === null
+      ? null
+      : STS_GITHUB_APP_RELAY_INSTALLATIONS[route.installationName];
+  const validated =
+    parsed.ok && pinned !== null
+      ? validateAccessTokenReply(
+          parsed.value,
+          mintRequest.repositories,
+          mintRequest.permissions,
+          now(),
+          pinned.owner
+        )
+      : { ok: false as const, unverifiedToken: null };
   if (!validated.ok) {
     if (validated.unverifiedToken !== null) {
       await revokeUnverifiedToken(options.fetch, githubOrigin, validated.unverifiedToken, signal);

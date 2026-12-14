@@ -4,7 +4,7 @@ import {
   ClearCredentialRecoveryRequestSchema,
   UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_SCOPE,
-  UTS_RECOVERY_STAFF_TOKEN_HEADER,
+  UTS_STAFF_AUTHORIZATION_HEADER,
 } from '@kilocode/uts-contracts';
 import { staffFailure, type StaffCheck } from '../operator/staff';
 import { readBoundedJson } from '../request-body';
@@ -74,7 +74,7 @@ export async function handleClearCredentialRecovery(
   const raw = await readBoundedJson(request, 1024);
   const caller = await deps.callers(request.headers.get('Authorization'), UTS_RECOVERY_CLEAR_SCOPE);
   if (caller.status !== 'verified') return callerFailure(caller);
-  const staff = await deps.staff(request.headers.get(UTS_RECOVERY_STAFF_TOKEN_HEADER));
+  const staff = await deps.staff(request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER));
   if (staff.status !== 'ok') return staffFailure(staff);
 
   const body = ClearCredentialRecoveryRequestSchema.safeParse(raw);

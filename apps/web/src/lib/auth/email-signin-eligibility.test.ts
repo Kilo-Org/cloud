@@ -3,7 +3,7 @@ import { captureMessage } from '@sentry/nextjs';
 import type { NextRequest } from 'next/server';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { findUserByNormalizedEmail } from '@/lib/user';
+import { findUserByNormalizedEmail, getWorkOSOrganization } from '@/lib/user';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 
 jest.mock('@vercel/firewall', () => ({
@@ -39,6 +39,7 @@ const mockCaptureMessage = jest.mocked(captureMessage);
 const mockIsEmailBlacklisted = jest.mocked(isEmailBlacklisted);
 const mockIsBlockedTLD = jest.mocked(isBlockedTLD);
 const mockFindUserByNormalizedEmail = jest.mocked(findUserByNormalizedEmail);
+const mockGetWorkOSOrganization = jest.mocked(getWorkOSOrganization);
 const mockResolveSsoAuthorityForDomain = jest.mocked(resolveSsoAuthorityForDomain);
 
 const request = (headers: Record<string, string> = {}) =>
@@ -70,6 +71,44 @@ describe('checkDomainSignInEligibility', () => {
   it('resolves SSO authority for the lowercased domain', async () => {
     await checkDomainSignInEligibility('new@Acme.Example');
 
+    expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('acme.example');
+  });
+
+  it('uses a preloaded authority for the checked domain while preserving live WorkOS resolution', async () => {
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'org_workos_live' } as never);
+
+    await expect(
+      checkDomainSignInEligibility('member@acme.example', {
+        knownExistingUser: { google_user_email: 'member@acme.example' },
+        preloadedSsoAuthority: {
+          status: 'required',
+          domain: 'acme.example',
+          sourceOrganizationId: 'org-acme',
+          workosOrganizationId: 'org_workos_bound',
+        },
+      })
+    ).resolves.toEqual({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org_workos_live',
+    });
+    expect(mockResolveSsoAuthorityForDomain).not.toHaveBeenCalled();
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('acme.example');
+  });
+
+  it('ignores a preloaded authority for another domain and resolves live', async () => {
+    await expect(
+      checkDomainSignInEligibility('member@acme.example', {
+        knownExistingUser: { google_user_email: 'member@acme.example' },
+        preloadedSsoAuthority: {
+          status: 'required',
+          domain: 'other.example',
+          sourceOrganizationId: 'org-other',
+          workosOrganizationId: 'org_workos_other',
+        },
+      })
+    ).resolves.toEqual({ ok: true, existingUser: true });
     expect(mockResolveSsoAuthorityForDomain).toHaveBeenCalledWith('acme.example');
   });
 });
@@ -143,11 +182,11 @@ describe('checkEmailSignInEligibility send budgets', () => {
 
     expect(mockCheckRateLimit).toHaveBeenCalledTimes(2);
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(1, 'magic-link-email', {
-      request: request(),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: expect.stringMatching(/^magic-link-email:[A-Za-z0-9_-]+$/),
     });
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(2, 'sign-in-code-email-ip', {
-      request: request(),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'sign-in-code-email-ip:unknown',
     });
   });
@@ -159,7 +198,7 @@ describe('checkEmailSignInEligibility send budgets', () => {
     );
 
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(2, 'sign-in-code-email-ip', {
-      request: request({ 'x-vercel-forwarded-for': '203.0.113.7, 70.41.3.18' }),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '' },
       rateLimitKey: 'sign-in-code-email-ip:203.0.113.7',
     });
   });
@@ -168,7 +207,7 @@ describe('checkEmailSignInEligibility send budgets', () => {
     await checkEmailSignInEligibility('user@example.com', request({ 'x-real-ip': '198.51.100.4' }));
 
     expect(mockCheckRateLimit).toHaveBeenNthCalledWith(2, 'sign-in-code-email-ip', {
-      request: request({ 'x-real-ip': '198.51.100.4' }),
+      headers: { host: 'localhost:3000', 'x-forwarded-for': '', 'x-real-ip': '198.51.100.4' },
       rateLimitKey: 'sign-in-code-email-ip:198.51.100.4',
     });
   });

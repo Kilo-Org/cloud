@@ -15,6 +15,7 @@ import {
   WorkosConnectionIdSchema,
   audienceOfScope,
   firstPartyClient,
+  isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestationService } from '../attest/gate';
@@ -25,7 +26,7 @@ import {
 } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import { webClientUnavailable } from '../bff/responses';
-import type { AUTH_METHODS } from '../db/enums';
+import type { authMethod } from '../db/tables';
 import type { UtsConfig } from '../env';
 import type { GrantsAccess, IssueCodeInput } from '../grants/store';
 import {
@@ -54,6 +55,7 @@ import {
   type RedirectRule,
   identifyClient,
   clientServedIn,
+  isPreregisteredThirdPartyRedirect,
   isRegisteredRedirect,
   isRegisteredWebRedirect,
 } from './clients';
@@ -74,10 +76,9 @@ import { appOriginOf, escapeHtml, page } from '../signin/pages';
  * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
  * redirect URI are checked first; an error there is shown to the user and never redirected
  * (RFC 6749 section 4.1.2.1). Every later error, and the code itself, goes back to the redirect
- * URI with `state` and `iss` (RFC 9207), with one exception: a third-party client registered its
- * own redirect URIs in a document anyone can publish, so until the user acts in the hand-off (signs
- * in and consents, or denies), its errors are shown too and never redirected; otherwise any host
- * with a metadata document would make `/authorize` an open redirector (RFC 9700 section 4.11.2).
+ * URI with `state` and `iss` (RFC 9207), except for third-party clients. Their errors are shown
+ * until the user approves or denies the request. Otherwise a third party could make `/authorize`
+ * an open redirector (RFC 9700 section 4.11.2).
  * The user's sign-in and consent come from the authorization hand-off, which the sign-in and
  * consent screens implement. A POST carries the same query; only the hand-off's confirm page sends
  * one, and its parameters stay those of the URL.
@@ -148,7 +149,7 @@ type ApprovalSubject = {
   /** The browser session the user approved in, when there is one. */
   browserSessionId: string | null;
   authTime: Date;
-  amr: ReadonlyArray<(typeof AUTH_METHODS)[number]>;
+  amr: ReadonlyArray<(typeof authMethod.enumValues)[number]>;
   orgId: string | null;
 };
 
@@ -177,7 +178,7 @@ export type AuthorizeDeps = {
   grants: GrantsAccess;
   scopes: ScopeRegistry;
   handoff: AuthorizationHandoff;
-  /** Third-party clients by their Client ID Metadata Document (src/third-party/clients.ts). */
+  /** Third-party clients, either pre-registered or discovered (src/third-party/clients.ts). */
   clients: ThirdPartyClients;
   /** `kilo-web`'s key set: the client is served only where it is configured. */
   web: Pick<WebClientDeps, 'keys'>;
@@ -394,8 +395,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         'this client does not use authorization_code'
       );
     }
-    // A copy cached under an earlier rule is checked again, never trusted.
-    if (!record.redirectUris.includes(redirectUri) || !isAllowedThirdPartyRedirect(redirectUri)) {
+    const preregistered = isPreregisteredThirdPartyClientId(identity.clientId);
+    const validRedirect = preregistered
+      ? isPreregisteredThirdPartyRedirect(redirectUri)
+      : record.redirectUris.includes(redirectUri) && isAllowedThirdPartyRedirect(redirectUri);
+    if (!validRedirect) {
       return directError(
         request,
         appOriginOf(deps.config.environment),
@@ -407,7 +411,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       kind: 'third_party',
       clientId: record.clientId,
       name: record.name,
-      redirectKind: thirdPartyRedirectKind(redirectUri),
+      redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {

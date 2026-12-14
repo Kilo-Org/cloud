@@ -43,7 +43,7 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
-import type { UtsTicketRedeemer } from './live/uts-ticket';
+import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 
 export type { Principal };
 
@@ -59,7 +59,7 @@ export type AuthEnv = CloudAgentUploadEnv &
     /** The UTS feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
     UTS_FEED?: UtsFeedBinding;
     /** The UTS mint Worker's `TicketRedeemer` entrypoint, which consumes one-use live tickets. */
-    UTS_TICKETS?: UtsTicketRedeemer;
+    UTS_TICKETS?: UtsTicketRedeemerBinding;
   };
 
 /**

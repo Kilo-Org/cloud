@@ -46054,6 +46054,38 @@
     ],
     "searchBlob": "workspaceFolders.delete Delete a workspace folder. workspacefolders delete organizationid folderid organizationId folderId"
   },
+  "workspaceFolders.grantStatus": {
+    "path": "workspaceFolders.grantStatus",
+    "kind": "query",
+    "summary": "Report whether the current workspace still holds a live Cloud Agent sidebar grant, which decides whether the folder tools are available.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "workspacefolders",
+      "grantstatus",
+      "organizationid"
+    ],
+    "searchBlob": "workspaceFolders.grantStatus Report whether the current workspace still holds a live Cloud Agent sidebar grant, which decides whether the folder tools are available. workspacefolders grantstatus organizationid organizationId"
+  },
   "workspaceFolders.list": {
     "path": "workspaceFolders.list",
     "kind": "query",

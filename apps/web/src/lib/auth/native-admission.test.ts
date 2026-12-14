@@ -26,7 +26,6 @@ import {
   requireAdmissionPayload,
   countAdmissionCondition,
   resetAdmissionCountersForTests,
-  validateAdmissionPayload,
   classifyAdmissionPayload,
   issueAdmissionChallenge,
   verifyAdmissionAsync,
@@ -53,7 +52,9 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
     insert: jest.fn().mockReturnValue({
       values: jest.fn().mockReturnValue({
-        onConflictDoNothing: jest.fn().mockResolvedValue(undefined),
+        onConflictDoNothing: jest.fn().mockReturnValue({
+          returning: jest.fn().mockResolvedValue([]),
+        }),
       }),
     }),
     select: jest.fn().mockReturnValue({ from: jest.fn().mockReturnValue({ where: jest.fn() }) }),
@@ -217,169 +218,110 @@ function mockSignCountPredicateUpdate(keyRows: unknown[]): {
 
 // ── Wire contract validation ───────────────────────────────────────────────
 
-describe('validateAdmissionPayload', () => {
-  test('rejects null', () => {
-    expect(validateAdmissionPayload(null)).toBeUndefined();
-  });
-
-  test('rejects non-object', () => {
-    expect(validateAdmissionPayload('hello')).toBeUndefined();
-  });
-
-  test('rejects empty object', () => {
-    expect(validateAdmissionPayload({})).toBeUndefined();
-  });
-
-  test('rejects missing challenge', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        payload: 'abc',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects wrong kind', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        challenge: 'abc',
-        kind: 'wrong',
-        payload: 'abc',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects unknown platform', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'windows',
-        challenge: 'abc',
-        kind: 'attestation',
-        payload: 'abc',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects missing payload', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects empty payload string', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        payload: '',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects ios without keyId', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        payload: 'data',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects ios with empty keyId', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        payload: 'data',
-        keyId: '',
-      })
-    ).toBeUndefined();
+describe('classifyAdmissionPayload wire contract', () => {
+  test.each([
+    ['null', null],
+    ['a non-object', 'hello'],
+    ['an empty object', {}],
+    ['a missing challenge', { platform: 'ios', kind: 'attestation', payload: 'abc', keyId: 'k1' }],
+    [
+      'a wrong kind',
+      { platform: 'ios', challenge: 'abc', kind: 'wrong', payload: 'abc', keyId: 'k1' },
+    ],
+    [
+      'an unknown platform',
+      { platform: 'windows', challenge: 'abc', kind: 'attestation', payload: 'abc' },
+    ],
+    ['a missing payload', { platform: 'ios', kind: 'attestation', challenge: 'abc', keyId: 'k1' }],
+    [
+      'an empty payload string',
+      { platform: 'ios', kind: 'attestation', challenge: 'abc', payload: '', keyId: 'k1' },
+    ],
+    ['ios without keyId', { platform: 'ios', kind: 'attestation', challenge: 'abc', payload: 'd' }],
+    [
+      'ios with an empty keyId',
+      { platform: 'ios', kind: 'attestation', challenge: 'abc', payload: 'd', keyId: '' },
+    ],
+  ] as const)('rejects %s', (_label, raw) => {
+    expect(classifyAdmissionPayload(raw).ok).toBe(false);
   });
 
   test('accepts valid ios attestation', () => {
-    const result = validateAdmissionPayload({
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'abc123',
-      payload: 'base64data',
-      keyId: 'key123',
+    expect(
+      classifyAdmissionPayload({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload: 'base64data',
+        keyId: 'key123',
+      })
+    ).toEqual({
+      ok: true,
+      payload: {
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload: 'base64data',
+        keyId: 'key123',
+      },
     });
-    expect(result).toBeDefined();
-    expect(result?.platform).toBe('ios');
-    expect(result?.kind).toBe('attestation');
-    expect(result?.challenge).toBe('abc123');
-    expect(result?.payload).toBe('base64data');
-    expect(result?.keyId).toBe('key123');
   });
 
   test('accepts valid ios assertion', () => {
-    const result = validateAdmissionPayload({
-      platform: 'ios',
-      kind: 'assertion',
-      challenge: 'abc123',
-      payload: 'base64assertion',
-      keyId: 'key123',
-    });
-    expect(result).toBeDefined();
-    expect(result?.kind).toBe('assertion');
+    expect(
+      classifyAdmissionPayload({
+        platform: 'ios',
+        kind: 'assertion',
+        challenge: 'abc123',
+        payload: 'base64assertion',
+        keyId: 'key123',
+      })
+    ).toMatchObject({ ok: true, payload: { kind: 'assertion' } });
   });
 
   test('accepts valid android attestation (no keyId needed)', () => {
-    const result = validateAdmissionPayload({
-      platform: 'android',
-      kind: 'attestation',
-      challenge: 'abc123',
-      payload: 'integrityToken',
-    });
-    expect(result).toBeDefined();
-    expect(result?.platform).toBe('android');
-    expect(result?.keyId).toBeUndefined();
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload: 'integrityToken',
+      })
+    ).toMatchObject({ ok: true, payload: { platform: 'android', keyId: undefined } });
   });
 
   test('accepts a payload at MAX_ADMISSION_PAYLOAD_CHARS', () => {
-    const admission = {
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'abc123',
-      payload: 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS),
-      keyId: 'key123',
-    };
-    expect(validateAdmissionPayload(admission)?.payload).toHaveLength(MAX_ADMISSION_PAYLOAD_CHARS);
+    const payload = 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS);
+    expect(
+      classifyAdmissionPayload({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload,
+        keyId: 'key123',
+      })
+    ).toMatchObject({ ok: true, payload: { payload } });
   });
 
   test('refuses a payload longer than MAX_ADMISSION_PAYLOAD_CHARS on both platforms', () => {
     const overlong = 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS + 1);
     expect(
-      validateAdmissionPayload({
+      classifyAdmissionPayload({
         platform: 'ios',
         kind: 'attestation',
         challenge: 'abc123',
         payload: overlong,
         keyId: 'key123',
       })
-    ).toBeUndefined();
+    ).toEqual({ ok: false, reason: 'payload_oversized' });
     expect(
-      validateAdmissionPayload({
+      classifyAdmissionPayload({
         platform: 'android',
         kind: 'assertion',
         challenge: 'abc123',
         payload: overlong,
       })
-    ).toBeUndefined();
+    ).toEqual({ ok: false, reason: 'payload_oversized' });
   });
 });
 
@@ -407,8 +349,6 @@ describe('classifyAdmissionPayload', () => {
   ] as const)('names the shape rule that refused %j', (raw, expected) => {
     const result = classifyAdmissionPayload(raw);
     expect(result).toEqual({ ok: false, reason: expected });
-    // The same input stays undefined through the gate's public entry point.
-    expect(validateAdmissionPayload(raw)).toBeUndefined();
   });
 
   test('separates an absent field from a supplied explicit null', () => {
@@ -618,6 +558,28 @@ describe('issueAdmissionChallenge', () => {
     );
   });
 
+  test('issues a challenge when the request URL is missing or invalid', async () => {
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
+    const mockValues = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(db.insert).mockReturnValue({ values: mockValues } as never);
+
+    // Regression: the stripped-header extraction parsed `request.url`
+    // unguarded, so a relative/missing URL threw `TypeError: Invalid URL`
+    // instead of reaching the limiter.
+    const result = await issueAdmissionChallenge(
+      { headers: new Map(), url: 'not a url' } as unknown as Request,
+      '127.0.0.1'
+    );
+    expect(result.challenge).toEqual(expect.any(String));
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(
+      'native-admission-challenge',
+      expect.objectContaining({
+        headers: { host: '', 'x-forwarded-for': '', 'x-real-ip': '' },
+        rateLimitKey: 'native-challenge:127.0.0.1',
+      })
+    );
+  });
+
   test('throws ChallengeRateLimitError when rate limited', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: true });
 
@@ -782,7 +744,7 @@ describe('verifyAdmissionAsync', () => {
     });
   });
 
-  test('ios attestation returns existingKeyUserId when keyId is already bound', async () => {
+  test('starts the ownership query during attestation and returns the bound user', async () => {
     const setMock = jest.fn().mockReturnValue({
       where: jest.fn().mockReturnValue({
         returning: jest.fn().mockResolvedValue([{ challenge: 'ch123' }]),
@@ -790,23 +752,49 @@ describe('verifyAdmissionAsync', () => {
     });
     jest.mocked(db.update).mockReturnValue({ set: setMock } as any);
 
-    mockVerifyAppleAttestation.mockResolvedValue({
-      ok: true,
-      credentialId: Buffer.from('cred'),
-      publicKeySpkiBase64: 'base64pubkey',
+    const verification = Promise.withResolvers<{
+      ok: true;
+      credentialId: Buffer;
+      publicKeySpkiBase64: string;
+    }>();
+    const started = Promise.withResolvers<void>();
+    mockVerifyAppleAttestation.mockImplementationOnce(() => {
+      started.resolve();
+      return verification.promise;
     });
 
-    // KeyId already exists for a different user
-    jest.mocked(db.query.native_attested_keys.findFirst).mockResolvedValue({
+    // KeyId already exists for a different user. Mimic Drizzle's lazy QueryPromise
+    // (whose .then/.catch execute the query on every call) so we prove the query executes
+    // once before attestation finishes rather than twice across .catch() and await.
+    const row = {
       key_id: 'key1',
       kilo_user_id: 'existingUser',
-      platform: 'ios',
+      platform: 'ios' as const,
       public_key: 'base64pubkey',
       sign_count: 0,
       attested_at: '2026-01-01T00:00:00.000Z',
       created_at: '2026-01-01T00:00:00.000Z',
       last_used_at: null,
-    } as any);
+    };
+    let executions = 0;
+    const lazyQuery = {
+      then<TResult1 = typeof row, TResult2 = never>(
+        onfulfilled?: ((value: typeof row) => TResult1 | PromiseLike<TResult1>) | null,
+        onrejected?: ((reason: unknown) => TResult2 | PromiseLike<TResult2>) | null
+      ) {
+        executions += 1;
+        return Promise.resolve(row).then(onfulfilled, onrejected);
+      },
+      catch<TResult = never>(
+        onrejected?: ((reason: unknown) => TResult | PromiseLike<TResult>) | null
+      ) {
+        return this.then(undefined, onrejected);
+      },
+    };
+    const lookup = jest.mocked(db.query.native_attested_keys.findFirst);
+    lookup.mockImplementationOnce(
+      () => lazyQuery as unknown as ReturnType<typeof db.query.native_attested_keys.findFirst>
+    );
 
     const admission: AdmissionPayload = {
       platform: 'ios',
@@ -815,7 +803,20 @@ describe('verifyAdmissionAsync', () => {
       payload: 'base64attest',
       keyId: 'key1',
     };
-    const result = await verifyAdmissionAsync(admission);
+    const pending = verifyAdmissionAsync(admission);
+    await started.promise;
+    try {
+      expect(lookup).toHaveBeenCalledTimes(1);
+      expect(executions).toBe(1);
+    } finally {
+      verification.resolve({
+        ok: true,
+        credentialId: Buffer.from('cred'),
+        publicKeySpkiBase64: 'base64pubkey',
+      });
+    }
+    const result = await pending;
+    expect(executions).toBe(1);
     expect(result).toEqual({
       ok: true,
       platform: 'ios',
@@ -837,6 +838,9 @@ describe('verifyAdmissionAsync', () => {
       ok: false,
       error: 'CERT_CHAIN_INVALID',
     });
+    jest
+      .mocked(db.query.native_attested_keys.findFirst)
+      .mockRejectedValueOnce(new Error('ownership lookup unavailable'));
 
     const admission: AdmissionPayload = {
       platform: 'ios',
@@ -856,6 +860,7 @@ describe('verifyAdmissionAsync', () => {
         proofKind: 'attestation',
       },
     });
+    expect(db.query.native_attested_keys.findFirst).toHaveBeenCalledTimes(1);
     // A client-shaped refusal is counted, never reported per event.
     expect(mockCaptureMessage).not.toHaveBeenCalled();
 
@@ -1279,21 +1284,11 @@ describe('persistAttestedKey', () => {
   });
 
   test('inserts new key on attestation', async () => {
-    const mockOnConflict = jest.fn().mockResolvedValue(undefined);
+    const mockOnConflict = jest
+      .fn()
+      .mockReturnValue({ returning: jest.fn().mockResolvedValue([{ kilo_user_id: 'user1' }]) });
     const mockValues = jest.fn().mockReturnValue({ onConflictDoNothing: mockOnConflict });
     jest.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
-
-    // Simulate findFirst returning the inserted key
-    jest.mocked(db.query.native_attested_keys.findFirst).mockResolvedValue({
-      key_id: 'key1',
-      kilo_user_id: 'user1',
-      platform: 'ios',
-      public_key: 'base64pubkey',
-      sign_count: 0,
-      attested_at: '2026-01-01T00:00:00.000Z',
-      created_at: '2026-01-01T00:00:00.000Z',
-      last_used_at: null,
-    } as any);
 
     await persistAttestedKey('user1', {
       ok: true,
@@ -1301,10 +1296,16 @@ describe('persistAttestedKey', () => {
       keyId: 'key1',
       publicKey: 'base64pubkey',
     });
+
+    // A successful insert proves ownership, so no ownership read runs.
+    expect(jest.mocked(db.query.native_attested_keys.findFirst)).not.toHaveBeenCalled();
   });
 
   test('throws on cross-user key collision', async () => {
-    const mockOnConflict = jest.fn().mockResolvedValue(undefined);
+    // An empty RETURNING means the insert conflicted with an existing row.
+    const mockOnConflict = jest
+      .fn()
+      .mockReturnValue({ returning: jest.fn().mockResolvedValue([]) });
     const mockValues = jest.fn().mockReturnValue({ onConflictDoNothing: mockOnConflict });
     jest.mocked(db.insert).mockReturnValue({ values: mockValues } as any);
 

@@ -1354,7 +1354,9 @@ async function main(argv) {
     }
     // The live state is the only previous state: the version Cloudflare serves
     // and, on a matching tag, the surface the deploy applied. Every way of not
-    // reading it leaves `reason` set, so the Worker deploys.
+    // reading it leaves `reason` set, so the Worker deploys. A manual dispatch
+    // deploys whatever the surface says, so it reads the live tag alone.
+    const manual = options.manual === 'true';
     let previous = '';
     let readReason = computed.error === 'args-mismatch' ? 'args-mismatch' : '';
     if (HASH.test(next)) {
@@ -1363,7 +1365,7 @@ async function main(argv) {
           script: computed.script ?? '',
           account: computed.account ?? '',
           token: process.env.CLOUDFLARE_API_TOKEN ?? '',
-          expected: computed.surface ?? null,
+          expected: manual ? null : (computed.surface ?? null),
           hash: next,
         });
         previous = read.tag;
@@ -1373,10 +1375,9 @@ async function main(argv) {
       }
     }
     // A manual dispatch always deploys: the operator asked for this Worker.
-    const verdict =
-      options.manual === 'true'
-        ? { deploy: true, reason: 'manual-dispatch' }
-        : decide({ next, previous, reason: readReason });
+    const verdict = manual
+      ? { deploy: true, reason: 'manual-dispatch' }
+      : decide({ next, previous, reason: readReason });
     const line = decisionLine({
       worker,
       environment,

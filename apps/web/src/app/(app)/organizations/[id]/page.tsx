@@ -21,8 +21,6 @@ async function BotKeys({ organizationId }: { organizationId: string }) {
       key={sessionRef ?? 'sign-in'}
       sessionRef={sessionRef}
       canSignIn={servesUtsBrowserSignIn()}
-      utsSetupAllowed
-      freshSetupPath="/api/auth/uts/start"
     />
   );
 }

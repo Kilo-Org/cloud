@@ -156,6 +156,7 @@ export function resolveGatewayBearer(
       // The per-job CI bot grant serves chat, messages and responses.
       allowCiBot: route !== 'system-one',
       allowBenchmarkBot: route !== 'system-one',
+      // KWF internal bot grants call System One judge models in addition to chat and responses.
       allowInternalBot: true,
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,

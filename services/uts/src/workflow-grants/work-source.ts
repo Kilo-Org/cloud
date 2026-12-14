@@ -25,7 +25,7 @@ import type { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { deadlineSignal, readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -109,24 +109,19 @@ async function readWorkGrantBody<Schema extends z.ZodType>(
   schema: Schema,
   description: string
 ): Promise<z.output<Schema> | Response> {
-  let value: unknown;
-  try {
-    const text = await readBoundedText(
-      request.body,
-      MAX_WORK_GRANT_BODY_BYTES,
-      deadlineSignal(request)
-    );
-    if (text === null) return oauthError('invalid_request', 413, 'request body is too large');
-    value = JSON.parse(text);
-  } catch {
-    return oauthError('invalid_request', 400, description);
+  const body = await readBoundedJsonResult(request, MAX_WORK_GRANT_BODY_BYTES);
+  if (body.status === 'too_large') {
+    return oauthError('invalid_request', 413, 'request body is too large');
   }
-  const parsed = schema.safeParse(value);
+  if (body.status !== 'ok') return oauthError('invalid_request', 400, description);
+  const parsed = schema.safeParse(body.value);
   return parsed.success ? parsed.data : oauthError('invalid_request', 400, description);
 }
 
 /** This isolate's derive budgets: per calling workload, and per named root grant. */
 const DERIVE_WINDOWS = newExchangeWindows();
+/** This isolate's revoke budgets: per calling workload, charged before any store work. */
+const REVOKE_WINDOWS = newExchangeWindows();
 
 function slowDown(limit: 'caller' | 'subject', seconds: number): Response {
   return jsonResponse({ error: 'slow_down', limit }, 429, { 'Retry-After': String(seconds) });
@@ -164,9 +159,9 @@ export async function handleWorkSourceDerive(
   const { scope, target } = body;
   // One spelling of the root id, as revoke uses: the stored rows and the budget key compare text.
   const grantId = body.grant_id.toLowerCase();
-  const grantWait = exchangeRetryAfter(windows, 'subject', grantId, nowMs);
-  if (grantWait !== null) return slowDown('subject', grantWait);
   const environment = deps.config.environment;
+  // The policy rule decides before the per-grant bucket is charged, and that bucket is
+  // keyed by caller + grant, so one workload cannot burn another's derive quota.
   const rule = UTS_EXCHANGE_POLICY[caller.workload]?.find(
     (rule): rule is WorkGrantExchangeRule =>
       rule.source !== 'access_token' &&
@@ -174,6 +169,8 @@ export async function handleWorkSourceDerive(
       rule.environments.includes(environment)
   );
   if (rule === undefined) return jsonResponse({ error: 'insufficient_scope' }, 403);
+  const grantWait = exchangeRetryAfter(windows, 'subject', `${caller.workload}:${grantId}`, nowMs);
+  if (grantWait !== null) return slowDown('subject', grantWait);
   const lookup = { environment, actor: caller.workload, rule, grantId };
   const invalid = () => oauthError('invalid_grant', 400, 'the root or job is invalid or revoked');
   try {
@@ -311,6 +308,7 @@ export async function handleWorkSourceRevoke(
     publish: FeedPublish;
     validateWebRevocation: WebWorkGrantRevokeValidator;
     revokeGitForgeGrant?: (grantId: string, scope: string) => ReturnType<WorkSources['revoke']>;
+    windows?: ExchangeWindows;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -321,6 +319,13 @@ export async function handleWorkSourceRevoke(
     UTS_WORK_GRANT_REVOKE_SCOPE
   );
   if (caller.status !== 'verified') return callerFailure(caller);
+  const revokeWait = exchangeRetryAfter(
+    deps.windows ?? REVOKE_WINDOWS,
+    'caller',
+    caller.workload,
+    Date.now()
+  );
+  if (revokeWait !== null) return slowDown('caller', revokeWait);
   const body = await readWorkGrantBody(
     request,
     WorkGrantRevokeSchema,

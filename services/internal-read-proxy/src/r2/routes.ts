@@ -14,9 +14,8 @@ import {
   type RouteResult,
 } from '../routes';
 import { sha256Hex } from '../token-ledger';
+import { utf8ByteLength } from '../upstream';
 import { DEFAULT_R2_LIST_LIMIT, MAX_R2_LIST_BYTES, connectR2, type R2Client } from './client';
-
-const encoder = new TextEncoder();
 
 function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
   operation: InternalReadProxyOperation<'r2'>,
@@ -38,17 +37,17 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
       const serialized = JSON.stringify({ operation, bucket, ...fields });
       return {
         requestSha256: await sha256Hex(serialized),
-        requestLength: encoder.encode(serialized).byteLength,
+        requestLength: utf8ByteLength(serialized),
         requestPreview: `r2.${operation} bucket=${bucket}${preview ?? ''}`,
         target: bucket,
       };
     },
-    async connect(env, deps, body, waitUntil, authToken) {
+    async connect(env, deps, body, waitUntil, principal) {
       const client = await connectR2(
         env,
         deps.fetch ?? fetch,
         body.bucket,
-        authToken.allowedBuckets,
+        principal.token.allowedBuckets,
         { waitUntil }
       );
       if ('status' in client) return client;

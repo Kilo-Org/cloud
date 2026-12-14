@@ -11,13 +11,17 @@ import { lastMethodCookie } from '../last-method';
 import { anonymousWriteRefusal } from '../limits';
 import { requestNetwork } from '../network';
 import { readSameOriginJson } from '../requests';
-import { sessionCookie, sessionCookieValue } from '../session';
+import { sessionCookie } from '../session';
 import type { SignInDeps } from '../deps';
+import type { SignInMethods } from '../flows';
 import type { PasskeyDescriptor, SignInStore, StepUpPurpose } from '../store';
 import {
   AuthenticationResponseSchema,
+  PASSKEY_CEREMONY_TIMEOUT_MS,
   type ResponseChallenge,
   challengeHashOf,
+  newChallenge,
+  sessionHashOf,
   signInWithPasskeyAssertion,
   verifyAssertion,
 } from './assertion';
@@ -44,8 +48,6 @@ const webauthn = () => (library ??= import('@simplewebauthn/server'));
  * party comes from configuration (`WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGINS`), never from the request.
  */
 
-/** The browser's timeout for a ceremony; the challenge lives 5 minutes. */
-const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
 const RP_NAME = 'Kilo';
 /**
  * The step-up context: `device` marks the device approval's step-up, whose refusal may offer the
@@ -59,13 +61,6 @@ const STEP_UP_CONTEXT = 'x-uts-step-up-context';
 function stepUpPurposeOf(request: Request): StepUpPurpose {
   return request.headers.get(STEP_UP_CONTEXT) === 'staff' ? 'staff' : 'generic';
 }
-
-/**
- * The hash a staff step-up's challenge is stored and looked up under. Options and verification
- * both name the purpose, so a challenge issued for a generic step-up never completes as the
- * staff one, nor the reverse.
- */
-const staffChallengeHash = (challenge: string) => sha256(`staff:${challenge}`);
 
 /** A passkey request body holds one authenticator response; a larger body is refused unread. */
 const MAX_BODY_BYTES = 16 * 1024;
@@ -169,18 +164,18 @@ function descriptorsJson(passkeys: readonly PasskeyDescriptor[]) {
   }));
 }
 
-/** A fresh challenge: 32 random bytes, and the SHA-256 the identity store keeps. */
-async function newChallenge(): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
-  const value = crypto.getRandomValues(new Uint8Array(32));
-  return { value, hash: await sha256(base64url(value)) };
-}
+/**
+ * What the options ceremony reads. The sign-in methods are read only for the device step-up's
+ * `no_passkey` recovery, so a caller can hand over a loader and skip building them otherwise.
+ */
+type PasskeyOptionsDeps = Pick<SignInDeps, 'config' | 'signIn'> & {
+  methods: SignInMethods | (() => Promise<SignInMethods>);
+};
 
-async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
-  const value = sessionCookieValue(request);
-  return value === null ? null : await sha256(value);
-}
-
-export async function handlePasskeyOptions(request: Request, deps: SignInDeps): Promise<Response> {
+export async function handlePasskeyOptions(
+  request: Request,
+  deps: PasskeyOptionsDeps
+): Promise<Response> {
   const body = await readSameOriginJson(request, OptionsRequestSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
   const { rpId } = deps.config.relyingParty;
@@ -200,17 +195,15 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
         : 'passkey_sign_in_challenge'
   );
   if (limited !== null) return limited;
-  const challenge = await newChallenge();
-  const challengeHash =
-    ceremony === 'step_up' && stepUpPurposeOf(request) === 'staff'
-      ? await staffChallengeHash(base64url(challenge.value))
-      : challenge.hash;
+  const challenge = await newChallenge(
+    ceremony === 'step_up' && stepUpPurposeOf(request) === 'staff' ? 'staff' : undefined
+  );
 
   try {
     const created = await deps.signIn(async store =>
       store.createChallenge({
         ceremony,
-        challengeHash,
+        challengeHash: challenge.hash,
         rpId,
         sessionTokenHash,
         newUserHandle:
@@ -227,17 +220,18 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
     // refusal stays reason-only, and the address itself never leaves the Worker.
     if (created.outcome === 'no_passkey') {
       let ssoStartable = false;
-      const ssoStartAvailable = deps.methods.ssoStartAvailable;
+      const email = created.email;
       if (
         request.headers.get(STEP_UP_CONTEXT) === 'device' &&
         !created.recent &&
         created.sso &&
-        deps.methods.settings.sso.status === 'on' &&
-        ssoStartAvailable !== undefined &&
-        created.email !== null
+        email !== null
       ) {
         try {
-          ssoStartable = await ssoStartAvailable(ssoDomain(created.email));
+          const methods = typeof deps.methods === 'function' ? await deps.methods() : deps.methods;
+          if (methods.settings.sso.status === 'on' && methods.ssoStartAvailable !== undefined) {
+            ssoStartable = await methods.ssoStartAvailable(ssoDomain(email));
+          }
         } catch {
           ssoStartable = false;
         }
@@ -254,7 +248,7 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
         userName: created.registration.accountEmail,
         userID: new Uint8Array(created.registration.userHandle),
         challenge: challenge.value,
-        timeout: CEREMONY_TIMEOUT_MS,
+        timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
         attestationType: 'none',
         excludeCredentials: descriptorsJson(created.passkeys),
         authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
@@ -265,7 +259,7 @@ export async function handlePasskeyOptions(request: Request, deps: SignInDeps): 
     const options = await generateAuthenticationOptions({
       rpID: rpId,
       challenge: challenge.value,
-      timeout: CEREMONY_TIMEOUT_MS,
+      timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
       userVerification: 'required',
       allowCredentials: ceremony === 'step_up' ? descriptorsJson(created.passkeys) : [],
     });
@@ -280,12 +274,14 @@ type Verified = z.output<typeof VerifyRequestSchema>;
 async function verifySignIn(
   request: Request,
   body: Extract<Verified, { ceremony: 'sign_in' }>,
+  challenge: ResponseChallenge,
   deps: SignInDeps,
   store: SignInStore
 ): Promise<Response> {
   const sessionToken = randomCredential();
   const result = await signInWithPasskeyAssertion(
     body.response,
+    challenge,
     deps,
     store,
     requestNetwork(request),
@@ -417,26 +413,22 @@ export async function handlePasskeyVerify(request: Request, deps: SignInDeps): P
   );
   if (limited !== null) return limited;
   if (body.ceremony === 'sign_in') {
-    if ((await challengeHashOf(body.response.response.clientDataJSON)) === null)
-      return refused('unknown_challenge');
-    return await inStore(deps, store => verifySignIn(request, body, deps, store));
+    const challenge = await challengeHashOf(body.response.response.clientDataJSON);
+    if (challenge === null) return refused('unknown_challenge');
+    return await inStore(deps, store => verifySignIn(request, body, challenge, deps, store));
   }
   const sessionTokenHash = await sessionHashOf(request);
   if (sessionTokenHash === null) return refused('no_session');
-  const challenge = await challengeHashOf(body.response.response.clientDataJSON);
+  const purpose = body.ceremony === 'step_up' ? stepUpPurposeOf(request) : 'generic';
+  const challenge = await challengeHashOf(
+    body.response.response.clientDataJSON,
+    purpose === 'staff' ? 'staff' : undefined
+  );
   if (challenge === null) return refused('unknown_challenge');
+  const session = { sessionTokenHash, challenge };
   if (body.ceremony === 'registration') {
-    const session = { sessionTokenHash, challenge };
     return await inStore(deps, store => verifyRegistration(body, session, deps, store));
   }
-  const purpose = stepUpPurposeOf(request);
-  const session = {
-    sessionTokenHash,
-    challenge:
-      purpose === 'staff'
-        ? { challenge: challenge.challenge, hash: await staffChallengeHash(challenge.challenge) }
-        : challenge,
-  };
   return await inStore(deps, store => verifyStepUp(body, session, purpose, deps, store));
 }
 

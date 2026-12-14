@@ -154,7 +154,11 @@ describe('POST /api/auth/passkey/authenticate', () => {
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-authentication-options', {
-      request: expect.any(NextRequest),
+      headers: {
+        host: 'localhost:3000',
+        'x-forwarded-for': '198.51.100.9',
+        'x-real-ip': '',
+      },
       rateLimitKey: 'passkey-options:203.0.113.7',
     });
     expect(mockCreateAuthenticationOptions).not.toHaveBeenCalled();
@@ -187,7 +191,11 @@ describe('POST /api/auth/passkey/authenticate', () => {
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-authentication-verify', {
-      request: expect.any(NextRequest),
+      headers: {
+        host: 'localhost:3000',
+        'x-forwarded-for': '198.51.100.9',
+        'x-real-ip': '',
+      },
       rateLimitKey: 'passkey-verify:203.0.113.7',
     });
     expect(mockVerifyAuthentication).not.toHaveBeenCalled();

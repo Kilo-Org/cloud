@@ -47,6 +47,7 @@ import {
 } from '@/lib/glanceable/waiting-ask';
 import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
+import { ActiveAgentsWidget } from './active-agents-widget';
 import {
   _resetIosSinkForTests,
   adoptNativeActivity,
@@ -69,6 +70,29 @@ import {
 // Native surfaces are unreachable under vitest: expo-widgets factories, the
 // swift-ui component tree, and react-native are stubbed so the sink is the real
 // logic under test.
+// The credential clear is the module that deletes the widget's stored timeline.
+// It stays pending by default, so no case that ends in a terminal frame also
+// schedules a late write into another case's recorded surfaces.
+const mockClearListeners = vi.hoisted(() => new Set<() => void>());
+const mockClearWidgetCredential = vi.hoisted(() => vi.fn(() => new Promise<void>(() => undefined)));
+function notifyMockClearListeners(): void {
+  const listeners = [...mockClearListeners];
+  for (const listener of listeners) {
+    listener();
+  }
+}
+vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
+  clearHomeWidgetRefresh: async () => {
+    await mockClearWidgetCredential();
+    notifyMockClearListeners();
+  },
+  subscribeHomeWidgetRefreshCleared: (listener: () => void) => {
+    mockClearListeners.add(listener);
+    return () => {
+      mockClearListeners.delete(listener);
+    };
+  },
+}));
 vi.mock('@expo/ui/swift-ui', () => ({
   Text: () => null,
   VStack: () => null,
@@ -1084,6 +1108,122 @@ describe('iosSink widget publish', () => {
       expect(Object.values(visible?.props ?? {})).not.toContain(null);
     }
     expect(mockState.timeline).toHaveLength(1);
+  });
+
+  it('keeps the signed-out frame after the credential clear deletes the timeline', async () => {
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    const signedOut = snapshotFor([], 0, 'signed_out');
+    iosSink.publish(signedOut);
+    expect(mockState.snapshots).toHaveLength(1);
+    // The clear's deletion lands after the frame above: it waits for the
+    // push-token unregister, so WidgetKit is left with no timeline and would
+    // fall back to the neutral placeholder.
+    mockState.timeline = [];
+    releaseClear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
+    expect(mockState.timeline).toHaveLength(1);
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('restores the signed-out frame again when a second sign-out clear deletes the timeline later', async () => {
+    mockClearWidgetCredential.mockResolvedValueOnce(undefined);
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+
+    // Later in sign-out, the mount's `!signedIn` effect runs a second native
+    // clear after the token flips, deleting the timeline again.
+    mockState.timeline = [];
+    notifyMockClearListeners();
+    expect(mockState.snapshots).toHaveLength(3);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
+    expect(mockState.timeline).toHaveLength(1);
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('still restores the signed-out frame when the initial updateSnapshot throws', async () => {
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      expect(() => {
+        iosSink.publish(snapshotFor([], 0, 'signed_out'));
+      }).toThrow('UpdatedTimelineWithoutLayout');
+    } finally {
+      updateSpy.mockRestore();
+    }
+    expect(mockState.snapshots).toHaveLength(0);
+    releaseClear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(1);
+    expect(mockState.snapshots[0]).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('does not overwrite a newer content publish when the credential clear finishes later', async () => {
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    // Org switch: publishes a privacy blank, then the new scope publishes live
+    // counts before the native credential clear finishes awaiting unregister.
+    iosSink.publish(snapshotFor([], 0, 'privacy'));
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 0));
+    expect(mockState.snapshots).toHaveLength(2);
+    releaseClear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'content' } });
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'content' } });
+  });
+
+  it('contains native errors during delayed terminal frame restore without unhandled rejections', async () => {
+    mockClearWidgetCredential.mockRejectedValueOnce(new Error('clear unavailable'));
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(1);
+
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      releaseClear();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+    }
   });
 
   it('publishes the four-state widget props', () => {

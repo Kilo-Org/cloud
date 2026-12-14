@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import { dirname, join } from 'node:path';
-import { integerOption, parseCommandArgs } from './args.mjs';
+import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
 
 const OPERATIONS = {
   ls: { path: '/v1/r2/list', flags: ['prefix', 'cursor', 'limit'] },
@@ -130,7 +130,7 @@ const R2_COMMANDS = {
     async run(opts, client, stdout) {
       const result = await client.post(opts.path, opts.payload);
       if (opts.output === undefined) {
-        stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        stdout.write(`${stringifyForDisplay(result, stdout)}\n`);
         return;
       }
       writeNewFile(opts.output, result);

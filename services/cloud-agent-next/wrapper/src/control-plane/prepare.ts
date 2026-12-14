@@ -852,6 +852,18 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         inheritEnv: false,
         signal,
       });
+    /**
+     * A fetch that cannot use the isolated transfer path still gets the shared
+     * bounded retry budget, so a transient remote refusal does not fail the
+     * preparation on its first answer. Checkout itself keeps its single attempt.
+     */
+    const runBoundedFetch = (args: string[], options: ProcessOptions): Promise<ExecResult> =>
+      runNetworkGit(
+        [...managedGitHubPreparationGitArgs(spec, 'fetch'), ...args],
+        options,
+        redact,
+        signal
+      );
     // Spec §7 "Checkout, branch restore" (legacy apply-attach branch logic):
     // `-B <branch> origin/<branch>` breaks a working branch or a `session/*`
     // branch that has no upstream, so resolve the refs first.
@@ -866,7 +878,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
                 { ...options, cwd: directory, env, inheritEnv: false, signal },
                 redact,
                 signal,
-                runBranchGit
+                runBoundedFetch
               )
             : runBranchGit(args, options),
         workspacePath: directory,
@@ -908,13 +920,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
           { cwd: directory, env, inheritEnv: false, signal },
           redact,
           signal,
-          (args, options) =>
-            runNetworkGit(
-              [...managedGitHubPreparationGitArgs(spec, 'fetch'), ...args],
-              options,
-              redact,
-              signal
-            )
+          runBoundedFetch
         );
         signal.throwIfAborted();
         if (fetched.exitCode !== 0) {

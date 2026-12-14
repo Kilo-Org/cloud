@@ -21,10 +21,15 @@ const dayAgo = sql<string>`now() - interval '1 day'`;
 const accountCodeLimit = 10;
 const networkCodeLimit = 30;
 const networkStartLimit = 30;
-// Six attempts per fixed one-hour window, and 20 per rolling 24 hours, bound what one network
-// spends of the project's 5,000 daily email-start decodes.
+// Six attempts per fixed one-hour window, and 3 per fixed 24-hour day window, bound what one
+// network spends of the project's 5,000 daily email-start decodes.
 const networkAttestationLimit = 6;
-const networkAttestationDailyLimit = 20;
+/**
+ * Three decode-spending device proofs per network per fixed day window (the window starts at
+ * the day's first attempt and ends 24 hours later, it does not roll per attempt): cheap IPv4
+ * /24 or IPv6 /48 networks must not drain the project-wide 5,000 email-start decodes.
+ */
+const networkAttestationDailyLimit = 3;
 /**
  * The unauthenticated email start's Play Integrity decodes a day, project-wide: half of Google's
  * default 10,000, so the start can never spend the quota `POST /token`'s own decodes need.
@@ -168,10 +173,13 @@ export async function countEmailNetworkStart(
 }
 
 /**
- * Counts device-proof attempts per network before they can spend the shared Play Integrity
- * quota: six per fixed hour and 20 per rolling 24 hours, both counted or neither. Failed proofs
- * never spend a send. Requests without an address share a bucket disjoint from the /24 and /48
- * buckets used for verified connecting addresses. A refusal waits for every full window to end.
+ * Counts Play Integrity proof attempts per network before they can spend the shared Play
+ * Integrity quota: six per fixed hour and three per fixed day window, both counted or neither.
+ * Only decode-spending proofs count here; an App Attest proof spends no Google quota and takes
+ * no slot. Failed proofs never spend a send. Requests without an address share a bucket
+ * disjoint from the /24 and /48 buckets used for verified connecting addresses. A refusal
+ * waits for every full window to end. One refused verdict spends only its own counted attempt;
+ * nothing here stops a network early for its day.
  */
 export async function countEmailStartAttestationAttempt(
   tx: UtsDb,

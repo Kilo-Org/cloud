@@ -24,39 +24,19 @@ export async function widgetGrantStates(
     {
       text: `SELECT DISTINCT s.id::text AS id,
                CASE
-                 WHEN EXISTS (
-                   SELECT 1 FROM uts.refresh_grants AS g
-                   JOIN uts.device_sessions AS d ON d.id = g.device_session_id
-                   JOIN uts.accounts AS a ON a.id = g.account_id
-                   WHERE g.id = s.id
-                     AND g.parent_grant_id IS NOT NULL
-                     AND g.status = 'active'
-                     AND g.expires_at > now()
-                     AND g.idle_expires_at > now()
-                     AND d.status = 'active'
-                     AND a.status = 'active'
-                 ) THEN 'live'
-                 WHEN EXISTS (
-                   SELECT 1 FROM uts.refresh_grants AS g
-                   JOIN uts.device_sessions AS d ON d.id = g.device_session_id
-                   JOIN uts.accounts AS a ON a.id = g.account_id
-                   WHERE g.id = s.id
-                     AND g.parent_grant_id IS NOT NULL
-                     AND g.status = 'active'
-                     AND g.expires_at > now()
-                     AND g.idle_expires_at > now()
-                     AND d.status = 'active'
-                     AND a.status = 'blocked'
-                     AND EXISTS (
-                       SELECT 1 FROM uts.authority_holds AS h
-                       WHERE h.subject = a.id
-                         AND h.state = 'prepared'
-                         AND h.saved_status = 'active'
-                     )
+                 WHEN a.status = 'active' THEN 'live'
+                 WHEN a.status = 'blocked' AND EXISTS (
+                   SELECT 1 FROM uts.authority_holds AS h
+                   WHERE h.subject = a.id AND h.state = 'prepared' AND h.saved_status = 'active'
                  ) THEN 'held'
                  ELSE 'revoked'
                END AS state
-             FROM unnest($1::uuid[]) AS s(id)`,
+             FROM unnest($1::uuid[]) AS s(id)
+             LEFT JOIN uts.refresh_grants AS g ON g.id = s.id
+               AND g.parent_grant_id IS NOT NULL AND g.status = 'active'
+               AND g.expires_at > now() AND g.idle_expires_at > now()
+             LEFT JOIN uts.device_sessions AS d ON d.id = g.device_session_id AND d.status = 'active'
+             LEFT JOIN uts.accounts AS a ON a.id = g.account_id AND d.id IS NOT NULL`,
       values: [sids],
     },
     RowSchema

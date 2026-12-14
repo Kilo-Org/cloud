@@ -1,6 +1,7 @@
 import { Ed25519PublicJwkSchema, JWKS_PATH } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
+  WaiterGate,
   abandoned,
   backoffMs,
   liveness,
@@ -10,6 +11,7 @@ import {
   type CallScope,
   type Liveness,
 } from './flight';
+import { withTimeoutSignal } from './timeout';
 
 /**
  * A key set lives 5 minutes (design 7): the UTS key set's `max-age=300`. STS answers its key set
@@ -59,7 +61,13 @@ export const KEY_SET_OLDEST_READ_AT_HEADER = 'kilo-key-set-oldest-read-at';
 export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = 'kilo-key-set-incomplete-signers';
 
 /**
- * The `kid` prefix of every UTS token-signing key. UTS must publish its token keys under it; a
+ * An HTTP key-set body past this many decoded bytes is refused before JSON parsing, and a key
+ * set past this many entries is refused before any key is classified or imported.
+ */
+export const JWKS_MAX_BODY_BYTES = 1024 * 1024;
+export const JWKS_MAX_KEYS = 1024;
+
+/** The `kid` prefix of every UTS token-signing key. UTS must publish its token keys under it; a
  * UTS token under any other `kid` is refused before any key-set fetch.
  */
 export const UTS_TOKEN_KID_PREFIX = 'uts-token-';
@@ -136,6 +144,9 @@ export type FetchLike = (
   init: { signal: AbortSignal; headers: Record<string, string>; redirect: 'manual' }
 ) => Promise<Response>;
 
+/** The default sources of this isolate, by the global `fetch` they were made under, then URL. */
+const defaultSources = new WeakMap<typeof fetch, Map<string, JwksSource>>();
+
 /**
  * The default source: `GET <issuer>/.well-known/jwks.json` over HTTPS (or through `fetcher`, such
  * as a service binding). It never follows a redirect, so the key set comes only from the issuer's
@@ -143,12 +154,29 @@ export type FetchLike = (
  * other non-200 answer, a body that is not JSON, or an `Age` or `Kilo-Key-Set-Oldest-Age` header
  * that is not whole non-negative seconds. Its detail names only the status. No HTTP cache sits in
  * between (design 5.7).
+ *
+ * Without `fetcher`, every call for one issuer URL in this isolate returns the same source while
+ * the global `fetch` stays the same function, so verifiers built from it share one key-set cache.
+ * A replaced global `fetch` (a test stub) starts a fresh source; a given `fetcher` always gets its
+ * own source.
  */
-export function httpJwksSource(
-  issuer: string,
-  fetcher: FetchLike = (url, init) => fetch(url, init)
-): JwksSource {
+export function httpJwksSource(issuer: string, fetcher?: FetchLike): JwksSource {
   const url = `${issuer.replace(/\/+$/, '')}${JWKS_PATH}`;
+  if (fetcher !== undefined) return fetchJwksSource(url, fetcher);
+  let byUrl = defaultSources.get(fetch);
+  if (byUrl === undefined) {
+    byUrl = new Map();
+    defaultSources.set(fetch, byUrl);
+  }
+  let source = byUrl.get(url);
+  if (source === undefined) {
+    source = fetchJwksSource(url, (target, init) => fetch(target, init));
+    byUrl.set(url, source);
+  }
+  return source;
+}
+
+function fetchJwksSource(url: string, fetcher: FetchLike): JwksSource {
   return async signal => {
     const response = await fetcher(url, {
       signal,
@@ -161,7 +189,7 @@ export function httpJwksSource(
       await response.body?.cancel();
       throw new Error(`key set answered HTTP ${response.status}`);
     }
-    const body: unknown = await response.json();
+    const body: unknown = await readBoundedJwksJson(response);
     const age = headerSeconds(response.headers, 'age');
     const oldestReadAtSeconds = headerSeconds(response.headers, KEY_SET_OLDEST_READ_AT_HEADER);
     let oldestAge = headerSeconds(response.headers, KEY_SET_OLDEST_AGE_HEADER);
@@ -182,6 +210,47 @@ export function httpJwksSource(
       incompleteSigners: headerSigners(response.headers),
     };
   };
+}
+
+/** Streams a key-set body under `JWKS_MAX_BODY_BYTES`, cancelling the reader past the bound. */
+async function readBoundedJwksJson(response: Response): Promise<unknown> {
+  if (response.body === null) throw new SyntaxError('key set body is empty');
+  const reader = response.body.getReader();
+  const slabs: { bytes: Uint8Array<ArrayBuffer>; used: number }[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      size += value.byteLength;
+      if (size > JWKS_MAX_BODY_BYTES) throw new Error('key set body exceeds the byte bound');
+      let offset = 0;
+      while (offset < value.byteLength) {
+        let slab = slabs[slabs.length - 1];
+        if (slab === undefined || slab.used === slab.bytes.byteLength) {
+          slab = { bytes: new Uint8Array(Math.min(64 * 1024, JWKS_MAX_BODY_BYTES)), used: 0 };
+          slabs.push(slab);
+        }
+        const count = Math.min(slab.bytes.byteLength - slab.used, value.byteLength - offset);
+        slab.bytes.set(value.subarray(offset, offset + count), slab.used);
+        slab.used += count;
+        offset += count;
+      }
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const slab of slabs) {
+    bytes.set(slab.bytes.subarray(0, slab.used), offset);
+    offset += slab.used;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
 /** An HTTP delta-seconds header (RFC 9111): null when absent; any other form fails the fetch. */
@@ -208,23 +277,49 @@ const JwksDocumentSchema = z.object({ keys: z.array(z.unknown()) });
 /** Whose key set: STS publishes token keys only; UTS publishes token keys and feed keys. */
 export type KeySetKind = 'sts' | 'uts';
 
+/** A key this isolate already imported, with the JWK `x` it was imported from. */
+export type ImportedKey = { x: string; key: CryptoKey };
+
+/**
+ * The keys of a held set, one entry per `<namespace>:<kid>`: a refresh of the same key under the
+ * same `x` reuses its `CryptoKey` instead of importing it again.
+ */
+export type KeyReuse = ReadonlyMap<string, ImportedKey>;
+
 /** The keys of one key-set body, by `kid`. */
 export type ImportedKeys = {
   tokenKeys: ReadonlyMap<string, CryptoKey>;
   /** UTS revocation-feed keys; always empty for STS. */
   feedKeys: ReadonlyMap<string, CryptoKey>;
+  /** The same keys with their source `x`, which a later refresh can reuse. */
+  reuse: KeyReuse;
 };
+
+/** The two `kid` namespaces of a key set: their keys never stand in for one another. */
+const TOKEN_NAMESPACE = 'token';
+const FEED_NAMESPACE = 'feed';
 
 /**
  * The Ed25519 keys of a key-set body, split by `kid` prefix: a `UTS_FEED_KID_PREFIX` key is a feed
  * key in a UTS set and skipped in an STS set; a UTS token key must carry `UTS_TOKEN_KID_PREFIX`.
  * Entries of another type and UTS entries under neither prefix are skipped; a duplicate `kid`
  * refuses the set.
+ *
+ * `reuse` holds the keys of the set this fetch replaces, keyed as `ImportedKeys.reuse` is: a key
+ * whose `(namespace, kid, x)` matches verbatim keeps its `CryptoKey`, so a refresh that changes a
+ * few keys imports only those. Every entry is validated and classified before any import, and the
+ * new maps are installed only once every import succeeded.
  */
-export async function importKeySet(body: unknown, kind: KeySetKind): Promise<ImportedKeys> {
+export async function importKeySet(
+  body: unknown,
+  kind: KeySetKind,
+  reuse?: KeyReuse
+): Promise<ImportedKeys> {
   const document = JwksDocumentSchema.parse(body);
-  const tokenKeys = new Map<string, CryptoKey>();
-  const feedKeys = new Map<string, CryptoKey>();
+  if (document.keys.length > JWKS_MAX_KEYS) {
+    throw new Error(`key set lists ${document.keys.length} keys, over the ${JWKS_MAX_KEYS} bound`);
+  }
+  const classified: { namespace: string; kid: string; x: string }[] = [];
   const seen = new Set<string>();
   for (const entry of document.keys) {
     const parsed = Ed25519PublicJwkSchema.safeParse(entry);
@@ -233,22 +328,38 @@ export async function importKeySet(body: unknown, kind: KeySetKind): Promise<Imp
     if (seen.has(kid)) throw new Error(`key set lists kid ${kid} twice`);
     seen.add(kid);
     const isFeedKey = kid.startsWith(UTS_FEED_KID_PREFIX);
-    const target = isFeedKey
+    const namespace = isFeedKey
       ? kind === 'uts'
-        ? feedKeys
+        ? FEED_NAMESPACE
         : null
       : kind === 'sts' || kid.startsWith(UTS_TOKEN_KID_PREFIX)
-        ? tokenKeys
+        ? TOKEN_NAMESPACE
         : null;
-    if (target === null) continue;
-    const key = await crypto.subtle.importKey(
-      'jwk',
-      { kty: 'OKP', crv: 'Ed25519', x },
-      { name: 'Ed25519' },
-      false,
-      ['verify']
-    );
-    target.set(kid, key);
+    if (namespace === null) continue;
+    classified.push({ namespace, kid, x });
+  }
+  const imported = await Promise.all(
+    classified.map(async ({ namespace, kid, x }) => {
+      const held = reuse?.get(`${namespace}:${kid}`);
+      const key =
+        held !== undefined && held.x === x
+          ? held.key
+          : await crypto.subtle.importKey(
+              'jwk',
+              { kty: 'OKP', crv: 'Ed25519', x },
+              { name: 'Ed25519' },
+              false,
+              ['verify']
+            );
+      return { namespace, kid, x, key };
+    })
+  );
+  const tokenKeys = new Map<string, CryptoKey>();
+  const feedKeys = new Map<string, CryptoKey>();
+  const keys = new Map<string, ImportedKey>();
+  for (const { namespace, kid, x, key } of imported) {
+    (namespace === FEED_NAMESPACE ? feedKeys : tokenKeys).set(kid, key);
+    keys.set(`${namespace}:${kid}`, { x, key });
   }
   // A UTS set with no token key or no feed key is a degraded answer: taking it would overwrite a
   // working cached set with one that verifies no token or no feed head, so the fetch fails and the
@@ -256,7 +367,7 @@ export async function importKeySet(body: unknown, kind: KeySetKind): Promise<Imp
   if (kind === 'uts' && (tokenKeys.size === 0 || feedKeys.size === 0)) {
     throw new Error('UTS key set is incomplete');
   }
-  return { tokenKeys, feedKeys };
+  return { tokenKeys, feedKeys, reuse: keys };
 }
 
 export type KeyLookup =
@@ -328,6 +439,8 @@ function jittered(ms: number): number {
  * `flight.ts`); concurrent refreshes merge into one fetch.
  */
 export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetCache {
+  /** Bounds requests polling another request's fetch; excess answers retryable unavailability. */
+  const waiters = new WaiterGate();
   let set: KeySet | null = null;
   let refresh: Refresh = { state: 'idle' };
   /**
@@ -441,10 +554,10 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
     };
     startOwned(scope, started, JWKS_FETCH_TIMEOUT_MS, async answer => {
       try {
-        const { body, age, oldestAge, oldestReadAtSeconds, incompleteSigners } = await source(
-          AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS)
-        );
-        const keys = await importKeySet(body, kind);
+        const { body, age, oldestAge, oldestReadAtSeconds, incompleteSigners } =
+          await withTimeoutSignal(JWKS_FETCH_TIMEOUT_MS, signal => source(signal));
+        // Importing reuses the keys of the held set: an unchanged key keeps its `CryptoKey`.
+        const keys = await importKeySet(body, kind, set?.reuse);
         // STS sends no `Age`, but a proxy in between may add one; it never sends the oldest age.
         // A source that names the absolute oldest read may still carry a cache-grown `Age`
         // above its oldest age: order the ages first, then let the absolute bound apply.
@@ -522,6 +635,17 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
 
   /** `kid` null: the caller needs a usable set, not a token key (the feed path). */
   async function lookup(kid: string | null, scope: CallScope): Promise<KeyLookup | KeySetReady> {
+    try {
+      return await lookupLoop(kid, scope);
+    } finally {
+      waiters.release(scope);
+    }
+  }
+
+  async function lookupLoop(
+    kid: string | null,
+    scope: CallScope
+  ): Promise<KeyLookup | KeySetReady> {
     /** The refresh this lookup started or joined. */
     let refreshFor: number | null = null;
     for (;;) {
@@ -554,6 +678,9 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
           const until =
             attempt.startedAt + (held === undefined ? JWKS_FETCH_TIMEOUT_MS : JWKS_STALE_WAIT_MS);
           if (held !== undefined && now >= until) return held;
+          if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+            return unavailable(now);
+          }
           await sleep(scope, until);
           continue;
         }
@@ -574,6 +701,9 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       // keeps answering the retryable failure through its cooldown instead.
       if (attempt !== null) {
         refreshFor ??= attempt.id;
+        if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+          return unavailable(now);
+        }
         await sleep(scope, attempt.startedAt + JWKS_FETCH_TIMEOUT_MS);
         continue;
       }

@@ -4,11 +4,12 @@ import {
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
 import type { ManagerEntry } from '../infisical/client';
-import { bundleFolder, effectivePolicy, type Policy } from '../policy/schema';
+import { bundleFolder, SHARED_FOLDER_PATH, type Policy } from '../policy/schema';
 
 /**
  * The automated production safety gates (Step 14, S5), run in STS against the live compiled
- * policies. Pure functions over the effective production policies so tests need no Worker.
+ * policies. Pure functions over the effective production policies so tests need no Worker:
+ * every `policies` argument is already `PolicyIndex.forEnvironment('production')`.
  * Folder ownership is the resolver's own rule: a policy's secrets live exactly at
  * `bundleFolder(policy).path` (`/ci/<w>` for GitHub policies, `/workloads/<w>` otherwise);
  * the two roots are never interchangeable.
@@ -18,10 +19,9 @@ export type GateResult = { ok: true } | { ok: false; reason: SecretCrudRefusalRe
 
 const OK: GateResult = { ok: true };
 
-export function productionPolicies(policies: readonly Policy[]): Policy[] {
-  return policies
-    .filter(policy => policy.environments.includes('production'))
-    .map(policy => effectivePolicy(policy, 'production'));
+/** The reserved shared group folder: it has no owning workload, so no automated mutation may target it. */
+export function isReservedSharedFolder(folder: string): boolean {
+  return folder === SHARED_FOLDER_PATH;
 }
 
 /** Whether `policy` declares `key` as a granted secret name or an approved alias name/target. */
@@ -38,8 +38,8 @@ function folderOwner(policies: readonly Policy[], folder: string): Policy | unde
 
 /**
  * Effective-production-policy gate for Create/Update: the key must already be declared in the
- * compiled production policy of the folder's canonical owner, or by any production policy for
- * `/shared`. Undeclared keys are refused — declaring a new secret stays a reviewed policy
+ * compiled production policy of the folder's canonical owner, or by a production policy that
+ * permits the key in `/shared`. Undeclared keys are refused — declaring a new secret stays a reviewed policy
  * change. `/ci/minting` is hard-blocked before anything else.
  */
 export function checkProductionWriteTarget(
@@ -47,14 +47,14 @@ export function checkProductionWriteTarget(
   folder: string,
   key: string
 ): GateResult {
+  if (isReservedSharedFolder(folder)) return { ok: false, reason: 'folder_not_canonical_owner' };
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
-  const effective = productionPolicies(policies);
   if (folder === '/shared') {
-    return effective.some(policy => declares(policy, key))
+    return policies.some(policy => declares(policy, key) && !policy.localOnlySecrets?.includes(key))
       ? OK
       : { ok: false, reason: 'undeclared_in_production_policy' };
   }
-  const owner = folderOwner(effective, folder);
+  const owner = folderOwner(policies, folder);
   if (owner === undefined) return { ok: false, reason: 'folder_not_canonical_owner' };
   // Own-folder keys are the owner's grants and alias NAMES only: an alias target names a
   // `/shared` canonical key, never a secret granted in this folder (as in checkZeroPolicyRefs).
@@ -73,13 +73,15 @@ export function checkZeroPolicyRefs(
   key: string
 ): GateResult {
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
-  const effective = productionPolicies(policies);
+  // The reserved group folder has no owning workload, so its reader set is every opted-in
+  // policy: zero references can never be proven, with or without a current member policy.
+  if (isReservedSharedFolder(folder)) return { ok: false, reason: 'still_referenced_in_policy' };
   if (folder === '/shared') {
-    return effective.some(policy => declares(policy, key))
+    return policies.some(policy => declares(policy, key))
       ? { ok: false, reason: 'still_referenced_in_policy' }
       : OK;
   }
-  const owner = folderOwner(effective, folder);
+  const owner = folderOwner(policies, folder);
   if (owner === undefined) return OK;
   const aliases = owner.aliases ?? {};
   return owner.secrets.includes(key) || Object.hasOwn(aliases, key)
@@ -189,8 +191,7 @@ export function checkLiteralWriteTarget(
   folder: string,
   key: string
 ): GateResult {
-  const owner =
-    folder === '/shared' ? undefined : folderOwner(productionPolicies(policies), folder);
+  const owner = folder === '/shared' ? undefined : folderOwner(policies, folder);
   const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[key];
   const localOnly = owner?.localOnlySecrets?.includes(key) === true;
   return localOnly && approvedAlias !== undefined
@@ -240,11 +241,10 @@ export function readerWorkloads(
   folder: string,
   historicalWorkloads: readonly string[] = []
 ): string[] {
-  const effective = productionPolicies(policies);
   if (folder === '/shared') {
-    return [...new Set([...effective.map(policy => policy.workload), ...historicalWorkloads])];
+    return [...new Set([...policies.map(policy => policy.workload), ...historicalWorkloads])];
   }
-  const owner = folderOwner(effective, folder);
+  const owner = folderOwner(policies, folder);
   if (owner !== undefined) return [owner.workload];
   // No current owner: the folder segment is still the only workload that could have read it.
   const segment = folder.split('/').filter(Boolean)[1];

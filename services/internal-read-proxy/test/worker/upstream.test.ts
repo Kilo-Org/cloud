@@ -12,6 +12,7 @@ import {
   redactLiteralPreview,
   redactSensitive,
   redactSensitiveDeep,
+  utf8ByteLength,
 } from '../../src/upstream';
 
 function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
@@ -31,12 +32,24 @@ describe('readBoundedResponse', () => {
     expect(read.ok && new TextDecoder().decode(read.bytes)).toBe('{"ok":true}');
   });
 
-  it('refuses a declared content-length over the cap without reading the body', async () => {
-    const res = new Response('x'.repeat(10), { headers: { 'content-length': '1000000' } });
-    expect(await readBoundedResponse(res, 100, Date.now() + 5_000)).toEqual({
-      ok: false,
-      kind: 'response_too_large',
+  it.each([
+    { length: '1000000', remainingMs: 5_000, kind: 'response_too_large' },
+    { length: '10', remainingMs: -1, kind: 'timeout' },
+  ])('returns $kind without waiting for cancellation', async ({ length, remainingMs, kind }) => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const res = new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-length': length },
     });
+    const settled = vi.fn();
+    const read = readBoundedResponse(res, 100, Date.now() + remainingMs).then(settled);
+    try {
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith({ ok: false, kind }));
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      cleanup.resolve();
+      await read;
+    }
   });
 
   it('stops an undeclared stream as soon as it crosses the cap', async () => {
@@ -115,6 +128,28 @@ describe('redactSensitive', () => {
     ['client 203.0.113.7 connected', 'client [ip] connected'],
     ['from 2001:db8:85a3::8a2e:370:7334 ok', 'from [ip] ok'],
     ['fe80::1', '[ip]'],
+    ['contact reader@example.test now', 'contact [email] now'],
+    [
+      'élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local',
+      '[email] [email] [email] [email]',
+    ],
+    ['release app@1.2.3 and web@2.0.0-beta.1 stay', 'release app@1.2.3 and web@2.0.0-beta.1 stay'],
+    ['person@example.xn--p1ai', '[email]'],
+    ['person@example.xn--p1ai-', '[email]-'],
+    ['person@example.भारत', '[email]'],
+    ['person@example.com-', '[email]-'],
+    ['person@example.com-note', '[email]-note'],
+    ['person@example.com-retry.2', '[email]-retry.2'],
+    ['person@example.com123', '[email]123'],
+    ['release app@1.2.3-rc1 stays', 'release app@1.2.3-rc1 stays'],
+    ['person@1.2.3-beta.example.com', '[email]'],
+    ['person@1.2.3-beta.example.com123', '[email]123'],
+    ['person@v1.2.3-prod.example.com', '[email]'],
+    ['bob@example.com-secret@evil.com', '[email]-[email]'],
+    ['alice%40example.com@host', '[email]@host'],
+    ['ops%40alerts%40123', '[email]%40123'],
+    ['user@host@example.com', 'user@[email]'],
+    ['a@b@c@example.com', 'a@b@[email]'],
   ])('redacts %s', (input, expected) => {
     expect(redactSensitive(input)).toBe(expected);
   });
@@ -124,10 +159,74 @@ describe('redactSensitive', () => {
     expect(redactSensitive(text)).toBe(text);
   });
 
-  it('stays linear on adversarial JWT-like input and redacts long JWT payloads', () => {
+  it.each([
+    '',
+    'plain ascii text 123',
+    'café résumé naïve',
+    '汉字漢字',
+    '😀 emoji 🎉',
+    'a😀é漢z',
+    '\u{10ffff}',
+    '\ud83d\ude00',
+    '\ud800',
+    '\udc00',
+    '\ud800x',
+    'x\udc00y',
+    '\ud800\ud800',
+    '\udc00\udc00',
+    'nul\0byte',
+    '\u0000\u007f\u0080\u07ff\u0800\uffff',
+  ])('utf8ByteLength matches TextEncoder for %j', text => {
+    expect(utf8ByteLength(text)).toBe(new TextEncoder().encode(text).byteLength);
+  });
+
+  it('redacts combined fixed-prefix secrets in one pass shape', () => {
+    expect(redactSensitive(`sk-${'a'.repeat(20)} ghp_${'b'.repeat(24)}`)).toBe('[secret] [secret]');
+    expect(redactSensitive(`postgres${'ql://user:pass@db.internal/app'}`)).toBe('[secret]');
+  });
+
+  it('redacts UTS PAT and bot-key prefixes', () => {
+    const pat = ['kilo', '_pat_', 'A'.repeat(43), 'Bcdefg'].join('');
+    const bot = ['kilo', '_bot_', 'A'.repeat(43), 'Bcdefg'].join('');
+    expect(redactSensitive(`leaked ${pat} and ${bot}`)).toBe('leaked [secret] and [secret]');
+    expect(redactSensitiveDeep({ note: pat })).toEqual({ note: '[secret]' });
+  });
+
+  it('scrubs quoted, escaped, and bare JSON credential fields inside serialized strings', () => {
+    expect(redactSensitive('{"note":"x","token":"hunter2-secret","n":1}')).toBe(
+      '{"note":"x","token":"[secret]","n":1}'
+    );
+    expect(redactSensitive('\\"password\\":\\"hunter2\\"')).toBe('\\"password\\":\\"[secret]\\"');
+    expect(redactSensitive('token: hunter2-secret next')).toBe('token:[secret] next');
+    expect(redactSensitive('token: [secret]tail-value')).toBe('token:[secret]');
+    expect(redactSensitiveDeep({ note: '{"api_key":"hunter2"}' })).toEqual({
+      note: '{"api_key":"[secret]"}',
+    });
+    expect(redactSensitiveDeep({ auth_token: { nested: 'hunter2' } })).toEqual({
+      auth_token: '[secret]',
+    });
+  });
+
+  it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {
+    expect(redactSensitive('x10.0.0.1y')).toBe('x[ip]y');
+    expect(redactSensitive('addr 2001:db8:1:2:3:4:5:: end')).toBe('addr [ip] end');
+    expect(redactSensitive('addr 1:2:3:4:5:6:7:: end')).toBe('addr [ip] end');
+    expect(redactSensitive('time 12:30:45 stays')).toBe('time 12:30:45 stays');
+  });
+
+  it('redacts quoted and punctuation-led email local parts', () => {
+    expect(redactSensitive('"user name"@example.com')).toBe('[email]');
+    expect(redactSensitive('"user@inner"@example.com')).toBe('[email]');
+    expect(redactSensitive('!#$user@example.com')).toBe('[email]');
+  });
+
+  it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
     const started = performance.now();
     redactSensitive('eyJ'.repeat(100_000));
     redactSensitive(`eyJ${'.a'.repeat(100_000)}`);
+    redactSensitive(`user@${'-'.repeat(100_000)}x`);
+    redactSensitive('a@b.co-'.repeat(20_000));
+    redactSensitive('a%40b '.repeat(20_000));
     expect(performance.now() - started).toBeLessThan(200);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
@@ -155,6 +254,24 @@ describe('redactSensitive', () => {
     expect(Object.getOwnPropertyDescriptor(result, '__proto__')?.value).toEqual({
       note: 'from [ip]',
     });
+  });
+
+  it('preserves colliding redacted keys in linear time without overwriting', () => {
+    expect(redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })).toEqual(
+      {
+        '[email]#2': 0,
+        '[email]': 1,
+        '[email]#3': 2,
+      }
+    );
+    const many: Record<string, number> = {};
+    for (let i = 0; i < 4000; i += 1) many[`user${i}@example.com`] = i;
+    const started = performance.now();
+    const redacted = redactSensitiveDeep(many);
+    expect(performance.now() - started).toBeLessThan(200);
+    if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
+    expect(Object.keys(redacted)).toHaveLength(4000);
+    expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });
   });
 
   it('redacts every string and key of nested JSON, and cuts off runaway depth', () => {
@@ -402,5 +519,57 @@ describe('fetchWebEligibility', () => {
     ).toEqual({ ok: false, retryAfterSeconds: 30 });
     expect(mintTokens).not.toHaveBeenCalled();
     expect(webFetch).not.toHaveBeenCalled();
+  });
+
+  it('cancels an unread non-OK response body without a native timeout signal', async () => {
+    const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+      status: 'ok',
+      tokens: request.tokens.map(({ audience, scope }) => ({
+        status: 'issued' as const,
+        audience,
+        scope,
+        token: 'eligibility-token',
+        jti: 'jti-eligibility',
+        expiresAt: Math.floor(Date.now() / 1000) + 300,
+      })),
+    }));
+    const testEnv: Env = {
+      ...env,
+      STS: {
+        mintTokens,
+        getBundle: vi.fn(async () => {
+          throw new Error('no bundle expected');
+        }),
+      },
+    };
+    const cancel = vi.fn();
+    const unavailable = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('unavailable'));
+        },
+        cancel,
+      }),
+      { status: 503 }
+    );
+    const webFetch = vi.fn<typeof fetch>(async () => unavailable);
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    try {
+      expect(await fetchWebEligibility(testEnv, config, 'subject-1', waitUntil, webFetch)).toEqual({
+        ok: false,
+        retryAfterSeconds: 10,
+      });
+      expect(cancel).toHaveBeenCalledTimes(1);
+      expect(timeout).not.toHaveBeenCalledWith(5_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('redacts Bearer and Basic credentials separated by non-ASCII or form-feed whitespace', () => {
+    expect(redactSensitive('Bearer\u00a0secretToken123')).toBe('Bearer [secret]');
+    expect(redactSensitive('Bearer\fsecretToken123')).toBe('Bearer [secret]');
+    expect(redactSensitive('Basic\vYWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
+    expect(redactSensitive('Basic\u3000YWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
   });
 });

@@ -27,7 +27,7 @@ import { calculateJwkThumbprint, SignJWT } from 'jose';
 import { z } from 'zod';
 import migrations from '../../drizzle.token-signer/migrations';
 import { tokenIssuedEvent, tokenKeyRevokedEvent, tokenKeyRotatedEvent } from '../audit/events';
-import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { AlarmTracker, AuditLog } from '../audit/log';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
   RELAY_DELAY_MS,
@@ -40,8 +40,7 @@ import {
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
-import { effectivePolicy } from '../policy/schema';
+import { policyIdentityDigest, policyMembershipSets, type PolicyIndex } from '../policy/load';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -54,7 +53,7 @@ import {
   type TokenJwk,
   type TokenKey,
 } from '../tokens/key-ring';
-import { errorName } from './common';
+import { ensureSchemaVersion, errorName } from './common';
 import { getTokenKeySetStub, getTokenSignerId } from './stubs';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
@@ -64,6 +63,7 @@ const KEY_RING_NAME = 'token-key-ring';
 export type TokenSignRequest = {
   environment: string;
   workload: string;
+  policyIdentityDigest?: string;
   /** How the caller proved its identity: `worker-binding` or the OIDC provider. */
   identity: string;
   /** The source attestation's `exp` in seconds, or null for a worker binding (no attestation). */
@@ -74,6 +74,7 @@ export type TokenSignRequest = {
 const TokenSignRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
   workload: WorkloadNameSchema,
+  policyIdentityDigest: z.string().length(43).optional(),
   identity: z.string().regex(/^[a-z][a-z0-9-]{0,63}$/),
   attestationExp: z.number().int().positive().nullable(),
   request: MintRequestSchema,
@@ -126,6 +127,7 @@ async function generateTokenKey(): Promise<GeneratedKey> {
  */
 export class TokenSignerDO extends DurableObject<Env> {
   readonly #config: StsConfig;
+  readonly #alarm: AlarmTracker;
   readonly #audit: AuditLog;
   readonly #stream: string;
   readonly #shard: number;
@@ -148,6 +150,7 @@ export class TokenSignerDO extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#alarm = new AlarmTracker(ctx.storage);
     this.#policies = new.target.policies;
     this.#scopes = new.target.scopes;
     const config = readConfig(env);
@@ -172,7 +175,9 @@ export class TokenSignerDO extends DurableObject<Env> {
       this.#ring = ring;
     }
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(drizzle(ctx.storage, { schema }), migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(drizzle(ctx.storage, { schema }), migrations)
+      );
     });
   }
   /** Test-only policy index override; replaces `policies` when set. */
@@ -205,17 +210,25 @@ export class TokenSignerDO extends DurableObject<Env> {
     } else {
       const activePolicies = TokenSignerDO.policyIndexOverride ?? this.#policies;
       const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
-      const rawPolicy = activePolicies.get(this.#config.environment, input.workload);
-      const policy =
-        rawPolicy === null ? null : effectivePolicy(rawPolicy, this.#config.environment);
-      const granted =
-        policy !== null &&
-        input.request.tokens.every(
-          entry =>
-            isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
-            policy.audiences.includes(entry.audience) &&
-            policy.scopes.includes(entry.scope)
-        );
+      // `get` answers the policy as this environment applies it (its environment grants merged).
+      const policy = activePolicies.get(this.#config.environment, input.workload);
+      if (
+        policy === null ||
+        (input.policyIdentityDigest !== undefined &&
+          input.policyIdentityDigest !== (await policyIdentityDigest(policy)))
+      ) {
+        return { status: 'unavailable' };
+      }
+      // Membership sets precomputed on the cached effective policy view (`policyMembershipSets`):
+      // O(1) per requested token with no per-mint allocation, and still validated here against
+      // this signer's own policy index on every mint.
+      const membership = policyMembershipSets(policy);
+      const granted = input.request.tokens.every(
+        entry =>
+          isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
+          membership.audiences.has(entry.audience) &&
+          membership.scopes.has(entry.scope)
+      );
       if (!granted) return { status: 'unavailable' };
     }
     if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
@@ -284,7 +297,9 @@ export class TokenSignerDO extends DurableObject<Env> {
     if (recordSignedExp(this.#ring, key.kid, expiresAt)) {
       this.ctx.storage.kv.put(KEY_RING_NAME, this.#ring);
     }
-    await this.#scheduleRelay();
+    // Off the mint return path, after the audit commit: `#scheduleRelay` catches its own
+    // errors, so the `waitUntil` promise never rejects unhandled.
+    this.ctx.waitUntil(this.#scheduleRelay());
     return { status: 'signed', tokens };
   }
 
@@ -301,6 +316,7 @@ export class TokenSignerDO extends DurableObject<Env> {
   }
 
   async alarm(): Promise<void> {
+    this.#alarm.clear();
     let relayFailed = false;
     this.#servicingAlarm = true;
     try {
@@ -318,7 +334,7 @@ export class TokenSignerDO extends DurableObject<Env> {
     } finally {
       this.#servicingAlarm = false;
     }
-    await this.#scheduleAlarm(Date.now(), relayFailed);
+    await this.#scheduleAlarm(Date.now(), relayFailed, true);
   }
 
   #currentKey(): TokenKey {
@@ -438,22 +454,26 @@ export class TokenSignerDO extends DurableObject<Env> {
     // The running alarm will check the audit rows and choose the next wake with its relay result.
     if (this.#servicingAlarm) return;
     try {
-      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+      await this.#alarm.scheduleAt(Date.now() + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next mint or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
     }
   }
 
-  /** The earliest of: the next ring change, a relay of unsent rows, the next prune. */
-  async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
+  /**
+   * The earliest of: the next ring change, a relay of unsent rows, the next prune. From the
+   * alarm itself (`fromAlarm`) the next wake replaces the firing one; from `mint()`/`getJwks()`
+   * it only ever brings a persisted alarm forward, so a cold start never pushes an earlier
+   * relay alarm later.
+   */
+  async #scheduleAlarm(now: number, relayFailed: boolean, fromAlarm = false): Promise<void> {
     const ring = this.#ring;
     const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
     const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
-    await scheduleAlarmAt(
-      this.ctx.storage,
-      Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000)
-    );
+    const at = Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000);
+    if (fromAlarm) await this.#alarm.replaceAt(at);
+    else await this.#alarm.scheduleAt(at);
     if (this.#ring === ring) this.#needsAlarm = false;
   }
 }

@@ -116,6 +116,12 @@ export type StreamHandlerOptions = {
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
+  /**
+   * The current durable hosted storage state. It is sent to every connecting client after the
+   * transcript replay, independent of the cursor, so a chat opened before the background attempt
+   * settled still learns the reason.
+   */
+  deriveHostedStorageLimit?: () => boolean | Promise<boolean>;
   checkUtsRevoked?: UtsSocketRevocationChecker;
   armUtsSocketAlarm?: () => Promise<void>;
 };
@@ -365,6 +371,31 @@ export function createStreamHandler(
             data: connectedData,
           })
         );
+
+        // The durable hosted state follows the transcript replay on every connect, so it never
+        // depends on the client's cursor or on the metadata read that opened the chat.
+        const hostedEventTypes = filters.eventTypes;
+        const shouldSendHostedStatus =
+          !hostedEventTypes ||
+          hostedEventTypes.length === 0 ||
+          hostedEventTypes.includes('cloud.hosted.status');
+        if (options?.deriveHostedStorageLimit !== undefined && shouldSendHostedStatus) {
+          try {
+            const hostedStorageLimit = await options.deriveHostedStorageLimit();
+            sendIfAuthorized(
+              JSON.stringify({
+                eventId: 0,
+                sessionId,
+                streamEventType: 'cloud.hosted.status' as const,
+                timestamp: new Date().toISOString(),
+                data: { cloudSessionId: sessionId, hostedStorageLimit },
+              })
+            );
+          } catch {
+            // Optional state must not fail the bootstrap: the next connect tries again.
+            logger.warn('Hosted storage state unavailable');
+          }
+        }
         if (pendingInteractions) {
           const timestamp = Date.now();
           for (const properties of pendingInteractions.questions) {

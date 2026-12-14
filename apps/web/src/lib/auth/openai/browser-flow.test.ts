@@ -105,6 +105,10 @@ jest.mock('@/lib/auth/auth-audit', () => ({
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureMemberOrganizationAccess: jest.fn(),
+  effectiveMembershipRole: jest.fn(
+    (rows: { role: string }[], roles?: readonly string[]) =>
+      rows.find(row => !roles || roles.includes(row.role))?.role ?? null
+  ),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store'),
@@ -447,7 +451,16 @@ test.each([undefined, org])(
       expect.objectContaining({
         provider: 'openai',
         provider_account_id: `${OPENAI_ISSUER}#verified-subject`,
-      })
+      }),
+      ...(organizationId
+        ? [
+            expect.objectContaining({
+              beforeTx: expect.any(Function),
+              assertAuthorized: expect.any(Function),
+              afterLinkInTx: expect.any(Function),
+            }),
+          ]
+        : [])
     );
     expect(connections.saveOpenAiChatGptConnection).toHaveBeenCalledWith(
       organizationId
@@ -457,7 +470,10 @@ test.each([undefined, org])(
         access_token: openAiAccount.access_token,
         refresh_token: openAiAccount.refresh_token,
       }),
-      user.id
+      user.id,
+      organizationId
+        ? expect.objectContaining({ assertAuthorized: expect.any(Function) })
+        : undefined
     );
     const claimOrder = browser.consumeOpenAiConnectIntent.mock.invocationCallOrder[0];
     expect(

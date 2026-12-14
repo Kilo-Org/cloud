@@ -1,19 +1,11 @@
 import 'server-only';
-import { decodeJwt } from 'jose';
-import {
-  KILO_WEB_CLIENT_ID,
-  UtsAccessTokenClaimsSchema,
-  resourceOriginOf,
-  type UtsAccessTokenClaims,
-} from '@kilocode/uts-contracts';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import {
   existingBrowserSessionSetup,
-  decodeBrowserSessionCookie,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { BITBUCKET_REPOSITORIES_READ_SCOPE } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 
 const GIT_TOKEN_SERVICE_AUDIENCE = 'git-token-service';
@@ -39,6 +31,7 @@ export type ForgeBrowserSession = {
   scopedUtsBrowserSession?: boolean;
   webSessionId?: string;
   webSessionPepper?: string | null;
+  utsBrowserSession?: RequestSessionMintSession;
   /**
    * The mint runs after the response (`after()`): the captured pepper may be stale, so the
    * current pepper is read from the primary and a mismatch or read failure refuses the mint.
@@ -71,8 +64,8 @@ export async function mintForgeAccountToken(
     session.scopedUtsBrowserSession !== true ||
     session.webSessionId === undefined ||
     session.webSessionPepper === undefined ||
-    !session.headersList ||
-    session.headersList.has('authorization')
+    session.utsBrowserSession === undefined ||
+    session.headersList?.has('authorization')
   ) {
     return { kind: 'refused' };
   }
@@ -82,75 +75,26 @@ export async function mintForgeAccountToken(
     return { kind: 'refused' };
   }
 
-  const selected = await readBrowserAuthority(
-    session.headersList.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
-  if (selected.kind === 'unavailable') return { kind: 'retryable' };
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    selected.authority.user_id !== session.userId
-  ) {
-    return { kind: 'refused' };
-  }
-
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential) return { kind: 'refused' };
-  // A deferred mint (the `after()` cache prime) re-reads the account's current pepper from the
-  // primary: sign-out rotates it without ending the UTS handle, so the captured pepper could
-  // otherwise still mint after Web revoked every browser session. A read failure refuses too.
-  let pepper = session.webSessionPepper;
+  // A deferred cache prime must still match the primary's latest pepper.
   if (session.deferred === true) {
-    try {
-      pepper = await readWebSessionPepper(session.userId);
-    } catch {
-      return { kind: 'refused' };
-    }
-  }
-  if (!isBrowserSessionBindingCurrent(credential.binding, pepper)) {
-    return { kind: 'refused' };
+    const currentPepper = await readWebSessionPepper(session.userId).catch(() => undefined);
+    if (currentPepper !== session.webSessionPepper) return { kind: 'refused' };
   }
 
-  // The session deadline comes with the mint; without it the caller cannot prove the token does
-  // not outlive the session, so the mint is refused rather than trusted.
-  const mint = await setup.client.mintAccountTokenWithDeadline(credential.handle, {
-    scope: BITBUCKET_REPOSITORIES_READ_SCOPE,
-    org: organization,
+  const mint = await mintFromRequestSession({
+    session: session.utsBrowserSession,
+    userId: session.userId,
+    webSessionId: session.webSessionId,
+    target: { scope: BITBUCKET_REPOSITORIES_READ_SCOPE, org: organization },
+    setup,
+    requireSessionDeadline: true,
   });
   if (mint.kind === 'retryable') return { kind: 'retryable' };
-  if (mint.kind !== 'ok') return { kind: 'refused' };
-  const sessionDeadline = mint.value.sessionDeadline;
-  // An issuer rolled back before it sent `session_deadline` omits it; without it the token could
-  // outlive the session, so the mint is refused rather than trusted.
-  if (sessionDeadline === null) return { kind: 'refused' };
-
-  let claims: UtsAccessTokenClaims | undefined;
-  try {
-    // UTS answered over its pinned transport; UTS verifies the signature on the account call.
-    claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(mint.value.token)).data;
-  } catch {
-    return { kind: 'refused' };
-  }
-  const now = Math.floor(Date.now() / 1000);
   if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== GIT_TOKEN_SERVICE_AUDIENCE ||
-    claims.scope !== BITBUCKET_REPOSITORIES_READ_SCOPE ||
-    claims.sub !== session.userId ||
-    claims.sid !== session.webSessionId ||
-    claims.org !== organization ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.iat > now + CLOCK_SKEW_SECONDS ||
-    claims.exp <= now ||
-    claims.exp > sessionDeadline
+    mint.kind !== 'issued' ||
+    mint.claims.iat > Math.floor(Date.now() / 1000) + CLOCK_SKEW_SECONDS
   ) {
     return { kind: 'refused' };
   }
-
-  return { kind: 'issued', token: mint.value.token };
+  return { kind: 'issued', token: mint.token };
 }

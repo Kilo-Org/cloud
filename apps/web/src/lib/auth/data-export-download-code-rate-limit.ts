@@ -1,7 +1,6 @@
 import 'server-only';
-import { captureMessage } from '@sentry/nextjs';
-import { checkRateLimit } from '@vercel/firewall';
 import { headers } from 'next/headers';
+import { checkFirewallRateLimit } from './firewall-rate-limit';
 
 /**
  * Vercel Firewall rate limit that caps download-code issuance. The rule lives in
@@ -22,17 +21,13 @@ const DOWNLOAD_CODE_RATE_LIMIT_ID = 'data-export-download-code';
  * `magic-link-email`.
  */
 export async function isDataExportDownloadCodeRateLimited(kiloUserId: string): Promise<boolean> {
-  const { rateLimited, error } = await checkRateLimit(DOWNLOAD_CODE_RATE_LIMIT_ID, {
+  // Through the common boundary, which strips everything but the routing
+  // headers before the call and reports a missing rule once per minute.
+  const limit = await checkFirewallRateLimit(DOWNLOAD_CODE_RATE_LIMIT_ID, {
+    source: 'data_export_download_code',
     headers: await headers(),
     rateLimitKey: `${DOWNLOAD_CODE_RATE_LIMIT_ID}:${kiloUserId}`,
   });
 
-  if (error === 'not-found') {
-    captureMessage(`Firewall rate limit '${DOWNLOAD_CODE_RATE_LIMIT_ID}' is not configured`, {
-      level: 'error',
-      tags: { source: 'data_export_download_code' },
-    });
-  }
-
-  return rateLimited;
+  return limit === 'limited';
 }

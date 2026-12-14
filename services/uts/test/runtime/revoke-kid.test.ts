@@ -2,7 +2,7 @@ import { createExecutionContext } from 'cloudflare:test';
 import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   RevokeKidAnswerSchema,
-  UTS_KEYS_STAFF_TOKEN_HEADER,
+  UTS_STAFF_AUTHORIZATION_HEADER,
   signerOfTokenKid,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
@@ -83,7 +83,7 @@ const post = (authorization: string | null, body: unknown, staff = 'Bearer staff
     method: 'POST',
     headers: {
       ...(authorization === null ? {} : { Authorization: authorization }),
-      ...(staff === '' ? {} : { [UTS_KEYS_STAFF_TOKEN_HEADER]: staff }),
+      ...(staff === '' ? {} : { [UTS_STAFF_AUTHORIZATION_HEADER]: staff }),
     },
     body: JSON.stringify(body),
   });
@@ -321,7 +321,7 @@ describe('the emergency key removal route', () => {
     const answered = handleRevokeKid(
       new Request(`${config.endpoints.issuer}/internal/keys/revoke-kid`, {
         method: 'POST',
-        headers: { Authorization: TOKEN, [UTS_KEYS_STAFF_TOKEN_HEADER]: 'Bearer staff-token' },
+        headers: { Authorization: TOKEN, [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer staff-token' },
         body,
       }),
       {

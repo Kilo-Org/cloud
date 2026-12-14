@@ -34,13 +34,13 @@ const getResult = {
 
 describe('R2 read proxy contracts', () => {
   it('deduplicates named buckets and requires a binding only for R2', () => {
-    const allowedBuckets = [bucket, 'kilo-audit-archive', bucket];
+    const allowedBuckets = [bucket, 'kilocode-sessions', bucket];
     const parsed = InternalReadProxyMintRequestSchema.parse({
       ...mint,
       service: 'r2',
       allowedBuckets,
     });
-    expect(parsed.allowedBuckets).toEqual([bucket, 'kilo-audit-archive']);
+    expect(parsed.allowedBuckets).toEqual([bucket, 'kilocode-sessions']);
     expect(
       InternalReadProxyTokenSummarySchema.parse({ ...summary, service: 'r2', allowedBuckets })
         .allowedBuckets
@@ -58,6 +58,9 @@ describe('R2 read proxy contracts', () => {
     { allowedBuckets: [] },
     { allowedBuckets: ['not-in-catalog'] },
     { allowedBuckets: Array.from({ length: 17 }, () => bucket) },
+    { allowedBuckets: ['kilo-audit-archive'] },
+    { allowedBuckets: ['user-data-export'] },
+    { allowedBuckets: [bucket, 'kilo-audit-archive'] },
   ])('rejects invalid R2 binding $allowedBuckets', ({ allowedBuckets }) => {
     expect(
       InternalReadProxyMintRequestSchema.safeParse({ ...mint, service: 'r2', allowedBuckets })
@@ -67,6 +70,27 @@ describe('R2 read proxy contracts', () => {
       InternalReadProxyTokenSummarySchema.safeParse({ ...summary, service: 'r2', allowedBuckets })
         .success
     ).toBe(false);
+  });
+
+  it('rejects restricted export and audit buckets on data-plane requests and results', () => {
+    for (const restricted of ['kilo-audit-archive', 'user-data-export'] as const) {
+      expect(InternalReadProxyR2ListRequestSchema.safeParse({ bucket: restricted }).success).toBe(
+        false
+      );
+      expect(
+        InternalReadProxyR2GetRequestSchema.safeParse({ bucket: restricted, key: 'x' }).success
+      ).toBe(false);
+      expect(
+        InternalReadProxyR2GetResultSchema.safeParse({
+          ...getResult,
+          bucket: restricted,
+          offset: 0,
+          length: 0,
+          size: 0,
+          bodyBase64: '',
+        }).success
+      ).toBe(false);
+    }
   });
 
   it('rejects bucket bindings on other services', () => {

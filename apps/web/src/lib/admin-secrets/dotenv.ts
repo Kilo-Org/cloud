@@ -1,6 +1,8 @@
 /** Maximum folders accepted in one `admin.secrets.devExport` request (shared by router and UI). */
 export const MAX_DEV_EXPORT_FOLDERS = 200;
 
+const dotenvKeyPattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 /**
  * One dotenv-safe `KEY=value` line for the dev `.env.local` export, serialized so BOTH readers of
  * that file agree byte-for-byte: `@next/env` (dotenv plus the `dotenv-expand` pass, which expands
@@ -19,6 +21,7 @@ export const MAX_DEV_EXPORT_FOLDERS = 200;
  * comment, truncating it under `@next/env`).
  */
 export function dotenvLine(key: string, value: string): string | null {
+  if (!dotenvKeyPattern.test(key)) return null;
   // `dotenv-expand` expands `$` (even inside single quotes) while the plain-dotenv readers keep
   // `\$` literal, so no line satisfies both parsers.
   if (value.includes('$')) return null;
@@ -81,6 +84,10 @@ export function buildDotenvExport(
   let count = 0;
 
   for (const key of [...byKey.keys()].sort((a, b) => a.localeCompare(b))) {
+    if (!dotenvKeyPattern.test(key)) {
+      skipped.push(key);
+      continue;
+    }
     const holders = byKey.get(key) ?? [];
     const nonShared = holders.filter(holder => holder.folder !== '/shared');
     const shared = holders.filter(holder => holder.folder === '/shared');

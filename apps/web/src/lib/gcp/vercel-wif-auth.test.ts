@@ -154,6 +154,28 @@ it('reuses the cached token until the expiry margin', async () => {
   expect(mockGetVercelOidcToken).toHaveBeenCalledTimes(1);
 });
 
+it('shares the running exchange and token across separately loaded route modules', async () => {
+  const exchange = Promise.withResolvers<unknown>();
+  mockFetch
+    .mockImplementationOnce(() => exchange.promise)
+    .mockResolvedValueOnce(stsTokenResponse())
+    .mockResolvedValueOnce(impersonationResponse('shared-gcp-token'));
+
+  const first = mintVercelWifAccessToken(OPTIONS);
+  // Model separate Next route chunks instead of importing the same module twice.
+  await jest.isolateModulesAsync(async () => {
+    const other = await import('./vercel-wif-auth');
+    const second = other.mintVercelWifAccessToken(OPTIONS);
+    exchange.resolve(subjectTokenResponse());
+    await expect(first).resolves.toMatchObject({ accessToken: 'shared-gcp-token' });
+    await expect(second).resolves.toMatchObject({ accessToken: 'shared-gcp-token' });
+    await expect(other.mintVercelWifAccessToken(OPTIONS)).resolves.toMatchObject({
+      accessToken: 'shared-gcp-token',
+    });
+  });
+  expect(mockFetch).toHaveBeenCalledTimes(3);
+});
+
 it('refreshes a cached token inside the expiry margin', async () => {
   // Four minutes of lifetime sit inside the five-minute refresh margin, so the
   // next call exchanges again.

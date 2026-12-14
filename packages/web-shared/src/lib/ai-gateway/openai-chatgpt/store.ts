@@ -3,7 +3,12 @@ import 'server-only';
 import { and, eq, isNotNull, isNull, sql, type SQL } from 'drizzle-orm';
 import { type IndexColumn } from 'drizzle-orm/pg-core';
 import { openai_chatgpt_connections } from '@kilocode/db/schema';
-import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  readDb,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import {
   createOpenAiChatGptSealingKey,
   OPENAI_CHATGPT_ELIGIBILITY_KMS_ACTOR,
@@ -15,6 +20,7 @@ import {
   type OpenAiChatGptKmsOwner,
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
+export type { OpenAiChatGptSealingKey } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
 import { isChatGptUsageLimitCurrent, type ChatGptUsageLimit } from './usage-limit';
 
@@ -61,6 +67,15 @@ export type OpenAiChatGptOwner =
  */
 export function openAiChatGptSharedServicesOwner(organizationId: string): OpenAiChatGptOwner {
   return { organizationId, scope: 'shared_services' };
+}
+
+/**
+ * The server-derived personal owner for an ordinary sign-in. Callers must pass
+ * an explicit owner of this shape (or a locally role-verified organization
+ * owner) to every write: provider profile fields never select the owner.
+ */
+export function openAiChatGptPersonalOwner(kiloUserId: string): OpenAiChatGptOwner {
+  return { kiloUserId, organizationId: null };
 }
 
 /** Stable identity for per-owner state such as the in-flight refresh map. */
@@ -438,18 +453,45 @@ export async function writeOpenAiChatGptConnection(
 }
 
 /**
+ * The write-boundary authorization recheck refused the credential write, so
+ * the transaction rolled back and no credential was stored. Callers map this
+ * to the same refusal a failed preflight returns, never to a stored-row
+ * success.
+ */
+export class OpenAiChatGptAuthorizationError extends Error {
+  constructor() {
+    super('OpenAI ChatGPT connection authorization was revoked before the credential write');
+    this.name = 'OpenAiChatGptAuthorizationError';
+  }
+}
+
+/**
  * Inserts or replaces the owner's connection. The upsert targets the owner's
  * unique index, so reconnecting never leaves a second row behind. The row is
  * always left enabled and connected with any previous error state cleared.
  * `createdBy` is the acting person and is recorded on organization rows. Returns the key id
  * of the stored credential, which a refusal of it names.
+ *
+ * With `assertAuthorized`, the recheck runs inside the transaction that
+ * upserts the row, before anything is inserted or updated: the callback locks
+ * the membership and organization rows there and re-verifies the live role, so
+ * a demotion or removal that committed after an earlier preflight either
+ * makes the recheck refuse — this throws {@link OpenAiChatGptAuthorizationError}
+ * and the transaction writes no credential — or waits for the write to commit
+ * and then revokes it like any other membership change.
  */
 export async function saveOpenAiChatGptConnection(
   owner: OpenAiChatGptOwner,
   connection: OpenAiChatGptConnection,
-  createdBy: string
+  createdBy: string,
+  options: {
+    assertAuthorized?: (tx: DrizzleTransaction) => Promise<boolean>;
+    executor?: DrizzleTransaction;
+    sealingKey?: OpenAiChatGptSealingKey;
+  } = {}
 ): Promise<{ credentialKeyId: string }> {
-  const sealingKey = await createOpenAiChatGptConnectionSealingKey(owner, createdBy);
+  const sealingKey =
+    options.sealingKey ?? (await createOpenAiChatGptConnectionSealingKey(owner, createdBy));
   const columns = connectionWriteColumns(connection, sealingKey);
   const shape = openAiChatGptOwnerShape(owner);
   // The shared-services row records the connecting person in `created_by`; its
@@ -461,30 +503,51 @@ export async function saveOpenAiChatGptConnection(
     ...NO_USAGE_LIMIT,
   };
 
-  await db
-    .insert(openai_chatgpt_connections)
-    .values(values)
-    // Each owner shape upserts through its own partial unique index.
-    .onConflictDoUpdate({
-      ...shape.conflict,
-      // A reconnect replaces the credential and the connector with it: the
-      // shared-services row is the one place a conflict can change the person
-      // recorded on the row, and it must name the person who connected the
-      // credential it now holds. `created_by` follows the same person, so the
-      // row never names a connector who is no longer responsible for it.
-      set: {
-        kilo_user_id: values.kilo_user_id,
-        created_by: values.created_by,
-        encrypted_connection_envelope: columns.encrypted_connection_envelope,
-        is_enabled: true,
-        ...NO_USAGE_LIMIT,
-      },
+  const upsert = (executor: OpenAiChatGptDatabase) =>
+    executor
+      .insert(openai_chatgpt_connections)
+      .values(values)
+      // Each owner shape upserts through its own partial unique index.
+      .onConflictDoUpdate({
+        ...shape.conflict,
+        // A reconnect replaces the credential and the connector with it: the
+        // shared-services row is the one place a conflict can change the person
+        // recorded on the row, and it must name the person who connected the
+        // credential it now holds. `created_by` follows the same person, so the
+        // row never names a connector who is no longer responsible for it.
+        set: {
+          kilo_user_id: values.kilo_user_id,
+          created_by: values.created_by,
+          encrypted_connection_envelope: columns.encrypted_connection_envelope,
+          is_enabled: true,
+          ...NO_USAGE_LIMIT,
+        },
+      });
+
+  if (options.executor) {
+    if (options.assertAuthorized && !(await options.assertAuthorized(options.executor))) {
+      throw new OpenAiChatGptAuthorizationError();
+    }
+    await upsert(options.executor);
+  } else if (options.assertAuthorized) {
+    const assertAuthorized = options.assertAuthorized;
+    await db.transaction(async tx => {
+      if (!(await assertAuthorized(tx))) {
+        throw new OpenAiChatGptAuthorizationError();
+      }
+      await upsert(tx);
     });
+  } else {
+    await upsert(db);
+  }
   return { credentialKeyId: sealingKey.keyId };
 }
 
-export async function clearOpenAiChatGptConnection(owner: OpenAiChatGptOwner): Promise<void> {
-  await db.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
+export async function clearOpenAiChatGptConnection(
+  owner: OpenAiChatGptOwner,
+  executor: OpenAiChatGptDatabase = db
+): Promise<void> {
+  await executor.delete(openai_chatgpt_connections).where(openAiChatGptOwnerWhere(owner));
 }
 
 export type SetOpenAiChatGptConnectionEnabledResult = 'updated' | 'no_connection' | 'not_connected';

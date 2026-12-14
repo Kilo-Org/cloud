@@ -28,25 +28,17 @@ export function isConfirmedVercelProductionSts(runtime: StsDeploymentRuntime): b
 }
 
 /**
- * The STS environment whose secrets this deployment may read and whose tokens its receivers
- * verify: Vercel production is production, and a process outside Vercel (local development) reads
- * the local loopback environment. Previews and any other pair have none (`null`), so the caller
- * refuses rather than defaulting to an environment. Production here requires both labels
- * `production`, so production can never resolve to the loopback issuer.
+ * The STS environment whose secrets this deployment may read, whose tokens its receivers verify,
+ * and from which its senders mint: Vercel production is production, and a process outside Vercel
+ * (local development) uses the local loopback environment. Previews, the `staging` custom
+ * environment and any other pair have none (`null`), so the caller refuses rather than defaulting
+ * to an environment. Production here requires both labels `production`, so production can never
+ * resolve to the loopback issuer.
  */
 export function stsEnvironmentOfRuntime(runtime: StsDeploymentRuntime): StsEnvironment | null {
   if (isConfirmedVercelProductionSts(runtime)) return 'production';
   if (isOutsideVercel(runtime)) return 'development';
   return null;
-}
-
-/**
- * The STS environment a sender mints from: Vercel production is production, and a process outside
- * Vercel is development (the loopback `sts-local`). Every other deployment, the `staging` custom
- * environment and previews included, has none: no receiver there verifies a sender's token.
- */
-export function senderStsEnvironmentOf(runtime: StsDeploymentRuntime): StsEnvironment | null {
-  return stsEnvironmentOfRuntime(runtime);
 }
 
 /** Whether `url` is exactly the loopback issuer `sts-local` serves. */

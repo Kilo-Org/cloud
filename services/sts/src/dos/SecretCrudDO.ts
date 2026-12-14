@@ -155,18 +155,8 @@ function parseCursor(cursor: string | undefined): { createdAt: number; id: strin
   return Number.isFinite(createdAt) && id.length > 0 ? { createdAt, id } : null;
 }
 
-export class SecretCrudDO extends DurableObject<Env> {
-  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
-  static policyIndexOverride: PolicyIndex | null = null;
-  readonly #config: StsConfig;
-  readonly #audit: AuditLog;
-
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    this.#config = readConfig(env);
-    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
-    void ctx.blockConcurrencyWhile(async () => {
-      ctx.storage.sql.exec(`
+/** Tables and indexes created on cold start, before any column alteration below. */
+const SECRET_CRUD_SCHEMA_DDL = `
         CREATE TABLE IF NOT EXISTS secret_change_requests (
           id TEXT PRIMARY KEY,
           operation TEXT NOT NULL,
@@ -220,34 +210,53 @@ export class SecretCrudDO extends DurableObject<Env> {
           id INTEGER PRIMARY KEY NOT NULL,
           pruned_at INTEGER NOT NULL
         );
+      `;
 
-      `);
-      // Any object created before the decision was recorded with the challenge gains it
-      // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
-      try {
-        ctx.storage.sql.exec(
-          `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`
-        );
-      } catch {
-        // The column already exists.
-      }
-      try {
-        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT`);
-      } catch {
-        // The column already exists.
-      }
-      try {
-        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT`);
-      } catch {
-        // The column already exists.
-      }
-      const columns = ctx.storage.sql.exec<{ name: string }>(
-        'PRAGMA table_info(secret_change_requests)'
-      );
-      if (![...columns].some(column => column.name === 'settlement_auth_attempt_id')) {
-        ctx.storage.sql.exec(
-          'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT'
-        );
+/**
+ * Columns added to tables created before they were recorded inline. SQLite has no
+ * `ADD COLUMN IF NOT EXISTS`, so each is added only when `PRAGMA table_info` lacks it and a
+ * real migration error propagates instead of reading as "already exists".
+ */
+const SECRET_CRUD_ALTER_COLUMNS = [
+  {
+    table: 'approval_challenges',
+    column: 'decision',
+    ddl: `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`,
+  },
+  {
+    table: 'secret_change_requests',
+    column: 'claim_attempt_id',
+    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT',
+  },
+  {
+    table: 'secret_change_requests',
+    column: 'rejected_by_sub',
+    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT',
+  },
+  {
+    table: 'secret_change_requests',
+    column: 'settlement_auth_attempt_id',
+    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT',
+  },
+] as const;
+
+export class SecretCrudDO extends DurableObject<Env> {
+  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
+  static policyIndexOverride: PolicyIndex | null = null;
+  readonly #config: StsConfig;
+  readonly #audit: AuditLog;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.#config = readConfig(env);
+    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
+    void ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec(SECRET_CRUD_SCHEMA_DDL);
+      for (const { table, column, ddl } of SECRET_CRUD_ALTER_COLUMNS) {
+        const columns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`);
+        if (![...columns].some(existing => existing.name === column)) {
+          ctx.storage.sql.exec(ddl);
+        }
       }
     });
   }
@@ -1064,7 +1073,17 @@ export class SecretCrudDO extends DurableObject<Env> {
     if ('reason' in row) return { ok: false, reason: row.reason };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
-    this.#save(result.row, null);
+    await this.#commitAudit(
+      [
+        this.#rowRecord(
+          'production_delete_claim_released',
+          result.row.requesterSub,
+          result.row,
+          'success'
+        ),
+      ],
+      () => this.#save(result.row, null)
+    );
     return { ok: true, request: toView(result.row) };
   }
 

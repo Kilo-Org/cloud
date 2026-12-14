@@ -14,18 +14,24 @@ import {
   type SignerKeysBinding,
 } from '@kilocode/uts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { serveBootstrap } from '../../src/bootstrap';
 import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
-import { FeedReader, readerJwks } from '../../src/reader';
+import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
   feedCacheKey,
+  getHeldList,
+  hasHeldList,
+  inlineHeldListBytes,
+  HTTPS_MAX_HELD_LIST_BYTES,
   resetFeedFailures,
   serveHead,
   serveList,
+  type HeadRead,
 } from '../../src/revocation';
 import { TEST_STS_ISSUER, serveStsKeySet, stsToken } from './sts';
 
@@ -47,17 +53,17 @@ function feedKeysOf(feed: number) {
   });
 }
 
-type Answer = () => Promise<unknown>;
+type Answer = (options?: { list?: boolean }) => Promise<unknown>;
 
 /** A FeedReads binding whose objects answer as `heads` and `lists` say, counting each call. */
 function feedReads(heads: Answer[], lists: Array<(hash: string) => Promise<unknown>> = []) {
   const calls: string[] = [];
   const binding: FeedReadsBinding = {
-    head: async feed => {
+    head: async (feed, options) => {
       calls.push(`head ${feed}`);
       const answer = heads[feed];
       if (answer === undefined) throw new Error(`no feed ${feed}`);
-      return await answer();
+      return await answer(options);
     },
     list: async (feed, hash) => {
       calls.push(`list ${feed}`);
@@ -96,6 +102,16 @@ const unavailable: Answer = async () => ({ status: 'unavailable' });
 const misconfigured: Answer = async () => ({ status: 'misconfigured' });
 const okList = async (hash: string) =>
   hash === listHash ? { status: 'ok', list: LIST } : { status: 'not_found' };
+/** A head that sends the list it covers only when the caller asks for it (`{ list: true }`). */
+const okHeadWithList =
+  (name = 'headoffeed', issuedAt = nowSeconds(), list: string = LIST): Answer =>
+  async options => ({
+    status: 'ok',
+    head: jws(name, issuedAt),
+    listHash,
+    issuedAt,
+    ...(options?.list === true ? { list } : {}),
+  });
 
 const VERSION = { id: 'test-version-0001', tag: '', timestamp: '' };
 const config = readConfig({
@@ -178,8 +194,10 @@ describe('head', () => {
     expect(reads.calls).toEqual(['head 0', 'head 1']);
     expect(again.calls).toEqual(['head 1']);
     await caches.default.delete(feedCacheKey(config, 'head'));
-    clock.mockReturnValue(t0 + FEED_FAILED_OBJECT_MS);
-    const retried = feedReads([okHead('head-0', Math.floor((t0 + FEED_FAILED_OBJECT_MS) / 1000))]);
+    // Advance past both the 30s failed-object backoff and the 5s L1 head TTL of the t0+29.999s read.
+    const retryAt = t0 + FEED_FAILED_OBJECT_MS + 5_000;
+    clock.mockReturnValue(retryAt);
+    const retried = feedReads([okHead('head-0', Math.floor(retryAt / 1000))]);
     expect(await head(retried.binding)).toMatchObject({ head: named('head-0') });
     expect(retried.calls).toEqual(['head 0']);
   });
@@ -210,8 +228,34 @@ describe('list', () => {
     const first = await list(reads.binding, listHash);
     if (first.status !== 'ok') throw new Error(first.status);
     expect(new TextDecoder().decode(first.bytes)).toBe(LIST);
-    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    const second = await list(reads.binding, listHash);
+    if (second.status !== 'ok') throw new Error(second.status);
+    expect(new TextDecoder().decode(second.bytes)).toBe(LIST);
     expect(reads.calls).toEqual(['list 0']);
+  });
+
+  it('serves and keeps the same bytes object, with no copy between the isolate cache and the caller', async () => {
+    const reads = feedReads([], [okList, okList]);
+    const first = await list(reads.binding, listHash);
+    if (first.status !== 'ok') throw new Error(first.status);
+    const second = await list(reads.binding, listHash);
+    if (second.status !== 'ok') throw new Error(second.status);
+    expect(second.bytes).toBe(first.bytes);
+    expect(reads.calls).toEqual(['list 0']);
+    // The Cache API path keeps the same object too: bytes read from the cache are stored in
+    // the isolate cache and served as-is, so a second read returns the identical bytes.
+    resetFeedFailures();
+    await caches.default.put(
+      feedCacheKey(config, `list/${listHash}`),
+      new Response(LIST, { headers: { 'Cache-Control': 'max-age=60' } })
+    );
+    const cached = feedReads([], [okList, okList]);
+    const fromCache = await list(cached.binding, listHash);
+    if (fromCache.status !== 'ok') throw new Error(fromCache.status);
+    const again = await list(cached.binding, listHash);
+    if (again.status !== 'ok') throw new Error(again.status);
+    expect(again.bytes).toBe(fromCache.bytes);
+    expect(cached.calls).toEqual([]);
   });
 
   it('refuses bytes that do not match the hash and reads the other object', async () => {
@@ -225,7 +269,7 @@ describe('list', () => {
     const reads = feedReads([], [okList, okList]);
     expect(await list(reads.binding, 'B'.repeat(43))).toEqual({ status: 'not_found' });
     expect(await list(reads.binding, 'not-a-hash')).toEqual({ status: 'not_found' });
-    const broken = feedReads([], [failing, okList]);
+    const broken = feedReads([], [async () => failing(), okList]);
     expect(await list(broken.binding, 'B'.repeat(43))).toEqual({ status: 'unavailable' });
   });
 
@@ -239,6 +283,261 @@ describe('list', () => {
     const reads = feedReads([], [okList, notOnFeed1]);
     expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
     expect(reads.calls).toEqual(['list 1', 'list 0']);
+  });
+});
+
+describe('combined head and list', () => {
+  it('asks for the list beside the head on a miss, verifies it, and caches it for serveList', async () => {
+    const reads = feedReads([okHeadWithList('head-0')], [okList]);
+    const ctx = createExecutionContext();
+    const read = await serveHead(reads.binding, config, ctx, undefined, { list: true });
+    await waitOnExecutionContext(ctx);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.listHash).toBe(listHash);
+    if (read.listBytes === undefined) throw new Error('no combined list');
+    expect(new TextDecoder().decode(read.listBytes)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0']);
+    // The verified list was cached in the isolate: reading it by hash needs no list call.
+    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    expect(reads.calls).toEqual(['head 0']);
+  });
+
+  it('drops a combined list whose bytes do not hash to the head, and reads the list separately', async () => {
+    const reads = feedReads([okHeadWithList('head-0', nowSeconds(), '{"other":true}')], [okList]);
+    const ctx = createExecutionContext();
+    const read = await serveHead(reads.binding, config, ctx, undefined, { list: true });
+    await waitOnExecutionContext(ctx);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.listBytes).toBeUndefined();
+    const served = await list(reads.binding, listHash);
+    if (served.status !== 'ok') throw new Error(served.status);
+    expect(new TextDecoder().decode(served.bytes)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
+  });
+
+  /** A key-set answer with signer 0 and feed 0 read now, as the bootstrap route tests build. */
+  function keySetAnswer() {
+    const kid = `uts-token-00-${'A'.repeat(43)}`;
+    const keys = [{ kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43), kid, alg: 'EdDSA', use: 'sig' }];
+    return {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: 16 }, (_, index) =>
+          index === 0
+            ? { signer: 0, status: 'ok', readAt: Date.now(), keys }
+            : { signer: index, status: 'unavailable' }
+        ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: Date.now(), keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
+      },
+    };
+  }
+
+  async function bootstrap(reads: FeedReadsBinding) {
+    const ctx = createExecutionContext();
+    const env: Env = {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => keySetAnswer() },
+      UTS_FEED_READS: reads,
+      CF_VERSION_METADATA: VERSION,
+    };
+    const read = await serveBootstrap(env, config, ctx);
+    await waitOnExecutionContext(ctx);
+    return read;
+  }
+
+  it('answers a cold bootstrap from the combined head and list, with no list round trip', async () => {
+    const reads = feedReads([okHeadWithList('head-0')], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0']);
+  });
+
+  it('falls back to a separate list read when the head carries no list (an older mint Worker)', async () => {
+    const reads = feedReads([okHead('head-0')], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
+  });
+
+  it('falls back to a separate list read when the combined list does not match the head hash', async () => {
+    const reads = feedReads([okHeadWithList('head-0', nowSeconds(), '{"other":true}')], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['head 0', 'list 0']);
+  });
+
+  it('answers a warm bootstrap head-only and reuses the held list, with no combined list request', async () => {
+    // Prime the isolate list cache through a separate list read; the head cache stays cold.
+    const prime = feedReads([], [okList]);
+    expect(await list(prime.binding, listHash)).toMatchObject({ status: 'ok' });
+    expect(hasHeldList()).toBe(true);
+    const asked: Array<{ list?: boolean } | undefined> = [];
+    const recording: Answer = async options => {
+      asked.push(options);
+      return {
+        status: 'ok',
+        head: jws('head-0', nowSeconds()),
+        listHash,
+        issuedAt: nowSeconds(),
+        ...(options?.list === true ? { list: LIST } : {}),
+      };
+    };
+    const reads = feedReads([recording], [okList]);
+    const read = await bootstrap(reads.binding);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(new TextDecoder().decode(read.list)).toBe(LIST);
+    // Warm: no `{ list: true }` reaches the feed object, and no list call is made at all.
+    expect(asked).toEqual([undefined]);
+    expect(reads.calls).toEqual(['head 0']);
+  });
+
+  it('drops an oversized combined list by bytes (not chars) and falls back to serveList without pinning it', async () => {
+    // 300,000 two-byte characters: under a 512 KiB char cap, over the 512 KiB byte cap.
+    const oversized = 'é'.repeat(300_000);
+    const oversizedHash = await feedListHash(new Uint8Array(new TextEncoder().encode(oversized)));
+    const previousHash = listHash;
+    listHash = oversizedHash;
+    try {
+      const bigHead: Answer = async options => ({
+        status: 'ok',
+        head: jws('head-0', nowSeconds()),
+        listHash: oversizedHash,
+        issuedAt: nowSeconds(),
+        ...(options?.list === true ? { list: oversized } : {}),
+      });
+      const bigList = async (hash: string) =>
+        hash === oversizedHash ? { status: 'ok', list: oversized } : { status: 'not_found' };
+      const reads = feedReads([bigHead], [bigList]);
+      const ctx = createExecutionContext();
+      const read = await serveHead(reads.binding, config, ctx, undefined, { list: true });
+      await waitOnExecutionContext(ctx);
+      if (read.status !== 'ok') throw new Error(read.status);
+      expect(read.listBytes).toBeUndefined();
+      const served = await list(reads.binding, oversizedHash);
+      if (served.status !== 'ok') throw new Error(served.status);
+      expect(served.bytes.byteLength).toBeGreaterThan(512 * 1024);
+      expect(new TextDecoder().decode(served.bytes)).toBe(oversized);
+      expect(reads.calls).toEqual(['head 0', 'list 0']);
+      // The oversized bytes were never pinned in the isolate list cache.
+      expect(hasHeldList()).toBe(false);
+    } finally {
+      listHash = previousHash;
+    }
+  });
+});
+
+describe('inline held list beside a FeedReader head', () => {
+  const OTHER_HASH = 'A'.repeat(43);
+
+  function reader(reads: FeedReadsBinding) {
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'kilo-mcp' } });
+    const feed = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: reads,
+      CF_VERSION_METADATA: VERSION,
+    });
+    return { ctx, feed };
+  }
+
+  it('answers the exact legacy head-only shape when no held hash is asked', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    const answer = await readerHead(feed);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    expect(reads.calls).toEqual(['head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  async function readerHead(feed: FeedReader) {
+    const answer = await feed.head();
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    return answer;
+  }
+
+  it('carries the L1 list inline when the held hash differs, with no list read', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    // Priming through a list read is what puts the verified bytes in the isolate L1.
+    expect(await feed.list(listHash)).toMatchObject({ status: 'ok' });
+    const answer = await feed.head({ heldListHash: OTHER_HASH });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    if (answer.list === undefined) throw new Error('no inline list');
+    expect(new TextDecoder().decode(answer.list)).toBe(LIST);
+    expect(reads.calls).toEqual(['list 0', 'head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('omits the inline list when the held hash is the head list hash', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    expect(await feed.list(listHash)).toMatchObject({ status: 'ok' });
+    const answer = await feed.head({ heldListHash: listHash });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    expect(reads.calls).toEqual(['list 0', 'head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('omits the inline list and reads no list when the list is not held locally', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    const answer = await feed.head({ heldListHash: OTHER_HASH });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    expect(reads.calls).toEqual(['head 0']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('answers head-only for a malformed held hash even when the list is held', async () => {
+    const reads = feedReads([okHead()], [okList]);
+    const { ctx, feed } = reader(reads.binding);
+    expect(await feed.list(listHash)).toMatchObject({ status: 'ok' });
+    const answer = await feed.head({ heldListHash: 'not-a-hash' });
+    if (answer.status !== 'ok') throw new Error(answer.status);
+    expect(Object.keys(answer).sort()).toEqual(['head', 'status']);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('selects inline bytes from the head read, the L1, and never past the cap', async () => {
+    const headRead = (listBytes: Uint8Array<ArrayBuffer>): HeadRead => ({
+      status: 'ok',
+      head: 'a.b.c',
+      listHash,
+      issuedAt: nowSeconds(),
+      listBytes,
+    });
+    const atCap = new Uint8Array(HTTPS_MAX_HELD_LIST_BYTES);
+    const overCap = new Uint8Array(HTTPS_MAX_HELD_LIST_BYTES + 1);
+    // Bytes the head read brought ride along when the held hash differs, at the cap exactly.
+    expect(inlineHeldListBytes(config, headRead(atCap), OTHER_HASH)).toBe(atCap);
+    // Nothing rides when nothing was asked, the hash matches, or the bytes pass the cap.
+    expect(inlineHeldListBytes(config, headRead(atCap), undefined)).toBeUndefined();
+    expect(inlineHeldListBytes(config, headRead(atCap), listHash)).toBeUndefined();
+    expect(inlineHeldListBytes(config, headRead(overCap), OTHER_HASH)).toBeUndefined();
+    expect(inlineHeldListBytes(config, { status: 'unavailable' }, OTHER_HASH)).toBeUndefined();
+    // Without head-read bytes the L1 copy answers, and an unknown hash answers nothing.
+    expect(getHeldList(config, listHash)).toBeNull();
+    const reads = feedReads([], [okList]);
+    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    const held = getHeldList(config, listHash);
+    if (held === null) throw new Error('no held list');
+    expect(new TextDecoder().decode(held)).toBe(LIST);
+    expect(inlineHeldListBytes(config, headRead(overCap), OTHER_HASH)).toBeUndefined();
+    const headOnly: HeadRead = {
+      status: 'ok',
+      head: 'a.b.c',
+      listHash,
+      issuedAt: nowSeconds(),
+    };
+    expect(inlineHeldListBytes(config, headOnly, OTHER_HASH)).toBe(held);
+    expect(getHeldList(config, OTHER_HASH)).toBeNull();
   });
 });
 
@@ -488,6 +787,113 @@ describe('FeedReader entrypoint', () => {
     });
     expect(status).toHaveBeenLastCalledWith([sid], { held: true });
     await waitOnExecutionContext(ctx);
+  });
+
+  it('disposes the widget-grant result once it holds the validated copy', async () => {
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'ok',
+      revoked: [],
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'ok',
+      revoked: [],
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('disposes a malformed widget-grant result and answers unavailable', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'ok',
+      revoked: 'not-an-array',
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.widget_revocations.invalid_answer' })
+    );
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('normalizes the mint plain unavailable without logging an invalid answer', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'unavailable',
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(error).not.toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.widget_revocations.invalid_answer' })
+    );
+    expect(error).not.toHaveBeenCalled();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('gives up a stalled widget-grant read after the guard and disposes a late result', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const dispose = vi.fn();
+      const status = vi.fn(async () => await late.promise);
+      const ctx = Object.assign(createExecutionContext(), {
+        props: { caller: 'notifications' },
+      });
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: 'development',
+        UTS_MINT: { signerKeys: async () => null },
+        UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+        UTS_WIDGET_GRANTS: { status },
+        CF_VERSION_METADATA: VERSION,
+      });
+      const pending = reader.widgetRevocations(['00000000-0000-4000-8000-000000000001']);
+      await vi.advanceTimersByTimeAsync(WIDGET_READ_GUARD_MS);
+      expect(await pending).toEqual({ status: 'unavailable', retryAfterSeconds: 5 });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.widget_revocations.timed_out' })
+      );
+      late.resolve({ status: 'ok', revoked: [], [Symbol.dispose]: dispose });
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

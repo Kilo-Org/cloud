@@ -1,7 +1,12 @@
-import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  PendingIdentityDenialError,
+  StsTransportError,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MINT_BATCH_WINDOW_MS } from '../src/client';
-import { ServiceTokenError, ServiceTokenTransportError } from '../src/errors';
+import { ServiceTokenError } from '../src/errors';
 import { createHttpServiceTokens, HTTP_ATTEMPT_TIMEOUT_MS } from '../src/http';
 import { createWorkerServiceTokens, workerServiceTokensFor } from '../src/worker';
 
@@ -64,6 +69,22 @@ describe('createWorkerServiceTokens', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([null, undefined, 'garbage'])(
+    'classifies a %s binding answer as malformed, never a raw TypeError',
+    async answer => {
+      const mintTokens = vi.fn(async () => answer as unknown as MintResult);
+      const tokens = createWorkerServiceTokens({ mintTokens });
+
+      const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+      expect(error).toBeInstanceOf(ServiceTokenError);
+      expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
+      expect((error as ServiceTokenError).cause).toMatchObject({
+        name: 'StsTransportError',
+        code: 'malformed_response',
+      });
+    }
+  );
+
   it('reuses one client for one binding and keeps separate bindings apart', () => {
     const binding = { mintTokens: vi.fn(async (request: MintRequest) => issued(request)) };
     const first = workerServiceTokensFor(binding);
@@ -93,6 +114,104 @@ describe('createHttpServiceTokens', () => {
     expect(calls[0].init.method).toBe('POST');
     expect(new Headers(calls[0].init.headers).get('authorization')).toBe('Bearer identity-token');
     expect(JSON.parse(calls[0].init.body as string)).toEqual({ tokens: [WEB] });
+  });
+
+  it('reports the already-parsed mint result to the observer, without cloning the response', async () => {
+    const onMintResult = vi.fn();
+    const fetchFn = vi.fn(async (_url: string, init?: RequestInit) => {
+      const request = JSON.parse(init?.body as string) as MintRequest;
+      const response = Response.json(issued(request), { status: 200 });
+      // The old counting path cloned the body to count the mint; the observer must not need to.
+      Object.defineProperty(response, 'clone', {
+        value: () => {
+          throw new Error('clone must not be called');
+        },
+      });
+      return response;
+    });
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: fetchFn as typeof fetch,
+      onMintResult,
+    });
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(onMintResult).toHaveBeenCalledTimes(1);
+    expect(onMintResult).toHaveBeenCalledWith({
+      request: { tokens: [WEB] },
+      result: issued({ tokens: [WEB] }),
+      httpStatus: 200,
+      issued: true,
+    });
+  });
+
+  it('reports a 200 denial and a failed request to the observer as not issued', async () => {
+    const denied = vi.fn();
+    const deniedTokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) =>
+        Response.json({
+          status: 'ok',
+          tokens: (JSON.parse(init?.body as string) as MintRequest).tokens.map(token => ({
+            ...token,
+            status: 'denied',
+            reason: 'scope_not_allowed',
+          })),
+        })) as typeof fetch,
+      onMintResult: denied,
+    });
+    await settle(deniedTokens.get(WEB).catch((caught: unknown) => caught));
+    expect(denied).toHaveBeenCalledTimes(1);
+    expect(denied.mock.calls[0]?.[0]).toMatchObject({ issued: false, httpStatus: 200 });
+    expect(denied.mock.calls[0]?.[0]).toMatchObject({ result: { status: 'ok' } });
+
+    const failed = vi.fn();
+    const failedTokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async () => {
+        throw new Error('STS unreachable');
+      }) as typeof fetch,
+      onMintResult: failed,
+    });
+    await settle(failedTokens.get(WEB).catch((caught: unknown) => caught));
+    expect(failed).toHaveBeenCalledTimes(1);
+    expect(failed.mock.calls[0]?.[0]).toMatchObject({ issued: false });
+    expect(failed.mock.calls[0]?.[0]).toHaveProperty('error');
+  });
+
+  it('keeps minting when the mint observer throws', async () => {
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) =>
+        Response.json(issued(JSON.parse(init?.body as string) as MintRequest))) as typeof fetch,
+      onMintResult: () => {
+        throw new Error('observer broke');
+      },
+    });
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+  });
+
+  it('clears the mint request timeout once the fetch and its body settle', async () => {
+    let signal: AbortSignal | undefined;
+    const tokens = createHttpServiceTokens({
+      stsUrl: 'https://sts.test',
+      getIdentityToken: async () => 'identity-token',
+      fetch: (async (_url: string, init?: RequestInit) => {
+        signal = init?.signal ?? undefined;
+        return Response.json(issued(JSON.parse(init?.body as string) as MintRequest));
+      }) as typeof fetch,
+    });
+
+    expect(await settle(tokens.get(WEB))).toBe('header.payload.signature');
+    expect(signal).toBeInstanceOf(AbortSignal);
+    // Past the 10 s request timeout: a cleared timer never aborts the settled request's signal.
+    // The body read completed before `get` resolved, so this also proves it cleared after the body.
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(signal?.aborted).toBe(false);
   });
 
   it('maps a 401 identity_rejected to a denial', async () => {
@@ -189,13 +308,13 @@ describe('createHttpServiceTokens', () => {
     expect(settled).toBeInstanceOf(ServiceTokenError);
     expect(settled).toMatchObject({
       reason: 'unavailable',
-      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+      cause: expect.any(PendingIdentityDenialError),
     });
     expect(identities).toBe(2);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it('returns the refusal when the identity source cannot invalidate before the deadline', async () => {
+  it('keeps the refusal pending when the identity source cannot invalidate before the deadline', async () => {
     const invalidate = vi.fn(() => Promise.withResolvers<boolean>().promise);
     const getIdentityToken = Object.assign(async () => 'identity-token', { invalidate });
     const fetchFn = vi.fn(async () =>
@@ -212,8 +331,12 @@ describe('createHttpServiceTokens', () => {
       settled = caught;
     });
     await vi.advanceTimersByTimeAsync(HTTP_ATTEMPT_TIMEOUT_MS - 1);
+    // The source may still drop the refused token, so the refusal is never cached as a denial.
     expect(settled).toBeInstanceOf(ServiceTokenError);
-    expect(settled).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+    expect(settled).toMatchObject({
+      reason: 'unavailable',
+      cause: expect.any(PendingIdentityDenialError),
+    });
     expect(invalidate).toHaveBeenCalledTimes(1);
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
@@ -268,7 +391,7 @@ describe('createHttpServiceTokens', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({
       reason: 'unavailable',
-      cause: { message: 'STS refused the identity and the retry with a fresh identity failed' },
+      cause: expect.any(PendingIdentityDenialError),
     });
     expect(fetchFn).toHaveBeenCalledTimes(2);
   });
@@ -315,6 +438,66 @@ describe('failure codes', () => {
     });
   }
 
+  it('times out without posting when the initial identity arrives past the mint identity reserve', async () => {
+    const token = Promise.withResolvers<string>();
+    const getIdentityToken = vi.fn(() => token.promise);
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(issued({ tokens: [WEB] })));
+    const tokens = http(fetchFn, getIdentityToken);
+
+    const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS);
+    expect(getIdentityToken).toHaveBeenCalledOnce();
+    // Advance past the 5-second mint reserve (24.5s) while staying before the 29.5s overall deadline,
+    // without firing the timer racing the identity promise.
+    vi.setSystemTime(Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - 3_000);
+    token.resolve('late-token');
+
+    expect(await reading).toMatchObject({
+      reason: 'unavailable',
+      code: 'timeout',
+      cause: {
+        name: 'StsTransportError',
+        code: 'timeout',
+        message: 'the STS identity token was not ready in time for a mint',
+      },
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each(['stalls', 'rejects'])(
+    'reports the redirect promptly when cancelling its body %s',
+    async outcome => {
+      const cleanup = Promise.withResolvers<void>();
+      const cancel = vi.fn(() =>
+        outcome === 'stalls' ? cleanup.promise : Promise.reject(new Error('cancel failed'))
+      );
+      const tokens = http(
+        () => Promise.resolve(new Response(new ReadableStream({ cancel }), { status: 302 })),
+        () => 'identity-token'
+      );
+      const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+
+      try {
+        await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+        // Only report an error that settled without waiting for cancellation or the deadline.
+        expect(await Promise.race([reading, Promise.resolve(undefined)])).toMatchObject({
+          reason: 'unavailable',
+          code: 'malformed_response',
+          cause: {
+            name: 'StsTransportError',
+            status: 302,
+            message: 'STS answered a redirect (302)',
+          },
+        });
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        cleanup.resolve();
+      }
+    }
+  );
+
   it('classifies an attempt that never answers as a timeout', async () => {
     const tokens = http(
       (() => new Promise<Response>(() => {})) as typeof fetch,
@@ -328,7 +511,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'timeout',
     });
   });
@@ -350,7 +533,7 @@ describe('failure codes', () => {
       retryAfterSeconds: 5,
       code: 'upstream_unavailable',
     });
-    expect((error as ServiceTokenError).cause).toBeInstanceOf(ServiceTokenTransportError);
+    expect((error as ServiceTokenError).cause).toBeInstanceOf(StsTransportError);
     expect((error as ServiceTokenError).cause).toMatchObject({
       code: 'upstream_unavailable',
       status: 503,
@@ -359,22 +542,27 @@ describe('failure codes', () => {
   });
 
   it('classifies a mint answer whose body the deadline aborts as a timeout', async () => {
-    const abort = new AbortController();
-    vi.spyOn(AbortSignal, 'timeout').mockReturnValue(abort.signal);
+    let signal: AbortSignal | undefined;
     const tokens = http(
-      async () => stalledResponse(abort.signal),
+      async (_url, init) => {
+        signal = init?.signal ?? undefined;
+        if (signal === undefined) throw new Error('the request carried no signal');
+        return stalledResponse(signal);
+      },
       () => 'identity-token'
     );
 
     const reading = tokens.get(WEB).catch((caught: unknown) => caught);
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
-    abort.abort(new DOMException('The operation timed out.', 'TimeoutError'));
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal?.aborted).toBe(false);
     const error = await settle(reading, HTTP_ATTEMPT_TIMEOUT_MS);
+    expect(signal?.aborted).toBe(true);
 
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'timeout',
       status: 200,
     });
@@ -398,7 +586,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'upstream_unavailable',
       status: 200,
     });
@@ -414,7 +602,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(ServiceTokenError);
     expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'malformed_response',
       status: 200,
     });
@@ -433,10 +621,29 @@ describe('failure codes', () => {
     const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
     expect(error).toMatchObject({ reason: 'unavailable', code: 'upstream_unavailable' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'upstream_unavailable',
       status: 503,
       retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies a 408 answer whose body breaks the contract as a timeout', async () => {
+    const tokens = http(
+      (async () =>
+        new Response('upstream proxy error', {
+          status: 408,
+        })) as typeof fetch,
+      () => 'identity-token'
+    );
+
+    const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
+    expect(error).toBeInstanceOf(ServiceTokenError);
+    expect(error).toMatchObject({ reason: 'unavailable', code: 'timeout' });
+    expect((error as ServiceTokenError).cause).toMatchObject({
+      name: 'StsTransportError',
+      code: 'timeout',
+      status: 408,
     });
   });
 
@@ -449,7 +656,7 @@ describe('failure codes', () => {
     const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));
     expect(error).toMatchObject({ reason: 'unavailable', code: 'malformed_response' });
     expect((error as ServiceTokenError).cause).toMatchObject({
-      name: 'ServiceTokenTransportError',
+      name: 'StsTransportError',
       code: 'malformed_response',
       status: 200,
     });

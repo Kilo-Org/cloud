@@ -19,7 +19,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub } from '../../src/env';
 import { handleRequest, sweepActiveTokensAgainstUtsFeed, type HandlerDeps } from '../../src/index';
-import { sha256Hex } from '../../src/token-ledger';
+import { sha256Hex, type TokenLedgerDO } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
 const config = readConfig(env);
@@ -125,6 +125,39 @@ async function listFor(
   return res.tokens;
 }
 
+/** One raw data-plane db query response, so tests can read its headers. */
+async function queryDb(token: string, subject: string, deps: HandlerDeps): Promise<Response> {
+  const authDeps = fakeAuthDeps({}, subject);
+  const ctx = createExecutionContext();
+  const res = await handleRequest(
+    new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+    }),
+    {
+      ...env,
+      DB_REPLICA: { connectionString: 'postgresql://fake' } as Hyperdrive,
+    },
+    ctx,
+    { authDeps: () => authDeps, ...deps }
+  );
+  await waitOnExecutionContext(ctx);
+  return res;
+}
+
+const okQuery = () => ({
+  status: 'ok' as const,
+  columns: [{ name: 'n', dataTypeId: 23 }],
+  rows: [[1]],
+  rowCount: 1,
+  truncated: false,
+  durationMs: 4,
+});
+
 describe('internal-read-proxy multi-service ledgers', () => {
   it('keeps each service in its own ledger: tokens, listing, and authentication never cross', async () => {
     const subject = 'user-isolation';
@@ -219,7 +252,7 @@ describe('internal-read-proxy multi-service ledgers', () => {
       name: 'Known',
       ttlDays: 7,
       permissionGeneration: 1,
-      allowedBuckets: ['kilo-audit-archive'],
+      allowedBuckets: ['cloud-agent-runtime'],
     });
     if (minted.status !== 'minted') throw new Error(`expected minted: ${minted.status}`);
     const now = Date.now();
@@ -352,6 +385,24 @@ describe('internal-read-proxy multi-service ledgers', () => {
       status: 200,
       body: { status: 'revoked', revokedCount: 0 },
     });
+  });
+
+  it('warms the verifier on the subjectsRevoke path', async () => {
+    const authDeps = fakeAuthDeps({}, 'admin-1');
+    const warm = vi.mocked(authDeps.verifier.warm);
+    const res = await post(
+      INTERNAL_READ_PROXY_PATHS.subjectsRevoke,
+      {
+        operationId: crypto.randomUUID(),
+        subject: 'user-warmed',
+        maxGeneration: 1,
+        reason: 'permission_revoked',
+      },
+      { deps: { authDeps: () => authDeps } }
+    );
+    expect(res.status).toBe(200);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(warm).toHaveBeenCalledWith({ waitUntil: expect.any(Function), issuers: 'sts' });
   });
 
   it('fails revoke-subject closed with 503 when any service ledger fails, then completes on retry', async () => {
@@ -507,5 +558,44 @@ describe('internal-read-proxy data-plane routing', () => {
     });
     expect(String(executed?.data.attributes.sqlPreview)).not.toContain('a@b.c');
     expect(executed?.data.attributes).not.toHaveProperty('rowCount');
+  });
+
+  it('answers structured 503 when authenticateAndConsumeRate rejects', async () => {
+    const minted = await mintDirect('db', 'ledger-503-auth');
+    const executeQuery = vi.fn(async () => okQuery());
+    await withBrokenLedger('db', async () => {
+      const res = await queryDb(minted.token, 'ledger-503-auth', { executeQuery });
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('10');
+      expect(await res.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+      expect(executeQuery).not.toHaveBeenCalled();
+    });
+  });
+
+  it('answers structured 503 when admitExecution rejects', async () => {
+    const minted = await mintDirect('db', 'ledger-503-admit');
+    const executeQuery = vi.fn(async () => okQuery());
+    const stub = tokenLedgerStub(env, config, 'db');
+    let original: TokenLedgerDO['admitExecution'] | null = null;
+    await runInDurableObject(stub, instance => {
+      original = instance.admitExecution;
+      instance.admitExecution = async () => {
+        throw new Error('admission ledger unavailable');
+      };
+    });
+    try {
+      const res = await queryDb(minted.token, 'ledger-503-admit', { executeQuery });
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('10');
+      expect(await res.json()).toEqual({ status: 'unavailable', retryAfterSeconds: 10 });
+      expect(executeQuery).not.toHaveBeenCalled();
+    } finally {
+      const restore = original;
+      if (restore !== null) {
+        await runInDurableObject(stub, instance => {
+          instance.admitExecution = restore;
+        });
+      }
+    }
   });
 });

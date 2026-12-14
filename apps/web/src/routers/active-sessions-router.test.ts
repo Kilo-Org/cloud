@@ -27,7 +27,6 @@ import {
 
 let mockWorkerUrl = 'http://localhost:8821';
 const mockBrowserSessionSetup = jest.fn<(...args: unknown[]) => unknown>();
-const mockReadBrowserAuthority = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 const mockMintAccountToken = jest.fn<(...args: unknown[]) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
@@ -42,12 +41,6 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
   existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
-}));
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/uts-bff/web-browser-authority'
-  ),
-  readBrowserAuthority: (...args: unknown[]) => mockReadBrowserAuthority(...args),
 }));
 
 // NOTE: `activeSessionSchema` validation is covered in the sibling
@@ -945,12 +938,20 @@ describe('active-sessions-router', () => {
     const HANDLE = 'A'.repeat(43);
     const utsSessionId = randomUUID();
 
-    function utsCaller(headers: Record<string, string> = { cookie: UTS_COOKIE }) {
+    function utsCaller(headers: Record<string, string> = { cookie: UTS_COOKIE }, scoped = true) {
       return createSessionCallerForUser(regularUser.id, {
         webSessionId: utsSessionId,
-        webSessionPepper: null,
         browserSessionFamily: 'uts',
         interactiveUtsBrowser: true,
+        utsBrowserSession: scoped
+          ? {
+              handle: HANDLE,
+              expiresAt: nowSeconds() + 3600,
+              generation: utsSessionId,
+              reservationLive: false,
+              sso: null,
+            }
+          : undefined,
         headers,
       });
     }
@@ -980,24 +981,12 @@ describe('active-sessions-router', () => {
 
     beforeEach(() => {
       mockBrowserSessionSetup.mockReset();
-      mockReadBrowserAuthority.mockReset();
       mockMintAccountToken.mockReset();
       mockBrowserSessionSetup.mockReturnValue({
         environment: 'development',
         issuer: UTS_ISSUER,
         client: {
-          mintAccountToken: mockMintAccountToken,
           mintAccountTokenWithDeadline: mockMintAccountToken,
-        },
-      });
-      mockReadBrowserAuthority.mockResolvedValue({
-        kind: 'current',
-        credential: `${HANDLE}.none`,
-        authority: {
-          user_id: regularUser.id,
-          family: 'uts',
-          generation: randomUUID(),
-          expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
         },
       });
     });
@@ -1225,33 +1214,10 @@ describe('active-sessions-router', () => {
       expect(transport?.signal).toBeInstanceOf(AbortSignal);
     });
 
-    it('stops a stalled authority lookup at the shared deadline with no mint and no Worker call', async () => {
-      const controller = new AbortController();
-      const timeout = jest.spyOn(AbortSignal, 'timeout').mockReturnValue(controller.signal);
-      mockReadBrowserAuthority.mockImplementation(async () => {
-        controller.abort(new DOMException('The operation timed out.', 'TimeoutError'));
-        await new Promise(resolve => setTimeout(resolve, 10));
-        return { kind: 'unbound' };
-      });
+    it('refuses without a scoped UTS browser session and never falls back', async () => {
       const fetchSpy = jest.spyOn(global, 'fetch');
 
-      try {
-        const caller = await utsCaller();
-        await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
-          code: 'SERVICE_UNAVAILABLE',
-        });
-        expect(mockMintAccountToken).not.toHaveBeenCalled();
-        expect(fetchSpy).not.toHaveBeenCalled();
-      } finally {
-        timeout.mockRestore();
-      }
-    });
-
-    it('refuses without a live UTS browser authority and never falls back', async () => {
-      mockReadBrowserAuthority.mockResolvedValue({ kind: 'unbound' });
-      const fetchSpy = jest.spyOn(global, 'fetch');
-
-      const caller = await utsCaller();
+      const caller = await utsCaller(undefined, false);
       await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
         code: 'UNAUTHORIZED',
       });
@@ -1269,7 +1235,7 @@ describe('active-sessions-router', () => {
       await expect(caller.activeSessions.listInstances()).rejects.toMatchObject({
         code: 'UNAUTHORIZED',
       });
-      expect(mockReadBrowserAuthority).not.toHaveBeenCalled();
+      expect(mockMintAccountToken).not.toHaveBeenCalled();
       expect(fetchSpy).not.toHaveBeenCalled();
     });
 
@@ -1417,16 +1383,6 @@ describe('active-sessions-router', () => {
 
     it('refuses a minted token that outlives the browser session', async () => {
       const now = Math.floor(Date.now() / 1000);
-      mockReadBrowserAuthority.mockResolvedValue({
-        kind: 'current',
-        credential: `${HANDLE}.none`,
-        authority: {
-          user_id: regularUser.id,
-          family: 'uts',
-          generation: randomUUID(),
-          expires_at: new Date((now + 60) * 1000).toISOString(),
-        },
-      });
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
         value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: now + 60 },
@@ -1442,16 +1398,6 @@ describe('active-sessions-router', () => {
 
     it('refuses a minted token whose issuer omits the session deadline', async () => {
       const now = Math.floor(Date.now() / 1000);
-      mockReadBrowserAuthority.mockResolvedValue({
-        kind: 'current',
-        credential: `${HANDLE}.none`,
-        authority: {
-          user_id: regularUser.id,
-          family: 'uts',
-          generation: randomUUID(),
-          expires_at: new Date((now + 60) * 1000).toISOString(),
-        },
-      });
       mockMintAccountToken.mockResolvedValue({
         kind: 'ok',
         value: { token: await instancesToken({ exp: now + 600 }), sessionDeadline: null },

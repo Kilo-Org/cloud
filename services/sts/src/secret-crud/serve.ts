@@ -37,6 +37,8 @@ import {
   type SecretCrudRefusalReason,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
+import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import type { z } from 'zod';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
 import type { ManagerConfig } from '../env';
@@ -49,6 +51,7 @@ import {
   checkZeroPolicyRefs,
   duplicateOfShared,
   gateForOperation,
+  isReservedSharedFolder,
   readerWorkloads,
   sha256Hex,
   valueReferencesSecret,
@@ -56,6 +59,7 @@ import {
 import { approverRefusal, type StaffIdentity } from './staff-token';
 import { toView } from './state';
 import type { SecretCrudAuditRecord } from '../audit/events';
+import type { DeliveryTail } from '../audit/log';
 
 /**
  * Every secret-CRUD route's business logic (Step 14). The HTTP layer has already verified the
@@ -66,7 +70,7 @@ import type { SecretCrudAuditRecord } from '../audit/events';
  * live on this side of the boundary. No production value read exists in this file.
  */
 
-export type SecretCrudLedger = Pick<
+type RawSecretCrudLedger = Pick<
   DurableObjectStub<SecretCrudDO>,
   | 'submit'
   | 'list'
@@ -85,6 +89,12 @@ export type SecretCrudLedger = Pick<
   | 'recordAudit'
   | 'authorizeDev'
 >;
+
+export type SecretCrudLedger = {
+  [K in keyof RawSecretCrudLedger]: (
+    ...args: Parameters<RawSecretCrudLedger[K]>
+  ) => PromiseLike<Awaited<ReturnType<RawSecretCrudLedger[K]>>>;
+};
 export type SecretCrudDeps = {
   /** The CRUD manager identity config, or null when not provisioned (all routes 503). */
   crud: ManagerConfig | null;
@@ -122,16 +132,7 @@ export type SecretCrudDeps = {
     key: string,
     sinceMs: number,
     ownFolderOnly: boolean
-  ) => Promise<{
-    deliveriesNamingKey: number;
-    unrelayed: number;
-    unrelayedCount: number;
-    scannedAll: boolean;
-    producerHighSeq: number;
-    producerLastEventAt: number | null;
-    scannedFromSeq: number;
-    scannedMaxSeq: number;
-  } | null>;
+  ) => Promise<(DeliveryTail & { producerLastEventAt: number | null }) | null>;
   /**
    * Every workload this deployment has ever filled a bundle for (the refresher's
    * historical index) and when that index started, so a `/shared` delete also proves the
@@ -153,6 +154,29 @@ export type SecretCrudDeps = {
   includeRejectedBy?: boolean;
   now?: () => number;
 };
+
+/** Every ledger method with its RPC result disposed exactly once, at settlement. */
+function disposingLedger(ledger: SecretCrudLedger): SecretCrudLedger {
+  return {
+    submit: params => plainRpcResult(ledger.submit(params)),
+    list: params => plainRpcResult(ledger.list(params)),
+    issueChallenge: params => plainRpcResult(ledger.issueChallenge(params)),
+    approve: params => plainRpcResult(ledger.approve(params)),
+    reject: params => plainRpcResult(ledger.reject(params)),
+    openSlot: params => plainRpcResult(ledger.openSlot(params)),
+    consumeSlot: params => plainRpcResult(ledger.consumeSlot(params)),
+    claimDelete: params => plainRpcResult(ledger.claimDelete(params)),
+    stillEntitled: params => plainRpcResult(ledger.stillEntitled(params)),
+    releaseDeleteClaim: params => plainRpcResult(ledger.releaseDeleteClaim(params)),
+    releaseExecution: params => plainRpcResult(ledger.releaseExecution(params)),
+    target: params => plainRpcResult(ledger.target(params)),
+    markExecuted: params => plainRpcResult(ledger.markExecuted(params)),
+    markFailed: params => plainRpcResult(ledger.markFailed(params)),
+    recordAudit: (record, reportRefusal) =>
+      plainRpcResult(ledger.recordAudit(record, reportRefusal)),
+    authorizeDev: params => plainRpcResult(ledger.authorizeDev(params)),
+  };
+}
 
 const DEV_ENVIRONMENT_SLUG = 'dev';
 /**
@@ -204,9 +228,13 @@ async function settleExecuted(
     } catch {
       // Recreate the stub after a transport exception: the cached one may keep failing.
       ledger = freshLedger();
-      const row = await ledger
-        .target({ requestId: params.requestId, staffSub: params.requesterSub, now: params.now })
-        .catch(() => null);
+      const row = await Promise.resolve(
+        ledger.target({
+          requestId: params.requestId,
+          staffSub: params.requesterSub,
+          now: params.now,
+        })
+      ).catch(() => null);
       if (row === null || 'reason' in row) return { kind: 'unavailable' };
       if (row.status === 'executed') return { kind: 'executed', request: toView(row) };
       // Only `executing` is retryable: another status means this claim cannot be moved to
@@ -246,13 +274,6 @@ function refused(reason: SecretCrudRefusalReason): SecretCrudResult {
   // The ledger's emergency-disable refusal is the deployment-level not_configured answer.
   if (reason === 'not_configured') return { status: 'not_configured' };
   return { status: 'refused', reason };
-}
-
-function randomToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
 }
 
 /**
@@ -524,12 +545,25 @@ export async function serveSecretCrud(
   // The one parse: routing and both audit passes below share this validated result.
   const parsedBody = parseRouteBody(path, body);
   const validated = parsedBody.result.success ? parsedBody.result.data : null;
-  const auditCtx: ServeAuditContext = { devAttempted: false, ledger: deps.ledger };
-  const result = await serveSecretCrudRoutes(parsedBody, staff, deps, auditCtx);
-  const auditRefusal = await auditServeOutcome(path, validated, staff, deps, result, auditCtx);
+  const freshLedger = deps.freshLedger;
+  const ledgerDeps: SecretCrudDeps = {
+    ...deps,
+    ledger: disposingLedger(deps.ledger),
+    ...(freshLedger === undefined ? {} : { freshLedger: () => disposingLedger(freshLedger()) }),
+  };
+  const auditCtx: ServeAuditContext = { devAttempted: false, ledger: ledgerDeps.ledger };
+  const result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
+  const auditRefusal = await auditServeOutcome(
+    path,
+    validated,
+    staff,
+    ledgerDeps,
+    result,
+    auditCtx
+  );
   if (auditRefusal === undefined) return result;
   const denied = refused(auditRefusal.reason);
-  await auditServeOutcome(path, validated, staff, deps, denied, auditCtx);
+  await auditServeOutcome(path, validated, staff, ledgerDeps, denied, auditCtx);
   return denied;
 }
 
@@ -652,7 +686,7 @@ async function serveSecretCrudRoutes(
       // passkey ceremony, which refreshes the token's auth_time and amr; requiring a
       // fresh step-up here would refuse the very navigation that produces it.
       if (!deps.superAdmins.includes(staff.sub)) return refused('not_super_admin');
-      const approvalNonce = randomToken();
+      const approvalNonce = bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
       const result = await deps.ledger.issueChallenge({
         requestId: parsed.data.requestId,
         approverSub: staff.sub,
@@ -705,7 +739,7 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_OPEN_SLOT_PATH: {
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
-      const slotToken = randomToken();
+      const slotToken = bytesToBase64url(crypto.getRandomValues(new Uint8Array(32)));
       const result = await deps.ledger.openSlot({
         requestId: parsed.data.requestId,
         requesterSub: staff.sub,
@@ -940,6 +974,8 @@ async function serveSecretCrudRoutes(
           return await settleFailed(settlement, UNAVAILABLE, 'infisical_unavailable');
         if (scan.hidden > 0) return release(refused('incomplete_visibility'));
         if (scan.referenced) return release(refused('still_referenced_in_policy'));
+        // An importing folder refuses on the scan alone: no workload discovery or Axiom query.
+        if (scan.imported) return release(refused('imported_by_folder'));
         // Reader workloads first: the Axiom check also proves each one's sequence coverage.
         // The refresher lives in this same Worker and stamps its workload-index floor
         // once at deploy, so that one timestamp is also the shared silence clock for
@@ -974,7 +1010,6 @@ async function serveSecretCrudRoutes(
           deadlineMs,
         });
         if (!axiom.ok) return release(refused(axiom.reason));
-        if (scan.imported) return release(refused('imported_by_folder'));
         // Per-workload local tail: Axiom proves the relayed 744 h history; each reader
         // workload's own BundleDO audit stream re-proves everything unrelayed plus the
         // last 24 h of relayed rows, because queue acceptance is not Axiom ingestion and
@@ -1109,6 +1144,8 @@ async function serveSecretCrudRoutes(
       if (deps.devClient === null) return { status: 'not_configured' };
       const read = await deps.devClient.readFolderForCrud(DEV_ENVIRONMENT_SLUG, parsed.data.folder);
       if (read.status !== 'fresh') return UNAVAILABLE;
+      // A folder export is all-or-nothing: a value the identity cannot see would be silently dropped.
+      if (read.hidden > 0) return refused('incomplete_visibility');
       return {
         status: 'ok',
         entries: read.entries
@@ -1122,6 +1159,9 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      if (isReservedSharedFolder(parsed.data.folder)) {
+        return refused('folder_not_canonical_owner');
+      }
       // Dev values are literals: CRUD never creates a new Infisical reference.
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
       // The attempt is durably audited BEFORE the mutation reaches Infisical, so even
@@ -1178,9 +1218,12 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_DEV_DELETE_PATH: {
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
+      if (isReservedSharedFolder(parsed.data.folder)) {
+        return refused('still_referenced_in_policy');
+      }
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
-      const devAuth = await deps.ledger.authorizeDev({ staffSub: staff.sub, access: 'dev_write' });
-      if (!devAuth.ok) return refused(devAuth.reason);
+      // The attempt audit is the authorization: the ledger refuses it when dev CRUD is
+      // disabled or the actor is not staff, before the mutation reaches Infisical.
       const auditRefusal = await deps.ledger.recordAudit(
         {
           action: 'dev_delete_attempted',
@@ -1220,7 +1263,12 @@ async function settleFailed(
   failureCode: string = result.status === 'refused' ? result.reason : result.status,
   mutationOutcome: 'not_applied' | 'unknown' = 'not_applied'
 ): Promise<SecretCrudResult> {
-  const settled = await ledger.markFailed({ requestId, requesterSub, failureCode, now: now() });
+  const settled = await ledger.markFailed({
+    requestId,
+    requesterSub,
+    failureCode: mutationOutcome === 'unknown' ? 'mutation_outcome_unknown' : failureCode,
+    now: now(),
+  });
   return mutationOutcome === 'not_applied' &&
     !settled.ok &&
     (settled.reason === 'not_staff' || settled.reason === 'not_configured')

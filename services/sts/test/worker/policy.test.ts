@@ -15,6 +15,7 @@ import {
   STS_UTS_SIGNUP_JA4_WRITE,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -886,6 +887,223 @@ secrets: [APP_ONE_SECRET]
     expect(await approved.workloadHash('development', 'app-one')).toBe(
       await base.workloadHash('development', 'app-one')
     );
+  });
+
+  describe('shared folder', () => {
+    const kwfBase = valid.replace('workload: app-one', 'workload: kwf-janitor');
+    const kwfGrouped = `${kwfBase}sharedFolder: /workloads/kwf
+`;
+
+    it('accepts the opt-in for a kwf-* workload and includes it in both policy hashes', async () => {
+      const base = loadPolicies({ 'kwf-janitor.yaml': kwfBase });
+      const grouped = loadPolicies({ 'kwf-janitor.yaml': kwfGrouped });
+      expect(grouped.get('production', 'kwf-janitor')?.sharedFolder).toBe('/workloads/kwf');
+      expect(base.get('production', 'kwf-janitor')?.sharedFolder).toBeUndefined();
+      expect(await grouped.hash('production')).not.toBe(await base.hash('production'));
+      expect(await grouped.workloadHash('production', 'kwf-janitor')).not.toBe(
+        await base.workloadHash('production', 'kwf-janitor')
+      );
+      // The strict persisted snapshot gains no field, so an older reader still parses it.
+      expect(grouped.snapshot('production')).toEqual(base.snapshot('production'));
+      const [entry] = grouped.snapshot('production');
+      expect(entry).not.toHaveProperty('sharedFolder');
+      expect(PolicySnapshotSchema.safeParse(grouped.snapshot('production')).success).toBe(true);
+    });
+
+    it.each([
+      '/workloads/kwf/nested',
+      '/workloads/kwf/',
+      '/workloads',
+      '/workloads/kwf-janitor',
+      '/shared',
+      '/ci/minting',
+      '/workloads/../workloads/kwf',
+      '/workloads%2fkwf',
+      '/workloads/kwfx',
+    ])('refuses sharedFolder path %s', path => {
+      expectThrow(
+        {
+          'kwf-janitor.yaml': `${kwfBase}sharedFolder: ${path}
+`,
+        },
+        'does not match the policy schema'
+      );
+    });
+
+    it('refuses the opt-in for a github-oidc policy', () => {
+      expectThrow(
+        {
+          'ci-release.yaml': `
+workload: ci-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: acme/repo
+  repositoryId: '123'
+  repositoryOwnerId: '456'
+  environment: release
+  jobWorkflowRefs: [acme/repo/.github/workflows/publish.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: [APP_ONE_SECRET]
+sharedFolder: /workloads/kwf
+`,
+        },
+        'sharedFolder is refused for a github-oidc policy'
+      );
+    });
+
+    it('refuses the opt-in outside kwf-* and reserves the kwf workload name', () => {
+      expectThrow(
+        {
+          'app-one.yaml': `${valid}sharedFolder: /workloads/kwf
+`,
+        },
+        'sharedFolder is refused for workload app-one'
+      );
+      expectThrow(
+        { 'kwf.yaml': valid.replace('workload: app-one', 'workload: kwf') },
+        'workload kwf is reserved'
+      );
+      expectThrow(
+        {
+          'kwf.yaml': `${valid.replace('workload: app-one', 'workload: kwf')}sharedFolder: /workloads/kwf
+`,
+        },
+        'workload kwf is reserved'
+      );
+    });
+
+    const row = (path: string, name: string, value: string, extra?: object) => ({
+      path,
+      name,
+      id: `${path}/${name}`,
+      version: 1,
+      value,
+      ...extra,
+    });
+    const OWN = '/workloads/kwf-janitor';
+    const GROUP = '/workloads/kwf';
+
+    it('resolves own, then group, then /shared by exact path only', () => {
+      const resolved = resolveWorkloadSecrets(
+        OWN,
+        ['OWN_NAME', 'GROUP_NAME', 'SHARED_NAME', 'EMPTY_NAME', 'ABSENT_NAME'],
+        {
+          entries: [
+            row(OWN, 'OWN_NAME', 'own-value'),
+            row(GROUP, 'OWN_NAME', 'group-copy'),
+            row(GROUP, 'GROUP_NAME', 'group-value'),
+            row(`${GROUP}/nested`, 'SHARED_NAME', 'nested-value'),
+            row('/workloads/kwfx', 'GROUP_NAME', 'sibling-value'),
+            row(GROUP, 'EMPTY_NAME', ''),
+          ],
+          refused: [],
+        },
+        {
+          entries: [
+            row('/shared', 'OWN_NAME', 'shared-copy'),
+            row('/shared', 'GROUP_NAME', 'shared-copy'),
+            row('/shared', 'SHARED_NAME', 'shared-value'),
+          ],
+          refused: [],
+        },
+        undefined,
+        undefined,
+        undefined,
+        GROUP
+      );
+      expect(resolved).toEqual({
+        secrets: {
+          OWN_NAME: { value: 'own-value', version: 1, id: `${OWN}/OWN_NAME`, source: 'own' },
+          GROUP_NAME: {
+            value: 'group-value',
+            version: 1,
+            id: `${GROUP}/GROUP_NAME`,
+            source: 'group',
+          },
+          SHARED_NAME: {
+            value: 'shared-value',
+            version: 1,
+            id: '/shared/SHARED_NAME',
+            source: 'shared',
+          },
+          EMPTY_NAME: { value: '', version: 1, id: `${GROUP}/EMPTY_NAME`, source: 'group' },
+        },
+        missing: ['ABSENT_NAME'],
+      });
+    });
+
+    it('never falls through a refused own row, and a refused or reference group row yields to /shared', () => {
+      const resolved = resolveWorkloadSecrets(
+        OWN,
+        ['OWN_REFUSED', 'GROUP_REFUSED', 'GROUP_REF'],
+        {
+          entries: [
+            row(GROUP, 'GROUP_REF', 'retained-value', { sharedTarget: 'CANONICAL' }),
+            row(GROUP, 'GROUP_REFUSED', 'retained-value'),
+          ],
+          refused: [
+            { path: OWN, name: 'OWN_REFUSED', version: 1 },
+            { path: GROUP, name: 'GROUP_REFUSED', version: 1 },
+          ],
+          references: [{ path: GROUP, name: 'GROUP_REF', version: 1, target: 'CANONICAL' }],
+        },
+        {
+          entries: [
+            row('/shared', 'OWN_REFUSED', 'shared-value'),
+            row('/shared', 'GROUP_REFUSED', 'shared-value'),
+            row('/shared', 'GROUP_REF', 'shared-value'),
+          ],
+          refused: [],
+        },
+        undefined,
+        undefined,
+        undefined,
+        GROUP
+      );
+      expect(resolved.secrets).toEqual({
+        GROUP_REFUSED: {
+          value: 'shared-value',
+          version: 1,
+          id: '/shared/GROUP_REFUSED',
+          source: 'shared',
+        },
+        GROUP_REF: {
+          value: 'shared-value',
+          version: 1,
+          id: '/shared/GROUP_REF',
+          source: 'shared',
+        },
+      });
+      expect(resolved.missing).toEqual(['OWN_REFUSED']);
+    });
+
+    it('serves neither fallback tier to a local-only or aliased name', () => {
+      const resolved = resolveWorkloadSecrets(
+        OWN,
+        ['LOCAL_NAME', 'ALIAS_NAME'],
+        {
+          entries: [
+            row(GROUP, 'LOCAL_NAME', 'group-value'),
+            row(GROUP, 'ALIAS_NAME', 'group-value'),
+          ],
+          refused: [],
+        },
+        {
+          entries: [
+            row('/shared', 'LOCAL_NAME', 'shared-value'),
+            row('/shared', 'ALIAS_NAME', 'shared-value'),
+            row('/shared', 'CANONICAL', 'canonical-value'),
+          ],
+          refused: [],
+        },
+        { ALIAS_NAME: 'CANONICAL' },
+        ['LOCAL_NAME'],
+        undefined,
+        GROUP
+      );
+      expect(resolved).toEqual({ secrets: {}, missing: ['LOCAL_NAME', 'ALIAS_NAME'] });
+    });
   });
 
   it.each([
@@ -2029,6 +2247,7 @@ describe('phase 2 C1 grants of the shipped policies', () => {
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
+    'internal-read-proxy:sentry.read': 'retired with the kwf-janitor-sentry workload',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
 
@@ -2177,17 +2396,9 @@ describe('Bouncer Watch credentials', () => {
       'ci-kilocode-landing-review-bot',
       'ci-kilocode-publish-version',
       'ci-kilocode-v2-port-tracker',
-      'kwf-dashboard',
-      'kwf-drain',
-      'kwf-drain-webhook',
-      'kwf-drain-work',
-      'kwf-janitor',
-      'kwf-janitor-exploit',
-      'kwf-janitor-parity',
-      'kwf-janitor-sentry',
-      'kwf-planner-task',
-      'kwf-review',
-      'kwf-review-work',
+      'kwf-fixer',
+      'kwf-publisher',
+      'kwf-scanner',
     ];
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex
@@ -2197,6 +2408,120 @@ describe('Bouncer Watch credentials', () => {
         .sort();
       expect(holders).toEqual(environment === 'production' ? productionHolders : []);
     }
+  });
+});
+
+describe('the shipped KWF security workload policies', () => {
+  const kwfReadonlyGrants = (permissions: Record<string, 'read'>) =>
+    ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'].map(repository => ({
+      grant: 'github-app-token',
+      installation: 'kwf-readonly',
+      repositories: [repository],
+      permissions,
+      maxPerHour: 30,
+    }));
+  const scannerGrants = kwfReadonlyGrants({ contents: 'read', pull_requests: 'read' });
+  const fixerGrants = kwfReadonlyGrants({
+    contents: 'read',
+    pull_requests: 'read',
+    checks: 'read',
+    statuses: 'read',
+  });
+
+  it.each([
+    [
+      'kwf-fixer',
+      '102614159542622075779',
+      ['uts:bot-token.mint'],
+      fixerGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-publisher',
+      '105242345012212103847',
+      ['uts:bot-token.mint'],
+      [],
+      ['KWF_GITHUB_PAT', 'KWF_GPG_SIGNING_KEY', 'KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-fixer-launcher',
+      '100757197578204354553',
+      [],
+      fixerGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+    [
+      'kwf-scanner',
+      '106644449633204944029',
+      ['uts:bot-token.mint'],
+      scannerGrants,
+      ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+    ],
+  ])(
+    'limits %s to its own production identity and grants',
+    (workload, subject, scopes, dynamic, secrets) => {
+      expect(policyIndex.get('production', workload)).toEqual({
+        workload,
+        environments: ['production'],
+        sharedFolder: '/workloads/kwf',
+        identity: {
+          kind: 'gcp-oidc',
+          serviceAccountEmail: `${workload}@kilocode.iam.gserviceaccount.com`,
+          subject,
+        },
+        secrets,
+        audiences: scopes.length === 0 ? [] : ['uts'],
+        scopes,
+        dynamic,
+        environmentGrants: {},
+      });
+      expect(policyIndex.get('development', workload)).toBeNull();
+    }
+  );
+
+  it('limits kwf-webhook to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'kwf-webhook')).toEqual({
+      workload: 'kwf-webhook',
+      environments: ['production'],
+      sharedFolder: undefined,
+      identity: {
+        kind: 'gcp-oidc',
+        serviceAccountEmail: 'kwf-webhook@kilocode.iam.gserviceaccount.com',
+        subject: '106228513654147855689',
+      },
+      secrets: ['KWF_GITHUB_WEBHOOK_SECRET'],
+      audiences: [],
+      scopes: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'kwf-webhook')).toBeNull();
+  });
+
+  it('limits ci-kwf-infra-drift to its own production identity and grants', () => {
+    expect(policyIndex.get('production', 'ci-kwf-infra-drift')).toEqual({
+      workload: 'ci-kwf-infra-drift',
+      environments: ['production'],
+      identity: {
+        kind: 'github-oidc',
+        repository: 'Kilo-Org/kilo-workflow',
+        repositoryId: '1318016543',
+        repositoryOwnerId: '201822503',
+        environment: 'production',
+        refs: ['refs/heads/main'],
+        jobWorkflowRefs: [
+          'Kilo-Org/kilo-workflow/.github/workflows/infra-drift.yml@refs/heads/main',
+        ],
+        directWorkflow: true,
+        events: ['schedule', 'workflow_dispatch'],
+      },
+      secrets: ['KWF_SLACK_ALERT_WEBHOOK_URL'],
+      audiences: [],
+      scopes: [],
+      dynamic: [],
+      environmentGrants: {},
+    });
+    expect(policyIndex.get('development', 'ci-kwf-infra-drift')).toBeNull();
   });
 });
 
@@ -2360,6 +2685,21 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
+  it('grants internal-read-proxy:sentry.read to no policy after the kwf-janitor-sentry retirement', () => {
+    const { audience, scope } = STS_INTERNAL_READ_PROXY_SENTRY_READ;
+    expect(STS_SCOPE_REGISTRY[audience].scopes).toContain(scope);
+    for (const environment of STS_ENVIRONMENTS) {
+      expect(
+        policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes(scope))
+          .map(policy => policy.workload)
+          .sort()
+      ).toEqual([]);
+    }
+    expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
+  });
+
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {
     const production = policyIndex.get('production', 'internal-read-proxy');
     expect(production?.identity).toEqual({ kind: 'worker-binding' });
@@ -2454,6 +2794,19 @@ scopes: ['gateway:models.read']
     loadPolicies({ 'app-one.yaml': source }, { scopeRegistry: REGISTRY });
   const expectEnvironmentThrow = (source: string, fragment: string) =>
     expect(() => load(source)).toThrow(fragment);
+
+  it('restricts an environment secret to its own folder only in that environment', () => {
+    const source = `${allEnvironments}${developmentGrants}`;
+    const index = load(`${source}    localOnlySecrets: [APP_ONE_EXTRA]
+`);
+    expect(index.get('development', 'app-one')?.localOnlySecrets).toEqual(['APP_ONE_EXTRA']);
+    expect(index.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
+    expectEnvironmentThrow(
+      `${source}    localOnlySecrets: [UNGRANTED_KEY]
+`,
+      'local-only secret UNGRANTED_KEY is not granted'
+    );
+  });
 
   it('adds a development grant where STS runs in development and nowhere else', async () => {
     const index = load(`${allEnvironments}${developmentGrants}`);

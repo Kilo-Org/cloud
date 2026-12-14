@@ -1,31 +1,38 @@
 import {
   INTERNAL_READ_PROXY_PATHS,
   InternalReadProxyAuditTargetSchema,
+  isAllowedSentryProjectSlug,
   SentryEventsGetRequestSchema,
   SentryIssuesEventsRequestSchema,
   SentryIssuesGetRequestSchema,
   SentryIssuesListRequestSchema,
   SentryProjectsListRequestSchema,
+  SentryReleasesGetRequestSchema,
   type InternalReadProxyOperation,
   type InternalReadProxySentryResult,
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
-import { redactSensitive } from '../upstream';
-import { connectSentry, SENTRY_ORG, type SentryResponseMetadata } from './client';
-import { Event, Issue, Project, projectIssues } from './project';
+import { redactSensitive, utf8ByteLength } from '../upstream';
+import {
+  connectSentry,
+  connectSentryArray,
+  SENTRY_FULL_UPSTREAM_MAX_BYTES,
+  SENTRY_ORG,
+  type SentryResponseMetadata,
+} from './client';
+import { createSentryProjections, type SentryIssueProjection } from './project';
 
 const ORGANIZATION = ['organizations', SENTRY_ORG];
-const Projects = z.array(Project);
-const Events = z.array(Event);
-const ShortIdLookup = z.object({ group: Issue }).transform(body => body.group);
 // Sentry project slugs also require a leading alphanumeric so `_foo`/`-foo` fall back to `org`.
 const SentryAuditTargetSchema = InternalReadProxyAuditTargetSchema.regex(/^[a-z0-9]/);
 
 // Even a syntactically valid slug or short ID can start with a credential prefix.
 function auditId(value: string): string {
-  if (/kilo_irp_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
+  if (/kilo_irp_|kilo_pat_|kilo_bot_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
+  // Email-shaped values (a release version may be one) must not land verbatim in the preview;
+  // semver/SHA release identifiers keep their shape via the shared real-domain rule.
   return redactSensitive(value);
 }
 
@@ -39,15 +46,25 @@ type AuditFields = {
   query?: string;
   statsPeriod?: string;
   limit?: number;
+  environment?: string;
+  start?: string;
+  end?: string;
+  full?: boolean;
+  version?: string;
 };
 
 async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields) {
-  const { project, issueId, shortId, eventId, query } = body;
+  const { project, issueId, shortId, eventId, query, environment, start, end, full, version } =
+    body;
   const preview: string[] = [operation];
   if (project !== undefined) preview.push(`project=${auditId(project)}`);
   if (issueId !== undefined) preview.push(`issueId=${auditId(issueId)}`);
   if (shortId !== undefined) preview.push(`shortId=${auditId(shortId)}`);
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
+  if (environment !== undefined) preview.push(`environment=${auditId(environment)}`);
+  // Caller-supplied release strings are never recorded raw in the preview (a release-shaped
+  // PAT/bot key must not reach audit text); the request hash still binds the exact value.
+  if (version !== undefined) preview.push('version=?');
   if (query !== undefined) preview.push('query=?');
   const request = JSON.stringify({
     operation,
@@ -60,19 +77,20 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     limit: body.limit,
     query,
     hasQuery: Boolean(query),
+    environment,
+    start,
+    end,
+    full,
+    version,
   });
   const target =
     project === undefined ? undefined : SentryAuditTargetSchema.safeParse(auditId(project)).data;
   return {
     requestSha256: await sha256Hex(request),
-    requestLength: new TextEncoder().encode(request).byteLength,
+    requestLength: utf8ByteLength(request),
     requestPreview: preview.join(' '),
     target: target ?? 'org',
   };
-}
-
-function pageMetadata(metadata: SentryResponseMetadata, rowCount: number) {
-  return { ...metadata, rowCount };
 }
 
 export function sentryRoutes(
@@ -93,7 +111,7 @@ export function sentryRoutes(
     });
 
   const issueResult = (
-    issue: z.infer<typeof Issue>,
+    issue: SentryIssueProjection,
     { status, durationMs }: SentryResponseMetadata
   ): Extract<InternalReadProxySentryResult, { status: 'ok'; issue: unknown }> => ({
     status,
@@ -101,73 +119,134 @@ export function sentryRoutes(
     issue,
   });
 
+  const acceptAllowedIssue = (issue: SentryIssueProjection): boolean =>
+    issue.project !== undefined && isAllowedSentryProjectSlug(issue.project.slug);
+  const allowedProjectFilter = (raw: unknown): boolean =>
+    raw !== null &&
+    typeof raw === 'object' &&
+    'slug' in raw &&
+    typeof raw.slug === 'string' &&
+    isAllowedSentryProjectSlug(raw.slug);
+
   return [
     [
       INTERNAL_READ_PROXY_PATHS.sentryProjectsList,
-      route('projects.list', SentryProjectsListRequestSchema, (env, deps, body, waitUntil) =>
-        connectSentry(
+      route('projects.list', SentryProjectsListRequestSchema, (env, deps, body, waitUntil) => {
+        const projections = createSentryProjections();
+        return connectSentryArray(
           env,
           deps,
           waitUntil,
-          { segments: [...ORGANIZATION, 'projects'], query: body },
-          Projects,
-          (projects, metadata) => ({ ...pageMetadata(metadata, projects.length), projects })
-        )
-      ),
+          {
+            segments: [...ORGANIZATION, 'projects'],
+            query: { ...body, collapse: ['latestDeploys', 'unusedFeatures'] },
+          },
+          projections.Project,
+          'projects',
+          { filter: allowedProjectFilter }
+        );
+      }),
     ],
     [
       INTERNAL_READ_PROXY_PATHS.sentryIssuesList,
-      route('issues.list', SentryIssuesListRequestSchema, (env, deps, body, waitUntil) =>
-        connectSentry(
+      route('issues.list', SentryIssuesListRequestSchema, (env, deps, body, waitUntil) => {
+        const projections = createSentryProjections();
+        return connectSentryArray(
           env,
           deps,
           waitUntil,
           // Organization issue search accepts project slugs and uses `limit`, not `per_page`.
-          { segments: [...ORGANIZATION, 'issues'], query: body },
-          projectIssues(body.project),
-          (issues, metadata) => ({ ...pageMetadata(metadata, issues.length), issues })
-        )
-      ),
+          {
+            segments: [...ORGANIZATION, 'issues'],
+            query: { ...body, collapse: ['unhandled'] },
+          },
+          projections.Issue,
+          'issues',
+          { filter: projections.issueProjectFilter(body.project) }
+        );
+      }),
     ],
     [
       INTERNAL_READ_PROXY_PATHS.sentryIssuesGet,
-      route('issue.get', SentryIssuesGetRequestSchema, (env, deps, body, waitUntil) =>
-        'shortId' in body
+      route('issue.get', SentryIssuesGetRequestSchema, (env, deps, body, waitUntil) => {
+        const projections = createSentryProjections();
+        return 'shortId' in body
           ? connectSentry(
               env,
               deps,
               waitUntil,
               { segments: [...ORGANIZATION, 'shortids', body.shortId] },
-              ShortIdLookup,
-              issueResult
+              z.object({ group: projections.Issue }).transform(response => response.group),
+              issueResult,
+              undefined,
+              { accept: acceptAllowedIssue }
             )
           : connectSentry(
               env,
               deps,
               waitUntil,
-              { segments: [...ORGANIZATION, 'issues', body.issueId] },
-              Issue,
-              issueResult
-            )
-      ),
+              {
+                segments: [...ORGANIZATION, 'issues', body.issueId],
+                query: { collapse: ['release', 'tags', 'stats'] },
+              },
+              projections.Issue,
+              issueResult,
+              undefined,
+              { accept: acceptAllowedIssue }
+            );
+      }),
     ],
     [
       INTERNAL_READ_PROXY_PATHS.sentryIssuesEvents,
       route(
         'issue.events',
         SentryIssuesEventsRequestSchema,
-        (env, deps, { issueId, cursor, limit }, waitUntil) =>
-          connectSentry(
+        async (env, deps, { issueId, cursor, limit, environment, start, end, full }, waitUntil) => {
+          const projections = createSentryProjections();
+          // Events carry no project slug, so resolve the issue first and disclose its events
+          // only when the issue's own project is server-allowlisted.
+          const issueExecutor = await connectSentry(
+            env,
+            deps,
+            waitUntil,
+            {
+              segments: [...ORGANIZATION, 'issues', issueId],
+              query: { collapse: ['release', 'tags', 'stats'] },
+            },
+            projections.Issue,
+            issueResult,
+            undefined,
+            { accept: acceptAllowedIssue }
+          );
+          if (typeof issueExecutor !== 'function') return issueExecutor;
+          const eventsExecutor = await connectSentryArray(
             env,
             deps,
             waitUntil,
             {
               segments: [...ORGANIZATION, 'issues', issueId, 'events'],
-              query: { cursor, per_page: limit },
+              query: {
+                cursor,
+                per_page: limit,
+                environment,
+                start,
+                end,
+                full: full ? 'true' : undefined,
+              },
             },
-            Events,
-            (events, metadata) => ({ ...pageMetadata(metadata, events.length), events })
-          )
+            projections.Event,
+            'events',
+            {
+              maxUpstreamBytes: full === true ? SENTRY_FULL_UPSTREAM_MAX_BYTES : undefined,
+            }
+          );
+          if (typeof eventsExecutor !== 'function') return eventsExecutor;
+          return async ({ hardDeadlineMs }) => {
+            const issueOutput = await issueExecutor({ hardDeadlineMs });
+            if (issueOutput.status !== 'ok') return issueOutput;
+            return await eventsExecutor({ hardDeadlineMs });
+          };
+        }
       ),
     ],
     [
@@ -175,16 +254,32 @@ export function sentryRoutes(
       route(
         'event.get',
         SentryEventsGetRequestSchema,
-        (env, deps, { project, eventId }, waitUntil) =>
-          connectSentry(
+        (env, deps, { project, eventId }, waitUntil) => {
+          const projections = createSentryProjections();
+          return connectSentry(
             env,
             deps,
             waitUntil,
             { segments: ['projects', SENTRY_ORG, project, 'events', eventId] },
-            Event,
+            projections.Event,
             (event, { status, durationMs }) => ({ status, durationMs, event })
-          )
+          );
+        }
       ),
+    ],
+    [
+      INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
+      route('release.get', SentryReleasesGetRequestSchema, (env, deps, body, waitUntil) => {
+        const projections = createSentryProjections();
+        return connectSentry(
+          env,
+          deps,
+          waitUntil,
+          { segments: [...ORGANIZATION, 'releases', body.version] },
+          projections.Release,
+          (release, { status, durationMs }) => ({ status, durationMs, release })
+        );
+      }),
     ],
   ];
 }

@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ClientGeoContext } from '@kilocode/worker-utils/client-geo';
 import type { TurnstileSettings } from '../providers/config';
@@ -97,16 +98,20 @@ export function turnstileCheck(
     if (clientIp !== null) body.set('remoteip', clientIp);
     let response: Response;
     try {
-      response = await fetcher(settings.verifyUrl, {
-        method: 'POST',
-        body,
-        signal: AbortSignal.timeout(TURNSTILE_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        fetcher,
+        settings.verifyUrl,
+        {
+          method: 'POST',
+          body,
+        },
+        TURNSTILE_TIMEOUT_MS
+      );
     } catch {
       return settle('retryable', 'unreachable', [], geo);
     }
     if (!response.ok) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => undefined);
       return settle('retryable', `status_${response.status}`, [], geo);
     }
     const answer = SiteverifySchema.safeParse(await response.json().catch(() => undefined));

@@ -27,8 +27,8 @@ import {
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import {
-  createWorkflowGrant,
-  readWorkflowAuthorizer,
+  admitWorkflowAuthorizer,
+  insertWorkflowGrant,
   revokeWorkflowGrant,
   type CreateWorkflowGrantResult,
   type WorkflowGrantInput,
@@ -297,9 +297,9 @@ export function workSources(
           : await orgMembershipOf(ports.orgs, webhookBot(input.orgId), input.orgId);
       return withIdentityStore(connectionString, context, store =>
         store.transaction(async tx => {
-          const live = await readWorkflowAuthorizer(tx, input.handleHash);
-          if (live === undefined) return { outcome: 'invalid_session' };
-          await lockSubject(tx, live.accountId);
+          const admission = await admitWorkflowAuthorizer(tx, input, authority);
+          if (admission.outcome !== 'admitted') return admission;
+          const { live } = admission;
           const { orgId, principal, source } = input;
           if (input.purpose === 'webhook-trigger') {
             const prefix =
@@ -335,19 +335,17 @@ export function workSources(
                 return { outcome: 'org_denied' };
             }
           }
-          const result = await createWorkflowGrant(tx, input, true, authority);
-          if (result.outcome === 'created') {
-            await tx.insert(sources).values({
-              grantId: result.grantId,
-              environment: input.environment,
-              kind: source,
-              audience: input.subjectAudience,
-              target: input.target,
-              principal,
-              ssoConnectionId: live.ssoConnectionId,
-              ssoOrganizationId: live.ssoOrganizationId,
-            });
-          }
+          const result = await insertWorkflowGrant(tx, input, live, true);
+          await tx.insert(sources).values({
+            grantId: result.grantId,
+            environment: input.environment,
+            kind: source,
+            audience: input.subjectAudience,
+            target: input.target,
+            principal,
+            ssoConnectionId: live.ssoConnectionId,
+            ssoOrganizationId: live.ssoOrganizationId,
+          });
           return result;
         })
       );

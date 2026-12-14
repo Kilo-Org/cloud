@@ -129,11 +129,31 @@ const Unavailable = z.strictObject({
 });
 
 /**
+ * The most list text one `FeedReads` answer carries: the same 16 MiB bound the HTTPS feed reads
+ * a list body under (`LIST_BODY_LIMIT` below), applied to the list's characters. A list a head
+ * covers is a few megabytes at the entry cap, so the bound leaves headroom and still stops an
+ * answer from handing one isolate more than a list body may hold.
+ */
+export const FEED_READS_LIST_MAX_LENGTH = 16 * 1024 * 1024;
+
+/**
+ * The most list text one combined `head({ list: true })` answer carries inline: the same
+ * 512 KiB bound the feed Worker's isolate holds a list under (`HTTPS_MAX_HELD_LIST_BYTES` in
+ * `services/uts-feed`), applied to UTF-8 bytes. The wire schema keeps the larger
+ * `FEED_READS_LIST_MAX_LENGTH` bound so accepting lists stays compatible; a feed object omits
+ * `list` above this cap instead of sending a list the caller would only drop.
+ */
+export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
+
+/**
  * What one feed object answers through `FeedReads`: its current head with the list hash it
  * covers and its signing time (NumericDate seconds); `unavailable` while the object holds no
  * fresh backfill (it never signs a list it cannot vouch for) or its call failed; `misconfigured`
  * when the object refused to load under its name or jurisdiction; `refused` when the binding's
- * `props.caller` is not the feed Worker of the mint Worker's own environment.
+ * `props.caller` is not the feed Worker's own environment. The `ok` answer carries the list text
+ * itself only when the caller asked for it (`FeedHeadOptions`): an older feed Worker never
+ * asks, so an older mint Worker never sends a field its strict schema would refuse, and a newer
+ * caller against an older mint Worker simply gets no `list` and reads the list separately.
  */
 export const FeedReadsHeadSchema = z.discriminatedUnion('status', [
   z.strictObject({
@@ -141,12 +161,21 @@ export const FeedReadsHeadSchema = z.discriminatedUnion('status', [
     head: z.string().min(1),
     listHash: FeedListHashSchema,
     issuedAt: z.number().int().nonnegative(),
+    list: z.string().min(1).max(FEED_READS_LIST_MAX_LENGTH).optional(),
   }),
   z.strictObject({ status: z.literal('unavailable') }),
   z.strictObject({ status: z.literal('misconfigured') }),
   Refused,
 ]);
 export type FeedReadsHead = z.infer<typeof FeedReadsHeadSchema>;
+
+/**
+ * The options of one `FeedReads.head` read: `list: true` asks the feed object for the exact
+ * list its returned head covers (`head.list_hash`) in the same call, so a cold bootstrap skips
+ * the second round trip. Absent or false, the answer is the head alone, as every earlier
+ * release sends and accepts.
+ */
+export type FeedHeadOptions = { list?: boolean };
 
 /** The list text of one of the object's recent lists, by hash, or `not_found`. */
 export const FeedReadsListSchema = z.discriminatedUnion('status', [
@@ -160,15 +189,33 @@ export type FeedReadsList = z.infer<typeof FeedReadsListSchema>;
 
 /** The `FeedReads` entrypoint as the feed Worker's binding exposes it; results are validated. */
 export type FeedReadsBinding = {
-  head(feed: number): Promise<unknown>;
+  head(feed: number, options?: FeedHeadOptions): Promise<unknown>;
   list(feed: number, listHash: string): Promise<unknown>;
 };
 
+/**
+ * The `ok` head answer carries the list the head covers only when the caller asked for it
+ * (`FeedReaderHeadOptions.heldListHash` differs from the head's hash) and the feed Worker
+ * already holds its verified bytes locally. An older feed Worker never sends it, and a newer
+ * feed Worker sends it only to a caller that asked, so a caller of an earlier release that
+ * parses this answer strictly never sees a field it does not know.
+ */
 export const FeedReaderHeadSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('ok'), head: z.string().min(1) }),
+  z.strictObject({
+    status: z.literal('ok'),
+    head: z.string().min(1),
+    list: Bytes.optional(),
+  }),
   Unavailable,
   Refused,
 ]);
+
+/**
+ * The options of one `FeedReader.head` read: `heldListHash` is the list hash of the list the
+ * caller already holds verified, so the answer can carry the changed list inline when it
+ * differs. Absent, the answer is the head alone, as every earlier release sends and accepts.
+ */
+export type FeedReaderHeadOptions = { heldListHash?: string };
 export const FeedReaderListSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ok'), list: Bytes }),
   z.strictObject({ status: z.literal('not_found') }),
@@ -222,6 +269,12 @@ export const WidgetGrantRevocationsSchema = z.discriminatedUnion('status', [
 ]);
 export type WidgetGrantRevocations = z.infer<typeof WidgetGrantRevocationsSchema>;
 
+/** The sids one widget-grant status read accepts: 1 to 200 grant ids. */
+export const WidgetGrantStatusSidsSchema = z.array(z.uuid()).min(1).max(200);
+
+/** The options of one widget-grant status read: `held` only when the caller asks for held grants. */
+export const WidgetGrantStatusOptionsSchema = z.object({ held: z.boolean().optional() });
+
 /** The `WidgetGrantReads` entrypoint as the feed Worker's binding exposes it. */
 export type WidgetGrantReadsBinding = {
   status(sids: readonly string[], options?: { held?: boolean }): Promise<unknown>;
@@ -229,7 +282,7 @@ export type WidgetGrantReadsBinding = {
 
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */
 export type FeedReaderBinding = {
-  head(): Promise<unknown>;
+  head(options?: FeedReaderHeadOptions): Promise<unknown>;
   list(listHash: string): Promise<unknown>;
   /**
    * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
@@ -265,9 +318,21 @@ export type JwksSourcePort = (signal: AbortSignal) => Promise<{
 /**
  * `@kilocode/verify`'s `RevocationFeedSource`, declared here with the same shape so UTS can
  * implement it without depending on the library. Any rejection is a failed fetch.
+ *
+ * One `RevocationFeedSourcePort.head` answer: the compact JWS head alone, as every earlier
+ * source answers, or the head with the list it covers beside it when the source holds that
+ * list locally and the caller's held hash differs from the head's. The library verifies the
+ * head first and the inline list against the head's hash exactly as a fetched list.
  */
+export type RevocationFeedHeadAnswerPort =
+  | string
+  | { head: string; list?: Uint8Array<ArrayBuffer> };
+
 export type RevocationFeedSourcePort = {
+  /** The head alone, as every earlier source answers it. */
   head(signal: AbortSignal): Promise<string>;
+  /** The head, with the changed list beside it when this source holds it locally. */
+  head(signal: AbortSignal, heldListHash?: string): Promise<RevocationFeedHeadAnswerPort>;
   list(listHash: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
 };
 
@@ -302,23 +367,79 @@ const DISPOSE = typeof runtimeDispose === 'symbol' ? runtimeDispose : undefined;
  * result that is not an object carries none, nor does any result where the runtime has no
  * `Symbol.dispose`.
  */
-function disposeResult(result: unknown): void {
+export function disposeRpcResult(result: unknown): void {
   if (DISPOSE === undefined || typeof result !== 'object' || result === null) return;
-  const dispose: unknown = Reflect.get(result, DISPOSE);
-  if (typeof dispose === 'function') dispose.call(result);
+  try {
+    const dispose: unknown = Reflect.get(result, DISPOSE);
+    if (typeof dispose !== 'function') return;
+    dispose.call(result);
+  } catch {
+    // Never mask a callback outcome or turn a late-result disposal into an unhandled rejection.
+  }
+}
+
+/**
+ * Runs a synchronous `use(result)` and disposes `result` in a `finally` block, whether `use`
+ * returns or throws. `use` must copy or parse plain data synchronously; disposal runs as soon as
+ * `use` returns, so never pass an async callback.
+ */
+export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
+  try {
+    return use(result);
+  } finally {
+    disposeRpcResult(result);
+  }
+}
+
+/** Shallow-copies and disposes an RPC object result. No-value methods return `void`. */
+export function plainRpcCopy<T extends object | null | void>(result: T): T {
+  return result === null || result === undefined
+    ? result
+    : withRpcResult(result, () => ({ ...result }));
+}
+
+export async function plainRpcResult<P extends PromiseLike<object | null | void>>(
+  pending: P
+): Promise<Awaited<P>> {
+  return plainRpcCopy(await pending);
+}
+
+/**
+ * The structural shape of a schema `rpcCall` can validate an RPC answer with: a Zod schema
+ * satisfies it, and so does any hand-written `safeParse`, which lets a consumer with no `zod`
+ * dependency of its own still race and validate its binding calls through this module.
+ */
+export type SafeParseSchema<T> = {
+  safeParse(input: unknown): { success: true; data: T } | { success: false; error?: unknown };
+};
+
+/**
+ * An RPC answer did not match the schema it was validated against. `cause` is the schema's own
+ * failure (a ZodError for a Zod schema); the answer was still disposed exactly once.
+ */
+export class RpcInvalidAnswerError extends Error {
+  constructor(cause?: unknown) {
+    super(
+      'the RPC answer did not match the expected schema',
+      cause === undefined ? undefined : { cause }
+    );
+    this.name = 'RpcInvalidAnswerError';
+  }
 }
 
 /**
  * The validated result of one RPC call, or a rejection when `signal` aborts first. The parse
  * copies the result, which is then disposed exactly once: an arrived result in the `finally`
  * below, a result the abort left behind when it lands. Only the abort outcome attaches that late
- * disposer, so a result the schema refuses is never disposed twice.
+ * disposer, so a result the schema refuses is never disposed twice. An answer the schema refuses
+ * rejects with `RpcInvalidAnswerError` (its `cause` is the schema's failure), never a raw parse
+ * error, so a caller can tell a contract breach from a failed call by class alone.
  */
-async function rpcCall<Schema extends z.ZodType>(
+async function rpcCallWithSchema<T>(
   call: () => Promise<unknown>,
-  schema: Schema,
+  schema: SafeParseSchema<T>,
   signal: AbortSignal
-): Promise<z.output<Schema>> {
+): Promise<T> {
   signal.throwIfAborted();
   // A call that throws synchronously rejects like one whose promise rejects.
   const pending = new Promise<unknown>(resolve => resolve(call()));
@@ -329,16 +450,56 @@ async function rpcCall<Schema extends z.ZodType>(
   try {
     const result = await Promise.race([pending, aborted.promise]);
     held = true;
-    try {
-      return schema.parse(result);
-    } finally {
-      disposeResult(result);
-    }
+    return withRpcResult(result, raw => {
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) throw new RpcInvalidAnswerError(parsed.error);
+      return parsed.data;
+    });
   } catch (error) {
-    if (!held) void pending.then(disposeResult, () => undefined);
+    if (!held) void pending.then(disposeRpcResult, () => undefined);
     throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function rpcCall<Schema extends z.ZodType>(
+  call: () => Promise<unknown>,
+  schema: Schema,
+  signal: AbortSignal
+): Promise<z.output<Schema>> {
+  return rpcCallWithSchema<z.output<Schema>>(call, schema, signal);
+}
+
+/** The outcome of `raceRpcCall`: the validated answer, or why none arrived in time. */
+export type RaceRpcResult<T> =
+  | { status: 'ok'; data: T }
+  | { status: 'failed'; error: unknown }
+  | { status: 'timed_out' }
+  | { status: 'invalid'; error: unknown };
+
+/**
+ * One RPC call raced against `timeoutMs` on an `AbortController` the caller cannot touch, so a
+ * fake-timer test drives it with `setTimeout` alone. The answer is validated and disposed exactly
+ * once on every outcome; a result that lands after the timeout is only disposed. A schema refusal
+ * answers `invalid` (with the schema's failure beside it), a rejection answers `failed`, and the
+ * timer answering first answers `timed_out`.
+ */
+export async function raceRpcCall<T>(
+  call: () => Promise<unknown>,
+  schema: SafeParseSchema<T>,
+  timeoutMs: number
+): Promise<RaceRpcResult<T>> {
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return { status: 'ok', data: await rpcCallWithSchema(call, schema, controller.signal) };
+  } catch (error) {
+    if (controller.signal.aborted) return { status: 'timed_out' };
+    if (error instanceof RpcInvalidAnswerError) return { status: 'invalid', error: error.cause };
+    return { status: 'failed', error };
+  } finally {
+    clearTimeout(handle);
   }
 }
 
@@ -363,13 +524,28 @@ export function feedReaderSources(
 ): UtsFeedSources & { jwks: JwksSourcePort } {
   const cached = readerSources.get(binding);
   if (cached !== undefined) return cached;
+  async function head(signal: AbortSignal): Promise<string>;
+  async function head(
+    signal: AbortSignal,
+    heldListHash?: string
+  ): Promise<RevocationFeedHeadAnswerPort>;
+  async function head(signal: AbortSignal, heldListHash?: string) {
+    // Ask for the changed list inline only when the caller holds a list: a feed Worker of
+    // an earlier release ignores the argument and answers head-only, which the schema
+    // above accepts exactly as before. Unasked, the answer is the legacy head string.
+    const read = await rpcCall(
+      () => (heldListHash === undefined ? binding.head() : binding.head({ heldListHash })),
+      FeedReaderHeadSchema,
+      signal
+    );
+    if (read.status !== 'ok') throw new Error(`feed head ${read.status}`);
+    return read.list === undefined || read.list.byteLength > FEED_INLINE_LIST_MAX_BYTES
+      ? read.head
+      : { head: read.head, list: copyBytes(read.list) };
+  }
   const sources: UtsFeedSources & { jwks: JwksSourcePort } = {
     feed: {
-      async head(signal) {
-        const read = await rpcCall(() => binding.head(), FeedReaderHeadSchema, signal);
-        if (read.status !== 'ok') throw new Error(`feed head ${read.status}`);
-        return read.head;
-      },
+      head,
       async list(listHash, signal) {
         const read = await rpcCall(() => binding.list(listHash), FeedReaderListSchema, signal);
         if (read.status !== 'ok') throw new Error(`feed list ${read.status}`);
@@ -468,7 +644,8 @@ async function okResponse(
  * base64url beside the key set), so these leave headroom and still bound an isolate's memory.
  */
 const HEAD_BODY_LIMIT = 16 * 1024;
-const LIST_BODY_LIMIT = 16 * 1024 * 1024;
+export const UTS_FEED_LIST_BODY_LIMIT = 16 * 1024 * 1024;
+const LIST_BODY_LIMIT = UTS_FEED_LIST_BODY_LIMIT;
 
 /**
  * The feed and bootstrap ports over HTTPS on the feed Worker's origin, for Vercel and Fly
@@ -544,16 +721,43 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
   };
 }
 
+const BASE64URL_TEXT_DECODER = new TextDecoder();
+const BASE64URL_ALPHABET = new TextEncoder().encode(
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+);
+
 /** Base64url without padding (RFC 4648 section 5), as the bootstrap body and list hashes use. */
 export function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  const len = bytes.length;
+  const full = len - (len % 3);
+  const rem = len - full;
+  const out = new Uint8Array((full / 3) * 4 + (rem === 0 ? 0 : rem + 1));
+  let o = 0;
+  for (let i = 0; i < full; i += 3) {
+    const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    out[o++] = BASE64URL_ALPHABET[n >>> 18] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n >>> 12) & 63] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n >>> 6) & 63] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[n & 63] ?? 0;
+  }
+  if (rem === 1) {
+    const n = bytes[full] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[n >>> 2] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n & 3) << 4] ?? 0;
+  } else if (rem === 2) {
+    const n = ((bytes[full] ?? 0) << 8) | (bytes[full + 1] ?? 0);
+    out[o++] = BASE64URL_ALPHABET[n >>> 10] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n >>> 4) & 63] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n & 15) << 2] ?? 0;
+  }
+  return BASE64URL_TEXT_DECODER.decode(out);
 }
 
 export function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
-  return Uint8Array.from(binary, char => char.charCodeAt(0));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 /** The list hash of `bytes`: the base64url SHA-256 the head carries as `list_hash`. */

@@ -13,6 +13,7 @@ import { createKiloHarness } from './kilo-harness.js';
 import { kilo2MessageSchema } from './kilo2-api.js';
 import { kilo2MessageActivity } from './kilo2-message-activity.js';
 import { nativeTurnError } from './kilo2-native-error.js';
+import { createKilo2EventFeed } from './kilo2-event-feed.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
 import { runtimeKey } from './prepare.js';
@@ -6879,4 +6880,119 @@ describe('native feed gaps', () => {
     h.manager.refreshActivity(DIRECTORY);
     expect(outcomeFrames(h.frames)).toMatchObject([{ status: 'failed', reason: 'no_outcome' }]);
   });
+});
+
+describe('native failure frames through the event feed', () => {
+  const ACCOUNT_QUOTA_MESSAGE = 'The usage limit for this account is reached. Try again later';
+  const GATEWAY_REFUSAL_BODY = JSON.stringify({
+    error: 'Rate limit exceeded',
+    error_type: 'rate_limit_exceeded',
+    account_quota: true,
+  });
+  const SHARED_PROVIDER_QUOTA_BODY = JSON.stringify({
+    error: { type: 'insufficient_quota', code: 'insufficient_quota' },
+  });
+
+  /**
+   * Drives one `session.execution.failed` frame through the real event feed and
+   * the turn manager. The native error is the only input: nothing here names the
+   * expected outcome reason.
+   */
+  async function outcomeForNativeFailure(error: Record<string, unknown>) {
+    const h = createHarness();
+    const received = Promise.withResolvers<void>();
+    const native = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === '/api/event')
+          return new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    `data: ${JSON.stringify({
+                      id: 'evt_failed',
+                      type: 'session.execution.failed',
+                      created: 3,
+                      data: { sessionID: KILO_SESSION, error },
+                      location: { directory: DIRECTORY },
+                    })}\n\n`
+                  )
+                );
+                controller.close();
+              },
+            }),
+            { headers: { 'content-type': 'text/event-stream' } }
+          );
+        if (path.endsWith('/message')) return Response.json({ data: [], cursor: { next: null } });
+        return Response.json({
+          data: {
+            id: KILO_SESSION,
+            location: { directory: DIRECTORY },
+            time: { created: 1, updated: 3 },
+          },
+        });
+      },
+    });
+    const feed = createKilo2EventFeed({
+      source: {
+        server: { url: native.url.origin },
+        directory: DIRECTORY,
+        nativeRuntimeId: 'rt',
+      },
+      signal: AbortSignal.timeout(5000),
+      onEvent(event) {
+        h.manager.observeKiloEvent(event);
+        if (event.type === 'session.turn.close') received.resolve();
+      },
+      onFailure() {},
+    });
+    try {
+      h.registerRoute(routeSpec());
+      h.manager.submit(SESSION_ID, promptPayload('m1'));
+      await settle();
+      await feed.open();
+      await Promise.race([
+        received.promise,
+        Bun.sleep(2000).then(() => {
+          throw new Error('native close event was not emitted');
+        }),
+      ]);
+      return outcomeFrames(h.frames);
+    } finally {
+      feed.close();
+      await native.stop(true);
+    }
+  }
+
+  it.each([
+    [
+      'the gateway account allowance body',
+      GATEWAY_REFUSAL_BODY,
+      'account_quota_exceeded',
+      ACCOUNT_QUOTA_MESSAGE,
+    ],
+    [
+      'the shared-provider quota body',
+      SHARED_PROVIDER_QUOTA_BODY,
+      'account_quota_exceeded',
+      ACCOUNT_QUOTA_MESSAGE,
+    ],
+    ['no quota evidence', undefined, 'rate_limited', 'Assistant request was rate limited'],
+  ] as const)(
+    'settles a native rate-limit failure with %s',
+    async (_label, body, assistantReason, reason) => {
+      const outcomes = await outcomeForNativeFailure({
+        type: 'provider.rate-limit',
+        message: 'Rate limited',
+        status: 429,
+        ...(body === undefined ? {} : { response: { body } }),
+      });
+
+      expect(outcomes).toMatchObject([
+        { status: 'failed', assistantReason, reason, lastMessageId: 'm1' },
+      ]);
+    }
+  );
 });

@@ -7,6 +7,7 @@ const XML_ENTITIES: Readonly<Record<string, string>> = {
 };
 
 function decodeXml(text: string): string {
+  if (!text.includes('&')) return text;
   return text.replace(/&([^&;]*);|&/g, (_match, entity: string | undefined) => {
     if (entity !== undefined) {
       const named = Object.hasOwn(XML_ENTITIES, entity) ? XML_ENTITIES[entity] : undefined;

@@ -12,15 +12,37 @@ import {
   type InternalReadProxyDbQueryResult,
 } from '@kilocode/sts-contracts';
 import pg from 'pg';
-import { normalizeSingleStatementSql } from './sql-sanitize';
+import { utf8ByteLength } from '../upstream';
+import { normalizeSingleStatementSql, type NormalizedSqlResult } from './sql-sanitize';
+
+declare module 'pg' {
+  // `pg` reads `queryMode` at runtime (`pg/lib/query.js`) to force unnamed Extended Query
+  // protocol without registering a named prepared statement on Hyperdrive.
+  interface QueryConfig<I> {
+    queryMode?: 'extended';
+  }
+}
 
 const CONNECT_TIMEOUT_MS = 5_000;
-const CURSOR_NAME = 'irp_cursor';
-const FETCH_BATCH_ROWS = 4;
-const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size -> FETCH 4 <= 1 MiB
-const MAX_SINGLE_FETCH_WIRE_BYTES = 1_572_864; // 1.5 MiB per-FETCH socket cap (leaves headroom above 4 x 256 KiB)
+const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
+// Cumulative server-side composite-text budget: >= 2× the 2 MB JSON cap so `jsonb`/array/quoted
+// composite text formatting (~1.6× larger than compact JSON) never under-delivers, while keeping
+// Worker memory strictly bounded (< 6 MiB) and letting exact JS JSON accounting decide truncation.
+const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES * 2 + 262_144;
+// Conservative wire-byte threshold below which a preceding prefix cannot possibly have reached
+// the 2 MB JSON cap even under worst-case 6× control-character escaping (`\u0001`) plus maximum
+// 256-column `columnsJson` metadata + envelope overhead (< 32 KiB).
+const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(
+  (INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES - 32_768) / 6
+);
+// Hard socket ceiling covering `MAX_QUERY_WIRE_BUDGET_BYTES` + 1 max row + worst-case DataRow
+// framing for 1,000 rows × (256 user + 4 internal columns) × 4-byte field headers + RowDescription.
+const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
 const MAX_EXPLAIN_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB EXPLAIN socket cap
 const ENCODER = new TextEncoder();
+const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>
+  i.toString(16).padStart(2, '0')
+);
 
 type PgStreamLike = {
   on?: (event: string, listener: (chunk: Uint8Array) => void) => void;
@@ -65,6 +87,9 @@ export function attachWireByteLimit(client: pg.Client, maxBytes: number): WireBy
     },
   };
 }
+
+/** Opaque handle returned by the platform `setTimeout` in this runtime. */
+type TimerHandle = ReturnType<typeof setTimeout>;
 
 type HardDeadlineHandle = {
   fired: () => boolean;
@@ -182,6 +207,8 @@ type ReadOnlyClientContext = {
   client: pg.Client;
   wireLimit: WireByteLimitHandle;
   remainingMs: () => number | null;
+  destroySocket: () => void;
+  runWithReadTimeout: <T>(work: () => Promise<T>) => Promise<T>;
 };
 
 /**
@@ -197,17 +224,56 @@ async function withReadOnlyClient<R>(options: {
   maxWireBytes: number;
   run: (context: ReadOnlyClientContext) => Promise<R>;
 }): Promise<R | DbErrorResult> {
+  // Deliberately no `query_timeout`: pg wraps `query.callback` when it is set, which makes
+  // RowDescription set `_accumulateRows` and retain every raw row. The server-side
+  // `statement_timeout` from the preamble, the hard transport deadline below, and (for the
+  // bounded SELECT) a per-statement deadline timer enforce the same read deadline instead.
   const client = new pg.Client({
     connectionString: options.connectionString,
     connectionTimeoutMillis: Math.min(CONNECT_TIMEOUT_MS, options.hardBudgetMs),
-    query_timeout: options.timeoutMs + 2_000,
   });
   let wireLimit: WireByteLimitHandle | null = null;
+  let inTransaction = false;
+  let socketDestroyed = false;
+  let readTimeoutFired = false;
+  const destroySocket = () => {
+    socketDestroyed = true;
+    if (!('connection' in client)) return;
+    const conn: unknown = client.connection;
+    if (conn === null || typeof conn !== 'object' || !('stream' in conn)) return;
+    const stream = conn.stream as PgStreamLike | undefined;
+    try {
+      stream?.destroy?.();
+    } catch {
+      // Ignore teardown errors; `client.end()` closes the client in `finally`.
+    }
+  };
   const hardDeadline = armHardTransportDeadline(client, options.hardBudgetMs);
   const deadlineMs = options.startedAt + options.timeoutMs;
   const remainingMs = (): number | null => {
     const remaining = deadlineMs - Date.now();
     return remaining > 0 ? remaining : null;
+  };
+  const runWithReadTimeout = async <T>(work: () => Promise<T>): Promise<T> => {
+    const budget = remainingMs();
+    if (budget === null) {
+      throw new Error('Query read timeout');
+    }
+    let readTimer: TimerHandle | undefined;
+    try {
+      return await Promise.race([
+        work(),
+        new Promise<never>((_, reject) => {
+          readTimer = setTimeout(() => {
+            readTimeoutFired = true;
+            destroySocket();
+            reject(new Error('Query read timeout'));
+          }, budget);
+        }),
+      ]);
+    } finally {
+      clearTimeout(readTimer);
+    }
   };
   try {
     await client.connect();
@@ -215,20 +281,55 @@ async function withReadOnlyClient<R>(options: {
     if (afterConnectMs === null) return { status: 'timeout' };
     wireLimit = attachWireByteLimit(client, options.maxWireBytes);
     // One simple-query exchange for the whole trusted preamble (was 4 sequential exchanges).
-    await client.query(
-      `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
+    await runWithReadTimeout(() =>
+      client.query(
+        `BEGIN TRANSACTION READ ONLY; SET LOCAL statement_timeout = '${Math.max(1, afterConnectMs)}ms'; SET LOCAL lock_timeout = '${INTERNAL_READ_PROXY_DB_LOCK_TIMEOUT_MS}ms'; SET LOCAL search_path = public; SET LOCAL standard_conforming_strings = on`
+      )
     );
+    inTransaction = true;
     if (remainingMs() === null) return { status: 'timeout' };
-    return await options.run({ client, wireLimit, remainingMs });
+    return await options.run({
+      client,
+      wireLimit,
+      remainingMs,
+      destroySocket,
+      runWithReadTimeout,
+    });
   } catch (error) {
     return pgErrorResult(error, {
-      hardDeadlineFired: hardDeadline.fired(),
+      hardDeadlineFired: hardDeadline.fired() || readTimeoutFired,
       wireTripped: wireLimit?.tripped() ?? false,
     });
   } finally {
-    // Skip ROLLBACK round-trip if past query timeout; closing the socket aborts the RO tx immediately.
-    if (!hardDeadline.fired() && Date.now() - options.startedAt < options.timeoutMs) {
-      await client.query('ROLLBACK').catch(() => undefined);
+    // Only issue ROLLBACK when the transaction actually opened and the transport is still
+    // usable and within budget; bound it with a short timer so cleanup can never hang.
+    const rollbackBudgetMs = remainingMs();
+    if (
+      inTransaction &&
+      !socketDestroyed &&
+      !hardDeadline.fired() &&
+      !(wireLimit?.tripped() ?? false) &&
+      rollbackBudgetMs !== null
+    ) {
+      let rollbackTimer: TimerHandle | undefined;
+      try {
+        await Promise.race([
+          client.query('ROLLBACK'),
+          new Promise<void>(resolve => {
+            rollbackTimer = setTimeout(
+              () => {
+                destroySocket();
+                resolve();
+              },
+              Math.min(rollbackBudgetMs, 1_000)
+            );
+          }),
+        ]);
+      } catch {
+        // Closing the socket below aborts the read-only transaction immediately.
+      } finally {
+        clearTimeout(rollbackTimer);
+      }
     }
     await client.end().catch(() => undefined);
     hardDeadline.disarm();
@@ -242,33 +343,43 @@ function serializeCell(value: unknown): unknown {
   if (value instanceof Uint8Array) {
     let hex = '\\x';
     for (let i = 0; i < value.length; i += 1) {
-      hex += value[i].toString(16).padStart(2, '0');
+      hex += HEX_TABLE[value[i]];
     }
     return hex;
   }
   return value;
 }
 
-/**
- * Executes a single read-only parameterized SQL query against the Hyperdrive read-replica pool:
- * - Single-statement + forbidden-function/locking pre-check + PostgreSQL extended-protocol Parse.
- * - Mandatory `BEGIN TRANSACTION READ ONLY`, `SET LOCAL statement_timeout`, `SET LOCAL lock_timeout`.
- * - Server-side per-row size guard (`pg_column_size(_irp_q) <= 2 MB`) prevents a single giant cell
- *   from exhausting Worker isolate memory before bytes leave PostgreSQL.
- * - Bounded 50-row cursor `FETCH` loop enforces the 1,000-row and 2 MB serialized response caps
- *   without buffering 1,001 unbounded rows at once.
- * - Always executes `ROLLBACK` and closes the client in `finally`.
- */
-export async function executeReadOnlyQuery(
+export type ExecuteQueryOptions = {
+  hardDeadlineMs?: number;
+  preNormalized?: NormalizedSqlResult;
+};
+
+type ExecutedDbQueryInternal = {
+  /**
+   * In encoded mode (`preEncodedBody` present) `result.rows` is intentionally empty and
+   * `result.rowCount` is authoritative; the rows live only in `preEncodedBody`. Callers must
+   * prefer `preEncodedBody` when present (the DB route does) and only fall back to
+   * `encodeRouteOutput(result)` for non-`ok` results, which carry no rows.
+   */
+  result: InternalReadProxyDbQueryResult;
+  /** Single-pass assembled JSON body when `status === 'ok'`; avoids re-stringifying all rows. */
+  preEncodedBody?: Uint8Array;
+};
+
+async function executeReadOnlyQueryInternal(
   connectionString: string,
   input: InternalReadProxyDbQueryRequest,
-  options: { hardDeadlineMs?: number } = {}
-): Promise<InternalReadProxyDbQueryResult> {
-  const normalized = normalizeSingleStatementSql(input.sql);
+  options: ExecuteQueryOptions,
+  assembleEncodedBody: boolean
+): Promise<ExecutedDbQueryInternal> {
+  const normalized = options.preNormalized ?? normalizeSingleStatementSql(input.sql);
   if (!normalized.ok) {
     return {
-      status: 'invalid_request',
-      message: normalized.message,
+      result: {
+        status: 'invalid_request',
+        message: normalized.message,
+      },
     };
   }
 
@@ -291,127 +402,274 @@ export async function executeReadOnlyQuery(
       ? Math.min(defaultHardBudgetMs, options.hardDeadlineMs - startedAt)
       : defaultHardBudgetMs;
   if (hardBudgetMs <= 1_000) {
-    return { status: 'timeout' };
+    return { result: { status: 'timeout' } };
   }
   const timeoutMs = Math.min(requestedTimeoutMs, Math.max(1_000, hardBudgetMs - 1_000));
 
-  return await withReadOnlyClient<InternalReadProxyDbQueryResult>({
+  const ran = await withReadOnlyClient<ExecutedDbQueryInternal>({
     connectionString,
     startedAt,
     timeoutMs,
     hardBudgetMs,
-    maxWireBytes: MAX_SINGLE_FETCH_WIRE_BYTES,
-    run: async ({ client, wireLimit, remainingMs }) => {
-      // Wrap user SELECT on its own line (so trailing `--` comments never swallow `) AS ...`) with
-      // a random unguessable alias (so a user column cannot shadow the whole-row reference) and
-      // measure serialized wire text length (`octet_length(alias::text)` covers bytea hex expansion).
+    maxWireBytes: MAX_QUERY_WIRE_BYTES_IN,
+    run: async ({ client, remainingMs, destroySocket }) => {
+      const deadlineBudgetMs = remainingMs();
+      if (deadlineBudgetMs === null) {
+        return { result: { status: 'timeout' } };
+      }
+      // Single-shot byte-budgeted SELECT using streaming WindowAgg (`ROWS UNBOUNDED PRECEDING`)
+      // plus 1-row `LEAD(1) OVER ()` lookahead over unnamed Extended Query protocol: replaces up
+      // to 251 sequential `FETCH 4` round-trips with 1 query while preserving the 256 KiB
+      // per-row guard, 2 MiB cumulative wire/JSON cap, 1,000-row cap, and oversized lookahead
+      // truncation semantics. Random unguessable aliases prevent shadowing by any user column.
       const randBytes = new Uint8Array(8);
       crypto.getRandomValues(randBytes);
-      const alias = `_irp_${[...randBytes].map(b => b.toString(16).padStart(2, '0')).join('')}`;
-      const guardedSql = `SELECT ${alias}.* FROM (\n${normalized.sql}\n) AS ${alias} WHERE CAST((CASE WHEN pg_catalog.octet_length(${alias}::text) > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN 'IRP_ROW_TOO_LARGE' ELSE '1' END) AS integer) = 1`;
+      let randHex = '';
+      for (let i = 0; i < randBytes.length; i += 1) randHex += HEX_TABLE[randBytes[i]];
+      const src = `_irp_s_${randHex}`;
+      const inner = `_irp_i_${randHex}`;
+      const sized = `_irp_z_${randHex}`;
+      const outer = `_irp_o_${randHex}`;
+      const rnCol = `_irp_rn_${randHex}`;
+      const lenCol = `_irp_ln_${randHex}`;
+      const cumCol = `_irp_cm_${randHex}`;
+      const moreCol = `_irp_mr_${randHex}`;
 
-      await client.query({
-        name: 'irp_declare_cursor',
-        text: `DECLARE ${CURSOR_NAME} NO SCROLL CURSOR FOR ${guardedSql}`,
-        values: [...(input.params ?? [])],
-      });
+      // `cumCol` tracks preceding wire bytes (`ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING`);
+      // any oversized row contributes `MAX_QUERY_WIRE_BUDGET_BYTES + 1` so every subsequent row
+      // exceeds the budget and stops immediately (guaranteeing a contiguous prefix with zero
+      // omitted middle rows).
+      const boundedSql =
+        `SELECT ${outer}.* FROM (` +
+        `SELECT ${sized}.*, ` +
+        `COALESCE(SUM(CASE WHEN ${sized}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN ${MAX_QUERY_WIRE_BUDGET_BYTES + 1} ELSE ${sized}.${lenCol} END) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS ${cumCol}, ` +
+        `(LEAD(1) OVER () IS NOT NULL) AS ${moreCol} ` +
+        `FROM (` +
+        `SELECT ${inner}.*, ` +
+        `ROW_NUMBER() OVER () AS ${rnCol}, ` +
+        `CASE WHEN ROW_NUMBER() OVER () <= ${maxRows} THEN pg_catalog.octet_length(${inner}::text) ELSE 0 END AS ${lenCol} ` +
+        `FROM (SELECT ${src}.* FROM (\n${normalized.sql}\n) AS ${src} LIMIT ${maxRows + 1}) AS ${inner}` +
+        `) AS ${sized}` +
+        `) AS ${outer} ` +
+        `WHERE ${outer}.${rnCol} <= ${maxRows} ` +
+        `AND ${outer}.${cumCol} <= ${MAX_QUERY_WIRE_BUDGET_BYTES} ` +
+        `AND CAST((CASE WHEN ${outer}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} ` +
+        `AND (${outer}.${rnCol} = 1 OR ${outer}.${cumCol} < ${MAX_WIRE_BEFORE_OVERSIZE_ABORT}) ` +
+        `THEN 'IRP_ROW_TOO_LARGE' WHEN ${outer}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN '0' ELSE '1' END) AS integer) = 1`;
 
+      // Stream rows via an event-only `pg.Query` `'row'` listener so `pg` never accumulates an
+      // intermediate raw-row array (`_accumulateRows = false`), wide `>256`-column projections
+      // abort on the first RowDescription before buffering rows or tripping the socket cap, and
+      // rows beyond the 2 MB JSON cap are discarded without suppressing later SQL errors.
+      let userFieldCount = 0;
       let columns: Array<{ name: string; dataTypeId: number }> | null = null;
-      const rows: unknown[][] = [];
-      let truncated = false;
+      let columnsJson = '[]';
       let approxBytes = 0;
+      const rows: unknown[][] = [];
+      const rowJsonParts: string[] | null = assembleEncodedBody ? [] : null;
+      let emittedRowCount = 0;
+      let truncated = false;
+      let lastRowHasMore = false;
+      let hitCap = false;
+      let earlyOutcome: ExecutedDbQueryInternal | null = null;
 
-      while (rows.length <= maxRows) {
-        const remainingBeforeSetMs = remainingMs();
-        if (remainingBeforeSetMs === null) {
-          return { status: 'timeout' };
-        }
-        // When we already collected `maxRows`, fetch 1 lookahead row separately so an oversized
-        // lookahead row sets `truncated: true` instead of aborting the valid prefix with 413.
-        const isLookaheadOnly = rows.length === maxRows;
-        const batchSize = isLookaheadOnly ? 1 : Math.min(FETCH_BATCH_ROWS, maxRows - rows.length);
-        // Reset the per-FETCH wire byte counter before each batch so multi-batch queries smoothly
-        // reach the 2 MiB JSON cap and return `ok` + `truncated: true` without aborting the prefix.
-        wireLimit.reset();
-
-        let fetched: pg.QueryArrayResult;
-        try {
-          // One exchange for SET LOCAL + FETCH (was two): halves round-trips per batch while the
-          // fresh remaining-time SET still bounds this FETCH, and the post-fetch deadline check
-          // below plus the wire cap keep exact timeout/size semantics.
-          const queryResult: unknown = await client.query({
-            text: `SET LOCAL statement_timeout = '${Math.max(1, remainingBeforeSetMs)}ms'; FETCH ${batchSize} FROM ${CURSOR_NAME}`,
-            rowMode: 'array',
-          });
-          // `pg` returns an array of results for multi-statement strings; the FETCH result is last.
-          fetched = (
-            Array.isArray(queryResult) ? queryResult[queryResult.length - 1] : queryResult
-          ) as pg.QueryArrayResult;
-        } catch (fetchErr) {
-          if (
-            isLookaheadOnly &&
-            (wireLimit.tripped() || mapPgError(fetchErr).status === 'response_too_large')
-          ) {
-            truncated = true;
-            break;
-          }
-          throw fetchErr;
-        }
-
-        if (remainingMs() === null) {
-          return { status: 'timeout' };
-        }
-
-        if (columns === null) {
-          if (fetched.fields.length > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
-            return {
+      const initColumns = (fields: readonly pg.FieldDef[]): boolean => {
+        if (columns !== null) return true;
+        userFieldCount = Math.max(0, fields.length - 4);
+        if (userFieldCount > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
+          earlyOutcome = {
+            result: {
               status: 'query_error',
               code: 'TOO_MANY_COLUMNS',
-              message: `Query returned ${fetched.fields.length} columns (max ${INTERNAL_READ_PROXY_DB_MAX_COLUMNS})`,
-            };
-          }
-          columns = fetched.fields.map((field: pg.FieldDef) => ({
-            name: field.name,
-            dataTypeId: field.dataTypeID,
-          }));
-          approxBytes = ENCODER.encode(JSON.stringify({ status: 'ok', columns })).byteLength + 128;
+              message: `Query returned ${userFieldCount} columns (max ${INTERNAL_READ_PROXY_DB_MAX_COLUMNS})`,
+            },
+          };
+          return false;
         }
-
-        if (fetched.rows.length === 0) break;
-        if (isLookaheadOnly) {
-          truncated = true;
-          break;
+        columns = new Array<{ name: string; dataTypeId: number }>(userFieldCount);
+        for (let i = 0; i < userFieldCount; i += 1) {
+          const field = fields[i];
+          columns[i] = { name: field.name, dataTypeId: field.dataTypeID };
         }
+        columnsJson = JSON.stringify(columns);
+        // Reserve 128 bytes for the fixed envelope keys and integer/boolean fields.
+        approxBytes = utf8ByteLength(columnsJson) + 128;
+        return true;
+      };
 
-        let hitCap = false;
-        for (const rawRow of fetched.rows) {
-          const serializedRow = (rawRow as unknown[]).map(serializeCell);
-          const rowBytes = ENCODER.encode(JSON.stringify(serializedRow)).byteLength + 1;
-          if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
-            if (rows.length === 0) {
-              return { status: 'response_too_large' };
-            }
-            truncated = true;
-            hitCap = true;
-            break;
+      const done = Promise.withResolvers<void>();
+      let settled = false;
+      let queryDeadlineFired = false;
+      const finishOk = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(queryDeadlineTimer);
+        done.resolve();
+      };
+      const finishErr = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(queryDeadlineTimer);
+        done.reject(err);
+      };
+      // Enforce the exact read deadline for this statement (the server-side
+      // `statement_timeout` from the preamble is the backstop): destroy the socket and
+      // settle as a timeout instead of pg's `query_timeout`, whose callback wrap would
+      // force raw-row accumulation.
+      const queryDeadlineTimer: TimerHandle = setTimeout(() => {
+        queryDeadlineFired = true;
+        destroySocket();
+        finishErr(new Error('Query read timeout'));
+      }, deadlineBudgetMs);
+      // Mark the response truncated once the JSON cap trips, then drain the already
+      // wire-budgeted statement without retaining further rows (`_accumulateRows` is false)
+      // so any genuine PostgreSQL error or `statement_timeout` arriving later still wins
+      // over truncation rather than reporting a false success.
+      const tripCap = () => {
+        truncated = true;
+        hitCap = true;
+      };
+      const queryConfig: pg.QueryArrayConfig<unknown[]> = {
+        text: boundedSql,
+        values: [...(input.params ?? [])],
+        rowMode: 'array',
+        queryMode: 'extended',
+      };
+      // Event-only `pg.Query`: no completion callback passed to `Query` and no client
+      // `query_timeout`, either of which installs `query.callback` before RowDescription
+      // and makes pg set `_accumulateRows`, retaining every raw row in `result.rows`
+      // despite the `'row'` listener. Settle our own promise from the events below,
+      // preserving the former callback's error/truncation precedence exactly.
+      const queryObj = new pg.Query<unknown[]>(queryConfig);
+      queryObj.on('error', err => {
+        if (earlyOutcome !== null) {
+          finishOk();
+          return;
+        }
+        if (queryDeadlineFired) {
+          finishErr(new Error('Query read timeout'));
+          return;
+        }
+        if (hitCap && emittedRowCount > 0 && mapPgError(err).status === 'response_too_large') {
+          finishOk();
+          return;
+        }
+        finishErr(err);
+      });
+      queryObj.on('end', endResult => {
+        if (settled) return;
+        if (earlyOutcome === null) {
+          initColumns(endResult.fields);
+        }
+        finishOk();
+      });
+      queryObj.on('row', (rawRow: unknown[], result?: pg.ResultBuilder<unknown[]>) => {
+        if (earlyOutcome !== null || hitCap) return;
+        if (result && !initColumns(result.fields)) {
+          destroySocket();
+          finishOk();
+          return;
+        }
+        // Defense-in-depth contiguity guard: never silently skip a missing middle row.
+        if (Number(rawRow[userFieldCount]) !== emittedRowCount + 1) {
+          tripCap();
+          return;
+        }
+        const hasMore = Boolean(rawRow[userFieldCount + 3]);
+        const serializedRow = new Array<unknown>(userFieldCount);
+        for (let c = 0; c < userFieldCount; c += 1) {
+          serializedRow[c] = serializeCell(rawRow[c]);
+        }
+        const rowJson = JSON.stringify(serializedRow);
+        const rowBytes = utf8ByteLength(rowJson) + 1;
+        if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+          if (emittedRowCount === 0) {
+            earlyOutcome = { result: { status: 'response_too_large' } };
+            destroySocket();
+            finishOk();
+            return;
           }
+          tripCap();
+          return;
+        }
+        emittedRowCount += 1;
+        if (rowJsonParts !== null) {
+          // Encoded mode: retain only the JSON fragment; `rows` stays empty so no
+          // duplicate serialized-row array is kept alongside `rowJsonParts`.
+          rowJsonParts.push(rowJson);
+        } else {
           rows.push(serializedRow);
-          approxBytes += rowBytes;
         }
+        approxBytes += rowBytes;
+        lastRowHasMore = hasMore;
+      });
+      client.query(queryObj);
+      await done.promise;
 
-        if (hitCap || fetched.rows.length < batchSize) break;
+      if (earlyOutcome !== null) {
+        return earlyOutcome;
       }
 
-      return {
+      if (remainingMs() === null) {
+        return { result: { status: 'timeout' } };
+      }
+
+      if (!hitCap && lastRowHasMore) {
+        truncated = true;
+      }
+
+      const finalColumns = columns ?? [];
+      const durationMs = Math.max(0, Date.now() - startedAt);
+      const result: InternalReadProxyDbQueryResult = {
         status: 'ok',
-        columns: columns ?? [],
+        columns: finalColumns,
         rows,
-        rowCount: rows.length,
+        rowCount: emittedRowCount,
         truncated,
-        durationMs: Math.max(0, Date.now() - startedAt),
+        durationMs,
       };
+      if (rowJsonParts !== null) {
+        const fullJson = `{"status":"ok","columns":${columnsJson},"rows":[${rowJsonParts.join(',')}],"rowCount":${emittedRowCount},"truncated":${truncated},"durationMs":${durationMs}}`;
+        const preEncodedBody = ENCODER.encode(fullJson);
+        if (preEncodedBody.byteLength > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
+          return { result: { status: 'response_too_large' } };
+        }
+        return { result, preEncodedBody };
+      }
+      return { result };
     },
   });
+
+  return 'result' in ran ? ran : { result: ran };
+}
+
+/**
+ * Executes a single read-only parameterized SQL query against the Hyperdrive read-replica pool:
+ * - Single-statement + forbidden-function/locking pre-check + unnamed PostgreSQL extended-protocol Parse.
+ * - Mandatory `BEGIN TRANSACTION READ ONLY`, `SET LOCAL statement_timeout`, `SET LOCAL lock_timeout`.
+ * - Server-side per-row size guard (`octet_length <= 256 KiB`) and streaming `WindowAgg` cumulative
+ *   wire-byte budget (`ROWS UNBOUNDED PRECEDING` + 1-row `LEAD` lookahead) return the bounded
+ *   prefix in a single round-trip while enforcing the 1,000-row and 2 MB response caps.
+ * - Always executes `ROLLBACK` and closes the client in `finally`.
+ */
+export async function executeReadOnlyQuery(
+  connectionString: string,
+  input: InternalReadProxyDbQueryRequest,
+  options: ExecuteQueryOptions = {}
+): Promise<InternalReadProxyDbQueryResult> {
+  return (await executeReadOnlyQueryInternal(connectionString, input, options, false)).result;
+}
+
+/**
+ * Same execution path as `executeReadOnlyQuery`, returning the single-pass encoded JSON body
+ * assembled directly from the per-row byte-accounting fragments (zero second stringify pass).
+ */
+export async function executeReadOnlyQueryEncoded(
+  connectionString: string,
+  input: InternalReadProxyDbQueryRequest,
+  options: ExecuteQueryOptions = {}
+): Promise<ExecutedDbQueryInternal> {
+  return await executeReadOnlyQueryInternal(connectionString, input, options, true);
 }
 
 /**
@@ -421,9 +679,9 @@ export async function executeReadOnlyQuery(
 export async function executeReadOnlyExplain(
   connectionString: string,
   input: InternalReadProxyDbExplainRequest,
-  options: { hardDeadlineMs?: number } = {}
+  options: ExecuteQueryOptions = {}
 ): Promise<InternalReadProxyDbExplainResult> {
-  const normalized = normalizeSingleStatementSql(input.sql);
+  const normalized = options.preNormalized ?? normalizeSingleStatementSql(input.sql);
   if (!normalized.ok) {
     return {
       status: 'invalid_request',
@@ -455,12 +713,14 @@ export async function executeReadOnlyExplain(
     timeoutMs,
     hardBudgetMs,
     maxWireBytes: MAX_EXPLAIN_WIRE_BYTES_IN,
-    run: async ({ client, remainingMs }) => {
-      const explained = await client.query<Record<string, unknown>>({
-        name: 'irp_explain_stmt',
-        text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
-        values: [...(input.params ?? [])],
-      });
+    run: async ({ client, remainingMs, runWithReadTimeout }) => {
+      const explained = await runWithReadTimeout(() =>
+        client.query<Record<string, unknown>>({
+          text: `EXPLAIN (FORMAT JSON) ${normalized.sql}`,
+          values: [...(input.params ?? [])],
+          queryMode: 'extended',
+        })
+      );
       if (remainingMs() === null) return { status: 'timeout' };
       const firstRow = explained.rows[0];
       const plan: unknown = firstRow === undefined ? null : (firstRow['QUERY PLAN'] ?? null);

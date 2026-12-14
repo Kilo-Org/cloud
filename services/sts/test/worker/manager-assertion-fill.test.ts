@@ -6,7 +6,7 @@ import type { SignerDO } from '../../src/dos/SignerDO';
 import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 afterEach(stubOfflineNetwork);
 
@@ -70,7 +70,9 @@ it('does not replay a manager assertion whose reply was lost', async () => {
       new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
         'o11y',
         'development',
-        {}
+        {},
+        null,
+        workerBindingDigest
       )
     )
   ).toEqual({
@@ -94,7 +96,9 @@ it('does not replay a manager assertion whose reply was lost', async () => {
       new BundleDO(state, { ...env, STS_REFRESHER_DO: refreshers }).getBundle(
         'o11y',
         'development',
-        {}
+        {},
+        null,
+        workerBindingDigest
       )
     )
   ).toMatchObject({

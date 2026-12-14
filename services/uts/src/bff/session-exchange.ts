@@ -5,26 +5,34 @@ import type { UtsDb } from '../db/client';
 import { accounts, authorizationCodes, browserSessions, stepUps } from '../db/schema';
 import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
+  originalConnectionLive,
 } from '../subjects/selected-sso';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
-import { acceptClientAssertion, byteaParameter, subjectNotRevoked } from './session-queries';
+import {
+  acceptClientAssertion,
+  browserSessionColumns,
+  byteaParameter,
+  subjectNotRevoked,
+  type BrowserSessionProjection,
+} from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
 
-export function currentHandleSession(row: typeof browserSessions.$inferSelect): WebSession {
-  const current = z
-    .object({
-      handleAuthTime: z.string(),
-      handleIssuedAt: z.string(),
-      handleAmr: z.array(z.string()).min(1),
-    })
-    .parse(row);
+/** The current handle's sign-in facts of a stored browser session, built once for the isolate. */
+const CurrentHandleSessionSchema = z.object({
+  handleAuthTime: z.string(),
+  handleIssuedAt: z.string(),
+  handleAmr: z.array(z.string()).min(1),
+});
+
+export function currentHandleSession(row: BrowserSessionProjection): WebSession {
+  const current = CurrentHandleSessionSchema.parse(row);
   return {
     sessionId: row.id,
     subject: row.accountId,
@@ -40,11 +48,7 @@ export function currentHandleSession(row: typeof browserSessions.$inferSelect): 
   };
 }
 
-async function tokenDetails(
-  row: typeof browserSessions.$inferSelect,
-  scopes: string[],
-  at: string
-) {
+async function tokenDetails(row: BrowserSessionProjection, scopes: string[], at: string) {
   const session = currentHandleSession(row);
   const mintTime = new Date(at);
   const tokenIds = scopes.map(() => crypto.randomUUID());
@@ -104,7 +108,8 @@ async function accountStanding(
 export async function exchangeWebCode(
   tx: UtsDb,
   input: WebCodeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<WebCodeResult> {
   const codeHash = byteaParameter(input.codeHash);
   const handleHash = byteaParameter(input.handleHash);
@@ -168,7 +173,7 @@ export async function exchangeWebCode(
   if (needsPerSessionMint(chosen.scopes, utsScopeEntry)) return { outcome: 'invalid_scope' };
   if (code.orgId !== null) {
     authorityForBoundRow(code.orgId, authority);
-    await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
+    await lockSelectedOrgAuthority(tx, code.accountId);
   }
   // A step-up that completed after this code was issued already moved the session's proof
   // forward. Exchanging the older code would mint a token from the stale proof, so the code is
@@ -178,7 +183,7 @@ export async function exchangeWebCode(
   // second `SELECT now()` is unnecessary.
   const [locked] = await tx
     .select({
-      session: browserSessions,
+      session: browserSessionColumns(browserSessions),
       at: sql<string>`now()::text`,
       handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
     })
@@ -206,6 +211,15 @@ export async function exchangeWebCode(
   if (!browserSessionSatisfiesOrgSso(authority, session)) {
     return { outcome: 'invalid_grant' };
   }
+  // The session's original WorkOS connection must still be live, whatever the code's
+  // organization policy: a disabled or rotated connection ends admissions from it.
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: session.ssoConnectionId,
+      organization: session.ssoOrganizationId,
+    })
+  )
+    return { outcome: 'invalid_grant' };
   if (!roleAllowsScopes(chosen.scopes, orgAuthorityRole(authority))) {
     return { outcome: 'invalid_scope' };
   }
@@ -252,7 +266,7 @@ export async function exchangeWebCode(
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })
       .where(eq(browserSessions.id, session.id))
-      .returning();
+      .returning(browserSessionColumns(browserSessions));
     live = updated;
   }
   const { attributes, minted } = await tokenDetails(live, chosen.scopes, locked.at);

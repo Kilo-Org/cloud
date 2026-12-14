@@ -1,7 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('./sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
+
+import { logControlDiagnostic } from './sandbox-control/diagnostics.js';
 import {
   bindWithinDeadline,
+  clearHostedRefusal,
   createHostedLeaseCoordinator,
+  readHostedRefusal,
+  recordHostedRefusal,
+  SESSION_SYNC_HOSTED_REFUSAL_KEY,
   uploadLeaseAction,
   uploadLeaseFromBind,
   uploadLeaseOwner,
@@ -12,6 +20,26 @@ import {
 const KEY = 'session_sync_hosted_lease';
 const W1 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1' };
 const W2 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-2' };
+
+beforeEach(() => {
+  vi.mocked(logControlDiagnostic).mockClear();
+});
+
+function refusalStorage() {
+  const values = new Map<string, unknown>();
+  return {
+    values,
+    storage: {
+      get: <T>(key: string) => values.get(key) as T | undefined,
+      put: (key: string, value: unknown) => {
+        values.set(key, value);
+      },
+      delete: (key: string) => {
+        values.delete(key);
+      },
+    },
+  };
+}
 
 function fixture(input?: {
   answer?: (call: {
@@ -156,6 +184,26 @@ describe('hosted lease coordinator', () => {
     expect(coordinator.readVerified(W1)).toEqual({ kind: 'none' });
     await coordinator.bind({ ...W1, incarnationSeq: 1 });
     expect(advances).toHaveLength(2);
+  });
+
+  it('records one terminal refusal with one identifier-free warning, and clears it on confirmation', () => {
+    const { values, storage } = refusalStorage();
+    recordHostedRefusal(storage, 'tenant_budget_exceeded');
+    recordHostedRefusal(storage, 'tenant_budget_exceeded');
+
+    expect(readHostedRefusal(storage)).toBe('tenant_budget_exceeded');
+    expect(logControlDiagnostic).toHaveBeenCalledOnce();
+    // The warning names the stable code only: no session, user, tenant or sandbox identifier.
+    expect(vi.mocked(logControlDiagnostic).mock.calls[0]).toEqual([
+      'session_hosted_storage_limit',
+      { reason: 'tenant_budget_exceeded' },
+      'warn',
+    ]);
+
+    // A confirmed hosted row drops the record, so later uploads attach its producer.
+    clearHostedRefusal(storage);
+    expect(values.has(SESSION_SYNC_HOSTED_REFUSAL_KEY)).toBe(false);
+    expect(readHostedRefusal(storage)).toBeUndefined();
   });
 
   it('discards an unreadable stored binding instead of trusting it', async () => {

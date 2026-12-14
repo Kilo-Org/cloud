@@ -95,7 +95,12 @@ export type GitForgeGrantCreation =
   | { kind: 'created'; grantId: string }
   /** The consenting subject is gone: final for the row, never retried for this subject. */
   | { kind: 'subject_revoked' }
-  | { kind: 'denied' }
+  /**
+   * `reason: 'subject_not_found'` names the one refusal that is not final: UTS answered 404
+   * because the subject is not imported there yet, so a bounded cooldown (not a retry every
+   * tick) is the caller's answer once the fenced retirement has run.
+   */
+  | { kind: 'denied'; reason?: 'subject_not_found' }
   | { kind: 'unavailable' };
 
 /**
@@ -149,7 +154,8 @@ export async function createGitForgeGrant(
  * grant's creation audit event with `source: server_migration`. `authorizedAt` is when the
  * connection's own credential was authorized, read from the credential the row still uses. A
  * refused subject is final for the row (`subject_revoked`), a refused organization or scope is
- * `denied`, and anything else is retryable (`unavailable`), so the next tick tries again.
+ * `denied`, a subject UTS does not know yet is `denied` with `reason: 'subject_not_found'`, and
+ * anything else is retryable (`unavailable`), so the next tick tries again.
  */
 export async function migrateGitForgeGrant(input: {
   userId: string;
@@ -194,9 +200,21 @@ export async function migrateGitForgeGrant(input: {
     // A final refusal for this row: the subject is gone, the organization refuses it, the
     // organization enforces SSO the backfill never satisfies, or the scopes are not git-forge.
     if (response.status === 400 || response.status === 403 || response.status === 404) {
-      return response.status === 403 && error === 'subject_revoked'
-        ? { kind: 'subject_revoked' }
-        : { kind: 'denied' };
+      if (response.status === 403 && error === 'subject_revoked') {
+        return { kind: 'subject_revoked' };
+      }
+      // A 404 naming `subject_not_found` with the hold-fenced absence header means UTS checked
+      // prepared authority holds and confirmed the subject is not active yet: keep it apart from
+      // a final refusal so the backfill can cool the row down instead of re-minting it on every
+      // tick. Legacy UTS responses without the header degrade to an ordinary denial.
+      if (
+        response.status === 404 &&
+        error === 'subject_not_found' &&
+        response.headers.get('x-kilo-subject-absent') === '1'
+      ) {
+        return { kind: 'denied', reason: 'subject_not_found' };
+      }
+      return { kind: 'denied' };
     }
     return { kind: 'unavailable' };
   }

@@ -70,7 +70,6 @@ export const AccessTokenHeaderSchema = z.looseObject({
   typ: z.literal(ACCESS_TOKEN_TYPE),
   kid: z.string().min(1),
 });
-export type AccessTokenHeader = z.infer<typeof AccessTokenHeaderSchema>;
 
 /** JWT NumericDate in whole seconds. */
 const NumericDateSchema = z.number().int().nonnegative();
@@ -142,7 +141,6 @@ export const ServiceTokenClaimsSchema = AccessTokenClaimsSchema.extend({
     });
   }
 });
-export type ServiceTokenClaims = z.infer<typeof ServiceTokenClaimsSchema>;
 
 /**
  * A token-signing public key: Ed25519 only. A key set may hold other keys (a verifier skips any
@@ -156,7 +154,6 @@ export const Ed25519PublicJwkSchema = z.looseObject({
   alg: z.literal(ACCESS_TOKEN_ALGORITHM).optional(),
   use: z.literal('sig').optional(),
 });
-export type Ed25519PublicJwk = z.infer<typeof Ed25519PublicJwkSchema>;
 
 const MintEntrySchema = z
   .strictObject({ audience: AudienceSchema, scope: ScopeSchema })

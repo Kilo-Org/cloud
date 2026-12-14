@@ -197,6 +197,8 @@ export type AttestedCode = {
   redirectUri: string;
   codeChallenge: string;
   dpopJkt: Uint8Array;
+  /** The connecting address, for the per-network Play decode budget; null without one. */
+  clientIp?: string | null;
 };
 
 /** `exchange`: run the exchange statement; otherwise the answer. */
@@ -404,7 +406,7 @@ async function runGate(
     // refunded, so a decode that fails or is refused still counts.
     if (
       proof.type === 'play_integrity' &&
-      !(await deps.store(store => store.reservePlayDecode(claim.accountId)))
+      !(await deps.store(store => store.reservePlayDecode(claim.accountId, code.clientIp ?? null)))
     ) {
       await release();
       console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
@@ -525,6 +527,9 @@ export async function attestEmailStart(input: {
     const verdict = await verifyProof(proof, null, target, deps);
     if (verdict.kind === 'released') return 'retryable';
     if (verdict.kind !== 'play_integrity') {
+      // One refused verdict spends only this request's already-counted decode: it never stops
+      // the network for its day, so one bad request on a shared NAT cannot lock out every
+      // other user behind that /24 or /48.
       logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
       return 'refused';
     }

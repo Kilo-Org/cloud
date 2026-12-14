@@ -1,36 +1,56 @@
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users as users,
   organization_memberships,
+  organization_sso_domains,
+  organizations,
+  user_deletion_requests,
   uts_web_authority_intents,
   uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
-import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import type { AccountImportContinuityRead, WebMirrorImportRequest } from '@kilocode/uts-contracts';
+import { runAfterResponse } from '@/lib/after-response';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
+  ASCII_SSO_DOMAIN,
+  domainAuthorityFromClaims,
+  resolveSsoAuthorityForDomain,
+  type SsoAuthorityRow,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ACTIVE_DELETION_REQUEST_STATUSES,
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { acknowledgeImmediateUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import {
   loadWebAccountMirror,
   type WebMirrorSnapshotResult,
 } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import type { UtsImportContinuityReader } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
 import {
   enqueueUserAuthority,
   holdsWebAuthority,
-  readUserAuthorityVersion,
   userAuthorityActor,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import {
+  deletionFenceVerdict,
+  precomputeDeletionEmailHmac,
+  type PrecomputedDeletionHmac,
+} from '@/lib/user/deletion-queue/deletion-identity-fence';
+import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
 export type MirrorSettlement =
@@ -43,25 +63,6 @@ export type MirrorAnswer =
   | MirrorSettlement
   | { outcome: 'sso_required' }
   | { outcome: 'mailbox_unverified'; reason: string };
-
-export async function pendingAuthority(executor: DrizzleConnection, subject: string) {
-  const intent = await executor.query.uts_web_authority_intents.findFirst({
-    where: eq(uts_web_authority_intents.subject, subject),
-    columns: { intent_id: true },
-  });
-  if (intent) return true;
-  const effects = uts_web_authority_outbox;
-  const pending = await executor.query.uts_web_authority_outbox.findFirst({
-    where: and(
-      eq(effects.stream, 'user'),
-      eq(effects.subject, subject),
-      ne(effects.kind, 'membership'),
-      isNull(effects.dead_reason)
-    ),
-    columns: { operation_id: true },
-  });
-  return pending !== undefined;
-}
 
 /** Whether the organization that claims the address's domain requires SSO. */
 export async function ssoRequiredForEmail(email: string) {
@@ -88,6 +89,17 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   /** The identity the delivered snapshot must still carry. */
   expected?: { provider: string; subject: string };
   load?: () => Promise<MirrorRead>;
+  /** Optional request-scoped continuity reader shared with signup planning. */
+  readContinuity?: UtsImportContinuityReader;
+  /**
+   * Registration evidence signup planning already read back. Passed into the first
+   * snapshot read so a qualifying account is built once, qualified; the lazy reader and
+   * its post-network re-read still run when no evidence was resolved ahead.
+   */
+  continuityRegistrations?: Extract<
+    AccountImportContinuityRead,
+    { status: 'read' }
+  >['registrations'];
   answerFor?: (snapshot: Exclude<WebMirrorImportRequest, { status: 'deleted' }>) => A | null;
   /** Answers the mailbox step a caller names; `null` refuses the address as any other refusal. */
   mailboxStep?: (source: {
@@ -95,18 +107,88 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     reason: string;
   }) => MirrorAnswer | null | Promise<MirrorAnswer | null>;
 }): Promise<MirrorAnswer | A> {
-  const owner = await db.query.kilocode_users.findFirst({
-    where: eq(users.id, input.subject),
-    columns: { google_user_email: true, blocked_at: true, blocked_reason: true },
-  });
+  // The default load is read-only, so start it beside the owner query below and let the
+  // two overlap. A caller's custom load is only referenced here, never invoked until
+  // the owner and SSO checks pass, so its proof refresh still waits for them.
+  const mirror =
+    input.load ??
+    loadWebAccountMirror(input.subject, input.readContinuity, input.continuityRegistrations);
+  if (typeof mirror !== 'function') void mirror.catch(() => undefined);
+  // One statement reads the owner and, when this caller answers SSO before the copy, the
+  // live claims on its address's domain. The lateral is guarded to ASCII domains (PostgreSQL
+  // `lower()` matches JavaScript `toLowerCase()` there) and skips `gmail.com`, which the
+  // shared policy never requires through this pre-check; a non-ASCII or invalid domain
+  // falls back to the canonical resolver below, preserving its exact answer.
+  const ownerDomainSql = sql<
+    string | null
+  >`substring(btrim(lower(${users.google_user_email})) from '@([^@]*)$')`;
+  const { rows: ownerRows } = await db.execute<{
+    google_user_email: string;
+    blocked_at: string | null;
+    blocked_reason: string | null;
+    sso_domain: string | null;
+    sso_claims: SsoAuthorityRow[] | null;
+  }>(sql`
+    SELECT
+      ${users.google_user_email} AS google_user_email,
+      ${users.blocked_at}::text AS blocked_at,
+      ${users.blocked_reason} AS blocked_reason,
+      ${input.sso ? sql`(${ownerDomainSql})` : sql`NULL::text`} AS sso_domain,
+      ${input.sso ? sql`ssoClaims.claims` : sql`NULL::jsonb`} AS sso_claims
+    FROM ${users}
+    ${
+      input.sso
+        ? sql`LEFT JOIN LATERAL (
+          SELECT jsonb_agg(jsonb_build_object(
+            'id', ${organizations.id},
+            'domain', ${organization_sso_domains.domain},
+            'matchedDomain', lower(${organization_sso_domains.domain}),
+            'parentOrganizationId', ${organizations.parent_organization_id},
+            'workosOrganizationId', ${organizations.external_org_id}
+          )) AS claims
+          FROM ${organization_sso_domains}
+          INNER JOIN ${organizations}
+            ON ${organizations.id} = ${organization_sso_domains.organization_id}
+          WHERE ${organization_sso_domains.domain} = (${ownerDomainSql})
+            AND (${ownerDomainSql}) ~ '^[a-z0-9.-]+$'
+            AND ${organizations.deleted_at} IS NULL
+        ) AS ssoClaims ON true`
+        : sql``
+    }
+    WHERE ${users.id} = ${input.subject}
+    LIMIT 1
+  `);
+  const owner = ownerRows[0];
   if (owner) {
     if (isGoneOrDeletingBlockedReason(owner.blocked_reason))
       return { outcome: 'refused', reason: 'account_deleted' };
     if (isBlockedAccount(owner)) return { outcome: 'refused', reason: 'account_blocked' };
-    if (input.sso && (await ssoRequiredForEmail(owner.google_user_email)))
-      return { outcome: 'sso_required' };
+    if (input.sso) {
+      const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(owner.google_user_email));
+      const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
+      // Trust the inline lateral only when PostgreSQL derived the exact same ASCII domain
+      // as JS (guards U+212A Kelvin-sign folding and non-space whitespace differences).
+      const ssoRequired =
+        normalizedDomain !== null &&
+        normalizedDomain === domain &&
+        owner.sso_domain === normalizedDomain &&
+        ASCII_SSO_DOMAIN.test(normalizedDomain)
+          ? domainAuthorityFromClaims(
+              normalizedDomain,
+              (owner.sso_claims ?? []).filter(claim => claim.matchedDomain === normalizedDomain)
+            ).status === 'required'
+          : await ssoRequiredForEmail(owner.google_user_email);
+      if (ssoRequired) return { outcome: 'sso_required' };
+    }
   }
-  const source = input.load ? await input.load() : await loadWebAccountMirror(input.subject);
+  // Start the deletion-fence HMAC beside the mirror load instead of after it: the verdict
+  // re-checks the normalized address against the snapshot, so an owner address that differs
+  // only by delivery normalization still folds to the same fence. The precompute never
+  // rejects, so an early refusal below cannot leave an unhandled rejection.
+  const pendingBeforeHmac = owner
+    ? precomputeDeletionEmailHmac(owner.google_user_email)
+    : undefined;
+  const source = await (typeof mirror === 'function' ? mirror() : mirror);
   if (source.outcome === 'retry' || source.outcome === 'refused') return source;
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
     return { outcome: 'retry' };
@@ -127,7 +209,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     return { outcome: 'refused', reason: `account_${snapshot.status}` };
   const answer = input.answerFor?.(snapshot) ?? null;
   if (answer !== null) return answer;
-  return deliverSnapshot(input.subject, snapshot, input.expected);
+  return deliverSnapshot(input.subject, snapshot, input.expected, pendingBeforeHmac);
 }
 
 /**
@@ -137,7 +219,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
 export async function deliverSnapshot(
   subject: string,
   snapshot: WebMirrorImportRequest,
-  expected?: { provider: string; subject: string }
+  expected?: { provider: string; subject: string },
+  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac>
 ): Promise<MirrorSettlement> {
   if (snapshot.status === 'deleted') return { outcome: 'refused', reason: 'account_deleted' };
   // The snapshot must still carry the identity this request proved, not merely an account id.
@@ -151,54 +234,150 @@ export async function deliverSnapshot(
   // Each check reads in one snapshot: the account, its authority, its SSO policy, and the deletion
   // fence (an enqueued deletion request sets no column on the user row; only the fence sees it), so
   // a deletion requested while UTS imports the copy refuses the post-delivery check as well.
-  const ready = () =>
-    db.transaction(
-      async (tx): Promise<'ready' | 'retry' | 'deletion_requested'> => {
-        const user = await tx.query.kilocode_users.findFirst({
-          where: and(eq(users.id, subject), webCopySubject(users.id, users.is_bot)),
-          columns: {
-            blocked_at: true,
-            blocked_reason: true,
-            updated_at: true,
-            account_deletion_requested_at: true,
-          },
+  const ssoOrgId = snapshot.sso_authority?.app_organization_id ?? null;
+  const authorityOn = webAuthorityEnabled();
+  const domain = getLowerDomainFromEmail(snapshot.primary_email);
+  const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
+  const inlineSsoDomain =
+    normalizedDomain !== null && ASCII_SSO_DOMAIN.test(normalizedDomain) ? normalizedDomain : null;
+
+  // Precompute the deletion-fence HMAC outside each snapshot read so periodic STS secret
+  // revalidation never blocks inside a check or the locked compensation writer, while
+  // recomputing fresh after delivery so a key rotation mid-delivery is never missed.
+  const evaluateReady = async (
+    executor: DrizzleConnection,
+    hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>,
+    txForFallback?: Parameters<typeof resolveSsoAuthorityForDomain>[1]
+  ): Promise<'ready' | 'retry' | 'deletion_requested'> => {
+    // Single statement reads user + deletion fence + authority version + pending authority +
+    // SSO claims + optional SSO membership in one MVCC snapshot (replaces 6 serial queries per
+    // check, 12 per delivery, plus BEGIN/COMMIT on the ASCII fast path).
+    const { rows } = await executor.execute<{
+      blocked_at: string | null;
+      blocked_reason: string | null;
+      updated_at: string;
+      account_deletion_requested_at: string | null;
+      deletion_active: boolean;
+      auth_version: string | number | null;
+      auth_deleted: boolean | null;
+      auth_mailbox_unconfirmed: boolean | null;
+      pending_authority: boolean;
+      membership_role: string | null;
+      sso_claims: SsoAuthorityRow[] | null;
+    }>(sql`
+      SELECT
+        ${users.blocked_at}::text AS blocked_at,
+        ${users.blocked_reason} AS blocked_reason,
+        ${users.updated_at}::text AS updated_at,
+        ${users.account_deletion_requested_at}::text AS account_deletion_requested_at,
+        ${
+          hmac.ok
+            ? sql`EXISTS (
+                SELECT 1 FROM ${user_deletion_requests}
+                WHERE ${inArray(user_deletion_requests.status, ACTIVE_DELETION_REQUEST_STATUSES)}
+                  AND (${user_deletion_requests.target_email_hmac} = ${hmac.hmac}
+                    OR ${user_deletion_requests.user_id} = ${subject})
+              )`
+            : sql`false`
+        } AS deletion_active,
+        ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
+        ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
+        ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
+        (
+          EXISTS (
+            SELECT 1 FROM ${uts_web_authority_intents}
+            WHERE ${uts_web_authority_intents.subject} = ${subject}
+          )
+          OR EXISTS (
+            SELECT 1 FROM ${uts_web_authority_outbox}
+            WHERE ${uts_web_authority_outbox.stream} = 'user'
+              AND ${uts_web_authority_outbox.subject} = ${subject}
+              AND ${uts_web_authority_outbox.kind} <> 'membership'
+              AND ${uts_web_authority_outbox.dead_reason} IS NULL
+          )
+        ) AS pending_authority,
+        ${
+          ssoOrgId === null
+            ? sql`NULL::text`
+            : sql`(
+                SELECT ${organization_memberships.role}
+                FROM ${organization_memberships}
+                WHERE ${organization_memberships.organization_id} = ${ssoOrgId}
+                  AND ${organization_memberships.kilo_user_id} = ${subject}
+                LIMIT 1
+              )`
+        } AS membership_role,
+        ${
+          inlineSsoDomain === null
+            ? sql`NULL::jsonb`
+            : sql`(
+                SELECT jsonb_agg(jsonb_build_object(
+                  'id', ${organizations.id},
+                  'domain', ${organization_sso_domains.domain},
+                  'matchedDomain', lower(${organization_sso_domains.domain}),
+                  'parentOrganizationId', ${organizations.parent_organization_id},
+                  'workosOrganizationId', ${organizations.external_org_id}
+                ))
+                FROM ${organization_sso_domains}
+                INNER JOIN ${organizations}
+                  ON ${organizations.id} = ${organization_sso_domains.organization_id}
+                WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                  AND ${organizations.deleted_at} IS NULL
+              )`
+        } AS sso_claims
+      FROM ${users}
+      ${
+        authorityOn
+          ? sql`LEFT JOIN ${uts_web_authority_versions}
+              ON ${uts_web_authority_versions.stream} = 'user'
+              AND ${uts_web_authority_versions.subject} = ${users.id}`
+          : sql``
+      }
+      WHERE ${users.id} = ${subject}
+        AND ${webCopySubject(users.id, users.is_bot)}
+      LIMIT 1
+    `);
+    const row = rows[0];
+    if (!row || isBlockedAccount(row) || hasPendingDeletionRequest(row)) return 'retry';
+    // The fence rode this snapshot's SELECT above (same MVCC snapshot), so its answer is read
+    // here instead of spending a second query. A credential verdict keeps its exact meaning:
+    // unavailable retries, clear proceeds.
+    if (!hmac.ok) {
+      if (hmac.verdict === 'unavailable') return 'retry';
+    } else if (row.deletion_active) return 'deletion_requested';
+    const authVersion = row.auth_version === null ? null : Number(row.auth_version);
+    if (
+      row.auth_deleted ||
+      row.auth_mailbox_unconfirmed ||
+      (authVersion ?? Date.parse(row.updated_at)) !== snapshot.source_version ||
+      row.pending_authority
+    )
+      return 'retry';
+    if (domain === null) return 'retry';
+    const policy: SsoDomainAuthority =
+      inlineSsoDomain !== null
+        ? domainAuthorityFromClaims(
+            inlineSsoDomain,
+            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+          )
+        : await resolveSsoAuthorityForDomain(domain, txForFallback);
+    if (snapshot.sso_authority === null)
+      return policy.status === 'not_required' ? 'ready' : 'retry';
+    const sso = snapshot.sso_authority;
+    if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
+      return 'retry';
+    return row.membership_role === sso.role ? 'ready' : 'retry';
+  };
+  // A single PostgreSQL SELECT already reads one MVCC snapshot; skip BEGIN/COMMIT on the
+  // ASCII fast path (saving 4 round-trips per delivery) and retain REPEATABLE READ only when
+  // the non-ASCII fallback must execute a second statement for `resolveSsoAuthorityForDomain`.
+  const ready = (hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>) =>
+    inlineSsoDomain !== null
+      ? evaluateReady(db, hmac)
+      : db.transaction(tx => evaluateReady(tx, hmac, tx), {
+          isolationLevel: 'repeatable read',
+          accessMode: 'read only',
         });
-        if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return 'retry';
-        const fence = await deletionFenceVerdict({
-          email: snapshot.primary_email,
-          userId: subject,
-          executor: tx,
-        });
-        if (fence === 'unavailable') return 'retry';
-        if (fence === 'active') return 'deletion_requested';
-        const version = await readUserAuthorityVersion(tx, subject);
-        if (
-          version?.deleted ||
-          version?.mailboxUnconfirmed ||
-          (version?.version ?? Date.parse(user.updated_at)) !== snapshot.source_version ||
-          (await pendingAuthority(tx, subject))
-        )
-          return 'retry';
-        const domain = getLowerDomainFromEmail(snapshot.primary_email);
-        if (domain === null) return 'retry';
-        const policy = await resolveSsoAuthorityForDomain(domain, tx);
-        if (snapshot.sso_authority === null)
-          return policy.status === 'not_required' ? 'ready' : 'retry';
-        const sso = snapshot.sso_authority;
-        if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
-          return 'retry';
-        const members = organization_memberships;
-        const membership = await tx.query.organization_memberships.findFirst({
-          where: and(
-            eq(members.organization_id, sso.app_organization_id),
-            eq(members.kilo_user_id, subject)
-          ),
-          columns: { role: true },
-        });
-        return membership?.role === sso.role ? 'ready' : 'retry';
-      },
-      { isolationLevel: 'repeatable read', accessMode: 'read only' }
-    );
   const settle = (state: 'retry' | 'deletion_requested'): MirrorSettlement =>
     state === 'deletion_requested'
       ? { outcome: 'refused', reason: 'account_deletion_requested' }
@@ -207,7 +386,14 @@ export async function deliverSnapshot(
   if (!operator) return { outcome: 'retry' };
   // A sign-out, deletion request, or authority change between the snapshot and the copy must
   // refuse the delivery before it lands; the same check after it confirms nothing moved under it.
-  const before = await ready();
+  const pendingHmac = pendingBeforeHmac ? await pendingBeforeHmac : undefined;
+  const beforeHmac =
+    pendingHmac &&
+    (!pendingHmac.ok ||
+      pendingHmac.normalizedEmail === normalizeDeletionEmail(snapshot.primary_email))
+      ? pendingHmac
+      : await precomputeDeletionEmailHmac(snapshot.primary_email);
+  const before = await ready(beforeHmac);
   if (before !== 'ready') return settle(before);
   const { result } = await operator.deliverAccountImport(snapshot);
   if (
@@ -222,12 +408,14 @@ export async function deliverSnapshot(
       outcome: 'refused',
       reason: result.outcome === 'refused' ? result.error : result.outcome,
     };
-  const after = await ready();
+  const postDeliveryHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
+  const after = await ready(postDeliveryHmac);
   if (after === 'deletion_requested') {
     // The copy already landed active in UTS, which would let the next sign-in resolve there
     // without asking Web. Serialize on the user row with cancelPendingDeletionRequest and re-check
     // the deletion fence before enqueuing the block, so a concurrent cancellation cannot be
     // overtaken by a late block.
+    const compensationHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
     await withWebAuthorityWriter(async tx => {
       await tx.select({ id: users.id }).from(users).where(eq(users.id, subject)).for('update');
       const stillActive =
@@ -235,6 +423,7 @@ export async function deliverSnapshot(
           email: snapshot.primary_email,
           userId: subject,
           executor: tx,
+          precomputed: compensationHmac,
         })) === 'active';
       if (stillActive && !(await holdsWebAuthority(tx, subject))) {
         await enqueueUserAuthority(tx, subject, {
@@ -244,5 +433,17 @@ export async function deliverSnapshot(
       }
     });
   }
-  return after === 'ready' ? { outcome: 'ready', accountId: subject } : settle(after);
+  if (after === 'ready') {
+    // The import landed and the post-delivery snapshot still matches it, so the pending
+    // exact-version outbox row is already satisfied. Ack errors are swallowed: the cron
+    // drain remains the backstop and re-delivers harmlessly. The ack runs after the
+    // response so it never holds the sign-in; only its scheduling is awaited.
+    await runAfterResponse(async () => {
+      await acknowledgeImmediateUtsAccountImport(subject, snapshot.source_version).catch(
+        () => undefined
+      );
+    });
+    return { outcome: 'ready', accountId: subject };
+  }
+  return settle(after);
 }

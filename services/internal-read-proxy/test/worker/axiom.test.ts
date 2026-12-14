@@ -217,6 +217,44 @@ describe('Axiom APL query route', () => {
     });
   });
 
+  it('scrubs punycode and overlapping emails and preserves colliding email keys in cells', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'dynamic' }],
+            columns: [
+              [
+                {
+                  'a@example.com': 1,
+                  'b@example.com': 2,
+                  note: 'person@example.xn--p1ai user@host@example.com a@b@c@example.com',
+                },
+              ],
+            ],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          {
+            '[email]': 1,
+            '[email]#2': 2,
+            note: '[email] user@[email] a@b@[email]',
+          },
+        ],
+      ],
+    });
+  });
+
   it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",
     "['supabase-production'] | count",
@@ -389,6 +427,33 @@ describe('Axiom APL query route', () => {
             '1.25e400',
             9007199254740991,
             1.25,
+          ],
+        ],
+      ],
+    });
+  });
+
+  it('keeps finite floats numeric while preserving unsafe integers as strings', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          '{"datasetNames":["vercel"],"status":{"isPartial":false},"tables":[{"fields":[{"name":"data","type":"dynamic"}],"columns":[[[1.25,-0.5,1e-7,0.1,12345678901234567890,-12345678901234567890,9007199254740993.0,42]]]}]}'
+        )
+    );
+    const { result } = await postApl(BODY, fetchImpl);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          [
+            1.25,
+            -0.5,
+            1e-7,
+            0.1,
+            '12345678901234567890',
+            '-12345678901234567890',
+            '9007199254740993.0',
+            42,
           ],
         ],
       ],

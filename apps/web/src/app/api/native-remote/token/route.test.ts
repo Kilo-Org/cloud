@@ -10,24 +10,15 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
     existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
   };
 });
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  readBrowserAuthority: jest.fn(),
-}));
 
 import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
+import { NextResponse } from 'next/server';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { browserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import {
-  browserSessionCookieNames,
-  browserSessionPepperBinding,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createKiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
-import {
-  readBrowserAuthority,
-  type BrowserAuthorityRead,
-} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { POST } from './route';
 
 const origin = 'http://localhost:3000';
@@ -37,7 +28,7 @@ const sid = randomUUID();
 const handle = 'A'.repeat(43);
 const mint = jest.fn();
 const auth = jest.mocked(getUserFromSessionForCredentialIssuance);
-const readAuthority = jest.mocked(readBrowserAuthority);
+const sessionDeadline = Math.floor(Date.now() / 1000) + 3600;
 
 function request(headers: HeadersInit = { origin }, query = '') {
   return new Request(`${origin}/api/native-remote/token${query}`, { method: 'POST', headers });
@@ -75,7 +66,7 @@ beforeEach(() => {
         issuer,
         signingKey: async () => ({ status: 'unavailable' }),
       }),
-      mintAccountToken: mint,
+      mintAccountTokenWithDeadline: mint,
     },
   });
   auth.mockResolvedValue({
@@ -83,13 +74,14 @@ beforeEach(() => {
     authFailedResponse: null,
     browserSessionFamily: 'uts',
     webSessionId: sid,
-    webSessionPepper: null,
+    utsBrowserSession: {
+      handle,
+      expiresAt: sessionDeadline,
+      generation: sid,
+      reservationLive: false,
+      sso: null,
+    },
   });
-  readAuthority.mockResolvedValue({
-    kind: 'current',
-    authority: { family: 'uts', user_id: user.id },
-    credential: `${handle}.${browserSessionPepperBinding(null)}`,
-  } as BrowserAuthorityRead);
 });
 
 afterEach(() => {
@@ -113,11 +105,11 @@ it.each([
 
 it('does not mint from a revoked browser binding', async () => {
   auth.mockResolvedValue({
-    user,
-    authFailedResponse: null,
-    browserSessionFamily: 'uts',
-    webSessionId: sid,
-    webSessionPepper: 'rotated-pepper',
+    user: null,
+    authFailedResponse: NextResponse.json(
+      { success: false, error: 'Browser session expired' },
+      { status: 401 }
+    ),
   });
   expect((await POST(request())).status).toBe(401);
   expect(mint).not.toHaveBeenCalled();
@@ -125,7 +117,7 @@ it('does not mint from a revoked browser binding', async () => {
 
 it('returns only the current personal Session Sync credential without caching it', async () => {
   const value = await token();
-  mint.mockResolvedValue({ kind: 'ok', value });
+  mint.mockResolvedValue({ kind: 'ok', value: { token: value, sessionDeadline } });
   const response = await POST(request());
   expect(response.status).toBe(200);
   expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -135,10 +127,14 @@ it('returns only the current personal Session Sync credential without caching it
 it('returns the credential for only the requested organization', async () => {
   const org = randomUUID();
   const value = await token({ org });
-  mint.mockResolvedValue({ kind: 'ok', value });
+  mint.mockResolvedValue({ kind: 'ok', value: { token: value, sessionDeadline } });
 
   const response = await POST(request({ origin }, `?org=${org}`));
-  expect(mint).toHaveBeenCalledWith(handle, { scope: 'session-sync:grants.exchange', org });
+  expect(mint).toHaveBeenCalledWith(
+    handle,
+    { scope: 'session-sync:grants.exchange', org },
+    undefined
+  );
   expect(await response.json()).toEqual({ token: value });
 
   const other = await POST(request({ origin }, `?org=${randomUUID()}`));
@@ -153,7 +149,7 @@ it('does not mint an account token for an invalid organization parameter', async
 it.each([{ sid: randomUUID() }, { sub: 'other-account' }, { org: randomUUID() }])(
   'does not expose a minted credential with a different binding',
   async claims => {
-    mint.mockResolvedValue({ kind: 'ok', value: await token(claims) });
+    mint.mockResolvedValue({ kind: 'ok', value: { token: await token(claims), sessionDeadline } });
     const response = await POST(request());
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: 'Session Sync authorization is unavailable' });

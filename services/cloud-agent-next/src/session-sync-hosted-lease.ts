@@ -8,8 +8,52 @@
  * without any Session Sync call, so a paused old wrapper can never fence the live one.
  */
 
+import { logControlDiagnostic } from './sandbox-control/diagnostics.js';
+
 /** The Session DO KV key holding this session's committed lease. */
 export const SESSION_SYNC_LEASE_KEY = 'session_sync_hosted_lease';
+
+/**
+ * The Session DO KV key holding this session's terminal hosted creation refusal. Session Sync's
+ * tenant admission answered a decision, not a dependency failure, so the pending-precreate recovery
+ * stops and later uploads probe for a hosted row instead of re-running precreate.
+ */
+export const SESSION_SYNC_HOSTED_REFUSAL_KEY = 'session_sync_hosted_refusal';
+
+type RefusalStorage = {
+  get<T>(key: string): T | undefined;
+  put(key: string, value: unknown): void;
+  delete(key: string): void;
+};
+
+/** The recorded refusal, or undefined while the session may still create a hosted row. */
+export function readHostedRefusal(storage: RefusalStorage): string | undefined {
+  const stored = storage.get<unknown>(SESSION_SYNC_HOSTED_REFUSAL_KEY);
+  return typeof stored === 'string' && stored !== '' ? stored : undefined;
+}
+
+/**
+ * Records the terminal refusal once. The first record writes the stable code and the session's one
+ * structured warning; that line carries the code only, because a refusal log never names a session,
+ * user or tenant. Returns whether this call recorded it, so a later record is a no-op for both the
+ * warning and the state push.
+ */
+export function recordHostedRefusal(storage: RefusalStorage, code: string): boolean {
+  if (readHostedRefusal(storage) !== undefined) return false;
+  storage.put(SESSION_SYNC_HOSTED_REFUSAL_KEY, code);
+  logControlDiagnostic('session_hosted_storage_limit', { reason: code }, 'warn');
+  return true;
+}
+
+/**
+ * Drops the record once Session Sync confirms a hosted row, so uploads attach its producer.
+ * Returns whether a record existed, so the caller pushes the cleared state only on a change.
+ */
+export function clearHostedRefusal(storage: RefusalStorage): boolean {
+  if (readHostedRefusal(storage) === undefined) return false;
+  storage.delete(SESSION_SYNC_HOSTED_REFUSAL_KEY);
+  return true;
+}
 
 export type HostedLeaseBinding = {
   allocationID: string;

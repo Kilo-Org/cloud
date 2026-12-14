@@ -2,7 +2,7 @@ import { createLocalJWKSet, decodeJwt, jwtVerify } from 'jose';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CLOUDFLARE_MINTING_TOKEN_SECRET, MINTING_FOLDER } from '../../src/constants';
 import { getSignerStub } from '../../src/dos/stubs';
-import { readConfig, type Env } from '../../src/env';
+import { readConfig } from '../../src/env';
 import { InfisicalClient } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { installManager, secret, stubOfflineNetwork, type ManagerMock } from './manager';
@@ -98,28 +98,6 @@ describe('minting identity', () => {
       aud: 'https://manager.sts-test.invalid/identities/test-identity-id',
       sub: 'sts:development:refresher',
     });
-  });
-
-  it('signs the refresher login without a principal on the wire, and the minting one with it', async () => {
-    const payloads: unknown[] = [];
-    const recordingEnv = {
-      STS_SIGNER_DO: {
-        getByName: () => ({
-          signManagerAssertion: async (identity: unknown): Promise<string> => {
-            payloads.push(identity);
-            return 'signed-login';
-          },
-        }),
-      },
-    } as unknown as Env;
-
-    expect(await signManagerAssertion(recordingEnv, config)).toBe('signed-login');
-    expect(await signManagerAssertion(recordingEnv, config, 'minting')).toBe('signed-login');
-
-    // A pre-PR2 SignerDO validates a strict `{ jti, issuedAt }`.
-    expect(payloads[0]).toEqual({ jti: expect.any(String), issuedAt: expect.any(Number) });
-    expect(payloads[0]).not.toHaveProperty('principal');
-    expect(payloads[1]).toMatchObject({ principal: 'minting' });
   });
 
   it('refuses an empty MINTING_MANAGER_IDENTITY_ID', () => {

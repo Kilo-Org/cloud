@@ -39,9 +39,69 @@ export function parseExpectedProviders(value: string): ReadonlyMap<UtsOAuthProvi
 
 const START_HREF = /href="\/signin\/oauth\/([^/"]+)\/start[?"]/g;
 
+/**
+ * One response field as it may appear in CI diagnostics: control characters escaped (so a
+ * hostile or broken issuer cannot inject log lines), backslashes escaped, and the result
+ * bounded. Raw response text never reaches a log line unbounded.
+ */
+const MAX_DIAGNOSTIC_FIELD = 120;
+export function diagnosticField(value: string, maximum = MAX_DIAGNOSTIC_FIELD): string {
+  let out = '';
+  for (const character of value) {
+    const code = character.codePointAt(0) ?? 0;
+    if (character === '\\') out += '\\\\';
+    else if (code <= 0x1f || code === 0x7f) out += `\\x${code.toString(16).padStart(2, '0')}`;
+    else out += character;
+    if (out.length > maximum) break;
+  }
+  return out.length > maximum ? `${out.slice(0, maximum)}[truncated]` : out;
+}
+
+/** The most page HTML the proof reads: the sign-in page is a few kilobytes when healthy. */
+export const MAX_PROOF_PAGE_BYTES = 64 * 1024;
+
+/**
+ * The response body as text, streamed under a byte cap: `null` when the body exceeds it (the
+ * reader is cancelled, so an unbounded issuer cannot stream forever into CI memory).
+ */
+export async function readBoundedText(response: Response): Promise<string | null> {
+  const body = response.body;
+  if (body === null) {
+    const text = await response.text();
+    return new TextEncoder().encode(text).byteLength > MAX_PROOF_PAGE_BYTES ? null : text;
+  }
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const step = await reader.read();
+    if (step.done) break;
+    const chunk: unknown = step.value;
+    if (!(chunk instanceof Uint8Array)) continue;
+    total += chunk.byteLength;
+    if (total > MAX_PROOF_PAGE_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(chunk);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
 /** The providers whose start the sign-in page links to, each once, in page order. */
 export function providersOnPage(html: string): string[] {
   return [...new Set(Array.from(html.matchAll(START_HREF), ([, provider]) => provider))];
+}
+
+/** The listed providers as one bounded diagnostics field, or `no provider` when none. */
+export function offersSummary(listed: readonly string[]): string {
+  return listed.map(provider => diagnosticField(provider)).join(', ') || 'no provider';
 }
 
 /** The page offers exactly the expected providers. */
@@ -53,8 +113,14 @@ export function pageProblems(
   const missing = [...expectedNames].filter(provider => !listed.includes(provider));
   const unexpected = listed.filter(provider => !expectedNames.has(provider));
   return [
-    ...(missing.length > 0 ? [`does not offer ${missing.join(', ')}`] : []),
-    ...(unexpected.length > 0 ? [`offers ${unexpected.join(', ')} beyond the expected`] : []),
+    ...(missing.length > 0
+      ? [`does not offer ${missing.map(provider => diagnosticField(provider)).join(', ')}`]
+      : []),
+    ...(unexpected.length > 0
+      ? [
+          `offers ${unexpected.map(provider => diagnosticField(provider)).join(', ')} beyond the expected`,
+        ]
+      : []),
   ];
 }
 
@@ -165,13 +231,21 @@ export async function startProblems(
   const problems: string[] = [];
   const endpoint = `${url.origin}${url.pathname}`;
   if (endpoint !== spec.endpoints.authorization) {
-    problems.push(`redirects to ${endpoint}; expected ${spec.endpoints.authorization}`);
+    problems.push(
+      `redirects to ${diagnosticField(endpoint)}; expected ${spec.endpoints.authorization}`
+    );
   }
   const params = url.searchParams;
   const expectValue = (name: string, value: string) => {
     const values = params.getAll(name);
-    if (values.length !== 1 || values[0] !== value) {
-      problems.push(`${name} is ${values.join(', ') || 'absent'}; expected ${value}`);
+    if (values.length === 0) {
+      problems.push(`${name} is absent; expected ${diagnosticField(value)}`);
+    } else if (values.length !== 1) {
+      problems.push(`${name} is repeated; expected ${diagnosticField(value)}`);
+    } else if (values[0] !== value) {
+      problems.push(
+        `${name} is ${diagnosticField(values[0] ?? '')}; expected ${diagnosticField(value)}`
+      );
     }
   };
   const expectSecretValue = (name: string, pattern: RegExp) => {
@@ -233,9 +307,9 @@ export function startSummary(answer: StartAnswer): string {
   const params = url.searchParams;
   const pkce = params.has('code_challenge') ? 'PKCE S256' : 'no PKCE (provider offers none)';
   return [
-    `303 to ${url.origin}${url.pathname}`,
-    `client_id ${params.get('client_id') ?? ''}`,
-    `redirect_uri ${params.get('redirect_uri') ?? ''}`,
+    `303 to ${diagnosticField(`${url.origin}${url.pathname}`)}`,
+    `client_id ${diagnosticField(params.get('client_id') ?? '')}`,
+    `redirect_uri ${diagnosticField(params.get('redirect_uri') ?? '')}`,
     pkce,
     params.has('nonce') ? 'nonce' : null,
     'binder cookie',

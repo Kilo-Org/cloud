@@ -3,12 +3,7 @@ import { NextResponse } from 'next/server';
 import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
-import {
-  buildContentSecurityPolicy,
-  getConfiguredConnectSrcOrigins,
-  getContentSecurityPolicyHeaderName,
-  getContentSecurityPolicyMode,
-} from '@/lib/security-headers';
+import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
 
 /**
  * The self-contained UTS HTML documents (`browserSessionResponse`/`renderUtsHtmlPage` in
@@ -47,11 +42,6 @@ function baseProxy(request: NextRequestWithAuth) {
     },
   });
 
-  if (request.nextUrl.pathname === '/auth/verify-magic-link') {
-    response.headers.set('Cache-Control', 'no-store');
-    response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
-  }
-
   let decodedPath = request.nextUrl.pathname;
   try {
     decodedPath = decodeURIComponent(decodedPath);
@@ -59,6 +49,14 @@ function baseProxy(request: NextRequestWithAuth) {
     // Keep the raw pathname when percent-encoding is malformed.
   }
   const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
+
+  // Every magic-link privacy header keys on the one normalized path, so a
+  // trailing-slash or percent-encoded spelling of the verification page gets
+  // the same treatment as the canonical one.
+  if (normalizedPath === '/auth/verify-magic-link') {
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
+  }
   const isUtsSelfContained = Boolean(UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath]);
   const isCallbackPath = /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath);
   if (!isUtsSelfContained && !isCallbackPath) {
@@ -74,18 +72,8 @@ function baseProxy(request: NextRequestWithAuth) {
   const skipGenericCsp =
     isUtsSelfContained ||
     (isCallbackPath && (request.method === 'GET' || isBrowserDocumentPost(request)));
-  const cspHeaderName = skipGenericCsp
-    ? null
-    : getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
-  if (cspHeaderName) {
-    response.headers.set(
-      cspHeaderName,
-      buildContentSecurityPolicy({
-        isDevelopment: process.env.NODE_ENV === 'development',
-        connectSrcUrls: getConfiguredConnectSrcOrigins(),
-      })
-    );
-  }
+  const csp = skipGenericCsp ? null : getConfiguredContentSecurityPolicyHeader();
+  if (csp) response.headers.set(csp.headerName, csp.headerValue);
 
   return response;
 }

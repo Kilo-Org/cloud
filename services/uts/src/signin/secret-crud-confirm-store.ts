@@ -3,6 +3,7 @@ import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations } from '../db/schema';
 import { bytes, col } from './identity-settlement';
 import { liveBrowserSession, spendStepUpAssertion } from './passkey/store';
+import type { OrgAuthority } from '../sso-authority/ports';
 import type { PasskeyUse } from './store';
 
 /**
@@ -39,9 +40,10 @@ async function sessionHasHandle(tx: UtsDb, sessionId: string): Promise<boolean> 
 
 export async function createSecretCrudConfirmation(
   tx: UtsDb,
-  input: SecretCrudConfirmationInput
+  input: SecretCrudConfirmationInput,
+  sessionSso?: OrgAuthority | null
 ): Promise<CreateConfirmationResult> {
-  const live = await liveBrowserSession(tx, input.sessionTokenHash);
+  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
   if (!live) return { outcome: 'no_session' };
   if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
   // Only the app-owned columns: `id`, `status` and `created_at` keep their defaults, and
@@ -71,9 +73,10 @@ export type CompleteConfirmationResult =
  */
 export async function completeSecretCrudConfirmation(
   tx: UtsDb,
-  input: PasskeyUse & { sessionTokenHash: Uint8Array; codeHash: Uint8Array }
+  input: PasskeyUse & { sessionTokenHash: Uint8Array; codeHash: Uint8Array },
+  sessionSso?: OrgAuthority | null
 ): Promise<CompleteConfirmationResult> {
-  const live = await liveBrowserSession(tx, input.sessionTokenHash);
+  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
   if (!live) return { outcome: 'no_session' };
   if (!(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
   const pending = and(
@@ -99,13 +102,22 @@ export async function completeSecretCrudConfirmation(
   return { outcome: 'confirmed' };
 }
 
-/** The pending confirmation a finish call names, for this session only. */
+export type ReadSecretCrudConfirmationResult =
+  | {
+      outcome: 'ok';
+      confirmation: { id: string; action: string; requestId: string; nonce: string };
+    }
+  | { outcome: 'no_session' }
+  | { outcome: 'unknown_challenge' };
+
+/** The pending confirmation a finish call names, for this live handled session only. */
 export async function readSecretCrudConfirmation(
   tx: UtsDb,
-  input: { sessionTokenHash: Uint8Array; challengeHash: Uint8Array }
-): Promise<{ id: string; action: string; requestId: string; nonce: string } | null> {
-  const live = await liveBrowserSession(tx, input.sessionTokenHash);
-  if (!live) return null;
+  input: { sessionTokenHash: Uint8Array; challengeHash: Uint8Array },
+  sessionSso?: OrgAuthority | null
+): Promise<ReadSecretCrudConfirmationResult> {
+  const live = await liveBrowserSession(tx, input.sessionTokenHash, sessionSso);
+  if (!live || !(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
   const [row] = await tx
     .select({
       id: secretCrudConfirmations.id,
@@ -122,5 +134,5 @@ export async function readSecretCrudConfirmation(
         gt(secretCrudConfirmations.expiresAt, sql`now()`)
       )
     );
-  return row ?? null;
+  return row ? { outcome: 'ok', confirmation: row } : { outcome: 'unknown_challenge' };
 }

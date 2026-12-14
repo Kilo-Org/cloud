@@ -1,8 +1,10 @@
 import { Buffer } from 'node:buffer';
 import type { SecretsExecutionContext } from '@kilocode/secrets-client';
+import { withTimeoutSignal } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
+  isInternalReadProxyR2RestrictedBucket,
   type InternalReadProxyR2Bucket,
   type InternalReadProxyR2GetRequest,
   type InternalReadProxyR2GetResult,
@@ -19,7 +21,7 @@ import {
   UPSTREAM_UNAVAILABLE,
   mapUpstreamStatus,
   readBoundedResponse,
-  readRequiredProxySecret,
+  readRequiredProxySecrets,
 } from '../upstream';
 import { parseR2ListXml } from './list-xml';
 
@@ -36,6 +38,25 @@ const RANGE_NOT_SATISFIABLE = {
   message: 'offset is outside the object',
 } as const;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
+
+let cachedSigner: { accessKeyId: string; secretAccessKey: string; client: AwsClient } | undefined;
+
+export function awsClientForCredentials(accessKeyId: string, secretAccessKey: string): AwsClient {
+  if (
+    cachedSigner?.accessKeyId === accessKeyId &&
+    cachedSigner?.secretAccessKey === secretAccessKey
+  ) {
+    return cachedSigner.client;
+  }
+  const client = new AwsClient({
+    accessKeyId,
+    secretAccessKey,
+    service: 's3',
+    region: 'auto',
+  });
+  cachedSigner = { accessKeyId, secretAccessKey, client };
+  return client;
+}
 
 function objectPath(key: string): string {
   return (
@@ -71,23 +92,23 @@ export async function connectR2(
   allowedBuckets: readonly InternalReadProxyR2Bucket[] | undefined,
   ctx: SecretsExecutionContext
 ): Promise<R2Client | RouteConnectionRefusal> {
-  if (!allowedBuckets?.includes(bucket)) {
+  // Restricted export/audit buckets are denied on the ordinary path even for a token minted
+  // before their exclusion and even if `allowedBuckets` still names one.
+  if (isInternalReadProxyR2RestrictedBucket(bucket) || !allowedBuckets?.includes(bucket)) {
     return { status: 'forbidden', reason: 'bucket_not_allowed', target: bucket };
   }
   try {
-    const [accessKey, secretKey] = await Promise.all([
-      readRequiredProxySecret(env, 'IRP_R2_ACCESS_KEY_ID', ctx),
-      readRequiredProxySecret(env, 'IRP_R2_SECRET_ACCESS_KEY', ctx),
-    ]);
-    if (!accessKey.ok) return accessKey.refusal;
-    if (!secretKey.ok) return secretKey.refusal;
+    const [accessKey, secretKey] = await readRequiredProxySecrets(
+      env,
+      ['IRP_R2_ACCESS_KEY_ID', 'IRP_R2_SECRET_ACCESS_KEY'],
+      ctx
+    );
+    if (accessKey === undefined || !accessKey.ok)
+      return accessKey?.refusal ?? { status: 'not_configured' };
+    if (secretKey === undefined || !secretKey.ok)
+      return secretKey?.refusal ?? { status: 'not_configured' };
     return new R2Client(
-      new AwsClient({
-        accessKeyId: accessKey.value,
-        secretAccessKey: secretKey.value,
-        service: 's3',
-        region: 'auto',
-      }),
+      awsClientForCredentials(accessKey.value, secretKey.value),
       fetchImpl,
       `${ORIGINS[INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction]}/${bucket}`
     );
@@ -112,7 +133,19 @@ export class R2Client {
   ): Promise<Result | InternalReadProxyServiceError> {
     const timeoutMs = Math.min(MAX_UPSTREAM_TIMEOUT_MS, deadlineMs - Date.now() - 1);
     if (timeoutMs <= 0) return { status: 'timeout' };
-    const signal = AbortSignal.timeout(timeoutMs);
+    return await withTimeoutSignal(timeoutMs, signal =>
+      this.requestWithSignal(url, method, deadlineMs, read, range, signal)
+    );
+  }
+
+  private async requestWithSignal<Result>(
+    url: string | URL,
+    method: 'GET' | 'HEAD',
+    deadlineMs: number,
+    read: (response: Response) => Promise<Result> | Result,
+    range: string | undefined,
+    signal: AbortSignal
+  ): Promise<Result | InternalReadProxyServiceError> {
     try {
       const signed = await this.signer.sign(url.toString(), {
         method,
@@ -124,7 +157,7 @@ export class R2Client {
       const { fetchImpl } = this;
       const response = await fetchImpl(signed);
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
+        void response.body?.cancel().catch(() => undefined);
         if (response.status !== 416 || range === undefined) {
           return mapUpstreamStatus(response.status, response.headers.get('retry-after'));
         }

@@ -15,21 +15,20 @@ import {
   UTS_SECRET_CRUD_CONFIRM_PATH,
   UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNED_IN_PATH,
-  UTS_SIGNIN_SCRIPT_PATH,
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
+import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
-import { handleBrowserSessionRequest } from '../bff/routes';
+import { handleBrowserSessionRequest, isBrowserSessionPath } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
 import type { Env, UtsConfig } from '../env';
 import type { ExchangeService } from '../exchange/endpoint';
-import { isolateSignerKeys, newKeyCopyState, shardSignerKeys } from '../exchange/keys';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
@@ -40,6 +39,7 @@ import { type FeedPublish, feedPublisher } from '../revocation/publish';
 import type { UtsSecrets } from '../secrets';
 import type { ScopeRegistry } from '../scopes/policy';
 import type { SignInDeps } from '../signin/deps';
+import type { SignInAccess } from '../signin/store';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
 import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
@@ -73,15 +73,13 @@ import {
   handleSecretCrudConfirmStart,
 } from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
-import { ssoConnectionOf } from '../signin/providers/flow-store';
+import { ssoConnectionCard, ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
-import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
 import { signupJa4Access } from '../signin/signup/ja4';
 import { handleSignUpRequest } from '../signin/signup/routes';
 import { signInAccess } from '../signin/store';
-import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
 import { type TicketDeps, handleTicketIssue } from '../tickets/routes';
 import { ticketAccess } from '../tickets/store';
 import {
@@ -93,7 +91,7 @@ import { consentStep, handleAppsPage } from '../third-party/consent';
 import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
 import { memoizeOrgsDirectory, memoizeSsoAuthority } from '../sso-authority/cache';
-import type { AuthorityPorts } from '../sso-authority/ports';
+import { ssoAuthorityForConnection, type AuthorityPorts } from '../sso-authority/ports';
 import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
 import { type SignerAccess, signerAccess } from '../token/mint';
 import {
@@ -163,6 +161,11 @@ export type OAuthDeps = {
    * introspection, ticket and browser-session routes never wait for STS.
    */
   secretDeps: () => Promise<SecretDeps>;
+  /**
+   * The sign-in store alone, for the passkey-options route, which reads the secret-built
+   * sign-in methods only for the device step-up's `no_passkey` answer and so loads them lazily.
+   */
+  signInStore: SignInAccess;
 };
 
 /** The OAuth endpoints are served only where the identity store is bound. */
@@ -179,12 +182,10 @@ export type HandoffChoice = (signInPages: AuthorizationHandoff) => Authorization
 
 /**
  * Per isolate: the client ids whose metadata fetch failed in the last minute
- * (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens with
- * (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
+ * (src/third-party/clients.ts) and the broker exchange's rate windows (src/exchange/limits.ts).
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
 const metadataBudget = clientMetadataFetchBudget();
-const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
 
 /** Per isolate: the denied-row times of refused token grants (src/oauth/refusals.ts). */
@@ -252,8 +253,10 @@ export function oauthService(
         create,
         // A live read, bounded to one authority call and no database connection: the device
         // approval page asks it only where it will offer the SSO recovery.
-        ssoStartAvailable: async domain =>
-          liveSso !== null && (await ssoConnectionOf(liveSso, domain)) !== undefined,
+        ssoStartAvailable: async domain => (await ssoConnectionOf(liveSso, domain)) !== undefined,
+        ssoDispatchOf: domain => ssoDispatchOf(sso, domain),
+        ssoConnectionCard: connectionId => ssoConnectionCard(liveSso, connectionId),
+        ssoAuthorityOf: connectionId => ssoAuthorityForConnection(liveSso, connectionId),
         ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'
           ? {
@@ -357,7 +360,11 @@ export function oauthService(
           ? null
           : {
               callers: options.stsCallers,
-              keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
+              keys: shardAccessTokenKeys(env, config, {
+                freshMs: 5 * 60_000,
+                recheckMs: 10_000,
+                failureHoldMs: 60 * 60_000,
+              }),
               windows: exchangeWindows,
               now: Date.now,
               get work() {
@@ -377,6 +384,7 @@ export function oauthService(
         secretDeps ??= buildSecretDeps();
         return secretDeps;
       },
+      signInStore,
     },
   };
   if (options.recordMintCompletion !== undefined) {
@@ -440,6 +448,17 @@ function readsSecrets(pathname: string): boolean {
   );
 }
 
+export function isOAuthPath(pathname: string): boolean {
+  return (
+    pathname === UTS_TOKEN_PATH ||
+    pathname === UTS_REVOKE_PATH ||
+    pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_TICKETS_PATH ||
+    isBrowserSessionPath(pathname) ||
+    readsSecrets(pathname)
+  );
+}
+
 /** The response for an endpoint, or null when `pathname` names none that is served. */
 export async function handleOAuthRequest(
   request: Request,
@@ -461,15 +480,21 @@ export async function handleOAuthRequest(
       return await handleRevoke(request, deps);
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
-    case UTS_SIGNIN_SCRIPT_PATH:
-      return signInScript(request);
-    case SIGNIN_STYLE_PATH:
-      return signInStyle(request);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
   }
   if (!readsSecrets(pathname)) {
     return await handleBrowserSessionRequest(request, pathname, deps.web);
+  }
+  // A passkey-options request needs only the challenge store: its handler reads the sign-in
+  // methods solely for a device step-up `no_passkey` recovery (src/signin/passkey/ceremonies.ts),
+  // so the secret deps load only there.
+  if (pathname === UTS_PASSKEY_OPTIONS_PATH) {
+    return await handlePasskeyOptions(request, {
+      config: deps.config,
+      signIn: deps.signInStore,
+      methods: () => deps.secretDeps().then(secret => secret.signIn.methods),
+    });
   }
   const secret = await deps.secretDeps();
   const { signIn } = secret;
@@ -493,8 +518,6 @@ export async function handleOAuthRequest(
       return await handleSignedInPage(request, signIn);
     case UTS_AUTHORIZE_PATH:
       return await handleAuthorize(request, { ...deps, ...secret });
-    case UTS_PASSKEY_OPTIONS_PATH:
-      return await handlePasskeyOptions(request, signIn);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
     case UTS_PASSKEY_STEP_UP_PATH:

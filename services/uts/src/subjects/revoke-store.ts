@@ -25,7 +25,7 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { type FeedMode, endGrant } from '../grants/end';
+import { type FeedMode, revokeThirdPartyFamilies } from '../grants/end';
 import type { FeedEntry } from '../revocation/entries';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { base64url } from '../token/credentials';
@@ -219,6 +219,29 @@ async function revokeCiTrustPolicies(tx: UtsDb, subject: string, proofScope?: 'e
  */
 async function revokeEmailConsents(tx: UtsDb, subject: string) {
   const consent = thirdPartyConsents;
+  // End every active family derived from a consent being revoked first: the deferred
+  // `third_party_consents_require_family_revocation` trigger otherwise aborts the whole
+  // mailbox move at commit when a non-email session reused the consent.
+  const doomed = await tx
+    .select({ id: consent.id })
+    .from(consent)
+    .where(
+      and(
+        eq(consent.accountId, subject),
+        eq(consent.status, 'active'),
+        emailProvenPass(consent.gatePassId)
+      )
+    );
+  if (doomed.length !== 0) {
+    await revokeThirdPartyFamilies(
+      tx,
+      inArray(
+        thirdPartyGrantFamilies.consentId,
+        doomed.map(row => row.id)
+      ),
+      'scim_mailbox_move'
+    );
+  }
   const { rowCount } = await tx
     .update(consent)
     .set({ status: 'revoked', revokedAt: now })
@@ -227,6 +250,31 @@ async function revokeEmailConsents(tx: UtsDb, subject: string) {
         eq(consent.accountId, subject),
         eq(consent.status, 'active'),
         emailProvenPass(consent.gatePassId)
+      )
+    );
+  return rowCount ?? 0;
+}
+
+/**
+ * Consume pending sign-in codes and links for the given addresses, so a code minted for an
+ * address the account is moving away from cannot be redeemed by whoever holds the address
+ * next. The privilege check mirrors `consumeSignInEmailCodes`.
+ */
+export async function consumeSignInEmailCodesForAddresses(tx: UtsDb, addresses: readonly string[]) {
+  if (addresses.length === 0) return 0;
+  const privilege = await tx.execute<{ allowed: boolean }>(
+    sql`SELECT has_column_privilege(current_user, 'uts.email_codes', 'status', 'UPDATE') AS allowed`
+  );
+  if (!privilege.rows[0]?.allowed) return 0;
+  const c = emailCodes;
+  const { rowCount } = await tx
+    .update(c)
+    .set({ status: 'consumed', consumedAt: now })
+    .where(
+      and(
+        eq(c.purpose, 'sign_in'),
+        inArray(c.status, ['pending', 'exhausted']),
+        inArray(c.email, [...addresses])
       )
     );
   return rowCount ?? 0;
@@ -302,14 +350,14 @@ export async function revokeEverything(
     .where(eq(accounts.id, subject));
   const browserSessions = await endBrowserSessionsOf(tx, subject, reason, feedMode);
   const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all');
-  const f = thirdPartyGrantFamilies;
-  const families = await tx
-    .select({ id: f.id })
-    .from(f)
-    .where(and(eq(f.accountId, subject), eq(f.status, 'active')));
-  let thirdPartyFamilies = 0;
-  for (const { id } of families)
-    if ((await endGrant(tx, 'third_party', id, reason, feedMode)) !== null) thirdPartyFamilies++;
+  const thirdPartyFamilies = (
+    await revokeThirdPartyFamilies(
+      tx,
+      eq(thirdPartyGrantFamilies.accountId, subject),
+      reason,
+      feedMode
+    )
+  ).length;
   const { environment, auditPats, botKeyReason = reason } = context;
   const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
   const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);
@@ -589,6 +637,13 @@ export async function applySubjectOperation(
   feedMode: FeedMode = 'credential'
 ): Promise<OperationRow> {
   if (!reasonAllowed(input.operation, input.reason)) rejectAuthorityEffect('22023');
+  // A generic web account-deleted revoke never deletes a reserved UTS-native or bot account:
+  // those identities are provisioned and retired by their own flows, not by a Web mirror.
+  if (
+    input.reason === 'account_deleted' &&
+    (input.subject.startsWith('uts_') || /^bot-/.test(input.subject))
+  )
+    rejectAuthorityEffect('22023');
   const { subject, workload, operation, reason, actor, sourceVersion } = input;
   const operationId = input.operationId.toLowerCase();
   await lockSubject(tx, subject);
@@ -598,6 +653,7 @@ export async function applySubjectOperation(
     workload,
     kind: operation,
     body: { operation_id: operationId, subject, reason, actor, source_version: sourceVersion },
+    mirrorReconciliation: input.mirrorReconciliation,
   });
   if (effect.kind === 'replay')
     return effect.outcome === 'refused'

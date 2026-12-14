@@ -125,6 +125,23 @@ describe('POST /api/auth/passkey/management/sso/start', () => {
     });
   });
 
+  it('refuses a device key bound to a different account before starting SSO', async () => {
+    const user = await insertTestUser();
+    authenticate(user, await insertNativeSession(user.id));
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId: 'existing-key',
+      existingKeyUserId: 'another-user',
+    });
+
+    const response = await POST(createRequest({ operation: 'enroll', admission }));
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+    await expect(requestCount(user.id)).resolves.toBe(0);
+  });
+
   it('refuses SSO when the domain does not require it', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);

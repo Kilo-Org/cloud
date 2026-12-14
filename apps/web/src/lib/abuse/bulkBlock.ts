@@ -5,7 +5,11 @@ import {
 } from '@/lib/auth/device-session-realtime';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
-import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
+import {
+  goneOrDeletingBlockedReasonSql,
+  isRetiredInternalBotBlockedReason,
+  retiredInternalBotBlockedReasonSql,
+} from '@kilocode/db/user-soft-delete';
 import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { successResult, type CustomResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -47,6 +51,13 @@ export async function bulkBlockUsers(
   onBlocked?: (userIds: string[]) => Promise<void>
 ): Promise<BulkBlockResponse> {
   const reason = block_reason.trim();
+  if (isRetiredInternalBotBlockedReason(reason)) {
+    return {
+      success: false,
+      error: 'Block reason prefix is reserved for internal bot retirement',
+      foundIds: [],
+    };
+  }
   const idsOrEmails = [...new Set(kilo_user_emails_or_ids.map(id => id.trim()).filter(Boolean))];
 
   const existing = await db
@@ -122,6 +133,10 @@ export async function unblockBulkBlockedUsers(
   date: string,
   blockedByKiloUserId: string | null
 ) {
+  const trimmedReason = blocked_reason.trim();
+  if (isRetiredInternalBotBlockedReason(trimmedReason)) {
+    return { updatedCount: 0, unblockedUserIds: [] };
+  }
   const blockedByCondition = blockedByKiloUserId
     ? eq(kilocode_users.blocked_by_kilo_user_id, blockedByKiloUserId)
     : isNull(kilocode_users.blocked_by_kilo_user_id);
@@ -136,8 +151,9 @@ export async function unblockBulkBlockedUsers(
       })
       .where(
         and(
-          eq(kilocode_users.blocked_reason, blocked_reason.trim()),
+          eq(kilocode_users.blocked_reason, trimmedReason),
           sql<boolean>`DATE(COALESCE(${kilocode_users.blocked_at}, ${kilocode_users.updated_at})) = ${date}`,
+          sql`NOT COALESCE(${retiredInternalBotBlockedReasonSql(kilocode_users.blocked_reason)}, false)`,
           webAccountCopyEnabled()
             ? sql`NOT COALESCE(${goneOrDeletingBlockedReasonSql(kilocode_users.blocked_reason)}, false)`
             : undefined,

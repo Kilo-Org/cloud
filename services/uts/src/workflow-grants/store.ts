@@ -5,9 +5,10 @@ import {
   type UtsOrgRole,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql, type Column, type SQL } from 'drizzle-orm';
+import { and, eq, sql, type Column, type SQL } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import type { JtiUse } from '../bff/client-auth';
+import { acceptClientAssertion, lockWebSessionForWrite } from '../bff/session-queries';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -18,8 +19,7 @@ import {
 import {
   accounts,
   auditEvents,
-  browserSessions,
-  dpopProofs,
+  authorityHolds,
   retiredWorkflowMigrations,
   revocations,
   workflowGrants,
@@ -38,6 +38,7 @@ import {
   browserSessionSatisfiesOrgSso,
   orgAuthorityIsMember,
   orgAuthorityRole,
+  orgAuthorityUnavailable,
   selectedOrgAuthorityIsCurrent,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
@@ -53,9 +54,20 @@ export type WorkflowGrantInput = {
   orgId: string | null;
 };
 
+type WorkflowGrantRefusal = {
+  outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' | 'account_held';
+};
+
 export type CreateWorkflowGrantResult =
   | { outcome: 'created'; grantId: string }
-  | { outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' };
+  | WorkflowGrantRefusal;
+
+type WorkflowAuthorizer = {
+  id: string;
+  accountId: string;
+  ssoConnectionId: string | null;
+  ssoOrganizationId: string | null;
+};
 
 export type MintWorkflowTokenInput = {
   environment: UtsEnvironment;
@@ -104,11 +116,11 @@ export type MigrateGitForgeGrantInput = {
 
 export type MigrateGitForgeGrantResult =
   | { outcome: 'created'; grantId: string }
+  | { outcome: 'subject_not_found'; absent?: boolean }
   | {
       outcome:
         | 'invalid_scopes'
         | 'invalid_request'
-        | 'subject_not_found'
         | 'subject_revoked'
         | 'org_denied'
         | 'sso_required';
@@ -201,39 +213,11 @@ function subjectNotRevoked(issuedAt: Column | SQL) {
         and ${revocations.revokedBefore} >= ${issuedAt}))`;
 }
 
-export async function readWorkflowAuthorizer(tx: UtsDb, handleHash: Uint8Array) {
-  const [live] = await tx
-    .select({
-      id: browserSessions.id,
-      accountId: browserSessions.accountId,
-      amr: browserSessions.handleAmr,
-      ssoConnectionId: browserSessions.ssoConnectionId,
-      ssoOrganizationId: browserSessions.ssoOrganizationId,
-    })
-    .from(browserSessions)
-    .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-    .where(
-      and(
-        eq(
-          browserSessions.handleHash,
-          Buffer.from(handleHash.buffer, handleHash.byteOffset, handleHash.byteLength)
-        ),
-        eq(browserSessions.status, 'active'),
-        eq(accounts.status, 'active'),
-        gt(browserSessions.idleExpiresAt, sql`now()`),
-        gt(browserSessions.expiresAt, sql`now()`),
-        subjectNotRevoked(browserSessions.handleIssuedAt)
-      )
-    );
-  return live;
-}
-
-export async function createWorkflowGrant(
+export async function admitWorkflowAuthorizer(
   tx: UtsDb,
   input: WorkflowGrantInput,
-  sourceBound: boolean,
   authority: OrgAuthorityAnswer | null
-): Promise<CreateWorkflowGrantResult> {
+): Promise<{ outcome: 'admitted'; live: WorkflowAuthorizer } | WorkflowGrantRefusal> {
   if (
     !workloadName.test(input.purpose) ||
     !workloadName.test(input.requestingWorkload) ||
@@ -245,25 +229,13 @@ export async function createWorkflowGrant(
   )
     invalidInput();
 
-  const [accepted] = await tx
-    .insert(dpopProofs)
-    .values({
-      jkt: Buffer.from(
-        input.assertion.jkt.buffer,
-        input.assertion.jkt.byteOffset,
-        input.assertion.jkt.byteLength
-      ),
-      jti: input.assertion.jti,
-      expiresAt: input.assertion.expiresAt.toISOString(),
-    })
-    .onConflictDoNothing()
-    .returning({ jti: dpopProofs.jti });
-  if (accepted === undefined) return { outcome: 'assertion_replay' };
-  const candidate = await readWorkflowAuthorizer(tx, input.handleHash);
-  if (candidate === undefined) return { outcome: 'invalid_session' };
-  await lockSubject(tx, candidate.accountId);
-  const live = await readWorkflowAuthorizer(tx, input.handleHash);
-  if (live === undefined) return { outcome: 'invalid_session' };
+  const state = await lockWebSessionForWrite(tx, input.handleHash);
+  if (state?.sessionLive && state.accountHeld) return { outcome: 'account_held' };
+  const { jkt, jti, expiresAt } = input.assertion;
+  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
+    return { outcome: 'assertion_replay' };
+  if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
+  const live = state.session;
   const { orgId, scopes } = input;
   if (orgId === null) {
     if (!allowsScopes(scopes, null)) return { outcome: 'org_denied' };
@@ -274,6 +246,16 @@ export async function createWorkflowGrant(
   ) {
     return { outcome: 'org_denied' };
   }
+  return { outcome: 'admitted', live };
+}
+
+export async function insertWorkflowGrant(
+  tx: UtsDb,
+  input: WorkflowGrantInput,
+  live: WorkflowAuthorizer,
+  sourceBound: boolean
+): Promise<{ outcome: 'created'; grantId: string }> {
+  const { orgId, scopes } = input;
   const grantId = crypto.randomUUID();
   await tx.execute(sql`
     insert into ${workflowGrants}
@@ -330,16 +312,32 @@ export async function migrateGitForgeGrant(
     idempotencyKey: input.idempotencyKey,
   });
   await lockSubject(tx, input.accountId);
-  const [subject] = await tx
-    .select({
-      status: accounts.status,
-      notRevoked: subjectNotRevoked(sql`${input.authorizedAt}::timestamptz`),
-    })
-    .from(accounts)
-    .where(eq(accounts.id, input.accountId));
-  if (subject?.status !== 'active') return { outcome: 'subject_not_found' };
+  // One statement after the subject lock reads the account standing, its revocation cutoff and
+  // any prepared authority hold together: the anchor keeps the row when the account is absent, so
+  // a prepared hold still answers the retryable refusal below instead of `subject_not_found`.
+  // `accounts` carries no alias here, so `subjectNotRevoked`'s qualified `"uts"."accounts"`
+  // references stay valid; only the holds subquery takes an alias.
+  const { rows } = await tx.execute<{
+    account_status: string | null;
+    not_revoked: boolean | null;
+    held: boolean;
+  }>(sql`
+    SELECT ${accounts.status} AS account_status,
+      (${subjectNotRevoked(sql`${input.authorizedAt}::timestamptz`)}) AS not_revoked,
+      EXISTS (
+        SELECT 1 FROM ${authorityHolds} AS h
+        WHERE h.subject = ${input.accountId} AND h.state = 'prepared'
+      ) AS held
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN ${accounts} ON ${accounts.id} = ${input.accountId}`);
+  const subject = rows[0];
+  if (subject?.held === true) orgAuthorityUnavailable();
+  if (subject?.account_status === null || subject?.account_status === undefined) {
+    return { outcome: 'subject_not_found', absent: true };
+  }
+  if (subject.account_status !== 'active') return { outcome: 'subject_not_found' };
   // No grant may outlive a revocation that fell after the connection was authorized.
-  if (!subject.notRevoked) return { outcome: 'subject_revoked' };
+  if (!subject.not_revoked) return { outcome: 'subject_revoked' };
   let role: UtsOrgRole | null = null;
   if (input.org !== null) {
     const requirement = selectedOrgSsoRequirement(authority);
@@ -652,7 +650,12 @@ export function identityStoreWorkflowGrants(
       const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
       const authority =
         accountId === null ? null : await resolveOrgAuthorityOrNull(ports, accountId, input.orgId);
-      return store.transaction(tx => createWorkflowGrant(tx, input, false, authority));
+      return store.transaction(async tx => {
+        const admission = await admitWorkflowAuthorizer(tx, input, authority);
+        return admission.outcome === 'admitted'
+          ? insertWorkflowGrant(tx, input, admission.live, false)
+          : admission;
+      });
     },
     async migrateGitForgeGrant(input) {
       const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.org);

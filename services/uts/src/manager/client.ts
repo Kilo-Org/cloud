@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ManagerLoginJwtResult } from '../dos/UtsManagerAuthDO';
 import { IDENTITY_STORE_FOLDER, type ManagerConfig } from './config';
@@ -50,6 +51,11 @@ function retryAfterMs(response: Response): number | null {
   return Number.isFinite(seconds) && seconds > 0 ? seconds * 1000 : null;
 }
 
+/** Cancels an unread body so its timeout timer clears and the connection is released. */
+async function cancelBody(response: Response): Promise<void> {
+  await response.body?.cancel().catch(() => undefined);
+}
+
 /** Status-only detail: no body is kept, because a body can echo request data. */
 function failureFor(response: Response, action: string): ManagerError {
   const detail = `manager ${action} failed with status ${response.status}`;
@@ -99,7 +105,10 @@ export class ManagerClient {
         }),
       });
       this.#dropTokenOnAuthFailure(response);
-      if (!response.ok) throw failureFor(response, 'create');
+      if (!response.ok) {
+        await cancelBody(response);
+        throw failureFor(response, 'create');
+      }
       const parsed = CreateResponseSchema.safeParse(await response.json().catch(() => null));
       if (!parsed.success) {
         return { status: 'refused', detail: 'manager create response did not match' };
@@ -125,8 +134,17 @@ export class ManagerClient {
         headers: { authorization: `Bearer ${token}` },
       });
       this.#dropTokenOnAuthFailure(response);
-      if (response.status === 404) return { status: 'missing' };
-      if (!response.ok) throw failureFor(response, 'describe');
+      // The describe answer is its status alone: cancel the unread body on every path so
+      // the fetch timeout clears instead of pinning for the full bound.
+      if (response.status === 404) {
+        await cancelBody(response);
+        return { status: 'missing' };
+      }
+      if (!response.ok) {
+        await cancelBody(response);
+        throw failureFor(response, 'describe');
+      }
+      await cancelBody(response);
       return { status: 'present' };
     });
   }
@@ -149,12 +167,14 @@ export class ManagerClient {
     try {
       // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is
       // the strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as
-      // a failure, so the Bearer token is never sent on to the redirect's target.
-      return await this.fetcher(input, {
-        ...init,
-        redirect: 'manual',
-        signal: AbortSignal.timeout(MANAGER_FETCH_TIMEOUT_MS),
-      });
+      // a failure, so the Bearer token is never sent on to the redirect's target. The timeout
+      // timer is clearable and stays armed until the caller reads or cancels the body.
+      return await fetchWithTimeout(
+        this.fetcher,
+        input,
+        { ...init, redirect: 'manual' },
+        MANAGER_FETCH_TIMEOUT_MS
+      );
     } catch (error) {
       const timedOut = error instanceof Error && error.name === 'TimeoutError';
       throw new ManagerError({
@@ -199,7 +219,10 @@ export class ManagerClient {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ identityId: this.config.identityId, jwt: signed.jwt }),
     });
-    if (!response.ok) throw failureFor(response, 'login');
+    if (!response.ok) {
+      await cancelBody(response);
+      throw failureFor(response, 'login');
+    }
     const parsed = LoginResponseSchema.safeParse(await response.json().catch(() => null));
     if (!parsed.success) {
       throw new ManagerError({ status: 'refused', detail: 'manager login response did not match' });

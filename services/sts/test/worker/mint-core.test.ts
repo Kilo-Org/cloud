@@ -145,6 +145,14 @@ describe('worker-binding mint', () => {
     expect(kids.size).toBe(TOKEN_SIGNER_SHARDS);
   });
 
+  it('refuses an oversized token list before inspecting any entry', async () => {
+    const tokens = entries(9);
+    const inspect = vi.fn(() => 'aud-1');
+    Object.defineProperty(tokens[0], 'audience', { get: inspect });
+    expect(await mint('probe', { tokens })).toEqual({ status: 'invalid_request' });
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
   it('refuses 9 tokens and a duplicate audience as invalid requests, signing nothing', async () => {
     expect(await mint('probe', { tokens: entries(9) })).toEqual({ status: 'invalid_request' });
     expect(
@@ -168,9 +176,10 @@ describe('worker-binding mint', () => {
 
   it('records the valid denials of a hop that also holds one no denial row can hold', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const hop = recordDenial(
+    recordDenial(
       env,
       config,
+      waitUntil,
       {
         kind: 'token',
         channel: 'worker-binding',
@@ -188,7 +197,6 @@ describe('worker-binding mint', () => {
         claims: {},
       }
     );
-    if (hop !== null) pending.push(hop);
     const denials = await flushedDenials();
     expect(denials.map(event => event.data.attributes.workload)).toEqual(['probe']);
   });

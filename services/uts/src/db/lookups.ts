@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import type { IdentityStore } from './client';
-import { BOT_KEY_STATUSES } from './enums';
+import { botKeyStatus } from './tables';
 
 /**
  * PAT and org bot key lookups, the only statements the PAT Hyperdrive config runs. Each calls a
@@ -23,7 +23,7 @@ export const BotKeyLookupRowSchema = z.strictObject({
   org_id: z.uuid(),
   audience: z.string(),
   scope: z.string(),
-  status: z.enum(BOT_KEY_STATUSES),
+  status: z.enum(botKeyStatus.enumValues),
   valid_until: z.date(),
 });
 

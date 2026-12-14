@@ -2,7 +2,11 @@ import type { UUID } from 'node:crypto';
 import * as z from 'zod';
 import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
-import { SsoRequiredDomainError, createOrUpdateUser, findUserByNormalizedEmail } from '@/lib/user';
+import {
+  SsoRequiredDomainError,
+  createOrUpdateUser,
+  findUserIdentityByNormalizedEmail,
+} from '@/lib/user';
 import {
   exactProviderKey,
   webAuthProviderId,
@@ -13,16 +17,21 @@ import {
   planSignupImport,
   signupIdentity,
   type SignupIdentity,
+  type SignupImportPlanContinuityRegistrations,
 } from '@/lib/auth/uts-signup-import';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { kilocode_users as users, user_auth_provider as methods } from '@kilocode/db/schema';
 import {
+  UTS_ACCOUNT_CHECK_SCOPE,
+  UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_SIGN_IN_CREATE_SCOPE,
   UtsSignInCreateRequestSchema,
   type UtsSignInCreateRequest,
   type UtsSignInCreateResponse,
 } from '@kilocode/uts-contracts';
+import { primeBouncerAuth } from '@kilocode/web-shared/lib/bouncer/sts-auth';
+import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -32,6 +41,10 @@ import {
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import {
+  createUtsImportContinuityReader,
+  type UtsImportContinuityReader,
+} from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
 import { and, eq } from 'drizzle-orm';
 
 const headers = { 'Cache-Control': 'no-store' };
@@ -101,12 +114,16 @@ async function resumeAdmission(
 async function settleExisting(
   provider: UtsSignInCreateRequest['provider'],
   subject: string,
-  identity: SignupIdentity
+  identity: SignupIdentity,
+  readContinuity?: UtsImportContinuityReader,
+  continuityRegistrations?: SignupImportPlanContinuityRegistrations
 ): Promise<UtsSignInCreateResponse> {
   const settled = await settleMirror({
     subject,
     sso: true,
     expected: identity,
+    readContinuity,
+    continuityRegistrations,
     // A signup may only land on an account outside an SSO-required domain.
     answerFor: snapshot =>
       snapshot.sso_authority !== null ? ({ outcome: 'sso_required' } as const) : null,
@@ -131,15 +148,55 @@ async function create(
     email
   );
 
-  // A committed signup whose mirror delivery failed retries with its own admission id: settle the
-  // account it already created instead of treating the address as taken.
-  const resumed = await resumeAdmission(admissionId, provider, identity.subject, email, identity);
-  if (resumed) return resumed;
+  // Share one lazy continuity reader within this create request so continuity providers do not
+  // fetch UTS registration evidence twice (once during planning, once during mirror settlement).
+  const readContinuity = createUtsImportContinuityReader();
 
-  const exact = await db.query.user_auth_provider.findFirst({
-    where: exactProviderKey(provider, identity.subject),
-    columns: { kilo_user_id: true },
-  });
+  const domain = getLowerDomainFromEmail(email);
+  // Planning is read-only. Keep its failure handled until the earlier gates
+  // have answered; awaiting the original promise keeps its failure precedence.
+  const planPromise = planSignupImport(
+    {
+      provider,
+      subject: input.provider === 'email' ? email : input.subject,
+      email,
+      emailVerified: input.provider === 'email' ? true : input.emailVerified,
+      ...(input.provider === 'email'
+        ? {}
+        : { clientId: input.clientId, hostedDomain: input.hostedDomain }),
+      environment,
+    },
+    { readContinuity }
+  );
+  void planPromise.catch(() => undefined);
+
+  // Overlap all six independent read-only preflight checks in one window, then evaluate
+  // results and errors in exact original precedence order below.
+  const [
+    admittedResult,
+    exactResult,
+    blacklistedResult,
+    blockedTldResult,
+    ssoResult,
+    existingByEmailResult,
+  ] = await Promise.allSettled([
+    admittedAccount(admissionId, provider, identity.subject, email),
+    db.query.user_auth_provider.findFirst({
+      where: exactProviderKey(provider, identity.subject),
+      columns: { kilo_user_id: true },
+    }),
+    isEmailBlacklisted(email),
+    isBlockedTLD(email),
+    domain ? resolveSsoAuthorityForDomain(domain) : Promise.resolve(null),
+    findUserIdentityByNormalizedEmail(email),
+  ]);
+  if (admittedResult.status === 'rejected') throw admittedResult.reason;
+  const admitted = admittedResult.value;
+  if (admitted === 'reused') return refused(provider, 'admission_reused');
+  if (admitted !== null) return settleExisting(provider, admitted, identity, readContinuity);
+  if (exactResult.status === 'rejected') throw exactResult.reason;
+  const exact = exactResult.value;
+
   if (exact) {
     // A concurrent request with the same admission id can commit after the lookup above.
     const racedAdmission = await resumeAdmission(
@@ -152,7 +209,7 @@ async function create(
     if (racedAdmission) return racedAdmission;
     // An email that already owns an account belongs to sign-in, not sign-up.
     if (provider === 'email') return { outcome: 'email_in_use' };
-    return settleExisting(provider, exact.kilo_user_id, identity);
+    return settleExisting(provider, exact.kilo_user_id, identity, readContinuity);
   }
 
   if (provider === 'email') {
@@ -160,18 +217,22 @@ async function create(
     if (!validateMagicLinkSignupEmail(input.email).valid) return { outcome: 'invalid_email' };
   }
 
-  if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email)))
-    return refused(provider, 'email_domain_blocked');
-
-  const domain = getLowerDomainFromEmail(email);
+  if (blacklistedResult.status === 'rejected') throw blacklistedResult.reason;
+  if (blacklistedResult.value) return refused(provider, 'email_domain_blocked');
+  if (blockedTldResult.status === 'rejected') throw blockedTldResult.reason;
+  if (blockedTldResult.value) return refused(provider, 'email_domain_blocked');
   if (!domain) return { outcome: 'invalid_email' };
-  const sso = await resolveSsoAuthorityForDomain(domain);
+  if (ssoResult.status === 'rejected') throw ssoResult.reason;
+  const sso = ssoResult.value;
+  if (sso === null) return { outcome: 'invalid_email' };
   if (sso.status === 'required') return { outcome: 'sso_required' };
   if (sso.status === 'misconfigured') return refused(provider, 'sso_policy_misconfigured');
+  if (existingByEmailResult.status === 'rejected') throw existingByEmailResult.reason;
+  const existingByEmail = existingByEmailResult.value;
 
   // A signup never links onto an existing account, however it was created. A concurrent request
   // with our admission id may be the account that just appeared.
-  if (await findUserByNormalizedEmail(email)) {
+  if (existingByEmail) {
     const racedAdmission = await resumeAdmission(
       admissionId,
       provider,
@@ -190,16 +251,7 @@ async function create(
 
   // Decide importability from the same rules the mirror applies, before Bouncer, Stripe or a row
   // write, so a provider whose copy would reject the account never creates one.
-  const plan = await planSignupImport({
-    provider,
-    subject: input.provider === 'email' ? email : input.subject,
-    email,
-    emailVerified: input.provider === 'email' ? true : input.emailVerified,
-    ...(input.provider === 'email'
-      ? {}
-      : { clientId: input.clientId, hostedDomain: input.hostedDomain }),
-    environment,
-  });
+  const plan = await planPromise;
   if (!plan.importable) return plan.retry ? { outcome: 'retry' } : refused(provider, plan.reason);
 
   // A provider that sends no name gets the address's local part, as Web sign-up always did.
@@ -239,7 +291,14 @@ async function create(
     if (error instanceof SsoRequiredDomainError) return { outcome: 'sso_required' };
     throw error;
   }
-  if (result.success) return settleExisting(provider, result.user.id, identity);
+  if (result.success)
+    return settleExisting(
+      provider,
+      result.user.id,
+      identity,
+      readContinuity,
+      plan.continuityRegistrations
+    );
   if (result.error === 'EMAIL-ALREADY-USED' || result.error === 'DIFFERENT-OAUTH') {
     const racedAdmission = await resumeAdmission(
       admissionId,
@@ -270,6 +329,10 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = UtsSignInCreateRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
+  // The request is authenticated, valid, and enabled: warm the three cold STS mints this signup
+  // may need (Bouncer signup-decide inside createOrUpdateUser, and UTS account check/import).
+  primeBouncerAuth('bouncer:signup.decide');
+  webMirrorAccountOperator()?.prime([UTS_ACCOUNT_CHECK_SCOPE, UTS_ACCOUNT_IMPORT_SCOPE]);
   try {
     return Response.json(await create(parsed.data, admission.deployment.environment), {
       headers,

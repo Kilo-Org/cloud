@@ -840,6 +840,9 @@ type CloudAgentNextTRPCClient = {
   authorizeWorkspaceSidebar: {
     mutate: (input: { operation: SidebarOperation; proof?: string }) => Promise<unknown>;
   };
+  workspaceSidebarStatus: {
+    mutate: (input: Record<string, never>, options?: { signal?: AbortSignal }) => Promise<unknown>;
+  };
   cleanupSession: {
     mutate: (input: { sessionId: string }) => Promise<{ success: boolean; message?: string }>;
   };
@@ -1576,6 +1579,19 @@ export class CloudAgentNextClient {
     return this.request('authorizeWorkspaceSidebar', () =>
       this.client.authorizeWorkspaceSidebar.mutate(input)
     );
+  }
+
+  /**
+   * Whether the workspace still holds a live sidebar grant. This read is
+   * expected to fail soft: any failure only hides the folder tools, so it
+   * deliberately bypasses `request()` and its Sentry capture. The caller's
+   * signal bounds the worker call, so an abandoned MCP tool list cancels this
+   * read instead of leaving it running downstream.
+   */
+  workspaceSidebarStatus(options?: { signal?: AbortSignal }): Promise<unknown> {
+    return options?.signal === undefined
+      ? this.client.workspaceSidebarStatus.mutate({})
+      : this.client.workspaceSidebarStatus.mutate({}, { signal: options.signal });
   }
 
   async getSandboxSelectionOptions(

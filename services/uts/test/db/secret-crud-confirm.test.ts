@@ -6,6 +6,7 @@ import { IdentityStore } from '../../src/db/client';
 import {
   completeSecretCrudConfirmation,
   createSecretCrudConfirmation,
+  readSecretCrudConfirmation,
 } from '../../src/signin/secret-crud-confirm-store';
 import { mintBrowserToken } from '../../src/token/browser-store';
 import { insertAccount, insertGatePass, randomHash, TestDatabase } from './harness';
@@ -281,5 +282,28 @@ describe('secret-CRUD confirmations and the session handle shape', () => {
       [assertion.challengeHash]
     );
     expect(issued.rows).toEqual([{ status: 'issued' }]);
+  });
+
+  it('classifies a live handle-less session as no_session and a missing pending row as unknown_challenge', async () => {
+    const accountId = await insertAccount(owner);
+    const handleless = await insertSession(accountId, false);
+    const handled = await insertSession(accountId, true);
+    const store = new IdentityStore(app);
+    await expect(
+      store.transaction(tx =>
+        readSecretCrudConfirmation(tx, {
+          sessionTokenHash: handleless.tokenHash,
+          challengeHash: randomHash(),
+        })
+      )
+    ).resolves.toEqual({ outcome: 'no_session' });
+    await expect(
+      store.transaction(tx =>
+        readSecretCrudConfirmation(tx, {
+          sessionTokenHash: handled.tokenHash,
+          challengeHash: randomHash(),
+        })
+      )
+    ).resolves.toEqual({ outcome: 'unknown_challenge' });
   });
 });

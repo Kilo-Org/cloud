@@ -52,9 +52,7 @@ import {
   type PatResolver,
 } from './pat';
 import {
-  FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
   createRevocationFeed,
-  maxHeadAgeForLifetime,
   type FeedRead,
   type RevocationFeed,
   type RevocationFeedSource,
@@ -264,7 +262,8 @@ export type UtsTokenRecord = BrowserSessionRecord & { kid: string };
 
 /**
  * What a record check answers. `ok: true` only says the feed revokes nothing about the record; it
- * grants nothing. A required refresh also reports the verified signed head time in milliseconds.
+ * grants nothing. A required refresh or held-only browser session check also reports the signed
+ * head time in ms.
  */
 export type RecordCheckResult =
   | { ok: true; feedHeadAt?: number }
@@ -284,6 +283,8 @@ export type RecordCheckResult =
 export type BrowserSessionCheckContext = {
   waitUntil: WaitUntil;
   feed?: 'refresh' | 'held-only';
+  /** Set false to distinguish a failed refresh from a denial by the freshly read feed. */
+  allowHeldDenialOnRefreshFailure?: boolean;
 };
 
 export type Verifier<RequireAddress extends boolean = true> = {
@@ -299,11 +300,10 @@ export type Verifier<RequireAddress extends boolean = true> = {
     inspection?: BearerInspection
   ): Promise<VerifyResult>;
   /**
-   * Starts the cold-start fetches (the UTS bootstrap, or the UTS key set without one, and the STS
-   * key set) in parallel under `ctx.waitUntil`, without waiting for them. Call it at the start of a
-   * request, beside the secrets bundle call; a later `verify` joins the fetches in flight.
+   * Starts the selected issuer's cold-start fetches under `ctx.waitUntil`, without waiting for
+   * them. With no selection, warms both issuers in parallel. A later `verify` joins the fetches.
    */
-  warm(ctx: { waitUntil: WaitUntil }): void;
+  warm(ctx: { waitUntil: WaitUntil; issuers?: 'both' | 'sts' | 'uts' }): void;
   /**
    * Checks a browser session against the revocation feed. A caller can require a refresh or
    * inspect only the held verified list without touching the network.
@@ -356,7 +356,15 @@ type SignedTokenSource = string | InspectedJws | null;
 
 const inspections = new WeakMap<BearerInspection, InspectedBearer>();
 
-export type BearerInspection = { readonly scopeHint: string | null };
+export type BearerInspection = {
+  readonly scopeHint: string | null;
+  /**
+   * The bearer's JWS header, decoded once here so a caller can classify it and the verifier can
+   * read it again without decoding the compact form a second time; null when it has none, and
+   * absent only from an inspection a caller builds without one.
+   */
+  readonly header?: Readonly<Record<string, unknown>> | null;
+};
 
 /** Only the verifier can read the parsed claims, and only for the exact header it inspected. */
 export function inspectBearerScope(authorization: string | null): BearerInspection | null {
@@ -372,7 +380,10 @@ export function inspectBearerScope(authorization: string | null): BearerInspecti
     Object.hasOwn(payload, 'scope')
       ? payload.scope
       : null;
-  const inspection = { scopeHint: typeof scope === 'string' ? scope : null };
+  const inspection = {
+    scopeHint: typeof scope === 'string' ? scope : null,
+    header: jws === null || jws.header === null ? null : Object.freeze({ ...jws.header }),
+  };
   inspections.set(inspection, { authorization, token, jws });
   return inspection;
 }
@@ -489,6 +500,23 @@ function utsTrustFor(uts: {
 }
 
 /**
+ * The STS key set of one source in this isolate. Verifiers built from the same `jwks` object (as
+ * every default `httpJwksSource(issuer)` for one issuer is) share one cache: one fetch, one
+ * unknown-`kid` cooldown and one background refresh. Audience, issuer, scope and claims checks
+ * stay per verifier; the cache holds only the issuer's public keys.
+ */
+const stsKeySets = new WeakMap<JwksSource, KeySetCache>();
+
+function stsKeySetFor(jwks: JwksSource): KeySetCache {
+  let keySet = stsKeySets.get(jwks);
+  if (keySet === undefined) {
+    keySet = createKeySetCache(jwks, 'sts');
+    stsKeySets.set(jwks, keySet);
+  }
+  return keySet;
+}
+
+/**
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
  */
@@ -503,7 +531,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       : {
           kind: 'sts',
           issuer: config.sts.issuer,
-          keySet: createKeySetCache(config.sts.jwks, 'sts'),
+          keySet: stsKeySetFor(config.sts.jwks),
           scopeRegistry: config.sts.scopeRegistry ?? STS_SCOPE_REGISTRY,
         };
   const uts: UtsIssuer | null = (() => {
@@ -516,7 +544,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       scopeRegistry: config.uts.scopeRegistry,
       feed: trust.feed,
       bootstrap: trust.bootstrap,
-      pats: config.uts.pat === undefined ? null : createPatResolver(config.uts.pat),
+      pats:
+        config.uts.pat === undefined
+          ? null
+          : createPatResolver({
+              ...config.uts.pat,
+              issuer: config.uts.issuer,
+              environment,
+            }),
       botKeys:
         config.uts.botKeys === undefined
           ? null
@@ -529,9 +564,22 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     };
   })();
 
+  /**
+   * The scopes this verifier already validated against its one audience. Routes are fixed in route
+   * code, so the same few scopes repeat on every authenticated request; the memo is bounded, and a
+   * scope that fails validation never enters it, so a bad route still throws every time.
+   */
+  const validatedScopes = new Set<string>();
+  /** Bound of `validatedScopes`; past it the memo starts over. */
+  const MAX_VALIDATED_SCOPES = 256;
+
   function assertRoute(route: Route): void {
-    if (!ScopeSchema.safeParse(route.scope).success || scopeAudience(route.scope) !== audience) {
-      throw new Error(`route scope ${route.scope} is not a scope of audience ${audience}`);
+    if (!validatedScopes.has(route.scope)) {
+      if (!ScopeSchema.safeParse(route.scope).success || scopeAudience(route.scope) !== audience) {
+        throw new Error(`route scope ${route.scope} is not a scope of audience ${audience}`);
+      }
+      if (validatedScopes.size >= MAX_VALIDATED_SCOPES) validatedScopes.clear();
+      validatedScopes.add(route.scope);
     }
     if ((route.issuer === 'sts' ? sts : uts) === null) {
       throw new Error(
@@ -553,6 +601,25 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     return loaded.status === 'ready'
       ? null
       : failures.unavailable('bootstrap_unavailable', loaded.retryAfterSeconds);
+  }
+
+  /**
+   * The load the long-lived credential paths share before any lookup: cold state, then the key
+   * set the feed head verifies under, then an early feed read that fails fast when the head is
+   * older than the limit, so no lookup runs against a feed that cannot decide. The decision
+   * after the lookup reads the feed again.
+   */
+  async function loadUtsIssuer(issuer: UtsIssuer, scope: CallScope): Promise<VerifyFailure | null> {
+    const cold = await utsLoaded(issuer, scope);
+    if (cold !== null) return cold;
+    const keys = await issuer.keySet.ready(scope);
+    if (keys.status === 'unavailable') {
+      return failures.unavailable('jwks_unavailable', keys.retryAfterSeconds);
+    }
+    const early = await issuer.feed.read(scope);
+    return early.status === 'unavailable'
+      ? failures.unavailable('feed_unavailable', early.retryAfterSeconds)
+      : null;
   }
 
   /**
@@ -713,15 +780,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       return failures.invalidToken('session_required');
     }
 
-    // Rows 10, 11 and 13 against the feed, with the head-age limit for this token's lifetime.
-    const lifetimeHeadAge = maxHeadAgeForLifetime(claims.exp - claims.iat);
-    const read = await issuer.feed.read(
-      claims.workflow_grant || claims.sandbox_grant
-        ? Math.min(lifetimeHeadAge, FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS)
-        : lifetimeHeadAge,
-      scope,
-      refreshFeed
-    );
+    // Rows 10, 11 and 13 against the feed.
+    const read = await issuer.feed.read(scope, refreshFeed);
     if (read.status === 'unavailable') {
       return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
     }
@@ -764,6 +824,64 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     };
   }
 
+  /**
+   * The decision the PAT and bot-key paths share after their lookup resolves: the feed as it is
+   * now (so a revocation installed during the lookup counts), the credential's feed entry, a
+   * blocked-account check (PATs only), the credential's own expiry as of now, then the
+   * audience, scope, org and session rows for its one audience and scope. A revoked PAT's
+   * `forget` runs when the feed entry refuses it, before its failure returns.
+   */
+  async function checkResolvedCredential(
+    issuer: UtsIssuer,
+    route: Route,
+    scope: CallScope,
+    refreshFeed: boolean,
+    credential:
+      | { kind: 'pat'; record: PatRecord; hash: string; forget: () => void }
+      | { kind: 'bot_key'; record: BotKeyRecord }
+  ): Promise<VerifyFailure | null> {
+    const read = await issuer.feed.read(scope, refreshFeed);
+    if (read.status === 'unavailable') {
+      return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
+    }
+    // The feed entry for this credential id overrides every cache layer.
+    const revokedId =
+      credential.kind === 'pat' ? credential.record.patId : credential.record.botKeyId;
+    if (read.list.revokedPatIds.has(revokedId)) {
+      if (credential.kind === 'pat') credential.forget();
+      return failures.invalidToken(credential.kind === 'pat' ? 'pat_revoked' : 'bot_key_revoked');
+    }
+    if (credential.kind === 'pat' && read.list.blockedAccounts.has(credential.record.subject)) {
+      return failures.invalidToken('blocked_account');
+    }
+    const expired =
+      credential.kind === 'pat'
+        ? credential.record.expiresAt <= Date.now() / 1000
+        : credential.record.validUntil <= Math.floor(Date.now() / 1000);
+    if (expired) {
+      return failures.invalidToken(credential.kind === 'pat' ? 'pat_expired' : 'bot_key_expired');
+    }
+
+    if (credential.record.audience !== audience)
+      return failures.insufficientScope('audience', route.scope);
+    const entry = issuer.scopeRegistry(audience, credential.record.scope);
+    if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
+    if (!entry.patEligible) {
+      return failures.insufficientScope(
+        credential.kind === 'pat' ? 'pat_not_eligible' : 'bot_key_not_eligible',
+        route.scope
+      );
+    }
+    if (credential.record.scope !== route.scope)
+      return failures.insufficientScope('scope_mismatch', route.scope);
+    if (!orgMatches(route, credential.record.org)) return failures.orgMismatch();
+    // A PAT or bot key names no session, so a session-bound route or scope refuses it.
+    if (route.requiresSession === true || entry.requiresSession) {
+      return failures.invalidToken('session_required');
+    }
+    return null;
+  }
+
   async function verifyPat(
     token: string,
     route: Route,
@@ -789,19 +907,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }));
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
-    const cold = await utsLoaded(issuer, scope);
-    if (cold !== null) return cold;
-    // The feed head verifies under a feed key of the UTS key set.
-    const keys = await issuer.keySet.ready(scope);
-    if (keys.status === 'unavailable') {
-      return failures.unavailable('jwks_unavailable', keys.retryAfterSeconds);
-    }
-    // A PAT is a long-lived credential: the feed head must be at most 60 s old, even on a cache hit.
-    // This read fails fast before any lookup; the decision below reads the feed again.
-    const early = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
-    if (early.status === 'unavailable') {
-      return failures.unavailable('feed_unavailable', early.retryAfterSeconds);
-    }
+    const loadFailure = await loadUtsIssuer(issuer, scope);
+    if (loadFailure !== null) return loadFailure;
     const { hash, shared } = await prepared;
     const resolved = await pats.resolve(hash, request, shared);
     switch (resolved.status) {
@@ -817,31 +924,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const record = resolved.record;
     // The shared-cache read or the lookup may have waited: decide on the feed as it is now, so a
     // revocation installed meanwhile counts and the head is still at most 60 s old.
-    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, refreshFeed);
-    if (read.status === 'unavailable') {
-      return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
-    }
-    // The feed entry for this PAT id overrides every cache layer; rows 13 and the PAT's own expiry.
-    if (read.list.revokedPatIds.has(record.patId)) {
-      pats.forget(hash);
-      return failures.invalidToken('pat_revoked');
-    }
-    if (read.list.blockedAccounts.has(record.subject))
-      return failures.invalidToken('blocked_account');
-    if (record.expiresAt <= Date.now() / 1000) return failures.invalidToken('pat_expired');
-
-    // Rows 4, 8, 9 and 11 for the PAT's one audience and one scope.
-    if (record.audience !== audience) return failures.insufficientScope('audience', route.scope);
-    const entry = issuer.scopeRegistry(audience, record.scope);
-    if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
-    if (!entry.patEligible) return failures.insufficientScope('pat_not_eligible', route.scope);
-    if (record.scope !== route.scope)
-      return failures.insufficientScope('scope_mismatch', route.scope);
-    if (!orgMatches(route, record.org)) return failures.orgMismatch();
-    // A PAT names no session, so a session-bound route or scope refuses it.
-    if (route.requiresSession === true || entry.requiresSession) {
-      return failures.invalidToken('session_required');
-    }
+    const failed = await checkResolvedCredential(issuer, route, scope, refreshFeed, {
+      kind: 'pat',
+      record,
+      hash,
+      forget: () => pats.forget(hash),
+    });
+    if (failed !== null) return failed;
     return {
       ok: true,
       credential: 'pat',
@@ -871,17 +960,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
-    const cold = await utsLoaded(issuer, scope);
-    if (cold !== null) return cold;
-    const keys = await issuer.keySet.ready(scope);
-    if (keys.status === 'unavailable') {
-      return failures.unavailable('jwks_unavailable', keys.retryAfterSeconds);
-    }
-    // A long-lived credential: the feed head must be at most 60 s old before any lookup.
-    const early = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope);
-    if (early.status === 'unavailable') {
-      return failures.unavailable('feed_unavailable', early.retryAfterSeconds);
-    }
+    const loadFailure = await loadUtsIssuer(issuer, scope);
+    if (loadFailure !== null) return loadFailure;
 
     const resolved = await botKeys.resolve(await hashSecret(parsed.botKey), request, null);
     switch (resolved.status) {
@@ -896,29 +976,13 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const record = resolved.record;
 
-    // Decide on the feed as it is now, so a revocation installed during the lookup counts.
-    const read = await issuer.feed.read(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS, scope, refreshFeed);
-    if (read.status === 'unavailable') {
-      return failures.unavailable('feed_unavailable', read.retryAfterSeconds);
-    }
-    // Bot key revocations publish under the PAT id set (design 5.3, revocation entries).
-    if (read.list.revokedPatIds.has(record.botKeyId)) {
-      return failures.invalidToken('bot_key_revoked');
-    }
-    if (record.validUntil <= Math.floor(Date.now() / 1000)) {
-      return failures.invalidToken('bot_key_expired');
-    }
-
-    if (record.audience !== audience) return failures.insufficientScope('audience', route.scope);
-    const entry = issuer.scopeRegistry(audience, record.scope);
-    if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
-    if (!entry.patEligible) return failures.insufficientScope('bot_key_not_eligible', route.scope);
-    if (record.scope !== route.scope)
-      return failures.insufficientScope('scope_mismatch', route.scope);
-    if (!orgMatches(route, record.org)) return failures.orgMismatch();
-    if (route.requiresSession === true || entry.requiresSession) {
-      return failures.invalidToken('session_required');
-    }
+    // Decide on the feed as it is now, so a revocation installed during the lookup counts. Bot
+    // key revocations publish under the PAT id set (design 5.3, revocation entries).
+    const failed = await checkResolvedCredential(issuer, route, scope, refreshFeed, {
+      kind: 'bot_key',
+      record,
+    });
+    if (failed !== null) return failed;
     return {
       ok: true,
       credential: 'bot_key',
@@ -952,11 +1016,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const keys = await issuer.keySet.ready(scope);
     if (keys.status === 'unavailable') return keys;
-    return await issuer.feed.read(
-      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
-      scope,
-      requireFresh && !wasCold
-    );
+    return await issuer.feed.read(scope, requireFresh && !wasCold);
   }
 
   function checkRecordAgainstFeed(
@@ -992,22 +1052,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
     if (ctx.feed === 'held-only') {
-      return checkRecordAgainstFeed(
-        issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
-        record,
-        kid
-      );
+      return checkRecordAgainstFeed(issuer.feed.held(), record, kid, kid === null);
     }
     const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
       const read = await recordFeed(issuer, scope, requireFresh);
-      if (read.status === 'unavailable') {
-        const held = checkRecordAgainstFeed(
-          issuer.feed.held(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS),
-          record,
-          kid
-        );
+      if (read.status === 'unavailable' && ctx.allowHeldDenialOnRefreshFailure !== false) {
+        const held = checkRecordAgainstFeed(issuer.feed.held(), record, kid);
         if (!held.ok && held.status === 401) return held;
       }
       return checkRecordAgainstFeed(read, record, kid, requireFresh);
@@ -1066,8 +1118,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     },
     warm(ctx) {
       const scope = newCallScope();
-      sts?.keySet.prefetch(scope);
-      if (uts !== null) {
+      if (ctx.issuers !== 'uts') sts?.keySet.prefetch(scope);
+      if (ctx.issuers !== 'sts' && uts !== null) {
         if (uts.bootstrap !== null) uts.bootstrap.prefetch(scope);
         else uts.keySet.prefetch(scope);
       }

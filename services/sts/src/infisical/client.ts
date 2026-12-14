@@ -1,3 +1,4 @@
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { isMintingFolder } from '@kilocode/sts-contracts';
 import { MANAGER_FETCH_TIMEOUT_MS, MINTING_FOLDER } from '../constants';
@@ -94,6 +95,26 @@ const CRUD_MAX_FOLDERS = 512;
 const CRUD_MAX_FOLDER_DEPTH = 20;
 const CRUD_FOLDER_CONCURRENCY = 8;
 
+/**
+ * Maps `items` through `map`, `CRUD_FOLDER_CONCURRENCY` at a time, passing each completed batch to
+ * `visit`. Returning a defined value from `visit` stops iteration immediately; otherwise the batch
+ * reference goes out of scope before the next batch starts, keeping peak retention at one batch.
+ */
+async function forEachBatch<T, R, S>(
+  items: readonly T[],
+  map: (item: T) => Promise<R>,
+  visit: (batch: R[]) => S | undefined
+): Promise<S | undefined> {
+  for (let at = 0; at < items.length; at += CRUD_FOLDER_CONCURRENCY) {
+    const batch = await Promise.all(
+      items.slice(at, at + CRUD_FOLDER_CONCURRENCY).map(item => map(item))
+    );
+    const stop = visit(batch);
+    if (stop !== undefined) return stop;
+  }
+  return undefined;
+}
+
 export type CrudMetadata = {
   folder: string;
   key: string;
@@ -146,39 +167,19 @@ const CRUD_MUTATION_MAX_BYTES = 256 * 1024;
 async function readCappedJson(response: Response, limit: number): Promise<unknown> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > limit) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     return null;
   }
-  // The Workers lib types `body` as an unparameterized stream; the bytes are what we read.
-  const body = response.body as ReadableStream<Uint8Array> | null;
-  const reader = body?.getReader();
-  if (reader === undefined) return null;
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > limit) {
-        await reader.cancel().catch(() => undefined);
-        return null;
-      }
-      chunks.push(value);
-    }
-  } catch {
+  if (response.body === null) return null;
+  const read = await readBoundedBody(response.body, limit);
+  if (!read.ok) {
+    if (read.reason === 'too_large') return null;
     // A mid-body disconnect is a transport failure, never a parsed answer: callers settle
     // their execution claim from this typed error instead of hanging.
     throw new ManagerUnreachableError('manager response stream failed', null);
   }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
   try {
-    return JSON.parse(new TextDecoder().decode(bytes));
+    return JSON.parse(new TextDecoder().decode(read.bytes));
   } catch {
     return null;
   }
@@ -227,6 +228,7 @@ function retryAfterMs(response: Response): number | null {
 
 /** Status-only detail: no response body is kept, because a body can echo request data. */
 function unreachableFor(response: Response, action: string): ManagerUnreachableError {
+  void response.body?.cancel().catch(() => undefined);
   return new ManagerUnreachableError(
     `manager ${action} failed with status ${response.status}`,
     response.status === 429 ? retryAfterMs(response) : null
@@ -250,11 +252,12 @@ async function managerFetch(
     // Workerd rejects `redirect: 'error'` ("Invalid redirect value") before sending. `manual` is the
     // strongest mode it has: a redirect arrives as a 3xx answer, which every caller refuses as a
     // failure, so the Bearer token is never sent on to the redirect's target.
-    return await fetch(input, {
-      ...init,
-      redirect: 'manual',
-      signal: AbortSignal.timeout(Math.min(MANAGER_FETCH_TIMEOUT_MS, remainingMs)),
-    });
+    return await fetchWithTimeout(
+      fetch,
+      input,
+      { ...init, redirect: 'manual' },
+      Math.min(MANAGER_FETCH_TIMEOUT_MS, remainingMs)
+    );
   } catch (error) {
     if (error instanceof ManagerUnreachableError) throw error;
     const timedOut = error instanceof Error && error.name === 'TimeoutError';
@@ -400,6 +403,7 @@ export class InfisicalClient {
       );
       if (response.status === 401 || response.status === 403) this.token = null;
       if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
         return {
           status: 'unreachable',
           detail: `manager project read failed with status ${response.status}`,
@@ -472,68 +476,72 @@ export class InfisicalClient {
     for (const environmentSlug of environments.environments) {
       const folders = await this.enumerateFolders(environmentSlug, params.deadlineMs);
       if (folders.status !== 'fresh') return folders;
-      for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
-        const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-        const results = await Promise.all(
-          batch.map(async folder => ({
+      const failure = await forEachBatch(
+        folders.folders,
+        async folder => ({
+          folder,
+          read: await this.performCrudRead({
             folder,
-            read: await this.performCrudRead({
-              folder,
-              recursive: false,
-              environmentSlug,
-              viewValues: true,
-              deadlineMs: params.deadlineMs,
-              missingFolder: 'fail',
-            }),
-            imports: await this.listImports(environmentSlug, folder, params.deadlineMs),
-          }))
-        );
-        for (const { folder, read, imports } of results) {
-          if (read.status !== 'fresh') return read;
-          if (imports === null) {
-            return { status: 'unreachable', detail: 'manager secret-imports read failed' };
-          }
-          hidden += read.hidden;
-          const key = folderKey(environmentSlug, folder);
-          if (
-            imports.some(
-              entry =>
-                entry.importProjectId !== this.config.projectId ||
-                isMintingFolder(entry.importPath.replace(/(.)\/+$/, '$1'))
-            )
-          ) {
-            uninspectedImporters.add(key);
-          }
-          const projectImports = imports.filter(
-            entry => entry.importProjectId === this.config.projectId
-          );
-          if (projectImports.length > 0) {
-            importEdges.set(
-              key,
-              projectImports.map(entry => folderKey(entry.importEnvSlug, entry.importPath))
+            recursive: false,
+            environmentSlug,
+            viewValues: true,
+            deadlineMs: params.deadlineMs,
+            missingFolder: 'fail',
+          }),
+          imports: await this.listImports(environmentSlug, folder, params.deadlineMs),
+        }),
+        results => {
+          for (const { folder, read, imports } of results) {
+            if (read.status !== 'fresh') return read;
+            if (imports === null) {
+              return {
+                status: 'unreachable' as const,
+                detail: 'manager secret-imports read failed',
+              };
+            }
+            hidden += read.hidden;
+            const key = folderKey(environmentSlug, folder);
+            if (
+              imports.some(
+                entry =>
+                  entry.importProjectId !== this.config.projectId ||
+                  isMintingFolder(entry.importPath.replace(/(.)\/+$/, '$1'))
+              )
+            ) {
+              uninspectedImporters.add(key);
+            }
+            const projectImports = imports.filter(
+              entry => entry.importProjectId === this.config.projectId
             );
-          }
-          for (const entry of read.entries) {
-            if (params.isReference(environmentSlug, entry)) referenced = true;
-            if (
-              params.isRelativeTargetReference !== undefined &&
-              params.isRelativeTargetReference(environmentSlug, entry)
-            ) {
-              relativeSources.add(key);
+            if (projectImports.length > 0) {
+              importEdges.set(
+                key,
+                projectImports.map(entry => folderKey(entry.importEnvSlug, entry.importPath))
+              );
+            }
+            for (const entry of read.entries) {
+              if (params.isReference(environmentSlug, entry)) referenced = true;
+              if (
+                params.isRelativeTargetReference !== undefined &&
+                params.isRelativeTargetReference(environmentSlug, entry)
+              ) {
+                relativeSources.add(key);
+              }
+            }
+            for (const entry of imports) {
+              if (
+                entry.importEnvSlug === params.targetEnvironmentSlug &&
+                entry.importProjectId === this.config.projectId &&
+                entry.importPath.replace(/(.)\/+$/, '$1') === params.targetFolder
+              ) {
+                imported = true;
+              }
             }
           }
-          for (const entry of imports) {
-            if (
-              entry.importEnvSlug === params.targetEnvironmentSlug &&
-              entry.importProjectId === this.config.projectId &&
-              entry.importPath.replace(/(.)\/+$/, '$1') === params.targetFolder
-            ) {
-              imported = true;
-            }
-          }
+          return undefined;
         }
-        // `results` (the only batch whose plaintext is in memory) goes out of scope here.
-      }
+      );
+      if (failure !== undefined) return failure;
     }
     // 1) Every folder that holds or transitively imports the target folder (`consumers`).
     // 2) Every folder transitively imported BY any consumer (`templates`): Infisical v4 resolves
@@ -600,7 +608,10 @@ export class InfisicalClient {
         deadlineMs
       );
       if (response.status === 401 || response.status === 403) this.token = null;
-      if (!response.ok) return null;
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        return null;
+      }
       const parsed = SecretImportsResponseSchema.safeParse(
         await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
       );
@@ -629,34 +640,36 @@ export class InfisicalClient {
     let frontier: string[] = ['/'];
     while (frontier.length > 0) {
       const next: string[] = [];
-      for (let at = 0; at < frontier.length; at += CRUD_FOLDER_CONCURRENCY) {
-        const batch = frontier.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-        const listings = await Promise.all(
-          batch.map(async folder => ({
-            folder,
-            children: await this.listSubfolders(environmentSlug, folder, deadlineMs),
-          }))
-        );
-        for (const { folder, children } of listings) {
-          if (children === null) {
-            return { status: 'unreachable', detail: 'manager folder list failed' };
-          }
-          for (const name of children) {
-            const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
-            if (child === MINTING_FOLDER || child.startsWith(`${MINTING_FOLDER}/`)) continue;
-            if (seen.has(child)) continue;
-            if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
-              return { status: 'unreachable', detail: 'manager folder tree too deep' };
+      const failure = await forEachBatch(
+        frontier,
+        async folder => ({
+          folder,
+          children: await this.listSubfolders(environmentSlug, folder, deadlineMs),
+        }),
+        listings => {
+          for (const { folder, children } of listings) {
+            if (children === null) {
+              return { status: 'unreachable' as const, detail: 'manager folder list failed' };
             }
-            seen.add(child);
-            folders.push(child);
-            if (folders.length > CRUD_MAX_FOLDERS) {
-              return { status: 'unreachable', detail: 'manager folder tree too large' };
+            for (const name of children) {
+              const child = folder === '/' ? `/${name}` : `${folder}/${name}`;
+              if (child === MINTING_FOLDER || child.startsWith(`${MINTING_FOLDER}/`)) continue;
+              if (seen.has(child)) continue;
+              if (child.split('/').filter(Boolean).length > CRUD_MAX_FOLDER_DEPTH) {
+                return { status: 'unreachable' as const, detail: 'manager folder tree too deep' };
+              }
+              seen.add(child);
+              folders.push(child);
+              if (folders.length > CRUD_MAX_FOLDERS) {
+                return { status: 'unreachable' as const, detail: 'manager folder tree too large' };
+              }
+              next.push(child);
             }
-            next.push(child);
           }
+          return undefined;
         }
-      }
+      );
+      if (failure !== undefined) return failure;
       frontier = next;
     }
     return { status: 'fresh', folders };
@@ -679,7 +692,10 @@ export class InfisicalClient {
         deadlineMs
       );
       if (response.status === 401 || response.status === 403) this.token = null;
-      if (!response.ok) return null;
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
+        return null;
+      }
       const parsed = FolderListResponseSchema.safeParse(
         await readCappedJson(response, CRUD_METADATA_MAX_BYTES)
       );
@@ -763,6 +779,7 @@ export class InfisicalClient {
         }),
       });
       if (response.status === 401 || response.status === 403) this.token = null;
+      void response.body?.cancel().catch(() => undefined);
       return response.ok;
     } catch {
       return false;
@@ -775,26 +792,27 @@ export class InfisicalClient {
     if (folders.status !== 'fresh') return folders;
     const secrets: CrudMetadata[] = [];
     let hidden = 0;
-    for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
-      const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-      const reads = await Promise.all(
-        batch.map(folder =>
-          this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: false })
-        )
-      );
-      for (const read of reads) {
-        if (read.status !== 'fresh') return read;
-        hidden += read.hidden;
-        for (const entry of read.entries) {
-          secrets.push({
-            folder: entry.path,
-            key: entry.name,
-            version: entry.version,
-            updatedAt: entry.updatedAt,
-          });
+    const failure = await forEachBatch(
+      folders.folders,
+      folder =>
+        this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: false }),
+      reads => {
+        for (const read of reads) {
+          if (read.status !== 'fresh') return read;
+          hidden += read.hidden;
+          for (const entry of read.entries) {
+            secrets.push({
+              folder: entry.path,
+              key: entry.name,
+              version: entry.version,
+              updatedAt: entry.updatedAt,
+            });
+          }
         }
+        return undefined;
       }
-    }
+    );
+    if (failure !== undefined) return failure;
     return { status: 'fresh', secrets, hidden };
   }
 
@@ -835,6 +853,7 @@ export class InfisicalClient {
         }
       }
       if (response.status === 404) {
+        void response.body?.cancel().catch(() => undefined);
         throw new ManagerUnreachableError('manager crud read failed with status 404', null);
       }
       if (response.status === 401 || response.status === 403) this.token = null;
@@ -927,9 +946,16 @@ export class InfisicalClient {
         params.deadlineMs
       );
       if (response.status === 401 || response.status === 403) this.token = null;
-      if (response.status === 404) return { status: 'not_found' };
-      if (response.status === 409) return { status: 'conflict' };
+      if (response.status === 404) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 'not_found' };
+      }
+      if (response.status === 409) {
+        void response.body?.cancel().catch(() => undefined);
+        return { status: 'conflict' };
+      }
       if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined);
         return {
           status: 'unreachable',
           detail: `manager crud write failed with status ${response.status}`,
@@ -1002,6 +1028,9 @@ export class InfisicalClient {
     const entries: ManagerEntry[] = [];
     let hidden = 0;
     for (const secret of parsed.data.secrets) {
+      if (recursive && secret.secretPath === undefined) {
+        throw new ManagerUnreachableError('manager recursive read omitted secret path', null);
+      }
       const path = (secret.secretPath ?? folder).replace(/(.)\/+$/, '$1');
       const minting = path === MINTING_FOLDER || path.startsWith(`${MINTING_FOLDER}/`);
       if (folder !== MINTING_FOLDER && minting) continue;

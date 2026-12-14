@@ -32,7 +32,7 @@ import { pushCommittedWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { lookupSso } from '@/lib/organizations/workos-authority';
+import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
@@ -43,7 +43,7 @@ jest.mock('@/lib/internal-api-auth', () => ({
 }));
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
-jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: jest.fn() }));
+jest.mock('@/lib/organizations/workos-authority', () => ({ lookupWorkosConnection: jest.fn() }));
 // The settlement re-reads the SSO policy on the locked row; one test queues a policy change.
 const mockSsoAuthority = jest.fn<Promise<unknown>, [string, unknown?]>();
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
@@ -147,7 +147,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(params => fence.deletionFenceVerdict(params));
   mockEmailReserved.mockReset().mockResolvedValue(false);
-  jest.mocked(lookupSso).mockReset();
+  jest.mocked(lookupWorkosConnection).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
     status: 200,
     retryAfterMs: 0,
@@ -179,15 +179,17 @@ afterEach(async () => {
   users.length = 0;
 });
 
-async function seed(provider: 'google' | 'linkedin' | 'github') {
+async function seed(provider: 'google' | 'linkedin' | 'github' | null) {
   const id = randomUUID();
   const email = `${id}@gmail.com`;
   const subject = randomUUID();
   users.push(id);
   await db.insert(kilocode_users).values(defineTestUserInsert({ id, google_user_email: email }));
-  await db
-    .insert(user_auth_provider)
-    .values({ provider, provider_account_id: subject, kilo_user_id: id, email, avatar_url: '' });
+  if (provider !== null) {
+    await db
+      .insert(user_auth_provider)
+      .values({ provider, provider_account_id: subject, kilo_user_id: id, email, avatar_url: '' });
+  }
   return { id, email, subject };
 }
 
@@ -254,7 +256,7 @@ it('migrates a legacy personal @googlemail.com Google sign-in directly', async (
   );
 });
 
-it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and enrolls it once confirmed', async () => {
+it('refuses mailbox enrollment on an account whose only method did not verify its primary address', async () => {
   const fixture = await seed('linkedin');
   // The mirror leaves an unapproved LinkedIn method out, so nothing proves the primary yet.
   expect(
@@ -262,29 +264,15 @@ it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and 
       await call({ provider: 'linkedin', subject: fixture.subject, emailHint: fixture.email })
     ).json()
   ).toEqual({ outcome: 'mailbox_unverified' });
-  expect(mockSend).not.toHaveBeenCalled();
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
-    outcome: 'ready',
-    accountId: fixture.id,
+    outcome: 'refused',
   });
-  expect(mockSend).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      app_user_id: fixture.id,
-      verified_identities: [
-        expect.objectContaining({
-          provider: 'email',
-          provider_subject: fixture.email,
-          verified_email: fixture.email,
-        }),
-      ],
-    })
-  );
+  expect(mockSend).not.toHaveBeenCalled();
   const providers = await db
     .select({ provider: user_auth_provider.provider })
     .from(user_auth_provider)
-    .where(eq(user_auth_provider.kilo_user_id, fixture.id))
-    .orderBy(user_auth_provider.provider);
-  expect(providers).toEqual([{ provider: 'email' }, { provider: 'linkedin' }]);
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(providers).toEqual([{ provider: 'linkedin' }]);
 });
 
 it('refuses an email sign-in for an account with an active deletion request', async () => {
@@ -378,7 +366,7 @@ it('does not commit a mailbox method when UTS already reserves the address', asy
 });
 
 it('commits Web proof and a pending copy before calling UTS, and leaves them on transport failure', async () => {
-  const fixture = await seed('linkedin');
+  const fixture = await seed(null);
   let observed:
     | {
         id: string | undefined;
@@ -467,7 +455,7 @@ async function seedWorkosSignup(domainSuffix = 'example.test') {
     appOrganizationId: id,
     clientId: 'client_test',
   };
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: [input.connection],
     verifiedDomains: [input.domain],
@@ -531,7 +519,7 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
 
 it('refuses first-time WorkOS signup when the connection is no longer active for its Web organization', async () => {
   const input = await seedWorkosSignup();
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: ['conn_replacement'],
     verifiedDomains: [input.domain],
@@ -666,7 +654,7 @@ it('copies an SSO member with no recorded WorkOS proof from the identity UTS aut
 
 it('records no WorkOS proof and copies nothing when WorkOS no longer ties the connection to the org', async () => {
   const { id, input } = await seedWorkosMember();
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: ['conn_replacement'],
     verifiedDomains: [input.domain],
@@ -1052,7 +1040,7 @@ it('links nothing when WorkOS no longer ties the connection to the SSO organizat
   const input = await seedWorkosSignup();
   const google = randomUUID();
   const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: ['conn_replacement'],
     verifiedDomains: [input.domain],
@@ -1192,8 +1180,8 @@ it.each(['blacklist', 'blocked TLD'] as const)(
   }
 );
 
-it('finds and enrolls a mixed-case primary with no normalized email', async () => {
-  const fixture = await seed('linkedin');
+it('finds and enrolls a verified mixed-case primary with no normalized email', async () => {
+  const fixture = await seed('google');
   await db
     .update(kilocode_users)
     .set({ google_user_email: fixture.email.toUpperCase(), normalized_email: null })

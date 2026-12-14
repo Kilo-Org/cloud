@@ -305,7 +305,10 @@ async function postAppleConsentRevoked(sub: string) {
     .sign(privateKey);
   const keySet = jest.spyOn(globalThis, 'fetch').mockImplementation(async url => {
     expect(url).toBe('https://appleid.apple.com/auth/keys');
-    return Response.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid }] });
+    return Response.json(
+      { keys: [{ ...publicKey.export({ format: 'jwk' }), kid }] },
+      { headers: { Date: new Date().toUTCString() } }
+    );
   });
   try {
     const body = new URLSearchParams({ payload });

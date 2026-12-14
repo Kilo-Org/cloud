@@ -34,6 +34,18 @@ export type CreateStorageRetry = {
 };
 
 /**
+ * The bounded retry of retryable runtime startup failures. Every such failure
+ * stops its container and prepares a new allocation, so a fault that every start
+ * reproduces would spend one container per failure until the route deadline.
+ * `until` is anchored at the first failure of the window, and `attempts` counts
+ * the failures the window admitted; a count at the limit means it is spent.
+ */
+export type StartupFailureRetry = {
+  until: number;
+  attempts: number;
+};
+
+/**
  * One value per allocation (spec §6). The `kind` is the state; the other fields
  * are data the table and the timers need, not side flags that re-encode it.
  *
@@ -65,6 +77,8 @@ export type AllocationState = {
   createAttempt: number;
   /** The bounded storage-preflight retry this episode is in, or null (spec §6). */
   createStorageRetry: CreateStorageRetry | null;
+  /** The bounded retryable startup-failure retry this episode is in, or null. */
+  startupFailureRetry: StartupFailureRetry | null;
   /** Id of the current stop attempt; results for other ids are ignored (N1). */
   stopAttempt: number;
   /** True when the next attempt is scheduled but its stop call is not issued yet. */
@@ -98,6 +112,7 @@ export function initialAllocationState(): AllocationState {
     firstConnectDeadlineAt: null,
     createAttempt: 0,
     createStorageRetry: null,
+    startupFailureRetry: null,
     stopAttempt: 0,
     stopPending: false,
     stopAt: null,
@@ -199,6 +214,13 @@ export type AllocationEffect =
  */
 export const CREATE_ATTEMPT_LIMIT = 2;
 
+/**
+ * Retryable runtime startup failures one preparation attempt may spend inside
+ * the startup-failure window. The first two leave the routes preparing for a new
+ * allocation; the third fails them with `runtime_startup_failed`.
+ */
+export const STARTUP_FAILURE_ATTEMPT_LIMIT = 3;
+
 export type AllocationReduction = {
   state: AllocationState;
   effects: AllocationEffect[];
@@ -220,6 +242,23 @@ const NO_EFFECTS: AllocationEffect[] = [];
 
 function maxStopAttempts(timers: SandboxTimers): number {
   return timers.providerStopLadderMs.length + 1;
+}
+
+/**
+ * The startup-failure window this failure joins. A window that already closed
+ * starts a fresh one, so isolated failures hours apart never accumulate.
+ */
+function startupFailureRetry(
+  state: AllocationState,
+  at: number,
+  timers: SandboxTimers
+): StartupFailureRetry {
+  const previous = state.startupFailureRetry;
+  const open = previous !== null && at < previous.until;
+  return {
+    until: open ? previous.until : at + timers.startupFailureRetryWindowMs,
+    attempts: (open ? previous.attempts : 0) + 1,
+  };
 }
 
 function enterStopping(
@@ -347,6 +386,9 @@ export function reduceAllocation(
       return {
         state: {
           ...initialAllocationState(),
+          // The window survives a confirmed stop so repeated startup failures
+          // across allocations share one budget; it expires on its own.
+          startupFailureRetry: state.startupFailureRetry,
           kind: 'creating',
           allocationId: event.allocationId,
           createDeadlineAt: event.at + timers.providerCreateMs,
@@ -370,12 +412,17 @@ export function reduceAllocation(
         state.allocationId !== event.allocationId
       )
         return { state, effects: NO_EFFECTS };
-      return enterStopping(
-        state,
-        event.at,
-        timers,
-        STARTUP_FAILURES[event.code].reason ?? 'connection_lost'
-      );
+      const reason = STARTUP_FAILURES[event.code].reason;
+      if (reason !== null) return enterStopping(state, event.at, timers, reason);
+      // A retryable code re-allocates after this stop. Spend its bounded budget
+      // here, at the owner of the decision, so a fault every start reproduces
+      // fails the routes instead of spending one container per retry.
+      const stopping = enterStopping(state, event.at, timers, 'connection_lost');
+      const retry = startupFailureRetry(state, event.at, timers);
+      const bounded = { ...stopping, state: { ...stopping.state, startupFailureRetry: retry } };
+      return retry.attempts >= STARTUP_FAILURE_ATTEMPT_LIMIT
+        ? { ...bounded, routeFailure: 'runtime_startup_failed' }
+        : bounded;
     }
 
     case 'snapshot-cleanup': {
@@ -446,6 +493,8 @@ export function reduceAllocation(
         connectionId: event.connectionId,
         wrapperId: event.wrapperId,
         lastFrameAt: event.at,
+        // The runtime started, so the startup-failure window is spent evidence.
+        startupFailureRetry: null,
       };
       // M3: the first connect (creating or starting) starts the idle clock; a
       // reconnect refreshes liveness but must not extend the idle window.
@@ -522,7 +571,11 @@ export function reduceAllocation(
       if (event.stopAttempt !== state.stopAttempt || state.stopPending) {
         return { state, effects: NO_EFFECTS };
       }
-      if (event.confirmed) return { state: initialAllocationState(), effects: NO_EFFECTS };
+      if (event.confirmed)
+        return {
+          state: { ...initialAllocationState(), startupFailureRetry: state.startupFailureRetry },
+          effects: NO_EFFECTS,
+        };
       return scheduleStopAttempt(state, event.at, timers);
     }
 

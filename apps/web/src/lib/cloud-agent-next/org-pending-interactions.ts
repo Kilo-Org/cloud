@@ -18,7 +18,7 @@ import {
 import { queryOrgPendingInteractionsTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { INTERNAL_SERVICE_AUTHORIZATION_HEADER } from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { senderStsEnvironmentOf } from '@kilocode/web-shared/lib/sts-deployment';
+import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { CONTROL_PLANE_UPSTREAM_BUDGET_MS, untilAborted } from '@/lib/bounded-service-fetch';
 
@@ -42,7 +42,7 @@ export async function queryOrgPendingInteractions(
       message: 'Pending interactions are temporarily unavailable',
     });
   const worker = resourceOriginOf(environment, 'cloud-agent-next');
-  const senderEnvironment = senderStsEnvironmentOf(process.env);
+  const senderEnvironment = stsEnvironmentOfRuntime(process.env);
   const local = environment === 'development' && senderEnvironment === 'development';
   const production =
     environment === 'production' &&

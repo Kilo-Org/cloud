@@ -248,9 +248,8 @@ async function verifyBearer(
   authorization: string,
   scope: string
 ) {
-  const request = new Request(config.endpoints.issuer, { headers: { authorization } });
   return await verifierFor(config, jwks).verify(
-    request,
+    authorization,
     { issuer: 'sts', scope },
     { waitUntil: promise => ctx.waitUntil(promise) }
   );
@@ -318,10 +317,11 @@ export function deployedStsCallers(
   const serviceTokens = serviceTokenCheck((workload, routeScope, tokenScope) =>
     internalAdmission(config.environment, workload, routeScope, tokenScope)
   );
+  const botTokenCallers = serviceTokenCheck(() => true);
   return {
     serviceTokens,
-    botTokenCallers: serviceTokenCheck(() => true),
-    patLookupCallers: serviceTokenCheck((_, routeScope, tokenScope) => routeScope === tokenScope),
+    botTokenCallers,
+    patLookupCallers: botTokenCallers,
     sandboxPatLookupCallers: serviceTokens,
     runtimeDelegationCallers: serviceTokenCheck(
       (workload, scope) =>

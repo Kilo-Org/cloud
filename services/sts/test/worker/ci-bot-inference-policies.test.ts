@@ -92,6 +92,7 @@ const CASES: Case[] = [
         repositories: ['Kilo-Org/kilocode'],
         permissions: { contents: 'read' },
         maxPerHour: 4,
+        maxPerRun: 2,
       },
     ],
   },

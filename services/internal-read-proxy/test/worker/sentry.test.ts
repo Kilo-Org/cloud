@@ -14,10 +14,11 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { Event } from '../../src/sentry/project';
+import { createSentryProjections } from '../../src/sentry/project';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
+const Event = createSentryProjections().Event;
 const CONFIG = readConfig(env);
 const TOKEN_NAME = 'IRP_SENTRY_READ_TOKEN';
 const UPSTREAM_TOKEN = ['sntrys', 'synthetic-only'].join('_');
@@ -160,7 +161,7 @@ describe('Sentry internal read proxy', () => {
     expect(fetchUpstream).toHaveBeenCalledTimes(1);
     const [url, init] = fetchUpstream.mock.calls[0]!;
     expect(urlOf(url)).toBe(
-      'https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0'
+      'https://sentry.io/api/0/organizations/anaconda-nq/projects/?cursor=0%3A10%3A0&collapse=latestDeploys&collapse=unusedFeatures'
     );
     expect(init).toMatchObject({
       method: 'GET',
@@ -211,7 +212,11 @@ describe('Sentry internal read proxy', () => {
     expect(`${url.origin}${url.pathname}`).toBe(
       'https://sentry.io/api/0/organizations/anaconda-nq/issues/'
     );
-    expect(Object.fromEntries(url.searchParams)).toEqual({ ...body, limit: '25' });
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      ...body,
+      limit: '25',
+      collapse: 'unhandled',
+    });
     expect(url.hash).toBe('');
     const otherResult = await proxy.post(PATHS.sentryIssuesList, { ...body, query: 'second term' });
     expect(otherResult.status).toBe(200);
@@ -291,7 +296,11 @@ describe('Sentry internal read proxy', () => {
   ] as const)(
     'audits the complete request and outcome metadata for %s',
     async (path, body, payload, requestPreview, target, rowCount) => {
-      const fetchUpstream = stubFetch(Response.json(payload));
+      // issue.events resolves the issue (project allowlist gate) before fetching events.
+      const fetchUpstream =
+        path === PATHS.sentryIssuesEvents
+          ? stubFetch(Response.json(ISSUE), Response.json(payload))
+          : stubFetch(Response.json(payload));
       const proxy = await setup(fetchUpstream);
       const result = await proxy.post(path, body);
       expect(result.status).toBe(200);
@@ -301,6 +310,7 @@ describe('Sentry internal read proxy', () => {
           project: 'web_app',
           query: '',
           limit: '100',
+          collapse: 'unhandled',
         });
       }
 
@@ -342,62 +352,64 @@ describe('Sentry internal read proxy', () => {
     expect(mixedPage.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
   });
 
-  it('matches issue scope before redacting identical-looking project slugs', async () => {
-    const slug = ['app', 'sk', 'q'.repeat(20)].join('-');
-    const otherSlug = ['app', 'sk', 'x'.repeat(20)].join('-');
+  it('keeps only allowlisted-project issues from a mixed page without leaking other slugs', async () => {
+    const credentialSlug = ['app', 'sntrys', 'q'.repeat(20)].join('-');
     const upstream = Response.json([
-      { ...ISSUE, project: { ...ISSUE.project, slug } },
-      { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: otherSlug } },
+      ISSUE,
+      { ...ISSUE, id: '98', project: { ...ISSUE.project, slug: credentialSlug } },
     ]);
     const proxy = await setup(stubFetch(upstream));
-    const result = await proxy.post(PATHS.sentryIssuesList, { project: slug, query: EVENT_ID });
+    const result = await proxy.post(PATHS.sentryIssuesList, { project: 'web', query: EVENT_ID });
     expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({
-      status: 'ok',
-      issues: [{ id: ISSUE.id, project: { slug: 'app-[secret]' } }],
-      rowCount: 1,
-    });
-    expect(result.text).not.toContain(slug);
-    expect(result.text).not.toContain(otherSlug);
+    expect(result.body).toMatchObject({ status: 'ok', issues: [ISSUE], rowCount: 1 });
+    expect(result.text).not.toContain(credentialSlug);
   });
 
-  it('does not disclose credential-shaped project slugs in audit previews or targets', async () => {
+  it('rejects credential-shaped and other non-allowlisted project slugs before any upstream call', async () => {
     const project = ['app', 'sntrys', 'local-fixture'].join('_');
-    const proxy = await setup(stubFetch(Response.json([])));
+    const fetchUpstream = stubFetch(Response.json([]));
+    const proxy = await setup(fetchUpstream);
     const result = await proxy.post(PATHS.sentryIssuesList, { project });
-    expect(result.status).toBe(200);
+    expect(result.status).toBe(400);
+    expect(result.body).toMatchObject({ status: 'invalid_request' });
+    expect(fetchUpstream).not.toHaveBeenCalled();
+    expect(result.text).not.toContain(project);
     const events = await queryAudit(proxy.tokenId);
-    expect(events).toHaveLength(2);
-    for (const event of events) {
-      expect(event.data.attributes).toMatchObject({
-        requestPreview: 'issues.list project=[secret]',
-        target: 'org',
-      });
-      expect(isInternalReadProxyAuditEvent(event)).toBe(true);
-    }
     expect(JSON.stringify(events)).not.toContain(project);
   });
 
-  it.each([
-    ['_web', '_web'],
-    ['-web', '-web'],
-    [['app', 'sk', 'q'.repeat(20)].join('-'), 'app-[secret]'],
-  ])(
-    'uses the organization audit target when the rendered slug cannot be a target',
-    async (project, preview) => {
+  it.each([['_web'], ['-web'], ['12345'], [['app', 'sk', 'q'.repeat(20)].join('-')], ['other']])(
+    'rejects the non-allowlisted caller project slug %s with no upstream call or disclosure',
+    async project => {
       const proxy = await setup(stubFetch(Response.json([])));
       const result = await proxy.post(PATHS.sentryIssuesList, { project });
-      expect(result.status).toBe(200);
-      const audit = await queryAudit(proxy.tokenId);
-      expect(audit).toHaveLength(2);
-      for (const event of audit) {
-        expect(event.data.attributes).toMatchObject({
-          requestPreview: `issues.list project=${preview}`,
-          target: 'org',
-        });
-      }
+      expect(result.status).toBe(400);
+      expect(result.text).not.toContain(project);
     }
   );
+
+  it('filters projects.list and issue.get to the server project allowlist', async () => {
+    const other = { ...ISSUE, project: { ...ISSUE.project, slug: 'other' } };
+    const proxy = await setup(
+      stubFetch(
+        Response.json([
+          { id: '5', slug: 'web', name: 'Web', platform: 'javascript' },
+          { id: '9', slug: 'other', name: 'Other', platform: 'javascript' },
+        ]),
+        Response.json(other)
+      )
+    );
+    const projects = await proxy.post(PATHS.sentryProjectsList, {});
+    expect(projects.status).toBe(200);
+    expect(projects.body).toMatchObject({
+      status: 'ok',
+      projects: [{ id: '5', slug: 'web', name: 'Web' }],
+      rowCount: 1,
+    });
+    const issue = await proxy.post(PATHS.sentryIssuesGet, { issueId: '32' });
+    expect(issue.status).toBe(404);
+    expect(issue.body).toEqual({ status: 'not_found' });
+  });
 
   it('gets numeric and short IDs through different fixed organization-scoped endpoints', async () => {
     const fetchUpstream = stubFetch(
@@ -410,13 +422,14 @@ describe('Sentry internal read proxy', () => {
       expect(result.body).toEqual({ status: 'ok', durationMs: expect.any(Number), issue: ISSUE });
     }
     expect(fetchUpstream.mock.calls.map(([url]) => urlOf(url))).toEqual([
-      'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/',
+      'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/?collapse=release&collapse=tags&collapse=stats',
       'https://sentry.io/api/0/organizations/anaconda-nq/shortids/WEB-1/',
     ]);
   });
 
   it('lists events for an issue using per_page and a cursor and strips event internals', async () => {
     const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
       Response.json([{ eventID: EVENT_ID, user: { email: 'private' } }])
     );
     const proxy = await setup(fetchUpstream);
@@ -432,7 +445,7 @@ describe('Sentry internal read proxy', () => {
       nextCursor: null,
       events: [{ eventID: EVENT_ID }],
     });
-    expect(urlOf(fetchUpstream.mock.calls[0]?.[0])).toBe(
+    expect(urlOf(fetchUpstream.mock.calls[1]?.[0])).toBe(
       'https://sentry.io/api/0/organizations/anaconda-nq/issues/32/events/?cursor=0%3A8%3A0&per_page=3'
     );
   });
@@ -601,6 +614,17 @@ describe('Sentry internal read proxy', () => {
     );
   });
 
+  it('scrubs punycode and overlapping email addresses in Sentry messages', () => {
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: 'person@example.xn--p1ai user@host@example.com a@b@c@example.com web@2.0.0-beta.1',
+      })
+    ).toMatchObject({
+      message: '[email] user@[email] a@b@[email] web@2.0.0-beta.1',
+    });
+  });
+
   it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
     const message = `"cookie":[${'"a'.repeat(25_000)}`;
     const started = performance.now();
@@ -731,5 +755,553 @@ describe('Sentry internal read proxy', () => {
       events[1]?.data.attributes?.requestSha256
     );
     expect(events[0]?.data.attributes?.requestPreview).toContain('query=?');
+  });
+
+  it('forwards environment/start/end on issues.list and environment/start/end/full on issue.events', async () => {
+    const start = '2026-01-01T00:00:00.000Z';
+    const end = '2026-01-08T00:00:00.000Z';
+    const fetchUpstream = stubFetch(
+      Response.json([ISSUE]),
+      Response.json(ISSUE),
+      Response.json([{ eventID: EVENT_ID, title: 'boom' }])
+    );
+    const proxy = await setup(fetchUpstream);
+    const issues = await proxy.post(PATHS.sentryIssuesList, {
+      project: 'web',
+      environment: 'production',
+      start,
+      end,
+      limit: 5,
+    });
+    expect(issues.status).toBe(200);
+    const issuesUrl = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
+    expect(issuesUrl.searchParams.get('environment')).toBe('production');
+    expect(issuesUrl.searchParams.get('start')).toBe(start);
+    expect(issuesUrl.searchParams.get('end')).toBe(end);
+    const events = await proxy.post(PATHS.sentryIssuesEvents, {
+      issueId: '32',
+      environment: 'production',
+      start,
+      end,
+      full: true,
+      limit: 5,
+    });
+    expect(events.status).toBe(200);
+    const eventsUrl = new URL(urlOf(fetchUpstream.mock.calls[2]?.[0]));
+    expect(eventsUrl.pathname).toBe('/api/0/organizations/anaconda-nq/issues/32/events/');
+    expect(eventsUrl.searchParams.get('environment')).toBe('production');
+    expect(eventsUrl.searchParams.get('start')).toBe(start);
+    expect(eventsUrl.searchParams.get('end')).toBe(end);
+    expect(eventsUrl.searchParams.get('full')).toBe('true');
+    expect(eventsUrl.searchParams.get('per_page')).toBe('5');
+  });
+
+  it('projects groupID/projectID, the standalone stacktrace, and only crashed/current threads', async () => {
+    const frame = (filename: string, extra: Record<string, unknown> = {}) => ({
+      filename,
+      function: 'run',
+      lineNo: 3,
+      inApp: true,
+      absPath: '/home/private/build-machine/app.ts',
+      vars: { secret: 'frame-var-value' },
+      ...extra,
+    });
+    const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
+      Response.json([
+        {
+          eventID: EVENT_ID,
+          groupID: '42',
+          projectID: 7,
+          entries: [
+            {
+              type: 'exception',
+              data: {
+                values: [
+                  { type: 'Error', value: 'boom', stacktrace: { frames: [frame('exception.ts')] } },
+                ],
+              },
+            },
+            { type: 'stacktrace', data: { frames: [frame('standalone.ts')] } },
+            {
+              type: 'threads',
+              data: {
+                values: [
+                  { crashed: false, current: false, stacktrace: { frames: [frame('skip.ts')] } },
+                  { crashed: true, current: false, stacktrace: { frames: [frame('crash.ts')] } },
+                  { crashed: false, current: true, stacktrace: { frames: [frame('current.ts')] } },
+                ],
+              },
+            },
+          ],
+        },
+      ])
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          eventID: EVENT_ID,
+          groupID: '42',
+          projectID: '7',
+          stacktrace: { frames: [{ filename: 'standalone.ts' }] },
+          threads: [
+            { crashed: true, current: false, stacktrace: { frames: [{ filename: 'crash.ts' }] } },
+            { crashed: false, current: true, stacktrace: { frames: [{ filename: 'current.ts' }] } },
+          ],
+        },
+      ],
+    });
+    expect(result.text).not.toContain('skip.ts');
+    expect(result.text).not.toContain('absPath');
+    expect(result.text).not.toContain('/home/private');
+    expect(result.text).not.toContain('frame-var-value');
+    expect(result.text).not.toContain('vars');
+  });
+
+  it('skips stacktrace projection for discarded threads and redacts retained frames', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
+      Response.json([
+        {
+          eventID: EVENT_ID,
+          entries: [
+            {
+              type: 'threads',
+              data: {
+                values: [
+                  {
+                    crashed: false,
+                    current: false,
+                    stacktrace: { frames: 'not-an-array' },
+                  },
+                  {
+                    crashed: true,
+                    current: false,
+                    stacktrace: {
+                      frames: [
+                        {
+                          filename: 'crash.ts',
+                          function: '{"password":"hunter2"}',
+                          lineNo: 1,
+                        },
+                      ],
+                    },
+                  },
+                  { crashed: true, current: false, stacktrace: { frames: 'malformed' } },
+                  { crashed: false, current: true },
+                ],
+              },
+            },
+          ],
+        },
+      ])
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          threads: [
+            {
+              crashed: true,
+              current: false,
+              stacktrace: {
+                frames: [
+                  {
+                    filename: 'crash.ts',
+                    function: '{"[redacted-header]":"[secret]"}',
+                  },
+                ],
+              },
+            },
+            { crashed: true, current: false },
+            { crashed: false, current: true },
+          ],
+        },
+      ],
+    });
+    expect(result.text).not.toContain('hunter2');
+    expect(result.body.status).toBe('ok');
+    if (result.body.status === 'ok' && 'events' in result.body) {
+      const event = result.body.events[0];
+      const threads =
+        event !== null && typeof event === 'object' && 'threads' in event
+          ? event.threads
+          : undefined;
+      expect(Array.isArray(threads)).toBe(true);
+      if (Array.isArray(threads)) {
+        expect(threads).toHaveLength(3);
+        expect(threads[1]).toEqual({ crashed: true, current: false });
+      }
+    }
+  });
+
+  it('redacts an IPv4 immediately following an email address without skipping the second pass', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
+      Response.json([
+        {
+          eventID: EVENT_ID,
+          title: 'hit alice@example.com10.0.0.1 and person@example.com192.0.2.1',
+          message: 'src=alice@example.com10.0.0.1',
+        },
+      ])
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '33', full: true });
+    expect(result.status).toBe(200);
+    expect(result.text).not.toContain('10.0.0.1');
+    expect(result.text).not.toContain('192.0.2.1');
+    expect(result.text).not.toContain('alice@example.com');
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          title: 'hit [email][ip] and [email][ip]',
+          message: 'src=[email][ip]',
+        },
+      ],
+    });
+  });
+
+  it('release.get returns only version, dateCreated, and lastCommit.id, audited as release.get', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json({
+        version: 'v1.2.3',
+        projects: [{ slug: 'web' }],
+        dateCreated: '2026-01-01T00:00:00.000Z',
+        lastCommit: {
+          id: 'abc123',
+          author: { email: 'dev@example.com', name: 'Dev' },
+          message: 'commit message secret',
+        },
+        unrelated: 'drop-me',
+      }),
+      Response.json({
+        version: 'v0.0.1',
+        projects: [{ slug: 'web' }],
+        dateCreated: null,
+        lastCommit: null,
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const found = await proxy.post(PATHS.sentryReleasesGet, { version: 'v1.2.3' });
+    expect(found.status).toBe(200);
+    expect(found.body).toMatchObject({
+      status: 'ok',
+      release: {
+        version: 'v1.2.3',
+        dateCreated: '2026-01-01T00:00:00.000Z',
+        lastCommit: { id: 'abc123' },
+      },
+    });
+    expect(found.text).not.toContain('dev@example.com');
+    expect(found.text).not.toContain('commit message secret');
+    expect(found.text).not.toContain('drop-me');
+    const releaseUrl = new URL(urlOf(fetchUpstream.mock.calls[0]?.[0]));
+    expect(releaseUrl.pathname).toBe('/api/0/organizations/anaconda-nq/releases/v1.2.3/');
+    const missingCommit = await proxy.post(PATHS.sentryReleasesGet, { version: 'v0.0.1' });
+    expect(missingCommit.body).toMatchObject({
+      status: 'ok',
+      release: { version: 'v0.0.1', lastCommit: null },
+    });
+    const events = await queryAudit(proxy.tokenId);
+    expect(events.map(event => event.type)).toEqual([
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+      'ai.kilo.internal_read_proxy.query.admitted',
+      'ai.kilo.internal_read_proxy.query.executed',
+    ]);
+    expect(events.every(event => event.data.attributes.operation === 'release.get')).toBe(true);
+    expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
+  });
+
+  it('release.get maps an upstream 404 to not_found', async () => {
+    const proxy = await setup(stubFetch(new Response('missing', { status: 404 })));
+    const result = await proxy.post(PATHS.sentryReleasesGet, { version: 'v9.9.9' });
+    expect(result.status).toBe(404);
+    expect(result.body).toEqual({ status: 'not_found' });
+  });
+
+  it('never records raw caller release strings in audit previews', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json({
+        version: 'alice@example.com',
+        projects: [{ slug: 'web' }],
+        dateCreated: null,
+        lastCommit: null,
+      }),
+      Response.json({
+        version: 'kilo-app@1.2.3',
+        projects: [{ slug: 'web' }],
+        dateCreated: null,
+        lastCommit: null,
+      }),
+      Response.json({
+        version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
+        projects: [{ slug: 'web' }],
+        dateCreated: null,
+        lastCommit: null,
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const emailVersion = await proxy.post(PATHS.sentryReleasesGet, {
+      version: 'alice@example.com',
+    });
+    expect(emailVersion.status).toBe(200);
+    const semverVersion = await proxy.post(PATHS.sentryReleasesGet, { version: 'kilo-app@1.2.3' });
+    expect(semverVersion.status).toBe(200);
+    const shaVersion = await proxy.post(PATHS.sentryReleasesGet, {
+      version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
+    });
+    expect(shaVersion.status).toBe(200);
+    const events = (await queryAudit(proxy.tokenId)).filter(
+      event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
+    );
+    expect(events).toHaveLength(3);
+    expect(events[0]?.data.attributes.requestPreview).toContain('version=?');
+    expect(events[1]?.data.attributes.requestPreview).toContain('version=?');
+    expect(events[2]?.data.attributes.requestPreview).toContain('version=?');
+    for (const event of events) {
+      expect(event.data.attributes.requestPreview).not.toContain('cloud-agent-wrapper@');
+      expect(event.data.attributes.requestPreview).not.toContain('kilo-app@');
+    }
+    expect(JSON.stringify(events)).not.toContain('alice@example.com');
+    expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
+  });
+
+  it('full:true accepts a 3 MiB upstream body with a small projection; non-full refuses above 2 MiB', async () => {
+    const padded = new Response(
+      JSON.stringify([
+        {
+          eventID: EVENT_ID,
+          title: 'boom',
+          context: { pad: 'x'.repeat(3 * 1024 * 1024) },
+        },
+      ]),
+      { headers: { 'content-type': 'application/json' } }
+    );
+    const paddedAgain = new Response(
+      JSON.stringify([
+        {
+          eventID: EVENT_ID,
+          title: 'boom',
+          context: { pad: 'x'.repeat(3 * 1024 * 1024) },
+        },
+      ]),
+      { headers: { 'content-type': 'application/json' } }
+    );
+    const proxy = await setup(
+      stubFetch(Response.json(ISSUE), padded, Response.json(ISSUE), paddedAgain)
+    );
+    const full = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
+    expect(full.status).toBe(200);
+    expect(full.body).toMatchObject({
+      status: 'ok',
+      events: [{ eventID: EVENT_ID, title: 'boom' }],
+    });
+    expect(full.text.length).toBeLessThan(1024 * 1024);
+    const plain = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
+    expect(plain.status).not.toBe(200);
+    expect(plain.body).toEqual({ status: 'response_too_large' });
+  });
+
+  it('preserves hyphenated SemVer prereleases in release fields and release tags while scrubbing email-shaped releases', async () => {
+    const versions = ['web@2.0.0-beta.rc-canary', 'web@2.0.0-beta.rc-'];
+    const proxy = await setup(
+      stubFetch(
+        ...versions.map(version =>
+          Response.json({
+            version,
+            projects: [{ slug: 'web' }],
+            dateCreated: '2026-12-12T00:00:00Z',
+          })
+        ),
+        Response.json({
+          version: 'person@1.2.3-beta.example.com',
+          projects: [{ slug: 'web' }],
+          dateCreated: '2026-12-12T00:00:00Z',
+        }),
+        Response.json(ISSUE),
+        Response.json([
+          {
+            eventID: EVENT_ID,
+            title: 'seen person@1.2.3-beta.example.com123',
+            tags: [{ key: 'release', value: 'web@2.0.0-beta.rc-canary' }],
+          },
+        ])
+      )
+    );
+    for (const version of versions) {
+      const found = await proxy.post(PATHS.sentryReleasesGet, { version });
+      expect(found.status).toBe(200);
+      expect(found.body).toMatchObject({ status: 'ok', release: { version } });
+    }
+    const emailRelease = await proxy.post(PATHS.sentryReleasesGet, {
+      version: 'person@1.2.3-beta.example.com',
+    });
+    expect(emailRelease.status).toBe(200);
+    expect(emailRelease.body).toMatchObject({ status: 'ok', release: { version: '[email]' } });
+    const events = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
+    expect(events.status).toBe(200);
+    expect(events.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          eventID: EVENT_ID,
+          title: 'seen [email]123',
+          release: 'web@2.0.0-beta.rc-canary',
+        },
+      ],
+    });
+  });
+
+  it('keeps redaction byte-identical across header, quoted-secret, email, IP, and JWT fixtures', () => {
+    const jwt = `eyJ${'a'.repeat(20)}.eyJ${'b'.repeat(20)}.${'c'.repeat(20)}`;
+    const message = [
+      'Cookie: session=opaque-value; path=/',
+      `Authorization: Bearer ${jwt}`,
+      'x-api-key=opaque-value',
+      '{"token":"opaque-value","status":"failed"}',
+      `contact reader@example.test from 10.1.2.3 jwt ${jwt}`,
+    ].join('\n');
+    expect(Event.parse({ eventID: EVENT_ID, message }).message).toBe(
+      [
+        '[secret]',
+        'Authorization: [secret]',
+        '[secret]',
+        '{"[redacted-header]":"[secret]","status":"failed"}',
+        'contact [email] from [ip] jwt [secret]',
+      ].join('\n')
+    );
+    expect(
+      Event.parse({ eventID: EVENT_ID, title: JSON.stringify({ password: 'opaque-value' }) }).title
+    ).toBe('{"[redacted-header]":"[secret]"}');
+    // Release versions take the credential+email path; semver shapes stay intact.
+    expect(Event.parse({ eventID: EVENT_ID, release: 'web@2.0.0-beta.rc-canary' }).release).toBe(
+      'web@2.0.0-beta.rc-canary'
+    );
+    expect(
+      Event.parse({ eventID: EVENT_ID, release: 'person@1.2.3-beta.example.com' }).release
+    ).toBe('[email]');
+    // Repeated short strings project identically through the response memo.
+    const repeated = 'failed at 10.1.2.3 for reader@example.test';
+    expect(Event.parse({ eventID: EVENT_ID, title: repeated }).title).toBe(
+      'failed at [ip] for [email]'
+    );
+    expect(Event.parse({ eventID: EVENT_ID, title: repeated }).title).toBe(
+      'failed at [ip] for [email]'
+    );
+  });
+
+  it('redacts whole cookie objects, suffixed/escaped secret keys, and placeholder-prefixed tails', () => {
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: '{"cookie":{"session":"abc123","theme":"dark"},"ok":1}',
+      }).message
+    ).toBe('{"[redacted-header]":"[secret]","ok":1}');
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: 'auth_token_value=[secret]tail-value; theme=dark',
+      }).message
+    ).not.toContain('tail-value');
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: '\\"api_token\\":\\"hunter2-seek\\"',
+      }).message
+    ).not.toContain('hunter2-seek');
+    expect(
+      Event.parse({ eventID: EVENT_ID, message: 'token: [secret]tail-value' }).message
+    ).not.toContain('tail-value');
+  });
+
+  it('drops disallowed and malformed tags without projecting their values, and leaves absent entries undefined', () => {
+    const parsed = Event.parse({
+      eventID: EVENT_ID,
+      tags: [
+        { key: 'environment', value: 'development' },
+        { key: 'release', value: 'web@2.0.0-beta.rc-canary' },
+        { key: 'user.email', value: 'private-fixture' },
+        { key: 'level', value: 42 },
+        null,
+        'junk',
+        { key: 'transaction', value: 'failed at 10.1.2.3 for reader@example.test' },
+      ],
+    });
+    expect(parsed.tags).toEqual([
+      { key: 'environment', value: 'development' },
+      { key: 'release', value: 'web@2.0.0-beta.rc-canary' },
+      { key: 'transaction', value: 'failed at [ip] for [email]' },
+      // `release` and `environment` also surface as top-level fields.
+    ]);
+    expect(parsed).toMatchObject({
+      release: 'web@2.0.0-beta.rc-canary',
+      environment: 'development',
+    });
+    expect(JSON.stringify(parsed)).not.toContain('private-fixture');
+
+    const eventProjection = createSentryProjections().Event;
+    const bare = eventProjection.parse({ eventID: EVENT_ID });
+    expect(bare).toMatchObject({ eventID: EVENT_ID });
+    expect(bare.tags).toBeUndefined();
+    expect(bare.message).toBeUndefined();
+    expect(bare.exception).toBeUndefined();
+    expect(bare.breadcrumbs).toBeUndefined();
+    expect(bare.stacktrace).toBeUndefined();
+    expect(bare.threads).toBeUndefined();
+
+    const requestOnly = eventProjection.parse({
+      eventID: EVENT_ID,
+      entries: [{ type: 'request', data: { cookies: 'private-fixture' } }],
+    });
+    expect(requestOnly.exception).toBeUndefined();
+    expect(requestOnly.breadcrumbs).toBeUndefined();
+    expect(requestOnly.stacktrace).toBeUndefined();
+    expect(requestOnly.threads).toBeUndefined();
+    expect(JSON.stringify(requestOnly)).not.toContain('private-fixture');
+
+    // Release redaction must run the conditional second credential pass even when SECRET_HINT
+    // does not match (e.g. `code` or a Bearer token glued immediately after a DSN).
+    const releaseProjection = createSentryProjections().Release;
+    expect(
+      releaseProjection.parse({ version: 'v?code="abc"tail', projects: [{ slug: 'web' }] }).version
+    ).toBe('v?code=[secret]');
+    expect(
+      releaseProjection.parse({
+        version: 'https://deadbeef@o1.ingest.sentry.io/12345Bearer myval',
+        projects: [{ slug: 'web' }],
+      }).version
+    ).toBe('[secret]Bearer [secret]');
+    // A release scoped only to a non-allowlisted project fails projection (fail closed).
+    expect(() =>
+      releaseProjection.parse({ version: 'v1', projects: [{ slug: 'other' }] })
+    ).toThrow();
+    expect(() => releaseProjection.parse({ version: 'v1' })).toThrow();
+  });
+
+  it('stops array projection at the 2 MiB envelope without projecting later elements', async () => {
+    const largeTitle = 'x'.repeat(512 * 1024);
+    const valid = () => ({ eventID: EVENT_ID, title: largeTitle });
+    // The trailing element would fail projection (no eventID) if it were ever reached; the
+    // envelope crosses 2 MiB on the large events, so the answer must be the size refusal.
+    const fetchUpstream = stubFetch(
+      Response.json(ISSUE),
+      Response.json([valid(), valid(), valid(), valid(), valid(), {}], {
+        headers: { 'content-type': 'application/json' },
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
+    expect(result.status).toBe(413);
+    expect(result.body).toEqual({ status: 'response_too_large' });
   });
 });

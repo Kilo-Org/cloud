@@ -2,7 +2,8 @@ const mockGetAuthorizedOrgContext = jest.fn();
 
 import { NextRequest, NextResponse } from 'next/server';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
-import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
+import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { POST } from './route';
@@ -37,9 +38,17 @@ jest.mock('@/lib/auth/resource-delegation', () => {
       typeof value === 'string' && orgResourceScopes().includes(value),
   };
 });
-jest.mock('@/lib/auth/browser-resource-token', () => ({
-  mintBrowserResourceToken: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  mintFromRequestSession: jest.fn(),
 }));
+
+const utsBrowserSession = {
+  handle: 'handle',
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: 'generation',
+  reservationLive: false,
+  sso: null,
+};
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateOrganizationApiToken: jest.fn(async () => ({ token: 'legacy', expiresAt: 'expiry' })),
 }));
@@ -58,6 +67,7 @@ function orgContext(overrides: { role?: string } = {}) {
       user: { ...defaultUser, ...overrides },
       organization: { id: 'org', name: 'Test' },
       webSessionId: 'session-1',
+      utsBrowserSession,
       browserSessionFamily: 'uts',
       membershipSso: { status: 'not_required' },
       access: { kind: 'member', role: overrides.role ?? 'member' },
@@ -91,9 +101,10 @@ describe('UTS issuer', () => {
     expect(await retired.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
     expect(generateOrganizationApiToken).not.toHaveBeenCalled();
 
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     const minted = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
@@ -101,9 +112,10 @@ describe('UTS issuer', () => {
   });
 
   it('mints one exact scope with the organization and audits it', async () => {
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: '2026-01-01T00:00:00.000Z',
     });
 
@@ -118,12 +130,12 @@ describe('UTS issuer', () => {
       organizationId: 'org',
       scope: 'kilo-gateway:inference',
     });
-    expect(mintBrowserResourceToken).toHaveBeenCalledWith({
-      user: expect.objectContaining({ id: 'oauth/test-user', role: 'member' }),
+    expect(mintFromRequestSession).toHaveBeenCalledWith({
+      session: utsBrowserSession,
+      userId: 'oauth/test-user',
       webSessionId: 'session-1',
-      scope: 'kilo-gateway:inference',
-      org: 'org',
-      cookieHeader: 'kilo-web-authority=abc',
+      target: { scope: 'kilo-gateway:inference', org: 'org' },
+      requireSessionDeadline: true,
     });
     expect(generateOrganizationApiToken).not.toHaveBeenCalled();
     expect(createAuditLog).toHaveBeenCalledWith(
@@ -134,9 +146,10 @@ describe('UTS issuer', () => {
   });
 
   it.each(ORG_RESOURCE_SCOPES)('accepts the registered organization scope %s', async scope => {
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     expect((await post(JSON.stringify({ scope }))).status).toBe(200);
@@ -152,7 +165,7 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
-    expect(mintBrowserResourceToken).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
     expect(generateOrganizationApiToken).not.toHaveBeenCalled();
   });
 
@@ -164,7 +177,7 @@ describe('UTS issuer', () => {
       scopes: ORG_RESOURCE_SCOPES,
     });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
-    expect(mintBrowserResourceToken).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
 
   it('refuses a bearer before authenticating and never mints a UTS token', async () => {
@@ -174,7 +187,7 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'bearer_not_supported' });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
-    expect(mintBrowserResourceToken).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
 
   it.each(['billing_manager', 'attribution-admin'])(
@@ -188,42 +201,34 @@ describe('UTS issuer', () => {
       if (kind !== 'billing_manager') process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY = 'on';
       const response = await post(JSON.stringify({ scope }));
       expect(response.status).toBe(403);
-      expect(mintBrowserResourceToken).not.toHaveBeenCalled();
+      expect(mintFromRequestSession).not.toHaveBeenCalled();
       expect(createAuditLog).not.toHaveBeenCalled();
     }
   );
 
   it.each([
-    [
-      {
-        kind: 'refused',
-        reason: 'no_session',
-        error: 'uts_session_stale',
-        retryAfterSeconds: null,
-      },
-      401,
-    ],
+    [{ kind: 'invalid_session' }, 401],
     [
       {
         kind: 'refused',
         reason: 'unavailable',
         error: 'resource_token_unavailable',
-        retryAfterSeconds: 20,
       },
       503,
     ],
-    [{ kind: 'refused', reason: 'denied', error: 'org_denied', retryAfterSeconds: null }, 403],
+    [{ kind: 'refused', reason: 'denied', error: 'org_denied', httpStatus: 403 }, 403],
     [
       {
         kind: 'refused',
         reason: 'invalid_request',
         error: 'invalid_scope',
-        retryAfterSeconds: null,
+        httpStatus: 400,
       },
       403,
     ],
+    [{ kind: 'retryable', retryAfterSeconds: 20 }, 503],
   ] as const)('maps a mint refusal to its status without auditing', async (minted, status) => {
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue(minted);
+    jest.mocked(mintFromRequestSession).mockResolvedValue(minted);
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(status);
     expect(createAuditLog).not.toHaveBeenCalled();
@@ -235,16 +240,17 @@ describe('UTS issuer', () => {
       ...orgContext(),
       data: { ...orgContext().data, organization: { id: 'canonical-org', name: 'Test' } },
     });
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ organizationId: 'canonical-org' });
-    expect(mintBrowserResourceToken).toHaveBeenCalledWith(
-      expect.objectContaining({ org: 'canonical-org' })
+    expect(mintFromRequestSession).toHaveBeenCalledWith(
+      expect.objectContaining({ target: expect.objectContaining({ org: 'canonical-org' }) })
     );
     expect(createAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({ organization_id: 'canonical-org' })
@@ -262,13 +268,14 @@ describe('UTS issuer', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'invalid_origin' });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
-    expect(mintBrowserResourceToken).not.toHaveBeenCalled();
+    expect(mintFromRequestSession).not.toHaveBeenCalled();
   });
 
   it('offers the attribution scopes only when the receiver is ready', async () => {
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     const body = JSON.stringify({ scope: 'ai-attribution:identity.read' });
@@ -308,11 +315,10 @@ describe('UTS issuer', () => {
   );
 
   it('adds a default Retry-After to an unavailable mint', async () => {
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'refused',
       reason: 'unavailable',
       error: 'resource_token_unavailable',
-      retryAfterSeconds: null,
     });
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(503);
@@ -320,26 +326,22 @@ describe('UTS issuer', () => {
   });
 
   it('normalizes a stale session refusal to 401 uts_session_stale', async () => {
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
-      kind: 'refused',
-      reason: 'no_session',
-      error: 'resource_token_denied',
-      retryAfterSeconds: null,
-    });
+    jest.mocked(mintFromRequestSession).mockResolvedValue({ kind: 'invalid_session' });
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'uts_session_stale' });
   });
 
   it('proves the organization claim is not optional: UTS invalid_scope is a 403', async () => {
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'refused',
       reason: 'invalid_request',
       error: 'invalid_scope',
-      retryAfterSeconds: null,
     });
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(403);
-    expect(mintBrowserResourceToken).toHaveBeenCalledWith(expect.objectContaining({ org: 'org' }));
+    expect(mintFromRequestSession).toHaveBeenCalledWith(
+      expect.objectContaining({ target: expect.objectContaining({ org: 'org' }) })
+    );
   });
 });

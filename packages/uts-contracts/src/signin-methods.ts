@@ -101,6 +101,8 @@ export const UtsSignInResolveRequestSchema = z.union([
     appOrganizationId: z.uuid(),
     clientId: ExactSubject,
     clientIp: z.union([z.ipv4(), z.ipv6()]).optional(),
+    name: z.string().trim().min(1).max(256).optional(),
+    imageUrl: z.string().trim().min(1).max(2048).optional(),
   }),
   z.strictObject({
     provider: z.literal('passkey'),

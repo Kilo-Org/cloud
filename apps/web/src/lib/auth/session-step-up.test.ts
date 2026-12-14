@@ -348,6 +348,23 @@ describe('session step-up ceremony', () => {
     );
   });
 
+  it('classifies a wrong or consumed challenge before a missing credential', async () => {
+    const user = await createAdmin();
+    await insertCredential(user.id, createTestAuthenticator());
+    const { challengeId } = await createStepUpOptions({
+      userId: user.id,
+      webSessionId,
+      actionClass: 'platform_read',
+    });
+    const response = buildAuthenticationResponse(createTestAuthenticator(), {
+      challenge: isoBase64URL.fromBuffer(Buffer.from('unrelated-challenge')),
+      counter: 1,
+    });
+    const params = verifyParams(user, challengeId, response);
+    await expectRefusal(verifyStepUp(params), 'WRONG_CHALLENGE');
+    await expectRefusal(verifyStepUp(params), 'CHALLENGE_ALREADY_USED');
+  });
+
   it('refuses a replay and an expired challenge', async () => {
     const user = await createAdmin();
     const authenticator = createTestAuthenticator();

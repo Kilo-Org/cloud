@@ -1040,6 +1040,11 @@ export async function runInfisicalAuditExport(
         hourlyBlocked = true;
       } else {
         failure = infisicalExportErrorDetail(error);
+        try {
+          await registry.writeInfisicalAuditCursor(cursor);
+        } catch {
+          // Preserve the original failure when the cursor write itself is what failed.
+        }
         hourlyBlocked = true;
       }
     }
@@ -1083,6 +1088,11 @@ export async function runInfisicalAuditExport(
         break;
       }
       failure = infisicalExportErrorDetail(error);
+      try {
+        await registry.writeInfisicalAuditCursor(cursor);
+      } catch {
+        // Preserve the original failure when the cursor write itself is what failed.
+      }
       break;
     }
   }
@@ -1192,7 +1202,13 @@ export async function runInfisicalAuditExport(
         await registry.writeInfisicalAuditCursor(cursor);
         break;
       }
+      if (dailySignature() > daySignatureBefore) cursor.dailyDeferredAttempts = 0;
       failure = failure ?? infisicalExportErrorDetail(error);
+      try {
+        await registry.writeInfisicalAuditCursor(cursor);
+      } catch {
+        // Preserve the original failure when the cursor write itself is what failed.
+      }
       break;
     }
   }

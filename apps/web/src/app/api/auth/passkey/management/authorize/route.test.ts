@@ -175,6 +175,47 @@ describe('POST /api/auth/passkey/management/authorize', () => {
     mockConsumeSignInTicket.mockImplementation(realPasskeyModule.consumeSignInTicket);
   });
 
+  it('refuses email proof without a challenge id before checking the code', async () => {
+    const user = await insertTestUser();
+    authenticate(user, await insertNativeSession(user.id));
+
+    const response = await POST(
+      createRequest({
+        proof: 'email',
+        operation: 'enroll',
+        email: user.google_user_email,
+        code: '123456',
+        admission,
+      })
+    );
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ error: 'INVALID_REQUEST' });
+    expect(mockFindUserBySignInCodeEmail).not.toHaveBeenCalled();
+    await expect(grantCount(user.id)).resolves.toBe(0);
+  });
+
+  it('leaves the passkey ticket usable when the device key belongs to another account', async () => {
+    const user = await insertTestUser();
+    authenticate(user, await insertNativeSession(user.id));
+    const ticket = await createSignInTicket(user.id);
+    mockVerifyAdmissionAsync.mockResolvedValueOnce({
+      ok: true,
+      platform: 'ios',
+      keyId: 'existing-key',
+      existingKeyUserId: randomUUID(),
+    });
+
+    const response = await POST(
+      createRequest({ proof: 'passkey', operation: 'enroll', ticket, admission })
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toEqual({ error: 'ADMISSION_REQUIRED' });
+    expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
+    await expect(grantCount(user.id)).resolves.toBe(0);
+  });
+
   it('issues a grant for a valid email code and spends the code', async () => {
     const user = await insertTestUser();
     const deviceSessionId = await insertNativeSession(user.id);
@@ -494,6 +535,7 @@ describe('POST /api/auth/passkey/management/authorize', () => {
         operation: 'enroll',
         email: user.google_user_email,
         code: '123456',
+        challengeId: crypto.randomUUID(),
       })
     );
 

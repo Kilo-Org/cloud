@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import type { NOTICE_KINDS } from '../db/enums';
+import type { noticeKind } from '../db/tables';
 import { emailHtml } from './email-layout';
 
 /**
@@ -21,7 +21,7 @@ import { emailHtml } from './email-layout';
  * stay on the security page, in the sign-in and credential lists.
  */
 
-export type NoticeKind = (typeof NOTICE_KINDS)[number];
+export type NoticeKind = (typeof noticeKind.enumValues)[number];
 export type OutOfBandChannel = 'push' | 'email';
 
 /**

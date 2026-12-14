@@ -15,10 +15,13 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   COMMANDS,
+  SUPPORTED_SERVICES,
+  TOKEN_PATTERN,
   formatCsv,
   formatTable,
   main,
   parseCliArgs,
+  readQueryText,
   resolveToken,
   saveToken,
   tokenEnvVars,
@@ -28,6 +31,29 @@ import {
 } from './kilo-read.mjs';
 
 const tokenFor = (service, fill = 'A') => `kilo_irp_${service}_${fill.repeat(43)}`;
+
+test('CLI service names and token pattern mirror the STS contracts', () => {
+  const contract = readFileSync(
+    new URL('../packages/sts-contracts/src/internal-read-proxy.ts', import.meta.url),
+    'utf8'
+  );
+  const knownServices = /INTERNAL_READ_PROXY_KNOWN_SERVICES = \[([^\]]+)\]/.exec(contract)?.[1];
+  assert.ok(knownServices);
+  const services = [...knownServices.matchAll(/'([^']+)'/g)].map(([, service]) => service);
+  assert.deepEqual(SUPPORTED_SERVICES, services);
+
+  const pattern = /INTERNAL_READ_PROXY_TOKEN_PATTERN = new RegExp\(\s*`([^`]+)`/.exec(
+    contract
+  )?.[1];
+  assert.ok(pattern);
+  assert.equal(
+    TOKEN_PATTERN.source,
+    new RegExp(
+      pattern.replace("${INTERNAL_READ_PROXY_KNOWN_SERVICES.join('|')}", services.join('|'))
+    ).source
+  );
+});
+
 test('parseCliArgs parses sql, params, formats, and limits', () => {
   const parsed = parseCliArgs([
     'sql',
@@ -120,6 +146,9 @@ test('saveToken validates format, writes atomic mode 0600, isolates prod/local, 
       resolveToken({ service: 'db', origin: 'http://127.0.0.1:8828', env: {} }),
       localTok
     );
+    // Saved credentials are keyed by canonical origin: another loopback port gets nothing.
+    assert.equal(resolveToken({ service: 'db', origin: 'http://127.0.0.1:9999', env: {} }), '');
+    assert.equal(resolveToken({ service: 'db', origin: 'http://localhost:8828', env: {} }), '');
     // Reject loose permissions on read
     chmodSync(saved, 0o644);
     assert.throws(() => resolveToken({ service: 'db', env: {} }));
@@ -148,6 +177,8 @@ test('formatCsv neutralizes formula injection while preserving negative numbers,
     [4, '\u001b[31mred\u001b[0m\nline2'],
   ];
   const csv = formatCsv(cols, rows);
+  // Every text field is quoted, headers included, so alternate delimiters cannot split cells.
+  assert.ok(csv.startsWith('"id","note"\n'));
   assert.ok(csv.includes('1,"hello, ""world"""'));
   assert.ok(csv.includes('-42,'));
   assert.ok(csv.includes('3,"\'=CMD(""calc"")"'));
@@ -156,6 +187,24 @@ test('formatCsv neutralizes formula injection while preserving negative numbers,
   assert.match(tbl, /-42\s+\| NULL/);
   assert.ok(!tbl.includes('\u001b'));
   assert.ok(tbl.includes('red line2'));
+});
+
+test('writeTabularResult escapes C1 and bidi controls in TTY JSON without changing decoded values', () => {
+  const body = {
+    columns: [{ name: 'note' }],
+    rows: [['a' + String.fromCharCode(0x85) + 'b' + String.fromCharCode(0x202e) + 'c']],
+    truncated: false,
+    rowCount: 1,
+    durationMs: 1,
+  };
+  let ttyText = '';
+  writeTabularResult(body, { format: 'json' }, { isTTY: true, write: s => (ttyText += s) });
+  assert.ok(ttyText.includes('\\u0085'));
+  assert.ok(ttyText.includes('\\u202e'));
+  assert.deepEqual(JSON.parse(ttyText), body);
+  let pipeText = '';
+  writeTabularResult(body, { format: 'json' }, { isTTY: false, write: s => (pipeText += s) });
+  assert.deepEqual(JSON.parse(pipeText), body);
 });
 
 test('tokenEnvVars names a per-service variable and keeps the legacy one for db only', () => {
@@ -256,6 +305,38 @@ test('main strips terminal escapes from a server error detail', async () => {
       assert.equal(error.message, 'Request failed (400): bad sql');
       return true;
     });
+  } finally {
+    if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
+    else process.env.KILO_READ_TOKEN = prevToken;
+  }
+});
+
+test('main reports validated retry delays and handles non-object error bodies', async () => {
+  const prevToken = process.env.KILO_READ_TOKEN;
+  process.env.KILO_READ_TOKEN = tokenFor('db');
+  try {
+    for (const [status, body, retryAfter, message] of [
+      [
+        429,
+        { status: 'rate_limited', retryAfterSeconds: 12 },
+        '99',
+        'rate_limited (retry after 12s)',
+      ],
+      [
+        503,
+        { reason: 'unavailable', retryAfterSeconds: -2 },
+        '45',
+        'unavailable (retry after 45s)',
+      ],
+      [503, null, '0', 'HTTP 503'],
+      [429, 'not an error object', '1.5', 'HTTP 429'],
+    ]) {
+      const fetchImpl = async () =>
+        Response.json(body, { status, headers: { 'Retry-After': retryAfter } });
+      await assert.rejects(main(['sql', 'SELECT 1'], fetchImpl, { write: () => true }), {
+        message: `Request failed (${status}): ${message}`,
+      });
+    }
   } finally {
     if (prevToken === undefined) delete process.env.KILO_READ_TOKEN;
     else process.env.KILO_READ_TOKEN = prevToken;
@@ -528,4 +609,46 @@ test('main missing-token error suggests node scripts/kilo-read.mjs login', async
     }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('readQueryText accepts a query file at the 64 KiB limit and rejects a larger one', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'kilo-read-bound-'));
+  try {
+    const atLimit = join(dir, 'at-limit.sql');
+    writeFileSync(atLimit, `SELECT ${'x'.repeat(64 * 1024 - 'SELECT '.length)}`);
+    assert.equal(
+      (await readQueryText({ positional: [], file: atLimit }, 'usage')).length,
+      64 * 1024
+    );
+    // Leading and trailing whitespace beyond 64 KiB must not reject a small trimmed query.
+    const padded = join(dir, 'padded.sql');
+    writeFileSync(padded, `${'\n'.repeat(70 * 1024)}SELECT 1${'\n'.repeat(70 * 1024)}`);
+    assert.equal(await readQueryText({ positional: [], file: padded }, 'usage'), 'SELECT 1');
+    // Internal whitespace exceeding 64 KiB between non-whitespace tokens must still be rejected.
+    const internalOver = join(dir, 'internal-over.sql');
+    writeFileSync(internalOver, `SELECT${' '.repeat(70 * 1024)}1`);
+    await assert.rejects(
+      readQueryText({ positional: [], file: internalOver }, 'usage'),
+      /Input file exceeds the 65536-byte limit/
+    );
+    const overLimit = join(dir, 'over-limit.sql');
+    writeFileSync(overLimit, 'x'.repeat(64 * 1024 + 1));
+    await assert.rejects(
+      readQueryText({ positional: [], file: overLimit }, 'usage'),
+      /Input file exceeds the 65536-byte limit/
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('main rejects piped stdin over the 64 KiB limit before any request', () => {
+  const script = fileURLToPath(new URL('./kilo-read.mjs', import.meta.url));
+  const result = spawnSync(process.execPath, [script, 'sql'], {
+    encoding: 'utf8',
+    env: { ...process.env, KILO_READ_TOKEN: tokenFor('db') },
+    input: 'x'.repeat(64 * 1024 + 1),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Input exceeds the 65536-byte limit/);
 });

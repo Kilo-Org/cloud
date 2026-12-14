@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS,
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
@@ -18,6 +18,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, Check, KeyRound, Plus, RefreshCw, ShieldAlert, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { useAdminPermissions } from '@/app/admin/useAdminPermissions';
 import {
   REAUTH_REQUIRED_PARAM,
@@ -57,6 +58,8 @@ type RevealedToken = {
   token: string;
   service: InternalReadProxyService;
   firstBucket?: InternalReadProxyR2Bucket;
+  // Viewer/session the token was minted for; visibility is bound to it (see below).
+  viewerKey: string | undefined;
 };
 
 // Token-free quickstart commands: each prompts with no-echo TTY input so the bearer never enters
@@ -70,6 +73,21 @@ const CLI_QUICKSTART: Readonly<Record<InternalReadProxyService, string>> = {
   'analytics-engine':
     'node scripts/kilo-read.mjs login --service analytics-engine && node scripts/kilo-read.mjs ae "SELECT count() FROM o11y_api_metrics"',
 };
+
+/**
+ * A minted bearer is visible only to the exact viewer/session that minted it, only while
+ * that viewer is resolved and still holds the read-proxy permission. Any mismatch (sign-out,
+ * viewer change, permission loss, pending resolution) hides it.
+ */
+export function resolveVisibleRevealedToken(
+  revealed: RevealedToken | null,
+  viewerKey: string | undefined,
+  canUse: boolean
+): RevealedToken | null {
+  return revealed !== null && viewerKey !== undefined && revealed.viewerKey === viewerKey && canUse
+    ? revealed
+    : null;
+}
 
 function formatIso(iso: string | null): string {
   if (iso === null) return 'Never';
@@ -89,6 +107,22 @@ export default function AdminReadProxyPage() {
   const [service, setService] = useState<InternalReadProxyService>('db');
   const [allowedBuckets, setAllowedBuckets] = useState<InternalReadProxyR2Bucket[]>([]);
   const [revealed, setRevealed] = useState<RevealedToken | null>(null);
+  const viewer = useBrowserViewer();
+  const viewerKey = viewer.kiloUserId ?? viewer.id;
+  const viewerKeyRef = useRef(viewerKey);
+  useEffect(() => {
+    viewerKeyRef.current = viewerKey;
+  }, [viewerKey]);
+  // The reveal outlives nothing: sign-out, a different viewer, or permission loss clears the
+  // minted bearer from state instead of leaving it visible to the next operator.
+  useEffect(() => {
+    if (revealed !== null && revealed.viewerKey !== viewerKey) setRevealed(null);
+  }, [revealed, viewerKey]);
+  useEffect(() => {
+    if (permissions.isPermissionResolved && !permissions.canUseInternalReadProxy) {
+      setRevealed(null);
+    }
+  }, [permissions.isPermissionResolved, permissions.canUseInternalReadProxy]);
   const [copiedToken, setCopiedToken] = useState(false);
   const [copiedCmd, setCopiedCmd] = useState(false);
   const [clipboardError, setClipboardError] = useState<string | null>(null);
@@ -104,6 +138,7 @@ export default function AdminReadProxyPage() {
   }, []);
 
   const canUse = permissions.isPermissionResolved && permissions.canUseInternalReadProxy;
+  const visibleRevealed = resolveVisibleRevealedToken(revealed, viewerKey, canUse);
 
   const { data, isLoading, isSuccess, isError, error, refetch, isFetching } = useQuery({
     ...trpc.admin.readProxy.listTokens.queryOptions(),
@@ -127,34 +162,49 @@ export default function AdminReadProxyPage() {
     toast.error(err.message);
   };
 
-  const mintMutation = useMutation(
-    trpc.admin.readProxy.mintToken.mutationOptions({
-      onSuccess: (result, variables) => {
-        setMutationStepUpRequired(false);
-        invalidate();
+  const { mutationKey: mintMutationKey, mutationFn: rawMintToken } =
+    trpc.admin.readProxy.mintToken.mutationOptions();
+  type MintVariables = Parameters<NonNullable<typeof rawMintToken>>[0];
+  const mintMutation = useMutation({
+    mutationKey: mintMutationKey,
+    // Keep the one-time bearer token strictly in ephemeral React state: strip `token` before
+    // returning so TanStack Query's mutation cache only ever retains the token summary.
+    mutationFn: async (variables: MintVariables, context) => {
+      if (!rawMintToken) {
+        throw new Error('Mint mutation is unavailable.');
+      }
+      const startedAsViewer = viewerKeyRef.current;
+      const result = await rawMintToken(variables, context);
+      // A late response that lands after a viewer change must not reveal the bearer.
+      if (viewerKeyRef.current !== startedAsViewer) return { summary: result.summary };
+      const [firstBucket] = result.summary.allowedBuckets ?? [];
+      setRevealed({
+        token: result.token,
+        service: variables.service ?? 'db',
+        ...(firstBucket === undefined ? {} : { firstBucket }),
+        viewerKey: startedAsViewer,
+      });
+      return { summary: result.summary };
+    },
+    onSuccess: () => {
+      setMutationStepUpRequired(false);
+      invalidate();
+      setMintOpen(false);
+      setLabel('');
+      setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
+      setAllowedBuckets([]);
+      setCopiedToken(false);
+      setCopiedCmd(false);
+      setClipboardError(null);
+      toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
+    },
+    onError: err => {
+      if (err.message === 'uts_step_up_required') {
         setMintOpen(false);
-        setLabel('');
-        setTtlDays(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS);
-        setAllowedBuckets([]);
-        const [firstBucket] = result.summary.allowedBuckets ?? [];
-        setRevealed({
-          token: result.token,
-          service: variables.service ?? 'db',
-          ...(firstBucket === undefined ? {} : { firstBucket }),
-        });
-        setCopiedToken(false);
-        setCopiedCmd(false);
-        setClipboardError(null);
-        toast.success('Read proxy token minted. Copy it now — it will not be shown again.');
-      },
-      onError: err => {
-        if (err.message === 'uts_step_up_required') {
-          setMintOpen(false);
-        }
-        handleMutationError(err);
-      },
-    })
-  );
+      }
+      handleMutationError(err);
+    },
+  });
 
   const revokeMutation = useMutation(
     trpc.admin.readProxy.revokeToken.mutationOptions({
@@ -452,8 +502,7 @@ export default function AdminReadProxyPage() {
                 </p>
                 <div className="max-h-56 space-y-1 overflow-y-auto rounded-md border p-2">
                   {InternalReadProxyR2BucketSchema.options.map(bucket => {
-                    const { description, sensitivity, jurisdiction } =
-                      INTERNAL_READ_PROXY_R2_BUCKETS[bucket];
+                    const { description, sensitivity } = INTERNAL_READ_PROXY_R2_BUCKETS[bucket];
                     return (
                       <label
                         key={bucket}
@@ -476,18 +525,12 @@ export default function AdminReadProxyPage() {
                           <span className="flex flex-wrap items-center gap-1.5 text-sm font-medium">
                             {bucket}
                             {sensitivity !== 'standard' && (
-                              <Badge
-                                className="capitalize"
-                                variant={sensitivity === 'restricted' ? 'destructive' : 'outline'}
-                              >
+                              <Badge className="capitalize" variant="outline">
                                 {sensitivity}
                               </Badge>
                             )}
                           </span>
-                          <span className="block text-xs text-muted-foreground">
-                            {description}
-                            {jurisdiction === 'eu' ? ' · EU' : ''}
-                          </span>
+                          <span className="block text-xs text-muted-foreground">{description}</span>
                         </span>
                       </label>
                     );
@@ -559,7 +602,7 @@ export default function AdminReadProxyPage() {
       </Dialog>
 
       <Dialog
-        open={revealed !== null}
+        open={visibleRevealed !== null}
         onOpenChange={open => {
           if (!open) {
             setRevealed(null);
@@ -575,7 +618,7 @@ export default function AdminReadProxyPage() {
               0600) rather than committing it to code or shell history.
             </DialogDescription>
           </DialogHeader>
-          {revealed && (
+          {visibleRevealed && (
             <div className="space-y-4">
               {clipboardError && (
                 <p className="text-xs text-destructive font-medium">{clipboardError}</p>
@@ -602,11 +645,11 @@ export default function AdminReadProxyPage() {
                   Paste into the hidden prompt from Step 1.
                 </p>
                 <div className="flex gap-2">
-                  <Input readOnly value={revealed.token} className="font-mono text-xs" />
+                  <Input readOnly value={visibleRevealed.token} className="font-mono text-xs" />
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() => void copyToClipboard(revealed.token, 'token')}
+                    onClick={() => void copyToClipboard(visibleRevealed.token, 'token')}
                   >
                     {copiedToken ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>

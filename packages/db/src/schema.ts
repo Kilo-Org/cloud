@@ -677,6 +677,9 @@ export const kilocode_users = pgTable(
       .on(table.vercel_downstream_safety_identifier)
       .where(sql`${table.vercel_downstream_safety_identifier} IS NOT NULL`),
     index('IDX_kilocode_users_normalized_email').on(table.normalized_email),
+    index('IDX_kilocode_users_lower_google_user_email')
+      .on(sql`lower(${table.google_user_email})`)
+      .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
   ]
 );
@@ -8183,6 +8186,7 @@ export type CloudAgentFailureReason =
   | 'assistant_structured_output'
   | 'provider_ownership_unknown'
   | 'source_control_network'
+  | 'source_control_server_error'
   | 'assistant_unknown'
   | 'wrapper_disconnected'
   | 'wrapper_startup'

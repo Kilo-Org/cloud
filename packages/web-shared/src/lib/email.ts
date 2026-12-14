@@ -144,15 +144,33 @@ function readTemplate(name: string, directory: 'emails' | 'marketing-emails'): s
   }
 }
 
+/**
+ * Dark-mode-injected `emails/` templates by name. Production templates never
+ * change at runtime, so the file read and style injection run once per
+ * template per instance; every other environment re-reads, keeping local
+ * template edits visible without a restart.
+ */
+const darkModeTemplateCache = new Map<string, string>();
+
+function readDarkModeTemplate(name: string): string {
+  if (process.env.NODE_ENV !== 'production') {
+    return injectDarkModeStyles(readTemplate(name, 'emails'), name);
+  }
+  const cached = darkModeTemplateCache.get(name);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const rendered = injectDarkModeStyles(readTemplate(name, 'emails'), name);
+  darkModeTemplateCache.set(name, rendered);
+  return rendered;
+}
+
 export function renderTemplate(
   name: string,
   vars: TemplateVars,
   directory: 'emails' | 'marketing-emails' = 'emails'
 ): string {
-  let html = readTemplate(name, directory);
-  if (directory === 'emails') {
-    html = injectDarkModeStyles(html, name);
-  }
+  const html = directory === 'emails' ? readDarkModeTemplate(name) : readTemplate(name, directory);
   const templateVars: TemplateVars = { ...vars, support_email: SUPPORT_EMAIL };
   return html.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, key: string) => {
     if (!(key in templateVars)) {

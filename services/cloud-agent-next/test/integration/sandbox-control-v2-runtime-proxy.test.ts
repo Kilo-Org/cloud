@@ -55,8 +55,12 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { readRoute, writeRoute } from '../../src/control-plane/sandbox/routes.js';
 import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { resolveSessionCredential } from '../../src/sandbox-control/session-credentials.js';
+import { answerStackProxyRequest } from '../../src/aws-stack-proxy/stack-proxy-requests.js';
+import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
+import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 
@@ -384,7 +388,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         originProof: origin,
       })
     ).toMatchObject({ type: 'denied', reason: 'runtime_binding_changed' });
-    // A provider without the origin proof fails closed before the route read.
+    // An AWS sandbox has no runtime proxy origin proof: its stack proxy grant is
+    // the proof, so the facade's header-only request fails closed before the route.
     const providerSpy = vi
       .spyOn(SandboxControlV2.prototype, 'currentProvider')
       .mockReturnValue('aws-ec2');
@@ -394,7 +399,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         fence,
         originProof: origin,
       })
-    ).toMatchObject({ type: 'denied', reason: 'provider_unsupported' });
+    ).toMatchObject({ type: 'denied', reason: 'origin_unverified' });
     providerSpy.mockRestore();
     // The verified request reaches the workspace rule: this fixture has no
     // personal signing grant, so the whole workspace signs nothing.
@@ -2861,5 +2866,374 @@ describe('wrapper history pages', () => {
       ok: false,
       error: { code: 'unavailable' },
     });
+  });
+});
+
+describe('AWS personal commit signing through the stack proxy', () => {
+  const AWS_SIGNING_EMAIL = 'user-2@users.noreply.github.com';
+  const AWS_SIGNING_IDENTITY = {
+    authorizationId: '33333333-3333-4333-8333-333333333333',
+    connectionGeneration: '44444444-4444-4444-8444-444444444444',
+    signingKeyVersion: 1,
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAwsSigningKeyFixtureForTestsOnly',
+    email: AWS_SIGNING_EMAIL,
+  };
+
+  function awsCommit(body: string): Uint8Array {
+    return new TextEncoder().encode(
+      [
+        `tree ${'b'.repeat(40)}`,
+        `author user-2 <${AWS_SIGNING_EMAIL}> 1765209600 +0000`,
+        `committer user-2 <${AWS_SIGNING_EMAIL}> 1765209600 +0000`,
+        '',
+        body,
+        '',
+      ].join('\n')
+    );
+  }
+
+  function awsSigner() {
+    const calls: Array<{
+      capability: string;
+      outboundContainerId: string;
+      commitBytes: Uint8Array;
+    }> = [];
+    return {
+      calls,
+      async signGitCommit(input: {
+        capability: string;
+        outboundContainerId: string;
+        commitBytes: Uint8Array;
+      }) {
+        calls.push(input);
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', input.commitBytes));
+        const hex = [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('');
+        return { success: true as const, signature: `-----BEGIN SSH SIGNATURE-----\n${hex}\n` };
+      },
+    };
+  }
+
+  async function prepareAwsSigningProxy(protocolVersion = 3) {
+    const creatorId = newSessionId();
+    const sandboxId = await generateSandboxId(creatorId);
+    const provider = createProvider();
+    const fixture = await awsEgressFixture();
+    const sandbox = await installSandbox(
+      sandboxId,
+      provider,
+      createFakeCredentialBroker('standard', {
+        source: 'user',
+        gitSigning: AWS_SIGNING_IDENTITY,
+      })
+    );
+    const status = {
+      connected: true,
+      protocolVersion,
+      instanceId: fixture.proof.instanceId,
+    };
+    await runInDurableObject(sandbox, instance => {
+      Reflect.set(instance, 'awsEgressAdmission', fixture.api);
+      Object.assign(instance.env as object, {
+        AWS_STACK_PROXY: { getByName: () => ({ status: async () => status }) },
+      });
+    });
+    const { seal, token } = await sealedRuntimeAuthorization(creatorId);
+    await createVercelSession({
+      sessionId: creatorId,
+      kiloId: kiloSessionId(),
+      sandboxId,
+      kiloToken: token,
+      seal,
+      provider: 'aws-ec2',
+      contained: true,
+      repository: { type: 'github', repo: 'acme/widgets', allowUserAuthorization: true },
+    });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const identity = launchIdentity(provider);
+    const wrapper = await FakeWrapper.connect({ sandboxId, credential: identity.credential });
+    await wrapper.hello({
+      wrapperId: 'wr_aws_signing',
+      allocationId: identity.allocationId,
+      supportsGitSigning: true,
+    });
+    const first = await wrapper.next();
+    if (first?.type !== 'session.prepare' || !first.credentials.proxy)
+      throw new Error('missing signing proxy');
+    wrapper.send({ type: 'session.ready', sessionId: creatorId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: creatorId })).view.state).toBe('ready')
+    );
+    expect((await wrapper.next())?.type).toBe('session.prompt');
+    const grant: AwsStackProxyGrant = {
+      address: '10.84.1.20',
+      instanceId: fixture.proof.instanceId,
+      sandboxId,
+      allocationId: fixture.proof.allocationId,
+      allocationRef: 'aws-ec2/test',
+      audit: false,
+      interceptedHosts: [],
+    };
+    return {
+      sandbox,
+      sandboxId,
+      creatorId,
+      handle: first.credentials.proxy.handle,
+      prepare: first,
+      wrapper,
+      fixture,
+      status,
+      grant,
+    };
+  }
+
+  function requestGitSign(
+    signingEnv: Env,
+    grant: AwsStackProxyGrant,
+    handle: string,
+    bytes: Uint8Array,
+    signer: ReturnType<typeof awsSigner>
+  ) {
+    return answerStackProxyRequest(
+      { ...signingEnv, GIT_COMMIT_SIGNER: signer } as unknown as Env,
+      grant,
+      {
+        type: 'git_sign',
+        id: crypto.randomUUID(),
+        sandboxId: grant.sandboxId,
+        allocationId: grant.allocationId,
+        handle,
+        commit: { base64: Buffer.from(bytes).toString('base64') },
+      }
+    );
+  }
+
+  function readAwsQuota(sandbox: DurableObjectStub<SandboxControlV2>) {
+    return runInDurableObject(sandbox, (_instance, state) =>
+      state.storage.get<{ utcDay: string; count: number }>(GIT_SIGN_QUOTA_KEY)
+    );
+  }
+
+  it('signs the exact AWS commit bytes and charges one attempt', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    const bytes = awsCommit('aws signing');
+    try {
+      expect(
+        h.prepare.type === 'session.prepare' && h.prepare.credentials.git?.signing
+      ).toMatchObject({
+        publicKey: AWS_SIGNING_IDENTITY.publicKey,
+        email: AWS_SIGNING_EMAIL,
+        signUrl: 'http://10.84.0.10:3129/git-sign',
+      });
+      const reply = await requestGitSign(env as Env, h.grant, h.handle, bytes, signer);
+      expect(reply).toMatchObject({
+        type: 'git_sign_result',
+        result: { kind: 'signed' },
+      });
+      expect(signer.calls).toHaveLength(1);
+      expect(signer.calls[0].capability).toMatch(/^kgh2\./);
+      expect(signer.calls[0].outboundContainerId).toBe(h.sandboxId);
+      expect(signer.calls[0].commitBytes).toEqual(bytes);
+      expect(await readAwsQuota(h.sandbox)).toEqual({
+        utcDay: new Date().toISOString().slice(0, 10),
+        count: 1,
+      });
+      if (reply.type === 'git_sign_result' && reply.result.kind === 'signed')
+        expect(reply.result.signature).toContain('BEGIN SSH SIGNATURE');
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses a grant whose allocation no longer holds the workspace', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    try {
+      const workspace = h.fixture.context.workspace;
+      if (!workspace) throw new Error('missing workspace');
+      workspace.allocation.granted = false;
+      const reply = await requestGitSign(env as Env, h.grant, h.handle, awsCommit('stale'), signer);
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses a grant that names another sandbox for this handle', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    try {
+      const reply = await requestGitSign(
+        env as Env,
+        { ...h.grant, sandboxId: 'sbx_other_sandbox' },
+        h.handle,
+        awsCommit('cross sandbox'),
+        signer
+      );
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 401 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses an admission that expires before the signing decision and charges no quota', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    const identity = h.fixture.api.identity;
+    const authenticate = identity.authenticate;
+    const startedAt = h.fixture.now;
+    // Hold the checked admission past its 60-second window before the decision is used.
+    identity.authenticate = async (...args: Parameters<typeof authenticate>) => {
+      const admission = await authenticate(...args);
+      h.fixture.setNow(startedAt + 61_000);
+      return admission;
+    };
+    try {
+      const reply = await requestGitSign(
+        env as Env,
+        h.grant,
+        h.handle,
+        awsCommit('expired admission'),
+        signer
+      );
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses a signing request when a sibling route disagrees on the signing identity', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    const siblingId = newSessionId();
+    await runInDurableObject(h.sandbox, async instance => {
+      const db = (instance as unknown as { db: Parameters<typeof readRoute>[0] }).db;
+      const creator = await readRoute(db, h.creatorId);
+      if (creator === null || creator.grant === null) throw new Error('missing creator route');
+      // A second ready route in the same sandbox whose grant carries another
+      // personal signing identity.
+      const other = structuredClone(creator.grant);
+      other.scopeId = crypto.randomUUID();
+      if (other.scm?.signing !== undefined) {
+        other.scm = {
+          ...other.scm,
+          signing: {
+            ...other.scm.signing,
+            authorizationId: '55555555-5555-4555-8555-555555555555',
+            publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOtherSigningKeyFixtureForTests',
+          },
+        };
+      }
+      writeScopeGrant(db, other);
+      writeRoute(db, {
+        ...creator,
+        sessionId: siblingId,
+        spec: { ...creator.spec, sessionId: siblingId },
+        grant: other,
+        state: 'ready',
+        attemptDeadlineAt: 0,
+        reason: null,
+      });
+    });
+    try {
+      const reply = await requestGitSign(
+        env as Env,
+        h.grant,
+        h.handle,
+        awsCommit('mixed workspace'),
+        signer
+      );
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses a grant of another allocation without charging quota', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    try {
+      const reply = await requestGitSign(
+        env as Env,
+        { ...h.grant, allocationId: crypto.randomUUID() },
+        h.handle,
+        awsCommit('other allocation'),
+        signer
+      );
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 403 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses a malformed commit before the session or the quota', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    try {
+      const reply = await requestGitSign(
+        env as Env,
+        h.grant,
+        h.handle,
+        new TextEncoder().encode('not a commit object'),
+        signer
+      );
+      expect(reply).toMatchObject({ result: { kind: 'deny', status: 400 } });
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('refuses the public facade route for an AWS session', async () => {
+    const h = await prepareAwsSigningProxy();
+    const signer = awsSigner();
+    try {
+      const origin = await fakeRuntimeProxyOrigin(h.sandboxId, 'vercel');
+      const response = await worker.fetch(
+        new Request(`${WORKER_URL}/api/git-sign`, {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${h.handle}`,
+            [RUNTIME_PROXY_ORIGIN_HEADER]: origin,
+          },
+          body: awsCommit('facade'),
+        }),
+        { ...env, WORKER_URL, GIT_COMMIT_SIGNER: signer } as unknown as Env,
+        createExecutionContext()
+      );
+      expect(response.status).toBe(403);
+      expect(signer.calls).toHaveLength(0);
+      expect(await readAwsQuota(h.sandbox)).toBeUndefined();
+    } finally {
+      h.wrapper.close();
+    }
+  });
+
+  it('projects signing only for a proxy that answers git_sign', async () => {
+    const h = await prepareAwsSigningProxy(2);
+    try {
+      const omitted = await runInDurableObject(h.sandbox, instance =>
+        (instance as unknown as { workspaceGitSigning(): Promise<unknown> }).workspaceGitSigning()
+      );
+      expect(omitted).toBeNull();
+      h.status.protocolVersion = 3;
+      const projected = await runInDurableObject(h.sandbox, instance =>
+        (instance as unknown as { workspaceGitSigning(): Promise<unknown> }).workspaceGitSigning()
+      );
+      expect(projected).toMatchObject({ signUrl: 'http://10.84.0.10:3129/git-sign' });
+    } finally {
+      h.wrapper.close();
+    }
   });
 });

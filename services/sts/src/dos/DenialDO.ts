@@ -17,7 +17,7 @@ import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
-import { errorName } from './common';
+import { ensureSchemaVersion, errorName } from './common';
 
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -68,7 +68,9 @@ export class DenialDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${this.#config.environment}:denials`;
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.#db, migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(this.#db, migrations)
+      );
     });
   }
 
@@ -78,26 +80,20 @@ export class DenialDO extends DurableObject<Env> {
     const now = Date.now();
     for (const { denial, count, overflow, minute: claimed } of counts) {
       const minute = acceptedMinute(claimed, now);
+      if (overflow || denial.reason === 'unknown_workload') {
+        this.#addOverflow(minute, denial, count);
+        continue;
+      }
       const key = denialKey(denial);
-      if (!overflow && this.#has(minute, key)) {
-        this.#increment(minute, key, count);
-      } else if (!overflow && this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE) {
+      // One conditional write for a known denial; only a miss counts the minute's rows.
+      if (this.#increment(minute, key, count)) continue;
+      if (this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE) {
         this.#db.insert(schema.denialWindow).values({ minute, key, count, denial }).run();
       } else {
         this.#addOverflow(minute, denial, count);
       }
     }
     await this.#scheduleAlarm(now, false);
-  }
-
-  #has(minute: string, key: string): boolean {
-    return (
-      this.#db
-        .select({ count: schema.denialWindow.count })
-        .from(schema.denialWindow)
-        .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, key)))
-        .get() !== undefined
-    );
   }
 
   #addOverflow(minute: string, denial: Denial, count: number): void {
@@ -181,12 +177,16 @@ export class DenialDO extends DurableObject<Env> {
     return flushed;
   }
 
-  #increment(minute: string, key: string, count: number): void {
-    this.#db
-      .update(schema.denialWindow)
-      .set({ count: sql`${schema.denialWindow.count} + ${count}` })
-      .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, key)))
-      .run();
+  /** Adds `count` to the minute's row for `key`; false when the minute holds no such row. */
+  #increment(minute: string, key: string, count: number): boolean {
+    return (
+      this.#db
+        .update(schema.denialWindow)
+        .set({ count: sql`${schema.denialWindow.count} + ${count}` })
+        .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, key)))
+        .returning({ key: schema.denialWindow.key })
+        .get() !== undefined
+    );
   }
 
   #distinctIn(minute: string): number {
@@ -194,7 +194,12 @@ export class DenialDO extends DurableObject<Env> {
       this.#db
         .select({ count: sql<number>`count(*)` })
         .from(schema.denialWindow)
-        .where(eq(schema.denialWindow.minute, minute))
+        .where(
+          and(
+            eq(schema.denialWindow.minute, minute),
+            sql`${schema.denialWindow.key} NOT GLOB 'overflow:*'`
+          )
+        )
         .get()?.count ?? 0
     );
   }

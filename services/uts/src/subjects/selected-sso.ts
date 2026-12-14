@@ -9,6 +9,7 @@ import {
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { tryLockSubjectShared } from './authority-locks';
 
 export function isCliOrgPermissionPolicy(
   clientId: string,
@@ -42,15 +43,6 @@ export function orgAuthorityUnavailable(): never {
   });
 }
 
-function authorityChanging(): never {
-  throw new IdentityStoreError('retryable', {
-    sqlState: '40001',
-    constraint: undefined,
-    table: undefined,
-    systemCode: undefined,
-  });
-}
-
 /**
  * Whether a prepared user hold fences the subject right now: the subject's shared advisory lock is
  * held for the statement, so a hold either committed before this read (it answers true) or waits
@@ -58,10 +50,7 @@ function authorityChanging(): never {
  * is the zero-mirror fence a selected-organization answer reads.
  */
 export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<boolean> {
-  const { rows } = await tx.execute<{ locked: boolean }>(sql`
-    select pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) as locked
-  `);
-  if (!rows[0]?.locked) return true;
+  if (!(await tryLockSubjectShared(tx, subject))) return true;
   const [hold] = await tx
     .select({ subject: authorityHolds.subject })
     .from(authorityHolds)
@@ -74,8 +63,8 @@ export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<
  * The subject's own hold, under its shared advisory lock. Web's organization authority hold no
  * longer fences a live read: UTS reads Web's current answer, which is already applied or not.
  */
-export async function lockSelectedOrgAuthority(tx: UtsDb, subject: string, _orgId: string) {
-  if (await subjectAuthorityHeld(tx, subject)) authorityChanging();
+export async function lockSelectedOrgAuthority(tx: UtsDb, subject: string) {
+  if (await subjectAuthorityHeld(tx, subject)) orgAuthorityUnavailable();
 }
 
 /**
@@ -242,6 +231,21 @@ export function cliOrgAuthorityIsCurrent(
   const selected = selectedCliOrgAuthority(answer);
   if (selected.kind !== 'required') return selected.kind === 'open';
   return proof.connection === selected.connection && proof.organization === selected.organization;
+}
+
+/**
+ * Whether the WorkOS connection a proof was originally minted under is still live. `undefined`
+ * means the caller did not resolve it (the check is skipped, for callers that hold no authority
+ * port); a resolved-but-absent or failed read for a proof that names a connection refuses as
+ * retryable, never as a silent pass, and a proof naming no connection needs no check.
+ */
+export function originalConnectionLive(
+  sessionSso: OrgAuthority | null | undefined,
+  proof: { connection: string | null; organization: string | null }
+): boolean {
+  if (proof.connection === null || sessionSso === undefined) return true;
+  if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+  return proofMatches(sessionSso, proof);
 }
 
 /**

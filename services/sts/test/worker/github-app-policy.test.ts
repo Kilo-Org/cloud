@@ -1,4 +1,10 @@
+import { STS_GITHUB_APP_RELAY_INSTALLATIONS } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
+import {
+  GITHUB_APP_INSTALLATIONS,
+  KWF_READONLY_APP_PRIVATE_KEY_SECRET,
+  MINTING_SECRET_NAMES,
+} from '../../src/constants';
 import { loadPolicies } from '../../src/policy/load';
 import { GITHUB_APP_TOKEN_GRANT, policyFileProblems, PolicySchema } from '../../src/policy/schema';
 import { parse } from 'yaml';
@@ -143,6 +149,8 @@ describe('github-app-token grant schema', () => {
     'organization_custom_org_roles',
     'environments',
     'organization_self_hosted_runners',
+    'organization_hooks',
+    'repository_hooks',
   ])('refuses %s at write, which can outlive the token', name => {
     expect(
       problems(
@@ -344,7 +352,41 @@ dynamic:
     maxPerHour: 4
 `;
     expect(problems(worker)).toContain(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc, vercel-oidc, or gcp-oidc policy`
+    );
+  });
+
+  it('allows read-only production github-app-token grants on gcp-oidc and refuses write, maxPerRun, or non-production', () => {
+    const gcpPolicy = (environments: string, grantExtra: string, permissions: string) => `
+workload: kwf-scanner
+environments: ${environments}
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
+  subject: '106644449633204944029'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud, Kilo-Org/bouncer]
+    permissions:
+${permissions}
+    maxPerHour: 30
+${grantExtra}`;
+
+    expect(
+      problems(gcpPolicy('[production]', '', '      contents: read\n      pull_requests: read'))
+    ).toEqual([]);
+    expect(problems(gcpPolicy('[production]', '', '      contents: write'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds contents at read only`
+    );
+    expect(
+      problems(gcpPolicy('[production]', '    maxPerRun: 4', '      contents: read'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy names no run, so it cannot set maxPerRun`
+    );
+    expect(problems(gcpPolicy('[development, production]', '', '      contents: read'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy is served in production only`
     );
   });
 });
@@ -523,6 +565,57 @@ secrets: []
         parse(pinned('[acme/maintainer/.github/workflows/*.yml@refs/heads/main]'))
       ).success
     ).toBe(false);
+  });
+
+  it('pins kwf-readonly to its own client id, installation, slug and minting-only key', () => {
+    expect(GITHUB_APP_INSTALLATIONS['kwf-readonly']).toEqual({
+      clientId: 'Iv23liMlEYSrUC604QEa',
+      owner: 'Kilo-Org',
+      slug: 'kilo-kwf-readonly',
+      privateKeySecret: 'KWF_READONLY_APP_PRIVATE_KEY',
+    });
+    expect(STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly']).toEqual({
+      owner: 'Kilo-Org',
+      appSlug: 'kilo-kwf-readonly',
+      clientId: 'Iv23liMlEYSrUC604QEa',
+      installationId: 192631215,
+    });
+    expect(KWF_READONLY_APP_PRIVATE_KEY_SECRET).toBe('KWF_READONLY_APP_PRIVATE_KEY');
+    expect(MINTING_SECRET_NAMES).toContain('KWF_READONLY_APP_PRIVATE_KEY');
+  });
+
+  it('admits checks and statuses read on kwf-readonly for a GCP workload and refuses writes and the minting key as a bundle secret', () => {
+    const kwfPolicy = (installation: string, permissions: string, secrets: string) => `
+workload: kwf-fixer
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-fixer@kilocode.iam.gserviceaccount.com
+  subject: '102614159542622075779'
+secrets: ${secrets}
+dynamic:
+  - grant: github-app-token
+    installation: ${installation}
+    repositories: [Kilo-Org/cloud, Kilo-Org/bouncer, Kilo-Org/kilocode]
+    permissions:
+${permissions}
+    maxPerHour: 30
+`;
+    const readAll = `      contents: read
+      pull_requests: read
+      checks: read
+      statuses: read`;
+    expect(problems(kwfPolicy('kwf-readonly', readAll, '[]'))).toEqual([]);
+    for (const name of ['contents', 'pull_requests', 'checks', 'statuses']) {
+      expect(problems(kwfPolicy('kwf-readonly', `      ${name}: write`, '[]')), name).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds ${name} at read only`
+      );
+    }
+    expect(
+      problems(kwfPolicy('kwf-readonly', readAll, '[KWF_READONLY_APP_PRIVATE_KEY]'))
+    ).toContain(
+      'secret KWF_READONLY_APP_PRIVATE_KEY is a minting credential (/ci/minting); no policy may be granted it'
+    );
   });
 
   it('refuses unpinned workflows: write grants that can outlive the 1-hour token', () => {

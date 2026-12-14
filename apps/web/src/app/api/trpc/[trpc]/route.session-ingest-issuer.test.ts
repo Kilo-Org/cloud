@@ -102,13 +102,13 @@ const personal = 'ses_00000000000000000000000001';
 const organization = 'ses_00000000000000000000000002';
 const foreign = 'ses_00000000000000000000000003';
 
-type CurrentAuthority = Extract<
-  Awaited<ReturnType<typeof readBrowserAuthority>>,
-  { kind: 'current' }
->;
-
 let owner: User;
-let authority: CurrentAuthority;
+let utsBrowserSession: {
+  handle: string;
+  generation: string | null;
+  expiresAt: number;
+  reservationLive: boolean;
+};
 let claimsOverrides: Record<string, unknown>;
 let issuerStatus: number;
 let workerStatus: number;
@@ -167,35 +167,22 @@ beforeEach(async () => {
     { session_id: organization, kilo_user_id: owner.id, organization_id: org },
     { session_id: foreign, kilo_user_id: other.id },
   ]);
+  utsBrowserSession = {
+    handle,
+    generation: randomUUID(),
+    expiresAt: Math.floor(Date.now() / 1000) + 600,
+    reservationLive: false,
+  };
   mockGetUserFromAuth.mockResolvedValue({
     user: owner,
     authFailedResponse: null,
     browserSessionFamily: 'uts',
     scopedUtsBrowserSession: true,
+    utsBrowserSession,
     webSessionId: sid,
     webSessionPepper: null,
   });
   jest.mocked(readBrowserAuthority).mockReset();
-  authority = {
-    kind: 'current',
-    credential: `${handle}.none`,
-    authority: {
-      family: 'uts',
-      user_id: owner.id,
-      generation: randomUUID(),
-      state: 'live',
-      binding_hash: 'fixture-binding',
-      credential_hash: 'fixture-credential',
-      expires_at: new Date(Date.now() + 60_000).toISOString(),
-      binding_expires_at: new Date(Date.now() + 60_000).toISOString(),
-      reservation_hash: null,
-      reservation_action: null,
-      reservation_rotated: false,
-      reservation_expires_at: null,
-      last_end_hash: null,
-    },
-  };
-  jest.mocked(readBrowserAuthority).mockResolvedValue(authority);
   const { privateKey } = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign']);
   const client = createKiloWebClient({
     issuer,
@@ -317,6 +304,7 @@ it.each([
   async (procedure, method, endpoint, scope) => {
     const response = await send(procedure);
     expect(response.status).toBe(200);
+    expect(readBrowserAuthority).not.toHaveBeenCalled();
     expect(issuerScopes).toEqual([scope]);
     expect(workerCalls).toEqual([
       { method, path: `/api/session/${personal}/${endpoint}`, scope, redirect: 'error' },
@@ -388,32 +376,48 @@ it('refuses a different owner before reading browser authority or minting', asyn
   expect(workerCalls).toEqual([]);
 });
 
-it('fails closed without a current scoped browser authority', async () => {
-  jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'unbound' });
-  expect((await send('getSessionMessages')).status).toBe(401);
-  expect(issuerScopes).toEqual([]);
-  expect(workerCalls).toEqual([]);
-});
-
-it('refuses current browser authority for a different subject before minting', async () => {
-  jest.mocked(readBrowserAuthority).mockResolvedValue({
-    ...authority,
-    authority: { ...authority.authority, user_id: randomUUID() },
-  });
-  expect((await send('share')).status).toBe(401);
-  expect(globalThis.fetch).not.toHaveBeenCalled();
-});
-
-it('refuses a credential bound to the previous browser-session pepper', async () => {
+it('fails closed without a resolved UTS browser session', async () => {
   mockGetUserFromAuth.mockResolvedValue({
     user: owner,
     authFailedResponse: null,
     browserSessionFamily: 'uts',
     scopedUtsBrowserSession: true,
     webSessionId: sid,
-    webSessionPepper: 'new-pepper',
+    webSessionPepper: null,
   });
   expect((await send('getSessionMessages')).status).toBe(401);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(issuerScopes).toEqual([]);
+  expect(workerCalls).toEqual([]);
+});
+
+it('refuses a session with a live end reservation before minting', async () => {
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
+    utsBrowserSession: { ...utsBrowserSession, reservationLive: true },
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  expect((await send('share')).status).toBe(401);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a session without a scoped generation before minting', async () => {
+  mockGetUserFromAuth.mockResolvedValue({
+    user: owner,
+    authFailedResponse: null,
+    browserSessionFamily: 'uts',
+    scopedUtsBrowserSession: true,
+    utsBrowserSession: { ...utsBrowserSession, generation: null },
+    webSessionId: sid,
+    webSessionPepper: null,
+  });
+  expect((await send('getSessionMessages')).status).toBe(401);
+  expect(readBrowserAuthority).not.toHaveBeenCalled();
   expect(globalThis.fetch).not.toHaveBeenCalled();
 });
 

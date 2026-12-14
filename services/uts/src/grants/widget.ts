@@ -191,9 +191,9 @@ export async function exchangeWidget(
     outcome: 'issued',
     subjectId: parent.accountId,
     orgId,
-    // The session's SSO organization belongs to the parent's organization: a widget minted for
-    // another organization (or none) never pairs that organization with it.
-    ssoOrganizationId: parent.orgId === orgId ? parent.ssoOrganizationId : null,
+    // Emit the parent session's real SSO organization even for a cross-organization widget,
+    // so the token carries true provenance instead of an `amr`-only admission.
+    ssoOrganizationId: parent.ssoOrganizationId,
     orgRole: role,
     authTime: new Date(parent.authTime),
     amr: parent.amr,

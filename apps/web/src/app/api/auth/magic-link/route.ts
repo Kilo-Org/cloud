@@ -5,6 +5,7 @@ import { sendMagicLinkEmail } from '@kilocode/web-shared/lib/email';
 import { verifyTurnstileJWT } from '@/lib/auth/verify-turnstile-jwt';
 import * as z from 'zod';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { isSameOrigin } from '@/lib/auth/same-origin';
 
 const requestSchema = z.object({
   email: z.string().email(),
@@ -22,6 +23,10 @@ const requestSchema = z.object({
  * For EXISTING users (sign-in), these restrictions are NOT enforced.
  */
 export async function POST(request: NextRequest) {
+  if (!isSameOrigin(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
   const body: unknown = await request.json().catch(() => undefined);
   const validation = requestSchema.safeParse(body);
 
@@ -36,19 +41,21 @@ export async function POST(request: NextRequest) {
   }
 
   const eligibility = await checkEmailSignInEligibility(email, request);
-  if (!eligibility.ok) {
+  if (eligibility.ok) {
+    const magicLink = await createMagicLinkToken(email);
+    const result = await sendMagicLinkEmail(magicLink, callbackUrl);
+    if (!result.sent) {
+      return NextResponse.json(
+        { success: false, error: 'An internal error occurred. Please try again later.' },
+        { status: 500 }
+      );
+    }
+  } else if (
+    eligibility.errorCode !== 'INVALID_EMAIL' &&
+    eligibility.errorCode !== 'BLOCKED' &&
+    eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED'
+  ) {
     return NextResponse.json(eligibility.body, { status: eligibility.status });
-  }
-
-  const magicLink = await createMagicLinkToken(email);
-  const result = await sendMagicLinkEmail(magicLink, callbackUrl);
-
-  if (!result.sent) {
-    // provider_not_configured — internal issue, don't blame the user's email
-    return NextResponse.json(
-      { success: false, error: 'An internal error occurred. Please try again later.' },
-      { status: 500 }
-    );
   }
 
   return NextResponse.json({

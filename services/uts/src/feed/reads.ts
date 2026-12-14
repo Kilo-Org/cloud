@@ -2,6 +2,8 @@ import {
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   UtsFeedIndexSchema,
+  withRpcResult,
+  type FeedHeadOptions,
   type FeedReadsBinding,
   type FeedReadsHead,
   type FeedReadsList,
@@ -51,14 +53,7 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
         retry: stubRetryForDeadline(deadlineAt),
       });
       const result = await call(stub);
-      try {
-        return schema.parse(result);
-      } finally {
-        if (typeof result === 'object' && result !== null && Symbol.dispose in result) {
-          const dispose = result[Symbol.dispose];
-          if (typeof dispose === 'function') dispose.call(result);
-        }
-      }
+      return withRpcResult(result, raw => schema.parse(raw));
     });
   } catch (error) {
     console.error(
@@ -76,7 +71,11 @@ async function feedCall<Schema extends z.ZodType<FeedReadsHead | FeedReadsList>>
  * apply to a named entrypoint, so it runs where the feed Worker runs.
  */
 export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding {
-  async head(feed: unknown): Promise<FeedReadsHead> {
+  async head(feed: unknown, options?: FeedHeadOptions): Promise<FeedReadsHead> {
+    // Only a caller that asks for the list (`{ list: true }`) passes it to the object, so a
+    // caller that never asks — every earlier feed Worker release — gets a head-only answer in
+    // the exact shape its strict schema accepts, from this Worker and from the object alike.
+    const withList = options?.list === true;
     return await feedCall(
       this.env,
       readConfig(this.env),
@@ -84,7 +83,7 @@ export class FeedReads extends WorkerEntrypoint<Env> implements FeedReadsBinding
       feed,
       FeedReadsHeadSchema,
       'uts.feed_reads.head',
-      stub => stub.head()
+      stub => (withList ? stub.head({ list: true }) : stub.head())
     );
   }
 

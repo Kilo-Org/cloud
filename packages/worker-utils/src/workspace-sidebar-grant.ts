@@ -50,7 +50,13 @@ export const SidebarGrantRequestSchema = z.discriminatedUnion('action', [
     parent: WorkspaceParentBindingSchema,
     operation: SidebarOperationSchema,
   }),
+  // A no-proof read of the same live predicate `derive` applies. It mints
+  // nothing and writes no audit event, so a caller can ask whether a sidebar
+  // operation would be allowed without spending one.
+  z.strictObject({ action: z.literal('status'), parent: WorkspaceParentBindingSchema }),
 ]);
+
+export const SidebarGrantStatusSchema = z.strictObject({ allowed: z.boolean() });
 
 export const SidebarGrantProofSchema = z.strictObject({ token: z.string().min(1).max(8192) });
 

@@ -23,6 +23,7 @@ import {
 } from '../grants/third-party-refresh';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
@@ -37,7 +38,20 @@ const account = accounts;
 const grant = refreshGrants;
 const family = thirdPartyGrantFamilies;
 
-function firstParty(tx: UtsDb, input: DelegatedExchangeInput) {
+async function firstParty(tx: UtsDb, input: DelegatedExchangeInput) {
+  // Lock only the grant row for the rest of the transaction: a concurrent revocation of this
+  // grant cannot commit between this read and the token audit/mint below.
+  await tx
+    .select({ id: grant.id })
+    .from(grant)
+    .where(
+      and(
+        eq(grant.id, input.grantId),
+        eq(grant.accountId, input.accountId),
+        eq(grant.clientId, input.clientId)
+      )
+    )
+    .for('update');
   return tx
     .select({
       live: sql<boolean>`${grant.status} = 'active' AND ${grant.expiresAt} > now()
@@ -61,9 +75,20 @@ function firstParty(tx: UtsDb, input: DelegatedExchangeInput) {
     );
 }
 
-function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
+async function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
   const client = thirdPartyClients;
   const consent = thirdPartyConsents;
+  await tx
+    .select({ id: family.id })
+    .from(family)
+    .where(
+      and(
+        eq(family.id, input.grantId),
+        eq(family.accountId, input.accountId),
+        eq(family.clientId, input.clientId)
+      )
+    )
+    .for('update');
   return tx
     .select({
       live: sql<boolean>`${family.status} = 'active' AND ${family.expiresAt} > now()
@@ -89,13 +114,34 @@ function thirdParty(tx: UtsDb, input: DelegatedExchangeInput) {
     );
 }
 
+/** One delegated grant row as the exchange reads it, first-party or third-party. */
+type DelegatedGrantState = {
+  live: boolean;
+  held: boolean;
+  consented: boolean;
+  scopes?: string[];
+  amr?: readonly string[];
+  browserSessionId?: string | null;
+  connection: string | null;
+  organization: string | null;
+};
+
 export async function exchangeDelegated(
   tx: UtsDb,
   input: DelegatedExchangeInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
-  if (
+  // The shared subject lock comes before every grant/family row lock below: membership
+  // removal holds the exclusive subject lock across its grant update and delegation
+  // delete, so taking a row lock first here deadlocks against it. A caller that already
+  // locked a child row (delegation renewal) takes this lock before that row instead.
+  await lockSubjectShared(tx, accountId);
+  // Every refusal below flows through the throttled denied-exchange audit at the end; the
+  // MCP pending-interactions gate and the org-authority refusal set `refusal` here instead
+  // of returning early around it.
+  let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
+  const mcpGateRefused =
     scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE &&
     (clientKind !== 'third_party' ||
       actor !== 'kilo-mcp' ||
@@ -107,76 +153,78 @@ export async function exchangeDelegated(
         grantId,
         input.clientId,
         input.orgId
-      )))
-  ) {
-    return { outcome: 'invalid_grant' };
-  }
-  if (
-    !Number.isInteger(input.lifetimeSeconds) ||
-    input.lifetimeSeconds < 1 ||
-    input.lifetimeSeconds > 300
-  ) {
-    throw new IdentityStoreError('permanent', {
-      sqlState: '22023',
-      constraint: undefined,
-      table: undefined,
-      systemCode: undefined,
-    });
-  }
-  const [grantState] = await (clientKind === 'third_party'
-    ? thirdParty(tx, input)
-    : firstParty(tx, input));
-  if (input.orgId !== null && grantState?.live) {
-    // Every organization-bound exchange re-checks the organization's live authority: a membership
-    // refuses the exchange for every client, not only the extension. A pre-read that found no
-    // organization proves nothing here, and a prepared subject hold fences the mint.
-    authorityForBoundRow(input.orgId, authority);
-    await lockSelectedOrgAuthority(tx, accountId, input.orgId);
-    const current =
-      'amr' in grantState
-        ? await familyOrgAuthorityIsCurrent(
-            tx,
-            {
-              accountId,
-              orgId: input.orgId,
-              amr: grantState.amr,
-              browserSessionId: grantState.browserSessionId,
-              connection: grantState.connection,
-              organization: grantState.organization,
-            },
-            authority
-          )
-        : selectedOrgAuthorityIsCurrent(authority, grantState) &&
-          (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes) ||
-            cliOrgAuthorityIsCurrent(authority, grantState));
-    if (!current || !roleAllowsScopes([scope], orgAuthorityRole(authority)))
-      return { outcome: 'invalid_grant' };
-  }
-  let refusal: 'invalid_grant' | 'invalid_scope' | undefined;
-  if (!grantState?.live) {
-    refusal = 'invalid_grant';
-  } else {
-    const [revoked] = await tx
-      .select({ id: revocations.id })
-      .from(revocations)
-      .where(
-        or(
-          and(
-            eq(revocations.kind, 'subject'),
-            eq(revocations.subjectId, accountId),
-            sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
-          ),
-          and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
-        )
-      )
-      .limit(1);
-    if (revoked) refusal = 'invalid_grant';
-    else if (
-      !grantState.held ||
-      !grantState.consented ||
-      !utsScopeEntry(subjectScope)?.delegatesTo.includes(scope)
+      )));
+  if (mcpGateRefused) refusal = 'invalid_grant';
+  let grantState: DelegatedGrantState | undefined;
+  if (!mcpGateRefused) {
+    if (
+      !Number.isInteger(input.lifetimeSeconds) ||
+      input.lifetimeSeconds < 1 ||
+      input.lifetimeSeconds > 300
     ) {
-      refusal = 'invalid_scope';
+      throw new IdentityStoreError('permanent', {
+        sqlState: '22023',
+        constraint: undefined,
+        table: undefined,
+        systemCode: undefined,
+      });
+    }
+    [grantState] = await (clientKind === 'third_party'
+      ? thirdParty(tx, input)
+      : firstParty(tx, input));
+    if (input.orgId !== null && grantState?.live) {
+      // Every organization-bound exchange re-checks the organization's live authority: a membership
+      // refuses the exchange for every client, not only the extension. A pre-read that found no
+      // organization proves nothing here, and a prepared subject hold fences the mint.
+      authorityForBoundRow(input.orgId, authority);
+      await lockSelectedOrgAuthority(tx, accountId);
+      const current =
+        'amr' in grantState
+          ? await familyOrgAuthorityIsCurrent(
+              tx,
+              {
+                accountId,
+                orgId: input.orgId,
+                amr: grantState.amr ?? [],
+                browserSessionId: grantState.browserSessionId ?? null,
+                connection: grantState.connection,
+                organization: grantState.organization,
+              },
+              authority
+            )
+          : selectedOrgAuthorityIsCurrent(authority, grantState) &&
+            (!isCliOrgPermissionPolicy(input.clientId, input.orgId, grantState.scopes ?? []) ||
+              cliOrgAuthorityIsCurrent(authority, grantState));
+      if (!current || !roleAllowsScopes([scope], orgAuthorityRole(authority)))
+        refusal = 'invalid_grant';
+    }
+    if (refusal === undefined) {
+      if (!grantState?.live) {
+        refusal = 'invalid_grant';
+      } else {
+        const [revoked] = await tx
+          .select({ id: revocations.id })
+          .from(revocations)
+          .where(
+            or(
+              and(
+                eq(revocations.kind, 'subject'),
+                eq(revocations.subjectId, accountId),
+                sql`date_trunc('second', ${revocations.revokedBefore}) >= ${input.subjectIssuedAt.toISOString()}::timestamptz`
+              ),
+              and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, input.subjectKid))
+            )
+          )
+          .limit(1);
+        if (revoked) refusal = 'invalid_grant';
+        else if (
+          !grantState.held ||
+          !grantState.consented ||
+          !utsScopeEntry(subjectScope)?.delegatesTo.includes(scope)
+        ) {
+          refusal = 'invalid_scope';
+        }
+      }
     }
   }
   if (refusal && !(await claimDeniedAudit(tx, clientKind, grantId))) return { outcome: refusal };

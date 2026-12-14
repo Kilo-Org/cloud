@@ -237,6 +237,8 @@ async function startStackProxy() {
     certificateAuthority: () => certificates.authority,
     launch: (grant, signal) => aws.readLaunch(grant, signal),
     stopped: (grant, signal) => aws.recordStop(grant, signal),
+    gitSign: (grant, handle, commitBytes, signal) =>
+      link.gitSign(grant, handle, commitBytes, signal),
   });
   let ownershipMonitor: OwnershipMonitor | undefined;
   try {

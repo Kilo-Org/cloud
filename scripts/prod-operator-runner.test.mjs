@@ -838,6 +838,7 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
     batches: null,
     liveSessionsRemaining: null,
     totalSecretRotationRevoked: null,
+    unconfirmedRealtimeClosures: null,
   });
   assert.ok(!JSON.stringify(dry.summary).includes(SECRET));
 
@@ -857,6 +858,7 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
           'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
           'Batch 1: revoked 7 (total 7)',
           'Revoked: 7 in 1 batches',
+          'Unconfirmed realtime device-session closes: session-ingest 3, event-service 1',
           'Live device sessions remaining before cutoff: 0',
           'Sessions with reason secret_rotation: 7',
         ].join('\n'),
@@ -867,7 +869,70 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
   assert.equal(apply.summary.result.revokedTotal, 7);
   assert.equal(apply.summary.result.liveSessionsRemaining, 0);
   assert.equal(apply.summary.result.totalSecretRotationRevoked, 7);
+  assert.deepEqual(apply.summary.result.unconfirmedRealtimeClosures, {
+    sessionIngest: 3,
+    eventService: 1,
+  });
   assert.match(apply.argv, /--execute --yes/);
+
+  assert.deepEqual(
+    buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [
+      '--created-before=2026-01-01T00:00:00Z',
+      '--retry-realtime-closes',
+      '--require-realtime-close',
+    ]),
+    [
+      '--filter',
+      'web',
+      'script',
+      'src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts',
+      '--created-before=2026-01-01T00:00:00Z',
+      '--retry-realtime-closes',
+      '--require-realtime-close',
+      '--execute',
+      '--yes',
+    ]
+  );
+});
+
+test('revoke with --require-realtime-close exits 1 but still parses unconfirmed closures', () => {
+  const result = runCli(
+    args(
+      'revoke-device-sessions-for-secret-rotation',
+      'apply',
+      'write',
+      JSON.stringify(['--created-before=2026-01-01T00:00:00Z', '--require-realtime-close'])
+    ),
+    {
+      env: {
+        ...leaseEnv('write'),
+        STUB_EXIT: '1',
+        STUB_STDERR: `Unconfirmed realtime device-session closes remain; rerun with --retry-realtime-closes.\nFatal: ${SECRET}\n`,
+        STUB_STDOUT: [
+          'Mode: execute',
+          'Created before: 2026-01-01T00:00:00.000Z',
+          'Live device sessions to revoke: 7 (app: 5, device-auth: 2)',
+          'Batch 1: revoked 7 (total 7)',
+          'Revoked: 7 in 1 batches',
+          'Closed realtime connections for 9 secret-rotation-revoked device sessions in 1 batches',
+          'Unconfirmed realtime device-session closes: session-ingest 3, event-service 1',
+          'Live device sessions remaining before cutoff: 0',
+          'Sessions with reason secret_rotation: 9',
+        ].join('\n'),
+      },
+    }
+  );
+  assert.equal(result.status, 1, result.stderr);
+  assert.equal(result.summary.exitCode, 1);
+  assert.equal(result.summary.parseStatus, 'parsed');
+  assert.equal(result.summary.result.revokedTotal, 7);
+  assert.equal(result.summary.result.totalSecretRotationRevoked, 9);
+  assert.deepEqual(result.summary.result.unconfirmedRealtimeClosures, {
+    sessionIngest: 3,
+    eventService: 1,
+  });
+  assert.match(result.argv, /--require-realtime-close/);
+  assert.ok(!JSON.stringify(result.summary).includes(SECRET));
 });
 
 test('backfill reports a parsed count', () => {

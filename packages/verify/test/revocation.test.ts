@@ -1,29 +1,34 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   FEED_FETCH_TIMEOUT_MS,
-  FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+  FEED_MAX_HEAD_AGE_MS,
   FEED_MAX_FETCHED_HEAD_AGE_MS,
   FEED_MAX_FUTURE_MS,
   FEED_MAX_RETRY_MS,
   FEED_REFRESH_AFTER_MS,
   FEED_RETRY_MS,
-  FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
   FEED_WAIT_AFTER_MS,
   createVerifier,
   type VerifyResult,
 } from '../src/index';
-import { maxHeadAgeForLifetime } from '../src/revocation';
+import { newCallScope } from '../src/flight';
+import { importKeySet } from '../src/jwks';
+import { createRevocationFeed } from '../src/revocation';
 import {
   SCOPE,
   UTS_FEED_KID,
   UTS_ISSUER,
+  UTS_TOKEN_KID,
   bearer,
   createIssuer,
   drain,
   emptyList,
+  encodeList,
+  fakeFeed,
   freezeHeartbeats,
   gate,
   harness,
+  listHash,
   nowSeconds,
   sign,
   utsClaims,
@@ -346,7 +351,7 @@ describe('heads from the future (design 5.6 clock skew)', () => {
     expect(await verify(3600)).toMatchObject({ ok: true });
     h.feed.mode = 'fail';
     // A 1-hour token refuses 60 s after the fetch, not 65 s.
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    advance(FEED_MAX_HEAD_AGE_MS + 1);
     expect(await verify(3600)).toMatchObject(unavailable);
   });
 });
@@ -365,7 +370,7 @@ describe('head-age limits while the feed is down', () => {
       expect(await use()).toMatchObject({ ok: true });
       h.feed.list = { ...emptyList(), revokedSids: new Set(['durable-grant-1']) };
       h.feed.mode = 'fail';
-      advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+      advance(FEED_MAX_HEAD_AGE_MS + 1);
       expect(await use()).toMatchObject(unavailable);
       // One ceiling for every credential: a direct short bearer refuses the same head.
       expect(await verify(300)).toMatchObject(unavailable);
@@ -376,28 +381,18 @@ describe('head-age limits while the feed is down', () => {
   );
 
   it.each([
-    [
-      'a 10-minute token accepts a head at its ceiling',
-      600,
-      FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS,
-      { ok: true },
-    ],
+    ['a 10-minute token accepts a head at its ceiling', 600, FEED_MAX_HEAD_AGE_MS, { ok: true }],
     [
       'a 10-minute token refuses a head past its ceiling',
       600,
-      FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
+      FEED_MAX_HEAD_AGE_MS + 1,
       unavailable,
     ],
-    [
-      'a 1-hour CI token accepts a head at its ceiling',
-      3600,
-      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
-      { ok: true },
-    ],
+    ['a 1-hour CI token accepts a head at its ceiling', 3600, FEED_MAX_HEAD_AGE_MS, { ok: true }],
     [
       'a 1-hour CI token refuses a head past its ceiling',
       3600,
-      FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1,
+      FEED_MAX_HEAD_AGE_MS + 1,
       unavailable,
     ],
   ])('%s', async (_name, lifetime, headAge, expected) => {
@@ -410,7 +405,7 @@ describe('head-age limits while the feed is down', () => {
   it('refuses a long-lived credential past its ceiling even when the copy was just checked', async () => {
     await verify(3600);
     h.feed.mode = 'fail';
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS - 1);
+    advance(FEED_MAX_HEAD_AGE_MS - 1);
     expect(await verify(3600)).toMatchObject({ ok: true });
     advance(2);
     expect(await verify(3600)).toMatchObject(unavailable);
@@ -419,7 +414,7 @@ describe('head-age limits while the feed is down', () => {
   it('sends Retry-After until the next fetch and does not retry inside the backoff', async () => {
     await verify(3600);
     h.feed.mode = 'fail';
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    advance(FEED_MAX_HEAD_AGE_MS + 1);
     const refused = await verify(3600);
     if (refused.ok) throw new Error('expected a failure');
     expect(refused.headers['retry-after']).toBe(String(FEED_RETRY_MS / 1000));
@@ -434,7 +429,7 @@ describe('head-age limits while the feed is down', () => {
     head.mockRejectedValueOnce(
       Object.assign(new Error('feed answered HTTP 503'), { retryAfterSeconds: 10 })
     );
-    advance(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS + 1);
+    advance(FEED_MAX_HEAD_AGE_MS + 1);
     expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '10' } });
     advance(FEED_RETRY_MS);
     expect(await verify(3600)).toMatchObject({ ...unavailable, headers: { 'retry-after': '5' } });
@@ -479,10 +474,136 @@ describe('head-age limits while the feed is down', () => {
     expect(closed).toMatchObject(unavailable);
     expect(closed.headers['retry-after']).toBe('5');
   });
+});
 
-  it('chooses the limit by token lifetime', () => {
-    expect(maxHeadAgeForLifetime(600)).toBe(FEED_SHORT_CREDENTIAL_MAX_HEAD_AGE_MS);
-    expect(maxHeadAgeForLifetime(601)).toBe(FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS);
+describe('a list carried inline beside the head', () => {
+  /**
+   * A feed over the scripted signer whose head answers plain, with the valid changed list
+   * inline, or with bytes that do not hash to the head, recording every held hash it is
+   * asked with and every separate list fetch.
+   */
+  async function inlineFeed() {
+    const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const keys = await importKeySet({ keys: [tokenSigner.jwk, signer.jwk] }, 'uts');
+    const feed = fakeFeed(signer);
+    const state = {
+      mode: 'plain' as 'plain' | 'inline' | 'corrupt',
+      heldHashes: [] as Array<string | undefined>,
+      listCalls: 0,
+    };
+    async function head(_signal: AbortSignal): Promise<string>;
+    async function head(
+      _signal: AbortSignal,
+      heldListHash?: string
+    ): Promise<string | { head: string; list?: Uint8Array<ArrayBuffer> }>;
+    async function head(_signal: AbortSignal, heldListHash?: string) {
+      state.heldHashes.push(heldListHash);
+      const { head: signed, list } = await feed.current();
+      if (state.mode === 'plain') return signed;
+      if (state.mode === 'inline') return { head: signed, list };
+      return {
+        head: signed,
+        list: encodeList({ ...emptyList(), revokedSids: new Set(['corrupt']) }),
+      };
+    }
+    const revocation = createRevocationFeed(
+      {
+        head,
+        async list(hash, signal) {
+          state.listCalls += 1;
+          return await feed.source.list(hash, signal);
+        },
+      },
+      kid => keys.feedKeys.get(kid) ?? null
+    );
+    return { feed, revocation, state };
+  }
+
+  /** Installs the empty list plainly, then advances past the first head's second. */
+  async function installedEmpty() {
+    const setup = await inlineFeed();
+    expect(await setup.revocation.read(newCallScope(), true)).toMatchObject({ status: 'ok' });
+    expect(setup.state.listCalls).toBe(1);
+    expect(setup.state.heldHashes).toEqual([undefined]);
+    advance(2_000);
+    return setup;
+  }
+
+  it('adopts a valid inline list with no list fetch, passing the held hash', async () => {
+    const { feed, revocation, state } = await installedEmpty();
+    const firstHash = await listHash(encodeList(emptyList()));
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    state.mode = 'inline';
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.has('grant-1')).toBe(true);
+    expect(state.listCalls).toBe(1);
+    expect(state.heldHashes).toEqual([undefined, firstHash]);
+  });
+
+  it('falls back to a list fetch when the inline bytes do not match the head hash', async () => {
+    const { feed, revocation, state } = await installedEmpty();
+    const firstHash = await listHash(encodeList(emptyList()));
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    state.mode = 'corrupt';
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.has('grant-1')).toBe(true);
+    expect(state.listCalls).toBe(2);
+    expect(state.heldHashes).toEqual([undefined, firstHash]);
+  });
+
+  it('falls back to a list fetch when the head answers alone', async () => {
+    const { feed, revocation, state } = await installedEmpty();
+    const firstHash = await listHash(encodeList(emptyList()));
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.has('grant-1')).toBe(true);
+    expect(state.listCalls).toBe(2);
+    expect(state.heldHashes).toEqual([undefined, firstHash]);
+  });
+
+  it('reuses the held list when the head is unchanged, whatever rides inline', async () => {
+    const { revocation, state } = await installedEmpty();
+    state.mode = 'corrupt';
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.size).toBe(0);
+    expect(state.listCalls).toBe(1);
+  });
+
+  it('ignores an oversized inline list (> 512 KiB) and falls back to source.list', async () => {
+    const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const keys = await importKeySet({ keys: [tokenSigner.jwk, signer.jwk] }, 'uts');
+    const feed = fakeFeed(signer);
+    let listCalls = 0;
+    const oversized = new Uint8Array(512 * 1024 + 1);
+    const revocation = createRevocationFeed(
+      {
+        async head() {
+          const { head } = await feed.current();
+          return { head, list: oversized };
+        },
+        async list() {
+          listCalls += 1;
+          return (await feed.current()).list;
+        },
+      },
+      kid => keys.feedKeys.get(kid) ?? null
+    );
+    const digest = vi.spyOn(crypto.subtle, 'digest');
+    try {
+      const read = await revocation.read(newCallScope(), true);
+      if (read.status !== 'ok') throw new Error(read.status);
+      expect(listCalls).toBe(1);
+      // The oversized inline buffer is dropped before SHA-256 hashing.
+      expect(digest).not.toHaveBeenCalledWith('SHA-256', oversized);
+    } finally {
+      digest.mockRestore();
+    }
   });
 });
 

@@ -124,6 +124,20 @@ describe('dotenvLine', () => {
 });
 
 describe('buildDotenvExport', () => {
+  it('flags invalid keys without including them in the generated file, even as comments', () => {
+    const keys = ['BAD\nUNEXPECTED', 'ASSIGNMENT=BAD', 'TRAILING_NEWLINE\n', '9INVALID'];
+    const entries = [
+      { key: '_VALID2', value: 'kept' },
+      ...keys.map(key => ({ key, value: 'omitted' })),
+    ];
+
+    const result = buildDotenvExport([{ folder: '/workloads/web', entries }], null);
+
+    expect(result.text).toBe('_VALID2=kept');
+    expect(result.skipped).toEqual(expect.arrayContaining(keys));
+    expect(result.skipped).toHaveLength(keys.length);
+  });
+
   it('lets a workload value win over /shared and notes the shadow without values', () => {
     const result = buildDotenvExport(
       [

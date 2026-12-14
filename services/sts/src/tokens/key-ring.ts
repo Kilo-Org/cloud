@@ -112,9 +112,8 @@ function nextActivation(current: TokenKey, now: number): number {
 /**
  * Applies every change due at `now`, in order: emergency removals, a first key for an empty ring,
  * the next key's publication, its activation, and the removal of retired keys past their grace
- * period. A listed key takes the shard's other live key with it (`cause: 'same_ring'`), since a
- * leak of the same storage exposes both: a removed current key takes the `next` key, and a
- * removed next key takes the co-resident `current` key. A ring left without a current key gets a
+ * period. A listed key takes keys whose lifetimes overlap its own (`cause: 'same_ring'`), since
+ * a leak of the same storage exposes them. A ring left without a current key gets a
  * freshly generated one at once. Running it again at the same time changes nothing.
  */
 export async function advanceKeyRing(
@@ -130,12 +129,17 @@ export async function advanceKeyRing(
   const revocations: KeyRevocation[] = [];
   let keys = ring.keys.map(key => ({ ...key }));
 
-  const currentListed = keys.some(key => key.state === 'current' && revokedKids.includes(key.kid));
-  const nextListed = keys.some(key => key.state === 'next' && revokedKids.includes(key.kid));
+  const listed = keys.filter(key => revokedKids.includes(key.kid));
   for (const key of keys) {
     if (revokedKids.includes(key.kid)) {
       revocations.push({ kid: key.kid, state: key.state, cause: 'listed', replacementKid: null });
-    } else if ((currentListed && key.state === 'next') || (nextListed && key.state === 'current')) {
+    } else if (
+      listed.some(
+        other =>
+          key.createdAt < (other.retiredAt ?? Infinity) &&
+          other.createdAt < (key.retiredAt ?? Infinity)
+      )
+    ) {
       revocations.push({
         kid: key.kid,
         state: key.state,

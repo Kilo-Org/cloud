@@ -21,6 +21,10 @@ export const SESSION_SYNC_LIST_MAX_LIMIT = 200;
 
 const idSchema = z.string().min(1).max(256);
 const sessionIdSchema = z.string().min(3).max(256).startsWith('ses');
+/** Whether a value can name a stored Session Sync session; an id outside this space has none. */
+export function isSessionSyncSessionID(value: string): boolean {
+  return sessionIdSchema.safeParse(value).success;
+}
 const statusValueSchema = z
   .string()
   .min(1)

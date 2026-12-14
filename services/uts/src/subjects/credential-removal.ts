@@ -75,6 +75,7 @@ export async function syncCredentialRemoval(
     operationId,
     workload,
     kind: effectKind,
+    mirrorReconciliation: input.mirrorReconciliation,
     body: {
       operation_id: operationId,
       subject,

@@ -135,6 +135,8 @@ export type UtsForwardedAuth = {
   adminEnabled?: never;
   adminEligible?: never;
   sessionId?: never;
+  /** Verified UTS session id (`sid`), used only for hashed telemetry correlation. */
+  utsSessionId?: string;
   kiloUserId: string;
   organizationId?: string;
   clientId: string;

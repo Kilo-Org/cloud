@@ -2,7 +2,6 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
-import * as schema from './schema';
 
 /**
  * Identity-store access for the UTS Workers, through Hyperdrive with `pg`, the driver that
@@ -129,10 +128,10 @@ function rethrowDrizzleError(error: unknown): never {
   throw error;
 }
 
-export type UtsDb = Omit<NodePgDatabase<typeof schema>, 'transaction'>;
+export type UtsDb = Omit<NodePgDatabase, 'transaction'>;
 
 export function createUtsDb(client: pg.Client): UtsDb {
-  return drizzle({ client, schema });
+  return drizzle({ client });
 }
 
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
@@ -251,6 +250,13 @@ export type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
 
 /** How long a connect may take: `pg`'s own timeout cannot end a hung Workers socket. */
 const CONNECT_DEADLINE_MS = 5000;
+/**
+ * How long one request's whole operation may run before its client is ended and the caller
+ * gets a retryable refusal: an established socket that never answers is bounded here, not
+ * only by the connect deadline and the server-side statement/transaction timeouts. Expiry
+ * never retries the work: a commit that raced the deadline stays uncertain, as before.
+ */
+export const OPERATION_DEADLINE_MS = 15_000;
 
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the
@@ -262,9 +268,17 @@ export async function withIdentityStore<Result>(
   connectionString: string,
   context: WaitUntil,
   work: (store: IdentityStore) => Promise<Result>,
-  options: { connectionTimeoutMillis?: number; connectDeadlineMillis?: number } = {}
+  options: {
+    connectionTimeoutMillis?: number;
+    connectDeadlineMillis?: number;
+    operationDeadlineMillis?: number;
+  } = {}
 ): Promise<Result> {
-  const { connectDeadlineMillis = CONNECT_DEADLINE_MS, ...clientOptions } = options;
+  const {
+    connectDeadlineMillis = CONNECT_DEADLINE_MS,
+    operationDeadlineMillis = OPERATION_DEADLINE_MS,
+    ...clientOptions
+  } = options;
   const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
   // An idle client can lose its backend between statements (e.g. the transaction timeout).
   // pg rejects the next query; do not emit its unsanitized connection error separately.
@@ -290,9 +304,24 @@ export async function withIdentityStore<Result>(
   } finally {
     clearTimeout(deadline);
   }
+  const operationTimedOut = Promise.withResolvers<never>();
+  const operationDeadline = setTimeout(
+    () =>
+      operationTimedOut.reject(
+        new IdentityStoreError('retryable', {
+          sqlState: undefined,
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ETIMEDOUT',
+        })
+      ),
+    operationDeadlineMillis
+  );
   try {
-    return await work(new IdentityStore(client));
+    return await Promise.race([work(new IdentityStore(client)), operationTimedOut.promise]);
   } finally {
-    context.waitUntil(client.end());
+    clearTimeout(operationDeadline);
+    // Ending the client invalidates the hung socket; the request itself already settled.
+    context.waitUntil(client.end().catch(() => undefined));
   }
 }

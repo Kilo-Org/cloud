@@ -117,8 +117,7 @@ export function ssoStartMethods(
   };
   const store: ProviderSignInStore = {
     startFlow,
-    ssoDispatchOf: async () => 'none',
-    ssoConnectionCard: unexpected,
+    settleEmailStart: unexpected,
     readFlow: unexpected,
     reserveExchangeAttempt: unexpected,
     consumeFlow: unexpected,

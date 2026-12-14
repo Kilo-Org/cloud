@@ -29,6 +29,8 @@ import {
 } from './safe-failure-projection.js';
 
 const NESTED_PROVIDER_TIMEOUT_BODY = '{"type":"error","error":{"type":"timeout","code":504}}';
+const catalogFailure = (detail: string) =>
+  `Failed to load the Kilo model catalog (${detail}). Check your connection and credentials.`;
 
 describe('native v2 failure attribution', () => {
   it.each([
@@ -127,6 +129,44 @@ describe('native v2 failure attribution', () => {
     ],
     [{ type: 'tool.execution', message: 'failed' }, 'unknown', 'unknown', 'assistant_unknown'],
     [
+      // The runtime's catalog-load sentence with a detail no earlier rule owns.
+      // These are the native provider.no-route events that settled as unknown.
+      { type: 'provider.no-route', message: catalogFailure('schema') },
+      'model_catalog_unavailable',
+      'platform',
+      'model_catalog_unavailable',
+    ],
+    [
+      { type: 'provider.no-route', message: catalogFailure('HTTP 500') },
+      'model_catalog_unavailable',
+      'platform',
+      'model_catalog_unavailable',
+    ],
+    [
+      // A catalog status with its own cause keeps it.
+      { type: 'provider.no-route', message: catalogFailure('HTTP 503') },
+      'provider_unavailable',
+      'provider',
+      'managed_provider_unavailable',
+    ],
+    [
+      { type: 'provider.no-route', message: catalogFailure('HTTP 401') },
+      'provider_authentication',
+      'platform',
+      'managed_provider_authentication',
+    ],
+    [
+      // A construction error that quotes the catalog sentence keeps its own
+      // unknown cause; only the whole runtime sentence is a catalog load.
+      {
+        type: 'provider.no-route',
+        message: `Cannot initialize kilo/example: ${catalogFailure('schema')}`,
+      },
+      'unknown',
+      'unknown',
+      'assistant_unknown',
+    ],
+    [
       { type: 'provider.rate-limit', message: 'timeout', status: 503 },
       'provider_unavailable',
       'provider',
@@ -223,6 +263,137 @@ describe('ChatGPT usage limit', () => {
         },
       }).reason
     ).toBe('insufficient_credits');
+  });
+});
+
+describe('confirmed account quota', () => {
+  const ACCOUNT_QUOTA_MESSAGE = 'The usage limit for this account is reached. Try again later';
+
+  it.each([
+    ['the native free-limit type', { type: 'provider.free-limit', message: 'Request failed' }],
+    ['the native budget-limit type', { type: 'provider.budget-limit', message: 'Request failed' }],
+    [
+      'the native model-budget-limit type',
+      { type: 'provider.model-budget-limit', message: 'Request failed' },
+    ],
+    ['the native go-limit type', { type: 'provider.go-limit', message: 'Request failed' }],
+    [
+      'the gateway account-quota marker',
+      {
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          message:
+            'Free model usage limit reached. Please try again later, or switch to a paid model or your own API key.',
+          responseBody: JSON.stringify({
+            error: 'Rate limit exceeded',
+            error_type: 'rate_limit_exceeded',
+            message:
+              'Free model usage limit reached. Please try again later, or switch to a paid model or your own API key.',
+            account_quota: true,
+          }),
+        },
+      },
+    ],
+  ] as const)('classifies %s as a confirmed account quota', (_label, source) => {
+    const failure = classifyAssistantFailure(source);
+    expect(failure).toEqual({
+      reason: 'account_quota_exceeded',
+      providerOwnership: 'unknown',
+      safeMessage: ACCOUNT_QUOTA_MESSAGE,
+    });
+    const safeError = projectSafeAssistantError(source);
+    expect(safeError).toBe(ACCOUNT_QUOTA_MESSAGE);
+    expect(classifyAssistantFailure(safeError)).toEqual(failure);
+  });
+
+  it('reads an explicit provider quota code from the error body', () => {
+    expect(
+      classifyAssistantFailure({
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          responseBody: JSON.stringify({
+            error: {
+              message:
+                'You exceeded your current quota, please check your plan and billing details.',
+              type: 'insufficient_quota',
+              code: 'insufficient_quota',
+            },
+          }),
+        },
+      })
+    ).toEqual({
+      reason: 'account_quota_exceeded',
+      providerOwnership: 'unknown',
+      safeMessage: ACCOUNT_QUOTA_MESSAGE,
+    });
+  });
+
+  it('accepts the gateway marker without a known status when the body shape matches', () => {
+    expect(
+      classifyAssistantFailure({
+        name: 'APIError',
+        data: {
+          responseBody: JSON.stringify({
+            account_quota: true,
+            error_type: 'rate_limit_exceeded',
+          }),
+        },
+      })
+    ).toMatchObject({ reason: 'account_quota_exceeded' });
+  });
+
+  it.each([
+    [
+      'a known 500 status',
+      { statusCode: 500 },
+      { account_quota: true, error_type: 'rate_limit_exceeded' },
+      'provider_unavailable',
+    ],
+    [
+      'a body status of 500',
+      {},
+      { account_quota: true, error_type: 'rate_limit_exceeded', status: 500 },
+      'rate_limited',
+    ],
+    [
+      'another error_type',
+      { statusCode: 400 },
+      { account_quota: true, error_type: 'context_length_exceeded' },
+      'invalid_request',
+    ],
+  ] as const)(
+    'does not read the gateway marker with %s as quota evidence',
+    (_label, data, body, expected) => {
+      expect(
+        classifyAssistantFailure({
+          name: 'APIError',
+          data: { ...data, responseBody: JSON.stringify(body) },
+        })
+      ).toMatchObject({ reason: expected });
+    }
+  );
+
+  it.each([
+    ['a bare 429', { name: 'APIError', data: { statusCode: 429 } }],
+    [
+      'a gateway body without the marker',
+      {
+        name: 'APIError',
+        data: {
+          statusCode: 429,
+          responseBody: JSON.stringify({
+            error_type: 'rate_limit_exceeded',
+            account_quota: false,
+          }),
+        },
+      },
+    ],
+  ] as const)('leaves %s unattributed', (_label, source) => {
+    const failure = classifyAssistantFailure(source);
+    expect(failure.reason).toBe('rate_limited');
+    expect(failure.safeMessage).toBe('Assistant request was rate limited');
   });
 });
 

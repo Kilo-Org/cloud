@@ -1,5 +1,5 @@
 import pg from 'pg';
-import { SCRAM_VERIFIER_PATTERN, scramVerifier } from './scram';
+import { SCRAM_VERIFIER_PATTERN, scramVerifier } from '@kilocode/worker-utils';
 
 /** The primary's direct endpoint, read from the primary Hyperdrive config's origin. */
 export type DirectTarget = { host: string; port: number; database: string };

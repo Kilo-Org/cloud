@@ -13,8 +13,8 @@ function dedicatedScriptNames(): string[] {
     .map(statement =>
       statement.type === 'ExportNamedDeclaration' ? statement.declaration : statement
     )
-    .find(node => node?.type === 'FunctionDeclaration' && node.id?.name === 'loadPolicies');
-  if (loader?.type !== 'FunctionDeclaration') throw new Error('Expected STS loadPolicies');
+    .find(node => node?.type === 'FunctionDeclaration' && node.id?.name === 'loadPolicyDocuments');
+  if (loader?.type !== 'FunctionDeclaration') throw new Error('Expected STS loadPolicyDocuments');
   const owners = loader.body?.body
     .flatMap(statement => (statement.type === 'VariableDeclaration' ? statement.declarations : []))
     .find(

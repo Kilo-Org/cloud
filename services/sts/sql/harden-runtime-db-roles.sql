@@ -476,6 +476,25 @@ ORDER BY r.rolname;
   -- relation fails closed: a renamed column means the watcher's query needs review.
   SET LOCAL ROLE :"owner_role";
 
+  \if :apply_runtime_strip
+    \if :runtime_ddl_relocated
+      -- Stage 2 removes PUBLIC access before the reporter's definer verification below.
+      DO $$
+      DECLARE
+        v_routine oid;
+      BEGIN
+        FOR v_routine IN
+          SELECT p.oid
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE n.nspname = 'public' AND p.prosecdef AND p.proowner = current_user::regrole::oid
+        LOOP
+          EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM PUBLIC', v_routine::regprocedure);
+        END LOOP;
+      END $$;
+    \endif
+  \endif
+
   DO $$
   DECLARE
     v_readonly text := current_setting('kilo.readonly_role');
@@ -680,6 +699,7 @@ ORDER BY r.rolname;
         v_schema text;
         v_rel oid;
         v_rel_owner oid;
+        v_definer boolean;
       BEGIN
         FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
         LOOP
@@ -729,22 +749,25 @@ ORDER BY r.rolname;
           END IF;
           EXECUTE format('GRANT SELECT ON TABLE public.microdollar_usage_view TO %I', v_runtime);
         END LOOP;
-        -- Functions live in `public` only. Owner-created ones lost their PUBLIC EXECUTE when the
-        -- lease setup revoked it; grant them explicitly and leave postgres-owned ones to PUBLIC.
-        FOR v_rel IN
-          SELECT p.oid
+        -- Grant invoker routines only and undo direct definer grants from earlier Stage 2 runs.
+        FOR v_rel, v_definer IN
+          SELECT p.oid, p.prosecdef
           FROM pg_catalog.pg_proc p
           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
           WHERE n.nspname = 'public' AND p.proowner = v_owner_oid
         LOOP
           FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
           LOOP
-            EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', v_rel::regprocedure, v_runtime);
+            IF v_definer THEN
+              EXECUTE format('REVOKE EXECUTE ON ROUTINE %s FROM %I', v_rel::regprocedure, v_runtime);
+            ELSE
+              EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO %I', v_rel::regprocedure, v_runtime);
+            END IF;
           END LOOP;
         END LOOP;
         FOREACH v_runtime IN ARRAY ARRAY[current_setting('kilo.web_role'), current_setting('kilo.worker_role')]
         LOOP
-          EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO %I', v_runtime);
+          EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM %I', v_runtime);
         END LOOP;
       END $$;
 
@@ -777,6 +800,7 @@ ORDER BY r.rolname;
         v_runtime text;
         v_runtime_oid oid;
         v_rel_oid oid;
+        v_definer text;
         v_missing integer;
         v_schema text;
       BEGIN
@@ -870,7 +894,7 @@ ORDER BY r.rolname;
             SELECT p.oid
             FROM pg_catalog.pg_proc p
             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-            WHERE n.nspname = 'public'
+            WHERE n.nspname = 'public' AND NOT p.prosecdef
           LOOP
             IF NOT pg_catalog.has_function_privilege(v_runtime_oid, v_rel_oid, 'EXECUTE') THEN
               v_missing := v_missing + 1;
@@ -884,6 +908,30 @@ ORDER BY r.rolname;
           END IF;
 
           -- The strip must be complete or the transaction rolls back.
+          SELECT format('%I.%I(%s)', n.nspname, p.proname,
+                        pg_catalog.pg_get_function_identity_arguments(p.oid))
+          INTO v_definer
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+          WHERE p.prosecdef
+            AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+            AND n.nspname NOT LIKE 'pg_temp%'
+            AND n.nspname NOT LIKE 'pg_toast_temp%'
+            AND pg_catalog.has_function_privilege(v_runtime_oid, p.oid, 'EXECUTE')
+          LIMIT 1;
+          IF FOUND THEN
+            RAISE EXCEPTION 'runtime role % can execute SECURITY DEFINER routine %; remove its direct or inherited EXECUTE grant',
+              v_runtime, v_definer;
+          END IF;
+
+          IF EXISTS (
+            SELECT 1 FROM pg_catalog.pg_roles
+            WHERE oid = v_runtime_oid
+              AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls OR rolreplication)
+          ) THEN
+            RAISE EXCEPTION 'runtime role % holds privileged role attributes; as a superuser run: ALTER ROLE % NOSUPERUSER NOCREATEROLE NOCREATEDB NOBYPASSRLS NOREPLICATION',
+              v_runtime, format('%I', v_runtime);
+          END IF;
           IF pg_catalog.pg_has_role(v_runtime_oid, v_owner_oid, 'MEMBER') THEN
             RAISE EXCEPTION 'role % still is a member of %', v_runtime, v_owner;
           END IF;

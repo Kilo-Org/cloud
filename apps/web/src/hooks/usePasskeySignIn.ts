@@ -2,13 +2,12 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { browserSupportsWebAuthn, startAuthentication } from '@simplewebauthn/browser';
-import type {
-  AuthenticationResponseJSON,
-  PublicKeyCredentialRequestOptionsJSON,
-} from '@simplewebauthn/browser';
+import type { AuthenticationResponseJSON } from '@simplewebauthn/browser';
 import { signIn } from 'next-auth/react';
+import { z } from 'zod';
 
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
+import { PasskeyOptionsResponseSchema } from '@/components/admin/step-up/step-up-ceremony';
 import {
   PASSKEY_BROWSER_SESSION_CURRENT,
   PASSKEY_BROWSER_SESSION_STATUS,
@@ -58,12 +57,41 @@ export class PasskeySignInError extends Error {
   }
 }
 
-type AuthenticationOptionsResponse = {
-  challengeId: string;
-  options: PublicKeyCredentialRequestOptionsJSON;
-};
+const PasskeyRefusalSchema = z.object({ error: z.string() });
+const BrowserSessionRefusalSchema = z.object({
+  error: z.enum([
+    'different_browser_account',
+    'browser_session_ended',
+    'browser_session_refused',
+    'browser_session_unavailable',
+  ] as const satisfies readonly PasskeyBrowserSessionError[]),
+});
+const VerifiedPasskeySchema = z.object({
+  ticket: z.string().optional(),
+  outcome: z.string().optional(),
+  receipt: z.string().optional(),
+});
+const ContinuedPasskeySchema = z.object({ outcome: z.string() });
 
-async function requestAuthenticationOptions(web: boolean): Promise<AuthenticationOptionsResponse> {
+/**
+ * The browser-session refusal a Web passkey route answered, when its code and status agree. Both
+ * the options and the verify step answer one, so a browser whose session ended stops before the
+ * sheet opens without a separate binding check.
+ */
+function browserSessionRefusal(
+  web: boolean,
+  response: Response,
+  body: unknown
+): PasskeyBrowserSessionError | null {
+  if (!web) return null;
+  const parsed = BrowserSessionRefusalSchema.safeParse(body);
+  if (!parsed.success) return null;
+  return response.status === PASSKEY_BROWSER_SESSION_STATUS[parsed.data.error]
+    ? parsed.data.error
+    : null;
+}
+
+async function requestAuthenticationOptions(web: boolean) {
   const response = await fetch(AUTHENTICATE_ROUTE, {
     method: 'POST',
     headers: web
@@ -72,20 +100,18 @@ async function requestAuthenticationOptions(web: boolean): Promise<Authenticatio
     ...(web ? { mode: 'same-origin', redirect: 'error' } : {}),
     body: JSON.stringify({ action: 'options' }),
   });
+  const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    // Minting options needs no user interaction, so a refusal here (network,
+    const refusal = browserSessionRefusal(web, response, body);
+    if (refusal !== null) throw new PasskeySignInError(refusal);
+    // Minting options needs no user interaction, so any other refusal here (network,
     // 5xx) is retryable: the browser sheet never opened.
     throw new PasskeySignInError('cancelled');
   }
 
-  const body = (await response.json()) as { challengeId?: unknown; options?: unknown };
-  if (typeof body.challengeId !== 'string' || !body.options) {
-    throw new PasskeySignInError('cancelled');
-  }
-  return {
-    challengeId: body.challengeId,
-    options: body.options as PublicKeyCredentialRequestOptionsJSON,
-  };
+  const parsed = PasskeyOptionsResponseSchema.safeParse(body);
+  if (!parsed.success) throw new PasskeySignInError('cancelled');
+  return parsed.data;
 }
 
 /**
@@ -103,16 +129,6 @@ export async function runPasskeySignIn(
   checkBrowserSession = false
 ): Promise<{ receipt: string } | undefined> {
   try {
-    if (checkBrowserSession) {
-      const binding = await fetch('/api/auth/uts/binding', {
-        method: 'POST',
-        mode: 'same-origin',
-        redirect: 'error',
-        cache: 'no-store',
-      });
-      if (binding.status === 409) throw new PasskeySignInError('browser_session_ended');
-      if (!binding.ok) throw new PasskeySignInError('browser_session_unavailable');
-    }
     const { challengeId, options } = await requestAuthenticationOptions(checkBrowserSession);
 
     let assertion: AuthenticationResponseJSON;
@@ -135,29 +151,20 @@ export async function runPasskeySignIn(
       body: JSON.stringify({ action: 'verify', challengeId, response: assertion }),
     });
 
+    const verifyBody: unknown = await verifyResponse.json().catch(() => null);
     if (!verifyResponse.ok) {
-      const body = (await verifyResponse.json().catch(() => undefined)) as
-        | { error?: unknown }
-        | undefined;
-      const failure = body?.error;
-      if (
-        checkBrowserSession &&
-        (failure === 'different_browser_account' ||
-          failure === 'browser_session_ended' ||
-          failure === 'browser_session_refused' ||
-          failure === 'browser_session_unavailable') &&
-        verifyResponse.status === PASSKEY_BROWSER_SESSION_STATUS[failure]
-      ) {
-        throw new PasskeySignInError(failure);
-      }
+      const browserRefusal = browserSessionRefusal(checkBrowserSession, verifyResponse, verifyBody);
+      if (browserRefusal !== null) throw new PasskeySignInError(browserRefusal);
+      const refusal = PasskeyRefusalSchema.safeParse(verifyBody);
+      const failure = refusal.success ? refusal.data.error : null;
       // The assertion named a credential the relying party has no passkey for:
       // this device cannot sign in, however many times it is tapped.
-      if (body?.error === 'UNKNOWN_CREDENTIAL') {
+      if (failure === 'UNKNOWN_CREDENTIAL') {
         throw new PasskeySignInError('no_passkey');
       }
       // A known passkey whose signature did not verify cannot be retried into a
       // success on the same device.
-      if (body?.error === 'VERIFICATION_FAILED') {
+      if (failure === 'VERIFICATION_FAILED') {
         throw new PasskeySignInError('failed');
       }
       // Everything else — an expired, replayed or mismatched challenge, and any
@@ -166,11 +173,9 @@ export async function runPasskeySignIn(
       throw new PasskeySignInError('expired');
     }
 
-    const { ticket, outcome, receipt } = (await verifyResponse.json()) as {
-      ticket?: unknown;
-      outcome?: unknown;
-      receipt?: unknown;
-    };
+    const verified = VerifiedPasskeySchema.safeParse(verifyBody);
+    if (!verified.success) throw new PasskeySignInError('expired');
+    const { ticket, outcome, receipt } = verified.data;
     if (
       checkBrowserSession &&
       (outcome === PASSKEY_BROWSER_SESSION_CURRENT || outcome === PASSKEY_BROWSER_SESSION_READY)
@@ -213,7 +218,7 @@ export async function runPasskeySignIn(
   }
 }
 
-async function continueWebPasskey(receipt: string): Promise<unknown> {
+async function continueWebPasskey(receipt: string): Promise<string | undefined> {
   const response = await fetch(AUTHENTICATE_ROUTE, {
     method: 'POST',
     mode: 'same-origin',
@@ -222,8 +227,8 @@ async function continueWebPasskey(receipt: string): Promise<unknown> {
     body: JSON.stringify({ action: 'continue', receipt }),
   });
   if (!response.ok) return undefined;
-  const body = (await response.json()) as { outcome?: unknown } | null;
-  return body?.outcome;
+  const parsed = ContinuedPasskeySchema.safeParse(await response.json().catch(() => null));
+  return parsed.success ? parsed.data.outcome : undefined;
 }
 
 export type UsePasskeySignInOptions = {

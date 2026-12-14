@@ -4,6 +4,7 @@ import { eq } from 'drizzle-orm';
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  admitsBrowserSsoOrganizationPolicy,
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
@@ -471,6 +472,48 @@ describe('organization SSO policy', () => {
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
+  });
+
+  test('admits browser provenance only for the policy source organization', () => {
+    const required: EffectiveOrganizationSsoPolicy = {
+      status: 'required',
+      organizationId: 'child-org',
+      source: 'direct_parent',
+      sourceOrganizationId: 'parent-org',
+      domains: ['example.com'],
+      workosOrganizationId: 'org_workos_parent',
+    };
+
+    // No SSO provenance, or through another organization, never admits.
+    expect(admitsBrowserSsoOrganizationPolicy(required, {})).toBe(false);
+    expect(admitsBrowserSsoOrganizationPolicy(required, { ssoOrganizationId: 'other-org' })).toBe(
+      false
+    );
+    expect(
+      admitsBrowserSsoOrganizationPolicy(required, { workosOrganizationId: 'org_workos_other' })
+    ).toBe(false);
+    // The source organization, the organization itself (inherited policy), and
+    // the source's WorkOS binding all prove the policy.
+    expect(admitsBrowserSsoOrganizationPolicy(required, { ssoOrganizationId: 'parent-org' })).toBe(
+      true
+    );
+    expect(admitsBrowserSsoOrganizationPolicy(required, { ssoOrganizationId: 'child-org' })).toBe(
+      true
+    );
+    expect(
+      admitsBrowserSsoOrganizationPolicy(required, { workosOrganizationId: 'org_workos_parent' })
+    ).toBe(true);
+  });
+
+  test('admits every browser credential to a non-SSO organization', () => {
+    const notRequired: EffectiveOrganizationSsoPolicy = {
+      status: 'not_required',
+      organizationId: 'plain-org',
+    };
+    expect(admitsBrowserSsoOrganizationPolicy(notRequired, {})).toBe(true);
+    expect(admitsBrowserSsoOrganizationPolicy(notRequired, { ssoOrganizationId: 'any-org' })).toBe(
+      true
+    );
   });
 });
 

@@ -1,14 +1,12 @@
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import {
   isDurableObjectRetryDeadline,
   stubRetryForDeadline,
   withCallScope,
 } from '@kilocode/worker-utils';
-import { recordDenial, type Denial } from './audit/denials';
-import type { WaitUntil } from './broker';
 import { errorName, type GithubAppTokenCaller, type GithubHttpCaller } from './dos/common';
-import type { Env, StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
-import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
+import { callWithDeadline, deadlineFailureReason } from './rpc';
 
 /**
  * A verified HTTP caller of a CI route: the audit fields, plus the stable claims its denial rows
@@ -28,27 +26,17 @@ export function githubAuditCaller(caller: CiCaller): GithubHttpCaller | null {
 }
 
 /**
- * The audit caller of a GitHub App installation-token mint: a GitHub job, or a Vercel deployment,
- * which names no run. Any other verified caller is null: it may hold no installation-token grant.
+ * The audit caller of a GitHub App installation-token mint: a GitHub job, a Vercel deployment, or
+ * a GCP workload (runless). Any other verified caller is null: it may hold no installation-token
+ * grant.
  */
 export function appTokenAuditCaller(caller: CiCaller): GithubAppTokenCaller | null {
   if (caller.run !== null) {
     return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
   }
-  return caller.identity === 'vercel'
-    ? { workload: caller.workload, identity: 'vercel', channel: 'http', run: null }
+  return caller.identity === 'vercel' || caller.identity === 'gcp'
+    ? { workload: caller.workload, identity: caller.identity, channel: 'http', run: null }
     : null;
-}
-
-/** Records one refused CI request after the response: at most one denial-object hop. */
-export function recordCiDenial(
-  env: Env,
-  config: StsConfig,
-  waitUntil: WaitUntil,
-  denial: Denial
-): void {
-  const hop = recordDenial(env, config, denial);
-  if (hop !== null) waitUntil(hop);
 }
 
 /**
@@ -91,8 +79,8 @@ export async function revokeThroughObject<Stub, Reply extends object>(input: {
 }): Promise<Reply | null> {
   const deadlineAt = Date.now() + input.deadlineMs;
   try {
-    return await withCallScope({ deadlineAt }, async () =>
-      plainCopy(await input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) })))
+    return await withCallScope({ deadlineAt }, () =>
+      plainRpcResult(input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) })))
     );
   } catch (error) {
     const deadline = isDurableObjectRetryDeadline(error);

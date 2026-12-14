@@ -3,6 +3,7 @@ import type { User } from '@kilocode/db/schema';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import {
   createControlTokenForRequest,
   isModernResourceDelegationRequest,
@@ -61,7 +62,13 @@ function issued() {
     kind: 'issued' as const,
     token: 'minted-token',
     expiresAt: new Date((SESSION_EXPIRES_AT - 60) * 1000).toISOString(),
-    sessionDeadline: SESSION_EXPIRES_AT,
+    claims: fixtureBrowserMintClaims({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      sub: user.id,
+      sid: WEB_SESSION_ID,
+      exp: SESSION_EXPIRES_AT - 60,
+    }),
   };
 }
 

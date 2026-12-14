@@ -41,6 +41,12 @@ export async function beginAuthorityEffect(
     workload: string;
     kind: string;
     body: Record<string, unknown>;
+    /**
+     * A web-mirror reconciliation sub-operation: it already fenced prepared holds under
+     * `lockMirrorAuthority` (and the deleted path fences prepared holds here), so a
+     * historical committed hold must not permanently refuse it with a retryable 503.
+     */
+    mirrorReconciliation?: boolean;
   }
 ) {
   const h = authorityHolds;
@@ -68,7 +74,9 @@ export async function beginAuthorityEffect(
       input.body.source_version === 0 &&
       (reason === 'sign_out' || reason === 'staff_signout');
     const fencedStates: ('prepared' | 'committed')[] =
-      input.workload === 'web' && !standaloneSignOut ? ['prepared', 'committed'] : ['prepared'];
+      input.workload === 'web' && !standaloneSignOut && input.mirrorReconciliation !== true
+        ? ['prepared', 'committed']
+        : ['prepared'];
     const [active] = await tx
       .select({ id: h.intentId })
       .from(h)

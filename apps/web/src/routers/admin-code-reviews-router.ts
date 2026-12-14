@@ -118,6 +118,7 @@ const TERMINAL_REASON_LABELS: Record<string, string> = {
   assistant_rate_limited_byok: 'Rate Limited (customer key)',
   assistant_rate_limited_managed: 'Rate Limited (Kilo key)',
   assistant_chatgpt_usage_limit: 'ChatGPT Usage Limit (customer plan)',
+  assistant_account_quota_exceeded: 'Account Quota Reached',
   assistant_unavailable: 'Assistant Unavailable',
   assistant_provider_disconnect: 'Assistant Provider Disconnect',
   assistant_gateway_unavailable: 'Assistant Gateway Unavailable',

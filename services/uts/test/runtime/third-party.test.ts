@@ -7,8 +7,9 @@ import {
   KILO_MCP_CATALOG_READ_SCOPE,
   TokenResponseSchema,
   UTS_GRANT_TYPES,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
 } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { handleAuthorize, type PendingAuthorization } from '../../src/oauth/authorize';
 import { paramsOf } from '../../src/oauth/params';
 import type { FeedEntry } from '../../src/revocation/entries';
@@ -38,7 +39,13 @@ import {
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
 import { signerAccess } from '../../src/token/mint';
 import { signInInput } from '../secrets-support';
-import { recordingPublisher, storeFailure, testScopes } from './oauth-support';
+import {
+  fakeGrants,
+  oauthDeps,
+  recordingPublisher,
+  storeFailure,
+  testScopes,
+} from './oauth-support';
 import {
   ORIGIN,
   deviceDeps,
@@ -55,6 +62,8 @@ import { config, env, noSignInMethods } from './test-env';
  */
 
 const CLIENT_ID = 'https://client.example.com/oauth/client.json';
+const [REGISTERED_ID] = UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS;
+const REGISTERED_REDIRECT = 'http://127.0.0.1:49152/callback';
 const REDIRECT = 'https://client.example.com/callback';
 const COOKIE = 'C'.repeat(43);
 const CONSENT_ID = '7d0a4c2e-5b6f-4e1a-9c3d-2f8e1b7a6c50';
@@ -125,6 +134,19 @@ const activeClient = (fresh: boolean): Extract<CachedClient, { status: 'active' 
   fresh,
 });
 
+function registeredClient(fresh = true): Extract<CachedClient, { status: 'active' }> {
+  return {
+    ...activeClient(fresh),
+    record: {
+      clientId: REGISTERED_ID,
+      name: 'oh-my-pi',
+      redirectUris: [REGISTERED_REDIRECT],
+      authorizationCode: true,
+      deviceGrant: true,
+    },
+  };
+}
+
 const metadataDocument = {
   client_id: CLIENT_ID,
   client_name: 'Example',
@@ -177,6 +199,54 @@ describe('the third-party client resolver', () => {
       kind: 'refused',
       reason: 'blocked',
     });
+  });
+
+  it('keeps pre-registered clients store-only even when the row is unavailable', async () => {
+    let cached: CachedClient | null = registeredClient();
+    const store = fakeStore({ readClient: async () => cached });
+    const fetcher = vi.fn(unusedFetch);
+    const allowance = vi.fn(() => null);
+    const deps = resolverDeps(store.access, fetcher, undefined, allowance);
+    const peek = vi.spyOn(deps.budget, 'peek');
+    const take = vi.spyOn(deps.budget, 'take');
+    const getFailure = vi.spyOn(deps.failures, 'get');
+    const rememberFailure = vi.spyOn(deps.failures, 'set');
+    const forgetFailure = vi.spyOn(deps.failures, 'delete');
+    const resolve = thirdPartyClients(deps);
+
+    expect(await resolve(REGISTERED_ID, ADDRESS)).toEqual({
+      kind: 'client',
+      client: registeredClient().record,
+    });
+    for (const row of [null, registeredClient(false), { status: 'blocked' }] as const) {
+      cached = row;
+      expect((await resolve(REGISTERED_ID, ADDRESS)).kind).toBe('refused');
+    }
+    expect(store.calls).toEqual(
+      Array.from({ length: 4 }, () => ({ method: 'readClient', input: REGISTERED_ID }))
+    );
+    expect(allowance).not.toHaveBeenCalled();
+    expect(peek).not.toHaveBeenCalled();
+    expect(take).not.toHaveBeenCalled();
+    expect(getFailure).not.toHaveBeenCalled();
+    expect(rememberFailure).not.toHaveBeenCalled();
+    expect(forgetFailure).not.toHaveBeenCalled();
+
+    expect(await resolve('https://uts.kiloapps.io/oauth/clients/other', ADDRESS)).toEqual({
+      kind: 'refused',
+      reason: 'client id names a Kilo host',
+    });
+    expect(store.calls).toHaveLength(4);
+    expect(fetcher).not.toHaveBeenCalled();
+
+    const unavailable = fakeStore({
+      readClient: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    expect(
+      await thirdPartyClients(resolverDeps(unavailable.access, unusedFetch))(REGISTERED_ID, ADDRESS)
+    ).toEqual({ kind: 'unavailable', retryAfterSeconds: FAILED_FETCH_PAUSE_MS / 1000 });
   });
 
   it('refuses a client id the URL guard refuses, with no statement and no fetch', async () => {
@@ -542,6 +612,51 @@ describe('the third-party client resolver', () => {
     expect(asked).toEqual([ADDRESS]);
   });
 });
+
+it('issues a pre-registered device code without an org and refuses MCP scope', async () => {
+  const signIn = fakeSignIn({
+    createDeviceCode: async () => ({
+      outcome: 'created',
+      expiresAt: new Date(Date.now() + 600_000),
+      interval: 5,
+    }),
+  });
+  const store = fakeStore({ readClient: async () => registeredClient() });
+  const deps = {
+    ...deviceDeps(signIn.deps),
+    thirdParty: {
+      clients: thirdPartyClients(resolverDeps(store.access, unexpectedMetadataFetch)),
+      store: store.access,
+    },
+  };
+  const start = (scope: string) =>
+    handleDeviceAuthorization(
+      pageForm('/device_authorization', { client_id: REGISTERED_ID, scope }),
+      deps
+    );
+  const issued = await start(KILO_GATEWAY_INFERENCE_SCOPE);
+  expect(issued.status).toBe(200);
+  DeviceAuthorizationResponseSchema.parse(await issued.json());
+  const refused = await start(KILO_MCP_CATALOG_READ_SCOPE);
+  expect(refused.status).toBe(400);
+  expect(await refused.json()).toMatchObject({ error: 'invalid_scope' });
+  expect(signIn.calls).toEqual([
+    {
+      method: 'createDeviceCode',
+      input: [
+        expect.objectContaining({
+          clientId: REGISTERED_ID,
+          orgId: null,
+          scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+        }),
+      ],
+    },
+  ]);
+});
+
+async function unexpectedMetadataFetch(): Promise<never> {
+  throw new Error('unexpected metadata fetch');
+}
 
 it('allows device authorization only for declared clients when enabled and discloses the application', async () => {
   const deviceClient = {
@@ -956,6 +1071,190 @@ function confirmationOf(html: string): string {
   return value;
 }
 
+describe('pre-registered browser consent', () => {
+  const challenge = 'A'.repeat(43);
+  const scope = KILO_GATEWAY_INFERENCE_SCOPE;
+  const state = 'round trip + ?';
+  const orgId = 'c694b851-4641-4ead-88fb-bbce0633a869';
+  const request = (
+    redirectUri: string,
+    parameters: Record<string, string> = {},
+    fields?: Record<string, string>
+  ) => {
+    const query = new URLSearchParams({
+      response_type: 'code',
+      client_id: REGISTERED_ID,
+      redirect_uri: redirectUri,
+      scope,
+      state,
+      code_challenge: challenge,
+      code_challenge_method: 'S256',
+      ...parameters,
+    });
+    const path = `/authorize?${query.toString()}`;
+    return fields === undefined
+      ? new Request(`${ORIGIN}${path}`)
+      : pageForm(path, fields, { cookie: COOKIE });
+  };
+
+  function fixture(withMembership = true, cached = registeredClient()) {
+    const store = fakeStore({
+      readClient: async () => cached,
+      consentOrganizations: async () =>
+        withMembership ? [{ id: orgId, name: 'Test Org', lastConsented: true }] : [],
+      findConsent: async () => CONSENT_ID,
+      grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
+    });
+    const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
+    const step = consentStep(
+      { config, thirdParty: store.access, scopes: testScopes },
+      noSignInMethods
+    );
+    const handoff = vi.fn((request: Request, pending: PendingAuthorization) =>
+      step(request, pending, session)
+    );
+    const deps = oauthDeps(grants.access, {
+      handoff,
+      clients: thirdPartyClients(resolverDeps(store.access, unexpectedMetadataFetch)),
+    });
+    return {
+      authorize: (request: Request) =>
+        handleAuthorize(request, {
+          ...deps,
+          handoff,
+          attestation: { kind: 'refused', problems: [] },
+        }),
+      handoff,
+      store,
+      grants,
+    };
+  }
+
+  it.each([
+    [REGISTERED_REDIRECT, true],
+    ['http://127.0.0.1:54321/callback', true],
+    ['http://127.0.0.1:80/callback', false],
+  ] as const)(
+    'reviews remembered consent and binds the code to %s',
+    async (redirectUri, membership) => {
+      const { authorize, handoff, store, grants } = fixture(membership);
+      const page = await authorize(request(redirectUri));
+      expect(page.status).toBe(200);
+      expect(page.headers.get('Location')).toBeNull();
+      expect(page.headers.get('Content-Security-Policy')).toContain(
+        `form-action 'self' ${new URL(redirectUri).origin};`
+      );
+      const html = await page.text();
+      expect(html).toContain(`<dt>Client ID</dt><dd><code>${REGISTERED_ID}</code></dd>`);
+      expect(html).toContain(
+        membership
+          ? `<option value="${orgId}" selected>Test Org</option>`
+          : '<input type="hidden" name="organization" value="personal">'
+      );
+      expect(html).toContain('id="consent-form"');
+      expect(html).not.toContain('id="confirm-app"');
+      expect(handoff.mock.calls[0]?.[1].client).toMatchObject({ redirectKind: 'loopback' });
+      const confirmation = confirmationOf(html);
+      const approval = { confirmation, decision: 'allow', consent: scope };
+      // Neither an old confirmation-only form nor a consent POST missing the org can issue a code.
+      for (const fields of [{ confirmation }, approval]) {
+        const incomplete = await authorize(request(redirectUri, {}, fields));
+        expect(incomplete.status).toBe(200);
+        expect(incomplete.headers.get('Location')).toBeNull();
+      }
+      expect(grants.calls).toEqual([]);
+      expect(store.calls.some(call => call.method === 'grantConsent')).toBe(false);
+
+      const organization = membership ? orgId : PERSONAL_ORG_VALUE;
+      const finished = await authorize(request(redirectUri, {}, { ...approval, organization }));
+      expect(finished.status).toBe(302);
+      const location = new URL(finished.headers.get('Location') ?? 'about:blank');
+      expect(`${location.origin}${location.pathname}`).toBe(new URL(redirectUri).href);
+      expect(location.searchParams.get('state')).toBe(state);
+      expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
+      expect(location.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const boundOrg = membership ? orgId : null;
+      expect(store.calls.filter(call => call.method === 'grantConsent')).toEqual([
+        {
+          method: 'grantConsent',
+          input: expect.objectContaining({ clientId: REGISTERED_ID, orgId: boundOrg }),
+        },
+      ]);
+      expect(grants.calls).toEqual([
+        {
+          method: 'issueCode',
+          input: expect.objectContaining({
+            redirectUri,
+            codeChallenge: challenge,
+            orgId: boundOrg,
+            client: { kind: 'third_party', clientId: REGISTERED_ID, consentId: CONSENT_ID },
+          }),
+        },
+      ]);
+    }
+  );
+
+  it.each([
+    'http://localhost:49152/callback',
+    'http://[::1]:49152/callback',
+    'https://127.0.0.1:49152/callback',
+    ['http://', 'user', ':', 'pass', '@127.0.0.1:49152/callback'].join(''),
+    'http://127.0.0.1/callback',
+    'http://127.0.0.1:0/callback',
+    'http://127.0.0.1:049152/callback',
+    'http://127.0.0.1:65536/callback',
+    'http://127.1:49152/callback',
+    'http://127.0.0.1:49152/%63allback',
+    'http://127.0.0.1:49152/callback?',
+    'http://127.0.0.1:49152/callback#',
+    'http://127.0.0.1:49152/callback\n',
+  ])('refuses the nonregistered redirect %j without a redirect', async redirectUri => {
+    const { authorize, handoff } = fixture();
+    const response = await authorize(request(redirectUri));
+    expect(response.status).toBe(400);
+    expect(response.headers.get('Location')).toBeNull();
+    expect(await response.json()).toMatchObject({ error: 'invalid_request' });
+    expect(handoff).not.toHaveBeenCalled();
+  });
+
+  it('still redirects a discovered CIMD client to its exact localhost callback', async () => {
+    const redirectUri = 'http://localhost:49152/callback';
+    const cached = activeClient(true);
+    cached.record = { ...cached.record, redirectUris: [redirectUri] };
+    const { authorize } = fixture(true, cached);
+    const client = { client_id: CLIENT_ID };
+    const review = await authorize(request(redirectUri, client));
+    expect(review.status).toBe(200);
+    const html = await review.text();
+    expect(html).toContain('id="confirm-app"');
+    const consent = await authorize(
+      request(redirectUri, client, { confirmation: confirmationOf(html) })
+    );
+    expect(consent.status).toBe(302);
+    expect(consent.headers.get('Location')).toMatch(/^http:\/\/localhost:49152\/callback\?/u);
+
+    const otherPort = await authorize(request('http://localhost:49153/callback', client));
+    expect(otherPort.status).toBe(400);
+    expect(otherPort.headers.get('Location')).toBeNull();
+  });
+
+  it.each([
+    [{ scope: KILO_MCP_CATALOG_READ_SCOPE }, 'invalid_scope'],
+    [{ dpop_jkt: challenge }, 'invalid_request'],
+    [{ code_challenge_method: 'plain' }, 'invalid_request'],
+  ] as const)(
+    'refuses invalid pre-consent parameters %j without a redirect',
+    async (params, error) => {
+      const { authorize, handoff } = fixture();
+      const response = await authorize(request(REGISTERED_REDIRECT, params));
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Location')).toBeNull();
+      expect(await response.json()).toMatchObject({ error });
+      expect(handoff).not.toHaveBeenCalled();
+    }
+  );
+});
+
 describe('the consent screen', () => {
   const NOW = Date.parse('2026-12-09T12:00:00.000Z');
   const step = (store: ThirdPartyAccess, nowMs?: number) =>
@@ -1117,6 +1416,7 @@ describe('the consent screen', () => {
     expect(html).toContain(
       '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
     );
+    expect(html).toMatch(/id="consent-sign-in-again" href="[^"]*choose_method=1[^"]*" hidden/);
     // The step-up is pre-armed, but the user still ticks the box before the one click.
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
     expect(store.calls.slice(-2).map(call => call.method)).toEqual([
@@ -1927,6 +2227,36 @@ describe('the apps page', () => {
     expect(await post.text()).toContain('Access withdrawn');
   });
 
+  it('lists and withdraws a pre-registered app', async () => {
+    const registered = {
+      ...listing,
+      clientId: REGISTERED_ID,
+      clientName: 'oh-my-pi',
+      scopes: [KILO_GATEWAY_INFERENCE_SCOPE],
+    };
+    let consents = [registered];
+    const store = fakeStore({
+      listConsents: async () => accountConsents(consents),
+      withdrawConsent: async ({ consentId }) => {
+        consents = consents.filter(consent => consent.consentId !== consentId);
+        return {
+          outcome: 'withdrawn',
+          remainingForClient: 0,
+          endedFamilies: 1,
+          feedEntries: [entry()],
+        };
+      },
+    });
+    const before = await handleAppsPage(getApps(APPS_URL), deps(store.access));
+    expect(before.status).toBe(200);
+    expect(await before.text()).toContain(REGISTERED_ID);
+    const after = await handleAppsPage(withdrawPost(registered.consentId), deps(store.access));
+    expect(after.status).toBe(200);
+    const html = await after.text();
+    expect(html).toContain('Access withdrawn');
+    expect(html).not.toContain(REGISTERED_ID);
+  });
+
   it('withdraws a consent, publishes its families feed entries, then lists the rest', async () => {
     const entries = [entry(), entry()];
     const publisher = recordingPublisher();
@@ -2315,7 +2645,9 @@ describe('prompt=consent review-only retries', () => {
     expect(noOrgHtml).not.toContain('Choose another option below');
     expect(noOrgHtml).not.toContain('needs a passkey check, which needs JavaScript');
     expect(noOrgHtml).not.toContain('id="consent-allow"');
+    expect(noOrgHtml).not.toContain('id="consent-sign-in-again"');
     expect(noOrgHtml).toContain('id="consent-deny"');
+    expect(emptyStore.calls.map(call => call.method)).toEqual(['consentOrganizations']);
 
     const oneOrgStore = fakeStore({
       findConsent: async () => CONSENT_ID,

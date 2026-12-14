@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer';
 import { exportPKCS8, exportSPKI, generateKeyPair, importSPKI, jwtVerify } from 'jose';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   type PlayIntegrityEndpoints,
   type PlayVerdict,
@@ -311,6 +311,90 @@ describe('playIntegrityDecoder', () => {
     });
     await Promise.all([decode(playIntegrityToken()), decode(playIntegrityToken())]);
     expect(calls.filter(call => call.url === endpoints.tokenUri)).toHaveLength(1);
+  });
+
+  it('takes over at once from an exchange whose owner stopped stamping its entry', async () => {
+    const { key } = await serviceAccount();
+    let now = NOW;
+    let tokenCalls = 0;
+    const hung = Promise.withResolvers<Response>();
+    const fetcher: typeof fetch = async input => {
+      const url = input instanceof Request ? input.url : input.toString();
+      if (url === endpoints.tokenUri) {
+        tokenCalls += 1;
+        // The first exchange never answers, as for an owner whose request was cancelled.
+        if (tokenCalls === 1) return hung.promise;
+        return Response.json({ access_token: 'taken-over', expires_in: 3599 });
+      }
+      return Response.json({ tokenPayloadExternal: rawVerdict() });
+    };
+    const decode = playIntegrityDecoder({
+      key,
+      packageName: PACKAGE,
+      endpoints,
+      fetcher,
+      now: () => now,
+    });
+    const abandoned = decode(playIntegrityToken());
+    await vi.waitFor(() => expect(tokenCalls).toBe(1));
+    // A cancelled request's heartbeat stops: its last stamp is now a full stale bound old.
+    now += 1_000;
+    expect(await decode(playIntegrityToken())).toMatchObject({ status: 'decoded' });
+    expect(tokenCalls).toBe(2);
+
+    hung.resolve(Response.json({ access_token: 'late', expires_in: 3599 }));
+    expect(await abandoned).toMatchObject({ status: 'decoded' });
+    expect(tokenCalls).toBe(2);
+  });
+
+  it('fails retryably without overwriting a live owner and self-stops an abandoned heartbeat', async () => {
+    const { key } = await serviceAccount();
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      let now = NOW;
+      let tokenCalls = 0;
+      const held = Promise.withResolvers<Response>();
+      const fetcher: typeof fetch = async input => {
+        const url = input instanceof Request ? input.url : input.toString();
+        if (url === endpoints.tokenUri) {
+          tokenCalls += 1;
+          return held.promise;
+        }
+        return Response.json({ tokenPayloadExternal: rawVerdict() });
+      };
+      const decode = playIntegrityDecoder({
+        key,
+        packageName: PACKAGE,
+        endpoints,
+        fetcher,
+        now: () => now,
+      });
+      const owner = decode(playIntegrityToken());
+      await vi.waitFor(() => expect(tokenCalls).toBe(1));
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Start a waiter while the owner is live, then keep the owner's heartbeat fresh up to
+      // t = 3 500 ms before crossing the waiter's 4 000 ms deadline at t = 4 100 ms.
+      const waiter = decode(playIntegrityToken());
+      for (let step = 0; step < 7; step += 1) {
+        now += 500;
+        vi.advanceTimersByTime(250);
+      }
+      now += 600;
+      await expect(waiter).resolves.toEqual({ status: 'unavailable', reason: 'credential' });
+      expect(tokenCalls).toBe(1);
+
+      // Past the owner's 4 s bound the heartbeat interval self-clears even while `held` is
+      // still unsettled (cancelled-request premise), leaving zero leaked intervals.
+      vi.advanceTimersByTime(250);
+      expect(vi.getTimerCount()).toBe(0);
+
+      held.resolve(Response.json({ access_token: 'live-owner', expires_in: 3599 }));
+      await expect(owner).resolves.toMatchObject({ status: 'decoded' });
+      expect(tokenCalls).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('answers a failed token exchange as a credential failure and keeps no entry', async () => {

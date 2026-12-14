@@ -181,7 +181,7 @@ function buildAuthData(opts: {
     opts.rpIdHash,
     Buffer.from([0x40]), // AT flag set
     Buffer.from([0, 0, 0, 0]), // signCount
-    Buffer.alloc(16), // aaguid
+    Buffer.concat([Buffer.from('appattest'), Buffer.alloc(7)]), // production aaguid
     credIdLen,
     opts.credentialId,
     opts.coseKey,
@@ -586,10 +586,13 @@ describe('verifyAppleAssertion', () => {
   const publicKeySpkiBase64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
 
   /** rpIdHash(32) + flags(1) + signCount(4), the assertion authenticator data. */
-  function assertionAuthData(signCount: number): Buffer {
+  function assertionAuthData(signCount: number, rpIdHash?: Buffer): Buffer {
     const counter = Buffer.alloc(4);
     counter.writeUInt32BE(signCount);
-    return Buffer.concat([Buffer.alloc(32, 0x11), Buffer.from([0x00]), counter]);
+    const expectedRpIdHash = createHash('sha256')
+      .update('WRPHYY66V6.com.reelreel.app.dev')
+      .digest();
+    return Buffer.concat([rpIdHash ?? expectedRpIdHash, Buffer.from([0x00]), counter]);
   }
 
   function assertionWith(authenticatorData: Buffer, signedMessage: Buffer): string {
@@ -640,6 +643,23 @@ describe('verifyAppleAssertion', () => {
     const result = await verifyAppleAssertion(
       clientDataHash,
       assertionWith(authenticatorData, otherNonce),
+      publicKeySpkiBase64
+    );
+
+    expect(result).toEqual({ ok: false, error: 'INVALID_ASSERTION' });
+  });
+
+  test('rejects a correctly signed assertion bound to a different RP ID', async () => {
+    // A signature from the stored key over another app's authenticator data
+    // must not verify here: the assertion carries the attestation RP binding.
+    const authenticatorData = assertionAuthData(7, Buffer.alloc(32, 0x11));
+    const nonce = createHash('sha256')
+      .update(Buffer.concat([authenticatorData, clientDataHash]))
+      .digest();
+
+    const result = await verifyAppleAssertion(
+      clientDataHash,
+      assertionWith(authenticatorData, nonce),
       publicKeySpkiBase64
     );
 

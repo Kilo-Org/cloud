@@ -12,8 +12,8 @@ import {
 function replayed(ref: string): Denial {
   return {
     channel: 'http',
-    reason: 'unknown_workload',
-    actor: 'github:999',
+    reason: 'identity_rejected',
+    actor: 'ci-configured',
     claims: { provider: 'github', repository_id: '999', ref },
   };
 }
@@ -86,7 +86,7 @@ describe('isolate denial buffer', () => {
     expect(subject.sent).toHaveLength(MAX_ISOLATE_DISTINCT_PER_MINUTE + 1);
     expect(subject.sent.at(-1)).toEqual([
       {
-        denial: { channel: 'http', reason: 'unknown_workload', actor: 'overflow', claims: {} },
+        denial: { channel: 'http', reason: 'identity_rejected', actor: 'overflow', claims: {} },
         count: 1,
         overflow: true,
         minute: FIRST,
@@ -98,6 +98,31 @@ describe('isolate denial buffer', () => {
     expect(ended?.count).toBe(9);
   });
 
+  it('keeps every named slot available after unknown workloads', async () => {
+    const subject = buffer();
+    for (let i = 0; i < MAX_ISOLATE_DISTINCT_PER_MINUTE; i += 1) {
+      await subject.add({ ...replayed(`unknown-${i}`), reason: 'unknown_workload' });
+    }
+    for (let i = 0; i < MAX_ISOLATE_DISTINCT_PER_MINUTE; i += 1) {
+      await subject.add(replayed(`named-${i}`));
+    }
+    expect(subject.sent.flat().filter(entry => !entry.overflow)).toHaveLength(
+      MAX_ISOLATE_DISTINCT_PER_MINUTE
+    );
+  });
+
+  it('keeps a newer failure hold when an earlier send succeeds', async () => {
+    const instance = new DenialBuffer(() => Date.parse('2026-11-25T12:00:10.000Z'));
+    const earlier = Promise.withResolvers<void>();
+    const first = instance.add(() => earlier.promise, replayed('first'));
+    await instance.add(async () => {
+      throw new Error('offline');
+    }, replayed('second'));
+    earlier.resolve();
+    await first;
+    expect(instance.add(async () => {}, replayed('third'))).toBeNull();
+  });
+
   it('counts overflow per channel, not per reason alone', async () => {
     const subject = buffer();
     for (let index = 0; index < MAX_ISOLATE_DISTINCT_PER_MINUTE; index += 1) {
@@ -106,7 +131,7 @@ describe('isolate denial buffer', () => {
     await subject.add(replayed('refs/heads/http-overflow'));
     const workerDenial: Denial = {
       channel: 'worker-binding',
-      reason: 'unknown_workload',
+      reason: 'identity_rejected',
       actor: 'web',
       claims: {},
     };

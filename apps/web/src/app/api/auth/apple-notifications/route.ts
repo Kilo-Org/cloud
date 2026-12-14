@@ -1,18 +1,17 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import {
-  device_refresh_tokens,
-  device_sessions,
-  kilocode_users,
-  user_auth_provider,
-} from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { kilocode_users, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, inArray, lte } from 'drizzle-orm';
+import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { APPLE_APP_BUNDLE_ID, APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   credentialRemovalAuthorityEvent,
@@ -32,21 +31,30 @@ import {
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
 
-type AppleEvent = {
-  type: 'consent-revoked' | 'account-delete' | 'email-disabled' | 'email-enabled';
-  sub: string;
-  email?: string;
-  is_private_email?: string;
-  event_time: number;
-};
+const appleEventSchema = z.object({
+  type: z.enum([
+    'consent-revoked',
+    'account-delete',
+    'account-deleted',
+    'email-disabled',
+    'email-enabled',
+  ]),
+  sub: z.string().min(1),
+  event_time: z.number().int().nonnegative().max(8_640_000_000_000_000),
+});
 
-function extractAppleEvent(payload: Record<string, unknown>): AppleEvent {
-  const events = payload.events;
+function extractAppleEvent(payload: Record<string, unknown>): z.infer<typeof appleEventSchema> {
+  let events = payload.events;
   if (typeof events === 'string') {
-    return JSON.parse(events) as AppleEvent;
+    try {
+      events = JSON.parse(events);
+    } catch {
+      throw new AppleJwtClientError('Invalid Apple event');
+    }
   }
-
-  return events as AppleEvent;
+  const parsed = appleEventSchema.safeParse(events);
+  if (!parsed.success) throw new AppleJwtClientError('Invalid Apple event');
+  return parsed.data;
 }
 
 /** An account whose Apple sign-in a notification removed, with its email for the audit row. */
@@ -72,17 +80,18 @@ async function unlinkedAccountsWithEmail(userIds: string[]): Promise<UnlinkedAcc
 }
 
 /** Applies one Apple event and returns the accounts whose Apple sign-in it removed. */
-async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
-  const { type, sub } = event;
+async function handleAppleEvent(
+  event: z.infer<typeof appleEventSchema>
+): Promise<UnlinkedAccount[]> {
+  const { type, sub, event_time } = event;
 
-  logExceptInTest(`Apple auth event: ${type} for sub=${sub}`);
-
-  if (type === 'consent-revoked' || type === 'account-delete') {
-    // Compatibility: the old handler deleted the provider row only. Keep the
-    // extra web/device revocation until Apple stops sending these events.
+  if (type === 'consent-revoked' || type === 'account-delete' || type === 'account-deleted') {
+    // Apple events appear with Unix timestamps in seconds or in milliseconds.
+    const eventTime = new Date(event_time < 100_000_000_000 ? event_time * 1000 : event_time);
     const appleKey = and(
       eq(user_auth_provider.provider, 'apple'),
-      eq(user_auth_provider.provider_account_id, sub)
+      eq(user_auth_provider.provider_account_id, sub),
+      lte(user_auth_provider.created_at, eventTime.toISOString())
     );
     const actor = 'system:apple-notification';
     const effects = [
@@ -94,40 +103,19 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
       ),
     ] as const;
     const apply = async (tx: DrizzleTransaction, subject: string, capture = false) => {
-      const deletedProviders = await tx
+      const [deleted] = await tx
         .delete(user_auth_provider)
         .where(and(appleKey, eq(user_auth_provider.kilo_user_id, subject)))
-        .returning({ kilo_user_id: user_auth_provider.kilo_user_id });
-      if (deletedProviders.length === 0) return [];
+        .returning({ userId: user_auth_provider.kilo_user_id });
+      if (!deleted) return null;
 
-      const now = new Date().toISOString();
-      for (const { kilo_user_id } of deletedProviders) {
-        await revokeWebSessions(kilo_user_id, tx);
-
-        await tx
-          .update(device_sessions)
-          .set({ revoked_at: now, revoked_reason: 'apple_provider_revoked' })
-          .where(
-            and(eq(device_sessions.kilo_user_id, kilo_user_id), isNull(device_sessions.revoked_at))
-          );
-
-        await tx
-          .delete(device_refresh_tokens)
-          .where(
-            and(
-              inArray(
-                device_refresh_tokens.device_session_id,
-                tx
-                  .select({ id: device_sessions.id })
-                  .from(device_sessions)
-                  .where(eq(device_sessions.kilo_user_id, kilo_user_id))
-              ),
-              isNull(device_refresh_tokens.consumed_at)
-            )
-          );
-        if (capture) await enqueueUserAuthority(tx, kilo_user_id, ...effects);
-      }
-      return [...new Set(deletedProviders.map(provider => provider.kilo_user_id))];
+      await revokeWebSessions(deleted.userId, tx);
+      const sessionIds = await revokeUserSessions(tx, deleted.userId, {
+        stepUp: 'session_revoked',
+        deviceSession: 'apple_provider_revoked',
+      });
+      if (capture) await enqueueUserAuthority(tx, deleted.userId, ...effects);
+      return { userId: deleted.userId, sessionIds };
     };
     const [candidate] = webAuthorityEnabled()
       ? await db
@@ -135,9 +123,9 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
           .from(user_auth_provider)
           .where(appleKey)
       : [];
-    const unlinkedUserIds =
+    const unlinked =
       candidate && (await requiresWebAuthorityHold(candidate.id))
-        ? ((await runHeldWebAuthorityMutation({
+        ? await runHeldWebAuthorityMutation({
             subject: candidate.id,
             async plan(tx) {
               // Account recovery locks the user row before the provider rows.
@@ -164,9 +152,9 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
             },
             async apply(tx) {
               const value = await apply(tx, candidate.id);
-              return { value, effects: value.length === 1 ? effects : [] };
+              return { value, effects: value ? effects : [] };
             },
-          })) ?? [])
+          })
         : await withWebAuthorityWriter(async tx => {
             const [account] = await tx
               .select({ id: kilocode_users.id })
@@ -174,13 +162,12 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               .innerJoin(kilocode_users, eq(kilocode_users.id, user_auth_provider.kilo_user_id))
               .where(appleKey)
               .for('update', { of: kilocode_users });
-            return account ? apply(tx, account.id, true) : [];
+            return account ? apply(tx, account.id, true) : null;
           });
-    logExceptInTest(`Removed apple auth provider for sub=${sub} (${type})`);
-    for (const kiloUserId of unlinkedUserIds) {
-      await scheduleDeviceSessionRealtimeClose({ kiloUserId });
-    }
-    return unlinkedAccountsWithEmail(unlinkedUserIds);
+    if (!unlinked) return [];
+    for (const sessionId of unlinked.sessionIds) invalidateDeviceSession(sessionId);
+    await scheduleDeviceSessionRealtimeClose({ kiloUserId: unlinked.userId });
+    return unlinkedAccountsWithEmail([unlinked.userId]);
   }
   // email-disabled and email-enabled are informational — no action needed
   return [];
@@ -201,7 +188,7 @@ function isFormContentType(contentType: string): boolean {
 
 class NotificationBodyTooLargeError extends Error {}
 
-async function readBoundedBody(request: NextRequest): Promise<ArrayBuffer> {
+async function readBoundedBody(request: NextRequest): Promise<Uint8Array> {
   const contentLength = request.headers.get('content-length');
   if (
     contentLength !== null &&
@@ -209,38 +196,10 @@ async function readBoundedBody(request: NextRequest): Promise<ArrayBuffer> {
   ) {
     throw new NotificationBodyTooLargeError();
   }
-  if (!request.body) return new ArrayBuffer(0);
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      totalBytes += chunk.value.byteLength;
-      if (totalBytes > MAX_NOTIFICATION_BODY_BYTES) {
-        try {
-          await reader.cancel();
-        } catch {
-          // The request remains rejected when stream cancellation fails.
-        }
-        throw new NotificationBodyTooLargeError();
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new ArrayBuffer(totalBytes);
-  const view = new Uint8Array(body);
-  let offset = 0;
-  for (const chunk of chunks) {
-    view.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
+  if (!request.body) return new Uint8Array(0);
+  const read = await readBoundedStream(request.body, MAX_NOTIFICATION_BODY_BYTES);
+  if (!read.ok) throw new NotificationBodyTooLargeError();
+  return read.bytes;
 }
 
 /**
@@ -274,7 +233,9 @@ export async function POST(request: NextRequest) {
     let formData: FormData;
     try {
       const body = await readBoundedBody(request);
-      formData = await new Response(body, { headers: { 'content-type': contentType } }).formData();
+      formData = await new Response(Buffer.from(body), {
+        headers: { 'content-type': contentType },
+      }).formData();
     } catch (error) {
       if (error instanceof NotificationBodyTooLargeError) {
         attempt.failureReason = 'payload_too_large';
@@ -291,7 +252,10 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const jwtPayload = await verifyAppleJwtWithJwks(payload, APPLE_CLIENT_ID);
+      const audiences = [APPLE_CLIENT_ID, APPLE_APP_BUNDLE_ID || 'com.kilocode.kiloapp'].filter(
+        value => value.trim().length > 0
+      );
+      const jwtPayload = await verifyAppleJwtWithJwks(payload, audiences);
       const event = extractAppleEvent(jwtPayload);
       const unlinkedAccounts = await handleAppleEvent(event);
       for (const { userId, email } of unlinkedAccounts) {

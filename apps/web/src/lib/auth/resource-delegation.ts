@@ -12,6 +12,7 @@ import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_API_AUDIENCE,
@@ -244,6 +245,12 @@ async function assertCurrentOrganizationMembership(
     )
     .limit(1);
   if (!membership[0]) unauthorized();
+  // Membership alone is not sufficient where the organization requires SSO:
+  // legacy bearers and sessions reaching this target carry no verified SSO
+  // provenance for the organization, so a required (or misconfigured) policy
+  // refuses here instead of admitting on the membership row.
+  const policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+  if (policy.status !== 'not_required') unauthorized();
 }
 
 function hasRestrictedPrincipalClaims(claimNames: readonly string[]): boolean {
@@ -542,11 +549,20 @@ export async function createControlTokenForRequest(
         'Shared resource token migration is unavailable'
       );
     }
-    const expiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.thirtyDays;
+    const legacyExpiresIn = options?.legacyExpiresIn ?? TOKEN_EXPIRY.thirtyDays;
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const expiresIn =
+      authority.expiresAt !== undefined
+        ? Math.min(legacyExpiresIn, authority.expiresAt - nowSeconds)
+        : legacyExpiresIn;
+    if (expiresIn <= 0) unauthorized();
     const token = await generateApiToken(
       authority.user,
       {
         ...options?.extra,
+        // The rollback mint keeps the device authority it was given: the
+        // session binding and its expiry clamp travel with the token.
+        ...(authority.deviceSessionId ? { deviceSessionId: authority.deviceSessionId } : {}),
         tokenSource: options?.tokenSource,
       },
       { expiresIn }

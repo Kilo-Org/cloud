@@ -323,6 +323,11 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
 
+export const UTS_PREREGISTERED_THIRD_PARTY_SCOPES = [
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+] as const;
+
 /** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
 export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
 export const AUTO_ROUTING_UTS_SCOPES = {
@@ -1477,6 +1482,22 @@ export function bffAttributionResourceScopes(
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;
   return entry !== undefined && entry.audience === audienceOfScope(scope) ? entry : null;
+}
+
+/**
+ * The `@kilocode/verify` `UtsScopeRegistry` shape over `lookup` (the UTS registry by default): a
+ * scope answers only for its own audience, with the session and PAT facts the verifier gates on.
+ * A verifier passes this where `config.scopeRegistry` names one, instead of restating the map.
+ */
+export function utsVerifierScopeRegistry(
+  lookup: (scope: string) => UtsScopeEntry | null = utsScopeEntry
+): (audience: string, scope: string) => { requiresSession: boolean; patEligible: boolean } | null {
+  return (audience, scope) => {
+    const entry = lookup(scope);
+    return entry !== null && entry.audience === audience
+      ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+      : null;
+  };
 }
 
 /**

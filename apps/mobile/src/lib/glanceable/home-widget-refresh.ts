@@ -61,15 +61,42 @@ export function _resetHomeWidgetRefreshForTests(): void {
   lastClearedOrgEpoch = 0;
 }
 
+const clearListeners = new Set<() => void>();
+
+/**
+ * Subscribe to native credential-clear completions. Listeners run after each
+ * `HomeWidgetRefresh.clear` finishes so the iOS sink can re-write an active
+ * terminal frame even when a later sign-out effect clears the timeline again.
+ */
+export function subscribeHomeWidgetRefreshCleared(listener: () => void): () => void {
+  clearListeners.add(listener);
+  return () => {
+    clearListeners.delete(listener);
+  };
+}
+
 async function clearNativeRefresh(): Promise<void> {
+  let cleared = false;
   try {
     configurationEpoch =
       Math.max(configurationEpoch, HomeWidgetRefresh?.getOperationEpoch() ?? 0) + 1;
     await HomeWidgetRefresh?.clear(configurationEpoch);
+    cleared = true;
   } catch (error) {
     report(error, 'clear_native_refresh');
   } finally {
     clearPromise = null;
+  }
+  if (!cleared) {
+    return;
+  }
+  const listeners = [...clearListeners];
+  for (const listener of listeners) {
+    try {
+      listener();
+    } catch (error) {
+      report(error, 'clear_native_refresh_listener');
+    }
   }
 }
 

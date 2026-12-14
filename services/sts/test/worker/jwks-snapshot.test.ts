@@ -5,7 +5,11 @@ import { compactVerify, exportJWK, exportPKCS8, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getTokenKeySetStub, getTokenSignerStub } from '../../src/dos/stubs';
-import { SNAPSHOT_KEY_PREFIX, TokenKeySetDO } from '../../src/dos/TokenKeySetDO';
+import {
+  JWKS_SNAPSHOT_PREFIX,
+  SNAPSHOT_KEY_PREFIX,
+  TokenKeySetDO,
+} from '../../src/dos/TokenKeySetDO';
 import type { Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import {
@@ -252,5 +256,165 @@ describe('signed key-set snapshot', () => {
     const { payload } = await payloadOf(await response.text());
     expect(payload.jwks.keys.map(key => key.kid)).not.toContain(revoked);
     expect(payload.jwks.keys.map(key => key.kid)).toEqual(current.slice(1).map(key => key.kid));
+  });
+
+  it('coalesces concurrent signSnapshot builds into one key-set read', async () => {
+    const revoked = [unusedKid()];
+    await runInDurableObject(keySet(), async instance => {
+      const originalRead = TokenKeySetDO.prototype.read;
+      let reads = 0;
+      const gate = Promise.withResolvers<void>();
+      vi.spyOn(TokenKeySetDO.prototype, 'read').mockImplementation(async function (
+        this: TokenKeySetDO,
+        revokedKids: readonly string[]
+      ) {
+        reads += 1;
+        await gate.promise;
+        return await originalRead.call(this, revokedKids);
+      });
+      const burst = Promise.all([
+        instance.signSnapshot(KEY_VERSION, revoked),
+        instance.signSnapshot(KEY_VERSION, revoked),
+        instance.signSnapshot(KEY_VERSION, revoked),
+      ]);
+      // Wait until the shared build reaches its key-set read, then release it: every caller has
+      // joined by then, and a build per caller would show up as more reads after the release.
+      await vi.waitFor(() => {
+        expect(reads).toBe(1);
+      });
+      gate.resolve();
+      const results = await burst;
+      expect(reads).toBe(1);
+      expect(results[0].jws).not.toBeNull();
+      expect(results[1].jws).toBe(results[0].jws);
+      expect(results[2].jws).toBe(results[0].jws);
+    });
+  });
+
+  it('coalesces a concurrent snapshot burst into one key-set build', async () => {
+    const revoked = unusedKid();
+    const read = vi.spyOn(TokenKeySetDO.prototype, 'read');
+    const responses = await Promise.all([
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+    ]);
+    const bodies = await Promise.all(responses.map(response => response.text()));
+    expect(responses.map(response => response.status)).toEqual([200, 200, 200]);
+    expect(new Set(bodies).size).toBe(1);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces concurrent HTTP misses into one signSnapshot RPC', async () => {
+    const revoked = unusedKid();
+    const sign = vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot');
+    const responses = await Promise.all([
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+    ]);
+    const bodies = await Promise.all(responses.map(response => response.text()));
+    expect(responses.map(response => response.status)).toEqual([200, 200, 200]);
+    expect(new Set(bodies).size).toBe(1);
+    expect(sign).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls through to its own RPC when the coalesced owner fails', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const revoked = unusedKid();
+    const original = TokenKeySetDO.prototype.signSnapshot;
+    let calls = 0;
+    vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot').mockImplementation(async function (
+      this: TokenKeySetDO,
+      ...args: Parameters<typeof original>
+    ) {
+      calls += 1;
+      if (calls === 1) throw new TypeError('owner down');
+      return await original.apply(this, args);
+    });
+    const [owner, follower] = await Promise.all([
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+      snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
+    ]);
+    expect(owner.status).toBe(503);
+    expect(follower.status).toBe(200);
+    expect(calls).toBe(2);
+  });
+
+  it('falls through to its own RPC when the coalesced owner stalls past the wait cap', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const revoked = unusedKid();
+    const original = TokenKeySetDO.prototype.signSnapshot;
+    const gate = Promise.withResolvers<void>();
+    let calls = 0;
+    vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot').mockImplementation(async function (
+      this: TokenKeySetDO,
+      ...args: Parameters<typeof original>
+    ) {
+      calls += 1;
+      if (calls === 1) {
+        await gate.promise;
+        return { jws: null };
+      }
+      return await original.apply(this, args);
+    });
+    const owner = snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked });
+    const followerResponse = await snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked });
+    expect(followerResponse.status).toBe(200);
+    expect(calls).toBe(2);
+    gate.resolve();
+    expect((await owner).status).toBe(503);
+    expect(calls).toBe(2);
+  });
+
+  it('persists the signed snapshot for a cold start and forgets it on invalidate', async () => {
+    const revoked = [unusedKid()];
+    const first = await keySet().signSnapshot(KEY_VERSION, revoked);
+    expect(first.jws).not.toBeNull();
+    const stored = await runInDurableObject(keySet(), (_instance, state) =>
+      state.storage.kv.get(`${JWKS_SNAPSHOT_PREFIX}current`)
+    );
+    expect(stored).toMatchObject({
+      issuer: config.issuer,
+      keyVersion: KEY_VERSION,
+      excludedKids: revoked.join(','),
+      jws: first.jws,
+    });
+    await runInDurableObject(keySet(), (_instance, state) => state.abort('cold start')).catch(
+      () => undefined
+    );
+    const read = vi.spyOn(TokenKeySetDO.prototype, 'read');
+    const cold = await runInDurableObject(keySet(), (_instance, state) =>
+      new TokenKeySetDO(state, env).signSnapshot(KEY_VERSION, revoked)
+    );
+    expect(cold.jws).toBe(first.jws);
+    expect(read).not.toHaveBeenCalled();
+    // Mixed-version emergency revocation: when the DO config adds a newly revoked kid while an
+    // older edge isolate still passes the old caller list, the persisted snapshot must NOT be
+    // reused — it must re-sign with that real kid removed while keeping the other keys.
+    const firstKids = (await payloadOf(first.jws!)).payload.jwks.keys.map(key => key.kid);
+    const [revokedKid, ...remainingKids] = firstKids;
+    expect(revokedKid).toBeDefined();
+    expect(remainingKids.length).toBeGreaterThan(0);
+    const afterConfigRevocation = await runInDurableObject(keySet(), (_instance, state) =>
+      new TokenKeySetDO(state, {
+        ...env,
+        TOKEN_SIGNING_KIDS_REVOKED: revokedKid,
+      }).signSnapshot(KEY_VERSION, revoked)
+    );
+    expect(afterConfigRevocation.jws).not.toBeNull();
+    const afterKids = (await payloadOf(afterConfigRevocation.jws!)).payload.jwks.keys.map(
+      key => key.kid
+    );
+    expect(afterKids).not.toContain(revokedKid);
+    expect(afterKids).toEqual(remainingKids);
+    expect(read).toHaveBeenCalled();
+    await runInDurableObject(keySet(), async (_instance, state) => {
+      const instance = new TokenKeySetDO(state, env);
+      await instance.invalidate(0);
+      expect(state.storage.kv.get(`${JWKS_SNAPSHOT_PREFIX}current`)).toBeUndefined();
+      const after = await instance.signSnapshot(KEY_VERSION, revoked);
+      expect(after.jws).not.toBeNull();
+    });
   });
 });

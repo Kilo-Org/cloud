@@ -24,6 +24,11 @@ export const STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE = {
   scope: 'internal-read-proxy:subjects.revoke',
 } as const;
 
+export const STS_INTERNAL_READ_PROXY_SENTRY_READ = {
+  audience: INTERNAL_READ_PROXY_AUDIENCE,
+  scope: 'internal-read-proxy:sentry.read',
+} as const;
+
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = {
   audience: 'web',
   scope: 'web:internal-read-proxy.eligibility.read',
@@ -76,7 +81,7 @@ export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
 export const INTERNAL_READ_PROXY_OPERATIONS = {
   db: ['query', 'explain'],
   axiom: ['apl'],
-  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get'],
+  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get', 'release.get'],
   r2: ['list', 'head', 'get'],
   'analytics-engine': ['sql'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
@@ -87,7 +92,6 @@ export type InternalReadProxyOperation<
 export const INTERNAL_READ_PROXY_TTL_DAYS = [1, 7, 30] as const;
 export type InternalReadProxyTtlDays = (typeof INTERNAL_READ_PROXY_TTL_DAYS)[number];
 export const INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS: InternalReadProxyTtlDays = 7;
-export const INTERNAL_READ_PROXY_MAX_TTL_DAYS: InternalReadProxyTtlDays = 30;
 export const InternalReadProxyTtlDaysSchema = z.union([z.literal(1), z.literal(7), z.literal(30)]);
 
 export const INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE = 2;
@@ -123,6 +127,7 @@ export const INTERNAL_READ_PROXY_PATHS = {
   sentryIssuesGet: '/v1/sentry/issues/get',
   sentryIssuesEvents: '/v1/sentry/issues/events',
   sentryEventsGet: '/v1/sentry/events/get',
+  sentryReleasesGet: '/v1/sentry/releases/get',
   r2List: '/v1/r2/list',
   r2Head: '/v1/r2/head',
   r2Get: '/v1/r2/get',
@@ -155,8 +160,11 @@ export const InternalReadProxyMintRequestSchema = z
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
 /** Omitting `service` lists the caller's tokens across every known service. */
+export const INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY = 200;
 export const InternalReadProxyListRequestSchema = z.strictObject({
   service: InternalReadProxyKnownServiceSchema.optional(),
+  // Bounded history page: token churn must not expand management materialization without limit.
+  limit: z.number().int().min(1).max(INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY).optional(),
 });
 export type InternalReadProxyListRequest = z.infer<typeof InternalReadProxyListRequestSchema>;
 
@@ -222,9 +230,6 @@ export type InternalReadProxyManageResult = z.infer<typeof InternalReadProxyMana
 export const InternalReadProxyEligibilityRequestSchema = z.strictObject({
   subject: z.string().min(1).max(256),
 });
-export type InternalReadProxyEligibilityRequest = z.infer<
-  typeof InternalReadProxyEligibilityRequestSchema
->;
 
 export const InternalReadProxyEligibilityResponseSchema = z.discriminatedUnion('status', [
   z.strictObject({
@@ -407,7 +412,7 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
  * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
  */
 const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
+  /kilo_irp_|kilo_pat_|kilo_bot_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
 // Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
 // in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
 const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =

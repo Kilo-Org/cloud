@@ -490,6 +490,9 @@ describe('the connection branch', () => {
 
   it('answers the authority of the organization the connection is bound to', async () => {
     const fixture = await seedConnectedOrganization();
+    mockWorkos
+      .mockResolvedValueOnce(workosClient)
+      .mockRejectedValue(new Error('client unavailable'));
 
     const { body } = await callJson({
       kind: 'connection',

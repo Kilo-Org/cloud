@@ -1,4 +1,5 @@
-import { and, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
+import { UTS_SIGNED_IN_PATH } from '@kilocode/uts-contracts';
+import { and, desc, eq, gt, inArray, isNotNull, lte, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { emailCodeLimits, emailCodes } from '../../db/schema';
@@ -197,7 +198,9 @@ export async function verifyEmailCode(
     .from(l)
     .where(and(eq(l.purpose, 'sign_in'), eq(l.emailHash, limitHash)))
     .for('update');
-  if (limit?.stopped === true) return { outcome: 'codes_stopped' };
+  // The stop is answered only after this entry's network charge below: an entry against a
+  // stopped mailbox still spends one of its network's wrong-code entries, never a free probe.
+  const stopped = limit?.stopped === true;
 
   const c = emailCodes;
   // A resend whose mail is still in flight (or failed) leaves the earlier code pending beside
@@ -220,6 +223,9 @@ export async function verifyEmailCode(
         eq(c.emailHash, hash),
         eq(c.purpose, 'sign_in'),
         eq(c.status, 'pending'),
+        // A link-only row (no code) never counts as the pending code a wrong guess is charged
+        // against: it would swallow the attempt accounting of an older live code.
+        isNotNull(c.codeHash),
         gt(c.expiresAt, now)
       )
     )
@@ -231,8 +237,10 @@ export async function verifyEmailCode(
   // Every entry is charged to its network before it is answered: a miss and a wrong guess keep
   // the charge, and a correct code only proves the network is under its cap. Concurrent entries
   // serialize on the network's counter row, so none compares a guess past the cap for free.
-  if (ip !== null && !(await chargeEmailCodeEntry(tx, ip, correct)))
+  // An entry against a stopped mailbox always spends a failure slot (never rolled back on a match).
+  if (ip !== null && !(await chargeEmailCodeEntry(tx, ip, !stopped && correct)))
     return { outcome: 'network_limited' };
+  if (stopped) return { outcome: 'codes_stopped', bound: false };
   if (!row || row.codeHash === null)
     return { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false };
   // Only the browser that started this email follows its stored return path: a start from
@@ -289,9 +297,9 @@ export async function verifyEmailCode(
     }
     // The entry that activates the mailbox stop answers the stop itself, so the app offers the
     // emailed link or another method on the same attempt.
-    if (stoppedNow) return { outcome: 'codes_stopped' };
+    if (stoppedNow) return { outcome: 'codes_stopped', bound };
     return entriesLeft === 0
-      ? { outcome: 'code_locked', returnTo: proof.returnTo }
+      ? { outcome: 'code_locked', returnTo: proof.returnTo, bound }
       : { outcome: 'invalid_code', entriesLeft, returnTo: proof.returnTo, bound };
   }
   await tx.update(c).set({ status: 'consumed', consumedAt: now }).where(eq(c.id, row.id));
@@ -332,12 +340,17 @@ export async function completeEmailLink(
     .for('update');
   if (!row) return { outcome: 'invalid_link' };
   const proof = EmailLinkSchema.parse(row);
+  const bound = input.binderHash !== null && bytes(proof.binderHash).equals(input.binderHash);
   if (
     !input.otherBrowser &&
     (input.binderHash === null || !bytes(proof.binderHash).equals(input.binderHash))
   ) {
     return { outcome: 'confirm_other_browser', returnTo: proof.returnTo };
   }
+  // A link confirmed in another browser never follows the starter's stored return path (it may
+  // name that browser's device code): it lands on the signed-in path, as an unbound code entry
+  // does instead of its start's path.
+  const returnTo = bound ? proof.returnTo : UTS_SIGNED_IN_PATH;
   await tx
     .update(emailCodes)
     .set({ status: 'consumed', consumedAt: now })
@@ -346,10 +359,10 @@ export async function completeEmailLink(
     return {
       outcome: 'redeemed_email',
       email: proof.email,
-      returnTo: proof.returnTo,
+      returnTo,
       turnstilePassed: proof.turnstilePassed,
     };
-  return finishEmailSignIn(tx, input, proof, 'email_link', undefined, sso);
+  return finishEmailSignIn(tx, input, { ...proof, returnTo }, 'email_link', undefined, sso);
 }
 
 export async function finishEmailSignIn(

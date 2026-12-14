@@ -205,6 +205,7 @@ export type KiloPassOrgIssuanceKind =
 export const FeedbackFor = {
   Unknown: 'unknown',
   KiloPass: 'kilopass',
+  Mcp: 'mcp',
 } as const;
 
 export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
@@ -212,6 +213,7 @@ export type FeedbackFor = (typeof FeedbackFor)[keyof typeof FeedbackFor];
 export const FeedbackSource = {
   Web: 'web',
   Email: 'email',
+  Mcp: 'mcp',
   Unknown: 'unknown',
 } as const;
 
@@ -961,6 +963,7 @@ export const AdminActionAuditAction = z.enum([
   'internal_bot_user.ensure_ci_bot',
   'internal_bot_user.provision_ci_bots',
   'internal_bot_user.ensure_internal_bot',
+  'internal_bot_user.remove',
   'sales_demo.create',
   'sales_demo.reset',
   'oss_sponsorship.enroll',
@@ -4865,6 +4868,9 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   'selected_model_unavailable',
   'repeated_repository_clone_timeout',
   'user_cancelled',
+  // The pull request was closed unmerged before the review started. The same
+  // commit can be reopened and reviewed later, so this is not supersession.
+  'pull_request_closed',
   'superseded',
   'interrupted',
   'timeout',
@@ -4890,6 +4896,11 @@ export const CODE_REVIEW_TERMINAL_REASONS = [
   // not a rate limit that clears in minutes, so it is kept apart from
   // assistant_rate_limited.
   'assistant_chatgpt_usage_limit',
+  // A confirmed account quota: the gateway or the runtime said the account's
+  // allowance is used up, so this is an expected limit and not an unattributed
+  // rate limit. A bare HTTP 429 is not enough evidence and stays
+  // assistant_rate_limited.
+  'assistant_account_quota_exceeded',
   'assistant_unavailable',
   // `assistant_unavailable` collapsed two different gateway outcomes under one
   // label: a real upstream provider connection failure, and the gateway's own
@@ -4953,6 +4964,9 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   'byok_invalid_key',
   'selected_model_unavailable',
   'user_cancelled',
+  // A pull request the customer closed is their decision, not a system fault,
+  // and the same commit can be reopened for review later.
+  'pull_request_closed',
   'superseded',
   // The repository's own setup command failed. That is the customer's script,
   // not our infrastructure, so it must not page us. Every other new reason is
@@ -4973,6 +4987,11 @@ export const CODE_REVIEW_BENIGN_TERMINAL_REASONS = [
   // between the variants we offer and the runtime's list, and in the second
   // admission accepted an organization that the runtime cannot use.
   'assistant_chatgpt_usage_limit',
+  // The account reached a confirmed quota, including Kilo's own shared-provider
+  // allowance. That is an expected account limit rather than a platform defect,
+  // so it is excluded from the system-failure rate while the review still counts
+  // as failed. An unattributed 429 is not this reason and stays non-benign.
+  'assistant_account_quota_exceeded',
   // Set only by the stale review reaper, which measures cleanup rather than the
   // fault that stranded the review, so alerting on it would count janitorial work
   // as incidents. Every stranded pending review measured on 2026-08-04 traced to

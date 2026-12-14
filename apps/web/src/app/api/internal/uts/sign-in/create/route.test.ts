@@ -15,7 +15,10 @@ import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { signupDecide } from '@kilocode/web-shared/lib/bouncer/client';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveSsoAuthorityForDomain,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
   continuityContextFromEnv,
   createUtsImportContinuityReader,
@@ -25,10 +28,24 @@ import type {
   ContinuityProvider,
 } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-continuity';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
+import { planSignupImport } from '@/lib/auth/uts-signup-import';
+import type * as SignupImportModule from '@/lib/auth/uts-signup-import';
+import { precomputeDeletionEmailHmac } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import type * as DeletionFenceModule from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
+jest.mock('@/lib/auth/uts-signup-import', () => {
+  const actual = jest.requireActual<typeof SignupImportModule>('@/lib/auth/uts-signup-import');
+  return { ...actual, planSignupImport: jest.fn(actual.planSignupImport) };
+});
+jest.mock('@/lib/user/deletion-queue/deletion-identity-fence', () => {
+  const actual = jest.requireActual<typeof DeletionFenceModule>(
+    '@/lib/user/deletion-queue/deletion-identity-fence'
+  );
+  return { ...actual, precomputeDeletionEmailHmac: jest.fn(actual.precomputeDeletionEmailHmac) };
+});
 jest.mock('@/lib/internal-api-auth', () => ({
   verifyInternalServiceCall: jest.fn(),
 }));
@@ -76,6 +93,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
     deliverAccountImport: mockSend,
     emailExists: async () => false,
     emailReserved: mockEmailReserved,
+    prime: () => undefined,
   }),
 }));
 
@@ -147,6 +165,8 @@ beforeEach(() => {
   }));
   mockCreateStripeCustomer.mockReset().mockResolvedValue({ id: `cus_${randomUUID()}` });
   mockDeleteStripeCustomer.mockReset().mockResolvedValue(undefined);
+  jest.mocked(planSignupImport).mockClear();
+  jest.mocked(precomputeDeletionEmailHmac).mockClear();
   ssoPolicy
     .mockReset()
     .mockImplementation(
@@ -247,6 +267,18 @@ it('creates a Google account, stores its proof, and mirrors the verified identit
   const response = await callJson(input);
   expect(response).toEqual({ outcome: 'ready', accountId: expect.any(String) });
   users.push(response.accountId);
+  // Signup write, pre-delivery fence, and post-delivery fence each compute a fresh HMAC so
+  // a key rotation between signup and settlement cannot be missed.
+  expect(precomputeDeletionEmailHmac).toHaveBeenCalledTimes(3);
+  expect(precomputeDeletionEmailHmac).toHaveBeenNthCalledWith(1, input.email);
+  expect(precomputeDeletionEmailHmac).toHaveBeenNthCalledWith(2, input.email);
+  expect(precomputeDeletionEmailHmac).toHaveBeenNthCalledWith(3, input.email);
+  expect(jest.mocked(precomputeDeletionEmailHmac).mock.invocationCallOrder[1]).toBeLessThan(
+    mockSend.mock.invocationCallOrder[0]
+  );
+  expect(jest.mocked(precomputeDeletionEmailHmac).mock.invocationCallOrder[2]).toBeGreaterThan(
+    mockSend.mock.invocationCallOrder[0]
+  );
   expect(mockSend).toHaveBeenCalledWith(
     expect.objectContaining({
       app_user_id: response.accountId,
@@ -647,20 +679,24 @@ it('resumes a concurrent admission that commits after the first lookup', async (
   ssoPolicy.mockImplementationOnce(async () => {
     users.push(input.admissionId);
     const createdAt = new Date().toISOString();
-    await db.insert(kilocode_users).values(
-      defineTestUserInsert({
-        id: input.admissionId,
-        google_user_email: input.email,
+    // Commit user and auth-provider atomically (matching createOrUpdateUser's transaction)
+    // so parallel preflight reads cannot observe a half-written user row without its method.
+    await db.transaction(async tx => {
+      await tx.insert(kilocode_users).values(
+        defineTestUserInsert({
+          id: input.admissionId,
+          google_user_email: input.email,
+          created_at: createdAt,
+        })
+      );
+      await tx.insert(user_auth_provider).values({
+        provider: 'email',
+        provider_account_id: input.email,
+        kilo_user_id: input.admissionId,
+        email: input.email,
+        avatar_url: '',
         created_at: createdAt,
-      })
-    );
-    await db.insert(user_auth_provider).values({
-      provider: 'email',
-      provider_account_id: input.email,
-      kilo_user_id: input.admissionId,
-      email: input.email,
-      avatar_url: '',
-      created_at: createdAt,
+      });
     });
     return { status: 'not_required', domain: 'example.com' };
   });
@@ -827,6 +863,71 @@ it('keeps email_in_use for an existing email under a fresh admission id', async 
   expect(await callJson(emailCreate(email, { admissionId: randomUUID() }))).toEqual({
     outcome: 'email_in_use',
   });
+});
+
+it('starts signup planning during preflight without letting its failure outrank SSO refusal', async () => {
+  const planning = Promise.withResolvers<never>();
+  void planning.promise.catch(() => undefined);
+  const policy = Promise.withResolvers<SsoDomainAuthority>();
+  const started = Promise.withResolvers<void>();
+  jest.mocked(planSignupImport).mockReturnValueOnce(planning.promise);
+  ssoPolicy.mockImplementationOnce(() => {
+    started.resolve();
+    return policy.promise;
+  });
+  const result = callJson(oauthCreate(uniqueEmail()));
+  await started.promise;
+  try {
+    expect(planSignupImport).toHaveBeenCalledTimes(1);
+    expect(mockCreateStripeCustomer).not.toHaveBeenCalled();
+  } finally {
+    planning.reject(new Error('planning unavailable'));
+    policy.resolve({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: randomUUID(),
+      workosOrganizationId: null,
+    });
+  }
+  await expect(result).resolves.toEqual({ outcome: 'sso_required' });
+  expect(mockCreateStripeCustomer).not.toHaveBeenCalled();
+});
+
+it('preloads an existing account mirror during the fallback SSO check without delivering it', async () => {
+  const subject = randomUUID();
+  const { id } = await seedUser('google', subject);
+  // Both SQL and JavaScript strip spaces, but only the JS delivered-address
+  // normalization strips the tab, so settlement needs the canonical resolver.
+  const mailbox = uniqueEmail();
+  await db
+    .update(kilocode_users)
+    .set({ google_user_email: `${mailbox}\t` })
+    .where(eq(kilocode_users.id, id));
+  const entered = Promise.withResolvers<void>();
+  const policy = Promise.withResolvers<SsoDomainAuthority>();
+  ssoPolicy
+    .mockResolvedValueOnce({ status: 'not_required', domain: 'example.com' })
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return policy.promise;
+    });
+  mockMirror.mockRejectedValueOnce(new Error('mirror unavailable'));
+
+  const result = callJson(oauthCreate(mailbox, { subject }));
+  await entered.promise;
+  try {
+    expect(mockMirror).toHaveBeenCalledWith(id);
+    expect(mockSend).not.toHaveBeenCalled();
+  } finally {
+    policy.resolve({
+      status: 'required',
+      domain: 'example.com',
+      sourceOrganizationId: randomUUID(),
+      workosOrganizationId: null,
+    });
+  }
+  await expect(result).resolves.toEqual({ outcome: 'sso_required' });
+  expect(mockSend).not.toHaveBeenCalled();
 });
 
 it('refuses a signup into a domain whose organization requires SSO', async () => {

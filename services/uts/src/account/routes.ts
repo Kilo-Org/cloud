@@ -11,22 +11,21 @@ import {
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
   audienceOfScope,
+  isSandboxV1Scope,
+  sandboxV1AllowlistAdmits,
 } from '@kilocode/uts-contracts';
 import type { z } from 'zod';
 import type { WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { gateRequiredResponse } from '../gates/challenge';
+import type { CredentialNotice, CredentialNotices } from '../notices/credential';
 import { failureResponse } from '../oauth/errors';
 import { createSecret, lastFour, secretHash, type SecretKind } from '../pat/format';
-import { readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { credentialScopeCheck } from '../scopes/policy';
-import {
-  admitsSandboxV1Issuance,
-  isSandboxV1CredentialScope,
-  NO_SANDBOX_V1_CALLERS,
-} from '../scopes/sandbox-v1';
+
 import { type AccessTokenKeys, type AccountCaller, checkAccountBearer } from './bearer';
 import {
   accountError,
@@ -36,7 +35,21 @@ import {
   insufficientScope,
   methodNotAllowed,
 } from './responses';
+import { windowRetryAfter } from '../windows';
 import type { AccountAccess, RevokeBotKeyResult } from './store';
+
+/**
+ * Bounded per-account request quota, charged after the bearer check and before any primary
+ * database work: one leaked or looping token cannot flood the identity store (admissions and
+ * transactions) faster than this per isolate. Real account UI traffic is a handful of calls.
+ */
+const ACCOUNT_ROUTE_LIMIT_PER_MINUTE = 120;
+const accountRouteWindows = new Map<string, { startedAt: number; count: number }>();
+
+/** Seconds until the account's next route call, or null when it may proceed now. Exported for tests. */
+export function chargeAccountRouteQuota(accountId: string, now = Date.now()): number | null {
+  return windowRetryAfter(accountRouteWindows, ACCOUNT_ROUTE_LIMIT_PER_MINUTE, accountId, now);
+}
 
 /**
  * The account API for PATs and org bot keys (design 5.3, 5.5, 5.8, 5.11). Every route takes a UTS
@@ -53,19 +66,6 @@ import type { AccountAccess, RevokeBotKeyResult } from './store';
  *
  * A PAT or bot key value appears once, in the create answer, and never in a log or an audit row.
  */
-
-/** What a created credential's owner hears about it by push and email (design 5.13). */
-export type CredentialNotice = {
-  kind: 'pat_created' | 'bot_key_created';
-  accountId: string;
-  credentialId: string;
-};
-
-/**
- * Sends the push and email notice of a created credential. The create statement already wrote the
- * in-app notice row, which the security page always shows; null where no notice provider is wired.
- */
-export type CredentialNotices = (notice: CredentialNotice) => Promise<void>;
 
 export type AccountDeps = {
   config: UtsConfig;
@@ -94,6 +94,11 @@ type Route =
   | { kind: 'bot_key'; orgId: string; keyId: string }
   | { kind: 'bot_key_keep'; orgId: string; keyId: string };
 
+/** Whether `pathname` names an account route, by the same matching `routeOf` answers with. */
+export function isAccountPath(pathname: string): boolean {
+  return routeOf(pathname) !== null;
+}
+
 function routeOf(pathname: string): Route | null {
   if (pathname === UTS_PATS_PATH) return { kind: 'pats' };
   const pat = PAT_ITEM.exec(pathname);
@@ -119,22 +124,13 @@ async function readJson<Schema extends z.ZodType>(
     status: 'invalid',
     response: accountError('invalid_request', 400, description),
   });
-  const contentType = request.headers.get('Content-Type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    return invalid('the body must be application/json');
-  }
-  if (Number(request.headers.get('Content-Length') ?? '0') > MAX_BODY_BYTES) {
-    return invalid('the body is too large');
-  }
-  const text = await readBoundedText(request.body, MAX_BODY_BYTES);
-  if (text === null) return invalid('the body is too large');
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return invalid('the body is not JSON');
-  }
-  const parsed = schema.safeParse(json);
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
+  if (body.status === 'wrong_type') return invalid('the body must be application/json');
+  if (body.status === 'too_large') return invalid('the body is too large');
+  if (body.status !== 'ok') return invalid('the body is not JSON');
+  const parsed = schema.safeParse(body.value);
   return parsed.success
     ? { status: 'ok', value: parsed.data }
     : invalid('the body does not match the request schema');
@@ -217,12 +213,9 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
   // The `/v1` sandbox credentials are handed out only to a caller the rollout names, so a direct
   // UTS or CLI mint cannot open sandbox compute before the Worker serves it.
   if (
-    isSandboxV1CredentialScope(scope) &&
-    !admitsSandboxV1Issuance(
-      deps.config.sandboxV1EnabledIds ?? NO_SANDBOX_V1_CALLERS,
-      caller.accountId,
-      orgId
-    )
+    isSandboxV1Scope(scope) &&
+    (deps.config.sandboxV1EnabledIds === undefined ||
+      !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, caller.accountId, orgId))
   ) {
     console.error(
       JSON.stringify({
@@ -500,6 +493,12 @@ export async function handleAccountRequest(
       return dependencyUnavailable(2);
     case 'ok':
       break;
+  }
+  const accountWait = chargeAccountRouteQuota(bearer.caller.accountId);
+  if (accountWait !== null) {
+    return accountError('too_many_requests', 429, 'too many account requests', {
+      'Retry-After': String(accountWait),
+    });
   }
   try {
     return route.kind === 'pats' || route.kind === 'pat'

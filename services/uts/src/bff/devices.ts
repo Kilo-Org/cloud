@@ -2,7 +2,9 @@ import { UTS_DEVICE_LIST_MAX, type DeviceGrant } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, deviceSessions, refreshGrants } from '../db/schema';
-import { acceptClientAssertion, byteaParameter } from './session-queries';
+import type { OrgAuthority } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
+import { byteaParameter } from './session-queries';
 import type { DeviceListResult, HandleInput } from './store';
 
 /** The stored timestamps are text; the contract answers Unix seconds. */
@@ -11,9 +13,12 @@ function epochSeconds(value: string): number {
 }
 
 type DeviceListRow = {
-  session_live: boolean;
-  account_active: boolean;
-  account_held: boolean;
+  session_live: boolean | null;
+  account_active: boolean | null;
+  account_held: boolean | null;
+  sso_connection_id: string | null;
+  sso_organization_id: string | null;
+  proof_accepted: boolean;
   sid: string | null;
   client_id: string | null;
   device_label: string | null;
@@ -33,15 +38,17 @@ type DeviceListRow = {
  * from the caller, and a child grant (the home-widget grant hangs off its parent) is not a
  * sign-in of its own. Listing writes no audit row, like the PAT list.
  */
-export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<DeviceListResult> {
-  const { jkt, jti, expiresAt } = input.assertion;
-  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) {
-    return { outcome: 'assertion_replay' };
-  }
+export async function listWebDevices(
+  tx: UtsDb,
+  input: HandleInput,
+  sessionSso?: OrgAuthority | null
+): Promise<DeviceListResult> {
   const { rows } = await tx.execute<DeviceListRow>(sql`
     WITH session_state AS (
       SELECT
         bs.account_id,
+        bs.sso_connection_id,
+        bs.sso_organization_id,
         (bs.status = 'active'
           AND bs.idle_expires_at > now()
           AND bs.expires_at > now()
@@ -86,11 +93,24 @@ export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<Dev
         AND ds.status = 'active'
       ORDER BY rg.last_used_at DESC, rg.id ASC
       LIMIT ${UTS_DEVICE_LIST_MAX}
+    ),
+    proof AS (
+      INSERT INTO uts.dpop_proofs (jkt, jti, expires_at)
+      SELECT ${byteaParameter(input.assertion.jkt)}, ${input.assertion.jti}, ${input.assertion.expiresAt.toISOString()}
+      WHERE NOT EXISTS (
+        SELECT 1 FROM session_state AS s
+        WHERE s.session_live AND NOT s.account_active AND s.account_held
+      )
+      ON CONFLICT (jkt, jti) DO NOTHING
+      RETURNING jti
     )
     SELECT
       s.session_live,
       s.account_active,
       s.account_held,
+      s.sso_connection_id,
+      s.sso_organization_id,
+      EXISTS (SELECT 1 FROM proof) AS proof_accepted,
       g.sid,
       g.client_id,
       g.device_label,
@@ -100,16 +120,25 @@ export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<Dev
       g.last_used_at,
       g.idle_expires_at,
       g.expires_at
-    FROM session_state AS s
+    FROM (SELECT 1) AS anchor
+    LEFT JOIN session_state AS s ON true
     LEFT JOIN live_grants AS g ON true
   `);
   const first = rows[0];
-  if (first === undefined || !first.session_live) return { outcome: 'invalid_session' };
-  if (!first.account_active) {
-    return first.account_held
-      ? { outcome: 'temporarily_unavailable' }
-      : { outcome: 'invalid_session' };
+  if (first?.session_live && !first.account_active && first.account_held) {
+    return { outcome: 'temporarily_unavailable' };
   }
+  if (!first?.proof_accepted) return { outcome: 'assertion_replay' };
+  if (!first?.session_live || !first.account_active) return { outcome: 'invalid_session' };
+  // The session's original WorkOS connection must still be live here as on every handle path;
+  // an unresolved resolution throws inside this transaction, rolling the proof spend back.
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: first.sso_connection_id,
+      organization: first.sso_organization_id,
+    })
+  )
+    return { outcome: 'invalid_session' };
   const devices: DeviceGrant[] = [];
   for (const row of rows) {
     if (

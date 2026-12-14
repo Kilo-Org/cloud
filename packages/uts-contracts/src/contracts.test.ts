@@ -66,12 +66,18 @@ import { AuthorityHoldPrepareSchema } from './authority-holds';
 import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
 import {
   decodeBase64Url,
+  disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_READS_LIST_MAX_LENGTH,
   FeedHeadPayloadSchema,
+  FeedReaderHeadSchema,
+  FeedReadsHeadSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  plainRpcCopy,
+  plainRpcResult,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
@@ -82,6 +88,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
@@ -531,6 +538,24 @@ describe('revocation feed shapes', () => {
     expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
   });
 
+  it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {
+    const headOnly = { status: 'ok', head: 'a.b.c', listHash: THUMBPRINT, issuedAt: 1 };
+    // The shape every earlier release sends and accepts: no `list` field at all.
+    expect(FeedReadsHeadSchema.parse(headOnly)).toEqual(headOnly);
+    expect(FeedReadsHeadSchema.parse({ ...headOnly, list: '{"revoked_before":{}}' })).toEqual({
+      ...headOnly,
+      list: '{"revoked_before":{}}',
+    });
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: atBound }).success).toBe(true);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: `${atBound}x` }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: '' }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, extra: true }).success).toBe(false);
+    expect(FeedReadsHeadSchema.parse({ status: 'unavailable' })).toEqual({
+      status: 'unavailable',
+    });
+  });
+
   it('hash and encode list bytes as base64url without padding', async () => {
     // RFC 6234 test vector: SHA-256 of "abc".
     expect(await feedListHash(new TextEncoder().encode('abc'))).toBe(
@@ -621,6 +646,48 @@ describe('revocation feed shapes', () => {
         feedReaderSources({ ...refusing, jwks: async () => bad }).jwks(signal)
       ).rejects.toThrow();
     }
+  });
+
+  it('passes a held list hash to the FeedReader and carries an inline list back', async () => {
+    const signal = new AbortController().signal;
+    const bytes = new TextEncoder().encode('{"revoked_sids":[]}');
+    const asked: unknown[][] = [];
+    const binding = (head: FeedReaderBinding['head']): FeedReaderBinding => ({
+      head,
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    // A newer feed Worker: head-only unasked, the changed list inline when the held hash differs.
+    const newer = feedReaderSources(
+      binding(async (...args: unknown[]) => {
+        asked.push(args);
+        return args[0] === undefined
+          ? { status: 'ok', head: 'a.b.c' }
+          : { status: 'ok', head: 'a.b.c', list: bytes };
+      })
+    );
+    expect(await newer.feed.head(signal)).toBe('a.b.c');
+    expect(await newer.feed.head(signal, 'held-list-hash')).toEqual({ head: 'a.b.c', list: bytes });
+    // Unasked, no argument crosses the binding at all; asked, exactly the held hash does.
+    expect(asked).toEqual([[], [{ heldListHash: 'held-list-hash' }]]);
+    // An older feed Worker ignores the argument and answers head-only: the caller still gets
+    // the legacy string answer, never an object without a list pretending to carry one.
+    const older = feedReaderSources(binding(async () => ({ status: 'ok', head: 'a.b.c' })));
+    expect(await older.feed.head(signal, 'held-list-hash')).toBe('a.b.c');
+    // The schema accepts the legacy head-only answer and the inline one, and no other list.
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c' })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+    });
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: bytes })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+      list: bytes,
+    });
+    expect(() =>
+      FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: 'text' })
+    ).toThrow();
   });
 
   it('disposes a result its schema refuses exactly once', async () => {
@@ -1370,6 +1437,21 @@ describe('the Gateway CI bot workloads', () => {
   });
 });
 
+describe('the KWF internal bot account contract', () => {
+  it.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+    'accepts %s as a provisionable KWF bot',
+    bot => {
+      expect(InternalBotAccountInputSchema.parse({ bot })).toEqual({ bot });
+    }
+  );
+
+  it('refuses to provision an inference bot for the KWF fixer launcher', () => {
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'kwf-fixer-launcher' }).success).toBe(
+      false
+    );
+  });
+});
+
 describe('the first-party clients', () => {
   it('register kilo-pi as a desktop device-grant client without attestation', () => {
     expect(firstPartyClient(KILO_PI_CLIENT_ID)).toEqual({
@@ -1497,6 +1579,65 @@ describe('client vs server UTS access-token claim schemas', () => {
     env: 'production',
     sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
   };
+
+  describe('RPC result disposal', () => {
+    /** A result whose `Symbol.dispose` getter throws, as a hostile Proxy's would. */
+    function throwingDisposeResult(): unknown {
+      return new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('dispose getter blew up');
+          },
+        }
+      );
+    }
+
+    it.each(['synchronous', 'asynchronous'])(
+      'copies RPC data before disposing the original result (%s)',
+      async mode => {
+        const disposeSymbol: unknown = Reflect.get(Symbol, 'dispose');
+        expect(typeof disposeSymbol).toBe('symbol');
+        if (typeof disposeSymbol !== 'symbol') return;
+        let disposed = false;
+        const dispose = vi.fn(() => {
+          disposed = true;
+        });
+        const result = {
+          get value() {
+            if (disposed) throw new Error('RPC result was already disposed');
+            return 'answer';
+          },
+        };
+        Object.defineProperty(result, disposeSymbol, { value: dispose });
+
+        const pending =
+          mode === 'synchronous' ? plainRpcCopy(result) : plainRpcResult(Promise.resolve(result));
+        expect(dispose).toHaveBeenCalledTimes(mode === 'synchronous' ? 1 : 0);
+        const copy = await pending;
+        expect(copy).toEqual({ value: 'answer' });
+        expect(Object.getOwnPropertySymbols(copy)).not.toContain(disposeSymbol);
+        expect(dispose).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('never throws from disposeRpcResult when the dispose getter throws', () => {
+      expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();
+      expect(() => disposeRpcResult(null)).not.toThrow();
+      expect(() => disposeRpcResult(undefined)).not.toThrow();
+      expect(() => disposeRpcResult('primitive')).not.toThrow();
+    });
+
+    it('never masks a withRpcResult callback outcome when the dispose getter throws', () => {
+      expect(withRpcResult(throwingDisposeResult(), () => 'value')).toBe('value');
+      const failure = new Error('callback failed');
+      expect(() =>
+        withRpcResult(throwingDisposeResult(), () => {
+          throw failure;
+        })
+      ).toThrow(failure);
+    });
+  });
 
   it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
     expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);

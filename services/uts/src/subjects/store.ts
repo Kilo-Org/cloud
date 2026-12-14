@@ -68,6 +68,8 @@ export type OperationInput = Caller & {
   reason: string;
   actor: string;
   sourceVersion: number;
+  /** Set only by web-mirror reconciliation sub-operations (see `beginAuthorityEffect`). */
+  mirrorReconciliation?: boolean;
 };
 
 export type OperationRow =
@@ -109,7 +111,11 @@ export type EmailSyncInput = SyncCommon & {
   move?: 'unconfirmed';
 };
 
-export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
+export type CredentialRemovalInput = Caller & {
+  request: CredentialRemovalRequest;
+  /** Set only by web-mirror reconciliation sub-operations (see `beginAuthorityEffect`). */
+  mirrorReconciliation?: boolean;
+};
 
 export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
 
@@ -212,23 +218,39 @@ export function identityStoreSubjects(
       if (request.status === 'deleted') {
         authority = { required: { kind: 'not_required' }, connection: null, unmirrored: new Map() };
       } else {
-        const required = policyOf(await requiredSsoOrganization(sso, request.primary_email));
-        const connection = await mirrorConnection(sso, request.sso_authority);
         const ssoConnectionId = request.sso_authority?.workos_connection_id ?? null;
-        // The methods the account already holds and the ones the snapshot wants are both settled
-        // inside the transaction, so every connection either side can name is answered once before
-        // it opens and seeded into `unmirrored` for downstream `remainingMethods` checks.
-        const unmirrored = await resolveUnmirroredWorkos(
-          sso,
-          [
-            ...(await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id))),
-            ...request.verified_identities.flatMap(identity =>
-              identity.provider === 'workos' && identity.workos_connection_id !== null
-                ? [identity.workos_connection_id]
-                : []
-            ),
-          ].filter(id => id !== ssoConnectionId)
-        );
+        // Every live answer and the unmirrored-workos DB read are independent and stay
+        // pre-transaction, so they run in parallel. Settlement order below replays the
+        // original precedence exactly: required policy (including its unavailable refusal)
+        // first, then the named connection, then the DB/resolve read.
+        const [requiredSettled, connectionSettled, unmirroredSettled] = await Promise.allSettled([
+          requiredSsoOrganization(sso, request.primary_email),
+          mirrorConnection(sso, request.sso_authority),
+          (async () => {
+            // The methods the account already holds and the ones the snapshot wants are both
+            // settled inside the transaction, so every connection either side can name is
+            // answered once before it opens and seeded into `unmirrored` for downstream
+            // `remainingMethods` checks.
+            const existing = await store.drizzle(db => unmirroredWorkosOf(db, request.app_user_id));
+            return resolveUnmirroredWorkos(
+              sso,
+              [
+                ...existing,
+                ...request.verified_identities.flatMap(identity =>
+                  identity.provider === 'workos' && identity.workos_connection_id !== null
+                    ? [identity.workos_connection_id]
+                    : []
+                ),
+              ].filter(id => id !== ssoConnectionId)
+            );
+          })(),
+        ]);
+        if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
+        const required = policyOf(requiredSettled.value);
+        if (connectionSettled.status === 'rejected') throw connectionSettled.reason;
+        const connection = connectionSettled.value;
+        if (unmirroredSettled.status === 'rejected') throw unmirroredSettled.reason;
+        const unmirrored = unmirroredSettled.value;
         authority = {
           required,
           connection,
@@ -288,20 +310,25 @@ export function identityStoreSubjects(
         ...(enforceSsoPolicy === undefined ? {} : { enforceSsoPolicy }),
       };
       const bulk = additionalBulkProviders !== undefined;
-      const required = policyOf(
-        await requiredSsoOrganization(ports.sso ?? null, request.primary_email)
-      );
-      // The tie names its application organization, whose live authority the import compares
-      // against the snapshot's WorkOS ids and verified domain.
-      const authority =
-        request.sso_authority === null
-          ? null
-          : ports.sso === undefined || ports.sso === null
-            ? ({ kind: 'unavailable' } as const)
-            : await ssoAuthorityForOrganization(
-                ports.sso,
-                request.sso_authority.app_organization_id
-              );
+      const ssoPort = ports.sso ?? null;
+      // The domain policy and the tie organization's authority are independent live reads,
+      // so they run in parallel before the transaction. Settlement order preserves the
+      // original precedence: the required policy (including its unavailable refusal) first,
+      // then the organization authority.
+      const [requiredSettled, authoritySettled] = await Promise.allSettled([
+        requiredSsoOrganization(ssoPort, request.primary_email),
+        (async (): Promise<OrgAuthority | null> => {
+          // The tie names its application organization, whose live authority the import
+          // compares against the snapshot's WorkOS ids and verified domain.
+          if (request.sso_authority === null) return null;
+          if (ssoPort === null) return { kind: 'unavailable' };
+          return ssoAuthorityForOrganization(ssoPort, request.sso_authority.app_organization_id);
+        })(),
+      ]);
+      if (requiredSettled.status === 'rejected') throw requiredSettled.reason;
+      const required = policyOf(requiredSettled.value);
+      if (authoritySettled.status === 'rejected') throw authoritySettled.reason;
+      const authority = authoritySettled.value;
       try {
         return await store.transaction(tx =>
           importAccountRows(tx, input, bulk, { required, authority })

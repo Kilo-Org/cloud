@@ -10,6 +10,8 @@ const mockHasPRCommentWithMarker = jest.fn();
 const mockSetCommitStatus = jest.fn();
 const mockCreateMRNote = jest.fn();
 const mockHasMRNoteWithMarker = jest.fn();
+const mockFetchPullRequestByNumber = jest.fn();
+const mockFetchGitLabMergeRequest = jest.fn();
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => {
   const timeoutCode = 'CODE_REVIEW_WORKER_TIMEOUT';
@@ -43,12 +45,14 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
   updateCheckRun: (...args: unknown[]) => mockUpdateCheckRun(...args),
   createPRComment: (...args: unknown[]) => mockCreatePRComment(...args),
   hasPRCommentWithMarker: (...args: unknown[]) => mockHasPRCommentWithMarker(...args),
+  fetchPullRequestByNumber: (...args: unknown[]) => mockFetchPullRequestByNumber(...args),
 }));
 
 jest.mock('@/lib/integrations/platforms/gitlab/adapter', () => ({
   setCommitStatus: (...args: unknown[]) => mockSetCommitStatus(...args),
   createMRNote: (...args: unknown[]) => mockCreateMRNote(...args),
   hasMRNoteWithMarker: (...args: unknown[]) => mockHasMRNoteWithMarker(...args),
+  fetchGitLabMergeRequest: (...args: unknown[]) => mockFetchGitLabMergeRequest(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
@@ -87,7 +91,10 @@ import { or } from 'drizzle-orm';
 import { sql } from 'drizzle-orm';
 import { tryDispatchPendingReviews } from './dispatch-pending-reviews';
 import { GitLabReviewCredentialRejectedError } from '../errors';
-import { cronPendingCodeReviewCreatedAtWindowSql } from './dispatch-constants';
+import {
+  CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS,
+  cronPendingCodeReviewCreatedAtWindowSql,
+} from './dispatch-constants';
 import { gitLabPublicationMarker } from '../summary/gitlab-publication-marker';
 import {
   cancelSupersededReviewsForPR,
@@ -160,6 +167,15 @@ function dispatchOutcomeEvents(): Array<Record<string, unknown>> {
     .mocked(logExceptInTest)
     .mock.calls.map(([line]) => String(line))
     .filter(line => line.includes('"event":"code_review.dispatch_outcome"'))
+    .map(line => JSON.parse(line) as Record<string, unknown>);
+}
+
+/** The structured lines for a late row dispatched without a confirmed head. */
+function lateReviewUnknownEvents(): Array<Record<string, unknown>> {
+  return jest
+    .mocked(logExceptInTest)
+    .mock.calls.map(([line]) => String(line))
+    .filter(line => line.includes('"event":"code_review.late_review_head_unknown"'))
     .map(line => JSON.parse(line) as Record<string, unknown>);
 }
 
@@ -252,6 +268,10 @@ describe('tryDispatchPendingReviews', () => {
     mockSetCommitStatus.mockResolvedValue(undefined);
     mockCreateMRNote.mockResolvedValue(undefined);
     mockHasMRNoteWithMarker.mockResolvedValue(false);
+    mockFetchPullRequestByNumber.mockResolvedValue(null);
+    mockFetchGitLabMergeRequest.mockRejectedValue(
+      new Error('no GitLab provider read in this test')
+    );
   });
 
   afterEach(async () => {
@@ -278,6 +298,8 @@ describe('tryDispatchPendingReviews', () => {
     mockSetCommitStatus.mockReset();
     mockCreateMRNote.mockReset();
     mockHasMRNoteWithMarker.mockReset();
+    mockFetchPullRequestByNumber.mockReset();
+    mockFetchGitLabMergeRequest.mockReset();
 
     await setTestUserBalance(0);
     await db
@@ -1303,15 +1325,15 @@ describe('tryDispatchPendingReviews', () => {
     );
   });
 
-  it('claims only pending rows created inside the cron window', async () => {
+  it('reserves and dispatches a 90-minute-old pending review for an owner with a free slot', async () => {
     const tooRecentTimestamp = minutesAgo(30);
     const eligibleTimestamp = minutesAgo(65);
-    const tooOldTimestamp = minutesAgo(90);
+    const oldTimestamp = minutesAgo(90);
     const recentlyUpdatedAt = minutesAgo(5);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
 
-    const [tooRecentReview, eligibleReview, tooOldReview] = await db
+    const [tooRecentReview, eligibleReview, oldReview] = await db
       .insert(cloud_agent_code_reviews)
       .values([
         reviewValues({
@@ -1329,13 +1351,13 @@ describe('tryDispatchPendingReviews', () => {
         reviewValues({
           owner,
           status: 'pending',
-          createdAt: tooOldTimestamp,
+          createdAt: oldTimestamp,
           updatedAt: recentlyUpdatedAt,
         }),
       ])
       .returning({ id: cloud_agent_code_reviews.id });
 
-    if (!tooRecentReview || !eligibleReview || !tooOldReview) {
+    if (!tooRecentReview || !eligibleReview || !oldReview) {
       throw new Error('Expected pending reviews to be inserted');
     }
 
@@ -1354,33 +1376,592 @@ describe('tryDispatchPendingReviews', () => {
     const storedEligibleReview = await db.query.cloud_agent_code_reviews.findFirst({
       where: eq(cloud_agent_code_reviews.id, eligibleReview.id),
     });
-    const storedTooOldReview = await db.query.cloud_agent_code_reviews.findFirst({
-      where: eq(cloud_agent_code_reviews.id, tooOldReview.id),
+    const storedOldReview = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, oldReview.id),
     });
 
     expect(result).toEqual({ dispatched: 1, notDispatched: 0, activeCount: 1 });
     expect(storedTooRecentReview?.status).toBe('pending');
-    expect(storedEligibleReview?.status).toBe('queued');
-    expect(storedTooOldReview?.status).toBe('pending');
+    expect(storedEligibleReview?.status).toBe('pending');
+    expect(storedOldReview?.status).toBe('queued');
+    expect(storedOldReview?.dispatch_reservation_id).not.toBeNull();
     expect(mockPrepareReviewPayload).toHaveBeenCalledWith({
-      reviewId: eligibleReview.id,
+      reviewId: oldReview.id,
       owner: { type: 'user', id: testUser.id, userId: testUser.id },
       agentConfig: { id: 'test-agent-config', config: {}, is_enabled: true, runtime_state: {} },
       platform: 'github',
     });
+    expect(mockDispatchReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId: oldReview.id })
+    );
     expect(mockPrepareReviewPayload).not.toHaveBeenCalledWith(
       expect.objectContaining({ reviewId: tooRecentReview.id })
     );
     expect(mockPrepareReviewPayload).not.toHaveBeenCalledWith(
-      expect.objectContaining({ reviewId: tooOldReview.id })
+      expect.objectContaining({ reviewId: eligibleReview.id })
     );
   });
 
-  it('recovers stale queued reviews regardless of age under the cron window', async () => {
+  it('leaves a pending review older than the reaper boundary for the reaper', async () => {
+    const pastReaperTimestamp = new Date(
+      Date.now() - (CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS + 1) * 60 * 60 * 1000
+    ).toISOString();
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: pastReaperTimestamp,
+          updatedAt: minutesAgo(5),
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    const result = await tryDispatchPendingReviews(
+      {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() }
+    );
+
+    expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(await getStoredReview(review.id)).toEqual(
+      expect.objectContaining({ status: 'pending' })
+    );
+  });
+
+  it('cancels an aged pending review whose pull request merged when an inline dispatch wakes it', async () => {
+    const oldTimestamp = minutesAgo(90);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: oldTimestamp,
+          updatedAt: minutesAgo(5),
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    const storedReview = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, review.id),
+    });
+    if (!storedReview) {
+      throw new Error('Expected the inserted review to be readable');
+    }
+
+    mockFetchPullRequestByNumber.mockResolvedValue({
+      state: 'merged',
+      headSha: storedReview.head_sha,
+    });
+
+    // No cron window: an inline dispatch woke this row instead.
+    const result = await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(await getStoredReview(review.id)).toEqual(
+      expect.objectContaining({
+        status: 'cancelled',
+        terminalReason: 'superseded',
+        errorMessage: 'Pull request was merged',
+      })
+    );
+  });
+
+  it('dispatches a fresh pending review without a head check', async () => {
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+    mockFetchPullRequestByNumber.mockResolvedValue({ state: 'merged', headSha: 'other-head-sha' });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: minutesAgo(1),
+          updatedAt: minutesAgo(1),
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    const result = await tryDispatchPendingReviews({
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    });
+
+    expect(result).toEqual({ dispatched: 1, notDispatched: 0, activeCount: 1 });
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(await getStoredReview(review.id)).toEqual(expect.objectContaining({ status: 'queued' }));
+  });
+
+  it('cancels a late pending review whose pull request moved to another commit', async () => {
+    const oldTimestamp = minutesAgo(90);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: oldTimestamp,
+          updatedAt: minutesAgo(5),
+          checkRunId: 42,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    mockFetchPullRequestByNumber.mockResolvedValue({
+      state: 'open',
+      headSha: 'newer-head-sha',
+    });
+
+    const result = await tryDispatchPendingReviews(
+      {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() }
+    );
+
+    expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(mockPrepareReviewPayload).not.toHaveBeenCalled();
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+      '12345',
+      'test-org',
+      expect.any(String),
+      42,
+      expect.objectContaining({
+        status: 'completed',
+        conclusion: 'cancelled',
+        output: expect.objectContaining({ title: 'Kilo Code Review superseded' }),
+      }),
+      'standard'
+    );
+    expect(await getStoredReview(review.id)).toEqual(
+      expect.objectContaining({
+        status: 'cancelled',
+        terminalReason: 'superseded',
+        errorMessage: 'Superseded by new push',
+      })
+    );
+  });
+
+  it('cancels a late pending review whose pull request merged before it ran', async () => {
+    const oldTimestamp = minutesAgo(90);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: oldTimestamp,
+          updatedAt: minutesAgo(5),
+          checkRunId: 43,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    const storedReview = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, review.id),
+    });
+    if (!storedReview) {
+      throw new Error('Expected the inserted review to be readable');
+    }
+
+    mockFetchPullRequestByNumber.mockResolvedValue({
+      state: 'merged',
+      headSha: storedReview.head_sha,
+    });
+
+    const result = await tryDispatchPendingReviews(
+      {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() }
+    );
+
+    expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+      '12345',
+      'test-org',
+      expect.any(String),
+      43,
+      expect.objectContaining({
+        status: 'completed',
+        conclusion: 'cancelled',
+        output: expect.objectContaining({ title: 'Kilo Code Review cancelled' }),
+      }),
+      'standard'
+    );
+    expect(await getStoredReview(review.id)).toEqual(
+      expect.objectContaining({
+        status: 'cancelled',
+        terminalReason: 'superseded',
+        errorMessage: 'Pull request was merged',
+      })
+    );
+  });
+
+  it('cancels a late pending review whose pull request closed unmerged', async () => {
+    const oldTimestamp = minutesAgo(90);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: oldTimestamp,
+          updatedAt: minutesAgo(5),
+          checkRunId: 45,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    const storedReview = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, review.id),
+    });
+    if (!storedReview) {
+      throw new Error('Expected the inserted review to be readable');
+    }
+
+    mockFetchPullRequestByNumber.mockResolvedValue({
+      state: 'closed',
+      headSha: storedReview.head_sha,
+    });
+
+    const result = await tryDispatchPendingReviews(
+      {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() }
+    );
+
+    expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+      '12345',
+      'test-org',
+      expect.any(String),
+      45,
+      expect.objectContaining({
+        status: 'completed',
+        conclusion: 'cancelled',
+        output: expect.objectContaining({ title: 'Kilo Code Review cancelled' }),
+      }),
+      'standard'
+    );
+    expect(await getStoredReview(review.id)).toEqual(
+      expect.objectContaining({
+        status: 'cancelled',
+        terminalReason: 'pull_request_closed',
+        errorMessage: 'Pull request was closed',
+      })
+    );
+  });
+
+  it('frees a closed pull request row so the next pending review runs on the next tick', async () => {
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+
+    const inserted = await db
+      .insert(cloud_agent_code_reviews)
+      .values([
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: minutesAgo(90),
+          updatedAt: minutesAgo(5),
+        }),
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: minutesAgo(80),
+          updatedAt: minutesAgo(5),
+        }),
+      ])
+      .returning({
+        id: cloud_agent_code_reviews.id,
+        prNumber: cloud_agent_code_reviews.pr_number,
+        headSha: cloud_agent_code_reviews.head_sha,
+      });
+
+    const closedReview = inserted[0];
+    const openReview = inserted[1];
+    if (!closedReview || !openReview) {
+      throw new Error('Expected both pending reviews to be inserted');
+    }
+
+    mockFetchPullRequestByNumber.mockImplementation(async ({ number }: { number: number }) =>
+      number === closedReview.prNumber
+        ? { state: 'closed', headSha: closedReview.headSha }
+        : { state: 'open', headSha: openReview.headSha }
+    );
+
+    const window = { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() };
+    const dispatchOwner = {
+      type: 'user',
+      id: testUser.id,
+      userId: testUser.id,
+    } satisfies ReviewOwner & { userId: string };
+
+    const first = await tryDispatchPendingReviews(dispatchOwner, window);
+
+    expect(first).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(await getStoredReview(closedReview.id)).toEqual(
+      expect.objectContaining({ status: 'cancelled', terminalReason: 'pull_request_closed' })
+    );
+    expect(await getStoredReview(openReview.id)).toEqual(
+      expect.objectContaining({ status: 'pending' })
+    );
+
+    const second = await tryDispatchPendingReviews(dispatchOwner, window);
+
+    expect(second).toEqual({ dispatched: 1, notDispatched: 0, activeCount: 1 });
+    expect(mockDispatchReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId: openReview.id })
+    );
+    expect(await getStoredReview(openReview.id)).toEqual(
+      expect.objectContaining({ status: 'queued' })
+    );
+  });
+
+  it('does not cancel a late review that moves to a new head while the check runs', async () => {
+    const oldTimestamp = minutesAgo(90);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: oldTimestamp,
+          updatedAt: minutesAgo(5),
+          checkRunId: 44,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    mockFetchPullRequestByNumber.mockImplementation(async () => {
+      // A merge-head webhook moves the reserved row to the new head while the
+      // provider read of the old head is in flight.
+      await db
+        .update(cloud_agent_code_reviews)
+        .set({ head_sha: 'merge-head-sha' })
+        .where(eq(cloud_agent_code_reviews.id, review.id));
+      return { state: 'open', headSha: 'other-head-sha' };
+    });
+
+    const result = await tryDispatchPendingReviews(
+      {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() }
+    );
+
+    const storedReview = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, review.id),
+    });
+
+    expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+    expect(storedReview?.head_sha).toBe('merge-head-sha');
+    // The guarded cancellation did not match, so the claim went back to pending
+    // for the next run to check the row's new head.
+    expect(storedReview?.status).toBe('pending');
+    expect(storedReview?.dispatch_reservation_id).toBeNull();
+  });
+
+  it('dispatches a late pending review when the pull request check cannot answer', async () => {
+    const oldTimestamp = minutesAgo(90);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+    mockFetchPullRequestByNumber.mockRejectedValue(new Error('provider unavailable'));
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: oldTimestamp,
+          updatedAt: minutesAgo(5),
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    const result = await tryDispatchPendingReviews(
+      {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() }
+    );
+
+    expect(result).toEqual({ dispatched: 1, notDispatched: 0, activeCount: 1 });
+    expect(mockDispatchReview).toHaveBeenCalledWith(
+      expect.objectContaining({ reviewId: review.id })
+    );
+    expect(lateReviewUnknownEvents()).toEqual([
+      {
+        event: 'code_review.late_review_head_unknown',
+        reviewId: review.id,
+        platform: 'github',
+      },
+    ]);
+    expect(await getStoredReview(review.id)).toEqual(expect.objectContaining({ status: 'queued' }));
+  });
+
+  it('recovers stale queued reviews regardless of age without a provider head check', async () => {
     const oldQueuedCreatedAt = minutesAgo(180);
     const staleQueuedUpdatedAt = minutesAgo(10);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+    // A stale queued row may already have reached the worker after a dispatch
+    // timeout. Recovery re-dispatches that attempt and must not cancel it.
+    mockFetchPullRequestByNumber.mockResolvedValue({ state: 'merged', headSha: 'other-head-sha' });
 
     const [review] = await db
       .insert(cloud_agent_code_reviews)
@@ -1413,6 +1994,8 @@ describe('tryDispatchPendingReviews', () => {
 
     expect(result).toEqual({ dispatched: 1, notDispatched: 0, activeCount: 1 });
     expect(storedReview?.status).toBe('queued');
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).not.toHaveBeenCalled();
     expect(mockPrepareReviewPayload).toHaveBeenCalledWith({
       reviewId: review.id,
       owner: { type: 'user', id: testUser.id, userId: testUser.id },

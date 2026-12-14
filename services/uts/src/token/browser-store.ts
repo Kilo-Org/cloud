@@ -6,12 +6,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import { acceptClientAssertion, byteaParameter, webSessionState } from '../bff/session-queries';
+import { byteaParameter, webSessionStateWithAssertion } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
@@ -30,7 +30,8 @@ const deadline = sql<string>`least(${session.idleExpiresAt}, ${session.expiresAt
 export async function mintBrowserToken(
   tx: UtsDb,
   input: MintInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<MintResult> {
   const { environment, scope, orgId, assertion, inheritedMembership } = input;
   // One snapshot classifies the session before the assertion is spent: an ended, expired or
@@ -39,17 +40,30 @@ export async function mintBrowserToken(
   // same statement carries the transaction `now()` and the freshness flags, so neither the mint
   // time nor a touch/step-up decision needs a second clock read.
   const hash = byteaParameter(input.handleHash);
-  const state = await webSessionState(tx, hash);
+  const { state, proofAccepted, connectionLive } = await webSessionStateWithAssertion(
+    tx,
+    hash,
+    assertion,
+    sessionSso
+  );
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
   if (state === undefined || !state.sessionLive || !state.accountActive) {
     return { outcome: 'invalid_session' };
   }
+  // A dead original connection is an invalid session, except that an organization-bound mint
+  // first classifies against the organization's live authority below: a proof that names
+  // another organization's authority is `org_denied` there, not a dead session. The check
+  // still refuses after that block when the organization admits the proof but the connection
+  // itself is gone.
+  if (!connectionLive && orgId === null) {
+    return { outcome: 'invalid_session' };
+  }
   const live = state.session;
   if (!live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
   const mintTime = new Date(state.at);
-  if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt))) {
+  if (!proofAccepted) {
     return { outcome: 'assertion_replay' };
   }
   // A staff-only scope is minted only for an account on the staff list; the passkey step-up below
@@ -84,6 +98,18 @@ export async function mintBrowserToken(
     if (!locked) return { outcome: 'invalid_session' };
     touch = locked.stale;
     sessionDeadline = new Date(locked.deadline);
+  } else {
+    // Even without a touch, lock the exact handle being minted from: a concurrent
+    // exchange rotating `handle_hash` on this session must not let a mint from the
+    // superseded handle complete.
+    const [current] = await tx
+      .select({ id: session.id })
+      .from(session)
+      .where(
+        and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
+      )
+      .for('share');
+    if (!current) return { outcome: 'invalid_session' };
   }
   let orgRole: UtsOrgRole | null = null;
   if (inheritedMembership !== undefined && orgId === null) return { outcome: 'org_denied' };
@@ -91,13 +117,14 @@ export async function mintBrowserToken(
     // Web's live answer already carries inherited memberships, so an asserted inherited role
     // proves nothing on its own: the live membership, its SSO proof and its role decide.
     authorityForBoundRow(orgId, authority);
-    await lockSelectedOrgAuthority(tx, live.accountId, orgId);
+    await lockSelectedOrgAuthority(tx, live.accountId);
     if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
     orgRole = orgAuthorityRole(authority);
     if (inheritedMembership !== undefined && orgRole !== 'admin' && orgRole !== 'owner')
       return { outcome: 'org_denied' };
   }
+  if (!connectionLive) return { outcome: 'invalid_session' };
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
   let decisionBinding:

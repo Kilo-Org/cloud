@@ -38,6 +38,14 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   };
 });
 
+jest.mock('@/lib/organizations/workos-authority', () => ({
+  lookupWorkosConnection: jest.fn(async (_organizationId: string, connectionId: string) => ({
+    id: 'workos-org',
+    connectionIds: connectionId === 'conn-123' ? [connectionId] : [],
+    verifiedDomains: ['example.com'],
+  })),
+}));
+
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(async () => {}),
 }));
@@ -55,7 +63,7 @@ import {
   addSsoUserToOrganization,
   skipCustomerSourceSurveyForOrgJoin,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { processSSOUserLogin } from './sso';
+import { processSSOUserLogin, verifyWorkOsSignInAuthority } from './sso';
 import { WorkOS } from '@workos-inc/node';
 import { getWorkOsClient } from '@/lib/workos';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
@@ -136,6 +144,8 @@ describe('processSSOUserLogin', () => {
       hosted_domain: 'example.com',
       provider: 'workos' as const,
       provider_account_id: 'workos-user-123',
+      organization_id: 'workos-org',
+      connection_id: 'conn-123',
     };
     const trackingContext = {
       affiliateTouch: null,
@@ -174,6 +184,8 @@ describe('processSSOUserLogin', () => {
         hosted_domain: 'second.example.com',
         provider: 'workos',
         provider_account_id: 'workos-user-second',
+        organization_id: 'workos-org-second',
+        connection_id: 'conn-123',
       })
     ).resolves.toBe(true);
 
@@ -202,6 +214,8 @@ describe('processSSOUserLogin', () => {
         hosted_domain: 'example.com',
         provider: 'workos' as const,
         provider_account_id: 'workos-user-123',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
       };
 
       await expect(
@@ -224,11 +238,113 @@ describe('processSSOUserLogin', () => {
       hosted_domain: 'example.com',
       provider: 'workos' as const,
       provider_account_id: 'workos-user-123',
+      organization_id: 'workos-org',
+      connection_id: 'conn-123',
     };
 
     await expect(processSSOUserLogin(accountInfo)).resolves.toBe(true);
 
     expect(mockSkipCustomerSourceSurveyForOrgJoin).toHaveBeenCalledWith('user-workos');
+  });
+
+  it('refuses settlement when the profile organization is not the domain organization', async () => {
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'new-user@example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-123',
+        organization_id: 'other-tenant-org',
+        connection_id: 'conn-123',
+      })
+    ).resolves.toContain('error=OAUTH_ERROR');
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses settlement when the connection does not belong to the organization', async () => {
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'new-user@example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-123',
+        organization_id: 'workos-org',
+        connection_id: 'conn-other-tenant',
+      })
+    ).resolves.toContain('error=OAUTH_ERROR');
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['organization_id', { organization_id: null, connection_id: 'conn-123' }],
+    ['connection_id', { organization_id: 'workos-org', connection_id: null }],
+    ['organization_id and connection_id', { organization_id: null, connection_id: null }],
+  ])('refuses direct settlement when %s is missing', async (_label, ids) => {
+    await expect(
+      processSSOUserLogin({
+        google_user_email: 'new-user@example.com',
+        google_user_name: 'New User',
+        google_user_image_url: '',
+        hosted_domain: 'example.com',
+        provider: 'workos',
+        provider_account_id: 'workos-user-123',
+        ...ids,
+      })
+    ).resolves.toContain('error=OAUTH_ERROR');
+    expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+  });
+
+  it('verifyWorkOsSignInAuthority accepts the domain organization and its live connection', async () => {
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'workos-org',
+        connection_id: 'conn-123',
+      })
+    ).resolves.toEqual({ organizationId: 'org-local', workOSOrganizationId: 'workos-org' });
+  });
+
+  it('verifyWorkOsSignInAuthority refuses a foreign tenant organization', async () => {
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'other-tenant-org',
+        connection_id: 'conn-123',
+      })
+    ).rejects.toThrow('SSO sign-in organization does not match the domain organization');
+  });
+
+  it('verifyWorkOsSignInAuthority refuses a connection outside the domain organization', async () => {
+    await expect(
+      verifyWorkOsSignInAuthority({
+        google_user_email: 'new-user@example.com',
+        organization_id: 'workos-org',
+        connection_id: 'conn-other-tenant',
+      })
+    ).rejects.toThrow('SSO sign-in connection does not belong to the domain organization');
+  });
+
+  it('verifyWorkOsSignInAuthority refuses an id-less parked proof with no preverified escape', async () => {
+    const parked = {
+      google_user_email: 'new-user@example.com',
+      organization_id: null,
+      connection_id: null,
+    };
+    await expect(verifyWorkOsSignInAuthority(parked)).rejects.toThrow(
+      'SSO sign-in organization does not match the domain organization'
+    );
+    // Exactly one present id is refused too: settlement needs the exact
+    // organization and connection pair rechecked live, never one alone.
+    await expect(
+      verifyWorkOsSignInAuthority({ ...parked, organization_id: 'workos-org' })
+    ).rejects.toThrow('SSO sign-in connection is missing');
+    await expect(
+      verifyWorkOsSignInAuthority({ ...parked, connection_id: 'conn-123' })
+    ).rejects.toThrow('SSO sign-in organization does not match the domain organization');
   });
 
   it('does not touch the customer-source survey when the user is already a member', async () => {
@@ -240,6 +356,8 @@ describe('processSSOUserLogin', () => {
       hosted_domain: 'example.com',
       provider: 'workos' as const,
       provider_account_id: 'workos-user-123',
+      organization_id: 'workos-org',
+      connection_id: 'conn-123',
     };
 
     await expect(processSSOUserLogin(accountInfo)).resolves.toBe(true);

@@ -9,6 +9,10 @@ import { NextResponse, type NextRequest } from 'next/server';
 import { evaluateInternalReadProxyEligibility } from '@/lib/admin/admin-permissions';
 import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
+// This callback reads the Frankfurt primary DB so live demotions take effect immediately,
+// and its caller is the EU internal-read-proxy Worker, so it must run in `fra1` beside both.
+export const preferredRegion = 'fra1';
+
 const NO_STORE = { 'cache-control': 'no-store' };
 
 function jsonResponse(body: InternalReadProxyEligibilityResponse, status = 200): NextResponse {

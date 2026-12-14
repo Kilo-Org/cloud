@@ -10,7 +10,11 @@ import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { sendLimitAddress } from '../../src/signin/email/address';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
-import { ssoConnectionOf } from '../../src/signin/providers/flow-store';
+import {
+  ssoConnectionCard,
+  ssoConnectionOf,
+  ssoDispatchOf,
+} from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
 import { countEmailStartPlayDecode } from '../../src/signin/rate-store';
 import {
@@ -25,7 +29,11 @@ import {
 import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store';
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { localSsoActivation } from '../../src/subjects/selected-sso';
-import type { OrgsDirectory, SsoAuthority } from '../../src/sso-authority/ports';
+import {
+  ssoAuthorityForConnection,
+  type OrgsDirectory,
+  type SsoAuthority,
+} from '../../src/sso-authority/ports';
 import {
   TestDatabase,
   insertAccount,
@@ -883,8 +891,12 @@ describe('WorkOS SSO', () => {
     ]);
     expect(stored.rows).toEqual([{ status: 'issued' }]);
     // The callback's pre-exchange check reads that same live authority first.
-    expect(await down.ssoAuthorityOf?.(connection)).toEqual({ kind: 'unavailable' });
-    expect(await store.ssoAuthorityOf?.(connection)).toMatchObject({ kind: 'ok' });
+    expect(await ssoAuthorityForConnection(unavailableSsoAuthority, connection)).toEqual({
+      kind: 'unavailable',
+    });
+    expect(await ssoAuthorityForConnection(authorityFixture.sso, connection)).toMatchObject({
+      kind: 'ok',
+    });
   });
 
   it('starts only for a verified domain with one active connection', async () => {
@@ -941,13 +953,13 @@ describe('WorkOS SSO', () => {
   });
 
   it('shows only the cards of connections the start would serve', async () => {
-    expect(await store.ssoConnectionCard(connection)).toEqual({
+    expect(await ssoConnectionCard(authorityFixture.sso, connection)).toEqual({
       connectionId: connection,
       organizationId: workosOrg,
       domains: [domain],
       appOrganizationId: orgId,
     });
-    expect(await store.ssoConnectionCard(optionalConnection)).toEqual({
+    expect(await ssoConnectionCard(authorityFixture.sso, optionalConnection)).toEqual({
       connectionId: optionalConnection,
       organizationId: optionalWorkosOrg,
       domains: [optionalDomain],
@@ -955,14 +967,14 @@ describe('WorkOS SSO', () => {
     });
     // An `off` policy still has a live connection with an organization and a verified domain, so
     // the provider's own tile serves it; the address dispatch is the path that refuses its domain.
-    expect(await store.ssoConnectionCard(offConnection)).toEqual({
+    expect(await ssoConnectionCard(authorityFixture.sso, offConnection)).toEqual({
       connectionId: offConnection,
       organizationId: offWorkosOrg,
       domains: [offDomain],
       appOrganizationId: offOrg,
     });
     for (const named of [`conn_${randomUUID()}`, 'conn_not_a_connection']) {
-      expect(await store.ssoConnectionCard(named)).toBeUndefined();
+      expect(await ssoConnectionCard(authorityFixture.sso, named)).toBeUndefined();
     }
   });
 
@@ -975,7 +987,7 @@ describe('WorkOS SSO', () => {
     authorityFixture.policy(plainOrg, 'required');
     // The card would offer a flow whose return can never name the authority it showed, so it is
     // never shown, and the named start answers exactly like an unknown connection.
-    expect(await store.ssoConnectionCard(plainConnection)).toBeUndefined();
+    expect(await ssoConnectionCard(authorityFixture.sso, plainConnection)).toBeUndefined();
     expect((await startFlow('workos', { ssoConnectionId: plainConnection })).result).toEqual({
       outcome: 'no_sso_connection',
     });
@@ -1020,27 +1032,23 @@ describe('WorkOS SSO', () => {
   it('tells the address dispatch how each domain takes SSO', async () => {
     // A required org starts SSO for its addresses; an optional org offers the choice instead; an
     // org whose enforcement is off keeps its connection and domain but signs in with the email.
-    expect(await store.ssoDispatchOf(domain)).toBe('sso');
+    expect(await ssoDispatchOf(authorityFixture.sso, domain)).toBe('sso');
     // The address dispatch starts only a domain whose policy requires SSO; an optional or off
     // organization reaches its identity provider through its own tile (`connection_id`).
-    expect(await store.ssoDispatchOf(optionalDomain)).toBe('none');
-    expect(await store.ssoDispatchOf(offDomain)).toBe('none');
-    expect(await store.ssoDispatchOf('unverified.example.org')).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, optionalDomain)).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, offDomain)).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, 'unverified.example.org')).toBe('none');
     const pendingOrg = randomUUID();
     const pendingDomain = `${randomBytes(4).toString('hex')}.example.org`;
     authorityFixture.connection(pendingOrg, {
       workosConnectionId: `conn_${randomBytes(6).toString('hex')}`,
     });
     authorityFixture.domain(pendingOrg, pendingDomain, 'pending');
-    expect(await store.ssoDispatchOf(pendingDomain)).toBe('none');
+    expect(await ssoDispatchOf(authorityFixture.sso, pendingDomain)).toBe('none');
   });
 
   it('answers unavailable, not none, when the SSO authority cannot be read', async () => {
-    const down = identityStoreProviderSignIn(new IdentityStore(app), unavailableSsoAuthority, {
-      freshSso: unavailableSsoAuthority,
-      orgs: authorityFixture.orgs,
-    });
-    expect(await down.ssoDispatchOf(domain)).toBe('unavailable');
+    expect(await ssoDispatchOf(unavailableSsoAuthority, domain)).toBe('unavailable');
   });
 
   it('resolves a domain SSO start only where exactly one connection serves it', async () => {
@@ -1512,14 +1520,14 @@ describe('WorkOS SSO', () => {
       freshSso: authorityFixture.sso,
       orgs: authorityFixture.orgs,
     });
-    expect(await live.ssoConnectionCard(liveConnection)).toMatchObject({
+    expect(await ssoConnectionCard(authorityFixture.sso, liveConnection)).toMatchObject({
       organizationId: workosOrganization,
       domains: [firstDomain],
     });
     authorityFixture.domain(organization, secondDomain);
     // A sync added a verified domain. The confirmation POST re-renders the card for what Web
     // answers now, and the start refuses the stale confirmation instead of starting WorkOS.
-    expect(await live.ssoConnectionCard(liveConnection)).toMatchObject({
+    expect(await ssoConnectionCard(authorityFixture.sso, liveConnection)).toMatchObject({
       domains: [firstDomain, secondDomain].sort(),
     });
     const stateHash = sha256(token());
@@ -1853,7 +1861,8 @@ describe('email sign-in', () => {
     clientIp: string | null,
     email: string,
     code = '123456',
-    turnstilePassed = true
+    turnstilePassed = true,
+    returnTo = '/signin/done'
   ) {
     const link = token();
     const binder = token();
@@ -1866,7 +1875,7 @@ describe('email sign-in', () => {
       linkHash: sha256(link),
       codeHash: keyed('kilo-uts-email-code', `${email}:${code}`),
       binderHash: sha256(binder),
-      returnTo: '/signin/done',
+      returnTo,
       clientIp,
       turnstilePassed,
     });
@@ -2088,7 +2097,7 @@ describe('email sign-in', () => {
     const settle = async (email: string, result: StartEmailResult, delivered: boolean) => {
       expect(result.outcome).toBe('stored');
       if (result.outcome !== 'stored') return;
-      await store.settleEmailStart?.({
+      await store.settleEmailStart({
         emailHash: keyed('kilo-uts-email', email),
         sendLimitHash: limitKey(email),
         id: result.id,
@@ -2139,7 +2148,7 @@ describe('email sign-in', () => {
       throw new Error('expected both starts stored');
     }
     const settle = (id: string) =>
-      store.settleEmailStart?.({
+      store.settleEmailStart({
         emailHash: keyed('kilo-uts-email', email),
         sendLimitHash: limitKey(email),
         id,
@@ -2210,7 +2219,7 @@ describe('email sign-in', () => {
     const first = await sendEmail(email, '111111');
     const second = await sendEmail(email, '222222');
     if (second.result.outcome !== 'stored') throw new Error('expected a stored start');
-    await store.settleEmailStart?.({
+    await store.settleEmailStart({
       emailHash: keyed('kilo-uts-email', email),
       sendLimitHash: limitKey(email),
       id: second.result.id,
@@ -2232,13 +2241,35 @@ describe('email sign-in', () => {
   it('asks for a confirmation when a link is opened in another browser', async () => {
     const email = address();
     await accountWithEmailMethod(email);
-    const { link } = await sendEmail(email);
+    const { link } = await sendEmailFrom(
+      network.clientIp,
+      email,
+      '123456',
+      true,
+      '/device?user_code=STARTER'
+    );
     expect(await follow(link, 'other')).toEqual({
       outcome: 'confirm_other_browser',
+      returnTo: '/device?user_code=STARTER',
+    });
+    // B3-C8: confirming in another browser never follows the starter's stored return path.
+    expect(await follow(link, 'other_confirmed')).toMatchObject({
+      outcome: 'signed_in',
       returnTo: '/signin/done',
     });
-    expect(await follow(link, 'other_confirmed')).toMatchObject({ outcome: 'signed_in' });
     expect(await store.readEmailLink(sha256(link))).toBeNull();
+    // The starting browser still follows its stored return path.
+    const own = await sendEmailFrom(
+      network.clientIp,
+      email,
+      '654321',
+      true,
+      '/device?user_code=STARTER'
+    );
+    expect(await follow(own.link)).toMatchObject({
+      outcome: 'signed_in',
+      returnTo: '/device?user_code=STARTER',
+    });
   });
 
   it('follows the stored return only for the browser that started the email (B3-01)', async () => {
@@ -2433,7 +2464,7 @@ describe('email sign-in', () => {
       { outcome: 'invalid_code', entriesLeft: 3, returnTo: '/signin/done', bound: true },
       { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done', bound: true },
       { outcome: 'invalid_code', entriesLeft: 1, returnTo: '/signin/done', bound: true },
-      { outcome: 'code_locked', returnTo: '/signin/done' },
+      { outcome: 'code_locked', returnTo: '/signin/done', bound: true },
     ]);
     // The right code no longer works.
     expect((await enter(email, '123456')).result).toEqual({
@@ -2459,6 +2490,58 @@ describe('email sign-in', () => {
     // once.
     expect(await follow(link)).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
     expect(await follow(link)).toEqual({ outcome: 'invalid_link' });
+  });
+
+  it('B3-C10: a link-only newest row never swallows wrong-guess accounting for an older live code', async () => {
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email, '123456');
+    await sendEmail(email, '654321');
+    // The newest row becomes link-only (as a stopped-period start stores it).
+    await owner.query(
+      `UPDATE uts.email_codes SET code_hash = NULL
+       WHERE id = (SELECT id FROM uts.email_codes WHERE email = $1 ORDER BY created_at DESC LIMIT 1)`,
+      [email]
+    );
+    expect((await enter(email, '000000')).result).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 4,
+      returnTo: '/signin/done',
+      bound: true,
+    });
+    expect(
+      (
+        await owner.query<{ attempts: number }>(
+          `SELECT attempts FROM uts.email_codes WHERE email = $1 AND code_hash IS NOT NULL`,
+          [email]
+        )
+      ).rows
+    ).toEqual([{ attempts: 1 }]);
+  });
+
+  it('B3-C9: an entry against a stopped mailbox still charges its network', async () => {
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email);
+    await owner.query(
+      `UPDATE uts.email_code_limits SET status = 'stopped', stopped_until = now() + interval '1 day'
+       WHERE email_hash = $1`,
+      [limitKey(email)]
+    );
+    expect(
+      (await enter(email, '123456', { ...network, clientIp: '198.51.100.77' })).result
+    ).toEqual({
+      outcome: 'codes_stopped',
+      bound: false,
+    });
+    expect(
+      (
+        await owner.query<{ failures: number }>(
+          `SELECT failures FROM uts.network_email_code_failures
+           WHERE client_network = '198.51.100.0/24'`
+        )
+      ).rows
+    ).toEqual([{ failures: 1 }]);
   });
 
   it('refuses an expired code and an expired link', async () => {
@@ -2566,7 +2649,8 @@ describe('email sign-in', () => {
 
   it('limits each network to a small share of the project-wide decodes without spending a send', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
-    for (let round = 0; round < 6; round += 1) {
+    // The fixed day window allows 3 decode-spending attempts per network, inside its 6 an hour.
+    for (let round = 0; round < 3; round += 1) {
       expect(await signIn.countEmailStartAttestationAttempt('203.0.113.9')).toEqual({
         allowed: true,
       });
@@ -2574,8 +2658,8 @@ describe('email sign-in', () => {
     const capped = await signIn.countEmailStartAttestationAttempt('203.0.113.200');
     expect(capped.allowed).toBe(false);
     if (!capped.allowed) {
-      expect(capped.retryAfterSeconds).toBeGreaterThan(0);
-      expect(capped.retryAfterSeconds).toBeLessThanOrEqual(3600);
+      expect(capped.retryAfterSeconds).toBeGreaterThan(3600);
+      expect(capped.retryAfterSeconds).toBeLessThanOrEqual(86400);
     }
     // The send window is untouched: a browser email from the same /24 still stores and mails.
     expect((await sendEmailFrom('203.0.113.9', address())).result).toMatchObject({
@@ -2583,7 +2667,7 @@ describe('email sign-in', () => {
     });
     expect(
       (await owner.query('SELECT attempts FROM uts.network_email_start_attestations')).rows
-    ).toEqual([{ attempts: 6 }]);
+    ).toEqual([{ attempts: 3 }]);
     await expect(
       app.query('UPDATE uts.network_email_start_attestations SET attempts = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_start_window' });
@@ -2592,7 +2676,7 @@ describe('email sign-in', () => {
     });
   });
 
-  it('B3-30: also caps a network at 20 device proofs per rolling 24 hours, counting both windows or neither', async () => {
+  it('B3-30: also caps a network at 3 device proofs per fixed 24-hour day window, counting both windows or neither', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
     const row = async () =>
       (
@@ -2609,7 +2693,7 @@ describe('email sign-in', () => {
     await owner.query(
       `UPDATE uts.network_email_start_attestations
          SET window_started_at = now() - interval '61 minutes',
-           day_started_at = now() - interval '23 hours', day_attempts = 20
+           day_started_at = now() - interval '23 hours', day_attempts = 3
        WHERE client_network = '203.0.113.0/24'`
     );
     const daily = await signIn.countEmailStartAttestationAttempt('203.0.113.9');
@@ -2618,7 +2702,7 @@ describe('email sign-in', () => {
       expect(daily.retryAfterSeconds).toBeGreaterThan(3500);
       expect(daily.retryAfterSeconds).toBeLessThanOrEqual(3600);
     }
-    expect(await row()).toEqual([{ attempts: 1, day_attempts: 20, day_live: false }]);
+    expect(await row()).toEqual([{ attempts: 1, day_attempts: 3, day_live: false }]);
     // Both windows are full: the longer one decides the wait.
     await owner.query(
       `UPDATE uts.network_email_start_attestations
@@ -2646,6 +2730,31 @@ describe('email sign-in', () => {
       allowed: true,
     });
     expect(await row()).toEqual([{ attempts: 1, day_attempts: 1, day_live: true }]);
+  });
+
+  it('B3-C4: one charged attempt (a single refused verdict) leaves the rest of the network day usable', async () => {
+    const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
+    // The one attempt a refused Play Integrity verdict spends: day_attempts rises by one only.
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.20')).toEqual({
+      allowed: true,
+    });
+    expect(
+      (
+        await owner.query<{ day_attempts: number }>(
+          `SELECT day_attempts FROM uts.network_email_start_attestations
+           WHERE client_network = '198.51.100.0/24'`
+        )
+      ).rows
+    ).toEqual([{ day_attempts: 1 }]);
+    // The remaining daily attempts on the same /24 still go through; only the fourth is capped.
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.21')).toEqual({
+      allowed: true,
+    });
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.22')).toEqual({
+      allowed: true,
+    });
+    const capped = await signIn.countEmailStartAttestationAttempt('198.51.100.23');
+    expect(capped.allowed).toBe(false);
   });
 
   it('B3-30: starts the day of a row written before the daily window', async () => {
@@ -2773,7 +2882,10 @@ describe('email sign-in', () => {
     expect(limits.rows).toEqual([{ failures_in_day: 20, status: 'stopped' }]);
     expect((await sendEmail(email)).result).toMatchObject({ outcome: 'stored', withCode: false });
     // A stop refuses every code until the day window ends, even a right one.
-    expect((await enter(email, '123456')).result).toEqual({ outcome: 'codes_stopped' });
+    expect((await enter(email, '123456')).result).toEqual({
+      outcome: 'codes_stopped',
+      bound: false,
+    });
     const stop = await owner.query<{ stopped_for_hours: number }>(
       `SELECT round(extract(epoch FROM stopped_until - day_started_at) / 3600)::int AS stopped_for_hours
        FROM uts.email_code_limits WHERE email_hash = $1`,

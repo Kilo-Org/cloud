@@ -4,10 +4,14 @@ import {
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
 } from '@kilocode/sts-contracts';
-import type { CiCredentialOperation, DeployTokenDenialReason } from '../audit/denials';
+import {
+  recordDenial,
+  type CiCredentialOperation,
+  type DeployTokenDenialReason,
+} from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, githubAuditCaller, recordCiDenial, revokeThroughObject } from '../ci-serve';
+import { callCiObject, githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
@@ -30,7 +34,7 @@ export function recordDeployTokenDenial(
   operation: CiCredentialOperation,
   tokenId?: string
 ): void {
-  recordCiDenial(env, config, waitUntil, {
+  recordDenial(env, config, waitUntil, {
     kind: 'deploy_token',
     channel: 'http',
     reason,
@@ -66,7 +70,7 @@ export async function serveDeployToken(
   }
   const policy = input.policies.get(config.environment, caller.workload);
   const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-  if (grant === undefined) {
+  if (policy === null || grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordDeployTokenDenial(env, config, caller, waitUntil, reason, 'create');
     return { status: 'denied', reason };
@@ -89,6 +93,7 @@ export async function serveDeployToken(
   // An older deploy-token object must reject the new opt-in field rather than mint from its
   // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const result = await callCiObject({
     label: 'deploy-token',
     workload: caller.workload,

@@ -10,14 +10,19 @@ import {
   KEY_SET_OLDEST_AGE_HEADER,
   KEY_SET_OLDEST_READ_AT_HEADER,
   UNKNOWN_KID_REFRESH_INTERVAL_MS,
+  createVerifier,
   httpJwksSource,
+  type Verifier,
   type VerifyResult,
 } from '../src/index';
 import { newCallScope } from '../src/flight';
 import { createKeySetCache, importKeySet } from '../src/jwks';
 import {
+  AUDIENCE,
+  RESOURCE_METADATA,
   SCOPE,
   STS_ISSUER,
+  STS_REGISTRY,
   UTS_FEED_KID,
   UTS_ISSUER,
   UTS_TOKEN_KID,
@@ -667,6 +672,119 @@ describe('key-set validation', () => {
     await expect(importKeySet({ keys: [feed.jwk] }, 'uts')).rejects.toThrow();
     await expect(importKeySet({ keys: [token.jwk] }, 'uts')).rejects.toThrow();
     await expect(importKeySet({ keys: [token.jwk, feed.jwk] }, 'uts')).resolves.toBeDefined();
+  });
+});
+
+describe('the default key-set source shared per isolate', () => {
+  /** A global `fetch` stub that serves `keys` at the STS key-set URL and counts its calls. */
+  function stubKeySetFetch(keys: () => unknown[]) {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url === `${STS_ISSUER}/.well-known/jwks.json`) return Response.json({ keys: keys() });
+      return new Response(null, { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  /** Without `registered`, the verifier takes the shipped registry, which grants no scope here. */
+  function stsVerifier(registered = true): Verifier<false> {
+    return createVerifier({
+      audience: AUDIENCE,
+      environment: 'production',
+      resourceMetadataUrl: RESOURCE_METADATA,
+      sts: {
+        issuer: STS_ISSUER,
+        jwks: httpJwksSource(STS_ISSUER),
+        ...(registered ? { scopeRegistry: STS_REGISTRY } : {}),
+      },
+    });
+  }
+
+  async function verifyOn(verifier: Verifier<false>, issuer: Issuer): Promise<VerifyResult> {
+    const result = await verifier.verify(
+      bearer(await sign(issuer, stsClaims())),
+      { issuer: 'sts', scope: SCOPE },
+      h.ctx
+    );
+    await drain(h.background);
+    return result;
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns one source per issuer URL while the global fetch is the same function', () => {
+    stubKeySetFetch(() => []);
+    const source = httpJwksSource('https://shared.test');
+    expect(httpJwksSource('https://shared.test/')).toBe(source);
+    expect(httpJwksSource('https://other.test')).not.toBe(source);
+    stubKeySetFetch(() => []);
+    expect(httpJwksSource('https://shared.test')).not.toBe(source);
+  });
+
+  it('gives every call with its own fetcher a separate source', () => {
+    const fetcher = async () => Response.json({ keys: [] });
+    expect(httpJwksSource('https://shared.test', fetcher)).not.toBe(
+      httpJwksSource('https://shared.test', fetcher)
+    );
+  });
+
+  it('reads the global fetch at fetch time, not when the source is made', async () => {
+    stubKeySetFetch(() => []);
+    const source = httpJwksSource(STS_ISSUER);
+    const later = stubKeySetFetch(() => [h.sts.jwk]);
+    expect((await source(AbortSignal.timeout(1000))).body).toEqual({ keys: [h.sts.jwk] });
+    expect(later).toHaveBeenCalledOnce();
+  });
+
+  it('fetches the key set once for every verifier built from the default source', async () => {
+    const fetchMock = stubKeySetFetch(() => [h.sts.jwk]);
+    const first = stsVerifier();
+    const second = stsVerifier();
+    expect(await verifyOn(first, h.sts)).toMatchObject({ ok: true });
+    expect(await verifyOn(second, h.sts)).toMatchObject({ ok: true });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the scope registry per verifier while the keys are shared', async () => {
+    const fetchMock = stubKeySetFetch(() => [h.sts.jwk]);
+    const registered = stsVerifier();
+    const unregistered = stsVerifier(false);
+    expect(await verifyOn(registered, h.sts)).toMatchObject({ ok: true });
+    expect(await verifyOn(unregistered, h.sts)).toMatchObject({
+      ok: false,
+      status: 403,
+      reason: 'scope_unknown',
+    });
+    expect(fetchMock).toHaveBeenCalledOnce();
+  });
+
+  it('shares the unknown-kid cooldown across verifiers', async () => {
+    const fetchMock = stubKeySetFetch(() => [h.sts.jwk]);
+    const stranger = await createIssuer(STS_ISSUER);
+    const first = stsVerifier();
+    const second = stsVerifier();
+    expect(await verifyOn(first, h.sts)).toMatchObject({ ok: true });
+    expect(await verifyOn(first, stranger)).toMatchObject({ status: 401, reason: 'unknown_kid' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    advance(60_000);
+    expect(await verifyOn(second, stranger)).toMatchObject({ status: 401, reason: 'unknown_kid' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts a separate cache under a replaced global fetch', async () => {
+    const before = stubKeySetFetch(() => [h.sts.jwk]);
+    expect(await verifyOn(stsVerifier(), h.sts)).toMatchObject({ ok: true });
+    const after = stubKeySetFetch(() => []);
+    expect(await verifyOn(stsVerifier(), h.sts)).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'unknown_kid',
+    });
+    expect(before).toHaveBeenCalledOnce();
+    expect(after).toHaveBeenCalledOnce();
   });
 });
 

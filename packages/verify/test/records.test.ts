@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+  FEED_MAX_HEAD_AGE_MS,
   FEED_RETRY_MS,
   FEED_WAIT_AFTER_MS,
   createVerifier,
@@ -374,7 +374,7 @@ describe.each([browser, utsToken])('$name fails closed', method => {
     h = await harness();
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     h.feed.mode = 'fail';
-    vi.setSystemTime(Date.now() + FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS);
+    vi.setSystemTime(Date.now() + FEED_MAX_HEAD_AGE_MS);
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     vi.setSystemTime(Date.now() + 1);
     expect(await method.check(h, method.record(h))).toEqual(UNAVAILABLE);
@@ -400,6 +400,39 @@ describe.each([browser, utsToken])('$name fails closed', method => {
     const fetches = [h.utsJwks.calls, h.feed.calls];
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     expect([h.utsJwks.calls, h.feed.calls]).toEqual(fetches);
+  });
+});
+
+describe('checkBrowserSession allowHeldDenialOnRefreshFailure', () => {
+  it('returns held denial by default on refresh failure, and 503 when disabled', async () => {
+    list(h, { revokedSids: new Set([SID]) });
+    const record = browser.record(h) as BrowserSessionRecord;
+    // Prime the held feed with a signed denial.
+    expect(await h.verifier.checkBrowserSession(record, h.ctx)).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    // Simulate a feed refresh outage.
+    h.feed.mode = 'fail';
+    expect(await h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'refresh' })).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
+    expect(
+      await h.verifier.checkBrowserSession(record, {
+        ...h.ctx,
+        feed: 'refresh',
+        allowHeldDenialOnRefreshFailure: false,
+      })
+    ).toEqual(UNAVAILABLE);
+    // Held-only read still surfaces the cached denial directly.
+    expect(await h.verifier.checkBrowserSession(record, { ...h.ctx, feed: 'held-only' })).toEqual({
+      ok: false,
+      status: 401,
+      reason: 'revoked_session',
+    });
   });
 });
 

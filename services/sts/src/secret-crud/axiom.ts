@@ -1,3 +1,4 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 
 /**
@@ -10,10 +11,10 @@ import { z } from 'zod';
  * that would have landed inside it. A delivery names a key in `data.attributes.secrets`
  * (`NAME:version` rows) or, for an aliased `/shared` row, in the index-aligned
  * `data.attributes.sources` (`ref:/shared/NAME`); for an own-folder target the two arrays
- * are matched pairwise, so a shared-sourced entry never counts as a read of the folder's
- * own copy, while a missing or `unknown` provenance still counts (fail closed). Fail closed
- * throughout: no token, an unreachable Axiom, a partial result, an unparsable answer, or
- * the STS delivery stream's own watermark (its latest `bundle.delivered` event) older than
+ * are matched pairwise, so a shared- or group-sourced entry never counts as a read of the
+ * folder's own copy, while a missing or `unknown` provenance still counts (fail closed).
+ * Fail closed throughout: no token, an unreachable Axiom, a partial result, an unparsable
+ * answer, or the STS delivery stream's own watermark (its latest `bundle.delivered` event)
  * 15 minutes — the relay is lagging or down, so "zero reads" proves nothing — all refuse
  * the delete. The key is a validated SCREAMING_SNAKE_CASE name, the folder a canonical
  * path, and the workload a validated name, so interpolating them into APL is safe.
@@ -72,16 +73,16 @@ export function deleteGateApl(
     // An own-folder secret can only ever be delivered to its one owning workload. Entries
     // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
     // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for
-    // a name the own folder never held) is excluded. A `ref:/shared/...` source on a
-    // same-named entry is this folder's local alias row being read, so it counts, as do
-    // missing and 'unknown' provenances (fail closed).
+    // a name the own folder never held) or group delivery (`src == 'group'`) is excluded. A
+    // `ref:/shared/...` source on a same-named entry is this folder's local alias row being
+    // read, so it counts, as do missing and 'unknown' provenances (fail closed).
     return [
       ...head,
       `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
       `| mv-expand with_itemindex=idx secrets_arr`,
       `| extend src = tostring(sources_arr[toint(idx)])`,
-      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared'`,
+      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared' and src != 'group'`,
       `| summarize reads = dcount(id)`,
     ].join(' ');
   }
@@ -186,28 +187,21 @@ function tabularRows(body: unknown): Record<string, unknown>[] | null {
   );
 }
 
+/** The `field` of a single-row answer, or undefined when the answer is not exactly one row. */
+function scalarRow(body: unknown, field: string): unknown {
+  const rows = tabularRows(body);
+  return rows !== null && rows.length === 1 ? rows[0][field] : undefined;
+}
+
+/** The one explicit count aggregate `field`, or null when the answer does not carry exactly it. */
+function countAggregate(body: unknown, field: string): number | null {
+  const value = scalarRow(body, field);
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /** The one explicit `reads` aggregate, or null when the answer does not carry exactly it. */
 export function readsFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const reads = rows[0].reads;
-  return typeof reads === 'number' && Number.isFinite(reads) && reads >= 0 ? reads : null;
-}
-
-/** The one explicit `fresh_clean_sweeps` aggregate, or null when not exactly it. */
-export function freshCleanSweepsFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const sweeps = rows[0].fresh_clean_sweeps;
-  return typeof sweeps === 'number' && Number.isFinite(sweeps) && sweeps >= 0 ? sweeps : null;
-}
-
-/** The one explicit `signals` aggregate, or null when the answer does not carry exactly it. */
-export function signalsFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const signals = rows[0].signals;
-  return typeof signals === 'number' && Number.isFinite(signals) && signals >= 0 ? signals : null;
+  return countAggregate(body, 'reads');
 }
 
 /** Per-workload max stamped sequence rows, or null when the answer is not that shape. */
@@ -227,9 +221,7 @@ export function axiomMaxSeqFromAxiomResponse(body: unknown): Record<string, numb
 
 /** The latest ingested audit event time in epoch ms, or null when not provable. */
 export function watermarkFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const latest = rows[0].latest;
+  const latest = scalarRow(body, 'latest');
   if (typeof latest !== 'string') return null;
   const ms = Date.parse(latest);
   return Number.isFinite(ms) ? ms : null;
@@ -245,16 +237,23 @@ async function aplQuery(
 ): Promise<unknown> {
   const remainingMs = deadlineMs === undefined ? Number.POSITIVE_INFINITY : deadlineMs - Date.now();
   if (remainingMs <= 0) throw new Error('axiom query deadline exceeded');
-  const response = await fetcher(`${endpoint}?format=tabular`, {
-    method: 'POST',
-    headers: {
-      authorization: `Bearer ${token}`,
-      'content-type': 'application/json',
+  const response = await fetchWithTimeout(
+    fetcher,
+    `${endpoint}?format=tabular`,
+    {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
     },
-    body: JSON.stringify({ apl, startTime: window.start, endTime: window.end }),
-    signal: AbortSignal.timeout(Math.min(8_000, remainingMs)),
-  });
-  if (!response.ok) throw new Error('axiom query failed');
+    Math.min(8_000, remainingMs)
+  );
+  if (!response.ok) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('axiom query failed');
+  }
   return response.json();
 }
 
@@ -342,8 +341,8 @@ export async function checkAxiomZeroReads(params: {
     ]);
     reads = readsFromAxiomResponse(readsBody);
     watermark = watermarkFromAxiomResponse(watermarkBody);
-    signals = signalsFromAxiomResponse(signalsBody);
-    freshCleanSweeps = freshCleanSweepsFromAxiomResponse(sweepBody);
+    signals = countAggregate(signalsBody, 'signals');
+    freshCleanSweeps = countAggregate(sweepBody, 'fresh_clean_sweeps');
     axiomMaxSeqByWorkload = maxSeqBody === null ? {} : axiomMaxSeqFromAxiomResponse(maxSeqBody);
   } catch {
     return { ok: false, reason: 'axiom_unavailable' };

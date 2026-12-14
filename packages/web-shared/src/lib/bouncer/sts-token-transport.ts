@@ -1,21 +1,18 @@
 import 'server-only';
-import { createHttpServiceTokens, type IdentityTokenSource } from '@kilocode/service-token-client';
 import {
-  SharedExchangedToken,
-  vercelIdentity,
-  type Exchange,
-} from '@kilocode/service-token-client/vercel';
-import { MintResultSchema, STS_ISSUERS } from '@kilocode/sts-contracts';
+  createHttpServiceTokens,
+  type HeldServiceTokens,
+  type IdentityTokenSource,
+} from '@kilocode/service-token-client';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BouncerStsConfigError,
-  type BouncerTokenRead,
   type BouncerTransport,
   type BouncerTransportHooks,
 } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
+import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
-import { getCache } from '@vercel/functions';
-import { getVercelOidcToken } from '@vercel/oidc';
 
 /**
  * The token client of the shared Bouncer client, loaded by `sts-auth.ts` at install (and on the
@@ -31,7 +28,7 @@ export const BOUNCER_FIRST_MINT_JITTER_MS = 2_000;
 export const BOUNCER_NOT_HELD_MEMORY_MS = 250;
 
 type Connection = {
-  tokens: { get: BouncerTokenRead };
+  tokens: HeldServiceTokens;
   exchangeReady: () => Promise<boolean>;
   skipJitter: () => void;
 };
@@ -60,7 +57,12 @@ export function createBouncerTransportFor(options: {
     throw new BouncerStsConfigError('STS_URL is not the production STS issuer');
   }
   const { tokens, exchangeReady, skipJitter } = options.connect(STS_ISSUERS.production);
-  return { read: async (target, ctx) => await tokens.get(target, ctx), exchangeReady, skipJitter };
+  return {
+    read: async (target, ctx) => await tokens.get(target, ctx),
+    getHeld: (target, ctx) => tokens.getHeld(target, ctx),
+    exchangeReady,
+    skipJitter,
+  };
 }
 
 /**
@@ -172,25 +174,21 @@ export function connectBouncerSts(options: {
     { invalidate: options.identity.invalidate }
   );
 
-  const countingFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    try {
-      const response = await fetchFn(input, init);
-      options.hooks.mint(await issuedAToken(response));
-      return response;
-    } catch (error) {
-      options.hooks.mint(false);
-      throw error;
-    } finally {
-      // A skip asked for while this mint was already past its identity step ends with it.
-      jitterSkipRequested = false;
-    }
-  }) as typeof fetch;
-
   return {
     tokens: createHttpServiceTokens({
       stsUrl: options.stsIssuer,
       getIdentityToken,
-      fetch: countingFetch,
+      fetch: fetchFn,
+      // Every token is for audience `bouncer`, one per STS call, so a batch window only delays a
+      // cold mint; reads of one synchronous run still share the attempt and its identity step.
+      batchWindowMs: 0,
+      // The HTTP client already parsed the answer: counting a mint must not clone and re-parse
+      // the body. A skip asked for while this mint was already past its identity step ends with
+      // the answer, as it did when the counting fetch settled.
+      onMintResult: outcome => {
+        jitterSkipRequested = false;
+        options.hooks.mint(outcome.issued);
+      },
     }),
     exchangeReady,
     skipJitter,
@@ -198,61 +196,33 @@ export function connectBouncerSts(options: {
 }
 
 /**
- * Whether an STS answer issued a token. STS answers 200 for a denial too (a policy without the
- * Bouncer grant), and that must not count as a successful mint; the token client reads its own
- * copy of the body.
- */
-async function issuedAToken(response: Response): Promise<boolean> {
-  if (!response.ok) return false;
-  try {
-    const result = MintResultSchema.safeParse(await response.clone().json());
-    return (
-      result.success &&
-      result.data.status === 'ok' &&
-      result.data.tokens.some(token => token.status === 'issued')
-    );
-  } catch {
-    return false;
-  }
-}
-
-/** The readiness check's exchange: it never exchanges, so a miss costs no Vercel exchange. */
-const NO_EXCHANGE: Exchange = async () => ({ kind: 'failed', detail: 'readiness check only' });
-
-/**
- * The shipped transport: the mint presents the function's Vercel identity exchanged for the STS
- * audience, shared across the deployment's instances through the Runtime Cache, as the STS canary
- * route and the STS secret read do. Readiness asks a second `SharedExchangedToken` over the same
- * Runtime Cache, with no jitter, no claim and an exchange that always fails: a token in its memory
- * answers at once, one in the cache costs one read (then memory), and a miss costs three reads (the
- * token, the token again, the refusal marker), never an exchange or a write.
+ * The shipped transport: the mint presents the deployment's shared STS identity — the same source
+ * the secret read and the other STS service tokens use (`deploymentStsIdentity`), so Bouncer
+ * shares its exchanged token in memory and in the `sts-exchange` Runtime Cache instead of
+ * allocating a second identity and a second readiness source. Readiness is that source's
+ * read-only probe: a token in its memory answers at once, one in the cache costs one read
+ * (then memory), and a miss never exchanges, claims, writes or joins the pending acquisition.
  *
- * This identity is separate from the usage publisher's (`ai-gateway/usage-publish-token.ts`) on
- * purpose: each module loads only where it is used, so neither pulls the other's token
- * client into a deployment that does not use it. Both read and write the same `sts-exchange`
- * Runtime Cache entry, so a deployment still exchanges once per issuer; the cost of keeping them
- * apart is one extra exchanged token held in memory per process. The readiness check reads its base
- * token from `@vercel/oidc` too, the source `vercelIdentity` uses, so both see the same identity.
+ * The token client itself stays Bouncer's own: its first-mint jitter and one-shot skip, its
+ * zero batch window and its breaker mint counter are Bouncer-only behavior. Routing Bouncer
+ * scopes through the other senders' client would jitter their first mints, spend a Bouncer
+ * admission call's jitter skip on their mints, and count their answers toward the Bouncer
+ * breaker. What must be shared — the exchanged identity — is shared.
  */
 export function createBouncerTransport(hooks: BouncerTransportHooks): BouncerTransport {
   return createBouncerTransportFor({
     runtime: process.env,
     stsUrl: STS_URL,
     connect: stsIssuer => {
-      // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
-      const cache = getCache({ namespace: 'sts-exchange', keyHashFunction: key => key });
-      const readiness = new SharedExchangedToken(cache);
+      const identity = deploymentStsIdentity(stsIssuer);
       return connectBouncerSts({
         stsIssuer,
         hooks,
-        identity: vercelIdentity({ stsAudience: stsIssuer, cache }),
-        exchangeHeld: async () => {
-          const found = await readiness.get(await getVercelOidcToken(), stsIssuer, NO_EXCHANGE, {
-            jitterMs: 0,
-            claim: false,
-          });
-          return found.status === 'ok';
-        },
+        identity,
+        exchangeHeld: async () =>
+          identity.isExchangedTokenHeld === undefined
+            ? false
+            : await identity.isExchangedTokenHeld(),
       });
     },
   });

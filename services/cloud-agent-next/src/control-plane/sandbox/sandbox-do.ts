@@ -12,7 +12,11 @@ import {
 } from '../../uts-socket-revocation.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
-import { awsStackProxyGrantSchema } from '@kilocode/worker-utils/aws-stack-proxy';
+import {
+  awsStackProxyGitSignUrl,
+  awsStackProxyGrantSchema,
+  awsStackProxySupportsGitSigning,
+} from '@kilocode/worker-utils/aws-stack-proxy';
 import type {
   AwsNetworkSecretDecision,
   AwsNetworkSecretRequest,
@@ -232,6 +236,7 @@ import {
 import {
   STARTUP_FAILURES,
   type StartupFailureCode,
+  type StartupFailureDiagnostic,
 } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
 import {
@@ -1199,6 +1204,8 @@ function stateToRow(state: AllocationState): typeof allocationTable.$inferInsert
     create_storage_retry_until: state.createStorageRetry?.until ?? null,
     create_storage_retry_count: state.createStorageRetry?.retries ?? 0,
     create_storage_retry_paused: state.createStorageRetry?.paused ?? false,
+    startup_failure_retry_until: state.startupFailureRetry?.until ?? null,
+    startup_failure_retry_attempts: state.startupFailureRetry?.attempts ?? 0,
     stop_attempt: state.stopAttempt,
     stop_pending: state.stopPending,
     stop_at: state.stopAt,
@@ -1225,6 +1232,13 @@ function rowToState(row: AllocationRow): AllocationState {
             until: row.create_storage_retry_until,
             retries: row.create_storage_retry_count,
             paused: row.create_storage_retry_paused,
+          },
+    startupFailureRetry:
+      row.startup_failure_retry_until === null
+        ? null
+        : {
+            until: row.startup_failure_retry_until,
+            attempts: row.startup_failure_retry_attempts,
           },
     stopAttempt: row.stop_attempt,
     stopPending: row.stop_pending,
@@ -3679,17 +3693,34 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   /**
    * Authorizes one personal commit-signing attempt for a routed session. The
-   * caller is the Worker facade behind the strict origin gate: the request must
-   * prove it left this allocation's egress, the wrapper must have negotiated
-   * signing, every live route must agree on one personal identity, and the
-   * sandbox must still have attempts left for the current UTC day.
+   * caller is the Worker facade behind the strict origin gate, or the stack
+   * proxy for an AWS sandbox: the request must prove it left this allocation's
+   * egress, the wrapper must have negotiated signing, every live route must
+   * agree on one personal identity, and the sandbox must still have attempts
+   * left for the current UTC day.
    */
   async authorizeGitCommitSigning(input: {
     sessionId: string;
     fence: ControlRuntimeCredentialProxyFence;
+    /** The runtime proxy origin header, for a provider that stamps one. */
     originProof?: string;
+    /** The stack proxy grant row, for an AWS EC2 sandbox. */
+    awsProof?: AwsEgressProof;
   }): Promise<GitCommitSigningAuthorization> {
     await this.initialized;
+    // The EC2 connection lookup can take up to 15 seconds, so it runs before the
+    // serial queue. The fence check and the identity recheck below stay serialized.
+    let awsSigningIdentity: { expiresAt: number; initialBinding: string } | null = null;
+    if (input.awsProof !== undefined) {
+      try {
+        awsSigningIdentity = await this.awsEgressAdmission.identity.authenticate(
+          await this.awsEgressAdmission.identity.readContext(),
+          input.awsProof
+        );
+      } catch {
+        awsSigningIdentity = null;
+      }
+    }
     return this.enqueue<GitCommitSigningAuthorization>(async () => {
       const provider = this.currentProvider();
       const deny = (reason: GitCommitSigningDenialReason): GitCommitSigningAuthorization => {
@@ -3711,20 +3742,31 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       // The strict gate: no rollout allowlist, no local-facade bypass and no
       // unmarked-allocation fallback. An unsupported provider fails closed.
-      if (!PROVIDER_DESCRIPTORS[provider].addsRuntimeProxyOriginProof) {
-        return deny('provider_unsupported');
+      switch (PROVIDER_DESCRIPTORS[provider].commitSigningProof) {
+        case null:
+          return deny('provider_unsupported');
+        case 'aws-stack-proxy': {
+          // The stack proxy names the instance and allocation; the live EC2
+          // workspace, its granted allocation and the connection record must
+          // all still match it. There is no header or facade fallback.
+          if (input.awsProof === undefined || awsSigningIdentity === null)
+            return deny('origin_unverified');
+          break;
+        }
+        case 'runtime-proxy-origin': {
+          const origin = await runtimeProxyOriginStatus({
+            storage: this.ctx.storage.kv,
+            env: this.env,
+            ctx: this.ctx,
+            owner: { userId: (await this.requireOwner()) ?? undefined },
+            provider,
+            allocationId: fence.allocationId,
+            outboundId: this.outboundContainerIdFor(),
+            presented: typeof input.originProof === 'string' ? input.originProof : undefined,
+          });
+          if (origin !== 'verified') return deny('origin_unverified');
+        }
       }
-      const origin = await runtimeProxyOriginStatus({
-        storage: this.ctx.storage.kv,
-        env: this.env,
-        ctx: this.ctx,
-        owner: { userId: (await this.requireOwner()) ?? undefined },
-        provider,
-        allocationId: fence.allocationId,
-        outboundId: this.outboundContainerIdFor(),
-        presented: typeof input.originProof === 'string' ? input.originProof : undefined,
-      });
-      if (origin !== 'verified') return deny('origin_unverified');
       const socket = this.boundWrapperSocket(state);
       if (socket === null || !this.wrapperSupportsGitSigning(socket)) {
         return deny('wrapper_unsupported');
@@ -3757,6 +3799,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
         capability.expiresAt <= Date.now()
       ) {
         return deny('signing_grant_unavailable');
+      }
+      // The AWS admission is bounded to 60 seconds and the capability refresh
+      // above can await a token-service call. Re-read the identity context and
+      // re-check the expiry and binding before the decision is used. This code
+      // already runs inside the serial queue, so the recheck stays inline.
+      if (awsSigningIdentity !== null) {
+        try {
+          await this.awsEgressAdmission.identity.current(awsSigningIdentity);
+        } catch {
+          return deny('origin_unverified');
+        }
       }
       // One durable record beside the allocation; the check and increment run
       // in this serial queue, so concurrent attempts cannot overrun the cap.
@@ -4098,11 +4151,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  async reportStartupFailure(input: {
-    allocationId: string;
-    credential: string;
-    code: StartupFailureCode;
-  }): Promise<boolean> {
+  async reportStartupFailure(
+    input: {
+      allocationId: string;
+      credential: string;
+      code: StartupFailureCode;
+    } & StartupFailureDiagnostic
+  ): Promise<boolean> {
     await this.initialized;
     return this.enqueue(async () => {
       const state = await this.readAllocation();
@@ -4112,8 +4167,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
       )
         return false;
       logControlDiagnostic('runtime_startup_failed', {
+        sandboxId: this.sandboxId,
         allocationId: input.allocationId,
         code: input.code,
+        lock: input.lock,
+        lockHolderPid: input.lockHolderPid,
+        lockHolderCommand: input.lockHolderCommand,
+        stage: input.stage,
+        causeCode: input.causeCode,
       });
       if (
         (input.code === 'workspace_restore_failed' ||
@@ -4925,9 +4986,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
           'error'
         );
       }
+      if (event.type === 'startup-failed') {
+        logControlDiagnostic(
+          'runtime_startup_exhausted',
+          {
+            sandboxId: this.sandboxId,
+            allocationId: event.allocationId,
+            code: event.code,
+            attempts: (previous.startupFailureRetry?.attempts ?? 0) + 1,
+          },
+          'warn'
+        );
+      }
       await this.failPreparingRoutesNow(
         routeFailure,
-        event.type === 'provider-failed' ? 'provider_failed' : 'create_exhausted'
+        event.type === 'provider-failed'
+          ? 'provider_failed'
+          : event.type === 'startup-failed'
+            ? 'runtime_startup_failed'
+            : 'create_exhausted'
       );
     }
     await this.applyRouteEffects(previous, state, event, stopReason);
@@ -6686,10 +6763,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * The workspace's signing identity, or null. Every live route must hold a
    * grant whose managed roots agree on one personal identity: the runtime, HOME
    * and Git configuration are shared, so a partial or mixed workspace signs
-   * nothing. The facade URL is the same value the shim posts to.
+   * nothing. The endpoint is the same value the shim posts to: the Worker facade
+   * for a provider that stamps its origin, or the stack proxy for an EC2 sandbox
+   * whose proxy is new enough to answer a signing request.
    */
   private async workspaceGitSigning(): Promise<ControlPlaneGitSigning | null> {
-    const signUrl = gitCommitSigningFacadeUrl(this.env.WORKER_URL);
+    const signUrl =
+      this.currentProvider() === 'aws-ec2'
+        ? await this.awsGitSignUrl()
+        : gitCommitSigningFacadeUrl(this.env.WORKER_URL);
     if (signUrl === null) return null;
     const grants = (await listRoutes(this.db))
       .filter(route => route.state !== 'failed' && route.grant !== null)
@@ -6698,6 +6780,29 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return signing === null
       ? null
       : { publicKey: signing.publicKey, email: signing.email, signUrl };
+  }
+
+  /**
+   * The stack proxy's signing endpoint for this sandbox, or null when its proxy
+   * cannot answer `git_sign`. An older proxy keeps working for egress but fails
+   * closed for signing, so no runtime is configured to post where nothing listens.
+   */
+  private async awsGitSignUrl(): Promise<string | null> {
+    try {
+      const context = await this.awsEgressAdmission.identity.readContext();
+      const installation = context.ec2?.config.installation;
+      if (installation === undefined) return null;
+      const status = await this.env.AWS_STACK_PROXY.getByName(installation).status();
+      if (!status.connected) return null;
+      if (
+        typeof status.protocolVersion !== 'number' ||
+        !awsStackProxySupportsGitSigning(status.protocolVersion)
+      )
+        return null;
+      return awsStackProxyGitSignUrl();
+    } catch {
+      return null;
+    }
   }
 
   /**

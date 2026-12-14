@@ -331,6 +331,14 @@ describe('org bot key verification', () => {
           return { status: 'not_found' };
         },
       });
+      // Warm issuer JWKS and revocation feed so the burst exercises MAX_PENDING_LOOKUPS rather
+      // than the cold-dependency WaiterGate.
+      h.verifier.warm({
+        waitUntil: p => {
+          h.background.push(p);
+        },
+      });
+      await Promise.all(h.background.splice(0));
       const settled: VerifyResult[] = [];
       const requests = Array.from({ length: MAX_PENDING_LOOKUPS + 1 }, (_, i) =>
         verify(h, createBotKeyString(), {}, `10.0.${i >> 8}.${i & 255}`).then(result => {

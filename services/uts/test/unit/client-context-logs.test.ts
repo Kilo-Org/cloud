@@ -87,8 +87,7 @@ function store(startEmail: ProviderSignInStore['startEmail']): ProviderSignInSto
   };
   return {
     startFlow: unexpected,
-    ssoDispatchOf: unexpected,
-    ssoConnectionCard: unexpected,
+    settleEmailStart: unexpected,
     readFlow: unexpected,
     reserveExchangeAttempt: unexpected,
     consumeFlow: unexpected,

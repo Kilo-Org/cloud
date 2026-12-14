@@ -215,7 +215,7 @@ describe('StepUpDialog', () => {
   it('focuses a role=alert message when the passkey sheet is cancelled', async () => {
     mockFetch.mockResolvedValue({
       ok: true,
-      json: async () => ({ challengeId: 'c', options: {} }),
+      json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
     });
     mockStartAuthentication.mockRejectedValue(
       Object.assign(new Error('dismissed'), { name: 'NotAllowedError' })
@@ -278,6 +278,33 @@ describe('StepUpDialog', () => {
     );
   });
 
+  it('turns a session-unbound verification refusal into the sign-in-again recovery', async () => {
+    mockFetch
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 401,
+        json: async () => ({ error: 'SESSION_UNBOUND' }),
+      });
+    mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
+    mount();
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(mounted!.container.querySelector('[role="alert"]')?.textContent).toContain(
+      'This session can no longer be verified.'
+    );
+    expect(button('Sign out and sign in again')?.getAttribute('data-revoke-all-browsers')).toBe(
+      'true'
+    );
+    expect(button('Verify with passkey')).toBeUndefined();
+    expect(onVerified).not.toHaveBeenCalled();
+  });
+
   it('tells an off-network admin to connect to WARP', async () => {
     mockFetch.mockResolvedValue({
       ok: false,
@@ -307,7 +334,10 @@ describe('StepUpDialog', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 'r', options: {} }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ credentialId: 'credential' }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 's', options: {} }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challengeId: 's', options: { challenge: 's' } }),
+      })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
     mockStartRegistration.mockResolvedValue({ id: 'new-credential' });
     mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
@@ -349,7 +379,10 @@ describe('StepUpDialog', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 'r', options: {} }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ credentialId: 'credential' }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 's', options: {} }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challengeId: 's', options: { challenge: 's' } }),
+      })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
     mockStartRegistration.mockResolvedValue({ id: 'new-credential' });
     mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
@@ -390,7 +423,10 @@ describe('StepUpDialog', () => {
       })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 'r', options: {} }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ credentialId: 'credential' }) })
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 's', options: {} }) });
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challengeId: 's', options: { challenge: 's' } }),
+      });
     mockStartRegistration.mockResolvedValue({ id: 'new-credential' });
     mockStartAuthentication.mockRejectedValue(
       Object.assign(new Error('dismissed'), { name: 'NotAllowedError' })
@@ -434,7 +470,10 @@ describe('StepUpDialog', () => {
 
   it('verifies once and reports success', async () => {
     mockFetch
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 'c', options: {} }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
+      })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
     mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
     mount();
@@ -471,7 +510,10 @@ describe('StepUpDialog', () => {
       sessionId: '11111111-1111-4111-8111-111111111111',
     };
     mockFetch
-      .mockResolvedValueOnce({ ok: true, json: async () => ({ challengeId: 'c', options: {} }) })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ challengeId: 'c', options: { challenge: 'c' } }),
+      })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ verified: true }) });
     mockStartAuthentication.mockResolvedValue({ id: 'assertion' });
     mount({

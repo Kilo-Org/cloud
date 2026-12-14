@@ -8,7 +8,7 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
+import { UTS_ORGS_LIST_MAX, UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
@@ -20,12 +20,12 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/organizations/effective-membership');
   return {
     ...actual,
-    loadEffectiveMembershipRowsForUser: (...args: unknown[]) => mockEffectiveMemberships(...args),
+    loadEffectiveMembershipNames: (...args: unknown[]) => mockEffectiveMemberships(...args),
   };
 });
 
 type MembershipLoader = {
-  loadEffectiveMembershipRowsForUser: (userId: string) => Promise<unknown[]>;
+  loadEffectiveMembershipNames: (userId: string, organizationId?: string) => Promise<unknown[]>;
 };
 
 const userIds: string[] = [];
@@ -59,7 +59,9 @@ beforeEach(() => {
   );
   mockEffectiveMemberships
     .mockReset()
-    .mockImplementation((userId: string) => actual.loadEffectiveMembershipRowsForUser(userId));
+    .mockImplementation((userId: string, organizationId?: string) =>
+      actual.loadEffectiveMembershipNames(userId, organizationId)
+    );
 });
 
 afterEach(async () => {
@@ -161,6 +163,38 @@ describe('the organizations list answer', () => {
     expect(parsed).toMatchObject({
       outcome: 'ok',
       organizations: [{ id: organizationId, name: 'a'.repeat(255), role: 'member' }],
+    });
+  });
+
+  it('uses the bounded display names and then ids to choose the last picker entry', async () => {
+    const userId = await seedUser();
+    const prefix = randomUUID().slice(0, 24);
+    const displayName = 'x'.repeat(255);
+    const makeId = (index: number) => `${prefix}${String(index).padStart(12, '0')}`;
+    const candidates = Array.from({ length: UTS_ORGS_LIST_MAX + 1 }, (_, index) => ({
+      id: makeId(index),
+      name:
+        index < UTS_ORGS_LIST_MAX - 1 ? 'A' : displayName + (index < UTS_ORGS_LIST_MAX ? 'z' : 'a'),
+      require_seats: false,
+    }));
+    organizationIds.push(...candidates.map(({ id }) => id));
+    await db.insert(organizations).values(candidates);
+    await db.insert(organization_memberships).values(
+      candidates.map(({ id }) => ({
+        organization_id: id,
+        kilo_user_id: userId,
+        role: 'member' as const,
+      }))
+    );
+
+    const { body } = await callJson({ appUserId: userId });
+    const parsed = UtsOrgsListResponseSchema.parse(body);
+    expect(parsed.outcome).toBe('ok');
+    if (parsed.outcome !== 'ok') throw new Error('expected picker entries');
+    expect(parsed.organizations).toHaveLength(UTS_ORGS_LIST_MAX);
+    expect(parsed.organizations.at(-1)).toMatchObject({
+      id: makeId(UTS_ORGS_LIST_MAX - 1),
+      name: displayName,
     });
   });
 
@@ -293,7 +327,7 @@ describe('one named organization', () => {
       organizations: [{ id: named, name: 'a'.repeat(255), role: 'admin', ssoEnforcement: 'off' }],
     });
     // The named organization is read by its own key: the capped list is never built for it.
-    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, named);
   });
 
   it('answers a child organization with the role its live parent confers', async () => {
@@ -375,7 +409,7 @@ describe('one named organization', () => {
     const { body } = await callJson({ appUserId: userId, appOrganizationId: elsewhere });
 
     expect(body).toEqual({ outcome: 'ok', organizations: [] });
-    expect(mockEffectiveMemberships).not.toHaveBeenCalled();
+    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, elsewhere);
   });
 
   it('answers an empty list for a soft-deleted organization', async () => {

@@ -623,7 +623,8 @@ describe('UTS feed and PAT and org bot key lookup grants of the shipped Web and 
     expect(denials[0].data.attributes).toMatchObject({
       channel: 'http',
       reason: 'unknown_workload',
-      workload: `vercel:team_ItxRShuUkJaEd9GmXMEEgunb/${otherProjectId}`,
+      workload: 'overflow',
+      overflow: true,
     });
   });
 });

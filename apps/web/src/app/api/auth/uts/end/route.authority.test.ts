@@ -89,6 +89,7 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
 }));
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  ...jest.requireActual('@/lib/auth/uts-sign-out-everywhere'),
   endUtsBrowserSessionsOf: jest.fn(),
   requiresUtsSignOutConfirmation: jest.fn(() => true),
 }));
@@ -180,32 +181,54 @@ beforeEach(() => {
   jest.mocked(readBrowserContinuation).mockImplementation(async receipt => pending.get(receipt));
   jest
     .mocked(consumeBrowserContinuation)
-    .mockImplementation(async (receipt, expected, _kind, scope) => {
-      const stored = pending.get(receipt);
-      if (
-        stored?.generation !== expected.generation ||
-        stored.binding_hash !== expected.binding_hash ||
-        stored.user_id !== expected.user_id ||
-        (authority.reservation_hash !== null &&
-          !(
-            Date.parse(authority.reservation_expires_at ?? '') <= Date.now() &&
-            (scope === 'end' || authority.reservation_action === 'end_all')
-          ))
-      )
-        return undefined;
-      pending.delete(receipt);
-      authority = {
-        ...authority,
-        reservation_hash: receipt,
-        reservation_action: scope,
-        reservation_expires_at: stored.expires_at,
-        reservation_rotated:
-          scope === 'end_all' &&
-          authority.reservation_action === 'end_all' &&
-          authority.reservation_rotated,
-      };
-      return stored;
-    });
+    .mockImplementation(
+      async (
+        receipt,
+        expected,
+        _kind,
+        scope,
+        _operation,
+        _replaceOperation,
+        protectRotatedEndAll = true
+      ) => {
+        const stored = pending.get(receipt);
+        // The derived-action claim takes its scope from the stored row's facts.
+        const derived =
+          scope === 'sign_out_facts'
+            ? stored?.facts === 'end' || stored?.facts === 'end_all'
+              ? stored.facts
+              : undefined
+            : scope;
+        if (
+          derived === undefined ||
+          derived === null ||
+          stored?.generation !== expected.generation ||
+          stored.binding_hash !== expected.binding_hash ||
+          stored.user_id !== expected.user_id ||
+          (authority.reservation_hash !== null &&
+            !(
+              Date.parse(authority.reservation_expires_at ?? '') <= Date.now() &&
+              ((derived === 'end' && !(protectRotatedEndAll && authority.reservation_rotated)) ||
+                (derived === 'end_all' &&
+                  (authority.reservation_action === 'issue' ||
+                    authority.reservation_action === 'end_all')))
+            ))
+        )
+          return undefined;
+        pending.delete(receipt);
+        authority = {
+          ...authority,
+          reservation_hash: receipt,
+          reservation_action: derived,
+          reservation_expires_at: stored.expires_at,
+          reservation_rotated:
+            derived === 'end_all' &&
+            authority.reservation_action === 'end_all' &&
+            authority.reservation_rotated,
+        };
+        return stored;
+      }
+    );
   jest.mocked(markBrowserEndRotation).mockImplementation(async (expected, receipt) => {
     if (
       expected.generation !== authority.generation ||
@@ -517,15 +540,13 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
   expect(confirmed.status).toBe(200);
   expect(await confirmed.json()).toEqual({ status: 'ended' });
   expect(confirmed.headers.getSetCookie()).toEqual(expectedCookies);
-  // UTS already ended the account's sessions, so the local end never queues a second outbox row.
   expect(endInitialBrowserSession).toHaveBeenCalledWith(
     cookie,
     true,
     initial,
     oldUser.id,
     null,
-    true,
-    false
+    true
   );
 });
 
@@ -652,7 +673,9 @@ test('preparing is non-mutating and its receipt cannot target a newer account', 
   const refused = await call(commit, 'binding=fixture; selected=new');
   expect(refused.status).toBe(409);
   expect(refused.headers.getSetCookie()).toEqual([]);
-  expect(consumeBrowserContinuation).not.toHaveBeenCalled();
+  // The derived claim itself refuses the generation mismatch and consumes nothing.
+  expect(consumeBrowserContinuation).toHaveBeenCalledTimes(1);
+  expect(pending.size).toBe(1);
   expect(revokeWebSessions).not.toHaveBeenCalled();
   expect(endBrowserSession).not.toHaveBeenCalled();
 });
@@ -1138,4 +1161,21 @@ test('a NextAuth-bridge sign out everywhere ends the account UTS sessions by sub
       userId: oldUser.id,
     })
   );
+});
+
+test('a revoked browser whose session pepper is stale cannot commit sign-out-everywhere', async () => {
+  jest.mocked(getUserFromAuth).mockResolvedValue({
+    user: null,
+    authFailedResponse: new Response(null, { status: 401 }),
+  } as never);
+
+  const prepared = await call({ action: 'prepare', revokeAllBrowsers: true });
+  expect(prepared.status).toBe(200);
+  const { receipt } = await prepared.json();
+
+  const refusedCommit = await call({ action: 'commit', receipt });
+  expect(refusedCommit.status).toBe(409);
+  expect(revokeWebSessions).not.toHaveBeenCalled();
+  expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+  expect(retireBrowserAuthority).not.toHaveBeenCalled();
 });

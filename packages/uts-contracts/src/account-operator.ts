@@ -209,6 +209,13 @@ export function createUtsAccountOperator({
   }
 
   return {
+    /** Starts one token mint per named scope now, so a later call on a cold instance waits less. */
+    prime(scopes: readonly string[]) {
+      for (const scope of scopes) {
+        if (scope !== UTS_ACCOUNT_IMPORT_SCOPE && scope !== UTS_ACCOUNT_CHECK_SCOPE) continue;
+        void mint({ audience: UTS_INTERNAL_AUDIENCE, scope }).catch(() => undefined);
+      }
+    },
     deliverAccountImport(
       snapshot: AccountImportRequest | WebMirrorImportRequest,
       deadline?: AbortSignal

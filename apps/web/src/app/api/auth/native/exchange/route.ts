@@ -8,17 +8,16 @@ import {
 import {
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
+  DeviceSessionOwnerUnavailableError,
 } from '@/lib/auth/device-sessions';
 import {
-  requireAdmissionPayload,
   countAdmissionCondition,
   reportAttestedKeyCollision,
-  verifyAdmissionAsync,
   KeyCollisionError,
-  type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
+import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
 import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
-import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
+import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import {
@@ -91,27 +90,11 @@ async function exchangeForDeviceSession(
     return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
   }
 
-  const body = await request.json().catch(() => undefined);
-  const admissionPayload = requireAdmissionPayload(
-    body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+  const admission = await verifyNativeAdmissionOrRefuse(
+    await request.json().catch(() => undefined)
   );
-  if (!admissionPayload) {
-    countAdmissionCondition('native_admission_missing');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-  }
-
-  let verification: VerifyAdmissionOk;
-  try {
-    const verified = await verifyAdmissionAsync(admissionPayload);
-    if (!verified.ok) {
-      countAdmissionCondition('native_admission_refused');
-      return NextResponse.json({ error: verified.errorCode }, { status: 403 });
-    }
-    verification = verified;
-  } catch {
-    captureMessage('native_admission_unavailable');
-    return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  if (!admission.ok) return admission.response;
+  const { verification } = admission;
 
   const auth = request.headers.has('authorization')
     ? await getUserFromBearerForCredentialExchange(request.headers, { legacy: 'five-year-api' })
@@ -148,23 +131,24 @@ async function exchangeForDeviceSession(
         verification,
       });
       // The attested session and its signed pair are committed before this response exists.
-      const response = NextResponse.json(
-        {
-          token: combined.token,
-          refreshToken: combined.refreshToken,
-          expiresIn: combined.expiresIn,
-        },
-        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      return await withCredentialIssuanceReceipt(
+        NextResponse.json(
+          {
+            token: combined.token,
+            refreshToken: combined.refreshToken,
+            expiresIn: combined.expiresIn,
+          },
+          { status: 200, headers: { 'Cache-Control': 'no-store' } }
+        ),
+        { route: 'native_exchange', returnedRefresh: true }
       );
-      const record = credentialIssuanceRecorder();
-      if (record) {
-        await record({ route: 'native_exchange', returnedRefresh: true });
-      }
-      return response;
     } catch (error) {
       if (error instanceof KeyCollisionError) {
         reportAttestedKeyCollision();
         return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+      }
+      if (error instanceof DeviceSessionOwnerUnavailableError) {
+        return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
       }
       // Without the key row the client would hold an id the server cannot
       // assert. The long-lived token stays valid, so refuse and retry later.
@@ -173,26 +157,31 @@ async function exchangeForDeviceSession(
     }
   }
 
-  const credentials = await createDeviceSessionWithCredentials({
-    userId: auth.user.id,
-    userAgent,
-    user: auth.user,
-  });
+  try {
+    const credentials = await createDeviceSessionWithCredentials({
+      userId: auth.user.id,
+      userAgent,
+      user: auth.user,
+    });
 
-  // The device session and its signed pair are committed before this response exists.
-  const response = NextResponse.json(
-    {
-      token: credentials.token,
-      refreshToken: credentials.refreshToken,
-      expiresIn: credentials.expiresIn,
-    },
-    { status: 200, headers: { 'Cache-Control': 'no-store' } }
-  );
-  const record = credentialIssuanceRecorder();
-  if (record) {
-    await record({ route: 'native_exchange', returnedRefresh: true });
+    // The device session and its signed pair are committed before this response exists.
+    return await withCredentialIssuanceReceipt(
+      NextResponse.json(
+        {
+          token: credentials.token,
+          refreshToken: credentials.refreshToken,
+          expiresIn: credentials.expiresIn,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      ),
+      { route: 'native_exchange', returnedRefresh: true }
+    );
+  } catch (error) {
+    if (error instanceof DeviceSessionOwnerUnavailableError) {
+      return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+    }
+    throw error;
   }
-  return response;
 }
 
 async function getSessionAuth(request: Request) {

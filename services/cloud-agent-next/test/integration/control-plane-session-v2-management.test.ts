@@ -21,6 +21,8 @@ import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js
 import type { ControlPlanePromptPayload } from '../../src/shared/control-plane-protocol.js';
 import type { Env } from '../../src/types.js';
 import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
+import { clearHostedRefusal, recordHostedRefusal } from '../../src/session-sync-hosted-lease.js';
+import { createTestStsDouble } from './helpers/session-sync-double.js';
 
 vi.mock(import('@kilocode/worker-utils/runtime-authorization'), async importOriginal => {
   const actual = await importOriginal();
@@ -407,6 +409,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       metadata: null,
       snapshot: { type: 'session-not-found' },
       currentMessage: null,
+      hostedStorageLimit: false,
     });
   });
   it('exposes interrupt and send without explicit hosted lifecycle operations', () => {
@@ -1344,5 +1347,208 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
 
     await stub.deleteSession();
     expect(suppressCalls).toBe(1);
+  });
+});
+
+describe('hosted storage state on stream connect', () => {
+  async function readHostedStateOnConnect(stub: DurableObjectStub<SandboxSessionV2>) {
+    const response = await stub.fetch(
+      new Request('https://worker.test/stream', { headers: { Upgrade: 'websocket' } })
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing stream websocket');
+    const frames: { streamEventType: string }[] = [];
+    const hosted = new Promise<{ cloudSessionId: string; hostedStorageLimit: boolean }>(
+      (resolve, reject) => {
+        socket.addEventListener('message', event => {
+          const frame = JSON.parse(String(event.data)) as {
+            streamEventType: string;
+            data?: unknown;
+          };
+          frames.push(frame);
+          if (frame.streamEventType === 'cloud.hosted.status') {
+            resolve(frame.data as { cloudSessionId: string; hostedStorageLimit: boolean });
+          }
+        });
+        socket.addEventListener('close', () =>
+          reject(new Error('Stream closed before the hosted state'))
+        );
+      }
+    );
+    socket.accept();
+    try {
+      const state = await hosted;
+      const connectedIndex = frames.findIndex(frame => frame.streamEventType === 'connected');
+      const hostedIndex = frames.findIndex(
+        frame => frame.streamEventType === 'cloud.hosted.status'
+      );
+      expect(connectedIndex).toBeGreaterThanOrEqual(0);
+      expect(hostedIndex).toBeGreaterThan(connectedIndex);
+      return state;
+    } finally {
+      socket.close();
+    }
+  }
+
+  async function openHostedStream(stub: DurableObjectStub<SandboxSessionV2>) {
+    const response = await stub.fetch(
+      new Request('https://worker.test/stream', { headers: { Upgrade: 'websocket' } })
+    );
+    expect(response.status).toBe(101);
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing stream websocket');
+    const queued: { cloudSessionId: string; hostedStorageLimit: boolean }[] = [];
+    const waiters: ((state: { cloudSessionId: string; hostedStorageLimit: boolean }) => void)[] =
+      [];
+    socket.addEventListener('message', event => {
+      const frame = JSON.parse(String(event.data)) as { streamEventType: string; data?: unknown };
+      if (frame.streamEventType !== 'cloud.hosted.status') return;
+      const state = frame.data as { cloudSessionId: string; hostedStorageLimit: boolean };
+      const waiter = waiters.shift();
+      if (waiter) waiter(state);
+      else queued.push(state);
+    });
+    socket.accept();
+    return {
+      nextHosted: () => {
+        const state = queued.shift();
+        if (state) return Promise.resolve(state);
+        return new Promise<{ cloudSessionId: string; hostedStorageLimit: boolean }>(resolve =>
+          waiters.push(resolve)
+        );
+      },
+      close: () => socket.close(),
+    };
+  }
+
+  it('sends the current refusal after the bootstrap snapshot on every connect', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
+    // The metadata read that opens a chat happens before the refusal is known.
+    expect((await stub.getSessionMetadataSummary()).hostedStorageLimit).toBe(false);
+
+    await runInDurableObject(stub, (_instance, state) => {
+      recordHostedRefusal(state.storage.kv, 'tenant_budget_exceeded');
+    });
+
+    await expect(readHostedStateOnConnect(stub)).resolves.toEqual({
+      cloudSessionId: sessionId,
+      hostedStorageLimit: true,
+    });
+    // The push is independent of the transcript cursor: a later connect sends it again.
+    await expect(readHostedStateOnConnect(stub)).resolves.toEqual({
+      cloudSessionId: sessionId,
+      hostedStorageLimit: true,
+    });
+  });
+
+  it('sends false after a backfill clears the refusal', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = await registerSession({ sessionId, sandboxId, kiloSessionId: kiloSessionId() });
+    await runInDurableObject(stub, (_instance, state) => {
+      recordHostedRefusal(state.storage.kv, 'tenant_budget_exceeded');
+    });
+    await runInDurableObject(stub, (_instance, state) => {
+      clearHostedRefusal(state.storage.kv);
+    });
+
+    await expect(readHostedStateOnConnect(stub)).resolves.toEqual({
+      cloudSessionId: sessionId,
+      hostedStorageLimit: false,
+    });
+  });
+
+  it('pushes a refusal and its clear to an already-open chat', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = await generateSandboxId(sessionId);
+    const stub = sessions.getByName(sessionId);
+    await installPeer(stub, new FakeSandboxPeer());
+    let hostedRow: { producerEpoch: number } | null = null;
+
+    await runInDurableObject(stub, (_instance, state) => {
+      // Keep the registration's background attempt pending until the socket is open.
+      state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
+    });
+    await runInDurableObject(stub, instance => {
+      instance.env.SESSION_SYNC = {
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
+          if (url.pathname.endsWith('/precreate')) {
+            return Response.json(
+              {
+                error: {
+                  code: 'tenant_budget_exceeded',
+                  message: 'The tenant storage budget is exhausted',
+                },
+              },
+              { status: 413 }
+            );
+          }
+          if (url.pathname.endsWith('/advance-lease')) {
+            if (hostedRow === null)
+              return Response.json(
+                { error: { code: 'session_not_found', message: 'missing' } },
+                { status: 404 }
+              );
+            const body = (await request.json()) as {
+              expectedEpoch?: number;
+            };
+            if (body.expectedEpoch !== hostedRow.producerEpoch)
+              return Response.json(
+                { error: { code: 'epoch_conflict', message: 'moved' } },
+                { status: 409 }
+              );
+            hostedRow = { producerEpoch: hostedRow.producerEpoch + 1 };
+            return Response.json({
+              producerEpoch: hostedRow.producerEpoch,
+              allocationID: 'alloc-a',
+            });
+          }
+          return new Response('route not modeled', { status: 501 });
+        },
+      } as unknown as Fetcher;
+      instance.env.STS = createTestStsDouble();
+    });
+    await stub.registerSessionFromMetadata({
+      metadata: metadata({ sessionId, kiloSessionId: kiloSessionId(), sandboxId }),
+      sandboxSelection: { provider: 'cloudflare-containers' },
+    });
+
+    const stream = await openHostedStream(stub);
+    try {
+      await expect(stream.nextHosted()).resolves.toEqual({
+        cloudSessionId: sessionId,
+        hostedStorageLimit: false,
+      });
+
+      await runInDurableObject(stub, async (instance, state) => {
+        state.storage.kv.put('hosted_precreate_retry_at', 0);
+        await instance.alarm();
+      });
+      await expect(stream.nextHosted()).resolves.toEqual({
+        cloudSessionId: sessionId,
+        hostedStorageLimit: true,
+      });
+
+      // A backfilled row binds on the next upload and clears the reason.
+      hostedRow = { producerEpoch: 0 };
+      await runInDurableObject(stub, async instance => {
+        await instance.ensureHostedLease({
+          allocationID: 'alloc-a',
+          wrapperInstanceID: 'wrapper-1',
+          incarnationSeq: 1,
+        });
+      });
+      await expect(stream.nextHosted()).resolves.toEqual({
+        cloudSessionId: sessionId,
+        hostedStorageLimit: false,
+      });
+    } finally {
+      stream.close();
+    }
   });
 });

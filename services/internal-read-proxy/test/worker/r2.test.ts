@@ -19,11 +19,13 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { awsClientForCredentials } from '../../src/r2/client';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
 const RUNTIME = 'cloud-agent-runtime';
-const ARCHIVE = 'kilo-audit-archive';
+const ARCHIVE = 'kilocode-sessions';
+const RESTRICTED = ['kilo-audit-archive', 'user-data-export'] as const;
 const ACCOUNT = 'e115e769bcdd4c3d66af59d3332cb394';
 const SAMPLE_TIME = '2026-12-10T00:00:00.000Z';
 const ACCESS_ID = ['fake', 'access', 'id'].join('-');
@@ -146,6 +148,17 @@ async function auditEvents(tokenId: string) {
 }
 
 describe('R2 read proxy', () => {
+  it('reuses the AwsClient for identical credentials and rotates on change', () => {
+    const first = awsClientForCredentials('cache-access-id', 'cache-secret-one');
+    expect(awsClientForCredentials('cache-access-id', 'cache-secret-one')).toBe(first);
+    const rotated = awsClientForCredentials('cache-access-id', 'cache-secret-two');
+    expect(rotated).not.toBe(first);
+    expect(awsClientForCredentials('other-access-id', 'cache-secret-two')).not.toBe(rotated);
+    const restored = awsClientForCredentials('cache-access-id', 'cache-secret-two');
+    expect(restored).not.toBe(rotated);
+    expect(awsClientForCredentials('cache-access-id', 'cache-secret-two')).toBe(restored);
+  });
+
   it('requires a nonempty bucket binding and round-trips the deduplicated grant', async () => {
     for (const body of [mintInput, { ...mintInput, allowedBuckets: [] }]) {
       expect(await post(PATHS.tokensMint, body)).toMatchObject({
@@ -169,7 +182,7 @@ describe('R2 read proxy', () => {
     const secretReadsBefore = getBundle.mock.calls.length;
     for (const [path, body] of [
       [PATHS.r2List, { bucket: ARCHIVE }],
-      [PATHS.r2Head, { bucket: 'kilocode-sessions', key: 'secret' }],
+      [PATHS.r2Head, { bucket: 'session-sync', key: 'secret' }],
       [PATHS.r2Get, { bucket: ARCHIVE, key: 'object' }],
     ] as const) {
       expect(await post(path, body, { token, fetchImpl })).toEqual({
@@ -197,7 +210,7 @@ describe('R2 read proxy', () => {
         tokenId: summary.tokenId,
         operation: 'head',
         reason: 'bucket_not_allowed',
-        target: 'kilocode-sessions',
+        target: 'session-sync',
       },
       {
         service: 'r2',
@@ -208,6 +221,38 @@ describe('R2 read proxy', () => {
       },
     ]);
     expect(events.some(event => event.type.endsWith('.query.admitted'))).toBe(false);
+  });
+
+  it('denies restricted export and audit buckets at mint, request, and legacy-token lookup', async () => {
+    for (const bucket of RESTRICTED) {
+      expect(
+        await post(PATHS.tokensMint, { ...mintInput, allowedBuckets: [bucket] })
+      ).toMatchObject({ status: 400, body: { status: 'invalid_request' } });
+      const { token } = await mint([RUNTIME]);
+      const fetchImpl = vi.fn();
+      expect(await post(PATHS.r2List, { bucket }, { token, fetchImpl })).toMatchObject({
+        status: 400,
+        body: { status: 'invalid_request' },
+      });
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+    // A token minted before the exclusion (row rewritten to a restricted grant) is refused
+    // at live lookup even for an ordinary bucket.
+    const { token, summary } = await mint([RUNTIME]);
+    const ledger = tokenLedgerStub(env, auditConfig, 'r2');
+    await runInDurableObject(ledger, (_instance, state) => {
+      state.storage.sql.exec(
+        'UPDATE read_proxy_token SET allowed_resources = ? WHERE token_id = ?',
+        JSON.stringify(['kilo-audit-archive']),
+        summary.tokenId
+      );
+    });
+    const fetchImpl = vi.fn();
+    expect(await post(PATHS.r2List, { bucket: RUNTIME }, { token, fetchImpl })).toEqual({
+      status: 401,
+      body: { status: 'unauthorized' },
+    });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -259,13 +304,13 @@ describe('R2 read proxy', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('lists in the bound EU bucket and decodes fixed S3 XML fields and opaque cursors', async () => {
+  it('lists in the bound bucket and decodes fixed S3 XML fields and opaque cursors', async () => {
     const { token, summary } = await mint([RUNTIME, ARCHIVE]);
     const fetchImpl = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
       const { url } = signedRequest(
         input,
         'GET',
-        `${ACCOUNT}.eu.r2.cloudflarestorage.com`,
+        `${ACCOUNT}.r2.cloudflarestorage.com`,
         `/${ARCHIVE}`
       );
       expect(Object.fromEntries(url.searchParams)).toEqual({

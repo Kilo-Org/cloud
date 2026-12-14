@@ -1,23 +1,17 @@
 import 'server-only';
 import { createTRPCUntypedClient, httpLink, TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { decodeJwt } from 'jose';
 import {
   hasInteractiveBrowserSignIn,
-  KILO_WEB_CLIENT_ID,
   PERSONAL_RUNTIME_CONTROL_SCOPES,
   resourceOriginOf,
-  UtsAccessTokenClaimsSchema,
   type PersonalRuntimeControl,
 } from '@kilocode/uts-contracts';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   existingBrowserSessionSetup,
-  decodeBrowserSessionCookie,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { z, type ZodType } from 'zod';
 
 const stale = { code: 'UNAUTHORIZED', message: 'Browser session is no longer current' } as const;
@@ -45,7 +39,7 @@ type BrowserContext = Pick<
   | 'headersList'
   | 'scopedUtsBrowserSession'
   | 'webSessionId'
-  | 'webSessionPepper'
+  | 'utsBrowserSession'
   | 'credential'
   | 'deviceSessionId'
 >;
@@ -61,13 +55,8 @@ export async function controlPersonalRuntime<T>(
   // Only a request the auth layer already verified as a current UTS browser session takes the
   // UTS path; every other caller keeps the previous issuer. A selected request never falls back.
   if (ctx.scopedUtsBrowserSession !== true) return legacy();
-  const { headersList, webSessionId, webSessionPepper } = ctx;
-  if (
-    !headersList ||
-    headersList.has('authorization') ||
-    !webSessionId ||
-    webSessionPepper === undefined
-  ) {
+  const { webSessionId, utsBrowserSession } = ctx;
+  if (!webSessionId || !utsBrowserSession || ctx.headersList?.has('authorization')) {
     throw new TRPCError(stale);
   }
   const setup = existingBrowserSessionSetup();
@@ -75,58 +64,23 @@ export async function controlPersonalRuntime<T>(
   const origin = setup && resourceOriginOf(setup.environment, audience);
   if (setup === null || origin === null) throw new TRPCError(unavailable);
 
-  const authority = await readBrowserAuthority(
-    headersList.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
-  if (authority.kind === 'unavailable') throw new TRPCError(unavailable);
-  if (
-    authority.kind !== 'current' ||
-    authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== ctx.user.id
-  ) {
-    throw new TRPCError(stale);
-  }
-  const credential = decodeBrowserSessionCookie(authority.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
-    throw new TRPCError(stale);
-  }
-
-  const scope = PERSONAL_RUNTIME_CONTROL_SCOPES[operation];
-  const minted = await setup.client.mintAccountToken(credential.handle, {
-    scope,
-    cloudSession: input.sessionId,
+  const minted = await mintFromRequestSession({
+    session: utsBrowserSession,
+    userId: ctx.user.id,
+    webSessionId,
+    target: { scope: PERSONAL_RUNTIME_CONTROL_SCOPES[operation], cloudSession: input.sessionId },
+    setup,
   });
   if (minted.kind === 'invalid_session') throw new TRPCError(stale);
-  if (minted.kind !== 'ok') throw new TRPCError(unavailable);
-  let claims;
-  try {
-    claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(minted.value)).data;
-  } catch {
+  if (minted.kind !== 'issued' || !hasInteractiveBrowserSignIn(minted.claims.amr)) {
     throw new TRPCError(unavailable);
   }
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.aud !== audience ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.scope !== scope ||
-    claims.sid !== webSessionId ||
-    claims.sub !== ctx.user.id ||
-    claims.cloud_session !== input.sessionId ||
-    claims.org !== undefined ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    !hasInteractiveBrowserSignIn(claims.amr)
-  )
-    throw new TRPCError(unavailable);
 
   const client = createTRPCUntypedClient({
     links: [
       httpLink({
         url: `${origin}/trpc`,
-        headers: { authorization: `Bearer ${minted.value}` },
+        headers: { authorization: `Bearer ${minted.token}` },
         fetch: (url, init) => fetch(url, { ...init, redirect: 'error', cache: 'no-store' }),
       }),
     ],

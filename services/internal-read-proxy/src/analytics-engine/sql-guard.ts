@@ -16,7 +16,9 @@ export function isAllowedAeDataset(value: unknown): value is Dataset {
   return typeof value === 'string' && Object.hasOwn(ALLOWED_DATASETS, value);
 }
 
-type Token = { kind: 'word' | 'identifier' | 'punctuation'; text: string } | { kind: 'literal' };
+type Token =
+  | { kind: 'word' | 'identifier' | 'punctuation'; text: string }
+  | { kind: 'literal'; numericText?: string; start?: number; end?: number };
 
 function quotedEnd(sql: string, start: number, quote: string): number | undefined {
   for (let i = start + 1; i < sql.length; i++) {
@@ -59,7 +61,7 @@ function lex(sql: string): { tokens: Token[]; previewSql: string } | null {
     if (NUMBER.test(sql)) {
       const end = NUMBER.lastIndex;
       if (IDENTIFIER_CHAR.test(sql.charAt(end))) return null;
-      tokens.push({ kind: 'literal' });
+      tokens.push({ kind: 'literal', numericText: sql.slice(i, end), start: i, end });
       previewParts.push(sql.slice(previewStart, i), '?');
       previewStart = end;
       i = end;
@@ -99,10 +101,30 @@ function relation(tokens: Token[], index: number): Dataset | 'derived' | null {
   return suffix === '(' || suffix === '.' ? null : token.text;
 }
 
+type TopLevelLimit =
+  | { kind: 'simple'; value: number; start: number; end: number }
+  | { kind: 'other' };
+
 type GuardedSql = {
   normalizedSql: string;
   previewSql: string;
-} & ({ kind: 'select'; target?: Dataset } | { kind: 'catalog'; target: 'catalog' });
+} & (
+  | { kind: 'select'; target?: Dataset; topLevelLimit?: TopLevelLimit }
+  | { kind: 'catalog'; target: 'catalog' }
+);
+
+export function applyAeLimit(query: GuardedSql, maxRows: number): string {
+  if (query.kind !== 'select') return query.normalizedSql;
+  const limit = query.topLevelLimit;
+  if (limit?.kind === 'simple') {
+    return limit.value > maxRows + 1
+      ? query.normalizedSql.slice(0, limit.start) +
+          String(maxRows + 1) +
+          query.normalizedSql.slice(limit.end)
+      : query.normalizedSql;
+  }
+  return limit === undefined ? `${query.normalizedSql} LIMIT ${maxRows + 1}` : query.normalizedSql;
+}
 
 export function guardAeSql(sql: string): GuardedSql | null {
   if (CREDENTIAL_PREFIX.test(sql) || sql.includes('\0')) return null;
@@ -121,6 +143,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
   const frames: { close: ')' | ']' | null; clause: 'list' | 'from' | 'scalar' }[] = [];
   let frame: (typeof frames)[number] = { close: null, clause: 'list' };
   let target: Dataset | undefined;
+  let topLevelLimit: TopLevelLimit | undefined;
   for (let i = 1; i < tokens.length; i++) {
     const token = tokens[i];
     const word = keyword(token);
@@ -139,6 +162,40 @@ export function guardAeSql(sql: string): GuardedSql | null {
       frame.clause = 'list';
     } else if (word !== undefined && SINGLE_EXPRESSION_CLAUSE.test(word)) {
       if (keyword(tokens[i - 1]) === 'AS') return null;
+      if (word === 'LIMIT' && frames.length === 0) {
+        const next = tokens[i + 1];
+        const after = tokens[i + 2];
+        const offsetVal = tokens[i + 3];
+        const endsAfterLimit = after === undefined;
+        const endsAfterSimpleOffset =
+          keyword(after) === 'OFFSET' &&
+          offsetVal?.kind === 'literal' &&
+          offsetVal.numericText !== undefined &&
+          /^\d+$/.test(offsetVal.numericText) &&
+          tokens[i + 4] === undefined;
+        if (
+          topLevelLimit === undefined &&
+          next?.kind === 'literal' &&
+          next.numericText !== undefined &&
+          next.start !== undefined &&
+          next.end !== undefined &&
+          /^\d+$/.test(next.numericText) &&
+          (endsAfterLimit || endsAfterSimpleOffset)
+        ) {
+          topLevelLimit = {
+            kind: 'simple',
+            value: Number(next.numericText),
+            start: next.start,
+            end: next.end,
+          };
+        } else {
+          topLevelLimit = { kind: 'other' };
+        }
+      } else if (word === 'OFFSET' && frames.length === 0 && topLevelLimit === undefined) {
+        // Standalone top-level `OFFSET n` without a preceding `LIMIT`: never append `LIMIT` after
+        // `OFFSET`, which is invalid ClickHouse/Analytics Engine SQL syntax.
+        topLevelLimit = { kind: 'other' };
+      }
       frame.clause = 'scalar';
     } else if (symbol === '(' || symbol === '[') {
       frames.push(frame);
@@ -150,5 +207,11 @@ export function guardAeSql(sql: string): GuardedSql | null {
     }
   }
   if (frames.length > 0) return null;
-  return { kind: 'select', normalizedSql, previewSql, ...(target === undefined ? {} : { target }) };
+  return {
+    kind: 'select',
+    normalizedSql,
+    previewSql,
+    ...(target === undefined ? {} : { target }),
+    ...(topLevelLimit === undefined ? {} : { topLevelLimit }),
+  };
 }

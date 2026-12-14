@@ -9,7 +9,7 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readWebSession } from '../../src/bff/session-queries';
+import { identityStoreWebSessions } from '../../src/bff/store';
 import { liveBrowserSessionFeedEntriesQuery } from '../../src/bff/session-end';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
@@ -1633,6 +1633,25 @@ describe('tombstones and source versions', () => {
       'already_applied'
     );
   });
+
+  it('refuses a generic account-deleted revoke for reserved uts_* and bot-* subjects (FIX-24)', async () => {
+    for (const subject of [`uts_reserved_${randomUUID()}`, `bot-reserved-${randomUUID()}`]) {
+      await expect(operation('revoke', subject, 'account_deleted', 1)).rejects.toMatchObject({
+        failure: 'permanent',
+        sqlState: '22023',
+      });
+      expect(
+        (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [subject])).rows
+      ).toEqual([]);
+      expect(
+        (
+          await owner.query('SELECT subject FROM uts.subject_tombstones WHERE subject = $1', [
+            subject,
+          ])
+        ).rows
+      ).toEqual([]);
+    }
+  });
 });
 
 describe('uts.apply_subject_operation', () => {
@@ -2199,13 +2218,16 @@ describe('membership removal authority', () => {
     const orgX = randomUUID();
     const x = await orgCredentials(member, orgX);
     const demoted = await membership(member, orgX, 'demoted', [admin]);
-    expect(demoted).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(demoted).toEqual({
+      outcome: 'applied',
+      feedEntries: [expect.objectContaining({ kind: 'sandbox_grant', id: x.sandbox })],
+    });
     expect(await orgStatuses(member)).toEqual({
       [x.pat]: 'active',
       [x.botKey]: 'flagged',
       [x.grant]: 'active',
       [x.workflow]: 'active',
-      [x.sandbox]: 'active',
+      [x.sandbox]: 'ended',
       [x.lease]: 'live',
     });
     expect(await flagNotices(admin)).toEqual([
@@ -2296,7 +2318,23 @@ describe('round-1 review fixes', () => {
   it("refuses a session issued before the account's revoked_before after the feed row expired", async () => {
     const accountId = await insertAccount(owner);
     const reader = new IdentityStore(await db.connect('uts_app_a'));
-    const live = (handle: Buffer) => reader.drizzle(tx => readWebSession(tx, handle));
+    const sessions = identityStoreWebSessions(reader, {
+      orgs: async () => {
+        throw new Error('unexpected orgs call');
+      },
+      sso: async () => {
+        throw new Error('unexpected sso call');
+      },
+    });
+    const live = (handle: Buffer) =>
+      sessions.read({
+        handleHash: handle,
+        assertion: {
+          jkt: randomBytes(32),
+          jti: randomUUID(),
+          expiresAt: new Date(Date.now() + 60_000),
+        },
+      });
     await owner.query(
       "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
       [accountId]

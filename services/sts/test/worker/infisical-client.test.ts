@@ -73,6 +73,25 @@ describe('InfisicalClient redirects', () => {
     expect(calls[0]?.url.origin).toBe('https://manager.sts-test.invalid');
   });
 
+  it('refuses a recursive result that cannot identify the folder of a secret', async () => {
+    standInStep(() =>
+      Response.json({
+        secrets: [
+          {
+            id: 'key-1',
+            secretKey: 'DUMMY_KEY',
+            secretValue: 'dummy',
+            version: 1,
+            type: 'shared',
+            secretValueHidden: false,
+          },
+        ],
+      })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    expect(await client.readFolder('/shared', null)).toMatchObject({ status: 'unreachable' });
+  });
+
   it('refuses a folder-read redirect instead of re-sending the access token', async () => {
     const calls = standInStep(() => redirectTo('https://elsewhere.test/api/v4/secrets'));
     const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
@@ -537,6 +556,32 @@ describe('InfisicalClient delete scan', () => {
 
 describe('InfisicalClient hasSecretForCrud and ensureFolderForCrud', () => {
   afterEach(stubOfflineNetwork);
+
+  it('refuses an oversized declared manager body without waiting for cancellation', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    standInStep(
+      () =>
+        new Response(new ReadableStream({ cancel }), {
+          headers: { 'Content-Length': String(8 * 1024 * 1024 + 1) },
+        })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    const settled = vi.fn();
+    const read = client.hasSecretForCrud('production', '/workloads/web', 'SECRET').then(settled);
+    try {
+      await vi.waitFor(() =>
+        expect(settled).toHaveBeenCalledWith({
+          status: 'unreachable',
+          detail: 'manager crud read response did not match',
+        })
+      );
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      cleanup.resolve();
+      await read;
+    }
+  });
 
   it('checks key existence metadata-only (viewSecretValue=false) and treats SecretPathNotFound as false', async () => {
     const calls = standInStep(call => {

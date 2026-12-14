@@ -518,6 +518,16 @@ describe('redactEmailAddressesInAuditText', () => {
     );
   });
 
+  test('redacts an address straddling the 4096-char bound instead of storing its fragment', () => {
+    // The stored slice would end at `victim@example.c`: one TLD letter, too
+    // few for the pattern, so slicing before redacting leaked the fragment.
+    const text = `${'x'.repeat(4079)} victim@example.com`;
+    const result = redactEmailAddressesInAuditText(text);
+    expect(result).not.toContain('victim');
+    expect(result).not.toContain('@');
+    expect(result.length).toBeLessThanOrEqual(4096);
+  });
+
   test('leaves host forms without a dotted domain alone', () => {
     expect(redactEmailAddressesInAuditText('intranet user@localhost and user@[192.0.2.1]')).toBe(
       'intranet user@localhost and user@[192.0.2.1]'

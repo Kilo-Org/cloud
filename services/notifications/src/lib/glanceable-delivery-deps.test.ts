@@ -2,6 +2,7 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type * as ApnsLiveActivityModule from './apns-live-activity';
+import { sendLiveActivityApns } from './apns-live-activity';
 import { sendWidgetApns } from './apns-widget';
 import type * as ApnsWidgetModule from './apns-widget';
 import type * as ExpoPushModule from './expo-push';
@@ -224,7 +225,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
       fakeDb.rows = [];
     }
 
-    expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
+    expect(sendWidgetApns).not.toHaveBeenCalled();
     expect(checkWidgetGrantRevocations).not.toHaveBeenCalled();
   });
 
@@ -322,7 +323,7 @@ describe('glanceableDeliveryDeps widget targets', () => {
 
     try {
       await deps.sendIosWidgetHints?.('user-1', null);
-      expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual([]);
+      expect(sendWidgetApns).not.toHaveBeenCalled();
       expect(fakeDb.retired).toEqual([]);
       expect(warn).toHaveBeenCalledWith('notifications_widget_grant_check_unavailable');
     } finally {
@@ -460,5 +461,75 @@ describe('glanceableDeliveryDeps widget targets', () => {
 
     expect(vi.mocked(sendWidgetApns).mock.calls[0]?.[0].tokens).toEqual(['legacy-token']);
     expect(warned).toEqual(['notifications_widget_grant_check_unavailable']);
+  });
+
+  it('retires a revoked grant without reading APNs credentials when nothing is deliverable', async () => {
+    fakeDb.rows = [
+      widgetRow({
+        id: 'row-revoked',
+        token: 'widget-token',
+        grant_id: 'new',
+        updated_at: '2026-11-28T00:00:01.000Z',
+      }),
+    ];
+    vi.mocked(checkWidgetGrantRevocations).mockResolvedValue({
+      status: 'ok',
+      revoked: ['new'],
+      held: [],
+    });
+    const { env, apnsGet, getBundle } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    try {
+      await deps.sendIosWidgetHints?.('user-1', null);
+    } finally {
+      fakeDb.rows = [];
+    }
+
+    // Retirement still happens; only the credential read and the send are skipped.
+    expect(fakeDb.retired).toEqual([{ retired_at: expect.anything() }]);
+    expect(sendWidgetApns).not.toHaveBeenCalled();
+    expect(apnsGet).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('reads no APNs credentials when there are no widget rows', async () => {
+    const { env, apnsGet, getBundle } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    await deps.sendIosWidgetHints?.('user-1', null);
+
+    expect(sendWidgetApns).not.toHaveBeenCalled();
+    expect(checkWidgetGrantRevocations).not.toHaveBeenCalled();
+    expect(apnsGet).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+});
+
+describe('glanceableDeliveryDeps empty sends skip credential reads', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    fakeDb.retired = [];
+    vi.mocked(sendLiveActivityApns).mockResolvedValue({ attempted: 0, ok: 0, failed: 0 } as never);
+  });
+
+  it('sendIosLiveActivity with no tokens reads no APNs credentials', async () => {
+    const { env, apnsGet, getBundle } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    await deps.sendIosLiveActivity?.([], {} as never, {} as never, 0);
+
+    expect(sendLiveActivityApns).not.toHaveBeenCalled();
+    expect(apnsGet).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('sendExpoPush with no messages reads no Expo secret', async () => {
+    const { env, expoGet } = fakeEnv({ WORKER_ENV: 'development' });
+    const deps = glanceableDeliveryDeps(env, { waitUntil: vi.fn() });
+
+    await deps.sendExpoPush?.([]);
+
+    expect(expoGet).not.toHaveBeenCalled();
   });
 });

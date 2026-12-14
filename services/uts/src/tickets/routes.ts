@@ -18,7 +18,7 @@ import {
   sessionSyncLiveResourceSchema,
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { UtsConfig } from '../env';
-import { windowRetryAfter } from '../exchange/limits';
+import { windowRetryAfter } from '../windows';
 import { requestFirstPartyClient } from '../oauth/clients';
 import {
   classifyFailure,

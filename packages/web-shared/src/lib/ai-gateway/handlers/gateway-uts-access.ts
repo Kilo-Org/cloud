@@ -123,12 +123,6 @@ const gatewayInternalBotPolicies = new Map<string, GatewayInternalBotPolicy>(
         orgMismatch: 'benchmark_org',
         admits: route => route.allowBenchmarkBot !== false,
       },
-      ...KWF_INFERENCE_GRANTS.map((grant): GatewayInternalBotPolicy => ({
-        grant,
-        kind: 'uts-internal-bot',
-        orgMismatch: 'internal_bot_payer',
-        admits: route => route.allowInternalBot === true,
-      })),
       ...Object.entries(GATEWAY_CI_BOTS).map(([workload, bot]): GatewayInternalBotPolicy => ({
         grant: {
           workload,
@@ -139,6 +133,12 @@ const gatewayInternalBotPolicies = new Map<string, GatewayInternalBotPolicy>(
         kind: 'uts-ci-bot',
         orgMismatch: 'ci_payer',
         admits: route => route.allowCi === true || route.allowCiBot === true,
+      })),
+      ...KWF_INFERENCE_GRANTS.map((grant): GatewayInternalBotPolicy => ({
+        grant,
+        kind: 'uts-internal-bot',
+        orgMismatch: 'internal_bot_payer',
+        admits: route => route.allowInternalBot !== false,
       })),
     ] satisfies GatewayInternalBotPolicy[]
   ).map(policy => [policy.grant.workload, policy])

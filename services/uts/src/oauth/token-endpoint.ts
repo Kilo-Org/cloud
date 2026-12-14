@@ -15,6 +15,7 @@ import { type ExchangeService, handleTokenExchange } from '../exchange/endpoint'
 import type { DeviceContext, ExchangeCodeInput, GrantsAccess, Minted } from '../grants/store';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
+import { releaseTokenExchangeRefusal, reserveTokenExchangeRefusal } from '../signin/limits';
 import { requestNetwork } from '../signin/network';
 import {
   type MintClient,
@@ -580,6 +581,7 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
             redirectUri,
             codeChallenge,
             dpopJkt: proof.jkt,
+            clientIp: requestNetwork(request).clientIp,
           },
           attestation.gate
         );
@@ -735,39 +737,79 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   if (grantType.status !== 'present') {
     return oauthError('invalid_request', 400, 'grant_type is required once');
   }
+  // One refusal slot is reserved per writer at entry, before any grant statement, DPoP check
+  // or device-poll write runs, so concurrent bad requests cannot all pass a pre-check before
+  // the first refusal charges. A null address takes the shared `unknown` bucket. The slot is
+  // released below on any outcome that is not a refusal; a refusal keeps it.
+  const clientIp = requestNetwork(request).clientIp;
+  const reservation = reserveTokenExchangeRefusal(clientIp);
+  if (!reservation.allowed) {
+    return oauthError('temporarily_unavailable', 429, undefined, {
+      'Retry-After': String(reservation.retryAfterSeconds),
+    });
+  }
+  let response: Response;
   try {
     // A client assertion is `kilo-web`'s, whatever the grant: it never falls back to a public
     // client's handling.
     const web = await deps.webClient(request, grantType.value, form.params);
-    if (web !== null) return web;
-    switch (grantType.value) {
-      case UTS_GRANT_TYPES.authorizationCode:
-        return await exchangeCode(request, form.params, deps);
-      case UTS_GRANT_TYPES.refreshToken:
-        return await refresh(request, form.params, deps);
-      case UTS_GRANT_TYPES.deviceCode: {
-        const device = await deps.deviceCodeGrant();
-        if (device.status === 'served') return await device.grant(request, form.params);
-        if (device.status === 'unavailable') return temporarilyUnavailable();
-        return oauthError('unsupported_grant_type', 400);
-      }
-      case UTS_GRANT_TYPES.tokenExchange: {
-        // The mobile app's refresh token is the home-widget exchange's subject, and a UTS access
-        // token the broker's.
-        const subjectType = form.params.one('subject_token_type');
-        if (subjectType.status === 'present' && subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN) {
-          return await deps.homeWidgetGrant(request, form.params);
+    if (web !== null) {
+      response = web;
+    } else {
+      switch (grantType.value) {
+        case UTS_GRANT_TYPES.authorizationCode:
+          response = await exchangeCode(request, form.params, deps);
+          break;
+        case UTS_GRANT_TYPES.refreshToken:
+          response = await refresh(request, form.params, deps);
+          break;
+        case UTS_GRANT_TYPES.deviceCode: {
+          const device = await deps.deviceCodeGrant();
+          if (device.status === 'served') response = await device.grant(request, form.params);
+          else if (device.status === 'unavailable') response = temporarilyUnavailable();
+          else response = oauthError('unsupported_grant_type', 400);
+          break;
         }
-        if (deps.exchange === null) return oauthError('unsupported_grant_type', 400);
-        return await handleTokenExchange(request, form.params, {
-          ...deps,
-          exchange: deps.exchange,
-        });
+        case UTS_GRANT_TYPES.tokenExchange: {
+          // The mobile app's refresh token is the home-widget exchange's subject, and a UTS access
+          // token the broker's.
+          const subjectType = form.params.one('subject_token_type');
+          if (
+            subjectType.status === 'present' &&
+            subjectType.value === UTS_REFRESH_TOKEN_TYPE_URN
+          ) {
+            response = await deps.homeWidgetGrant(request, form.params);
+          } else if (deps.exchange === null) {
+            response = oauthError('unsupported_grant_type', 400);
+          } else {
+            response = await handleTokenExchange(request, form.params, {
+              ...deps,
+              exchange: deps.exchange,
+            });
+          }
+          break;
+        }
+        default:
+          response = oauthError('unsupported_grant_type', 400);
       }
-      default:
-        return oauthError('unsupported_grant_type', 400);
     }
   } catch (error) {
+    releaseTokenExchangeRefusal(reservation.reservation);
     return failureResponse(error, 'token');
   }
+  // Only a grant refusal keeps the reserved slot: a success, and a device poll still
+  // pending, release it and never spend the writer's refusal window.
+  let refusal = false;
+  if (response.status >= 400) {
+    const error = await response
+      .clone()
+      .json()
+      .then(body =>
+        body !== null && typeof body === 'object' && 'error' in body ? body.error : undefined
+      )
+      .catch(() => undefined);
+    refusal = error === 'invalid_grant' || error === 'invalid_client';
+  }
+  if (!refusal) releaseTokenExchangeRefusal(reservation.reservation);
+  return response;
 }

@@ -158,6 +158,25 @@ const QUERY_OPTIONS = {
  * `extraSpec.omit` drops base options a command does not support (e.g.
  * `explain` has no `--csv`/`--table`/`--max-rows`).
  */
+// C1 controls and bidi controls survive JSON.stringify verbatim and can spoof terminal
+// display. On a TTY, escape them as \uXXXX in the serialized text: the escapes sit inside
+// JSON string literals, so decoded values are unchanged while the terminal sees inert text.
+const DISPLAY_CONTROL_RE = new RegExp(
+  `[${String.fromCharCode(0x80)}-${String.fromCharCode(0x9f)}` +
+    `\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]`,
+  'g'
+);
+export function escapeDisplayJson(text) {
+  return text.replace(
+    DISPLAY_CONTROL_RE,
+    ch => `\\u${ch.codePointAt(0).toString(16).padStart(4, '0')}`
+  );
+}
+export function stringifyForDisplay(value, stdout) {
+  const text = JSON.stringify(value, null, 2);
+  return stdout?.isTTY ? escapeDisplayJson(text) : text;
+}
+
 export function parseQueryArgs(args, defaultOrigin, extraSpec = {}) {
   const options = { ...QUERY_OPTIONS, ...extraSpec.options };
   for (const name of extraSpec.omit ?? []) delete options[name];

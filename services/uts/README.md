@@ -116,12 +116,18 @@ failed after its retries). The feed Worker takes every signer that has keys.
 The entrypoint does not read the signer objects itself. It asks one of 8 key-set shards,
 `UtsKeySetDO` (`src/dos/UtsKeySetDO.ts`), named `<environment>:keyset:<0-7>` and created in the
 `eu` jurisdiction with the `weur` hint, like the signer objects; a shard under another name or
-outside its jurisdiction answers `misconfigured`. Each isolate draws its shard at random once, so
-feed isolates spread evenly over the 8 shards. Each shard holds:
+outside its jurisdiction answers `misconfigured`. Each isolate draws its initial shard at random
+once from the active cohort of 2 shards (0 and 1, `KEY_SET_ACTIVE_SHARD_COUNT`), so feed isolates
+concentrate on those two shards. When a shard call fails, the isolate first moves to the other
+active cohort shard; only when the peer also fails does it spill to shards 2-7, and a failure
+outside the cohort moves it to a random one of the other 7, so all 8 shards remain in service for
+failover and a mixed-version rollout or rollback keeps every shard reachable. The hourly scheduled
+cron refreshes one parked shard (2-7) per hour in rotation, so all 6 parked shards stay within a
+6-hour persistence window, under the 24-hour fallback limit. Each shard holds:
 
-- a copy of its last combined answer, in memory, served for 2 seconds, with one read in flight; a
-  request that needs that read polls for it. The 16 signer objects therefore see at most 8 reads
-  per 2 seconds, however many feed isolates ask;
+- a copy of its last combined answer, in memory, served for 5 seconds, with one read in flight; a
+  request that needs that read polls for it. The 16 signer objects therefore normally see at most
+  2 reads per 5 seconds (one per cohort shard), however many feed isolates ask;
 - every signer's last good keys, in memory and in its KV storage (public keys only). A signer whose
   call fails, or whose object refuses to load, answers those keys with their own `readAt` while
   they are under 24 hours old, and its failure after that; each failure is logged with the read
@@ -816,9 +822,8 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   other workload may claim a registered CI bot account. A Web administrator provisions all ten
   bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
   which creates the Web records and ensures the UTS accounts and memberships through
-  `/internal/internal-bot-account`. Provisioning requires `INTERNAL_BOT_ENSURE_MODE=on` on Web
-  (with admin step-up enabled); this Worker always serves the route. With the Web gate off the
-  mutation refuses before writing anything. After provisioning, verify every bot's UTS result is
+  `/internal/internal-bot-account`. Provisioning requires admin step-up enabled on Web; this Worker
+  always serves the route. After provisioning, verify every bot's UTS result is
   `ensured` (the mutation reports one outcome per bot, and its audit row records a
   `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
   that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —
@@ -912,7 +917,7 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 Every account route takes a UTS access token for the `uts` audience with the route's scope and a
 `sid` (`src/account/bearer.ts`): `EdDSA` under a `uts-token-` key that the isolate's key-set shard
 holds, read through an isolate copy of the key list (one Durable Object call per isolate per 10
-seconds, or per 2 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
+seconds, or per 5 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
 no call each), `typ` `at+jwt`, the issuer, 60 seconds of skew and
 the claim profile, and a client that the scope registry allows for the scope (`kilo-cli` or
 `kilo-web` only). A PAT names no session, so it is refused there. Each action is one statement that
@@ -1861,8 +1866,8 @@ feed object answers, terminal deletion and the audit rows.
   `wrangler.test.jsonc`): key lifecycle with time travel, signing and verification with `jose`, key
   persistence across restarts, rotation by alarm, an overdue rotation and a lost alarm, emergency
   removal by direct call, the RPC surface, the SignerKeys entrypoint over real service bindings
-  (its caller check) and the key-set shards (their names, their 2-second copy with one read in
-  flight, at most one signer read per shard per 2 seconds under many concurrent isolates, and the
+  (its caller check) and the key-set shards (their names, their 5-second copy with one read in
+  flight, at most one signer read per shard per 5 seconds under many concurrent isolates, and the
   held keys of a failed signer), metadata, DPoP proofs, the signer's batch signing, every OAuth
   endpoint against a recording grant store and feed publisher, the feed objects (keys kept across
   restarts, no head without a good backfill, refused names), the publisher and the `FeedReads`
@@ -2279,7 +2284,8 @@ When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_S
 `UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
 `UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
 That bundle comes from `services/sts/policy/uts-login-rotation.yaml`, which provisioning must
-restore, register in `services/sts/src/policy/index.ts`, and have STS deploy before it is read:
+restore, run `pnpm --filter cloudflare-sts compile:policies` to update
+`services/sts/src/policy/compiled.generated.json`, and have STS deploy before it is read:
 the policy is not shipped while rotation is off.
 `STS_ROTATION` is not bound in a deployed config: add a Worker-wide binding that reads the bundle
 as `uts-login-rotation` when rotation is enabled. Only the rotation object uses that binding in
@@ -2309,7 +2315,8 @@ rotated that login.
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
    which is why the origins are pinned. Restore `services/sts/policy/uts-login-rotation.yaml`,
-   register it in `services/sts/src/policy/index.ts`, and deploy STS, then add the `STS_ROTATION`
+   run `pnpm --filter cloudflare-sts compile:policies` to update
+   `services/sts/src/policy/compiled.generated.json`, and deploy STS, then add the `STS_ROTATION`
    binding and check that it can read the provisioned names and that the normal `uts` bundle
    cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in

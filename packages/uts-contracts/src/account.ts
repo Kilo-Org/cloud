@@ -120,7 +120,20 @@ export const UTS_PAT_LOOKUP_PATH = '/internal/pats/lookup';
 
 export const PatHashSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
-export const PatLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
+/** The hash-only lookup request both credential lookups take. */
+const HashLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
+
+/** The two lookup failures that carry a retry wait. */
+const RateLimitedLookupSchema = z.strictObject({
+  status: z.literal('rate_limited'),
+  retryAfterSeconds: z.number().int().positive(),
+});
+const UnavailableLookupSchema = z.strictObject({
+  status: z.literal('unavailable'),
+  retryAfterSeconds: z.number().int().positive(),
+});
+
+export const PatLookupRequestSchema = HashLookupRequestSchema;
 
 /** What UTS holds for a live PAT: one audience and one scope; `expiresAt` in seconds. */
 export const UtsPatRecordSchema = z.strictObject({
@@ -135,14 +148,8 @@ export const UtsPatRecordSchema = z.strictObject({
 export const UtsPatLookupResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('found'), record: UtsPatRecordSchema }),
   z.strictObject({ status: z.literal('not_found') }),
-  z.strictObject({
-    status: z.literal('rate_limited'),
-    retryAfterSeconds: z.number().int().positive(),
-  }),
-  z.strictObject({
-    status: z.literal('unavailable'),
-    retryAfterSeconds: z.number().int().positive(),
-  }),
+  RateLimitedLookupSchema,
+  UnavailableLookupSchema,
 ]);
 export type UtsPatLookupResult = z.infer<typeof UtsPatLookupResultSchema>;
 
@@ -167,7 +174,7 @@ export const UTS_SANDBOX_PAT_LOOKUP_PATH = '/internal/sandbox-pats/lookup';
  */
 export const UTS_BOT_KEY_LOOKUP_PATH = '/internal/bot-keys/lookup';
 
-export const BotKeyLookupRequestSchema = z.strictObject({ hash: PatHashSchema });
+export const BotKeyLookupRequestSchema = HashLookupRequestSchema;
 
 /** What UTS holds for a live org bot key: one audience and one scope; `validUntil` in seconds. */
 export const UtsBotKeyRecordSchema = z.strictObject({
@@ -181,14 +188,8 @@ export const UtsBotKeyRecordSchema = z.strictObject({
 export const UtsBotKeyLookupResultSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('found'), record: UtsBotKeyRecordSchema }),
   z.strictObject({ status: z.literal('not_found') }),
-  z.strictObject({
-    status: z.literal('rate_limited'),
-    retryAfterSeconds: z.number().int().positive(),
-  }),
-  z.strictObject({
-    status: z.literal('unavailable'),
-    retryAfterSeconds: z.number().int().positive(),
-  }),
+  RateLimitedLookupSchema,
+  UnavailableLookupSchema,
 ]);
 export type UtsBotKeyLookupResult = z.infer<typeof UtsBotKeyLookupResultSchema>;
 

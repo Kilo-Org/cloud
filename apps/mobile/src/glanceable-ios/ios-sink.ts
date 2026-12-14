@@ -14,6 +14,7 @@ import {
 import { aggregateLiveActivityRelevance } from '@kilocode/notifications/schemas';
 
 import { i18n } from '@/i18n';
+import { getTerminalBlankEpoch } from '@/lib/glanceable/cleanup';
 import {
   type FollowableSessionRow,
   type FollowedSessionCounts,
@@ -22,6 +23,10 @@ import {
   getSnapshotRows,
 } from '@/lib/glanceable/followed-sessions';
 import { getHomeWidgetDataForSnapshot } from '@/lib/glanceable/home-widget-data';
+import {
+  clearHomeWidgetRefresh,
+  subscribeHomeWidgetRefreshCleared,
+} from '@/lib/glanceable/home-widget-refresh';
 import {
   getGlanceableSnapshotForSignedInScope,
   isGlanceableRestoreSettled,
@@ -33,6 +38,7 @@ import {
   getGlanceableDelivery,
   type GlanceableSink,
   type GlanceableSinkContext,
+  guardSink,
 } from '@/lib/glanceable/sink-registry';
 import {
   getLiveActivityEnabled,
@@ -56,6 +62,7 @@ import {
   buildGlanceableLiveActivityContentState,
   buildGlanceableViewProps,
   type GlanceableLiveActivityProps,
+  type GlanceableViewProps,
   toWidgetProps,
   widgetTimelineFrames,
 } from './view-props';
@@ -665,6 +672,8 @@ export function _resetIosSinkForTests(): void {
   noticeAskKey = null;
   approving = false;
   lastSinkContext = null;
+  activeTerminalWidgetFrame = null;
+  widgetPublishEpoch += 1;
 }
 
 /**
@@ -690,6 +699,49 @@ export function republishAggregateCard(): void {
   iosSink.publish(snapshot, lastSinkContext ?? undefined);
 }
 
+/** Monotonic counter incremented on every widget publish (and test reset). */
+let widgetPublishEpoch = 0;
+
+/**
+ * The active terminal widget frame owned by the latest publish, if any.
+ * Native credential clears delete the widget's stored timeline — both during
+ * the initial sign-out clear and when the mount's `!signedIn` effect clears
+ * again after the token flips. Re-writing this frame after every clear while
+ * the same publish and blank epoch still own the surface keeps the terminal
+ * frame visible without overwriting any newer content publish or sign-in.
+ */
+let activeTerminalWidgetFrame: {
+  props: Partial<GlanceableViewProps>;
+  publishEpoch: number;
+  blankEpoch: number;
+} | null = null;
+
+function restoreActiveTerminalWidgetFrame(): void {
+  const frame = activeTerminalWidgetFrame;
+  if (
+    frame === null ||
+    widgetPublishEpoch !== frame.publishEpoch ||
+    getTerminalBlankEpoch() !== frame.blankEpoch
+  ) {
+    return;
+  }
+  guardSink('terminal_widget_restore', () => {
+    ActiveAgentsWidget.updateSnapshot(frame.props);
+  });
+}
+
+subscribeHomeWidgetRefreshCleared(restoreActiveTerminalWidgetFrame);
+
+async function triggerTerminalWidgetClear(): Promise<void> {
+  try {
+    await clearHomeWidgetRefresh();
+  } catch (error) {
+    guardSink('terminal_widget_clear', () => {
+      throw error;
+    });
+  }
+}
+
 export const iosSink: GlanceableSink = {
   async waitForNativeTerminal() {
     await Promise.all(
@@ -712,19 +764,34 @@ export const iosSink: GlanceableSink = {
    * press must never raise a new card.
    */
   publish(snapshot, ctx) {
+    widgetPublishEpoch += 1;
+    const publishEpoch = widgetPublishEpoch;
+
     const homeData = getHomeWidgetDataForSnapshot(snapshot);
     const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, homeData));
-    ActiveAgentsWidget.updateSnapshot(props);
     // updateSnapshot leaves a single frame behind, so the shared builder adds
     // the delayed and expiry frames every timeline writer owes WidgetKit (see
-    // `widgetTimelineFrames`). Null means a terminal blank, whose copy needs no
-    // further frame.
+    // `widgetTimelineFrames`). Null means a terminal blank: record the active
+    // terminal frame and schedule the clear before the native write so even a
+    // throwing initial updateSnapshot still restores once the clear finishes.
     const frames = widgetTimelineFrames(snapshot, props, translate, homeData);
+    if (frames !== null) {
+      activeTerminalWidgetFrame = null;
+    } else {
+      activeTerminalWidgetFrame = {
+        props,
+        publishEpoch,
+        blankEpoch: getTerminalBlankEpoch(),
+      };
+      void triggerTerminalWidgetClear();
+    }
+    ActiveAgentsWidget.updateSnapshot(props);
     if (frames !== null) {
       ActiveAgentsWidget.updateTimeline(frames);
     }
     // The Live Activity counts only the sessions this device does not follow.
     const card = withoutFollowedSessions(snapshot);
+
     const contentState = liveActivityContentState(card);
     if (!isEligibleGlanceableWork(card)) {
       // ActivityKit owns removal after this call, even if JavaScript stops.

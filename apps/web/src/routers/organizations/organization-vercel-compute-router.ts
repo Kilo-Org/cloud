@@ -610,11 +610,20 @@ export const organizationVercelComputeRouter = createTRPCRouter({
       return await addForOwner(organizationOwner(input.organizationId), input);
     }),
 
-  retrySetup: organizationAdminProcedure.mutation(async ({ input }) => {
+  // Retrying setup and upgrading the runtime spend the tenant's stored Vercel
+  // credential, so they need the same real owner/admin membership as add and
+  // remove: no staff admission or support grant stands in.
+  retrySetup: organizationAdminProcedure.mutation(async ({ ctx, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
+    await assertOrganizationSso(ctx, input.organizationId);
+    await ensureMemberOrganizationAccess(ctx.user, input.organizationId, ORGANIZATION_MANAGE_ROLES);
     return await retrySetupForOwner(organizationOwner(input.organizationId));
   }),
 
-  upgradeRuntime: organizationAdminProcedure.mutation(async ({ input }) => {
+  upgradeRuntime: organizationAdminProcedure.mutation(async ({ ctx, input }) => {
+    assertSignedOrganizationTarget(ctx, input.organizationId);
+    await assertOrganizationSso(ctx, input.organizationId);
+    await ensureMemberOrganizationAccess(ctx.user, input.organizationId, ORGANIZATION_MANAGE_ROLES);
     return await upgradeRuntimeForOwner(organizationOwner(input.organizationId));
   }),
 

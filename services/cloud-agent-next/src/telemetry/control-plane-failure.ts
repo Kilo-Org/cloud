@@ -95,6 +95,7 @@ export function classifyControlPlaneFailure(
     case 'runtime_artifact_invalid':
     case 'runtime_cli_probe_failed':
     case 'runtime_supervisor_missing':
+    case 'runtime_startup_failed':
     case 'environment_restore_failed':
     case 'environment_restore_unavailable':
     case 'preparation_timeout':

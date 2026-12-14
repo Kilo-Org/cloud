@@ -1,14 +1,19 @@
 import type { OpenRouterModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/openrouter-types';
 
 /**
- * Sync has already merged retention across the offering's routes. Training still takes the
- * provider-wide worst case because it also governs eligibility for data collection denial.
+ * An OpenRouter provider's own training policy applies to every offering. For providers only
+ * Vercel lists, the provider policy summarizes all models, so use it only as a fallback.
  */
 export function withSnapshotDataPolicy(
   model: OpenRouterModel,
-  providerPolicy: { training: boolean; retainsPrompts: boolean }
+  providerPolicy: { training: boolean; retainsPrompts: boolean },
+  trainingPolicySource: 'provider' | 'endpoints' = 'provider'
 ): OpenRouterModel {
   if (!model.endpoint) return model;
+  const training =
+    trainingPolicySource === 'endpoints'
+      ? modelTrains(model, providerPolicy.training)
+      : providerPolicy.training || model.endpoint.data_policy?.training === true;
   const retainsPrompts = modelRetainsPrompts(model, providerPolicy.retainsPrompts);
 
   return {
@@ -16,7 +21,7 @@ export function withSnapshotDataPolicy(
     endpoint: {
       ...model.endpoint,
       data_policy: {
-        training: providerPolicy.training || model.endpoint.data_policy?.training === true,
+        training,
         retainsPrompts,
         ...(!retainsPrompts &&
           model.endpoint.data_policy?.safetyRetention && { safetyRetention: true }),

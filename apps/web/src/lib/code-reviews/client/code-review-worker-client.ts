@@ -287,6 +287,8 @@ class CodeReviewWorkerClient {
       reason: string;
       failedAttemptId?: string;
       retryAttemptId?: string;
+      /** Freshly minted workflow token; the original dispatch token has expired. */
+      authToken: string;
     }
   ): Promise<RetryReviewFreshResponse> {
     return await this.fetchWorker(

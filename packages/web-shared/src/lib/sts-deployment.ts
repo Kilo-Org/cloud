@@ -72,11 +72,29 @@ export function stsIssuerOfDeployment(
 }
 
 /**
+ * The deliberate label mapping between the STS and UTS environment contracts. Each direction is a
+ * total record, so a new environment label in either contract fails to compile here until a
+ * maintainer maps it on purpose instead of letting the two domains expand together.
+ */
+const STS_TO_UTS_ENVIRONMENT: Readonly<Record<StsEnvironment, UtsEnvironment>> = {
+  development: 'development',
+  production: 'production',
+};
+const UTS_TO_STS_ENVIRONMENT: Readonly<Record<UtsEnvironment, StsEnvironment>> = {
+  development: 'development',
+  production: 'production',
+};
+
+/**
  * Whether an STS deployment serves UTS `environment`: both the environment and issuer must match.
  */
 export function matchesUtsEnvironment(
   deployment: { environment: StsEnvironment; issuer: string },
   environment: UtsEnvironment
 ): boolean {
-  return deployment.environment === environment && deployment.issuer === STS_ISSUERS[environment];
+  return (
+    STS_TO_UTS_ENVIRONMENT[deployment.environment] === environment &&
+    UTS_TO_STS_ENVIRONMENT[environment] === deployment.environment &&
+    deployment.issuer === STS_ISSUERS[environment]
+  );
 }

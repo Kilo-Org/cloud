@@ -65,6 +65,8 @@ import {
   type TeardownOwners,
 } from './workspace-teardown.js';
 import { providerDeadline } from './provider-lifecycle.js';
+import { reconcileLaunch, type LaunchOwners } from './launch.js';
+import { failPendingWorkspaceRestore } from './snapshot-start.js';
 import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 
 type AlarmDatabase = ReturnType<typeof drizzle>;
@@ -78,6 +80,7 @@ export type SandboxAlarmBackoff = Map<SandboxAlarmObligation, number>;
 /** The owners the alarm runs and schedules for. Each answer is read when it is used. */
 export type SandboxAlarmOwners = TeardownOwners &
   CaptureOwners &
+  LaunchOwners &
   Pick<StopOwners, 'stop'> &
   Pick<PrepareOwners, 'prepare'> &
   Pick<ArtifactOwners, 'artifacts'> & {
@@ -104,14 +107,6 @@ export type SandboxAlarmOwners = TeardownOwners &
       readyRetryAt(state: AllocationState): number | null;
       /** Starts the ready runtime's credential refresh when one is due. */
       refreshReadyRuntime(state: AllocationState): void;
-    };
-    launch: {
-      /** Whether a create attempt is in flight; it owns the create deadline. */
-      busy(): boolean;
-      /** Resumes an issued launch without regenerating its credential or startup environment. */
-      reconcile(): Promise<void>;
-      /** Ends a launch whose workspace restore cannot go on; false when there is none. */
-      failPendingRestore(state: AllocationState, reason: 'transient'): Promise<boolean>;
     };
     workspace: { idleTimeoutMs(state: AllocationState): number };
     processes: Pick<
@@ -145,7 +140,7 @@ export async function runSandboxAlarm(
       platform,
       backoff,
       SANDBOX_ALARM_OBLIGATIONS.reconcileProviderLaunch,
-      () => owners.launch.reconcile()
+      () => reconcileLaunch(platform, storage, db, owners)
     );
     await platform.enqueue(async () => {
       try {
@@ -252,7 +247,13 @@ export async function runSandboxAlarm(
               state.firstConnectDeadlineAt !== null &&
               Date.now() >= state.firstConnectDeadlineAt
             )
-              restoreFailed = await owners.launch.failPendingRestore(state, 'transient');
+              restoreFailed = await failPendingWorkspaceRestore(
+                platform,
+                db,
+                owners,
+                state,
+                'transient'
+              );
             backoff.delete(SANDBOX_ALARM_OBLIGATIONS.workspaceRestoreDeadline);
           } catch (error) {
             restoreCheckFailed = true;

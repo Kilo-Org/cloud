@@ -12,13 +12,8 @@ import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../../typ
 import migrations from './drizzle/migrations';
 import { initialAllocationState, reduceAllocation, type AllocationState } from './allocation.js';
 import { readStoredRoutes, failStoredRoutesOnRestart, storedRouteGrantLost } from './routes.js';
-import {
-  readAllocationRow,
-  rowToState,
-  updateAllocationState,
-  writeProviderPin,
-} from './allocation-store.js';
-import { cutoverPin, defaultPin, readProviderPin, type LegacyCutover } from './provider-pin.js';
+import { readAllocationRow, rowToState, updateAllocationState } from './allocation-store.js';
+import { cutoverPin, type LegacyCutover } from './provider-pin.js';
 import type { Platform } from './platform.js';
 import { listScopeGrants, retireScopeGrants } from './scope-grants.js';
 import { type SessionPeers } from './session-peers.js';
@@ -38,6 +33,10 @@ export type StorageInitOwners = SandboxAlarmOwners & {
     build(pin: StoredProviderPin): ProviderAdapter;
     /** Adopts `pin` and its adapter, built from the pin when none is given. */
     use(pin: StoredProviderPin, adapter?: ProviderAdapter): void;
+    /** Writes the pin column, which exists once the allocation row does. */
+    store(pin: StoredProviderPin): Promise<void>;
+    /** Adopts the stored pin and returns it. */
+    restore(): Promise<StoredProviderPin>;
   };
   sessions: Pick<SessionPeers, 'notify'>;
 };
@@ -84,7 +83,7 @@ export async function initializeStorage(
           }),
     };
     await owners.allocation.adopt(state);
-    await writeProviderPin(db, pin);
+    await owners.provider.store(pin);
     await armSandboxAlarmOnColdStart(platform, storage, db, owners, state);
     return;
   }
@@ -93,9 +92,7 @@ export async function initializeStorage(
   storage.kv.delete('session_disk_allocation:v1');
   const row = await readAllocationRow(db);
   if (row === null) return;
-  const pin =
-    (await readProviderPin(db, platform.sandboxId)) ?? defaultPin(platform.sandboxId, 'cloudflare');
-  owners.provider.use(pin);
+  const pin = await owners.provider.restore();
   let state = rowToState(row);
   const routes = readStoredRoutes(db);
   if (

@@ -14,7 +14,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DoRpcMintResult } from '../../src/dos/rpc-auth';
 import { feedOfObjectName, getFeedStub } from '../../src/dos/stubs';
 import { FeedLedger } from '../../src/feed/ledger';
-import { FEED_OBJECT_CALL_DEADLINE_MS, feedCall } from '../../src/feed/reads';
+import { feedCall } from '../../src/feed/reads';
 import {
   FEED_ALARM_INTERVAL_MS,
   FEED_BACKFILL_DEADLINE_MS,
@@ -331,16 +331,17 @@ describe('FeedReads entrypoint', () => {
 
 /**
  * The feed Worker gives each object read 1 second (`FEED_OBJECT_TIMEOUT_MS` in `uts-feed`), so
- * the whole call — the caller-auth mint and the object read — must answer inside the shorter
- * `FEED_OBJECT_CALL_DEADLINE_MS` budget. The mint is faked here: a cold bundle read can use its
- * whole auth cap, and the deadline must still run from the call's arrival.
+ * the whole call — the caller-auth mint and the object read — must answer inside that window.
+ * The mint is faked here: a cold bundle read can use its whole auth cap, and the deadline must
+ * still run from the call's arrival.
  */
 describe('FeedReads call budget', () => {
-  const headCall = (
-    ctx: ExecutionContext,
-    call: () => Promise<unknown>,
-    mint: () => Promise<DoRpcMintResult>
-  ) =>
+  const HEAD = { status: 'ok', head: 'head', listHash: 'A'.repeat(43), issuedAt: 1 };
+  const mintedSlowly: () => Promise<DoRpcMintResult> = async () => {
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return { status: 'absent' };
+  };
+  const headCall = (ctx: ExecutionContext, call: () => Promise<unknown>) =>
     feedCall(
       env,
       config,
@@ -351,41 +352,33 @@ describe('FeedReads call budget', () => {
       'uts.feed_reads.head',
       'head',
       call,
-      mint
+      mintedSlowly
     );
 
-  it('stops the object call at the call deadline when the caller-auth mint is slow', async () => {
+  it('preserves a read that still answers inside the feed Worker window after a slow mint', async () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
-    const answer = await headCall(
-      ctx,
-      () => new Promise<never>(() => undefined),
-      async () => {
-        await new Promise(resolve => setTimeout(resolve, 500));
-        return { status: 'absent' };
-      }
-    );
+    const answer = await headCall(ctx, async () => {
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return HEAD;
+    });
     const elapsed = Date.now() - startedAt;
     await waitOnExecutionContext(ctx);
-    expect(answer).toEqual({ status: 'unavailable' });
-    // A deadline that started after the mint would have let the object run another 800 ms.
-    expect(elapsed).toBeLessThan(FEED_OBJECT_CALL_DEADLINE_MS + 200);
+    // The mint used its 500 ms cap and the object answered 400 ms later: 900 ms, inside the
+    // feed Worker's 1 s window, so the read must not become `unavailable`.
+    expect(answer).toMatchObject({ status: 'ok', head: 'head' });
+    expect(elapsed).toBeLessThan(1000);
   });
 
-  it('answers a fast object call after a mint that used its auth cap', async () => {
+  it('answers unavailable inside the feed Worker window when the object outlives the call budget', async () => {
     const ctx = createExecutionContext();
     const startedAt = Date.now();
-    const answer = await headCall(
-      ctx,
-      async () => ({ status: 'unavailable' }),
-      async () => {
-        await new Promise(resolve => setTimeout(resolve, 400));
-        return { status: 'absent' };
-      }
-    );
+    const answer = await headCall(ctx, () => new Promise<never>(() => undefined));
     const elapsed = Date.now() - startedAt;
     await waitOnExecutionContext(ctx);
     expect(answer).toEqual({ status: 'unavailable' });
-    expect(elapsed).toBeLessThan(FEED_OBJECT_CALL_DEADLINE_MS);
+    // Starting the deadline after the mint (the base ordering) lets this object run the whole
+    // budget after the 500 ms mint, past the feed Worker's window.
+    expect(elapsed).toBeLessThan(1000);
   });
 });

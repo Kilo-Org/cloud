@@ -27,9 +27,12 @@ import type { UtsFeedDO } from './UtsFeedDO';
  * Each call to a feed object, retries included, ends by this deadline, measured from the moment
  * the feed call arrives: the caller-auth mint runs inside it, so a cold bundle read (up to the
  * 500 ms auth cap) cannot push the answer past the 1 second the feed Worker gives the object
- * (design 5.6), and a failed call reaches it as an answer.
+ * (design 5.6). It ends 50 ms before that second to leave the service-binding return, so a failed
+ * call reaches the feed Worker as an answer instead of a timeout, and a read the feed Worker could
+ * still use is not cut short: after a mint that used its whole cap the object reads for at least
+ * 450 ms.
  */
-export const FEED_OBJECT_CALL_DEADLINE_MS = 800;
+export const FEED_OBJECT_CALL_DEADLINE_MS = 950;
 
 type Refused = { status: 'refused' };
 

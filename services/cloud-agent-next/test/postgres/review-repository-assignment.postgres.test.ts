@@ -5,7 +5,7 @@ import {
   organizations,
   platform_integrations,
 } from '@kilocode/db/schema';
-import { eq, inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertDelegatedReviewRepositoryAssigned } from '../../src/session/review-repository-assignment.js';
 
@@ -20,6 +20,7 @@ function connectionString(): string {
 const repositoryId = 5150;
 const otherRepositoryId = 5151;
 const familyRepositoryId = 5152;
+const siblingRepositoryId = 5153;
 const organizationIds: string[] = [];
 const assignmentIds: string[] = [];
 const integrationIds: string[] = [];
@@ -309,6 +310,76 @@ describe('delegated review repository assignment', () => {
         repositoryId: familyRepositoryId,
       })
     ).rejects.toMatchObject({ reason: 'not_in_review_family' });
+  });
+
+  it('authorizes a sibling of the workflow holder and refuses it after the holder is soft-deleted', async () => {
+    const installationId = await insertInstallation();
+    const installationText = await installationIdText(installationId);
+    const parentOrganizationId = await insertOrganization({ name: 'sibling-parent' });
+    const siblingHolderOrganizationId = await insertOrganization({
+      name: 'sibling-holder',
+      parentOrganizationId,
+    });
+    const siblingDelegateOrganizationId = await insertOrganization({
+      name: 'sibling-delegate',
+      parentOrganizationId,
+    });
+    await insertIntegration({
+      organizationId: siblingHolderOrganizationId,
+      installationId,
+      role: 'workflow',
+      installationIdText: installationText,
+    });
+    const delegateIntegrationId = await insertIntegration({
+      organizationId: siblingDelegateOrganizationId,
+      installationId,
+      role: 'agent_only',
+      installationIdText: installationText,
+    });
+    await assign({
+      installationId,
+      organizationId: siblingDelegateOrganizationId,
+      repositoryId: siblingRepositoryId,
+    });
+
+    await expect(
+      assertDelegatedReviewRepositoryAssigned(db, {
+        organizationId: siblingDelegateOrganizationId,
+        expectedIntegrationId: delegateIntegrationId,
+        repositoryId: siblingRepositoryId,
+      })
+    ).resolves.toBeUndefined();
+
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, siblingHolderOrganizationId));
+
+    await expect(
+      assertDelegatedReviewRepositoryAssigned(db, {
+        organizationId: siblingDelegateOrganizationId,
+        expectedIntegrationId: delegateIntegrationId,
+        repositoryId: siblingRepositoryId,
+      })
+    ).rejects.toMatchObject({ reason: 'holder_unavailable' });
+
+    // The delegate's assignment and association remain: only the holder rule refused it.
+    const [assignment] = await db
+      .select({ id: github_review_repository_assignments.id })
+      .from(github_review_repository_assignments)
+      .where(
+        and(
+          eq(github_review_repository_assignments.github_installation_id, installationId),
+          eq(github_review_repository_assignments.organization_id, siblingDelegateOrganizationId),
+          eq(github_review_repository_assignments.repository_id, siblingRepositoryId)
+        )
+      );
+    expect(assignment).toBeDefined();
+    const [association] = await db
+      .select({ role: platform_integrations.github_connection_role })
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, delegateIntegrationId));
+    expect(association).toMatchObject({ role: 'agent_only' });
   });
 
   it('keeps the workflow role independent of an assignment', async () => {

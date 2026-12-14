@@ -39,6 +39,7 @@ import {
 
 const NO_STORE = { 'cache-control': 'no-store' };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const MAX_AUTHORITY_PARTITIONS = 16;
 
 /** What live organization membership + SSO policy authorization answers. */
 export type UtsAuthOrgDecision = 'admitted' | 'not_member' | 'sso_required' | 'unavailable';
@@ -362,6 +363,9 @@ export function createUtsAuthGate<
     if (byPartition === undefined) {
       byPartition = new Map();
       verifiersByFeed.set(feed, byPartition);
+    } else if (byPartition.size >= MAX_AUTHORITY_PARTITIONS) {
+      const oldest = byPartition.keys().next();
+      if (oldest.done !== true) byPartition.delete(oldest.value);
     }
     byPartition.set(partitionKey, verifier);
     return verifier;

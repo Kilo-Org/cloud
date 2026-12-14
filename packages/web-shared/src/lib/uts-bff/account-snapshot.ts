@@ -487,7 +487,7 @@ async function applyPendingRestorationInviteRoles(
   for (const userId of userIds) {
     const entry = rowsFor(rows, userId);
     if (
-      entry.membershipRole !== null ||
+      entry.membershipRole !== undefined ||
       entry.sso?.status !== 'required' ||
       entry.user === undefined ||
       entry.user.is_bot

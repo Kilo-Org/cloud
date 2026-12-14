@@ -7,6 +7,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import { isGmailDomain } from '@kilocode/web-shared/lib/auth/constants';
 import {
   ASCII_SSO_DOMAIN,
   domainAuthorityFromClaims,
@@ -15,6 +16,15 @@ import {
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+
+/** The one-row claim projection every fast-path SSO read aggregates, matched by `matchedDomain`. */
+export const ssoClaimsJsonAgg = sql`jsonb_agg(jsonb_build_object(
+        'id', ${organizations.id},
+        'domain', ${organization_sso_domains.domain},
+        'matchedDomain', lower(${organization_sso_domains.domain}),
+        'parentOrganizationId', ${organizations.parent_organization_id},
+        'workosOrganizationId', ${organizations.external_org_id}
+      ))`;
 
 /**
  * The domain authority the live claim rows decide, exactly as the single-domain resolver
@@ -30,7 +40,7 @@ export function ssoAuthorityForUser(
 ): SsoDomainAuthority | undefined {
   if (user === null) return undefined;
   const domain = getLowerDomainFromEmail(user.google_user_email);
-  if (domain === null || domain === 'gmail.com') return undefined;
+  if (domain === null || isGmailDomain(domain)) return undefined;
   const normalized = normalizeSsoDomain(domain);
   if (normalized === null)
     return {
@@ -69,13 +79,7 @@ export const ssoClaimsJoinCondition = sql`${kilocode_users.google_user_email} is
 export function ssoClaimsLateral(connection: DrizzleConnection = db) {
   return connection
     .select({
-      claims: sql<SsoAuthorityRow[] | null>`jsonb_agg(jsonb_build_object(
-        'id', ${organizations.id},
-        'domain', ${organization_sso_domains.domain},
-        'matchedDomain', lower(${organization_sso_domains.domain}),
-        'parentOrganizationId', ${organizations.parent_organization_id},
-        'workosOrganizationId', ${organizations.external_org_id}
-      ))`.as('claims'),
+      claims: sql<SsoAuthorityRow[] | null>`${ssoClaimsJsonAgg}`.as('claims'),
     })
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))

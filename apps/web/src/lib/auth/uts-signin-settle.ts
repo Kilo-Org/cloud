@@ -46,6 +46,7 @@ import {
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { ssoClaimsJsonAgg } from '@kilocode/web-shared/lib/uts-bff/user-sso-authority';
 import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
@@ -142,13 +143,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     ${
       input.sso
         ? sql`LEFT JOIN LATERAL (
-          SELECT jsonb_agg(jsonb_build_object(
-            'id', ${organizations.id},
-            'domain', ${organization_sso_domains.domain},
-            'matchedDomain', lower(${organization_sso_domains.domain}),
-            'parentOrganizationId', ${organizations.parent_organization_id},
-            'workosOrganizationId', ${organizations.external_org_id}
-          )) AS claims
+          SELECT ${ssoClaimsJsonAgg} AS claims
           FROM ${organization_sso_domains}
           INNER JOIN ${organizations}
             ON ${organizations.id} = ${organization_sso_domains.organization_id}
@@ -324,13 +319,7 @@ export async function deliverSnapshot(
           inlineSsoDomain === null
             ? sql`NULL::jsonb`
             : sql`(
-                SELECT jsonb_agg(jsonb_build_object(
-                  'id', ${organizations.id},
-                  'domain', ${organization_sso_domains.domain},
-                  'matchedDomain', lower(${organization_sso_domains.domain}),
-                  'parentOrganizationId', ${organizations.parent_organization_id},
-                  'workosOrganizationId', ${organizations.external_org_id}
-                ))
+                SELECT ${ssoClaimsJsonAgg}
                 FROM ${organization_sso_domains}
                 INNER JOIN ${organizations}
                   ON ${organizations.id} = ${organization_sso_domains.organization_id}

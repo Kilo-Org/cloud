@@ -1,4 +1,5 @@
 import { getProfileRedirectPath } from '@/lib/user/profile-redirect-path';
+import { PRESERVED_SIGN_IN_QUERY_PARAMS } from '@/lib/auth/sign-in-navigation';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
@@ -36,19 +37,7 @@ import { isCreditCampaignCallback, lookupCampaignBySlug } from '@/lib/credit-cam
  * the entry point is generic (e.g. /get-started, /profile) so we leave the
  * property unset rather than guessing.
  */
-const TRACKING_REDIRECT_PARAMS = [
-  'source',
-  'im_ref',
-  '_saasquatch',
-  'rsCode',
-  'rsShareMedium',
-  'rsEngagementMedium',
-  'utm_source',
-  'utm_medium',
-  'utm_campaign',
-  'utm_term',
-  'utm_content',
-] as const;
+const TRACKING_REDIRECT_PARAMS = PRESERVED_SIGN_IN_QUERY_PARAMS;
 
 function signInPathWithPreservedTrackingParams(url: URL): string {
   const params = new URLSearchParams();

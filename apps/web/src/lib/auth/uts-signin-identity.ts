@@ -3,10 +3,11 @@ import { user_auth_provider as methods } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { providerSubjectKeys, type UtsOAuthProvider } from '@kilocode/uts-contracts';
 import { CLAUDE_OIDC_ISSUER } from '@kilocode/web-shared/lib/auth/claude/config';
+import { webProviderIdForUtsProvider } from '@kilocode/web-shared/lib/auth/constants';
 
 /** A UTS provider name in Web's `user_auth_provider.provider` vocabulary. */
 export function webAuthProviderId(provider: UtsOAuthProvider | 'workos' | 'email'): AuthProviderId {
-  return provider === 'anthropic' ? 'claude' : provider;
+  return webProviderIdForUtsProvider(provider);
 }
 
 /**

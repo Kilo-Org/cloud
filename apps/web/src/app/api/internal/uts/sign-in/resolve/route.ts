@@ -34,6 +34,10 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
+  UTS_PROVIDER_CLIENT_HEADER,
+  UTS_PROVIDER_OBSERVED_AT_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER,
+  UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED,
   UTS_SIGN_IN_RESOLVE_SCOPE,
   UtsSignInResolveRequestSchema,
   type UtsOAuthProvider,
@@ -95,12 +99,12 @@ const mailboxUnverified = { outcome: 'mailbox_unverified' } as const;
  * the answer existed would parse it as invalid and answer a retry, so an older caller keeps the
  * refusal it knows.
  */
-const RESOLVE_CAPABILITIES_HEADER = 'x-uts-resolve-capabilities';
-const MAILBOX_UNVERIFIED_CAPABILITY = 'mailbox_unverified';
+const RESOLVE_CAPABILITIES_HEADER = UTS_SIGN_IN_RESOLVE_CAPABILITIES_HEADER;
+const MAILBOX_UNVERIFIED_CAPABILITY = UTS_SIGN_IN_RESOLVE_CAPABILITY_MAILBOX_UNVERIFIED;
 /** The OAuth client UTS authenticated the provider sign-in with, for the proof it may record. */
-const PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
+const PROVIDER_CLIENT_HEADER = UTS_PROVIDER_CLIENT_HEADER;
 /** When UTS's provider exchange completed: the proof records that instant, not Web's lock time. */
-const PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
+const PROVIDER_OBSERVED_AT_HEADER = UTS_PROVIDER_OBSERVED_AT_HEADER;
 
 /**
  * The instant UTS's provider exchange completed, from its header. A value more than a minute ahead

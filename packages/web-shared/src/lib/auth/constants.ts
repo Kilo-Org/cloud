@@ -1,16 +1,44 @@
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import {
+  UTS_OAUTH_PROVIDER_DISPLAY_NAMES,
+  UTS_SIGNUP_STEP_UP_PROVIDERS,
+  type UtsOAuthProvider,
+} from '@kilocode/uts-contracts';
+
+/**
+ * The Web-boundary mapping between the provider names Web stores (`claude`) and the names UTS
+ * uses (`anthropic`). Both stored names stay: Web rows keep `claude`, UTS identities keep
+ * `anthropic`. Callers whose provider union is narrower than these write the same conditional
+ * inline, where narrowing gives them the exact result type.
+ */
+export function webProviderIdForUtsProvider(
+  provider: UtsOAuthProvider | 'workos' | 'email'
+): AuthProviderId {
+  return provider === 'anthropic' ? 'claude' : provider;
+}
+
+export function utsProviderIdForWebProvider(
+  provider: 'apple' | 'openai' | 'anaconda' | 'gitlab' | 'claude' | 'linkedin' | 'workos'
+): 'apple' | 'anthropic' | 'openai' | 'anaconda' | 'gitlab' | 'linkedin' | 'workos' {
+  return provider === 'claude' ? 'anthropic' : provider;
+}
+
+/** Whether a lowercased address domain is the Gmail domain SSO policy always exempts. */
+export function isGmailDomain(domain: string | null | undefined): boolean {
+  return domain === 'gmail.com';
+}
 
 export const AUTH_PROVIDER_DISPLAY_NAMES: Record<AuthProviderId, string> = {
-  anaconda: 'Anaconda',
+  anaconda: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anaconda,
   email: 'Email',
-  apple: 'Apple',
-  google: 'Google',
-  github: 'GitHub',
-  gitlab: 'GitLab',
-  linkedin: 'LinkedIn',
-  discord: 'Discord',
-  openai: 'ChatGPT',
-  claude: 'Claude',
+  apple: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.apple,
+  google: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.google,
+  github: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.github,
+  gitlab: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.gitlab,
+  linkedin: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.linkedin,
+  discord: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.discord,
+  openai: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.openai,
+  claude: UTS_OAUTH_PROVIDER_DISPLAY_NAMES.anthropic,
   'fake-login': 'Test Account',
   workos: 'Enterprise SSO',
   passkey: 'Passkey',
@@ -42,7 +70,7 @@ export type AuthErrorType =
  * The sign-in methods a signup step-up can ask for, in display order. Bouncer may list other
  * methods; Cloud shows only these.
  */
-export const SIGNUP_STEP_UP_METHODS = ['google', 'apple'] as const;
+export const SIGNUP_STEP_UP_METHODS = UTS_SIGNUP_STEP_UP_PROVIDERS;
 export type SignupStepUpMethod = (typeof SIGNUP_STEP_UP_METHODS)[number];
 
 /** The known step-up methods among `values`, in display order and without duplicates. */

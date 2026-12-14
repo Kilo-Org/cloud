@@ -6,6 +6,7 @@ import {
   isGitLabRestSubject,
   sameImportRegistration,
 } from '@kilocode/uts-contracts';
+import { utsProviderIdForWebProvider } from '@kilocode/web-shared/lib/auth/constants';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 
@@ -255,7 +256,7 @@ function importedIdentity(
   continuity: ImportContinuityAttestation | undefined
 ): ImportedIdentity {
   return {
-    provider: provider === 'claude' ? 'anthropic' : provider,
+    provider: utsProviderIdForWebProvider(provider),
     provider_subject: subject,
     // Web stores and removes credentials by the exact row key. When normalization changed
     // the exported subject, keep that exact key so UTS stamps its provenance and matches

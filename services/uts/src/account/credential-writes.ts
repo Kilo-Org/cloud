@@ -213,7 +213,9 @@ export async function createPat(
     .from(pats)
     .where(and(eq(pats.accountId, accountId), gt(pats.createdAt, sql`now() - interval '1 hour'`)));
   if (recent.size >= 20) return { outcome: 'rate_limited' };
-  const patScopes = [...new Set(input.scopes ?? [scope])];
+  const patScopes = [...new Set(input.scopes ?? [scope])].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0
+  );
   const primaryScope = patScopes[0] ?? scope;
   // Stamp WorkOS SSO provenance ONLY when `patAdmission` verified a live SSO authority for `orgId`
   // via `proofMatches` above, so a session signed into Org A never stamps Org A's WorkOS ID onto

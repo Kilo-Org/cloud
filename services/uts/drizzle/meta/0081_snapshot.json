@@ -4626,7 +4626,7 @@
         },
         "personal_access_tokens_scope_in_scopes": {
           "name": "personal_access_tokens_scope_in_scopes",
-          "value": "((scopes IS NULL) OR ((scope)::text = ANY (scopes)))"
+          "value": "((scopes IS NULL) OR ((scope)::text = ANY ((scopes)::text[])))"
         },
         "personal_access_tokens_sso_shape": {
           "name": "personal_access_tokens_sso_shape",

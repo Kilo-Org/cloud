@@ -497,7 +497,9 @@ describe('PAT list and revoke', () => {
           name: 'second',
           audience: 'uts',
           scope: 'uts:probe.read',
+          scopes: ['uts:probe.read'],
           org: null,
+          sso_org: null,
           last_four: second.token.slice(-4),
           created_at: second.result.createdAt.toISOString(),
           expires_at: second.result.expiresAt.toISOString(),
@@ -1369,8 +1371,8 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
       pat_id: multi.id,
       account_id: holder.accountId,
       audience: 'cloud-agent-next',
-      scope: 'cloud-agent-next:sandboxes.v1.use',
-      scopes: ['cloud-agent-next:sandboxes.v1.use', 'cloud-agent-next:sandboxes.v1.config'],
+      scope: 'cloud-agent-next:sandboxes.v1.config',
+      scopes: ['cloud-agent-next:sandboxes.v1.config', 'cloud-agent-next:sandboxes.v1.use'],
       org_id: ssoOrgId,
       sso_organization_id: 'org_workos_pat_1',
     });
@@ -1397,11 +1399,11 @@ describe('multi-scope PATs and WorkOS SSO provenance', () => {
     if (listed.outcome === 'listed') {
       const ssoRow = listed.pats.find(p => p.id === multi.id);
       expect(ssoRow).toMatchObject({
-        scope: 'kilo-gateway:inference',
+        scope: 'cloud-agent-next:sandboxes.v1.config',
         scopes: [
-          'kilo-gateway:inference',
-          'cloud-agent-next:sandboxes.v1.use',
           'cloud-agent-next:sandboxes.v1.config',
+          'cloud-agent-next:sandboxes.v1.use',
+          'kilo-gateway:inference',
         ],
         org: ssoOrgId,
         sso_org: 'org_workos_pat_1',

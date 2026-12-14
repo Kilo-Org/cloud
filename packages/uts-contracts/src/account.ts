@@ -47,10 +47,10 @@ export const CreatePatRequestSchema = z.union([
 ]);
 export type CreatePatRequest = z.infer<typeof CreatePatRequestSchema>;
 
-/** Deduplicated non-empty scope list from a parsed `CreatePatRequest`. */
+/** Deduplicated, canonically sorted (ascending byte order) non-empty scope list from a parsed `CreatePatRequest`. */
 export function requestedPatScopes(request: CreatePatRequest): readonly [string, ...string[]] {
   const raw = 'scopes' in request ? request.scopes : [request.scope];
-  const [first, ...rest] = [...new Set(raw)];
+  const [first, ...rest] = [...new Set(raw)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   if (first === undefined) {
     throw new Error('CreatePatRequest requires at least one scope');
   }

@@ -71,6 +71,8 @@ describe('usage publisher', () => {
         has_middle_out_transform: true,
         upstream_id: 'chatcmpl-legacy',
         moderation_latency: 12.5,
+        system_prompt_length: 2048,
+        max_tokens: 4096,
         message_id: 'gen-legacy',
       },
     });
@@ -84,6 +86,8 @@ describe('usage publisher', () => {
         has_middle_out_transform: null,
         upstream_id: null,
         moderation_latency: null,
+        system_prompt_length: null,
+        max_tokens: null,
       },
     });
   });

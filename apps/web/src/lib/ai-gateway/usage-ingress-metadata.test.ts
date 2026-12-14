@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, expect, test } from '@jest/globals';
-import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   AnswerRoutingUsage,
   MicrodollarUsageContext,
@@ -25,7 +24,6 @@ import {
   parseMicrodollarUsageFromString,
   toInsertableDbUsageRecord,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { getMaxTokens } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/request-helpers';
 import { enqueueUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-publisher';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 
@@ -64,10 +62,9 @@ const context: MicrodollarUsageContext = {
     http_x_vercel_ja4_digest: null,
     http_user_agent: null,
   },
-  promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
+  promptInfo: { system_prompt_kind: 'kilo' },
   is_free: false,
   custom_llm_pricing: null,
-  max_tokens: null,
   isStreaming: false,
   prior_microdollar_usage: 0,
   project_id: null,
@@ -106,20 +103,6 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
-type RequestKind = 'chat_completions' | 'messages' | 'responses';
-
-/** The client body as the gateway sees it: raw JSON text parsed with `JSON.parse`. */
-function clientRequest(kind: RequestKind, maxTokensJson: string | null): GatewayRequest {
-  const field = {
-    chat_completions: 'max_tokens',
-    messages: 'max_tokens',
-    responses: 'max_output_tokens',
-  }[kind];
-  const limit = maxTokensJson === null ? '' : `,"${field}":${maxTokensJson}`;
-  const body: unknown = JSON.parse(`{"model":"synthetic","messages":[]${limit}}`);
-  return { kind, body } as GatewayRequest;
-}
-
 /** The upstream non-streaming completion as the gateway receives it. */
 function upstreamResponse({
   finishReasonJson = '"stop"',
@@ -129,12 +112,10 @@ function upstreamResponse({
 }
 
 async function produceAndPublish({
-  request = clientRequest('chat_completions', null),
   response = upstreamResponse(),
   statusCode = 200,
   routing = {},
 }: {
-  request?: GatewayRequest;
   response?: string;
   statusCode?: number;
   routing?: Pick<MicrodollarUsageContext, 'routing_usage' | 'parent_session_id'>;
@@ -150,8 +131,6 @@ async function produceAndPublish({
     extractUsageContextInfo({
       ...context,
       ...routing,
-      api_kind: request.kind,
-      max_tokens: getMaxTokens(request),
     })
   );
   const publication = await enqueueUsage({
@@ -177,80 +156,14 @@ function unrecordableLogs() {
     );
 }
 
-test.each([
-  { kind: 'chat_completions', json: '4096', expected: 4096 },
-  { kind: 'messages', json: '1', expected: 1 },
-  { kind: 'responses', json: '9007199254740991', expected: Number.MAX_SAFE_INTEGER },
-  { kind: 'chat_completions', json: null, expected: null },
-] as const)(
-  'records a representable $kind token limit unchanged: $json',
-  async ({ kind, json, expected }) => {
-    const { publication } = await produceAndPublish({ request: clientRequest(kind, json) });
-    expect(publication).toEqual({ kind: 'accepted' });
-    expect(queuedPayload().metadata.max_tokens).toBe(expected);
-    expect(unrecordableLogs()).toHaveLength(0);
-  }
-);
-
-// `too_big` at metadata.max_tokens: Zod's integer validator rejects numbers above the safe range.
-test.each([
-  { kind: 'chat_completions', json: '9007199254740992' },
-  { kind: 'messages', json: '1e20' },
-  { kind: 'responses', json: '1.7976931348623157e308' },
-] as const)(
-  'queues usage whose $kind token limit is beyond the safe integer range: $json',
-  async ({ kind, json }) => {
-    const request = clientRequest(kind, json);
-    const requestedLimit = getMaxTokens(request);
-    const { record, publication } = await produceAndPublish({ request });
-
-    expect(publication).toEqual({ kind: 'accepted' });
-    const payload = queuedPayload();
-    expect(payload.metadata.max_tokens).toBeNull();
-    expect(payload.core).toEqual(record.core);
-    // Only the usage telemetry is normalized; the request forwarded upstream keeps its value.
-    expect(getMaxTokens(request)).toBe(requestedLimit);
-    expect(unrecordableLogs()).toEqual([
-      [
-        expect.any(String),
-        expect.objectContaining({
-          usageId,
-          fields: [{ field: 'max_tokens', received: 'unsafe_integer' }],
-        }),
-      ],
-    ]);
-  }
-);
-
-// `invalid_type` (expected integer, received number) at metadata.max_tokens.
-test.each([
-  { kind: 'chat_completions', json: '1.5' },
-  { kind: 'messages', json: '4096.000001' },
-  { kind: 'responses', json: '-0.5' },
-] as const)('queues usage whose $kind token limit is fractional: $json', async ({ kind, json }) => {
-  const { record, publication } = await produceAndPublish({ request: clientRequest(kind, json) });
-
+test('keeps only the prompt kind on the usage record through ingress', async () => {
+  const { record, publication } = await produceAndPublish();
   expect(publication).toEqual({ kind: 'accepted' });
-  const payload = queuedPayload();
-  expect(payload.metadata.max_tokens).toBeNull();
-  expect(payload.core).toEqual(record.core);
-  expect(unrecordableLogs()).toEqual([
-    [
-      expect.any(String),
-      expect.objectContaining({ fields: [{ field: 'max_tokens', received: 'fractional' }] }),
-    ],
-  ]);
-});
-
-test('records a non-finite token limit as null, as JSON serialization already did', async () => {
-  const { publication } = await produceAndPublish({
-    request: clientRequest('chat_completions', '1e400'),
-  });
-  expect(publication).toEqual({ kind: 'accepted' });
-  expect(queuedPayload().metadata.max_tokens).toBeNull();
-  expect(unrecordableLogs()[0]?.[1]).toMatchObject({
-    fields: [{ field: 'max_tokens', received: 'non_finite' }],
-  });
+  for (const metadata of [record.metadata, queuedPayload().metadata]) {
+    expect(metadata.system_prompt_kind).toBe('kilo');
+    expect(metadata).not.toHaveProperty('max_tokens');
+    expect(metadata).not.toHaveProperty('system_prompt_length');
+  }
 });
 
 // `invalid_type` (expected string, received number) at metadata.finish_reason.
@@ -287,23 +200,17 @@ test.each(['"stop"', '"length"', '"tool_calls"', '"provider_specific_reason"', '
   }
 );
 
-test('reports both fields on one record without logging the values', async () => {
+test('reports an invalid finish reason without logging its value', async () => {
   const { publication } = await produceAndPublish({
-    request: clientRequest('chat_completions', '123456789012345678901'),
     response: upstreamResponse({ finishReasonJson: '987654321' }),
   });
   expect(publication).toEqual({ kind: 'accepted' });
   const logs = unrecordableLogs();
   expect(logs).toHaveLength(1);
   expect(logs[0][1]).toMatchObject({
-    fields: [
-      { field: 'max_tokens', received: 'unsafe_integer' },
-      { field: 'finish_reason', received: 'number' },
-    ],
+    fields: [{ field: 'finish_reason', received: 'number' }],
   });
   const logged = JSON.stringify(logs[0]);
-  expect(logged).not.toContain('123456789012345678901');
-  expect(logged).not.toContain('1.2345678901234568e+20');
   expect(logged).not.toContain('987654321');
 });
 

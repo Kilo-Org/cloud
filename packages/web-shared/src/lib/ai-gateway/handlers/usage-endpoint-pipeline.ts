@@ -17,7 +17,6 @@ import type { AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
 import type {
   MicrodollarUsageContext,
   MicrodollarUsageStats,
-  PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
@@ -95,7 +94,6 @@ export type ParsedUsageRequest<Body> = {
   model: string;
   /** The request's validated provider preferences. */
   requestProvider: RequestProviderPrivacy | undefined;
-  promptInfo: PromptInfo;
 };
 
 type UsageEndpointUpstreamBodyInput<Body> = {
@@ -335,7 +333,6 @@ export async function handleUsageEndpointRequest<Body>(
     provider: provider.type,
     requested_model: requestedModelLowerCased,
     is_free: isFree,
-    promptInfo: parsed.promptInfo,
     isStreaming: false,
     user_byok: !!userByok,
     has_tools: false,

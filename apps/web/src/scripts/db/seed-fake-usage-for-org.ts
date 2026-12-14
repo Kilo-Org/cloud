@@ -67,8 +67,6 @@ function generateRandomUsage(
   // In production, processUsage.ts uses CTEs to populate the lookup tables
   const metadata: typeof microdollar_usage_metadata.$inferInsert = {
     id,
-    system_prompt_length: randomInt(100, 1000),
-    max_tokens: randomInt(1000, 4000),
   };
 
   return { core, metadata };

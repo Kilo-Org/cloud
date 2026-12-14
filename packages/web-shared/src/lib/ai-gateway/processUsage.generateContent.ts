@@ -267,7 +267,6 @@ export function extractGenerateContentSystemPromptText(
 export function extractGenerateContentPromptInfo(body: GatewayGenerateContentRequest): PromptInfo {
   const systemPrompt = extractGenerateContentSystemPromptText(body);
   return {
-    system_prompt_length: systemPrompt.length,
     system_prompt_kind: classifySystemPrompt(systemPrompt),
   };
 }

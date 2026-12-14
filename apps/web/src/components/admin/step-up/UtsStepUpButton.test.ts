@@ -1,4 +1,4 @@
-import { describe, expect, it, jest } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 
 jest.mock('next/navigation', () => ({ usePathname: () => '/admin' }));
 jest.mock('@tanstack/react-query', () => ({ useQuery: () => ({}) }));
@@ -9,7 +9,7 @@ jest.mock('./StepUpSignInAgainButton', () => ({
 }));
 
 import { isUtsStepUpAdminPath } from './admin-return-path';
-import { buildUtsPasskeyStepUpUrl } from './UtsStepUpButton';
+import { buildUtsPasskeyStepUpUrl, currentAdminReturnPath } from './UtsStepUpButton';
 
 const ISSUER = 'https://uts.kiloapps.io';
 
@@ -82,6 +82,29 @@ describe('isUtsStepUpAdminPath', () => {
       String.raw`/admin/secrets\evil`,
     ]) {
       expect(isUtsStepUpAdminPath(path)).toBe(false);
+    }
+  });
+});
+
+describe('currentAdminReturnPath', () => {
+  const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+
+  afterEach(() => {
+    if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+    else Reflect.deleteProperty(globalThis, 'window');
+  });
+
+  it('keeps the validated pathname when only the query string is rejected', () => {
+    for (const search of [
+      '?email=alice@example.com',
+      '?source=https://example.test',
+      `?pad=${'a'.repeat(2100)}`,
+    ]) {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: { location: { pathname: '/admin/secrets', search } },
+      });
+      expect(currentAdminReturnPath()).toBe('/admin/secrets');
     }
   });
 });

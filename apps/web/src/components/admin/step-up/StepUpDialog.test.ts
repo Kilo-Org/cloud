@@ -45,6 +45,7 @@ jest.mock('./StepUpSignInAgainButton', () => ({
       },
       'Sign out and sign in again'
     ),
+  resolveStepUpCallbackPath: () => '/admin',
 }));
 jest.mock('@/components/ui/dialog', () => {
   const Context = React.createContext<{ open: boolean } | null>(null);
@@ -519,6 +520,29 @@ describe('StepUpDialog', () => {
 
     expect(assign).toHaveBeenCalledWith(
       `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fsecrets%3Ftab%3Dproduction&session_id=${sessionId}`
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('still redirects to UTS on UTS-backed pages when the query fails return-path sanitization', async () => {
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    mockStatus.utsStepUp = { issuer: 'https://uts.kiloapps.io', sessionId };
+    mount({ code: 'MFA_REQUIRED', actionClass: 'platform_read' });
+    const assign = jest.fn();
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: {
+        pathname: '/admin/read-proxy',
+        search: '?source=https://example.test&email=alice@example.com',
+        assign,
+      },
+    });
+
+    act(() => button('Verify with passkey')?.click());
+    await flush();
+
+    expect(assign).toHaveBeenCalledWith(
+      `https://uts.kiloapps.io/signin/passkey/step-up?return_to=%2Fadmin%2Fread-proxy&session_id=${sessionId}`
     );
     expect(mockFetch).not.toHaveBeenCalled();
   });

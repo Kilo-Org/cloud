@@ -206,13 +206,18 @@ export function StepUpCeremonyContent({
   async function runCeremony(options?: { preferUts?: boolean }) {
     if (isRunning) return;
     if (utsStepUp !== null) {
-      const returnPath = currentAdminReturnPath();
-      if (options?.preferUts || isUtsStepUpAdminPath(returnPath)) {
+      const currentPathname =
+        typeof window !== 'undefined' ? (window.location?.pathname ?? '') : '';
+      if (options?.preferUts || isUtsStepUpAdminPath(currentPathname)) {
         setIsRunning(true);
         setError(null);
         try {
           navigateToUtsStepUp(
-            buildUtsPasskeyStepUpUrl(utsStepUp.issuer, returnPath, utsStepUp.sessionId)
+            buildUtsPasskeyStepUpUrl(
+              utsStepUp.issuer,
+              currentAdminReturnPath(),
+              utsStepUp.sessionId
+            )
           );
         } catch {
           setIsRunning(false);

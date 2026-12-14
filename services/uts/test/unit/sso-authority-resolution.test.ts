@@ -199,12 +199,14 @@ describe('stsSignInOrgAdmission', () => {
   const ctx = { waitUntil: () => undefined };
   const stsBinding = {
     mintTokens: vi.fn(async () => ({
-      ok: true as const,
+      status: 'ok' as const,
       tokens: [
         {
+          status: 'issued' as const,
           audience: 'web',
           scope: 'web:uts-orgs.list',
           token: 'sts-test-token',
+          jti: 'test-mint-id',
           expiresAt: Math.floor(Date.now() / 1000) + 300,
         },
       ],

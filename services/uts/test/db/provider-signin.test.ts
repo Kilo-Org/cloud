@@ -1569,13 +1569,9 @@ describe('WorkOS SSO', () => {
     admission = 'pending_workos_invite';
     const admitted = await runAttempt();
     expect(admitted.result).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
-    const audit = await owner.query<{ payload: { attributes?: { restorationInvite?: boolean } } }>(
-      `SELECT payload FROM uts.audit_events
-       WHERE type = 'ai.kilo.uts.session.created' AND actor_id = $1
-       ORDER BY seq DESC LIMIT 1`,
-      [accountId]
-    );
-    expect(audit.rows[0]?.payload.attributes?.restorationInvite).toBe(true);
+    const rows = await auditRows(accountId);
+    const created = rows.find(row => row.type === 'ai.kilo.uts.session.created');
+    expect(created?.event.data.attributes).toMatchObject({ restorationInvite: true });
   });
 
 

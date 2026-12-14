@@ -144,6 +144,8 @@ jobs:
     uses: ./.github/workflows/check-vercel-firewall-rules.yml
     with:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      environment: production-vercel-decision
+      policy_id: ${{ vars.VERCEL_FIREWALL_OIDC_POLICY_ID }}
 
   # One Vercel CLI per run, installed without id-token as soon as the gate
   # opens, for both stage and both promote calls below.

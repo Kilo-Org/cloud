@@ -7,38 +7,54 @@ on:
         description: 'Commit SHA whose firewall rule manifest must be verified against live Vercel Firewall config'
         required: true
         type: string
+      environment:
+        description: 'GitHub environment bound to the read-only Vercel Firewall OIDC policy'
+        required: false
+        type: string
+        default: production-vercel-decision
+      policy_id:
+        description: 'Vercel OIDC policy ID (pol_...) with read-only Firewall access on kilocode-app and kilocode-ai-gateway'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 # Isolated read-only gate matching decide-vercel-apps.yml:
-# - Executes `scripts/vercel-firewall-rules.mjs` from the trusted workflow ref.
+# - Executes `scripts/vercel-firewall-rules.mjs` from trusted `main`, never from a PR branch.
 # - Reads `packages/web-shared/src/lib/vercel-firewall-rules.json` from `source_sha`
 #   as data only (never installs packages or executes candidate code).
 # - Exchanges a short-lived read-only Vercel OIDC token and fails closed if any
 #   manifest rule is missing, inactive, miskeyed, or outside its threshold bounds.
 jobs:
   verify:
-    # Guard: privileged workflow — only the canonical repo on main may run it.
-    if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main' && inputs.source_sha != ''
+    # Guard: privileged workflow — only canonical Kilo-Org/cloud refs (never forks).
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      inputs.source_sha != '' &&
+      inputs.policy_id != '' &&
+      (
+        github.ref == 'refs/heads/main' ||
+        github.event_name == 'merge_group' ||
+        github.event.pull_request.head.repo.full_name == 'Kilo-Org/cloud'
+      )
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 8
     environment:
-      name: production-vercel-decision
+      name: ${{ inputs.environment }}
       deployment: false
     permissions:
       contents: read
       id-token: write
 
     steps:
-      - name: Checkout trusted workflow code
+      - name: Checkout trusted main verifier
         uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
         env:
           BLACKSMITH_VM_ID: ''
         with:
-          fetch-depth: 0
-          filter: blob:none
-          ref: ${{ github.sha }}
+          ref: main
+          fetch-depth: 1
           persist-credentials: false
 
       - name: Setup Node.js
@@ -50,6 +66,8 @@ jobs:
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$SOURCE_SHA"
           git show "${SOURCE_SHA}:packages/web-shared/src/lib/vercel-firewall-rules.json" \
             > "${RUNNER_TEMP}/vercel-firewall-rules.json"
 
@@ -57,9 +75,7 @@ jobs:
         id: vercel_oidc
         uses: ./.github/actions/vercel-oidc-token
         with:
-          # Dedicated read-only Vercel OIDC policy pinned to check-vercel-firewall-rules.yml
-          # with Firewall read access on kilocode-app and kilocode-ai-gateway.
-          policy-id: ${{ vars.VERCEL_FIREWALL_OIDC_POLICY_ID }}
+          policy-id: ${{ inputs.policy_id }}
 
       - name: Verify live Vercel Firewall rules for kilocode-app and kilocode-ai-gateway
         env:

@@ -846,7 +846,7 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   }
 });
 
-it('replays a historical SSO receipt without the role, and a role-free receipt with it', async () => {
+it('replays a historical SSO receipt after promotion in either wire format', async () => {
   const org = randomUUID();
   const domain = `${org}.example.test`;
   const externalOrg = `org_${randomUUID()}`;
@@ -876,7 +876,8 @@ it('replays a historical SSO receipt without the role, and a role-free receipt w
     sso_authority: ids,
     verified_identities: [identity],
   };
-  const legacy = { ...roleFree, sso_authority: { ...ids, role: 'billing_manager' } };
+  const legacy = { ...roleFree, sso_authority: { ...ids, role: 'member' } };
+  const promoted = { ...roleFree, sso_authority: { ...ids, role: 'admin' } };
   const parsed = (body: object) => WebMirrorImportRequestSchema.parse(body);
 
   expect(await write(parsed(legacy))).toMatchObject({ outcome: 'imported' });
@@ -892,6 +893,7 @@ it('replays a historical SSO receipt without the role, and a role-free receipt w
       ])
     )
     .digest();
+  expect(await write(parsed(promoted))).toMatchObject({ outcome: 'already_imported' });
   expect(await write(parsed(roleFree))).toMatchObject({ outcome: 'already_imported' });
   expect(
     (
@@ -903,7 +905,10 @@ it('replays a historical SSO receipt without the role, and a role-free receipt w
   expect(await write(parsed(legacy))).toMatchObject({ outcome: 'already_imported' });
   expect(
     await write(
-      parsed({ ...roleFree, sso_authority: { ...ids, workos_organization_id: 'org_changed' } })
+      parsed({
+        ...promoted,
+        sso_authority: { ...promoted.sso_authority, workos_organization_id: 'org_changed' },
+      })
     )
   ).toEqual({ outcome: 'refused', error: 'mirror_conflict' });
 
@@ -911,7 +916,7 @@ it('replays a historical SSO receipt without the role, and a role-free receipt w
   expect(await write(parsed({ ...roleFree, source_version: nextVersion }))).toMatchObject({
     outcome: 'imported',
   });
-  expect(await write(parsed({ ...legacy, source_version: nextVersion }))).toMatchObject({
+  expect(await write(parsed({ ...promoted, source_version: nextVersion }))).toMatchObject({
     outcome: 'already_imported',
   });
   expect(await write(parsed(legacy))).toEqual({ outcome: 'refused', error: 'stale' });

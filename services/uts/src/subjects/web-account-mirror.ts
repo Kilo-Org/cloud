@@ -133,9 +133,14 @@ function snapshotHash(request: WebMirrorImportRequest, previousHash?: Buffer): B
   }
   const roleFree = hashOf(ids);
   if (matches(roleFree)) return roleFree;
-  // A role-free replay cannot name the role in a historical receipt. Match only hashes that
-  // differ by that one field, never a different authority, status, mailbox, method, or passkey.
-  if (role === undefined && OrgRoleSchema.options.some(role => matches(hashOf({ ...ids, role }))))
+  // A role change does not advance the credential revision. Only the role can differ from the
+  // historical receipt, regardless of which wire format the retry uses.
+  if (
+    previousHash !== undefined &&
+    OrgRoleSchema.options.some(
+      candidate => candidate !== role && previousHash.equals(hashOf({ ...ids, role: candidate }))
+    )
+  )
     return previousHash;
   return undefined;
 }

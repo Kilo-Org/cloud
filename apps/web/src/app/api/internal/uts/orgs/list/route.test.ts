@@ -745,7 +745,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
 
     const explicit = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      explicitHeaders
+      explicitHeaders,
+      false
     );
     expect(explicit.status).toBe(200);
     expect(explicit.headers.get('x-uts-pending-workos-invite')).toBeNull();
@@ -760,7 +761,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     // A reader that never negotiated keeps the legacy body exactly: no verdict field.
     const legacy = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      { 'x-uts-orgs-purpose': 'signin' }
+      { 'x-uts-orgs-purpose': 'signin' },
+      false
     );
     expect(await legacy.json()).toEqual({
       outcome: 'ok',
@@ -783,7 +785,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
 
     const explicit = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      explicitHeaders
+      explicitHeaders,
+      false
     );
     expect(explicit.headers.get('x-uts-pending-workos-invite')).toBeNull();
     expect(await explicit.json()).toEqual({
@@ -794,7 +797,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
 
     const legacy = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      { 'x-uts-orgs-purpose': 'signin' }
+      { 'x-uts-orgs-purpose': 'signin' },
+      false
     );
     expect(legacy.headers.get('x-uts-pending-workos-invite')).toBe('1');
     expect(await legacy.json()).toEqual({ outcome: 'ok', organizations: [] });
@@ -815,7 +819,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     for (const organizationId of [staleOrg, bareOrg]) {
       const denied = await call(
         { appUserId: userId, appOrganizationId: organizationId },
-        explicitHeaders
+        explicitHeaders,
+        false
       );
       expect(denied.headers.get('x-uts-pending-workos-invite')).toBeNull();
       expect(await denied.json()).toEqual({

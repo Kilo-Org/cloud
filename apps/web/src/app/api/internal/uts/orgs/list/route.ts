@@ -128,7 +128,9 @@ async function listOrganizations(
 
       const signInAdmission =
         normalizedOrgId !== undefined &&
-        [...memberships.values()].some(membership => membership.id.toLowerCase() === normalizedOrgId)
+        [...memberships.values()].some(
+          membership => membership.id.toLowerCase() === normalizedOrgId
+        )
           ? 'member'
           : 'denied';
       const list = [...memberships.values()].sort(byNameAndId);

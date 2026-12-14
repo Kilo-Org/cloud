@@ -216,6 +216,13 @@ export async function verifyDoRpcAuth(
   const { className, method, objectIdentity, auth } = input;
   // Secrets are read BEFORE any legacy decision, so provisioning a key (and `enforce` mode)
   // actually enforces authentication for omitted tokens.
+  let authMode: DoRpcAuthMode;
+  try {
+    authMode = doRpcAuthMode(env);
+  } catch {
+    logAuth('unavailable', className, method, 'auth_mode_invalid');
+    return { mode: 'unavailable' };
+  }
   let secrets: DoRpcHmacSecrets;
   try {
     secrets = await readSecretsBounded(env);
@@ -240,7 +247,7 @@ export async function verifyDoRpcAuth(
       logAuth('legacy', className, method, 'secret_missing');
       return { mode: 'legacy', reason: 'secret_missing' };
     }
-    if (doRpcAuthMode(env) === 'enforce') {
+    if (authMode === 'enforce') {
       logAuth('refused', className, method, 'absent_enforced');
       return { mode: 'refused' };
     }

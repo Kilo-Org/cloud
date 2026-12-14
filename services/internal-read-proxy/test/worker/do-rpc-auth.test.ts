@@ -402,10 +402,13 @@ describe('verifyDoRpcAuth / signDoRpcCall units', () => {
     expect(Date.now() - started).toBeLessThan(1_500);
   });
 
-  it('fails closed on an unknown IRP_DO_RPC_AUTH_MODE value instead of silently falling back to dual-accept', () => {
+  it('fails closed on an unknown IRP_DO_RPC_AUTH_MODE value instead of silently falling back to dual-accept', async () => {
     expect(() => doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'enforced' })).toThrow();
     expect(() => doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'Enforce' })).toThrow();
     expect(doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: undefined })).toBe('dual-accept');
     expect(doRpcAuthMode({ ...keylessEnv, IRP_DO_RPC_AUTH_MODE: 'enforce' })).toBe('enforce');
+    await expect(
+      verifyDoRpcAuth({ ...keyedEnv, IRP_DO_RPC_AUTH_MODE: 'enforced' }, input)
+    ).resolves.toEqual({ mode: 'unavailable' });
   });
 });

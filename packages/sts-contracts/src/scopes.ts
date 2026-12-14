@@ -362,6 +362,48 @@ export const STS_CODE_REVIEW_CANCEL = stsScope('code-review', 'review.cancel');
 /** The web app retries a review from fresh at the Code Review Worker. Only the `web` workload may send it. */
 export const STS_CODE_REVIEW_RETRY_FRESH = stsScope('code-review', 'review.retry-fresh');
 
+/** Gmail Push reads instance status at KiloClaw's platform API. */
+export const STS_KILOCLAW_PLATFORM_STATUS_READ = stsScope('kiloclaw', 'platform.status.read');
+
+/** Gmail Push reads the instance gateway token at KiloClaw's platform API. Only `cloudflare-gmail-push` may send it. */
+export const STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ = stsScope(
+  'kiloclaw',
+  'platform.gateway-token.read'
+);
+
+/** Gmail Push records a Gmail history id at KiloClaw's platform API. Only `cloudflare-gmail-push` may send it. */
+export const STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE = stsScope(
+  'kiloclaw',
+  'platform.gmail-history.write'
+);
+
+/** Gmail Push reads the Gmail OIDC email of a user at KiloClaw's platform API. */
+export const STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ = stsScope(
+  'kiloclaw',
+  'platform.gmail-oidc.read'
+);
+
+/** KiloClaw Inbound Email delivers one inbound email at KiloClaw's platform API. */
+export const STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER = stsScope(
+  'kiloclaw',
+  'platform.inbound-email.deliver'
+);
+
+/** KiloClaw Billing starts, stops and destroys instances at KiloClaw's platform API. */
+export const STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE = stsScope(
+  'kiloclaw',
+  'platform.lifecycle.write'
+);
+
+/**
+ * KiloClaw Billing writes billing side effects at the web app
+ * (`POST /api/internal/kiloclaw/billing-side-effects`). Only `kiloclaw-billing` may send it.
+ */
+export const STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE = stsScope(
+  'web',
+  'kiloclaw.billing-side-effects.write'
+);
+
 /** The web app dispatches a user data export; the user assertion is verified separately. */
 export const STS_USER_DATA_EXPORT_DISPATCH = stsScope('user-data-export', 'internal.dispatch');
 
@@ -949,6 +991,13 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   STS_CODE_REVIEW_RETRY_FRESH,
   STS_USER_DATA_EXPORT_DISPATCH,
   STS_USER_DATA_EXPORT_DOWNLOAD,
+  STS_KILOCLAW_PLATFORM_STATUS_READ,
+  STS_KILOCLAW_PLATFORM_GATEWAY_TOKEN_READ,
+  STS_KILOCLAW_PLATFORM_GMAIL_HISTORY_WRITE,
+  STS_KILOCLAW_PLATFORM_GMAIL_OIDC_READ,
+  STS_KILOCLAW_PLATFORM_INBOUND_EMAIL_DELIVER,
+  STS_KILOCLAW_PLATFORM_LIFECYCLE_WRITE,
+  STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
   ...Object.values(STS_GIT_TOKEN_SERVICE_ROUTES),
   STS_EVENT_SERVICE_DEVICE_SESSIONS_CLOSE,
   STS_SESSION_INGEST_SESSION_ACCESS_INVALIDATE,

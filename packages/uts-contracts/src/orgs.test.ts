@@ -5,6 +5,7 @@ import {
   utsOrganizationDisplayName,
 } from './subjects';
 import {
+  UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
@@ -24,6 +25,7 @@ describe('the organizations list contract', () => {
   it('names the list scope and path UTS calls', () => {
     expect(UTS_ORGS_LIST_SCOPE).toBe('web:uts-orgs.list');
     expect(UTS_ORGS_LIST_PATH).toBe('/api/internal/uts/orgs/list');
+    expect(UTS_AUTHORITY_VERSION_HEADER).toBe('x-uts-authority-version');
   });
 
   it('carries at most five hundred organizations', () => {
@@ -94,6 +96,28 @@ describe('the organizations list contract', () => {
       outcome: 'not_found',
     });
     expect(UtsOrgsListResponseSchema.parse({ outcome: 'retry' })).toEqual({ outcome: 'retry' });
+  });
+
+  it('carries the account authority version on an ok answer and refuses an invalid one', () => {
+    expect(
+      UtsOrgsListResponseSchema.parse({ outcome: 'ok', organizations: [], authority_version: 0 })
+    ).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
+    expect(
+      UtsOrgsListResponseSchema.parse({
+        outcome: 'ok',
+        organizations: [item],
+        authority_version: 1_700_000_000_000,
+      })
+    ).toMatchObject({ authority_version: 1_700_000_000_000 });
+    for (const authority_version of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '7']) {
+      expect(
+        UtsOrgsListResponseSchema.safeParse({ outcome: 'ok', organizations: [], authority_version })
+          .success
+      ).toBe(false);
+    }
+    expect(
+      UtsOrgsListResponseSchema.safeParse({ outcome: 'not_found', authority_version: 0 }).success
+    ).toBe(false);
   });
 
   it('refuses an unknown outcome and a list over the limit', () => {

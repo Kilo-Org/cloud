@@ -1,7 +1,12 @@
 import { STS_WEB_UTS_ORGS_LIST } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_SIGNIN_ADMISSIONS_SETTLED, type UtsSignInAdmission } from './signin-admission';
-import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
+import {
+  OrgRoleSchema,
+  SourceVersionSchema,
+  SsoEnforcementSchema,
+  UtsOrganizationNameSchema,
+} from './subjects';
 
 /**
  * The organizations a Web account may act in, read live by Web for UTS (Option 1). A third-party
@@ -11,6 +16,15 @@ import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from '
 
 export const UTS_ORGS_LIST_SCOPE = STS_WEB_UTS_ORGS_LIST.scope;
 export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
+
+/**
+ * The zero-downtime opt-in for the authority-version fields on the `ok` answers of the orgs-list
+ * and SSO-resolve reads: a caller that understands `authority_version` (orgs list) and
+ * `organization_authority_version` (SSO resolve) sends this header with value `1`, and only then
+ * does Web emit the field. Without it the answer is the exact legacy shape, so an un-updated or
+ * rolled-back `strictObject` UTS Worker never rejects Web during a Vercel-before-Workers rollout.
+ */
+export const UTS_AUTHORITY_VERSION_HEADER = 'x-uts-authority-version';
 
 /** The most organizations one answer carries; a picker beyond this lists the first names. */
 export const UTS_ORGS_LIST_MAX = 500;
@@ -42,8 +56,13 @@ export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;
 
 /**
  * The answer. `ok` carries the sorted list, which is empty for an account in no organization.
- * `not_found` is an account that does not exist or is blocked, which is never an error. `retry`
- * means the live read failed and the same question may succeed later.
+ * Its `authority_version` is present only when the caller opted in with
+ * {@link UTS_AUTHORITY_VERSION_HEADER}: it is the account's user-stream authority version read in
+ * the same snapshot as the memberships (`0` when the account has no version row), so UTS can
+ * fence a cached copy of this answer against a later membership write. Without the opt-in the
+ * field is omitted entirely and the answer keeps its legacy shape. `not_found` is an account that
+ * does not exist or is blocked, which is never an error. `retry` means the live read failed and
+ * the same question may succeed later.
  *
  * `signInAdmission` is the explicit sign-in verdict for the one organization the request named.
  * It is present only on a sign-in read whose reader negotiated the explicit contract (see
@@ -56,6 +75,7 @@ export const UtsOrgsListResponseSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('ok'),
     organizations: z.array(UtsOrgsListItemSchema).max(UTS_ORGS_LIST_MAX),
+    authority_version: SourceVersionSchema.optional(),
     signInAdmission: z.enum(UTS_SIGNIN_ADMISSIONS_SETTLED).optional(),
   }),
   z.strictObject({

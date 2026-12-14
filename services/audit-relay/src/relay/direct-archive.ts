@@ -1,4 +1,4 @@
-import { noteAxiomAcked } from '../dos/RegistryDO';
+import { AckConflictError, noteAxiomAcked } from '../dos/RegistryDO';
 import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import type { Env } from '../env';
@@ -110,10 +110,13 @@ export function describeDirectBatchKey(stream: string, key: string): DirectBatch
 export async function writeDirectBatch(
   bucket: ArchiveBucket,
   batch: AuditBatch
-): Promise<'written' | 'existing'> {
+): Promise<{ archive: 'written' | 'existing'; key: string; digest: string }> {
   const canonical = canonicalJson(batch);
-  const key = await keyForCanonicalBatch(batch.stream, batch, canonical);
-  return putImmutable(bucket, key, await gzipText(canonical), 'application/gzip');
+  const { fromSeq, toSeq } = rangeOf(batch);
+  const digest = await sha256Hex(canonical);
+  const key = `${directBatchPrefix(batch.stream)}${padded(fromSeq)}-${padded(toSeq)}-${digest}.gz`;
+  const archive = await putImmutable(bucket, key, await gzipText(canonical), 'application/gzip');
+  return { archive, key, digest };
 }
 
 /**
@@ -130,12 +133,27 @@ export async function deliverBatch(
   batch: AuditBatch
 ): Promise<{ archive: 'written' | 'existing'; r2Ms: number; axiomMs: number }> {
   const started = Date.now();
-  const archive = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
+  const { archive, key, digest } = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
   const archivedAt = Date.now();
   await deliverAxiom(env, batch);
   try {
-    await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq);
+    await noteAxiomAcked(env, batch.stream, batch.fromSeq, batch.toSeq, {
+      digest,
+      key,
+      ackedAt: Date.now(),
+    });
   } catch (error) {
+    if (
+      error instanceof AckConflictError ||
+      errorName(error) === 'AckConflictError' ||
+      (error instanceof Error && error.message.startsWith('axiom ack conflict'))
+    ) {
+      // This range was already acked with different content. The queue quarantines this
+      // delivery as an ack conflict; retrying can never reconcile two digests for one range.
+      throw error instanceof AckConflictError
+        ? error
+        : new AckConflictError(batch.stream, batch.fromSeq, batch.toSeq);
+    }
     // The batch is in R2 and Axiom, but its ack receipt is not durable: retry the whole
     // delivery (both sinks are idempotent) rather than settle with a lost receipt.
     throw new AxiomDeliveryError('unavailable', `ack note: ${errorName(error)}`);

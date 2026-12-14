@@ -1,7 +1,10 @@
 import { creditManagerProcedure } from '@/lib/trpc/admin-procedures';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  advanceOrganizationAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
 import { resolvePaidCreditPolicy } from '@kilocode/web-shared/lib/paidCreditPolicy';
 import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.server';
@@ -476,6 +479,10 @@ export const organizationAdminRouter = createTRPCRouter({
                 : { parent_organization_id: null, anthropic_user_profile_id: null }
             )
             .where(eq(organizations.id, input.organizationId));
+          // The move changes the effective SSO policy of the moved organization and of the
+          // families it leaves and joins, so every candidate's authority version advances here.
+          for (const id of candidateOrganizationIds)
+            await advanceOrganizationAuthorityVersion(tx, id);
           if (currentParentId !== input.parentOrganizationId) {
             await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(
               input.organizationId,

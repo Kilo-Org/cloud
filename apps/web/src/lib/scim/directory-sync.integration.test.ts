@@ -30,6 +30,7 @@ import {
   markOrganizationAsDeleted,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
+import { advanceOrganizationAuthorityVersion } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -1046,13 +1047,21 @@ describe('upsertDirectorySubOrganization', () => {
     process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
     try {
       // A version row a previous release wrote for the retired organization stream. Nothing
-      // reads it now, so it must not refuse the rebind.
-      await db.insert(uts_web_authority_versions).values({
-        stream: 'organization',
-        subject: rootId,
-        source_version: 1,
-        hold_required: true,
-      });
+      // reads it now, so it must not refuse the rebind. Seeding the root above already
+      // advanced this row (the directory upsert bumps the organization stream), so the
+      // fixture upserts on the `(stream, subject)` key instead of a bare insert.
+      await db
+        .insert(uts_web_authority_versions)
+        .values({
+          stream: 'organization',
+          subject: rootId,
+          source_version: 1,
+          hold_required: true,
+        })
+        .onConflictDoUpdate({
+          target: [uts_web_authority_versions.stream, uts_web_authority_versions.subject],
+          set: { source_version: 1, hold_required: true },
+        });
       const response = await putSubOrganization(
         directoryRequest({
           directoryId,
@@ -1070,6 +1079,119 @@ describe('upsertDirectorySubOrganization', () => {
       await db
         .delete(uts_web_authority_versions)
         .where(eq(uts_web_authority_versions.subject, rootId));
+    }
+  });
+
+  test('advanceOrganizationAuthorityVersion canonicalizes onto one lowercase row', async () => {
+    const canonical = 'abcdef01-2345-4678-9abc-def012345678';
+    try {
+      const first = await db.transaction(tx =>
+        advanceOrganizationAuthorityVersion(tx, `  ${canonical.toUpperCase()}  `)
+      );
+      const second = await db.transaction(tx => advanceOrganizationAuthorityVersion(tx, canonical));
+      // One row: the second advance bumps the row the padded uppercase advance created.
+      expect(second).toBeGreaterThan(first);
+      const rows = await db
+        .select({ subject: uts_web_authority_versions.subject })
+        .from(uts_web_authority_versions)
+        .where(
+          and(
+            eq(uts_web_authority_versions.stream, 'organization'),
+            eq(uts_web_authority_versions.subject, canonical)
+          )
+        );
+      expect(rows).toEqual([{ subject: canonical }]);
+      const upperRows = await db
+        .select({ subject: uts_web_authority_versions.subject })
+        .from(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, canonical.toUpperCase()));
+      expect(upperRows).toEqual([]);
+      await expect(
+        db.transaction(tx => advanceOrganizationAuthorityVersion(tx, '   '))
+      ).rejects.toThrow();
+      await expect(
+        db.transaction(tx => advanceOrganizationAuthorityVersion(tx, 'not-a-uuid'))
+      ).rejects.toThrow();
+    } finally {
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, canonical));
+    }
+  });
+
+  test('rebinding to a new directory root advances the locked hierarchy versions', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`Rebound Child ${suffix}`, parentId);
+    trackOrganization(child.id);
+    const newRootId = trackOrganization(randomUUID());
+    const newDirectoryId = `directory_root_${suffix}`;
+    await db.insert(organizations).values({
+      id: newRootId,
+      name: `New Root ${suffix}`,
+      require_seats: false,
+      directory_id: newDirectoryId,
+    });
+    const seededVersions = [
+      [parentId, 111_000],
+      [child.id, 222_000],
+      [newRootId, 333_000],
+    ] as const;
+    try {
+      for (const [subject, source_version] of seededVersions) {
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'organization', subject, source_version })
+          .onConflictDoUpdate({
+            target: [uts_web_authority_versions.stream, uts_web_authority_versions.subject],
+            set: { source_version },
+          });
+      }
+
+      await expect(
+        bindDirectorySubOrganization({
+          organizationId: child.id,
+          directoryId: newDirectoryId,
+          directoryGroupId,
+          directoryIdpId,
+          expectedParentOrganizationId: parentId,
+        })
+      ).resolves.toEqual({
+        updated: true,
+        leftFamily: { organizationId: child.id, previousRootOrganizationId: parentId },
+      });
+
+      const [moved] = await db
+        .select({ parent_organization_id: organizations.parent_organization_id })
+        .from(organizations)
+        .where(eq(organizations.id, child.id));
+      expect(moved.parent_organization_id).toBe(newRootId);
+
+      const rows = await db
+        .select({
+          subject: uts_web_authority_versions.subject,
+          source_version: uts_web_authority_versions.source_version,
+        })
+        .from(uts_web_authority_versions)
+        .where(
+          and(
+            eq(uts_web_authority_versions.stream, 'organization'),
+            inArray(
+              uts_web_authority_versions.subject,
+              seededVersions.map(([subject]) => subject)
+            )
+          )
+        );
+      const bySubject = new Map(rows.map(row => [row.subject, row.source_version]));
+      for (const [subject, source_version] of seededVersions) {
+        expect(bySubject.get(subject)).toBeGreaterThan(source_version);
+      }
+    } finally {
+      await db.delete(uts_web_authority_versions).where(
+        inArray(
+          uts_web_authority_versions.subject,
+          seededVersions.map(([subject]) => subject)
+        )
+      );
     }
   });
 

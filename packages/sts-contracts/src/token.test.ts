@@ -274,6 +274,7 @@ describe('STS scope registry', () => {
           'web:pages-auth.exchange',
           'web:pages-auth.organization-members.read',
           'web:internal-read-proxy.eligibility.read',
+          'web:kiloclaw.billing-side-effects.write',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
@@ -446,6 +447,16 @@ describe('STS scope registry', () => {
           'internal-read-proxy:tokens.manage',
           'internal-read-proxy:subjects.revoke',
           'internal-read-proxy:sentry.read',
+        ],
+      },
+      kiloclaw: {
+        scopes: [
+          'kiloclaw:platform.status.read',
+          'kiloclaw:platform.gateway-token.read',
+          'kiloclaw:platform.gmail-history.write',
+          'kiloclaw:platform.gmail-oidc.read',
+          'kiloclaw:platform.inbound-email.deliver',
+          'kiloclaw:platform.lifecycle.write',
         ],
       },
     });

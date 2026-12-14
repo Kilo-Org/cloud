@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { inArray } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_invitations,
@@ -7,11 +7,17 @@ import {
   organization_memberships,
   organization_sso_domains,
   organizations,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { UTS_ORGS_LIST_MAX, UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_AUTHORITY_VERSION_HEADER,
+  UTS_ORGS_LIST_MAX,
+  UtsOrgsListResponseSchema,
+} from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
+import type { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
@@ -26,9 +32,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => {
   };
 });
 
-type MembershipLoader = {
-  loadEffectiveMembershipNames: (userId: string, organizationId?: string) => Promise<unknown[]>;
-};
+type MembershipLoader = { loadEffectiveMembershipNames: typeof loadEffectiveMembershipNames };
 
 const userIds: string[] = [];
 const organizationIds: string[] = [];
@@ -37,16 +41,25 @@ const development = {
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
-const call = (body: object, extraHeaders?: Record<string, string>) =>
+// Calls opt in to the authority-version field by default; pass `false` to send the exact
+// legacy request an un-updated UTS Worker sends (no `x-uts-authority-version` header).
+const call = (
+  body: object,
+  extraHeaders?: Record<string, string>,
+  includeAuthorityVersion = true
+) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/orgs/list', {
       method: 'POST',
-      headers: extraHeaders,
+      headers: {
+        ...(includeAuthorityVersion ? { [UTS_AUTHORITY_VERSION_HEADER]: '1' } : {}),
+        ...extraHeaders,
+      },
       body: JSON.stringify(body),
     })
   );
-const callJson = async (body: object) => {
-  const response = await call(body);
+const callJson = async (body: object, includeAuthorityVersion = true) => {
+  const response = await call(body, undefined, includeAuthorityVersion);
   return {
     status: response.status,
     cache: response.headers.get('cache-control'),
@@ -62,13 +75,21 @@ beforeEach(() => {
   );
   mockEffectiveMemberships
     .mockReset()
-    .mockImplementation((userId: string, organizationId?: string) =>
-      actual.loadEffectiveMembershipNames(userId, organizationId)
+    .mockImplementation((...args: Parameters<typeof actual.loadEffectiveMembershipNames>) =>
+      actual.loadEffectiveMembershipNames(...args)
     );
 });
 
 afterEach(async () => {
   if (userIds.length > 0) {
+    await db
+      .delete(uts_web_authority_versions)
+      .where(
+        and(
+          eq(uts_web_authority_versions.stream, 'user'),
+          inArray(uts_web_authority_versions.subject, userIds)
+        )
+      );
     await db
       .delete(organization_memberships)
       .where(inArray(organization_memberships.kilo_user_id, userIds));
@@ -139,6 +160,78 @@ async function seedMembership(
 }
 
 describe('the organizations list answer', () => {
+  it('carries the exact stored user authority version, and 0 when no version row exists', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Versioned' });
+    await seedMembership(organizationId, userId, 'member');
+
+    const before = await callJson({ appUserId: userId });
+    expect(UtsOrgsListResponseSchema.parse(before.body)).toMatchObject({
+      outcome: 'ok',
+      authority_version: 0,
+    });
+
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 987_654_321,
+    });
+
+    const after = await callJson({ appUserId: userId });
+    expect(UtsOrgsListResponseSchema.parse(after.body)).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: organizationId, name: 'Versioned', role: 'member', ssoEnforcement: 'off' },
+      ],
+      authority_version: 987_654_321,
+    });
+  });
+
+  it('omits authority_version without the opt-in header, even when a version row exists', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Legacy' });
+    await seedMembership(organizationId, userId, 'member');
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 987_654_321,
+    });
+
+    const { body } = await callJson({ appUserId: userId }, false);
+
+    expect(UtsOrgsListResponseSchema.parse(body)).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: organizationId, name: 'Legacy', role: 'member', ssoEnforcement: 'off' },
+      ],
+    });
+    expect(body).not.toHaveProperty('authority_version');
+  });
+
+  it('carries a seeded version on an empty list only when opted in', async () => {
+    const userId = await seedUser();
+
+    const before = await callJson({ appUserId: userId });
+    expect(before.body).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
+
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 555_000_111,
+    });
+
+    const after = await callJson({ appUserId: userId });
+    expect(UtsOrgsListResponseSchema.parse(after.body)).toEqual({
+      outcome: 'ok',
+      organizations: [],
+      authority_version: 555_000_111,
+    });
+
+    const legacy = await callJson({ appUserId: userId }, false);
+    expect(legacy.body).toEqual({ outcome: 'ok', organizations: [] });
+    expect(legacy.body).not.toHaveProperty('authority_version');
+  });
+
   it('lists a live membership with its name, role and SSO enforcement in name order', async () => {
     const userId = await seedUser();
     const beta = await seedOrganization({ name: 'Beta' });
@@ -157,6 +250,7 @@ describe('the organizations list answer', () => {
           { id: alpha, name: 'Alpha', role: 'owner', ssoEnforcement: 'off' },
           { id: beta, name: 'Beta', role: 'member', ssoEnforcement: 'off' },
         ],
+        authority_version: 0,
       },
     });
   });
@@ -235,6 +329,7 @@ describe('the organizations list answer', () => {
         { id: child, name: 'Child', role: 'billing_manager', ssoEnforcement: 'off' },
         { id: parent, name: 'Parent', role: 'billing_manager', ssoEnforcement: 'off' },
       ],
+      authority_version: 0,
     });
   });
 
@@ -253,6 +348,7 @@ describe('the organizations list answer', () => {
         { id: child, name: 'Child', role: 'owner', ssoEnforcement: 'off' },
         { id: parent, name: 'Parent', role: 'owner', ssoEnforcement: 'off' },
       ],
+      authority_version: 0,
     });
   });
 
@@ -271,6 +367,7 @@ describe('the organizations list answer', () => {
       organizations: [
         { id: organizationId, name: 'Required', role: 'admin', ssoEnforcement: 'required' },
       ],
+      authority_version: 0,
     });
   });
 
@@ -290,6 +387,7 @@ describe('the organizations list answer', () => {
     expect(body).toEqual({
       outcome: 'ok',
       organizations: [{ id: child, name: 'Child', role: 'member', ssoEnforcement: 'required' }],
+      authority_version: 0,
     });
   });
 
@@ -305,6 +403,7 @@ describe('the organizations list answer', () => {
     expect(body).toEqual({
       outcome: 'ok',
       organizations: [{ id: live, name: 'Live', role: 'member', ssoEnforcement: 'off' }],
+      authority_version: 0,
     });
   });
 
@@ -313,7 +412,7 @@ describe('the organizations list answer', () => {
 
     const { body } = await callJson({ appUserId: userId });
 
-    expect(body).toEqual({ outcome: 'ok', organizations: [] });
+    expect(body).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
   });
 });
 
@@ -334,9 +433,10 @@ describe('one named organization', () => {
     expect(UtsOrgsListResponseSchema.parse(body)).toEqual({
       outcome: 'ok',
       organizations: [{ id: named, name: 'a'.repeat(255), role: 'admin', ssoEnforcement: 'off' }],
+      authority_version: 0,
     });
     // The named organization is read by its own key: the capped list is never built for it.
-    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, named);
+    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, named, expect.anything());
   });
 
   it('answers a child organization with the role its live parent confers', async () => {
@@ -350,6 +450,7 @@ describe('one named organization', () => {
     expect(body).toEqual({
       outcome: 'ok',
       organizations: [{ id: child, name: 'Child', role: 'billing_manager', ssoEnforcement: 'off' }],
+      authority_version: 0,
     });
   });
 
@@ -365,6 +466,7 @@ describe('one named organization', () => {
     expect(body).toEqual({
       outcome: 'ok',
       organizations: [{ id: child, name: 'Child', role: 'owner', ssoEnforcement: 'off' }],
+      authority_version: 0,
     });
   });
 
@@ -383,10 +485,12 @@ describe('one named organization', () => {
       organizations: [
         { id: required, name: 'Required', role: 'member', ssoEnforcement: 'required' },
       ],
+      authority_version: 0,
     });
     expect((await callJson({ appUserId: userId, appOrganizationId: off })).body).toEqual({
       outcome: 'ok',
       organizations: [{ id: off, name: 'Off', role: 'admin', ssoEnforcement: 'off' }],
+      authority_version: 0,
     });
   });
 
@@ -406,6 +510,7 @@ describe('one named organization', () => {
     expect(body).toEqual({
       outcome: 'ok',
       organizations: [{ id: child, name: 'Child', role: 'member', ssoEnforcement: 'required' }],
+      authority_version: 0,
     });
   });
 
@@ -417,8 +522,8 @@ describe('one named organization', () => {
 
     const { body } = await callJson({ appUserId: userId, appOrganizationId: elsewhere });
 
-    expect(body).toEqual({ outcome: 'ok', organizations: [] });
-    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, elsewhere);
+    expect(body).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
+    expect(mockEffectiveMemberships).toHaveBeenCalledWith(userId, elsewhere, expect.anything());
   });
 
   it('answers an empty list for a soft-deleted organization', async () => {
@@ -428,7 +533,7 @@ describe('one named organization', () => {
 
     const { body } = await callJson({ appUserId: userId, appOrganizationId: gone });
 
-    expect(body).toEqual({ outcome: 'ok', organizations: [] });
+    expect(body).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
   });
 
   it('answers not_found for an account this app does not hold', async () => {
@@ -545,6 +650,7 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
     expect(UtsOrgsListResponseSchema.parse(await picker.json())).toEqual({
       outcome: 'ok',
       organizations: [],
+      authority_version: 0,
     });
 
     // With x-uts-orgs-purpose: signin, the strict JSON stays unchanged and the header attests the invite.
@@ -557,6 +663,7 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
     expect(UtsOrgsListResponseSchema.parse(await signin.json())).toEqual({
       outcome: 'ok',
       organizations: [],
+      authority_version: 0,
     });
   });
 
@@ -596,7 +703,7 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
     );
     expect(signin.status).toBe(200);
     expect(signin.headers.get('x-uts-pending-workos-invite')).toBeNull();
-    expect(await signin.json()).toEqual({ outcome: 'ok', organizations: [] });
+    expect(await signin.json()).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
   });
 });
 
@@ -638,7 +745,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
 
     const explicit = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      explicitHeaders
+      explicitHeaders,
+      false
     );
     expect(explicit.status).toBe(200);
     expect(explicit.headers.get('x-uts-pending-workos-invite')).toBeNull();
@@ -653,7 +761,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     // A reader that never negotiated keeps the legacy body exactly: no verdict field.
     const legacy = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      { 'x-uts-orgs-purpose': 'signin' }
+      { 'x-uts-orgs-purpose': 'signin' },
+      false
     );
     expect(await legacy.json()).toEqual({
       outcome: 'ok',
@@ -676,7 +785,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
 
     const explicit = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      explicitHeaders
+      explicitHeaders,
+      false
     );
     expect(explicit.headers.get('x-uts-pending-workos-invite')).toBeNull();
     expect(await explicit.json()).toEqual({
@@ -687,7 +797,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
 
     const legacy = await call(
       { appUserId: userId, appOrganizationId: organizationId },
-      { 'x-uts-orgs-purpose': 'signin' }
+      { 'x-uts-orgs-purpose': 'signin' },
+      false
     );
     expect(legacy.headers.get('x-uts-pending-workos-invite')).toBe('1');
     expect(await legacy.json()).toEqual({ outcome: 'ok', organizations: [] });
@@ -708,7 +819,8 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     for (const organizationId of [staleOrg, bareOrg]) {
       const denied = await call(
         { appUserId: userId, appOrganizationId: organizationId },
-        explicitHeaders
+        explicitHeaders,
+        false
       );
       expect(denied.headers.get('x-uts-pending-workos-invite')).toBeNull();
       expect(await denied.json()).toEqual({

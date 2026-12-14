@@ -3,7 +3,10 @@ import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  advanceOrganizationAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 const ORGANIZATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The provider calls run inside the move's transaction, so each one gets a short budget. */
@@ -217,6 +220,10 @@ export async function linkWorkos(organizationId: string, workosOrgId: string) {
       .update(organizations)
       .set({ external_org_id: workosOrgId })
       .where(eq(organizations.id, targetId));
+    // The move changes the SSO authority of every organization it empties and of the target, so
+    // each one's organization authority version advances in this same transaction.
+    for (const id of [...new Set([...clearedIds, targetId])])
+      await advanceOrganizationAuthorityVersion(tx, id);
 
     // Exact equality: an uppercase externalId is repaired to the canonical id.
     if (observed !== targetId)

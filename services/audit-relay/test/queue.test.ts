@@ -4,11 +4,16 @@ import {
   createExecutionContext,
   createMessageBatch,
   getQueueResult,
+  runDurableObjectAlarm,
+  runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import worker from '../src';
 import type { Env } from '../src/env';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
+import { getStreamDOStub } from '../src/dos/StreamDO';
 import { archiveRetryDelaySeconds } from '../src/queue';
 import { deadLetterKey } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
@@ -405,7 +410,7 @@ describe('audit-relay direct hot path', () => {
     expect(counters).toMatchObject({ attempts: 3, written: 1, existing: 2 });
   });
 
-  it('a terminal put failure on the final DLQ attempt drops with its own event; retries stay retryable', async () => {
+  it('a terminal put failure on the final DLQ attempt is held in backup; retries stay retryable', async () => {
     const stream = uniqueStream('terminal-drop');
     const body = await encoded(auditBatch(1, 1, stream));
     const logs = captureLogs();
@@ -422,12 +427,207 @@ describe('audit-relay direct hot path', () => {
     expect(retryable.result.explicitAcks).toEqual([]);
     expect(retryable.result.retryMessages).toHaveLength(1);
     expect(logs.events()).toContain('audit_relay.batch_delivery_failed');
-    expect(logs.events()).not.toContain('audit_relay.batch_delivery_dropped');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
 
     const terminal = await runDelivery('kilo-audit-dlq', [{ body, attempts: 101 }], failing);
     expect(terminal.result.explicitAcks).toEqual([terminal.batch.messages[0].id]);
     expect(terminal.result.retryMessages).toEqual([]);
-    expect(logs.events()).toContain('audit_relay.batch_delivery_dropped');
+    // R2 down at the final attempt no longer drops: the exact bytes are held in the
+    // stream's durable backup, so the ack is of preserved evidence, never a silent loss.
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_dropped');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
+    const held = await runInDurableObject(
+      getStreamDOStub(env, stream),
+      async (_instance, state) => [
+        ...(await state.storage.list<Uint8Array>({ prefix: 'dead_letter_backup:' })).values(),
+      ]
+    );
+    expect(held).toHaveLength(1);
+  });
+
+  it('quarantines a redelivery whose content conflicts with the acked receipt for its range', async () => {
+    const stream = uniqueStream('ack-conflict');
+    const first = auditBatch(1, 2, stream);
+    const second = auditBatch(1, 2, stream);
+    expect(canonicalJson(second)).not.toBe(canonicalJson(first));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+
+    const firstBody = await encoded(first);
+    const firstRun = await runDelivery('kilo-audit', [{ body: firstBody, attempts: 1 }]);
+    expect(firstRun.result.explicitAcks).toHaveLength(1);
+
+    const secondBody = await encoded(second);
+    const secondRun = await runDelivery('kilo-audit', [{ body: secondBody, attempts: 1 }]);
+    // Non-retryable: quarantined as ack_conflict evidence and acked, never retried or folded.
+    expect(secondRun.result.explicitAcks).toEqual([secondRun.batch.messages[0].id]);
+    expect(secondRun.result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_given_up');
+    expect(logs.lines.some(line => line.includes('"reason":"ack_conflict"'))).toBe(true);
+    const message = secondRun.batch.messages[0];
+    expect(await stash(deadLetterKey(null, message.timestamp, message.id))).toEqual(
+      new Uint8Array(secondBody)
+    );
+
+    const registry = getRegistryDOStub(env);
+    const state = await runInDurableObject(registry, async (_instance, doState) => ({
+      ack: await doState.storage.get<{ through: number }>(`axiom_acked:${stream}`),
+      receipt: await doState.storage.get<{ digest: string; key: string }>(
+        `axiom_receipt:${stream}:1:2`
+      ),
+    }));
+    expect(state.ack).toMatchObject({ through: 2 });
+    expect(state.receipt).toEqual({
+      digest: await sha256Hex(canonicalJson(first)),
+      key: await directBatchKey(stream, first),
+      ackedAt: expect.any(Number),
+    });
+  });
+
+  it('final DLQ ack_conflict with the quarantine write down holds the conflicting bytes in StreamDO backup', async () => {
+    const stream = uniqueStream('ack-conflict-final-backup');
+    const first = auditBatch(1, 2, stream);
+    const second = auditBatch(1, 2, stream);
+    expect(canonicalJson(second)).not.toBe(canonicalJson(first));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+
+    const firstRun = await runDelivery('kilo-audit', [{ body: await encoded(first), attempts: 1 }]);
+    expect(firstRun.result.explicitAcks).toHaveLength(1);
+
+    // R2 refuses only the dead-letter writes: the direct write and Axiom still land, so the
+    // delivery reaches the ack-conflict quarantine, whose write then fails on the final attempt.
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async (...args: Parameters<R2Bucket['put']>) => {
+          if (typeof args[0] === 'string' && args[0].startsWith('dead-letter/')) {
+            throw new Error('r2 down');
+          }
+          return env.AUDIT_ARCHIVE.put(...args);
+        },
+      },
+    };
+    const secondBody = await encoded(second);
+    const secondRun = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body: secondBody, attempts: 101 }],
+      failing
+    );
+    // Settled by preservation, never retried past the DLQ limit and never dropped silently.
+    expect(secondRun.result.explicitAcks).toEqual([secondRun.batch.messages[0].id]);
+    expect(secondRun.result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_write_failed');
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
+
+    const heldBytes = await runInDurableObject(
+      getStreamDOStub(env, stream),
+      async (_instance, state) => {
+        const rows = [
+          ...(
+            await state.storage.list<{ bytes: Uint8Array }>({
+              prefix: 'dead_letter_backup:',
+            })
+          ).values(),
+        ];
+        return rows.map(row => row.bytes);
+      }
+    );
+    expect(heldBytes).toEqual([new Uint8Array(secondBody)]);
+  });
+
+  it('final DLQ attempt with R2 down holds exact bytes in StreamDO backup and the alarm flushes them', async () => {
+    const stream = uniqueStream('final-backup');
+    const body = await encoded(auditBatch(1, 1, stream));
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const logs = captureLogs();
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 down');
+        },
+      },
+    };
+
+    const { batch, result } = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body, attempts: 101 }],
+      failing
+    );
+    expect(result.explicitAcks).toEqual([batch.messages[0].id]);
+    expect(result.retryMessages).toEqual([]);
+    expect(sink.posts).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.dead_letter_backup_held');
+    expect(logs.events()).not.toContain('audit_relay.batch_delivery_lost');
+
+    const message = batch.messages[0];
+    const key = deadLetterKey(stream, message.timestamp, message.id);
+    expect(await env.AUDIT_ARCHIVE.get(key)).toBeNull();
+    const stub = getStreamDOStub(env, stream);
+    const heldBytes = await runInDurableObject(stub, async (_instance, state) => {
+      const rows = [
+        ...(
+          await state.storage.list<{ bytes: Uint8Array }>({ prefix: 'dead_letter_backup:' })
+        ).values(),
+      ];
+      return rows.map(row => row.bytes);
+    });
+    expect(heldBytes).toEqual([new Uint8Array(body)]);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const stored = await env.AUDIT_ARCHIVE.get(key);
+    expect(stored).not.toBeNull();
+    expect(new Uint8Array(await stored!.arrayBuffer())).toEqual(new Uint8Array(body));
+    const remaining = await runInDurableObject(stub, async (_instance, state) => [
+      ...(await state.storage.list({ prefix: 'dead_letter_backup:' })).keys(),
+    ]);
+    expect(remaining).toEqual([]);
+  });
+
+  it('final DLQ attempt with a full backup acks as batch_delivery_lost, never silently', async () => {
+    const stream = uniqueStream('final-backup-full');
+    const stub = getStreamDOStub(env, stream);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.put('dead_letter_backup_counters', {
+        rows: 256,
+        bytes: 0,
+        conflicts: 0,
+        unpaged: 0,
+      });
+    });
+    const body = await encoded(auditBatch(1, 1, stream));
+    const logs = captureLogs();
+    const failing: Env = {
+      ...env,
+      AUDIT_ARCHIVE: {
+        ...env.AUDIT_ARCHIVE,
+        put: async () => {
+          throw new Error('r2 down');
+        },
+      },
+    };
+    const { batch, result } = await runDelivery(
+      'kilo-audit-dlq',
+      [{ body, attempts: 101 }],
+      failing
+    );
+    expect(result.explicitAcks).toEqual([batch.messages[0].id]);
+    expect(result.retryMessages).toEqual([]);
+    expect(logs.events()).toContain('audit_relay.batch_delivery_lost');
+    expect(logs.events()).not.toContain('audit_relay.dead_letter_backup_held');
+    const rows = await runInDurableObject(stub, async (_instance, state) => [
+      ...(await state.storage.list({ prefix: 'dead_letter_backup:' })).keys(),
+    ]);
+    expect(rows).toEqual([]);
   });
 
   it('load: 864 shuffled deliveries across 8 streams, duplicates and DLQ redeliveries', async () => {

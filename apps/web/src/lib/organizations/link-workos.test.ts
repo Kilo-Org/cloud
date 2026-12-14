@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import type { PoolClient } from 'pg';
-import { organization_sso_domains, organizations } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import {
+  organization_sso_domains,
+  organizations,
+  uts_web_authority_versions,
+} from '@kilocode/db/schema';
+import { and, eq } from 'drizzle-orm';
 import { cleanupDbForTest, db, pool } from '@kilocode/web-shared/lib/drizzle';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -24,6 +28,19 @@ async function seedOrganization(name: string, ssoDomain: string | null = null) {
       .insert(organization_sso_domains)
       .values({ organization_id: organization.id, domain: ssoDomain });
   return { id: organization.id, ownerId: owner.id };
+}
+
+async function organizationAuthorityVersion(organizationId: string) {
+  const [row] = await db
+    .select({ source_version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, 'organization'),
+        eq(uts_web_authority_versions.subject, organizationId)
+      )
+    );
+  return row?.source_version ?? null;
 }
 
 async function bindingOf(organizationId: string) {
@@ -325,6 +342,30 @@ describe('linkWorkos', () => {
     expect(mockUpdateOrganization).not.toHaveBeenCalled();
     await expect(bindingOf(holder.id)).resolves.toBeNull();
     await expect(bindingOf(target.id)).resolves.toBe(workosOrgId);
+  });
+
+  it('advances the organization authority version of the target and the emptied holder', async () => {
+    const workosOrgId = `org_workos_${crypto.randomUUID()}`;
+    const target = await seedOrganization(`Link versioned ${crypto.randomUUID()}`, 'target.test');
+    const previous = await seedOrganization(`Link versioned previous ${crypto.randomUUID()}`);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workosOrgId })
+      .where(eq(organizations.id, previous.id));
+    mockGetOrganization.mockResolvedValue({ id: workosOrgId, externalId: previous.id });
+    await expect(organizationAuthorityVersion(target.id)).resolves.toBeNull();
+    await expect(organizationAuthorityVersion(previous.id)).resolves.toBeNull();
+
+    await linkWorkos(target.id, workosOrgId);
+
+    const targetVersion = await organizationAuthorityVersion(target.id);
+    if (targetVersion === null) throw new Error('expected an organization authority version');
+    expect(targetVersion).toBeGreaterThan(0);
+    await expect(organizationAuthorityVersion(previous.id)).resolves.toBeGreaterThan(0);
+
+    // A later relink of the same binding advances the version again, never backwards.
+    await linkWorkOsOrganization(target.id, workosOrgId);
+    await expect(organizationAuthorityVersion(target.id)).resolves.toBeGreaterThan(targetVersion);
   });
 
   it('changes nothing for an organization that no longer exists', async () => {

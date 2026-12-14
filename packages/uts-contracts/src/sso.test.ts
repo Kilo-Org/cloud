@@ -84,6 +84,30 @@ describe('the SSO resolve contract', () => {
     expect(UtsSsoResolveResponseSchema.parse(answer)).toEqual(answer);
   });
 
+  it('carries the organization authority version on an ok answer and refuses an invalid one', () => {
+    expect(
+      UtsSsoResolveResponseSchema.parse({ ...ok, organization_authority_version: 0 })
+    ).toMatchObject({ organization_authority_version: 0 });
+    expect(
+      UtsSsoResolveResponseSchema.parse({ ...ok, organization_authority_version: 42 })
+    ).toMatchObject({ organization_authority_version: 42 });
+    for (const organization_authority_version of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1, '7']) {
+      expect(
+        UtsSsoResolveResponseSchema.safeParse({ ...ok, organization_authority_version }).success
+      ).toBe(false);
+    }
+    // No account is named by this lookup, so a user authority version never belongs here.
+    expect(UtsSsoResolveResponseSchema.safeParse({ ...ok, authority_version: 7 }).success).toBe(
+      false
+    );
+    expect(
+      UtsSsoResolveResponseSchema.safeParse({
+        outcome: 'not_found',
+        organization_authority_version: 0,
+      }).success
+    ).toBe(false);
+  });
+
   it('refuses each misconfiguration reason the app decides', () => {
     for (const reason of [
       'organization_not_found',

@@ -52,18 +52,23 @@ beforeAll(async () => {
   publicKey = pair.publicKey;
 });
 
-/** A ledger whose first backfill, started at `at`, found `entries`. */
-function backfilled(entries: readonly FeedEntry[] = [], at = T0): FeedLedger {
+/** A ledger whose first backfill, started at `at`, found `entries` at feed revision `rev`. */
+function backfilled(entries: readonly FeedEntry[] = [], at = T0, rev = 0): FeedLedger {
   const ledger = new FeedLedger();
   expect(ledger.startBackfill(at)).toEqual({ kind: 'all' });
-  ledger.endBackfill(at, entries, at);
+  ledger.endBackfill(at, { entries, rev }, at);
   return ledger;
 }
 
-/** One good backfill started at `at` that found `entries`. */
-function backfill(ledger: FeedLedger, at: number, entries: readonly FeedEntry[] = []): void {
+/** One good backfill started at `at` that found `entries` at feed revision `rev`. */
+function backfill(
+  ledger: FeedLedger,
+  at: number,
+  entries: readonly FeedEntry[] = [],
+  rev = 0
+): void {
   expect(ledger.startBackfill(at)).not.toBeNull();
-  ledger.endBackfill(at, entries, at);
+  ledger.endBackfill(at, { entries, rev }, at);
 }
 
 async function signed(ledger: FeedLedger, now: number): Promise<SignedHead> {
@@ -100,8 +105,8 @@ describe('vouching', () => {
     const ledger = backfilled();
     const late = T0 + FEED_BACKFILL_STALL_MS;
     expect(ledger.startBackfill(late)).not.toBeNull();
-    ledger.endBackfill(late, [], late);
-    ledger.endBackfill(T0 + 1, [], late);
+    ledger.endBackfill(late, { entries: [], rev: 0 }, late);
+    ledger.endBackfill(T0 + 1, { entries: [], rev: 0 }, late);
     expect(ledger.vouches(late + FEED_BACKFILL_MAX_AGE_MS - 1)).toBe(true);
   });
 
@@ -146,6 +151,7 @@ describe('heads', () => {
     expect(await verified(head.compact)).toEqual({
       iat: (T0 + 1000) / 1000,
       list_hash: head.listHash,
+      rev: 0,
     });
     const list = ledger.list(head.listHash, T0 + 4000);
     expect(await feedListHash(new Uint8Array(new TextEncoder().encode(list?.text)))).toBe(
@@ -196,7 +202,7 @@ describe('heads', () => {
   it('answers a repeated head after its good backfill with the held signature and no new backfill', async () => {
     const ledger = new FeedLedger();
     expect(ledger.startBackfill(T0)).toEqual({ kind: 'all' });
-    ledger.endBackfill(T0, [grant('g-1')], T0);
+    ledger.endBackfill(T0, { entries: [grant('g-1')], rev: 0 }, T0);
     const first = await signed(ledger, T0);
     expect(ledger.backfillWantedAt(T0)).toBeNull();
     const second = await signed(ledger, T0 + 10_000);
@@ -233,6 +239,28 @@ describe('heads', () => {
     const after = await signed(b, T0 + 5000);
     expect(after.issuedAt * 1000).toBeGreaterThanOrEqual(committedAt);
     expect(sidsOf(b, after, T0 + 5000)).toContain('missed');
+  });
+});
+
+describe('feed revision', () => {
+  it('signs the backfill rev into the head payload', async () => {
+    const ledger = backfilled([grant('g-1')], T0, 10);
+    const head = await signed(ledger, T0);
+    expect(head.rev).toBe(10);
+    expect((await verified(head.compact)).rev).toBe(10);
+  });
+
+  it('never regresses to a lower rev from a stale backfill', async () => {
+    const ledger = backfilled([grant('g-1')], T0, 10);
+    // A lagging replica answers a later backfill at rev 9: its entries merge, its rev does not.
+    backfill(ledger, T0 + 5000, [], 9);
+    const head = await signed(ledger, T0 + 5000);
+    expect(head.rev).toBe(10);
+    expect((await verified(head.compact)).rev).toBe(10);
+    expect(sidsOf(ledger, head, T0 + 5000)).toEqual(['g-1']);
+    // A genuinely newer rev still advances on the next claim.
+    backfill(ledger, T0 + 10_000, [], 11);
+    expect((await signed(ledger, T0 + 10_000)).rev).toBe(11);
   });
 });
 

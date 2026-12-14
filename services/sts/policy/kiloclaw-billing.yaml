@@ -7,3 +7,6 @@ identity:
   kind: worker-binding
 secrets:
   - INTERNAL_API_SECRET
+scopes:
+  - kiloclaw:platform.lifecycle.write
+  - web:kiloclaw.billing-side-effects.write

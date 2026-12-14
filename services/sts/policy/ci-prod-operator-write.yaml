@@ -15,6 +15,8 @@ identity:
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/prod-operator-script.yml@refs/heads/main]
   events: [workflow_dispatch]
 secrets: []
+scopes:
+  - web:operator.write
 dynamic:
   - grant: db-migration-lease
     target: app-dml

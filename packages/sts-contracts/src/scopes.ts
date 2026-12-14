@@ -728,6 +728,19 @@ export const STS_CLOUD_AGENT_NEXT_ORG_PENDING_INTERACTIONS_FORWARD = stsScope(
  */
 export const STS_WEB_MCP_CATALOG_TOKEN_MINT = stsScope('web', 'mcp-catalog-token.mint');
 
+/**
+ * The production operator workflow (`prod-operator-script.yml`, `production-operator-scripts-read`)
+ * calls `apps/web` internal operator routes (`POST /api/internal/operator/*`) in `dry-run` mode.
+ */
+export const STS_WEB_OPERATOR_READ = stsScope('web', 'operator.read');
+
+/**
+ * The peer-approved production operator workflow (`prod-operator-script.yml`,
+ * `production-operator-scripts-write`) calls `apps/web` internal operator routes
+ * (`POST /api/internal/operator/*`) in `apply` mode.
+ */
+export const STS_WEB_OPERATOR_WRITE = stsScope('web', 'operator.write');
+
 export const STS_WEB_MODELS_HEALTH_READ = stsScope('web', 'models-health.read');
 
 export const MODELS_HEALTH_OUTCOME_HEADER = 'x-kilo-models-health-outcome';

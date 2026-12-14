@@ -2307,6 +2307,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
     'bouncer:usage.write': 'phase 4',
     'bouncer:signup.decide': 'phase 4',
     'web:mcp-catalog-token.mint': 'CI',
+    'web:operator.read': 'CI',
+    'web:operator.write': 'CI',
     'web:pages-auth.exchange': 'U1 Pages sign-in exchange',
     'web:pages-auth.organization-members.read': 'U1 Pages member search',
     [STS_GITHUB_APP_RELAY_STS_MINT.scope]:

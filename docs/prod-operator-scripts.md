@@ -170,6 +170,25 @@ When a script is done:
 3. Keep the dated script file in `apps/web/src/scripts/` until a separate cleanup PR. Removing an
    entry from the allowlist ends CI access immediately even while the file remains.
 
+## Unified HTTP operator routes (default for new jobs)
+
+For any new operator job — DB-only or DB + external APIs (WorkOS, Stripe, Mailgun), whether it
+takes 10 seconds or 3 days — prefer an internal operator route on `apps/web`
+(`apps/web/src/app/api/internal/operator/<op>/route.ts`) wrapped with `createOperatorRouteHandler`:
+
+- **Control plane (GitHub Actions):** `run-http-read` (`dry-run`, `web:operator.read`) and
+  `run-http-write` (`apply`, peer-approved, `web:operator.write`) run
+  `scripts/prod-operator/http-loop.mjs` with zero `pnpm install`, zero DB credentials, and zero raw
+  vendor secrets. Before each batch, the loop exchanges a fresh GitHub OIDC JWT at STS for a
+  short-lived token, calls `POST https://app.kilo.ai/api/internal/operator/<op>`, prints the opaque
+  `nextCursor` and counts, and loops until `nextCursor === null`.
+- **Secret & domain plane (`apps/web`):** `apps/web` already holds Postgres and external API keys
+  and domain helpers. Each route enforces the STS scope (`read` rejects `apply`), validates args
+  with Zod, executes one bounded idempotent batch, and returns counts + opaque cursor only.
+- **Keep direct STS DB-lease scripts** (`run-read-only` / `run-write`) only for bootstrap or
+  recovery probes that must run when `apps/web` itself is unavailable (such as
+  `check-production-db-startup`).
+
 ## External API secrets
 
 The operator workflow carries no external API secret. A script that needs one (a mail provider, a

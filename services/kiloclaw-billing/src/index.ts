@@ -23,6 +23,7 @@ import {
 } from './lifecycle.js';
 import { logger, withLogTags, type BillingLogFields } from './logger.js';
 import { bootstrapProvisionSubscription, resolveProvisionEntitlement } from './bootstrap.js';
+import { isNonRetryableSenderCredentialError } from './sender-auth.js';
 
 const BootstrapProvisionSubscriptionSchema = z.object({
   userId: z.string().min(1),
@@ -635,6 +636,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
             message.ack();
           } catch (error) {
             const errorMessage = error instanceof Error ? error.message : String(error);
+            const nonRetryable = isNonRetryableSenderCredentialError(error);
             const willGoToDlq = message.attempts >= BILLING_QUEUE_MAX_RETRIES;
 
             log('error', 'Billing queue message failed', {
@@ -645,7 +647,7 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
               error: errorMessage,
             });
 
-            if (willGoToDlq) {
+            if (willGoToDlq || nonRetryable) {
               log('error', 'Billing lifecycle run failed before DLQ', {
                 event: 'run_failed',
                 outcome: 'failed',
@@ -681,6 +683,13 @@ export const handler: ExportedHandler<BillingWorkerEnv, BillingQueueMessage> = {
                   return;
                 }
 
+                message.ack();
+                return;
+              }
+
+              // A denied or misconfigured STS credential cannot succeed on a retry; the next
+              // scheduled sweep re-discovers the work once the grant or deployment is fixed.
+              if (nonRetryable) {
                 message.ack();
                 return;
               }

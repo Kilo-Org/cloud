@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Hono } from 'hono';
 import type { AppEnv, HonoContext } from '../types';
-import { resetStsReadMarkerForTest, STS_SOURCE_READ_EVENT } from '../secrets';
 import { pushRoute } from './push';
 
 vi.mock('../auth/oidc', () => ({
@@ -189,11 +188,13 @@ describe('POST /push/user/:userId in production', () => {
   const PUSH_BODY = JSON.stringify({ message: { data: 'dGVzdA==', messageId: 'msg-sts' } });
 
   /**
-   * Production's `WORKER_ENV`, a broker answering `served` (or refusing the name), and a legacy
-   * binding that must stay unread. The removed source switch and comparison flag are left set
-   * towards the Secrets Store and on, to show neither is read any more.
+   * Production's `WORKER_ENV`, a broker whose bundle refuses `INTERNAL_API_SECRET` (any secret
+   * read rejects, so a lookup proves the sender minted), a minter that issues or denies, and a
+   * legacy binding that must stay unread. The leftover sender switch points at the shared
+   * secret, to show production ignores it. A fresh binding per env keeps the token client's
+   * per-binding cache from leaking between cases.
    */
-  function stsEnv(served: string | null) {
+  function stsEnv(answer: 'issue' | 'deny' = 'issue') {
     const getBundle = vi.fn(async () => ({
       status: 'ok' as const,
       workload: 'cloudflare-gmail-push',
@@ -201,18 +202,39 @@ describe('POST /push/user/:userId in production', () => {
       etag: '"0123456789abcdef"',
       stale: false,
       fetchedAt: '2026-11-28T00:00:00.000Z',
-      secrets: served === null ? {} : { INTERNAL_API_SECRET: { value: served, version: 1 } },
-      missing: served === null ? ['INTERNAL_API_SECRET'] : [],
+      secrets: {},
+      missing: ['INTERNAL_API_SECRET'],
     }));
+    const mintTokens = vi.fn(
+      async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) =>
+          answer === 'issue'
+            ? {
+                status: 'issued' as const,
+                audience,
+                scope,
+                token: `minted-${scope}`,
+                jti: 'jti-gmail-push',
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              }
+            : {
+                status: 'denied' as const,
+                audience,
+                scope,
+                reason: 'scope_not_allowed' as const,
+              }
+        ),
+      })
+    );
     const legacyGet = vi.fn(() => Promise.resolve('legacy-internal-secret'));
     const env = {
       WORKER_ENV: 'production',
-      SECRETS_SOURCE: 'secrets-store',
-      SECRETS_COMPARE_ENABLED: 'true',
-      STS: { getBundle },
+      KILOCLAW_PLATFORM_AUTH: 'legacy',
+      STS: { getBundle, mintTokens },
       INTERNAL_API_SECRET: { get: legacyGet },
     } as unknown as Partial<AppEnv>;
-    return { env, getBundle, legacyGet };
+    return { env, getBundle, mintTokens, legacyGet };
   }
 
   function executionContext() {
@@ -221,14 +243,13 @@ describe('POST /push/user/:userId in production', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    resetStsReadMarkerForTest();
   });
 
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
-  it('sends the bundle key to KiloClaw, keeps the OIDC check and enqueues once', async () => {
+  it('sends an STS bearer to KiloClaw, keeps the OIDC check and enqueues once', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     mockValidateOidc.mockResolvedValue({ valid: true, email: TEST_SA_EMAIL });
     const kiloFetch = vi.fn((_req: Request) =>
@@ -236,7 +257,7 @@ describe('POST /push/user/:userId in production', () => {
         new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), { status: 200 })
       )
     );
-    const sts = stsEnv('bundle-internal-secret');
+    const sts = stsEnv();
     const { app, mockQueue } = createApp(kiloFetch, sts.env);
     const ctx = executionContext();
 
@@ -250,9 +271,10 @@ describe('POST /push/user/:userId in production', () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true });
     expect(kiloFetch).toHaveBeenCalledOnce();
-    expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBe(
-      'bundle-internal-secret'
+    expect(kiloFetch.mock.calls[0][0].headers.get('authorization')).toBe(
+      'Bearer minted-kiloclaw:platform.gmail-oidc.read'
     );
+    expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
     expect(mockValidateOidc).toHaveBeenCalledWith(
       'Bearer valid-token',
       `https://kiloclaw-gmail.kiloapps.io/push/user/${TEST_USER}`,
@@ -263,21 +285,16 @@ describe('POST /push/user/:userId in production', () => {
       pubSubBody: PUSH_BODY,
       messageId: 'msg-sts',
     });
-    expect(sts.getBundle).toHaveBeenCalledOnce();
+    expect(sts.getBundle).not.toHaveBeenCalled();
     expect(sts.legacyGet).not.toHaveBeenCalled();
-    // The production marker, and no background comparison despite the leftover flag.
-    expect(log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT)).toEqual([
-      [STS_SOURCE_READ_EVENT, { source: 'sts' }],
-    ]);
-    expect(ctx.waitUntil).not.toHaveBeenCalled();
-    expect(JSON.stringify(log.mock.calls)).not.toContain('bundle-internal-secret');
+    expect(JSON.stringify(log.mock.calls)).not.toContain('minted-kiloclaw');
   });
 
   it.each([
     ['an invalid OIDC token', 'Bearer bad-token', { valid: false, error: 'bad token' } as const],
     ['no authorization header', undefined, { valid: false, error: 'Missing header' } as const],
   ])(
-    'acks without enqueuing for %s after the bundle key lookup',
+    'acks without enqueuing for %s after the STS bearer lookup',
     async (_case, authorization, oidcResult) => {
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -287,7 +304,7 @@ describe('POST /push/user/:userId in production', () => {
           new Response(JSON.stringify({ gmailPushOidcEmail: TEST_SA_EMAIL }), { status: 200 })
         )
       );
-      const sts = stsEnv('bundle-internal-secret');
+      const sts = stsEnv();
       const { app, mockQueue } = createApp(kiloFetch, sts.env);
       const ctx = executionContext();
 
@@ -302,9 +319,10 @@ describe('POST /push/user/:userId in production', () => {
         ctx
       );
 
-      expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBe(
-        'bundle-internal-secret'
+      expect(kiloFetch.mock.calls[0][0].headers.get('authorization')).toBe(
+        'Bearer minted-kiloclaw:platform.gmail-oidc.read'
       );
+      expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
       expect(mockValidateOidc).toHaveBeenCalledExactlyOnceWith(
         authorization,
         `https://kiloclaw-gmail.kiloapps.io/push/user/${TEST_USER}`,
@@ -314,15 +332,14 @@ describe('POST /push/user/:userId in production', () => {
       expect(await res.json()).toEqual({ ok: true });
       expect(mockQueue.send).not.toHaveBeenCalled();
       expect(sts.legacyGet).not.toHaveBeenCalled();
-      expect(ctx.waitUntil).not.toHaveBeenCalled();
     }
   );
 
-  it('fails the push without a legacy read when the broker refuses the name', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  it('acks the push without a legacy read when STS denies the token', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const kiloFetch = vi.fn();
-    const sts = stsEnv(null);
+    const sts = stsEnv('deny');
     const { app, mockQueue } = createApp(kiloFetch, sts.env);
 
     const res = await app.request(
@@ -332,25 +349,23 @@ describe('POST /push/user/:userId in production', () => {
       executionContext()
     );
 
-    // As with a failed Secrets Store read: Hono's default handler answers 500, so Pub/Sub
-    // redelivers the push.
-    expect(res.status).toBe(500);
-    expect(console.error).toHaveBeenCalledOnce();
-    expect(sts.getBundle).toHaveBeenCalledOnce();
+    // A denied token cannot succeed on redelivery, so the push is acknowledged and dropped.
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(sts.getBundle).not.toHaveBeenCalled();
     expect(sts.legacyGet).not.toHaveBeenCalled();
     expect(kiloFetch).not.toHaveBeenCalled();
     expect(mockValidateOidc).not.toHaveBeenCalled();
     expect(mockQueue.send).not.toHaveBeenCalled();
-    expect(log.mock.calls.filter(call => call[0] === STS_SOURCE_READ_EVENT)).toEqual([]);
   });
 
-  it('answers 503 so Pub/Sub redelivers when KiloClaw refuses the bundle key', async () => {
+  it('acknowledges a 403 lookup like every other lookup failure', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const kiloFetch = vi.fn((_req: Request) =>
       Promise.resolve(new Response(JSON.stringify({ error: 'Forbidden' }), { status: 403 }))
     );
-    const sts = stsEnv('bundle-internal-secret');
+    const sts = stsEnv();
     const { app, mockQueue } = createApp(kiloFetch, sts.env);
 
     const res = await app.request(
@@ -360,13 +375,14 @@ describe('POST /push/user/:userId in production', () => {
       executionContext()
     );
 
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ ok: false });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
     expect(kiloFetch).toHaveBeenCalledOnce();
-    expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBe(
-      'bundle-internal-secret'
+    expect(kiloFetch.mock.calls[0][0].headers.get('authorization')).toBe(
+      'Bearer minted-kiloclaw:platform.gmail-oidc.read'
     );
-    expect(sts.getBundle).toHaveBeenCalledOnce();
+    expect(kiloFetch.mock.calls[0][0].headers.get('x-internal-api-key')).toBeNull();
+    expect(sts.getBundle).not.toHaveBeenCalled();
     expect(sts.legacyGet).not.toHaveBeenCalled();
     expect(mockValidateOidc).not.toHaveBeenCalled();
     expect(mockQueue.send).not.toHaveBeenCalled();
@@ -377,7 +393,7 @@ describe('POST /push/user/:userId in production', () => {
     async status => {
       vi.spyOn(console, 'log').mockImplementation(() => undefined);
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
-      const sts = stsEnv('bundle-internal-secret');
+      const sts = stsEnv();
       const { app, mockQueue } = createApp(
         () => Promise.resolve(new Response('failed', { status })),
         sts.env
@@ -421,7 +437,7 @@ describe('POST /push/user/:userId in production', () => {
     async environment => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);
       const kiloFetch = vi.fn();
-      const sts = stsEnv('bundle-internal-secret');
+      const sts = stsEnv();
       const { app, mockQueue } = createApp(kiloFetch, { ...sts.env, WORKER_ENV: environment });
 
       const res = await app.request(

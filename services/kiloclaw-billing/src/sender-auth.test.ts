@@ -1,0 +1,139 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { MintRequest, MintResult } from '@kilocode/sts-contracts';
+import {
+  SenderCredentialError,
+  billingSideEffectsCredential,
+  isNonRetryableSenderCredentialError,
+  kiloclawPlatformCredential,
+} from './sender-auth.js';
+import type { BillingWorkerEnv } from './types.js';
+
+const MINTED = 'minted.billing.token';
+const WEB_URL = 'https://app.kilo.ai/api/internal/kiloclaw/billing-side-effects';
+
+function issue(request: MintRequest): MintResult {
+  return {
+    status: 'ok',
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'issued' as const,
+      audience,
+      scope,
+      token: MINTED,
+      jti: 'jti-billing',
+      expiresAt: Math.floor(Date.now() / 1000) + 300,
+    })),
+  };
+}
+
+function deny(request: MintRequest): MintResult {
+  return {
+    status: 'ok',
+    tokens: request.tokens.map(({ audience, scope }) => ({
+      status: 'denied' as const,
+      audience,
+      scope,
+      reason: 'scope_not_allowed' as const,
+    })),
+  };
+}
+
+/**
+ * A production env whose STS bundle refuses `INTERNAL_API_SECRET`: any secret read rejects, so a
+ * resolved credential proves the sender minted instead. A fresh binding per env keeps the token
+ * client's per-binding cache from leaking between cases.
+ */
+function productionEnv(answer: (request: MintRequest) => MintResult = issue) {
+  const getBundle = vi.fn(async () => ({
+    status: 'ok' as const,
+    workload: 'kiloclaw-billing',
+    environment: 'production' as const,
+    etag: '"0123456789abcdef"',
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: {},
+    missing: ['INTERNAL_API_SECRET'],
+  }));
+  const mintTokens = vi.fn(async (request: MintRequest) => answer(request));
+  const env = {
+    WORKER_ENV: 'production',
+    // The legacy switches point at the shared secret; production must ignore both.
+    WEB_INTERNAL_AUTH: 'legacy',
+    KILOCLAW_PLATFORM_AUTH: 'legacy',
+    STS: { getBundle, mintTokens },
+  } as unknown as BillingWorkerEnv;
+  return { env, getBundle, mintTokens };
+}
+
+describe('billing senders in production', () => {
+  it('sends an STS bearer to the web side-effects route without reading the internal secret', async () => {
+    const { env, getBundle, mintTokens } = productionEnv();
+
+    const credential = await billingSideEffectsCredential(env, WEB_URL);
+
+    expect(credential).toEqual({ header: 'authorization', value: `Bearer ${MINTED}` });
+    expect(mintTokens.mock.calls[0][0].tokens).toEqual([
+      { audience: 'web', scope: 'web:kiloclaw.billing-side-effects.write' },
+    ]);
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('sends an STS bearer to KiloClaw platform routes without reading the internal secret', async () => {
+    const { env, getBundle, mintTokens } = productionEnv();
+
+    const credential = await kiloclawPlatformCredential(env);
+
+    expect(credential).toEqual({ header: 'authorization', value: `Bearer ${MINTED}` });
+    expect(mintTokens.mock.calls[0][0].tokens).toEqual([
+      { audience: 'kiloclaw', scope: 'kiloclaw:platform.lifecycle.write' },
+    ]);
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('fails non-retryably on a denied token and never falls back to the internal secret', async () => {
+    const { env, getBundle } = productionEnv(deny);
+
+    const failure = await kiloclawPlatformCredential(env).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(SenderCredentialError);
+    expect(isNonRetryableSenderCredentialError(failure)).toBe(true);
+    expect(getBundle).not.toHaveBeenCalled();
+  });
+
+  it('fails non-retryably without the STS binding', async () => {
+    const env = { WORKER_ENV: 'production' } as unknown as BillingWorkerEnv;
+
+    const failure = await kiloclawPlatformCredential(env).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(SenderCredentialError);
+    expect(isNonRetryableSenderCredentialError(failure)).toBe(true);
+  });
+});
+
+describe('billing senders in local development', () => {
+  it('keeps the legacy shared-secret header for KiloClaw platform routes', async () => {
+    const { env, mintTokens } = productionEnv();
+    const devEnv = {
+      ...env,
+      WORKER_ENV: 'development',
+      STS: {
+        getBundle: async () => ({
+          status: 'ok' as const,
+          workload: 'kiloclaw-billing',
+          environment: 'production' as const,
+          etag: '"0123456789abcdef"',
+          stale: false,
+          fetchedAt: '2026-11-27T00:00:00.000Z',
+          secrets: { INTERNAL_API_SECRET: { value: 'dev-internal-secret', version: 1 } },
+          missing: [],
+        }),
+        mintTokens,
+      },
+    } as unknown as BillingWorkerEnv;
+
+    await expect(kiloclawPlatformCredential(devEnv)).resolves.toEqual({
+      header: 'x-internal-api-key',
+      value: 'dev-internal-secret',
+    });
+    expect(mintTokens).not.toHaveBeenCalled();
+  });
+});

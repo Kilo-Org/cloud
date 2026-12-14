@@ -473,6 +473,17 @@ function createEnvWithQueueMocks(fetchImpl: BillingWorkerEnv['KILOCLAW']['fetch'
           secrets: { INTERNAL_API_SECRET: { value: 'internal-api-secret', version: 1 } },
           missing: [],
         }),
+        mintTokens: async request => ({
+          status: 'ok',
+          tokens: request.tokens.map(({ audience, scope }) => ({
+            status: 'issued',
+            audience,
+            scope,
+            token: 'minted-billing-token',
+            jti: 'jti-billing',
+            expiresAt: Math.floor(Date.now() / 1000) + 300,
+          })),
+        }),
       },
     },
     lifecycleSend,

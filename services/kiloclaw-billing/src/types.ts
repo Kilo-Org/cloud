@@ -1,4 +1,4 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 
 export const BILLING_HOURLY_CRON = '0 * * * *';
 export const INSTANCE_DESTRUCTION_QUARTER_HOURLY_CRON = '5,20,35,50 * * * *';
@@ -202,5 +202,9 @@ export type BillingWorkerEnv = {
   STRIPE_KILOCLAW_2026_03_19_COMMIT_PRICE_ID: string;
   STRIPE_KILOCLAW_2026_05_10_STANDARD_PRICE_ID: string;
   STRIPE_KILOCLAW_2026_05_10_COMMIT_PRICE_ID: string;
-  STS?: BundleBinding;
+  STS?: StsBinding;
+  WORKER_ENV?: string;
+  WEB_INTERNAL_AUTH?: string;
+  KILOCLAW_PLATFORM_AUTH?: string;
+  STS_ISSUER?: string;
 };

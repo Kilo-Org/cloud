@@ -117,23 +117,24 @@ function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
         c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true
     );
     if (!hasPositiveApiId) return false;
-    return conditions.every(c => {
-      if (
-        c?.type === 'rate_limit_api_id' &&
-        c?.op === 'eq' &&
-        c?.value === apiId &&
-        c?.neg !== true
-      ) {
+    const seenExemptions = new Set();
+    const allValid = conditions.every(c => {
+      if (c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true) {
         return true;
       }
-      return (
+      if (
         c?.neg === true &&
         c?.type === 'header' &&
         c?.key === 'x-vercel-rate-limit-key' &&
         c?.op === 'pre' &&
         allowedExemptions.has(c?.value)
-      );
+      ) {
+        seenExemptions.add(c.value);
+        return true;
+      }
+      return false;
     });
+    return allValid && seenExemptions.size === allowedExemptions.size;
   });
 }
 
@@ -404,6 +405,16 @@ function runSync(flags) {
 
     for (const rule of missing) {
       const keyFlags = rule.keys.flatMap(k => ['--rate-limit-keys', k]);
+      const exemptionFlags = (rule.exemptKeyPrefixes ?? []).flatMap(prefix => [
+        '--condition',
+        JSON.stringify({
+          type: 'header',
+          key: 'x-vercel-rate-limit-key',
+          op: 'pre',
+          value: prefix,
+          neg: true,
+        }),
+      ]);
       execFileSync(
         'vercel',
         [
@@ -416,6 +427,7 @@ function runSync(flags) {
           '--yes',
           '--condition',
           JSON.stringify({ type: 'rate_limit_api_id', op: 'eq', value: rule.id }),
+          ...exemptionFlags,
           '--action',
           rule.action,
           '--rate-limit-requests',

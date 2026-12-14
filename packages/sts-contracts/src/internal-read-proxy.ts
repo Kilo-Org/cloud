@@ -6,6 +6,9 @@ import {
   InternalReadProxyR2BucketSchema,
   InternalReadProxyR2PrefixSchema,
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
+  containsForbiddenSecretValue,
+  internalReadProxyR2GrantSpecsJsonBytes,
   requireInternalReadProxyR2BucketBinding,
   requireInternalReadProxyR2TokenBinding,
 } from './internal-read-proxy-r2-buckets';
@@ -411,24 +414,6 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
   return LEDGER_STREAM_RE.test(rest) || QUERY_STREAM_RE.test(rest);
 }
 
-/**
- * Strict per-event allowlist validator run by `services/audit-relay` before archiving a batch from
- * `kilo-audit-internal-read-proxy*`. Rejects unknown event types, any `outcomeDetail`, any
- * undeclared attribute key, missing/invalid `service`, and any string attribute containing raw
- * token prefixes, upstream credentials (Axiom, Sentry, OpenAI-style, GitHub, JWTs, HTTP
- * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
- */
-const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|kilo_pat_|kilo_bot_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
-// Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
-// in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
-const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
-  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\./;
-// Header-context auth check applied across all attributes (including `sqlPreview`). Requires a
-// non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
-// as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.
-const SAFE_ATTR_HEADER_FORBIDDEN =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const TokenIssuedAttrsSchema = z
@@ -449,6 +434,14 @@ const TokenIssuedAttrsSchema = z
       .array(z.string().min(1).max(256))
       .min(1)
       .max(MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS)
+      // Char caps miss multibyte UTF-8 and JSON escaping; bound the serialized bytes
+      // so every valid event also clears the outbox's 50,000-byte synchronous limit.
+      .refine(
+        specs =>
+          internalReadProxyR2GrantSpecsJsonBytes(specs) <=
+          MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
+        `serialized grant specs must be at most ${MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES} UTF-8 JSON bytes`
+      )
       .optional(),
   })
   .superRefine((value, ctx) => {
@@ -666,18 +659,15 @@ const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.Zo
   'ai.kilo.internal_read_proxy.query.failed': QueryFailedAttrsSchema,
 };
 
-function containsForbiddenSecretValue(value: unknown): boolean {
-  if (typeof value === 'string') {
-    return (
-      SAFE_ATTR_VALUE_FORBIDDEN.test(value) ||
-      SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
-      SAFE_ATTR_HEADER_FORBIDDEN.test(value)
-    );
-  }
-  if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
-  return false;
-}
-
+/**
+ * Strict per-event allowlist validator run by `services/audit-relay` before archiving a batch from
+ * `kilo-audit-internal-read-proxy*`. Rejects unknown event types, any `outcomeDetail`, any
+ * undeclared attribute key, missing/invalid `service`, and any string attribute containing raw
+ * token prefixes, upstream credentials (Axiom, Sentry, OpenAI-style, GitHub, JWTs, HTTP
+ * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs. The patterns live in
+ * `internal-read-proxy-r2-buckets.ts` (see `containsForbiddenSecretValue` there) so the mint
+ * schemas can refuse the same values at the boundary without a circular import.
+ */
 export function isInternalReadProxyAuditEvent(event: AuditEvent): boolean {
   if (!Object.hasOwn(INTERNAL_READ_PROXY_AUDIT_TYPES, event.type)) return false;
   if (event.data.outcomeDetail !== undefined) return false;

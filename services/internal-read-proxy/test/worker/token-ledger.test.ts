@@ -1004,6 +1004,67 @@ describe('TokenLedgerDO', () => {
     ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
   });
 
+  it('refuses unmintable grant sets as invalid_request instead of failing the audit append', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-unmintable');
+    const base = {
+      subject: 'unmintable-user',
+      name: 'Unmintable R2',
+      ttlDays: 7 as const,
+      permissionGeneration: 1,
+      service: 'r2' as const,
+    };
+    // 112 max-length 3-byte prefixes: inside every char cap, past the serialized
+    // spec byte cap. The ledger re-parses the grants before its transaction, so
+    // this answers invalid_request rather than throwing into LEDGER_UNAVAILABLE.
+    const unicodeGrants = [
+      'cloud-agent-runtime',
+      'kilocode-sessions',
+      'cloud-agent-workspace-artifacts',
+      'cloud-agent-attachments',
+      'session-sync',
+      'kilo-chat-media',
+      'pages-dev-assets',
+    ].map(bucket => ({
+      bucket: bucket as never,
+      prefixes: Array.from(
+        { length: 16 },
+        (_, index) => `${'€'.repeat(219)}${String(index).padStart(4, '0')}/`
+      ),
+    }));
+    expect(await stub.mint({ ...base, allowedGrants: unicodeGrants })).toEqual({
+      status: 'invalid_request',
+      message: 'invalid R2 bucket binding',
+    });
+    // A credential-like prefix would poison the token.issued audit event; same refusal.
+    expect(
+      await stub.mint({
+        ...base,
+        allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [`sk-${'a'.repeat(16)}/`] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+    expect(
+      await stub.mint({
+        ...base,
+        allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [`kilo_irp_${'a'.repeat(16)}/`] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+
+    // Under the byte cap, the same 3-byte prefixes mint and commit their audit event.
+    const minted = await stub.mint({
+      ...base,
+      allowedGrants: [
+        {
+          bucket: 'kilocode-sessions',
+          prefixes: Array.from(
+            { length: 16 },
+            (_, index) => `${'€'.repeat(219)}${String(index).padStart(4, '0')}/`
+          ),
+        },
+      ],
+    });
+    expect(minted.status).toBe('minted');
+  });
+
   it('fails closed on a corrupt stored grant row: no summary, no authentication', async () => {
     const stub = ledgerStub('test-ledger-r2-grants-corrupt');
     const now = Date.UTC(2026, 11, 10, 12, 0, 0);

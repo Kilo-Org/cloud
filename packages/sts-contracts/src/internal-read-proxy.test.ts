@@ -20,7 +20,9 @@ import {
 import {
   INTERNAL_READ_PROXY_R2_BUCKETS,
   MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
   MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET,
+  internalReadProxyR2GrantSpecsJsonBytes,
 } from './internal-read-proxy-r2-buckets';
 
 function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
@@ -253,6 +255,92 @@ describe('internal-read-proxy contracts', () => {
     expect(isInternalReadProxyAuditEvent(event)).toBe(true);
     // `MAX_SYNC_EVENT_BYTES` in services/internal-read-proxy/src/audit-outbox.ts.
     expect(new TextEncoder().encode(JSON.stringify(event)).byteLength).toBeLessThan(50_000);
+  });
+
+  it('rejects oversized multibyte/quote-heavy grant sets at mint-schema parse, mints under-bound unicode grants', () => {
+    const buckets = Object.keys(INTERNAL_READ_PROXY_R2_BUCKETS);
+    const mintWith = (allowedGrants: unknown) =>
+      InternalReadProxyMintRequestSchema.safeParse({
+        name: 'R2 CLI',
+        permissionGeneration: 1,
+        service: 'r2',
+        allowedGrants,
+      });
+    const issuedWith = (allowedBuckets: string[], allowedGrantSpecs: string[]) =>
+      eventWith('ai.kilo.internal_read_proxy.token.issued', {
+        service: 'r2',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        ttlDays: 7,
+        permissionGeneration: 1,
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        allowedBuckets,
+        allowedGrantSpecs,
+      });
+    // 112 max-length prefixes whose chars each blow past one JSON byte: `€` is 3
+    // UTF-8 bytes, `"` doubles under JSON escaping. Both stay inside every char
+    // cap yet serialize past the byte cap, so the mint schema must refuse them
+    // (the `invalid_request` boundary) instead of the ledger failing the
+    // token.issued audit append mid-transaction.
+    for (const filler of ['€', '"']) {
+      const prefixesOf = () =>
+        Array.from(
+          { length: MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET },
+          (_, index) => `${filler.repeat(219)}${String(index).padStart(4, '0')}/`
+        );
+      const allowedGrants = buckets.map(bucket => ({ bucket, prefixes: prefixesOf() }));
+      const specs = allowedGrants.flatMap(grant =>
+        grant.prefixes.map(prefix => `${grant.bucket}:${prefix}`)
+      );
+      expect(specs).toHaveLength(MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS);
+      expect(internalReadProxyR2GrantSpecsJsonBytes(specs)).toBeGreaterThan(
+        MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES
+      );
+      expect(mintWith(allowedGrants).success).toBe(false);
+      expect(isInternalReadProxyAuditEvent(issuedWith(buckets, specs))).toBe(false);
+    }
+
+    // The same 3-byte prefixes at a count whose serialized specs stay under the
+    // byte cap mint cleanly and yield a valid token.issued event < 50,000 bytes.
+    const unicodeBuckets = buckets.slice(0, 2);
+    const unicodeGrants = unicodeBuckets.map(bucket => ({
+      bucket,
+      prefixes: Array.from(
+        { length: MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET },
+        (_, index) => `${'€'.repeat(219)}${String(index).padStart(4, '0')}/`
+      ),
+    }));
+    const unicodeMint = mintWith(unicodeGrants);
+    expect(unicodeMint.success).toBe(true);
+    if (!unicodeMint.success) throw new Error('expected unicode grants to mint');
+    const unicodeSpecs = (unicodeMint.data.allowedGrants ?? []).flatMap(grant =>
+      grant.prefixes.map(prefix => `${grant.bucket}:${prefix}`)
+    );
+    expect(internalReadProxyR2GrantSpecsJsonBytes(unicodeSpecs)).toBeLessThanOrEqual(
+      MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES
+    );
+    const unicodeEvent = issuedWith(unicodeBuckets, unicodeSpecs);
+    expect(isInternalReadProxyAuditEvent(unicodeEvent)).toBe(true);
+    expect(new TextEncoder().encode(JSON.stringify(unicodeEvent)).byteLength).toBeLessThan(50_000);
+  });
+
+  it('rejects credential-like R2 prefixes at mint-schema parse', () => {
+    // Each prefix is shape-valid but its `<bucket>:<prefix>` spec trips the audit
+    // allowlist's secret patterns, so it must fail at the boundary — never inside
+    // the ledger transaction as an unavailable-ledger failure.
+    for (const prefix of [
+      `sk-${'a'.repeat(16)}/`,
+      `kilo_irp_${'a'.repeat(16)}/`,
+      `ghp_${'a'.repeat(20)}/`,
+    ]) {
+      expect(
+        InternalReadProxyMintRequestSchema.safeParse({
+          name: 'R2 CLI',
+          permissionGeneration: 1,
+          service: 'r2',
+          allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [prefix] }],
+        }).success
+      ).toBe(false);
+    }
   });
 
   it('rejects token.issued grant specs that omit an allowed bucket', () => {

@@ -77,6 +77,38 @@ export const InternalReadProxyR2AllowedBucketsSchema = z
 const INVALID_PREFIX_CHAR = /[\u0000-\u0020\u007f\ud800-\udfff\\]/u;
 
 /**
+ * Credential-like value patterns the audit allowlist (`isInternalReadProxyAuditEvent` in
+ * `internal-read-proxy.ts`) rejects in any attribute. They live in this leaf module because
+ * `internal-read-proxy.ts` imports the R2 grant schemas from here, so importing them back
+ * would be circular; both modules share this one definition so a prefix that would poison
+ * the `token.issued` audit event is refused at mint-schema parse instead of inside the
+ * ledger transaction.
+ */
+const SAFE_ATTR_VALUE_FORBIDDEN =
+  /kilo_irp_|kilo_pat_|kilo_bot_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
+// Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
+// in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
+const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
+  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\./;
+// Header-context auth check applied across all attributes (including `sqlPreview`). Requires a
+// non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
+// as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.
+const SAFE_ATTR_HEADER_FORBIDDEN =
+  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
+
+export function containsForbiddenSecretValue(value: unknown): boolean {
+  if (typeof value === 'string') {
+    return (
+      SAFE_ATTR_VALUE_FORBIDDEN.test(value) ||
+      SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
+      SAFE_ATTR_HEADER_FORBIDDEN.test(value)
+    );
+  }
+  if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
+  return false;
+}
+
+/**
  * A bucket-relative key prefix: `''` (the whole bucket) or a path ending in `/` whose every
  * segment is non-empty and neither `.` nor `..`. The trailing slash keeps a grant from bleeding
  * across a segment boundary (`ab/` never matches `abc/…`); the segment checks keep `..` from
@@ -98,18 +130,32 @@ export const InternalReadProxyR2PrefixSchema = z
           .split('/')
           .every(segment => segment.length > 0 && segment !== '.' && segment !== '..')),
     'Prefixes must be empty or end with `/`, with no leading `/`, dot segments, or control characters'
+  )
+  .refine(
+    prefix => !containsForbiddenSecretValue(prefix),
+    'Prefixes must not contain credential-like values'
   );
 export type InternalReadProxyR2Prefix = z.infer<typeof InternalReadProxyR2PrefixSchema>;
 
 /**
  * Caps chosen so a worst-case `token.issued` audit event always fits the audit
  * outbox's 50,000-byte synchronous limit (`MAX_SYNC_EVENT_BYTES` in
- * `services/internal-read-proxy/src/audit-outbox.ts`): at most 112 flat grant
- * specs of at most 256 chars each encode to under 112 * 260 = 29,120 JSON bytes,
- * plus allowedBuckets and the remaining attributes stay well under 50,000.
+ * `services/internal-read-proxy/src/audit-outbox.ts`). Char counts alone cannot
+ * guarantee that: a 224-char prefix of 3-byte UTF-8 characters (or of `"`s, which
+ * JSON escaping doubles) encodes far past its char count. The binding cap is
+ * therefore the UTF-8 byte length of the serialized flat `<bucket>:<prefix>`
+ * specs: at most 32,768 spec bytes plus allowedBuckets, ids, and the remaining
+ * attributes stay well under 50,000 for every schema-valid grant set.
  */
 export const MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET = 16;
 export const MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS = 112;
+export const MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES = 32_768;
+
+const GRANT_SPECS_ENCODER = new TextEncoder();
+
+export function internalReadProxyR2GrantSpecsJsonBytes(specs: readonly string[]): number {
+  return GRANT_SPECS_ENCODER.encode(JSON.stringify(specs)).byteLength;
+}
 
 export const InternalReadProxyR2GrantSchema = z.strictObject({
   bucket: InternalReadProxyR2BucketSchema,
@@ -135,16 +181,43 @@ export const InternalReadProxyR2AllowedGrantsSchema = z
       return;
     }
     const seen = new Set<string>();
-    for (const grant of grants) {
+    for (const [index, grant] of grants.entries()) {
       if (seen.has(grant.bucket)) {
         ctx.addIssue({
           code: 'custom',
-          path: [grants.indexOf(grant), 'bucket'],
+          path: [index, 'bucket'],
           message: 'duplicate R2 bucket grant',
         });
         return;
       }
       seen.add(grant.bucket);
+    }
+    // Every spec lands verbatim in the `token.issued` audit event, whose allowlist
+    // rejects credential-like values and whose outbox caps the event at 50,000
+    // bytes. Refuse both here so an unmintable grant set fails as `invalid_request`
+    // at the boundary, never as a ledger failure mid-transaction.
+    const specs: string[] = [];
+    for (const [grantIndex, grant] of grants.entries()) {
+      for (const [prefixIndex, prefix] of grant.prefixes.entries()) {
+        const spec = `${grant.bucket}:${prefix}`;
+        specs.push(spec);
+        if (containsForbiddenSecretValue(spec)) {
+          ctx.addIssue({
+            code: 'custom',
+            path: [grantIndex, 'prefixes', prefixIndex],
+            message: 'R2 grant specs must not contain credential-like values',
+          });
+        }
+      }
+    }
+    if (
+      internalReadProxyR2GrantSpecsJsonBytes(specs) >
+      MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES
+    ) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `serialized R2 grant specs must be at most ${MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES} UTF-8 JSON bytes`,
+      });
     }
   });
 

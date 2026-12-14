@@ -316,7 +316,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
         byokOnly: provider.byokOnly || kiloByokOnly,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
-        vercelInferenceRegions: model.endpoint.vercel_inference_regions ?? [],
+        inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
       });
     }
@@ -471,6 +471,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         sourceIndex,
+        inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
@@ -620,6 +621,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         />
 
         <ProviderDetailsDialog
+          showGatewayAvailability={showGatewayAvailability}
           open={state.infoProviderSlug !== null}
           canEdit={canEdit}
           infoProvider={infoProvider}

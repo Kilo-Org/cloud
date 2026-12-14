@@ -125,7 +125,7 @@ export function ProvidersTab({
                       className="text-muted-foreground text-xs"
                       title={RETAINS_PROMPTS_DESCRIPTION}
                     >
-                      Retains prompts
+                      Retains
                     </div>
                     <RadioButtonGroup
                       options={providerPolicyFilterOptions}

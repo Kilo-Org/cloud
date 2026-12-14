@@ -4,6 +4,7 @@ import React, { createElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { ModelDetailsDialog as ModelDetailsDialogComponent } from './ModelDetailsDialog';
 import type { ProviderDetailsDialog as ProviderDetailsDialogComponent } from './ProviderDetailsDialog';
+import type { ProviderModelRow } from './providersAndModels.types';
 
 jest.mock('@/components/ui/dialog', () => {
   // Render the dialog inline so the retention cells can be tested without a portal.
@@ -57,7 +58,7 @@ function renderDialog(node: ReactNode) {
 }
 
 function expectRetentionStates(document: Document) {
-  const retentionCells = [...document.querySelectorAll('tbody tr td:last-child')];
+  const retentionCells = [...document.querySelectorAll('tbody tr td:nth-child(6)')];
   expect(retentionCells.map(cell => cell.textContent)).toEqual(['Safety only', 'Yes', 'No']);
   expect(document.body.textContent).toContain(
     'exceptions for abuse prevention or legal obligations'
@@ -85,7 +86,7 @@ it('shows model retention by provider in the model details dialog', () => {
         providerDisplayName: `Provider ${index}`,
         providerIconUrl: null,
         trains: false,
-        vercelInferenceRegions: [],
+        inferenceRegions: [],
       })),
     })
   );
@@ -93,34 +94,51 @@ it('shows model retention by provider in the model details dialog', () => {
   expectRetentionStates(document);
 });
 
-it('shows model-specific retention separately from the provider default', () => {
-  const document = renderDialog(
-    createElement(ProviderDetailsDialog, {
-      ...dialogProps,
-      infoProvider: {
-        providerSlug: 'provider-0',
-        providerDisplayName: 'Provider 0',
-        providerIconUrl: null,
-        modelCount: policies.length,
-        retainsPrompts: true,
-        trains: false,
-      },
-      infoProviderModels: policies.map((policy, index) => ({
-        ...pricing,
-        ...policy,
-        modelId: `vendor/model-${index}`,
-        modelName: `Model ${index}`,
-        preferredIndex: undefined,
-        sourceIndex: index,
-        trains: false,
-      })),
-      isKiloByokOnlyOffering: () => false,
-      onSetModelsAllowed: jest.fn(),
-    })
-  );
+it.each([true, false])(
+  'shows model retention and gates inference regions (available: %s)',
+  showGatewayAvailability => {
+    const document = renderDialog(
+      createElement(ProviderDetailsDialog, {
+        ...dialogProps,
+        showGatewayAvailability,
+        infoProvider: {
+          providerSlug: 'provider-0',
+          providerDisplayName: 'Provider 0',
+          providerIconUrl: null,
+          modelCount: policies.length,
+          retainsPrompts: true,
+          trains: false,
+        },
+        infoProviderModels: policies.map<ProviderModelRow>((policy, index) => ({
+          ...pricing,
+          ...policy,
+          modelId: `vendor/model-${index}`,
+          modelName: `Model ${index}`,
+          inferenceRegions: index === 0 ? ['us', 'eu'] : [],
+          preferredIndex: undefined,
+          sourceIndex: index,
+          trains: false,
+        })),
+        isKiloByokOnlyOffering: () => false,
+        onSetModelsAllowed: jest.fn(),
+      })
+    );
 
-  expectRetentionStates(document);
-  expect([...document.querySelectorAll('span[title]')].map(tag => tag.textContent)).toContain(
-    'Retains prompts'
-  );
-});
+    expectRetentionStates(document);
+    expect([...document.querySelectorAll('span[title]')].map(tag => tag.textContent)).toContain(
+      'Retains'
+    );
+    const headers = [...document.querySelectorAll('thead th')].map(cell => cell.textContent);
+    expect(headers).toContain('Retains');
+    expect(headers.includes('Regions')).toBe(showGatewayAvailability);
+    const regions = [...document.querySelectorAll('tbody tr td:nth-child(7)')];
+    expect(regions).toHaveLength(showGatewayAvailability ? policies.length : 0);
+    if (showGatewayAvailability) {
+      expect([...regions[0].querySelectorAll('li')].map(flag => flag.title)).toEqual([
+        'United States',
+        'European Union',
+      ]);
+      expect(regions[1].textContent).toBe('—');
+    }
+  }
+);

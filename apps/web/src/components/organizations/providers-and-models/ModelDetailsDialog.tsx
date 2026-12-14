@@ -189,7 +189,7 @@ export function ModelDetailsDialog({
                     </TableCell>
                     {showGatewayAvailability ? (
                       <TableCell>
-                        <InferenceRegionFlags regions={offering.vercelInferenceRegions} />
+                        <InferenceRegionFlags regions={offering.inferenceRegions} />
                       </TableCell>
                     ) : null}
                   </TableRow>

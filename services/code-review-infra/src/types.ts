@@ -35,6 +35,10 @@ export interface SessionInput {
   upstreamBranch: string;
   /** GitHub installation token (for GitHub platform) */
   githubToken?: string;
+  /** GitHub association that must authorize the session (shared associations). */
+  githubIntegrationId?: string;
+  /** GitHub authorization purpose the session asks for; Cloud Agent work is `agent`. */
+  githubAccessPurpose?: 'agent' | 'workflow';
   /** Generic git token for authentication (for GitLab and other platforms) */
   gitToken?: string;
   /** Git platform type for correct token/env var handling */

@@ -147,6 +147,17 @@ export type SessionInput = {
   upstreamBranch: string;
   /** GitHub installation token (for GitHub platform) */
   githubToken?: string;
+  /**
+   * The GitHub association that must authorize the session. A review whose provider
+   * integration is a shared (`agent_only`) association pins it, because the managed
+   * lookup admits a shared installation only for one named association.
+   */
+  githubIntegrationId?: string;
+  /**
+   * How the session asks for GitHub authorization. Cloud Agent work is `agent`, which
+   * admits a shared (`agent_only`) association; the default `workflow` does not.
+   */
+  githubAccessPurpose?: 'agent' | 'workflow';
   /** GitHub pull request number the review must publish its summary to. */
   githubPullRequestNumber?: number;
   /** Exact GitHub pull request head commit recorded for the review. */
@@ -969,6 +980,14 @@ export async function prepareReviewPayload(
     // GitLab keeps the merge-request ref after the source branch is deleted, so a
     // review still checks out when the branch disappeared before dispatch.
     const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
+    // A shared (`agent_only`) association authorizes this review through the repository
+    // assignment the token mint already checked. Session preparation authorizes with
+    // `workflow` and no association by default, which refuses a shared association as
+    // `no_installation_found`, so the session names the association and asks as `agent`.
+    const sharedGitHubDelegation =
+      providerIntegration?.github_connection_role === 'agent_only'
+        ? { githubIntegrationId: providerIntegration.id, githubAccessPurpose: 'agent' as const }
+        : {};
     const sessionInput: SessionInput =
       outputMode === 'kilo'
         ? {
@@ -1015,6 +1034,7 @@ export async function prepareReviewPayload(
                   }
                 : {}),
               platform: 'github',
+              ...sharedGitHubDelegation,
               kilocodeOrganizationId: owner.type === 'org' ? owner.id : undefined,
               prompt,
               mode: DEFAULT_CODE_REVIEW_MODE as 'code',

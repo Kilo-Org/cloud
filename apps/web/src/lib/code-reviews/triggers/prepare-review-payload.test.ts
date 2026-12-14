@@ -1618,6 +1618,96 @@ describe('prepareReviewPayload', () => {
       platform: 'github',
     });
     expect(invalidPayload.sessionInput).not.toHaveProperty('githubExpectedHeadSha');
+  it('pins the shared GitHub association a review session must authorize with', async () => {
+    const [installation] = await db
+      .insert(github_app_installations)
+      .values({
+        github_app_type: 'standard',
+        installation_id: `${Date.now()}${Math.floor(Math.random() * 1000)}`,
+        account_login: 'test-org',
+        account_type: 'Organization',
+        lifecycle_state: 'active',
+        sharing_mode: 'web_cloud_agent',
+      })
+      .returning();
+    const [sharedIntegration] = await db
+      .insert(platform_integrations)
+      .values(
+        defineIntegration(testUser.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          platform_installation_id: installation.installation_id,
+          github_installation_id: installation.id,
+          github_connection_role: 'agent_only',
+        })
+      )
+      .returning();
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, sharedIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput).toMatchObject({
+      githubRepo: REPO,
+      kilocodeOrganizationId: testOrganizationId,
+      githubIntegrationId: sharedIntegration.id,
+      githubAccessPurpose: 'agent',
+    });
+
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, sharedIntegration.id));
+    await db
+      .delete(github_app_installations)
+      .where(eq(github_app_installations.id, installation.id));
+  });
+
+  it('leaves a workflow GitHub association unpinned for the review session', async () => {
+    const [workflowIntegration] = await db
+      .insert(platform_integrations)
+      .values(
+        defineIntegration(testUser.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+          github_connection_role: 'workflow',
+        })
+      )
+      .returning();
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, workflowIntegration.id, {
+          owned_by_user_id: null,
+          owned_by_organization_id: testOrganizationId,
+        })
+      )
+      .returning();
+
+    const payload = await prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'org', id: testOrganizationId, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'github',
+    });
+
+    expect(payload.sessionInput).not.toHaveProperty('githubIntegrationId');
+    expect(payload.sessionInput).not.toHaveProperty('githubAccessPurpose');
+
+    await db
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, workflowIntegration.id));
   });
 
   it('does not continue previous cloud-agent sessions for GitHub pull-ref reviews', async () => {

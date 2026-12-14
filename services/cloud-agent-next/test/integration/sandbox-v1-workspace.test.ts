@@ -80,9 +80,11 @@ import type {
 import {
   alarmAt,
   defaultTimers,
+  failAlarmCall,
   holdQueue,
   installUtsFixture,
   maintenanceAlarmAt,
+  seedAlarm,
   sandboxDb,
   seedAllocation,
   startQueued,
@@ -517,6 +519,42 @@ describe('sandbox v1 admission and previews without chats', () => {
       error: { code: 'compute_not_entitled' },
     });
     expect(provider.launchEnvs).toHaveLength(1);
+    wrapper.close();
+  });
+
+  it('schedules the first admission check of a connected workspace that has none', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const key = 'workspace_compute_admission_check';
+    let checks = 0;
+    const expectScheduled = (scheduled: number | undefined, from: number) => {
+      expect(scheduled).toBeGreaterThanOrEqual(from + 60_000);
+      expect(scheduled).toBeLessThanOrEqual(Date.now() + 60_000);
+    };
+    await runInDurableObject(stub, (instance, state) => {
+      setComputeAdmission(instance, async () => {
+        checks += 1;
+        return { ok: true };
+      });
+      state.storage.kv.delete(key);
+    });
+    // A tick does not take a missing check time as due.
+    let from = Date.now();
+    await alarmAt(stub);
+    await runInDurableObject(stub, (_instance, state) => {
+      expectScheduled(state.storage.kv.get<number>(key), from);
+      state.storage.kv.delete(key);
+    });
+    expect(checks).toBe(0);
+    // Arming the alarm after a heartbeat schedules it too.
+    from = Date.now();
+    wrapper.heartbeat(false, false, []);
+    await wrapper.next();
+    await runInDurableObject(stub, async (_instance, state) => {
+      const scheduled = state.storage.kv.get<number>(key);
+      expectScheduled(scheduled, from);
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(scheduled ?? 0);
+    });
     wrapper.close();
   });
 
@@ -1680,6 +1718,67 @@ describe('sandbox v1 workspace spec', () => {
     if (readResult.ok) expect(Buffer.from(readResult.value).toString('utf8')).toBe('hello');
   });
 
+  it('credits exec output back to the socket that sent it', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper } = await prepareToReady(stub, provider);
+    const exec = stub.execWorkspaceCommand({ processId: 'p-credit', argv: ['echo', 'hello'] });
+    const start = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (start?.type !== 'sandbox.process.start') throw new Error('expected process start');
+    wrapper.send({
+      type: 'sandbox.result',
+      requestId: start.requestId,
+      ok: true,
+      result: { processId: 'p-credit' },
+    });
+    wrapper.send({
+      type: 'sandbox.process.output',
+      processId: 'p-credit',
+      seq: 0,
+      stream: 'stdout',
+      data: Buffer.from('hello\n').toString('base64'),
+    });
+    // The start opens a credit window of its own; the output's credit comes after it.
+    let credit = await wrapper.nextSkipping(['heartbeat_ack']);
+    while (credit?.type === 'sandbox.process.credit' && credit.bytes !== 6)
+      credit = await wrapper.nextSkipping(['heartbeat_ack']);
+    expect(credit).toEqual({ type: 'sandbox.process.credit', processId: 'p-credit', bytes: 6 });
+    wrapper.send({ type: 'sandbox.process.exit', processId: 'p-credit', exitCode: 0 });
+    await expect(exec).resolves.toMatchObject({ ok: true, exitCode: 0, stdout: 'hello\n' });
+  });
+
+  it('ends an upload on a replaced connection and writes on the new one', async () => {
+    const { stub, provider } = await adoptedStub();
+    const { wrapper, allocationId } = await prepareToReady(stub, provider);
+    const stale = stub.writeWorkspaceFile('stale.txt', Buffer.from('old'));
+    const staleBegin = await wrapper.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (staleBegin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+
+    const { wrapper: replacement } = await connect(provider);
+    await replacement.hello({ wrapperId: 'wr_replacement', allocationId, sandboxV1: true });
+    await expect(wrapper.waitForClose()).resolves.toBe(1000);
+    await expect(stale).resolves.toEqual({
+      ok: false,
+      error: { code: 'not_ready', message: 'Wrapper disconnected', retryable: true },
+    });
+
+    const write = stub.writeWorkspaceFile('fresh.txt', Buffer.from('new'));
+    const begin = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (begin?.type !== 'sandbox.file.write.begin') throw new Error('expected write begin');
+    replacement.send({ type: 'sandbox.result', requestId: begin.requestId, ok: true, result: {} });
+    const chunk = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (chunk?.type !== 'sandbox.file.write.chunk') throw new Error('expected write chunk');
+    expect(chunk.requestId).toBe(begin.requestId);
+    const end = await replacement.nextSkipping(['heartbeat_ack', 'sandbox.process.credit']);
+    if (end?.type !== 'sandbox.file.write.end') throw new Error('expected write end');
+    replacement.send({
+      type: 'sandbox.result',
+      requestId: end.requestId,
+      ok: true,
+      result: { size: 3 },
+    });
+    await expect(write).resolves.toEqual({ ok: true, value: { size: 3 } });
+  });
+
   it('keeps a 30-minute lease and extends idle only after successful mutations', async () => {
     const idleTimeoutMs = 30 * 60_000;
     const leaseMs = idleTimeoutMs + DEADLINE_MS.idleStopLeaseMargin;
@@ -2149,6 +2248,106 @@ describe('sandbox v1 lifecycle and eviction', () => {
     }
   });
 
+  // The stored alarm before the deletion, its maintenance pass, and both once the tombstone is
+  // written. `retry` is the deletion's first retry, one backoff after it starts.
+  it.each([
+    { alarm: 'none', pass: 'unset', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'none', pass: 'none', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'later', pass: 'unset', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'later', pass: 'alarm', expected: { alarm: 'retry', pass: 'retry' } },
+    { alarm: 'earlier', pass: 'unset', expected: { alarm: 'earlier', pass: 'earlier' } },
+    { alarm: 'earlier', pass: 'none', expected: { alarm: 'earlier', pass: 'retry' } },
+    { alarm: 'earlier', pass: 'alarm', expected: { alarm: 'earlier', pass: 'earlier' } },
+  ] as const)(
+    'arms the deletion retry over $alarm alarm with $pass pass',
+    async ({ alarm, pass, expected }) => {
+      const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+      retainDisk(provider);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        const times = {
+          retry: now + ALARM_FAILURE_BACKOFF_MS,
+          earlier: now + 1_000,
+          later: now + ALARM_FAILURE_BACKOFF_MS + 60_000,
+        };
+        const stored = alarm === 'none' ? null : times[alarm];
+        await runInDurableObject(stub, async (instance, state) => {
+          await seedAlarm(
+            state,
+            stored,
+            pass === 'unset' ? undefined : pass === 'none' ? null : stored
+          );
+          // The deletion waits on the provider after its tombstone, before it rearms the alarm.
+          const entered = Promise.withResolvers<void>();
+          const held = Promise.withResolvers<void>();
+          const retained = provider.adapter.retainedWorkspace!;
+          const generation = retained.generation;
+          retained.generation = async () => {
+            entered.resolve();
+            await held.promise;
+            return generation();
+          };
+          const deleted = instance.deleteWorkspaceSandbox({
+            workspaceId: WORKSPACE_ID,
+            kiloUserId: USER_ID,
+          });
+          await entered.promise;
+          try {
+            expect({
+              alarm: await state.storage.getAlarm(),
+              pass: maintenanceAlarmAt(state),
+            }).toEqual({ alarm: times[expected.alarm], pass: times[expected.pass] });
+          } finally {
+            held.resolve();
+            // The deletion finishes inside the test either way; a failed check stays the result.
+            await deleted.catch(() => undefined);
+          }
+          await deleted;
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
+  // The tombstone is the deletion's only durable intent, and with no other wake only its retry
+  // alarm brings the deletion back: a failed delete leaves either no tombstone, or the tombstone
+  // with that alarm armed.
+  it.each([
+    { method: 'getAlarm', call: 1, expected: { deleted: false, alarm: 'none' } },
+    { method: 'setAlarm', call: 1, expected: { deleted: false, alarm: 'none' } },
+    { method: 'getAlarm', call: 2, expected: { deleted: true, alarm: 'retry' } },
+  ] as const)(
+    'leaves a tombstone only with its retry armed when $method call $call fails',
+    async ({ method, call, expected }) => {
+      const { stub, provider } = await adoptedStub({ mode: 'blank', ...ec2Placement });
+      retainDisk(provider);
+      const now = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      try {
+        await runInDurableObject(stub, async (instance, state) => {
+          await seedAlarm(state, null, undefined);
+          const failure = failAlarmCall(state, method, call, new Error('storage outage'));
+          await expect(
+            instance.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+          ).rejects.toThrow('storage outage');
+          expect(failure.fired()).toBe(true);
+          const status = await instance.getWorkspaceSandboxStatus();
+          expect({
+            deleted: status.workspace?.desiredState === 'deleted',
+            alarm: await state.storage.getAlarm(),
+          }).toEqual({
+            deleted: expected.deleted,
+            alarm: expected.alarm === 'none' ? null : now + ALARM_FAILURE_BACKOFF_MS,
+          });
+        });
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
   it.each(['direct', 'alarm'])(
     'purges process rows before %s exclusive deletion completes',
     async path => {
@@ -2211,6 +2410,34 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
     expect(frames).not.toContain('sandbox.prepare');
+  });
+
+  it('refuses a preparation queued behind a deletion as a fault, while the one it overtook still answers', async () => {
+    const { stub, provider } = await adoptedStub();
+    await prepareToReady(stub, provider);
+    const answers = await runInDurableObject(stub, async instance => {
+      const release = await holdQueue(instance, provider.adapter);
+      const overtaken = answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation }));
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const deleted = answerOf(
+        instance
+          .deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID })
+          .then(() => ({}))
+      );
+      await new Promise(resolve => setTimeout(resolve, 0));
+      // Checked before the queue against the live record, then again on the queue after the deletion.
+      const queued = answerOf(instance.prepareV1WorkspaceSandbox({ spec: preparation }));
+      await release();
+      return { overtaken: await overtaken, deleted: await deleted, queued: await queued };
+    });
+    expect(answers).toEqual({
+      overtaken: 'ok',
+      deleted: 'ok',
+      queued: 'fault: The workspace is deleted',
+    });
+    await expect(answerOf(stub.prepareV1WorkspaceSandbox({ spec: preparation }))).resolves.toBe(
+      'fault: The workspace is deleted'
+    );
   });
 
   it('wakes an environment workspace from its verified disk without its current configuration', async () => {
@@ -3877,6 +4104,17 @@ function bumpSpecRevision(state: DurableObjectState): void {
   sandboxDb(state).update(workspaceSpecTable).set({ spec_revision: 2 }).run();
 }
 
+/** Rewrites the stored provider binding to the retired Cloudflare one, which the placement refuses. */
+function retireProviderBinding(state: DurableObjectState): void {
+  const db = sandboxDb(state);
+  const row = db.select().from(workspaceSpecTable).get();
+  if (row === undefined) throw new Error('The sandbox has no workspace record');
+  const spec = JSON.parse(row.spec_json) as Record<string, unknown>;
+  db.update(workspaceSpecTable)
+    .set({ spec_json: JSON.stringify({ ...spec, providerBinding: { kind: 'cloudflare' } }) })
+    .run();
+}
+
 /**
  * Runs `call` with the serial queue held: its checks before the queue run at once, and its queued
  * checks run after `meanwhile` changed the state. Work `meanwhile` queues runs after the call's.
@@ -4124,6 +4362,16 @@ describe('sandbox v1 refusal order', () => {
           sessionId: preparationSession,
           networkSecrets: awsSecret('api.example.com'),
         });
+      },
+    },
+    {
+      first: 'credential_expired for a clone without credentials',
+      second: 'a placement read that throws on a retired provider binding',
+      answer: 'credential_expired (retryable): The workspace needs a fresh Git credential to start',
+      run: async () => {
+        const { stub } = await adoptedStub(repositoryWorkspace);
+        await runInDurableObject(stub, (_instance, state) => retireProviderBinding(state));
+        return prepareAnswer(stub, repositoryPreparation);
       },
     },
     {

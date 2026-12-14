@@ -10,12 +10,15 @@ import {
   type ControlPlaneWrapperFrame,
 } from '../../shared/control-plane-protocol.js';
 import type { AllocationState } from './allocation.js';
+import type { Platform } from './platform.js';
 import {
   classifySandboxProcessStart,
+  clearSandboxProcessSignal,
   deleteSandboxProcess,
   listSandboxProcesses,
   liveSandboxProcesses,
   markSandboxProcessRunning,
+  pendingSandboxProcessSignals,
   readSandboxProcess,
   recordSandboxProcessSignal,
   recordSandboxProcessStart,
@@ -26,32 +29,37 @@ import { workspaceCwd } from './workspace-placement.js';
 import type { WorkspaceSpecRecord } from './workspace-spec.js';
 
 /**
- * What the Sandbox v1 process API needs from its Sandbox DO. Each port is read when it is used,
- * so the DO's own state (the current socket, the stop in flight) is never copied here.
+ * The owners the Sandbox v1 process API asks. Each answer is read when it is used, so the DO's own
+ * state (the bound socket, the stop in flight) is never copied here.
  */
-export type WorkspaceProcessPorts = {
-  db: SandboxProcessDatabase;
-  sandboxId: string;
-  /** The DO's serial queue; not re-entrant, so a task must not enqueue again. */
-  enqueue<T>(task: () => Promise<T>): Promise<T>;
-  readAllocation(): Promise<AllocationState>;
-  workspace(): WorkspaceSpecRecord | null;
-  /** False once the workspace is being deleted. */
-  mutable(): boolean;
-  /** True while a workspace stop is in flight. */
-  stopping(): boolean;
-  request(
-    frame: ControlPlaneSandboxRequestFrame,
-    timeoutMs?: number,
-    onWrapperReply?: () => void
-  ): Promise<ControlPlaneControlResult>;
-  /** The wrapper socket bound to this allocation, or null when none is connected. */
-  boundSocket(state: AllocationState): WebSocket | null;
-  /** The socket the wrapper last streamed on, for returning output credit. */
-  streamingSocket(): WebSocket | null;
-  send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean;
-  armAlarm(state: AllocationState): Promise<void>;
-  networkSecretGrants(): readonly NetworkSecretGrant[] | undefined;
+type ProcessOwners = {
+  allocation: { read(): Promise<AllocationState> };
+  wrapper: {
+    /** The wrapper socket bound to this allocation, or null when none is connected. */
+    bound(state: AllocationState): WebSocket | null;
+    send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean;
+  };
+  stop: {
+    /** True while a workspace stop is in flight. */
+    inFlight(): boolean;
+  };
+  prepare: {
+    /** True while the stored workspace is ready on `generation`. */
+    ready(generation: string | null | undefined): boolean;
+  };
+  io: {
+    request(
+      frame: ControlPlaneSandboxRequestFrame,
+      timeoutMs?: number,
+      onWrapperReply?: () => void
+    ): Promise<ControlPlaneControlResult>;
+  };
+  workspace: {
+    spec(): WorkspaceSpecRecord | null;
+    /** False once the workspace is being deleted. */
+    mutable(): boolean;
+    networkSecretGrants(): readonly NetworkSecretGrant[] | undefined;
+  };
 };
 
 type ExecCollector = {
@@ -94,7 +102,11 @@ export class WorkspaceProcesses {
   /** Output collected for the in-flight `exec` calls, keyed by process id. */
   private readonly execOutput = new Map<string, ExecCollector>();
 
-  constructor(private readonly ports: WorkspaceProcessPorts) {}
+  constructor(
+    private readonly platform: Platform,
+    private readonly db: SandboxProcessDatabase,
+    private readonly owners: ProcessOwners
+  ) {}
 
   /** Starts one durable process; nothing streams until the caller credits it. */
   async start(input: {
@@ -111,8 +123,8 @@ export class WorkspaceProcesses {
     | { ok: true; processId: string; replayed: boolean }
     | { ok: false; error: ControlPlaneRequestError }
   > {
-    const workspace = this.ports.workspace();
-    if (!this.ports.mutable())
+    const workspace = this.owners.workspace.spec();
+    if (!this.owners.workspace.mutable())
       return {
         ok: false,
         error: {
@@ -128,7 +140,7 @@ export class WorkspaceProcesses {
       cwd = workspaceCwd(input.cwd, workspace?.spec.directory ?? '');
     } catch {
       logControlDiagnostic('sandbox_v1_process_refused', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         processId: input.processId,
         reason: 'cwd_outside_workspace',
       });
@@ -141,35 +153,33 @@ export class WorkspaceProcesses {
         },
       };
     }
-    const recorded = await this.ports.enqueue(async () => {
-      const allocation = await this.ports.readAllocation();
+    const recorded = await this.platform.enqueue(async () => {
+      const allocation = await this.owners.allocation.read();
       const start = {
         pid: input.processId,
         argv: input.argv,
         cwd: cwd ?? null,
-        allocationGeneration: allocation.allocationId ?? this.ports.sandboxId,
+        allocationGeneration: allocation.allocationId ?? this.platform.sandboxId,
         idempotencyKey: input.idempotencyKey ?? null,
         requestSha256: input.requestSha256 ?? null,
         startedAt: Date.now(),
       };
-      const existing = classifySandboxProcessStart(this.ports.db, start);
+      const existing = classifySandboxProcessStart(this.db, start);
       if (
         existing === null &&
-        liveSandboxProcesses(this.ports.db).length >= SANDBOX_PROCESS_INVENTORY_MAX
+        liveSandboxProcesses(this.db).length >= SANDBOX_PROCESS_INVENTORY_MAX
       )
         return { kind: 'capacity' as const };
-      const current = this.ports.workspace();
       if (
         existing === null &&
-        (current?.desiredState !== 'ready' ||
-          current.allocationGeneration !== workspace?.allocationGeneration ||
-          this.ports.stopping() ||
+        (!this.owners.prepare.ready(workspace?.allocationGeneration) ||
+          this.owners.stop.inFlight() ||
           allocation.kind !== 'connected')
       )
         return { kind: 'not_ready' as const };
-      const result = existing ?? recordSandboxProcessStart(this.ports.db, start);
+      const result = existing ?? recordSandboxProcessStart(this.db, start);
       logControlDiagnostic('sandbox_v1_process_admitted', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         workspaceId: workspace?.workspaceId,
         processId: input.processId,
         result: result.kind,
@@ -184,8 +194,8 @@ export class WorkspaceProcesses {
     }
     if (recorded.kind === 'capacity') {
       logControlDiagnostic('sandbox_v1_process_capacity_refused', {
-        sandboxId: this.ports.sandboxId,
-        live: liveSandboxProcesses(this.ports.db).length,
+        sandboxId: this.platform.sandboxId,
+        live: liveSandboxProcesses(this.db).length,
       });
       return {
         ok: false,
@@ -217,11 +227,11 @@ export class WorkspaceProcesses {
         return { ok: false, error: unconfirmed };
       return { ok: true, processId: previous.pid, replayed: true };
     }
-    const grants = this.ports.networkSecretGrants();
+    const grants = this.owners.workspace.networkSecretGrants();
     const env =
       grants === undefined ? input.env : { ...input.env, ...networkSecretEnvironment(grants) };
     let wrapperReplied = false;
-    const result = await this.ports.request(
+    const result = await this.owners.io.request(
       {
         type: 'sandbox.process.start',
         requestId: input.processId,
@@ -242,20 +252,20 @@ export class WorkspaceProcesses {
       // A conflict means the wrapper already has this process ID.
       const refused = wrapperReplied && result.error.code !== 'conflict';
       if (refused) {
-        await this.ports.enqueue(async () => deleteSandboxProcess(this.ports.db, input.processId));
+        await this.platform.enqueue(async () => deleteSandboxProcess(this.db, input.processId));
       } else {
-        const status = readSandboxProcess(this.ports.db, input.processId)?.status;
+        const status = readSandboxProcess(this.db, input.processId)?.status;
         if (status === 'running' || status === 'exited')
           return { ok: true, processId: input.processId, replayed: false };
       }
       logControlDiagnostic(
         'sandbox_v1_process_start_failed',
-        { sandboxId: this.ports.sandboxId, processId: input.processId, code: result.error.code },
+        { sandboxId: this.platform.sandboxId, processId: input.processId, code: result.error.code },
         'warn'
       );
       return { ok: false, error: refused ? result.error : unconfirmed };
     }
-    await this.ports.enqueue(async () => markSandboxProcessRunning(this.ports.db, input.processId));
+    await this.platform.enqueue(async () => markSandboxProcessRunning(this.db, input.processId));
     return { ok: true, processId: input.processId, replayed: false };
   }
 
@@ -264,12 +274,12 @@ export class WorkspaceProcesses {
     error?: ControlPlaneRequestError;
     deferred?: { operationId: string; generation: string };
   }> {
-    const expected = await this.ports.readAllocation();
-    return this.ports.enqueue(async () => {
-      const state = await this.ports.readAllocation();
+    const expected = await this.owners.allocation.read();
+    return this.platform.enqueue(async () => {
+      const state = await this.owners.allocation.read();
       if (
-        !this.ports.mutable() ||
-        this.ports.stopping() ||
+        !this.owners.workspace.mutable() ||
+        this.owners.stop.inFlight() ||
         expected.allocationId !== state.allocationId ||
         expected.connectionId !== state.connectionId
       )
@@ -281,7 +291,7 @@ export class WorkspaceProcesses {
             retryable: true,
           },
         };
-      const record = readSandboxProcess(this.ports.db, input.processId);
+      const record = readSandboxProcess(this.db, input.processId);
       if (
         record === null ||
         state.allocationId === null ||
@@ -295,29 +305,29 @@ export class WorkspaceProcesses {
 
       // The durable request ID lets a successful reply acknowledge this intent after eviction.
       const requestId = crypto.randomUUID();
-      recordSandboxProcessSignal(this.ports.db, {
+      recordSandboxProcessSignal(this.db, {
         pid: input.processId,
         signal: input.signal,
         expiresAt: Date.now() + 30_000,
         allocationId: state.allocationId,
         requestId,
       });
-      const socket = this.ports.boundSocket(state);
+      const socket = this.owners.wrapper.bound(state);
       const sent =
         socket !== null &&
-        this.ports.send(socket, {
+        this.owners.wrapper.send(socket, {
           type: 'sandbox.process.signal',
           requestId,
           processId: input.processId,
           signal: input.signal,
         });
       logControlDiagnostic('sandbox_v1_process_signalled', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         processId: input.processId,
         signal: input.signal,
         delivered: sent,
       });
-      await this.ports.armAlarm(state);
+      await this.platform.reschedule();
       return sent
         ? { ok: true }
         : {
@@ -328,7 +338,7 @@ export class WorkspaceProcesses {
   }
 
   list(): SandboxProcessRecord[] {
-    return listSandboxProcesses(this.ports.db);
+    return listSandboxProcesses(this.db);
   }
 
   async readOutput(input: {
@@ -339,7 +349,7 @@ export class WorkspaceProcesses {
     | { ok: true; chunks: Array<{ seq: number; stream: 'stdout' | 'stderr'; data: string }> }
     | { ok: false; error: ControlPlaneRequestError }
   > {
-    const result = await this.ports.request({
+    const result = await this.owners.io.request({
       type: 'sandbox.process.output.read',
       requestId: crypto.randomUUID(),
       processId: input.processId,
@@ -429,14 +439,14 @@ export class WorkspaceProcesses {
         const finish = () => {
           if (timer !== null) clearTimeout(timer);
           collector.settle = null;
-          resolve(readSandboxProcess(this.ports.db, started.processId)?.status ?? null);
+          resolve(readSandboxProcess(this.db, started.processId)?.status ?? null);
         };
         collector.settle = finish;
         timer = setTimeout(finish, Math.max(1, deadline - Date.now()));
-        const record = readSandboxProcess(this.ports.db, started.processId);
+        const record = readSandboxProcess(this.db, started.processId);
         if (record !== null && (record.status === 'exited' || record.status === 'lost')) finish();
       });
-      const record = readSandboxProcess(this.ports.db, started.processId);
+      const record = readSandboxProcess(this.db, started.processId);
       const stdout = collector.stdout.join('');
       const stderr = collector.stderr.join('');
       // Output left in the ring behind an exhausted credit window is incomplete
@@ -448,7 +458,7 @@ export class WorkspaceProcesses {
         record?.error === 'output_drain_timeout' ||
         started.replayed;
       logControlDiagnostic('sandbox_v1_exec_finished', {
-        sandboxId: this.ports.sandboxId,
+        sandboxId: this.platform.sandboxId,
         processId: input.processId,
         status: exit ?? 'unknown',
         exitCode: record?.exitCode ?? null,
@@ -461,7 +471,7 @@ export class WorkspaceProcesses {
         // No terminal frame arrived (disconnect or a lost process): the result is
         // not a success, even if some output was collected.
         logControlDiagnostic('sandbox_v1_exec_missing_terminal', {
-          sandboxId: this.ports.sandboxId,
+          sandboxId: this.platform.sandboxId,
           processId: input.processId,
           status: record?.status ?? 'missing',
         });
@@ -505,17 +515,17 @@ export class WorkspaceProcesses {
   }
 
   private async sendCredit(processId: string, bytes: number): Promise<void> {
-    const state = await this.ports.readAllocation();
-    const socket = this.ports.boundSocket(state);
-    const record = readSandboxProcess(this.ports.db, processId);
+    const state = await this.owners.allocation.read();
+    const socket = this.owners.wrapper.bound(state);
+    const record = readSandboxProcess(this.db, processId);
     if (
       socket === null ||
       record === null ||
-      !this.ports.mutable() ||
+      !this.owners.workspace.mutable() ||
       (record.allocationGeneration !== null && record.allocationGeneration !== state.allocationId)
     )
       return;
-    this.ports.send(socket, { type: 'sandbox.process.credit', processId, bytes });
+    this.owners.wrapper.send(socket, { type: 'sandbox.process.credit', processId, bytes });
   }
   /** Settles an in-flight `exec` when its process reports a terminal frame. */
   acceptExit(frame: ProcessExitFrame): void {
@@ -527,8 +537,11 @@ export class WorkspaceProcesses {
     settled.settle?.();
   }
 
-  /** Collects an `exec`'s output inside its window and returns the credit to the wrapper. */
-  acceptOutput(data: ProcessOutputFrame): void {
+  /**
+   * Collects an `exec`'s output inside its window and returns the credit on the socket the output
+   * arrived on.
+   */
+  acceptOutput(data: ProcessOutputFrame, creditSocket: WebSocket): void {
     const collector = this.execOutput.get(data.processId);
     if (collector === undefined) return;
     const bytes = Buffer.from(data.data, 'base64').byteLength;
@@ -541,9 +554,76 @@ export class WorkspaceProcesses {
       collector.stdout.push(Buffer.from(data.data, 'base64').toString('utf8'));
     else collector.stderr.push(Buffer.from(data.data, 'base64').toString('utf8'));
     // Return the credit so the wrapper keeps streaming inside the window.
-    const socket = this.ports.streamingSocket();
-    if (socket !== null && socket.readyState === WebSocket.OPEN) {
-      this.ports.send(socket, { type: 'sandbox.process.credit', processId: data.processId, bytes });
+    if (creditSocket.readyState === WebSocket.OPEN) {
+      this.owners.wrapper.send(creditSocket, {
+        type: 'sandbox.process.credit',
+        processId: data.processId,
+        bytes,
+      });
+    }
+  }
+
+  nextWorkspaceProcessSignalAt(): number | null {
+    const pending = liveSandboxProcesses(this.db).filter(
+      record => record.pendingSignal !== null && record.status === 'running'
+    );
+    if (pending.length === 0) return null;
+    const expiries = pending
+      .map(record => record.pendingSignalExpiresAt)
+      .filter((value): value is number => value !== null);
+    return expiries.length === 0 ? Date.now() + 10_000 : Math.min(...expiries);
+  }
+
+  /**
+   * Delivers a signal whose first dispatch may have been interrupted, and
+   * clears one whose delivery window expired. A reconnect or heartbeat calls
+   * this, so an eviction cannot leave a stop request undelivered.
+   */
+  reconcileWorkspaceProcessSignals(state: AllocationState): void {
+    if (!this.owners.workspace.mutable() || this.owners.stop.inFlight()) return;
+    const socket = this.owners.wrapper.bound(state);
+    const now = Date.now();
+    for (const record of pendingSandboxProcessSignals(this.db)) {
+      if (record.pendingSignal === null) continue;
+      if (
+        (record.status !== 'running' && record.status !== 'starting') ||
+        (record.allocationGeneration !== null && record.allocationGeneration !== state.allocationId)
+      ) {
+        clearSandboxProcessSignal(this.db, record.pid);
+        continue;
+      }
+      if (record.pendingSignalExpiresAt !== null && record.pendingSignalExpiresAt <= now) {
+        clearSandboxProcessSignal(this.db, record.pid);
+        logControlDiagnostic('sandbox_v1_signal_expired', {
+          sandboxId: this.platform.sandboxId,
+          processId: record.pid,
+          signal: record.pendingSignal,
+        });
+        continue;
+      }
+      if (socket !== null && socket.readyState === WebSocket.OPEN && state.allocationId !== null) {
+        const requestId = record.pendingSignalRequestId ?? crypto.randomUUID();
+        if (record.pendingSignalRequestId === null) {
+          recordSandboxProcessSignal(this.db, {
+            pid: record.pid,
+            signal: record.pendingSignal,
+            expiresAt: record.pendingSignalExpiresAt ?? now + 30_000,
+            allocationId: state.allocationId,
+            requestId,
+          });
+        }
+        this.owners.wrapper.send(socket, {
+          type: 'sandbox.process.signal',
+          requestId,
+          processId: record.pid,
+          signal: record.pendingSignal as 'TERM' | 'KILL' | 'INT',
+        });
+        logControlDiagnostic('sandbox_v1_signal_redelivered', {
+          sandboxId: this.platform.sandboxId,
+          processId: record.pid,
+          signal: record.pendingSignal,
+        });
+      }
     }
   }
 }

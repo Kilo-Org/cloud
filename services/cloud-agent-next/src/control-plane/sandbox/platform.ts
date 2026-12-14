@@ -1,0 +1,30 @@
+import type { Env } from '../../types.js';
+import type { AllocationEvent, AllocationState, SandboxTimers } from './allocation.js';
+
+/**
+ * What every Sandbox DO owner and flow may use besides the owners it asks: the object's identity,
+ * its clock settings, its serial queue and the two event wires. It holds no storage; owners get
+ * that when they are built.
+ */
+export type Platform = {
+  sandboxId: string;
+  /** Read at call time: tests change the env on a live instance. */
+  env(): Env;
+  timers(): SandboxTimers;
+  waitUntil(work: Promise<unknown>): void;
+  /** The serial queue. Not re-entrant: a queued task must not enqueue. */
+  enqueue<T>(task: () => Promise<T>): Promise<T>;
+  /** "This happened to the allocation." Call it on the queue. */
+  dispatch(event: AllocationEvent): Promise<AllocationState>;
+  /**
+   * "One of my deadlines changed." Rearms the alarm from the stored allocation, so write the
+   * allocation first. Does not enqueue, so a queued task may call it.
+   */
+  reschedule(): Promise<void>;
+  /**
+   * "I am about to store a deadline at `at`." Makes the alarm fire no later than `at` before that
+   * write, so the deadline is kept even when the caller fails or the object is evicted before its
+   * `reschedule`. Does not enqueue.
+   */
+  armBy(at: number): Promise<void>;
+};

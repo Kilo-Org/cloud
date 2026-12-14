@@ -21,7 +21,8 @@ const claim: SsoAuthorityRow = {
 describe('the wire SSO misconfiguration reasons', () => {
   test('are exactly the app policy reasons followed by the provider reasons', () => {
     type WireReason = (typeof UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS)[number];
-    const appReasons: readonly SsoPolicyMisconfigurationReason[] = UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS;
+    const appReasons: readonly SsoPolicyMisconfigurationReason[] =
+      UTS_SSO_APP_POLICY_MISCONFIGURED_REASONS;
     const wireReasons: readonly WireReason[] = appReasons;
     expect(UtsSsoMisconfiguredReasonSchema.options).toEqual([
       ...wireReasons,

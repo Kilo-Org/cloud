@@ -12,7 +12,9 @@ import { bundleFolder } from '../../src/policy/schema';
 import { config, env } from './test-env';
 
 // Session Sync and User Data Export also consume the shared geography key.
-const exclusiveNames = new Set<string>(UTS_SECRET_NAMES.filter(name => name !== 'CLIENT_GEO_HASH_KEY'));
+const exclusiveNames = new Set<string>(
+  UTS_SECRET_NAMES.filter(name => name !== 'CLIENT_GEO_HASH_KEY')
+);
 /**
  * The production aliases this Worker reads instead of a second copy: each local name references
  * the one canonical row /shared holds, which the web app reads too.

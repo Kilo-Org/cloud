@@ -1,11 +1,16 @@
 import { createScheduledController, runInDurableObject } from 'cloudflare:test';
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
-import { getRegistryDOStub } from '../src/dos/RegistryDO';
+import {
+  AckConflictError,
+  getRegistryDOStub,
+  noteAxiomAcked,
+  RECEIPT_RETENTION_MS,
+} from '../src/dos/RegistryDO';
 import { getStreamDOStub } from '../src/dos/StreamDO';
 import { getVerifierDOStub } from '../src/dos/VerifierDO';
 import type { Env } from '../src/env';
-import { deliverBatch, writeDirectBatch } from '../src/relay/direct-archive';
+import { deliverBatch, directBatchKey, writeDirectBatch } from '../src/relay/direct-archive';
 import type { HoleScanState } from '../src/relay/holes';
 import {
   auditBatch,
@@ -190,6 +195,161 @@ it('an out-of-order first ack never seeds the watermark from its own range', asy
   await expect(readAck()).resolves.toMatchObject({ through: 0, ahead: [[10, 12]] });
   await registry.noteAxiomAcked(stream, 1, 9);
   await expect(readAck()).resolves.toMatchObject({ through: 12, ahead: [] });
+});
+
+it('stores a content receipt and rejects a different digest for the same range without folding', async () => {
+  const stream = uniqueStream('custody-receipt');
+  const registry = getRegistryDOStub(env);
+  const batch = auditBatch(1, 2, stream);
+  const written = await writeDirectBatch(env.AUDIT_ARCHIVE, batch);
+  expect(written).toEqual({
+    archive: 'written',
+    key: await directBatchKey(stream, batch),
+    digest: expect.stringMatching(/^[0-9a-f]{64}$/),
+  });
+  const readState = () =>
+    runInDurableObject(registry, async (_instance, state) => ({
+      ack: await state.storage.get<{ through: number }>(`axiom_acked:${stream}`),
+      receipt: await state.storage.get<{ digest: string; key: string; ackedAt: number }>(
+        `axiom_receipt:${stream}:1:2`
+      ),
+    }));
+  await registry.noteAxiomAcked(stream, 1, 2, {
+    digest: written.digest,
+    key: written.key,
+    ackedAt: 123,
+  });
+  expect(await readState()).toEqual({
+    ack: expect.objectContaining({ through: 2 }),
+    receipt: { digest: written.digest, key: written.key, ackedAt: 123 },
+  });
+  // Same range, different content: the typed conflict leaves the fold and receipt untouched,
+  // both through the instance and through the RPC stub the queue uses.
+  const conflict = { digest: '0'.repeat(64), key: written.key, ackedAt: 456 };
+  await expect(
+    runInDurableObject(registry, async instance => instance.noteAxiomAcked(stream, 1, 2, conflict))
+  ).resolves.toBe('conflict');
+  await expect(registry.noteAxiomAcked(stream, 1, 2, conflict)).resolves.toBe('conflict');
+  await expect(noteAxiomAcked(env, stream, 1, 2, conflict)).rejects.toThrow(AckConflictError);
+  expect(await readState()).toEqual({
+    ack: expect.objectContaining({ through: 2 }),
+    receipt: { digest: written.digest, key: written.key, ackedAt: 123 },
+  });
+  // The same digest redelivered is a duplicate, not a conflict, and keeps the first receipt.
+  await expect(
+    registry.noteAxiomAcked(stream, 1, 2, {
+      digest: written.digest,
+      key: written.key,
+      ackedAt: 999,
+    })
+  ).resolves.toBe('ok');
+  expect((await readState()).receipt).toEqual({
+    digest: written.digest,
+    key: written.key,
+    ackedAt: 123,
+  });
+});
+
+it('prunes folded receipts older than the retention window on the next ack', async () => {
+  const stream = uniqueStream('receipt-prune');
+  const registry = getRegistryDOStub(env);
+  const now = RECEIPT_RETENTION_MS + 10_000;
+  const old = 'a'.repeat(64);
+  const recent = 'b'.repeat(64);
+  const ahead = 'c'.repeat(64);
+  const fresh = 'd'.repeat(64);
+  await runInDurableObject(registry, async (_instance, state) => {
+    await state.storage.put({
+      // Folded (toSeq 2) and older than the retention window at `now`: pruned.
+      [`axiom_receipt:${stream}:1:2`]: { digest: old, key: 'old-key', ackedAt: 0 },
+      // Folded but acked recently relative to `now`: kept.
+      [`axiom_receipt:${stream}:3:4`]: {
+        digest: recent,
+        key: 'recent-key',
+        ackedAt: now - 1_000,
+      },
+      // Old, but still ahead of the watermark this ack folds to (4): kept.
+      [`axiom_receipt:${stream}:9:10`]: { digest: ahead, key: 'ahead-key', ackedAt: 0 },
+    });
+  });
+
+  await registry.noteAxiomAcked(stream, 1, 4, { digest: fresh, key: 'fresh-key', ackedAt: now });
+
+  const receipts = await runInDurableObject(registry, async (_instance, state) => {
+    const entries = await state.storage.list<{ digest: string; ackedAt: number }>({
+      prefix: `axiom_receipt:${stream}:`,
+    });
+    return {
+      through: (await state.storage.get<{ through: number }>(`axiom_acked:${stream}`))?.through,
+      keys: [...entries.keys()].sort(),
+      digests: [...entries.values()].map(value => value.digest).sort(),
+    };
+  });
+  expect(receipts.through).toBe(4);
+  expect(receipts.keys).toEqual([
+    `axiom_receipt:${stream}:1:4`,
+    `axiom_receipt:${stream}:3:4`,
+    `axiom_receipt:${stream}:9:10`,
+  ]);
+  expect(receipts.digests).toEqual([recent, ahead, fresh].sort());
+});
+
+it('wraps the receipt prune cursor past the lexicographically last key instead of stalling', async () => {
+  const stream = uniqueStream('receipt-prune-cursor-wrap');
+  const registry = getRegistryDOStub(env);
+  const ackedAt = 10_000;
+  const digest = 'e'.repeat(64);
+  const cursorKey = `axiom_receipt_prune_cursor:${stream}`;
+  // One entry past a full 64-entry scan page. Keys `1:1`..`65:65` sort lexicographically,
+  // so `9:9` is the last key overall and `8:8` is the last key of the first page: the
+  // `limit + 1` lookahead must report a next page there and set the cursor on `8:8`.
+  await runInDurableObject(registry, async (_instance, state) => {
+    const rows: Record<string, unknown> = {
+      [`axiom_acked:${stream}`]: {
+        through: 65,
+        ahead: [],
+        baselineSeq: 0,
+        baselineAt: 0,
+        baselineSeeded: false,
+      },
+    };
+    for (let seq = 1; seq <= 65; seq += 1) {
+      rows[`axiom_receipt:${stream}:${seq}:${seq}`] = { digest, key: `k${seq}`, ackedAt };
+    }
+    await state.storage.put(rows);
+  });
+  const ack = (at: number) =>
+    registry.noteAxiomAcked(stream, 9, 9, { digest, key: 'k9', ackedAt: at });
+  const readPruneState = () =>
+    runInDurableObject(registry, async (_instance, state) => ({
+      cursor: await state.storage.get<string>(cursorKey),
+      receiptCount: (await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).size,
+    }));
+
+  // Recent receipts: a full page is scanned, nothing is pruned, and the lookahead
+  // sees the one remaining key, so the cursor lands on the page's last key, `8:8`.
+  await ack(ackedAt + 1_000);
+  await expect(readPruneState()).resolves.toEqual({
+    cursor: `axiom_receipt:${stream}:8:8`,
+    receiptCount: 65,
+  });
+
+  // The next scan starts after `8:8`, reaches the lexicographically last key `9:9`,
+  // and finds nothing past it: the cursor is cleared (wraps) instead of stalling on
+  // `9:9` forever, and still nothing recent is pruned.
+  await ack(ackedAt + 1_000);
+  await expect(readPruneState()).resolves.toEqual({ cursor: undefined, receiptCount: 65 });
+
+  // Once the receipts age past retention, the wrapped cursor rescans from the
+  // beginning and prunes the first page; the follow-up call prunes the last key and
+  // clears the cursor instead of leaving a stale one on `9:9`.
+  await ack(ackedAt + RECEIPT_RETENTION_MS + 1_000);
+  await expect(readPruneState()).resolves.toEqual({
+    cursor: `axiom_receipt:${stream}:8:8`,
+    receiptCount: 1,
+  });
+  await ack(ackedAt + RECEIPT_RETENTION_MS + 1_000);
+  await expect(readPruneState()).resolves.toEqual({ cursor: undefined, receiptCount: 0 });
 });
 
 it('refuses an ack it cannot keep instead of dropping it from the ahead buffer', async () => {

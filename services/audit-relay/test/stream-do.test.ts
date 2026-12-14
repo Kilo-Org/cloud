@@ -3,6 +3,7 @@ import type { AuditBatch } from '@kilocode/sts-contracts';
 import { sha256Hex } from '@kilocode/worker-utils/sha256';
 import { abortAllDurableObjects, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getRegistryDOStub } from '../src/dos/RegistryDO';
 import { getStreamDOStub, LEGACY_DRAIN_RETRY_MS } from '../src/dos/StreamDO';
 import type { HotStoreGap, StreamDO } from '../src/dos/StreamDO';
 import { archiveObjectKey, gzipJson } from '../src/relay/archive';
@@ -72,6 +73,13 @@ async function corruptPendingDigest(
 
 type StorageView = {
   pending: { fromSeq: number; toSeq: number }[];
+  pendingParked: {
+    fromSeq: number;
+    toSeq: number;
+    stream: string;
+    digest: string;
+    envelope: Uint8Array;
+  }[];
   hot: HotStoreGap[];
   parked: HotStoreGap[];
   counters: unknown;
@@ -88,6 +96,13 @@ function storageView(stub: DurableObjectStub<StreamDO>): Promise<StorageView> {
         await state.storage.list<{ fromSeq: number; toSeq: number }>({ prefix: 'pending:' })
       ).values(),
     ].filter((row): row is { fromSeq: number; toSeq: number } => typeof row === 'object'),
+    pendingParked: [
+      ...(
+        await state.storage.list<NonNullable<StorageView['pendingParked']>[number]>({
+          prefix: 'pending_parked:',
+        })
+      ).values(),
+    ],
     hot: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy:' })).values()],
     parked: [...(await state.storage.list<HotStoreGap>({ prefix: 'hot_copy_parked:' })).values()],
     counters: await state.storage.get('pending_counters'),
@@ -254,6 +269,20 @@ describe('StreamDO legacy drain', () => {
     expect(view.hot).toEqual([]);
     const after = new Uint8Array(await (await env.AUDIT_ARCHIVE.get(legacyKey))!.arrayBuffer());
     expect(after).toEqual(before);
+    // The hot lane records the same content receipt the direct path records: the canonical
+    // digest of the batch under its legacy archive key.
+    const receipt = await runInDurableObject(
+      getRegistryDOStub(env),
+      async (_instance, state) =>
+        await state.storage.get<{ digest: string; key: string; ackedAt: number }>(
+          `axiom_receipt:${stream}:${batch.fromSeq}:${batch.toSeq}`
+        )
+    );
+    expect(receipt).toEqual({
+      digest: await sha256Hex(canonicalJson(batch)),
+      key: legacyKey,
+      ackedAt: expect.any(Number),
+    });
     // Axiom was the only sink owed: no direct R2 copy of the legacy range is written.
     expect(await listObjectKeys(directBatchPrefix(stream))).toEqual([]);
     expect(axiomRequests(http.requests).flatMap(eventIds)).toEqual(
@@ -291,6 +320,99 @@ describe('StreamDO legacy drain', () => {
     const marked = await storageView(stub);
     expect(marked.parked).toEqual([parked]);
     expect(marked.drained).toMatchObject({ stream });
+  });
+
+  it('parks a hot-copy row acked with different content instead of re-posting it every alarm', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-hot-conflict');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(1, 2, stream);
+    // The range was already acked in the registry with a different content digest, so the
+    // legacy row's Axiom post lands but its ack note conflicts.
+    await runInDurableObject(getRegistryDOStub(env), async (_instance, state) => {
+      await state.storage.put(`axiom_receipt:${stream}:1:2`, {
+        digest: '0'.repeat(64),
+        key: archiveObjectKey(stream, 2),
+        ackedAt: Date.now(),
+      });
+    });
+    await seedHotCopy(stub, batch);
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    expect(view.hot).toEqual([]);
+    expect(view.parked).toEqual([
+      {
+        stream,
+        fromSeq: 1,
+        toSeq: 2,
+        reason: 'axiom_unavailable',
+        recordedAt: expect.any(String),
+      },
+    ]);
+    expect(logs.events()).toContain('audit_relay.legacy_hot_copy_ack_conflict');
+    expect(logs.events()).not.toContain('audit_relay.legacy_hot_copy_failed');
+    // Axiom saw the conflicting post exactly once; a later alarm must not post it again.
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    expect((await storageView(stub)).parked).toHaveLength(1);
+  });
+
+  it('parks a pending row acked with different content instead of retrying it every alarm', async () => {
+    const http = recordingFetch(request => axiomOk(request));
+    vi.stubGlobal('fetch', http.impl);
+    const logs = captureLogs();
+    const stream = uniqueStream('legacy-pending-conflict');
+    const stub = getStreamDOStub(env, stream);
+    const batch = auditBatch(5, 6, stream);
+    // The range was already acked in the registry with a different content digest, so the
+    // pending row's delivery lands at both sinks but its ack note conflicts.
+    await runInDurableObject(getRegistryDOStub(env), async (_instance, state) => {
+      await state.storage.put(`axiom_receipt:${stream}:5:6`, {
+        digest: '0'.repeat(64),
+        key: archiveObjectKey(stream, 6),
+        ackedAt: Date.now(),
+      });
+    });
+    await seedPending(stub, [batch]);
+    const heldBefore = await runInDurableObject(
+      stub,
+      async (_instance, state) =>
+        await state.storage.get<NonNullable<StorageView['pendingParked']>[number]>(
+          `pending:${String(batch.fromSeq).padStart(12, '0')}`
+        )
+    );
+
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    const view = await storageView(stub);
+    // Parked byte for byte under the non-retried key, gone from the live pending lane,
+    // its counters cleared with the lane bookkeeping, and no legacy work left: the
+    // drained marker is only written once `hasLegacyWork` is false.
+    expect(view.pending).toEqual([]);
+    expect(view.pendingParked).toEqual([heldBefore]);
+    expect(view.counters).toBeUndefined();
+    expect(view.drained).toMatchObject({ stream });
+    await expect(stub.custodyCounts()).resolves.toEqual({ hotCopyParked: 1, axiomOwed: 0 });
+    expect(logs.events()).toContain('audit_relay.legacy_pending_ack_conflict_parked');
+    expect(logs.events()).not.toContain('audit_relay.legacy_pending_failed');
+    // Axiom saw the conflicting delivery exactly once; a later alarm must not resend it.
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    await runInDurableObject(stub, async (_instance, state) => {
+      await state.storage.setAlarm(Date.now() - 1_000);
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(axiomRequests(http.requests)).toHaveLength(1);
+    const after = await storageView(stub);
+    expect(after.pending).toEqual([]);
+    expect(after.pendingParked).toEqual([heldBefore]);
   });
 
   it('resumeLegacyDrain re-arms an actor whose alarm was lost, and is a no-op once drained', async () => {

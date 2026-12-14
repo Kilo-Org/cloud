@@ -398,14 +398,25 @@ describe('admitsSsoPolicy', () => {
   });
 
   it('admits a PAT for a required policy only when both org binding and WorkOS org match strictly', () => {
-    for (const tokenOrganizationId of [PARENT_ID, CHILD_ID, CHILD_ID.toUpperCase()]) {
+    const hexChildId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const hexRequired: EffectiveOrganizationSsoPolicy = {
+      ...required,
+      organizationId: hexChildId,
+    };
+    for (const tokenOrganizationId of [PARENT_ID, hexChildId, hexChildId.toUpperCase()]) {
       expect(
         admitsSsoPolicy(
-          required,
+          hexRequired,
           patSsoProof({ tokenOrganizationId, workosOrganizationId: 'org_workos_parent' })
         )
       ).toBe(true);
     }
+    expect(
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: undefined, workosOrganizationId: 'org_workos_parent' })
+      )
+    ).toBe(false);
     // Pre-SSO PAT (no stamped WorkOS org) must fail closed.
     expect(
       admitsSsoPolicy(

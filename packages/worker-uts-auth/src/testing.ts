@@ -233,10 +233,10 @@ export async function createUtsFixture(
 }
 
 /**
- * A scope registry holding `scopes`, each a first-party grant scope that is session-bound, not
- * PAT-eligible and not delegable, in the shape of the phase 3 registry entries, so a gate under
- * test controls its allowed clients and organization binding. `runtimeLease` makes it a
- * runtime-lease scope instead: no client, delegable, 5 minutes.
+ * A scope registry holding `scopes`, each a first-party grant scope in the shape of the phase 3
+ * registry entries, so a gate under test controls its allowed clients, organization binding,
+ * PAT eligibility (`patEligible`, which defaults `requiresSession` to false unless overridden),
+ * and `runtimeLease` (no client, delegable, 5 minutes).
  */
 export function fixtureScopeRegistry(
   scopes: Readonly<
@@ -248,6 +248,7 @@ export function fixtureScopeRegistry(
         delegable?: boolean;
         runtimeLease?: boolean;
         patEligible?: boolean;
+        requiresSession?: boolean;
       }
     >
   >
@@ -267,7 +268,7 @@ export function fixtureScopeRegistry(
       stepUp: false,
       patEligible,
       privileged: false,
-      requiresSession: !patEligible,
+      requiresSession: entry.requiresSession ?? !patEligible,
       requiresOrgClaim: orgMember,
       delegable: entry.delegable ?? runtimeLease,
       issuance: runtimeLease ? 'runtime_lease' : 'grant',

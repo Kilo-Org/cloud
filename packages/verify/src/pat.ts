@@ -77,9 +77,9 @@ export const PatRecordSchema = z
   );
 export type PatRecord = z.infer<typeof PatRecordSchema>;
 
-/** Effective scopes carried by a PAT record, normalizing legacy single-scope records. */
+/** Effective scopes carried by a PAT record, returning a fresh copy so callers cannot mutate cached entries. */
 export function patRecordScopes(record: Pick<PatRecord, 'scope' | 'scopes'>): readonly string[] {
-  return record.scopes ?? [record.scope];
+  return record.scopes === undefined ? [record.scope] : [...record.scopes];
 }
 
 /** A UTS lookup answer for a long-lived credential (a PAT or an org bot key) by its full hash. */

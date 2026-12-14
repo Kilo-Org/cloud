@@ -13,9 +13,30 @@ CREATE OR REPLACE FUNCTION "uts"."stamp_revocation_feed_seq"() RETURNS trigger
 DECLARE
   next_rev bigint;
 BEGIN
-  UPDATE "uts"."revocation_feed_meta"
-    SET "rev" = "rev" + 1
-    WHERE "id" = 1
-    RETURNING "rev" INTO next_rev;
+  IF TG_LEVEL = 'STATEMENT' THEN
+    UPDATE "uts"."revocation_feed_meta"
+      SET "rev" = "rev" + 1
+      WHERE "id" = 1
+      RETURNING "rev" INTO next_rev;
+    IF next_rev IS NULL THEN
+      RAISE EXCEPTION 'uts.revocation_feed_meta singleton row missing';
+    END IF;
+    RETURN NULL;
+  END IF;
+  SELECT "rev" INTO next_rev FROM "uts"."revocation_feed_meta" WHERE "id" = 1;
   IF next_rev IS NULL THEN
-    RAISE EXCEPTION uts.revocation_feed_meta
+    RAISE EXCEPTION 'uts.revocation_feed_meta singleton row missing';
+  END IF;
+  NEW."feed_seq" := next_rev;
+  RETURN NEW;
+END; $$;
+--> statement-breakpoint
+REVOKE ALL ON FUNCTION "uts"."stamp_revocation_feed_seq"() FROM PUBLIC;
+--> statement-breakpoint
+CREATE TRIGGER "revocations_feed_seq_bump" BEFORE INSERT OR UPDATE ON "uts"."revocations"
+  FOR EACH STATEMENT EXECUTE FUNCTION "uts"."stamp_revocation_feed_seq"();
+--> statement-breakpoint
+CREATE TRIGGER "revocations_feed_seq_stamp" BEFORE INSERT OR UPDATE ON "uts"."revocations"
+  FOR EACH ROW EXECUTE FUNCTION "uts"."stamp_revocation_feed_seq"();
+--> statement-breakpoint
+GRANT SELECT ON TABLE "uts"."revocation_feed_meta" TO "uts_app";

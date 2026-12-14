@@ -478,7 +478,7 @@ const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_DELAY_MS = 60_000;
 const WORKSPACE_ARTIFACT_ORPHAN_SWEEP_BATCH = 100;
 
 /** The owners the workspace artifact flows ask. Each answer is read when it is used. */
-type ArtifactOwners = {
+export type ArtifactOwners = {
   artifacts: WorkspaceArtifactIndex;
   allocation: { read(): Promise<AllocationState> };
 };

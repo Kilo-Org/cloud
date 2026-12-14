@@ -27,6 +27,7 @@ import {
 } from '../../shared/control-plane-protocol.js';
 import type { AgentSandboxProvider } from '../../types.js';
 import type { AllocationState } from './allocation.js';
+import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import type { EnsureAllocationInput } from './provider-pin.js';
 import { mergeWorkspaceEnsure } from './workspace-placement.js';
 import {
@@ -57,7 +58,6 @@ import {
   workspacePrepareGrantExpired,
 } from './workspace-grant.js';
 import type { StoredProviderPin } from './provider-adapters.js';
-import type { ControlRequests } from './wrapper-control-errors.js';
 
 /**
  * A start the caller can act on, such as a workspace that is still stopping or a preparation that
@@ -126,8 +126,11 @@ export function createWorkspacePrepareState(db: ReturnType<typeof drizzle>) {
 
 type PrepareDatabase = ReturnType<typeof drizzle>;
 
-/** The owners the v1 workspace preparation and wake ask. Each answer is read when it is used. */
-type PrepareOwners = {
+/**
+ * The owners the v1 workspace preparation and wake ask, besides those the prepare request asks.
+ * Each answer is read when it is used.
+ */
+export type PrepareOwners = ControlOwners & {
   prepare: ReturnType<typeof createWorkspacePrepareState>;
   stop: Pick<ReturnType<typeof createWorkspaceStopState>, 'inFlight' | 'read'>;
   allocation: {
@@ -135,11 +138,6 @@ type PrepareOwners = {
     /** Moves the idle clock after a workspace mutation; on containers it also renews the lease. */
     touchWorkspace(allocationId: string | null): Promise<void>;
   };
-  wrapper: {
-    bound(state: AllocationState): WebSocket | null;
-    attachment(socket: WebSocket): { allocationId?: string; connectionId?: string } | null;
-  };
-  control: ControlRequests;
   /** Fences the workspace disk snapshot: the disk is about to change. */
   snapshots: { fence(reason?: string): void };
   provider: {
@@ -659,7 +657,9 @@ async function runSandboxPrepare(
     input.workspaceId
   );
   const handoff = await platform.enqueue(() =>
-    owners.control.begin(
+    beginControlRequest(
+      db,
+      owners,
       {
         type: 'sandbox.prepare',
         requestId: crypto.randomUUID(),

@@ -241,7 +241,7 @@ export function createStatusSockets(
   };
 }
 
-type StatusSockets = ReturnType<typeof createStatusSockets>;
+export type StatusSockets = ReturnType<typeof createStatusSockets>;
 
 /** The owners the status flows ask. Each answer is read when it is used. */
 type StatusOwners = {

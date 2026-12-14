@@ -55,7 +55,7 @@ export type StartupFailureRetry = {
  * attachment carries the same id, so a replaced or rejected socket cannot move
  * a healthy allocation.
  *
- * The provider kind is not here: the persisted provider pin owns it (M1).
+ * The provider kind is not here: the persisted provider pin owns it.
  */
 export type AllocationState = {
   kind: AllocationKind;
@@ -79,7 +79,7 @@ export type AllocationState = {
   createStorageRetry: CreateStorageRetry | null;
   /** The bounded retryable startup-failure retry this episode is in, or null. */
   startupFailureRetry: StartupFailureRetry | null;
-  /** Id of the current stop attempt; results for other ids are ignored (N1). */
+  /** Id of the current stop attempt; results for other ids are ignored. */
   stopAttempt: number;
   /** True when the next attempt is scheduled but its stop call is not issued yet. */
   stopPending: boolean;
@@ -124,7 +124,7 @@ export type AllocationEvent =
   /** A session needs an allocation; `prepare` asks for it. */
   | { type: 'ensure'; at: number; allocationId: string }
   /**
-   * The provider ref is known. Committed before `launch` (N4), so an accepted
+   * The provider ref is known. Committed before `launch`, so an accepted
    * `hello` never observes a null ref.
    */
   | { type: 'provider-ref'; at: number; allocationId: string; providerRef: string }
@@ -141,7 +141,7 @@ export type AllocationEvent =
       at: number;
       allocationId: string;
       nextAllocationId: string;
-      /** Whether the routes table still has a pending attempt deadline (M2). */
+      /** Whether the routes table still has a pending attempt deadline. */
       retryAllowed: boolean;
       retryDeadlineAt?: number;
       launchFailure?: 'native_startup_probe_timeout' | 'launch_deadline';
@@ -196,7 +196,7 @@ export type AllocationEvent =
       type: 'tick';
       at: number;
       nextAllocationId: string;
-      /** Whether the routes table still has a pending attempt deadline (M2). */
+      /** Whether the routes table still has a pending attempt deadline. */
       retryAllowed: boolean;
     };
 
@@ -271,7 +271,7 @@ function enterStopping(
     throw new Error('Entering stopping without a stop reason');
   }
   return {
-    // H2/N1: a future backstop keeps the alarm non-null and gives the in-flight
+    // A future backstop keeps the alarm non-null and gives the in-flight
     // attempt one id; a stale result for another id is ignored.
     state: {
       ...state,
@@ -496,7 +496,7 @@ export function reduceAllocation(
         // The runtime started, so the startup-failure window is spent evidence.
         startupFailureRetry: null,
       };
-      // M3: the first connect (creating or starting) starts the idle clock; a
+      // The first connect (creating or starting) starts the idle clock; a
       // reconnect refreshes liveness but must not extend the idle window.
       if (state.kind === 'creating' || state.kind === 'starting') next.lastActivityAt = event.at;
       return { state: next, effects: NO_EFFECTS };
@@ -567,7 +567,7 @@ export function reduceAllocation(
       if (state.kind !== 'stopping' || state.allocationId !== event.allocationId) {
         return { state, effects: NO_EFFECTS };
       }
-      // Ignore a result for an attempt that has been superseded (N1).
+      // Ignore a result for an attempt that has been superseded.
       if (event.stopAttempt !== state.stopAttempt || state.stopPending) {
         return { state, effects: NO_EFFECTS };
       }
@@ -652,7 +652,7 @@ function reduceTick(
 
     case 'disconnected': {
       // The idle deadline still governs after a socket close: a disconnect must
-      // not extend the idle window (M3), or a sandbox that stops itself at the
+      // not extend the idle window, or a sandbox that stops itself at the
       // idle boundary would hold its allocation for the whole reconnect wait.
       if (
         state.lastActivityAt !== null &&
@@ -679,7 +679,7 @@ function reduceTick(
           effects: [{ type: 'stop', stopAttempt: state.stopAttempt }],
         };
       }
-      // The in-flight attempt has not produced a result: supersede it (N1).
+      // The in-flight attempt has not produced a result: supersede it.
       return supersedeStopAttempt(state, event.at, timers);
     }
 
@@ -705,7 +705,7 @@ function exhaustedCreate(retryAllowed: boolean): AllocationReduction {
 
 /**
  * The earliest deadline the allocation owns, or null when it owns none. The DO
- * keeps exactly one alarm set to this instant. `stopping` always owns one (H2).
+ * keeps exactly one alarm set to this instant. `stopping` always owns one.
  */
 export function nextAllocationAlarmAt(
   state: AllocationState,

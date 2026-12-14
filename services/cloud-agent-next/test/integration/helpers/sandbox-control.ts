@@ -4,12 +4,30 @@ import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { expect, onTestFinished, vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
 import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
+import {
+  markSandboxProcessRunning,
+  readSandboxProcess,
+  recordSandboxProcessSignal,
+  recordSandboxProcessStart,
+} from '../../../src/control-plane/sandbox/sandbox-processes.js';
 import { MAINTENANCE_ALARM_AT_KEY } from '../../../src/control-plane/socket-alarm.js';
 import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import type { createAwsSandboxEgress } from '../../../src/egress/aws-sandbox-context.js';
 import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
+import {
+  CONTROL_PLANE_PROTOCOL_VERSION,
+  type ControlPlaneWorkspaceStoppedPayload,
+} from '../../../src/shared/control-plane-protocol.js';
 import { resolveControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 import { waitFor } from '../wait-for.js';
+import {
+  createFakeCredentialBroker,
+  FAKE_DOWNLOADED_RUNTIME_ENV,
+  FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+} from './fake-credentials.js';
+import { createRuntimeProxyMintingPeer, FakeSessionPeer } from './fake-session-peer.js';
+import { FakeWrapper } from './fake-wrapper.js';
+import { installFakeProvider } from './sandbox-seams.js';
 
 /*
  * What a test knows about the inside of the Sandbox DO lives in this file, so moving code out of
@@ -274,6 +292,288 @@ function restoreKeys(
     if (descriptor === undefined) Reflect.deleteProperty(target, key);
     else Object.defineProperty(target, key, descriptor);
   }
+}
+
+/**
+ * One of the DO's sockets by what it is to the DO: the wrapper socket bound by a hello, a wrapper
+ * socket still waiting for its hello, or a status socket.
+ */
+export type SocketRole = 'bound' | 'unbound' | 'status';
+
+function openSockets(state: DurableObjectState, role: SocketRole): WebSocket[] {
+  return state.getWebSockets().filter(ws => {
+    if (ws.readyState !== WebSocket.OPEN) return false;
+    const status = state.getTags(ws).includes('sandbox-status');
+    if (role === 'status' || status) return role === 'status' && status;
+    const attachment = ws.deserializeAttachment() as {
+      connectionId?: unknown;
+      helloDeadlineAt?: unknown;
+    } | null;
+    return role === 'bound'
+      ? attachment?.connectionId !== undefined
+      : attachment?.helloDeadlineAt !== undefined;
+  });
+}
+
+/** How many of the DO's sockets of `role` are open, as the DO sees them. */
+export function countOpenSockets(
+  stub: DurableObjectStub<SandboxControlV2>,
+  role: SocketRole
+): Promise<number> {
+  return runInDurableObject(stub, (_instance, state) => openSockets(state, role).length);
+}
+
+function socketOf(state: DurableObjectState, role: SocketRole): WebSocket {
+  const sockets = openSockets(state, role);
+  const [socket] = sockets;
+  if (sockets.length !== 1 || socket === undefined)
+    throw new Error(`Expected one ${role} socket, found ${sockets.length}`);
+  return socket;
+}
+
+/**
+ * Hands `message` to the DO as the runtime does when it arrives on the socket of `role`, and
+ * resolves once the DO has handled it (a hello up to its welcome) and the background work it
+ * started has settled; `background` says whether it is expected to start any. Returns the frames
+ * the DO wrote to that socket meanwhile, so a test sees a missing reply without waiting for one.
+ */
+export async function deliverFrame(
+  stub: DurableObjectStub<SandboxControlV2>,
+  role: SocketRole,
+  message: unknown,
+  background: Background
+): Promise<unknown[]> {
+  return runInDurableObject(stub, async (instance, state) => {
+    const socket = socketOf(state, role);
+    const sent: unknown[] = [];
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      sent.push(JSON.parse(String(data)));
+      send(data);
+    };
+    const watch = watchBackground(state);
+    try {
+      await instance.webSocketMessage(
+        socket,
+        typeof message === 'string' || message instanceof ArrayBuffer
+          ? message
+          : JSON.stringify(message)
+      );
+      await watch.settled(background);
+    } finally {
+      watch.stop();
+      Reflect.deleteProperty(socket, 'send');
+    }
+    return sent;
+  });
+}
+
+/** Stores a process the wrapper was asked to start for `allocationId`, before its start is acknowledged. */
+export function seedProcess(state: DurableObjectState, pid: string, allocationId: string): void {
+  recordSandboxProcessStart(sandboxDb(state), {
+    pid,
+    idempotencyKey: null,
+    requestSha256: null,
+    argv: ['sleep', '1'],
+    cwd: null,
+    allocationGeneration: allocationId,
+    startedAt: Date.now(),
+  });
+}
+
+/** The stored process `pid`, as the DO reads it. */
+export function readProcess(state: DurableObjectState, pid: string) {
+  return readSandboxProcess(sandboxDb(state), pid);
+}
+
+/** Gives a running process `pid` a signal the wrapper has not confirmed by `expiresAt`. */
+export function seedProcessSignal(
+  state: DurableObjectState,
+  pid: string,
+  allocationId: string,
+  expiresAt: number
+): void {
+  seedProcess(state, pid, allocationId);
+  const db = sandboxDb(state);
+  markSandboxProcessRunning(db, pid, allocationId);
+  recordSandboxProcessSignal(db, {
+    pid,
+    signal: 'SIGTERM',
+    expiresAt,
+    requestId: `signal-${pid}`,
+    allocationId,
+  });
+}
+
+/** Stores a workspace stop the chat's Session DO has not acknowledged, sent again at `dueAt`. */
+export function seedPendingWorkspaceStop(
+  state: DurableObjectState,
+  sessionId: string,
+  payload: ControlPlaneWorkspaceStoppedPayload,
+  dueAt: number
+): void {
+  state.storage.kv.put(`control_plane_pending_workspace_stop/${sessionId}`, { payload, dueAt });
+}
+
+type RetainedDeletion = { generation: string; allocationId: string | null; retryAt: number };
+const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
+
+/** Stores a retained provider disk still to destroy, tried again at `retryAt`. */
+export function seedRetainedDeletion(state: DurableObjectState, deletion: RetainedDeletion): void {
+  state.storage.kv.put(RETAINED_WORKSPACE_DELETION_KEY, deletion);
+}
+
+/** The retained provider disk still to destroy, if any. */
+export function readRetainedDeletion(state: DurableObjectState): RetainedDeletion | undefined {
+  return state.storage.kv.get<RetainedDeletion>(RETAINED_WORKSPACE_DELETION_KEY);
+}
+
+const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
+
+/** Stores when the alarm next retries a workspace deletion that has not finished. */
+export function seedWorkspaceDeletionRetry(state: DurableObjectState, retryAt: number): void {
+  state.storage.kv.put(WORKSPACE_DELETION_RETRY_AT_KEY, retryAt);
+}
+
+/** When the alarm next retries a workspace deletion, if one is recorded. */
+export function readWorkspaceDeletionRetry(state: DurableObjectState): number | undefined {
+  return state.storage.kv.get<number>(WORKSPACE_DELETION_RETRY_AT_KEY);
+}
+
+/** Calls `observe` each time the DO writes the alarm, until the test ends. */
+export function observeAlarmWrites(state: DurableObjectState, observe: () => void): void {
+  const storage = state.storage;
+  const setAlarm = storage.setAlarm;
+  Object.assign(storage, {
+    setAlarm: (...args: Parameters<DurableObjectStorage['setAlarm']>) => {
+      observe();
+      return Reflect.apply(setAlarm, storage, args) as Promise<void>;
+    },
+  });
+  onTestFinished(() => {
+    Object.assign(storage, { setAlarm });
+  });
+}
+
+/**
+ * Makes the next read of every socket (no tag) throw once. In an alarm run that read is the sweep
+ * that closes wrapper candidates past their hello deadline.
+ */
+export function failFirstSocketSweep(state: DurableObjectState): void {
+  const getWebSockets = state.getWebSockets;
+  let failed = false;
+  Object.assign(state, {
+    getWebSockets: (tag?: string) => {
+      if (tag === undefined && !failed) {
+        failed = true;
+        throw new Error('socket sweep unavailable');
+      }
+      return Reflect.apply(getWebSockets, state, [tag]) as WebSocket[];
+    },
+  });
+  onTestFinished(() => {
+    Object.assign(state, { getWebSockets });
+  });
+}
+
+const SANDBOX_OWNER = 'user_123';
+const NATIVE_KILO_TOKEN =
+  'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
+
+/**
+ * A sandbox with one preparing route for `sessionId`, on a fake provider whose `create` is
+ * `create` when given. Returns once the route is prepared; the launch follows in the background.
+ * The adapter can still be changed, since the DO holds this object.
+ */
+export async function startSandbox(
+  sandboxId: string,
+  sessionId: string,
+  create?: ProviderAdapter['create']
+) {
+  const launchEnvs: Record<string, string>[] = [];
+  const adapter: ProviderAdapter = {
+    async ensureBillingAdmission() {},
+    create: create ?? (async intent => ({ providerRef: `mem_${intent.intentId}` })),
+    async launch(_ref, { env: launchEnv }) {
+      launchEnvs.push({ ...launchEnv });
+      return { startSource: 'image' as const };
+    },
+    async observe(ref) {
+      return { status: 'active', ...(ref === null ? {} : { providerRef: ref }) };
+    },
+    async stop() {
+      return 'terminal';
+    },
+    async ensureLeaseAtLeast() {},
+    async logs() {
+      return '';
+    },
+  };
+  const kiloSessionId = 'ses_dddddddddddddddddddddddddd';
+  const peer = new FakeSessionPeer();
+  peer.runtimeProxyForSession = createRuntimeProxyMintingPeer(env, () => ({
+    userId: SANDBOX_OWNER,
+    kiloSessionId,
+  }));
+  const stub = (
+    env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> }
+  ).SANDBOX_CONTROL.getByName(sandboxId);
+  await runInDurableObject(stub, async instance => {
+    await instance.getAllocationState();
+    setEnv(instance, {
+      GIT_TOKEN_SERVICE: createFakeCredentialBroker(),
+      SANDBOX_CONTAINERS: FAKE_SANDBOX_CONTAINERS_NAMESPACE,
+      WORKER_URL: 'https://worker.example.com',
+      ...FAKE_DOWNLOADED_RUNTIME_ENV,
+    });
+    instance.organizationMembershipFor = async () => true;
+    installFakeProvider(instance, adapter);
+    instance.sessionPeerFor = (_ownerId, id) => peer.forSession(id);
+  });
+  await stub.prepare({
+    spec: {
+      sessionId,
+      kiloSessionId,
+      directory: `/workspace/${sessionId}`,
+      attemptId: `${sessionId}-requested`,
+    },
+    credentials: {
+      userId: SANDBOX_OWNER,
+      kiloSessionId,
+      kiloToken: NATIVE_KILO_TOKEN,
+      orgId: 'org_123',
+      repository: { type: 'github' as const, repo: 'acme/widgets' },
+      scopeId: sessionId,
+    },
+  });
+  return { stub, peer, adapter, launchEnvs, kiloSessionId };
+}
+
+/**
+ * `startSandbox` with a wrapper bound once the launch is done: the wrapper has read its welcome
+ * and the route's `session.prepare`. `hello` adds fields to its hello.
+ */
+export async function startConnectedSandbox(
+  sandboxId: string,
+  sessionId: string,
+  hello: Record<string, unknown> = {}
+) {
+  const sandbox = await startSandbox(sandboxId, sessionId);
+  await waitFor(() => expect(sandbox.launchEnvs).toHaveLength(1));
+  const credential = sandbox.launchEnvs[0]?.SANDBOX_CONTROL_CREDENTIAL;
+  const allocationId = sandbox.launchEnvs[0]?.CONTROL_PLANE_ALLOCATION_ID;
+  if (!credential || !allocationId) throw new Error('launch environment is missing identity');
+  const wrapper = await FakeWrapper.connect({ sandboxId, credential, runtimeInstructions: true });
+  wrapper.send({
+    type: 'hello',
+    wrapperId: 'wr_1',
+    allocationId,
+    protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+    ...hello,
+  });
+  expect(await wrapper.next()).toMatchObject({ type: 'welcome' });
+  expect(await wrapper.next()).toMatchObject({ type: 'session.prepare' });
+  return { ...sandbox, wrapper, credential, allocationId };
 }
 
 /** Makes the DO check status socket sessions against `fixture`'s revocation feed. */

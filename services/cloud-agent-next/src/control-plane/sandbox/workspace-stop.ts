@@ -130,12 +130,14 @@ export type StopOwners = {
   wrapper: {
     bound(state: AllocationState): WebSocket | null;
     send(socket: WebSocket, frame: ControlPlaneWrapperFrame): boolean;
+    capturesWorkspace(socket: WebSocket): boolean;
+  };
+  routes: {
     /** Sends to the bound wrapper, refusing while the workspace is deleted or stopping. */
     dispatch(
       frame: ControlPlaneWrapperFrame,
       expectedAllocationId?: string
     ): Promise<ControlPlaneDispatchResult>;
-    capturesWorkspace(socket: WebSocket): boolean;
   };
   pending: { requests(): number; uploads(): number };
   provider: { adapter(): ProviderAdapter; durable(): boolean; pin(): StoredProviderPin | null };
@@ -323,7 +325,7 @@ async function quiesceWorkspaceLeaseStop(
       return processes.length > 0;
     const routes = liveWorkspaceRoutes(await listRoutes(db));
     for (const route of routes) {
-      await owners.wrapper.dispatch(
+      await owners.routes.dispatch(
         { type: 'session.abort', sessionId: route.sessionId },
         allocationId
       );

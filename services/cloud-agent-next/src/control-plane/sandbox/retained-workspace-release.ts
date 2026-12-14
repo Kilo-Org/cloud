@@ -67,8 +67,25 @@ export function retainedWorkspaceGrace(
  * grace that actually applied.
  */
 export function workspaceResetNotice(graceMs: number): string {
-  const days = Math.max(1, Math.round(graceMs / 86_400_000));
-  return `Your workspace files were reset because the workspace was not used for ${days} ${days === 1 ? 'day' : 'days'}. This session started on a fresh VM.`;
+  const period = gracePeriodText(graceMs);
+  return `Your workspace files were reset because the workspace was not used for ${period}. This session started on a fresh VM.`;
+}
+
+/** The configured period in the unit that represents it without overstating it. */
+function gracePeriodText(graceMs: number): string {
+  if (graceMs >= 86_400_000) {
+    const days = Math.round(graceMs / 86_400_000);
+    return `${days} ${days === 1 ? 'day' : 'days'}`;
+  }
+  if (graceMs >= 3_600_000) {
+    const hours = Math.max(1, Math.round(graceMs / 3_600_000));
+    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`;
+  }
+  if (graceMs >= 60_000) {
+    const minutes = Math.max(1, Math.round(graceMs / 60_000));
+    return `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  }
+  return 'less than a minute';
 }
 
 /**

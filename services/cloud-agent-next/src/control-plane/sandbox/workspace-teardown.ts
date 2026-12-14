@@ -621,7 +621,9 @@ async function confirmWorktreeRemoval(
       platform.timers().providerStopAttemptMs,
       'Worktree provider deletion timed out'
     ).then(
-      result => result === 'destroyed',
+      // The journal pins the generation. A refusal means a newer disk now owns
+      // it (or it is gone), which completes the deletion and leaves that disk.
+      result => result === 'destroyed' || result === 'refused',
       () => false
     );
   }

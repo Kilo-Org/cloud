@@ -5156,6 +5156,12 @@ describe('retained workspace release', () => {
       spec: spec(),
     });
     const destroyed: string[] = [];
+    const createCalls: ProviderCreateIntent[] = [];
+    const create = provider.adapter.create.bind(provider.adapter);
+    provider.adapter.create = async intent => {
+      createCalls.push(intent);
+      return create(intent);
+    };
     const destroyCalls: Array<{ generation: string; allocationId?: string }> = [];
     const results = [...(options.destroyResults ?? [])];
     const availableCalls: number[] = [];
@@ -5197,7 +5203,7 @@ describe('retained workspace release', () => {
         },
       },
     });
-    return { stub, provider, destroyed, destroyCalls, retained, availableCalls };
+    return { stub, provider, destroyed, createCalls, destroyCalls, retained, availableCalls };
   }
 
   /** Prepares the workspace, disconnects, then stops the allocation. */
@@ -5252,12 +5258,20 @@ describe('retained workspace release', () => {
     expect(scheduled.retryAt).toBe(scheduled.dueAt);
     expect(scheduled.startedAt).toBeUndefined();
 
-    // The alarm is due no later than the release deadline, so the grace period is observed.
+    // The release obligation owns its deadline: run the earlier alarm and
+    // assert it re-arms for the release, rather than any earlier timer.
     const armed = await runInDurableObject(stub, async (_instance, state) =>
       state.storage.getAlarm()
     );
     expect(armed).not.toBeNull();
-    expect(armed!).toBeLessThanOrEqual(scheduled.dueAt);
+    if (armed! < scheduled.dueAt) {
+      await alarmAt(stub, armed!);
+      expect(
+        await runInDurableObject(stub, async (_instance, state) => state.storage.getAlarm())
+      ).toBe(scheduled.dueAt);
+    } else {
+      expect(armed).toBe(scheduled.dueAt);
+    }
 
     await runInDurableObject(stub, instance =>
       reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
@@ -5510,13 +5524,14 @@ describe('retained workspace release', () => {
       reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
     );
 
-    const notices: Array<{ kind: string; payload: Record<string, unknown> }> = [];
+    const notices: Array<{ sessionId: string; attemptId: string; detail: string }> = [];
     await runInDurableObject(stub, instance => {
       Reflect.set(
         instance['owners'].sessions,
-        'notify',
-        (_sessionId: string, notification: unknown) => {
-          notices.push(notification as { kind: string; payload: Record<string, unknown> });
+        'recordWorkspaceReset',
+        async (sessionId: string, attemptId: string, detail: string) => {
+          notices.push({ sessionId, attemptId, detail });
+          return true;
         }
       );
     });
@@ -5528,14 +5543,10 @@ describe('retained workspace release', () => {
     expect(prepared).toMatchObject({ state: 'preparing' });
     const attemptId = prepared.state === 'preparing' ? prepared.attemptId : undefined;
     expect(notices).toContainEqual({
-      kind: 'route',
-      payload: expect.objectContaining({
-        state: 'preparing',
-        attemptId,
-        step: 'workspace_reset',
-        detail:
-          'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.',
-      }),
+      sessionId: SESSION,
+      attemptId,
+      detail:
+        'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.',
     });
     expect(
       await runInDurableObject(stub, instance => instance['owners'].teardown.resetMarker())
@@ -5581,6 +5592,95 @@ describe('retained workspace release', () => {
     expect((await stub.status({ sessionId: SESSION })).view).toMatchObject({ state: 'ready' });
   });
 
+  it('keeps a no-route release from scheduling a disk release', async () => {
+    const { stub, provider, destroyed } = await adoptedRetained(600_000, {
+      interactiveGraceMs: 1_209_600_000,
+    });
+    await prepareAndStop(stub, provider);
+    // A workspace stopped before this deploy: no release record, no mark, and
+    // no route for the release RPC to retire.
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.kv.delete(RELEASE_KEY);
+    });
+
+    await expect(stub.release({ sessionId: SESSION })).resolves.toBeUndefined();
+    expect(await release(stub)).toBeUndefined();
+    expect(destroyed).toEqual([]);
+  });
+
+  it('keeps the interactive grace when a release retires one route and another interactive route remains', async () => {
+    const interactiveMs = 1_209_600_000;
+    const unattendedMs = 600_000;
+    const { stub, provider, destroyed } = await adoptedRetained(unattendedMs, {
+      interactiveGraceMs: interactiveMs,
+    });
+    await prepareAndStop(stub, provider);
+    await runInDurableObject(stub, async (_instance, state) => {
+      state.storage.kv.delete(RELEASE_KEY);
+    });
+    // Pre-deploy routes with no mark: the released one is unattended, the
+    // remaining one is interactive.
+    const other = 'workspace_33333333-4444-4555-8666-777777777777';
+    await runInDurableObject(stub, instance => {
+      writeRoute(instance['db'], chatRoute('webhook'));
+      const interactive = chatRoute('cloud-agent-web');
+      writeRoute(instance['db'], {
+        ...interactive,
+        sessionId: other,
+        spec: { ...interactive.spec, sessionId: other },
+      });
+    });
+    expect(
+      await runInDurableObject(stub, instance => instance['owners'].teardown.interactive())
+    ).toBe(false);
+
+    await expect(stub.release({ sessionId: SESSION })).resolves.toBeUndefined();
+    expect(
+      await runInDurableObject(stub, instance => instance['owners'].teardown.interactive())
+    ).toBe(true);
+    const scheduled = await release(stub);
+    if (scheduled === undefined) throw new Error('expected a scheduled release');
+    expect(scheduled).toMatchObject({ graceKind: 'interactive' });
+    expect(scheduled.dueAt - scheduled.scheduledAt).toBe(interactiveMs);
+
+    // Past the unattended deadline the disk is still retained.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(scheduled.scheduledAt + unattendedMs + 1);
+      await runInDurableObject(stub, instance =>
+        reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
+      );
+      expect(destroyed).toEqual([]);
+      expect(await release(stub)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a legacy explicit lifetime that only the spec carries', async () => {
+    const { stub, provider } = await adoptedRetained(600_000);
+    // A legacy row: the column is null and the spec carries the lifetime.
+    await runInDurableObject(stub, async (_instance, state) => {
+      sandboxDb(state)
+        .update(workspaceSpecTable)
+        .set({
+          idle_timeout_ms: null,
+          spec_json: JSON.stringify({ ...spec(), idleTimeoutMs: 1_800_000 }),
+        })
+        .run();
+    });
+    await prepareAndStop(stub, provider);
+    expect(await release(stub)).toBeUndefined();
+    await runInDurableObject(stub, async instance => {
+      expect(
+        await retainedWorkspaceReleaseBlockerFor(
+          instance['db'],
+          await instance['owners'].allocation.read()
+        )
+      ).toBe('explicit_lifetime');
+    });
+  });
+
   it('blocks the release for a preparing route and a pending retained restore', async () => {
     const { stub, provider } = await adoptedRetained(0);
     await prepareToReady(stub, provider);
@@ -5622,11 +5722,21 @@ describe('retained workspace release', () => {
   });
 
   it('reuses the retained disk when the workspace wakes before expiry', async () => {
-    const { stub, provider, destroyed } = await adoptedRetained(3_600_000);
+    const { stub, provider, destroyed, createCalls, retained, availableCalls } =
+      await adoptedRetained(3_600_000);
     await prepareAndStop(stub, provider, 'webhook');
     expect(await release(stub)).toBeDefined();
+    const checksBefore = availableCalls.length;
+    const createsBefore = createCalls.length;
     await expect(stub.wakeWorkspaceSandbox({})).resolves.toMatchObject({ preparing: true });
     await waitFor(async () => expect(await release(stub)).toBeUndefined());
+
+    // Provider-level reuse: the create consulted the retained disk and asked
+    // for no snapshot; a cold start would not keep the same disk generation.
+    await waitFor(() => expect(createCalls.length).toBe(createsBefore + 1));
+    expect(availableCalls.length).toBeGreaterThan(checksBefore);
+    expect(createCalls.at(-1)?.snapshot).toBeUndefined();
+    expect(retained).toMatchObject({ generation: GENERATION, phase: 'retained' });
     expect(destroyed).toEqual([]);
   });
 
@@ -5743,11 +5853,16 @@ describe('retained workspace release', () => {
       },
       { provider: 'cloudflare-containers' }
     );
-    await expect(stub.prepare({ spec, credentials })).resolves.toMatchObject({
-      state: 'failed',
-      attemptId: spec.attemptId,
-      reason: 'disk_recovery_pending',
-    });
+    const first = await stub.prepare({ spec, credentials });
+    const second = await stub.prepare({ spec, credentials });
+    expect(first).toMatchObject({ state: 'failed', reason: 'disk_recovery_pending' });
+    expect(second).toMatchObject({ state: 'failed', reason: 'disk_recovery_pending' });
+    // Each refusal gets its own attempt id, so recovery cannot read the second
+    // refusal as the first failure and leave the new message queued.
+    const firstId = first.state === 'failed' ? first.attemptId : null;
+    const secondId = second.state === 'failed' ? second.attemptId : null;
+    expect(firstId).not.toBe(spec.attemptId);
+    expect(secondId).not.toBe(firstId);
     // The refused attach still records the interactive origin for the grace.
     await expect(
       runInDurableObject(stub, instance => instance['owners'].teardown.interactive())

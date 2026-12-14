@@ -929,13 +929,28 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initialized;
     const parsed = controlPlaneReleasePayloadSchema.parse(payload);
     await this.enqueue(async () => {
-      await retireRoute(this.platform, this.ctx.storage, this.db, this.owners, parsed.sessionId);
+      const retired = await retireRoute(
+        this.platform,
+        this.ctx.storage,
+        this.db,
+        this.owners,
+        parsed.sessionId
+      );
       if (parsed.reason !== 'standalone_session_deleted') {
+        // A release that retires no route is not a session detachment: credential
+        // recovery and access revocation also call this, and a stopped workspace
+        // with no route must not start the cleanup timer.
+        if (!retired) return;
         // The deleted session may have been the last interactive route of a
         // workspace whose disk is already retained. Scheduling is cleanup: a
         // read, provider read or rearm failure must not fail a release whose
         // route is gone.
         try {
+          // A remaining legacy route still names an interactive session even
+          // when no mark was written before this deploy.
+          rememberInteractiveOrigin(await listRoutes(this.db), () =>
+            this.owners.teardown.markInteractive()
+          );
           const state = await this.owners.allocation.read();
           await scheduleRetainedWorkspaceRelease(this.platform, this.db, this.owners, state);
           await this.platform.reschedule(state);

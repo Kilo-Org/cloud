@@ -73,6 +73,11 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
   ): Promise<CloudWakeupReply>;
   onRoute(update: ControlPlaneRouteNotification): Promise<void>;
   /**
+   * Records the one-time workspace reset notice on the queued turn that owns
+   * this attempt; false when no queued turn exists, so the caller keeps it.
+   */
+  recordWorkspaceReset(input: { attemptId: string; detail: string }): Promise<boolean>;
+  /**
    * Binds Session Sync's hosted producer lease to the connected runtime incarnation, so a
    * recreation or wrapper restart fences writes the previous wrapper already had admitted.
    */
@@ -578,6 +583,26 @@ export function createSessionPeers(
       reads.peerFor(ownerId, sessionId),
     notify: (sessionId: string, notification: SandboxNotification): void =>
       notifications.enqueue(sessionId, notification),
+    /**
+     * Records the one-time reset notice on a queued user turn. False when the
+     * prepare carries no turn (a branch operation) or delivery fails, so the
+     * Sandbox DO keeps the marker for the next send.
+     */
+    async recordWorkspaceReset(
+      sessionId: string,
+      attemptId: string,
+      detail: string
+    ): Promise<boolean> {
+      const ownerId = await readStoredOwner(storage);
+      if (ownerId === null) return false;
+      const peer = reads.peerFor(ownerId, sessionId);
+      if (peer === null) return false;
+      try {
+        return await peer.recordWorkspaceReset({ attemptId, detail });
+      } catch {
+        return false;
+      }
+    },
     /** Drops what is still queued for a chat that leaves this sandbox. */
     retire: (sessionId: string): void => notifications.retire(sessionId),
     /** Counts events the wrapper dropped before they reached this sandbox. */

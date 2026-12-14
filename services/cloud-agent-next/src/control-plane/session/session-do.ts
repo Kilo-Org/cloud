@@ -261,6 +261,7 @@ import type {
 } from '../../shared/protocol.js';
 import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import {
+  CONTROL_PLANE_PREPARATION_DETAIL_MAX_LENGTH,
   CONTROL_PLANE_SETUP_EVENTS,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
   controlPlaneAdmitAnswerPayloadSchema,
@@ -4757,6 +4758,30 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       await this.ctx.storage.put(PENDING_INTERACTIONS_KEY, next);
       this.chatEventWaiters.wake('changed');
     }
+  }
+
+  /**
+   * Records the one-time workspace reset notice on the queued turn that owns
+   * this attempt. False when no queued turn exists (a branch operation), so the
+   * Sandbox DO keeps the marker for the next user send.
+   */
+  async recordWorkspaceReset(input: { attemptId: string; detail: string }): Promise<boolean> {
+    await this.initialized;
+    const parsed = z
+      .object({
+        attemptId: z.string().min(1).max(128),
+        detail: z.string().min(1).max(CONTROL_PLANE_PREPARATION_DETAIL_MAX_LENGTH),
+      })
+      .parse(input);
+    if (this.registration === null) return false;
+    // The prepare may already have accepted the turn, so any open turn owns it.
+    const head = oldestOpenMessage(this.messages);
+    if (head === undefined) return false;
+    this.preparationRecorder(parsed.attemptId, head.messageId).onProgress(
+      'workspace_reset',
+      parsed.detail
+    );
+    return true;
   }
 
   async onRoute(update: ControlPlaneRouteNotification): Promise<void> {

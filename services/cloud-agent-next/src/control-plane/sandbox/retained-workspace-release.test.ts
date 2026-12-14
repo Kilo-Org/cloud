@@ -178,6 +178,9 @@ describe('retained workspace release policy', () => {
     expect(workspaceResetNotice(24 * 60 * 60 * 1_000)).toBe(
       'Your workspace files were reset because the workspace was not used for 1 day. This session started on a fresh VM.'
     );
+    expect(workspaceResetNotice(20 * 60 * 1_000)).toContain('not used for 20 minutes.');
+    expect(workspaceResetNotice(3 * 60 * 60 * 1_000)).toContain('not used for 3 hours.');
+    expect(workspaceResetNotice(0)).toContain('not used for less than a minute.');
   });
 
   it('selects the grace period from the persisted interactive mark', () => {

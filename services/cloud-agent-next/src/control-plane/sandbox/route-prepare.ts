@@ -225,7 +225,14 @@ export type RouteOwners = Pick<LeaseOwners, 'lease'> &
     stop: Pick<WorkspaceStopState, 'inFlight' | 'read'>;
     sessions: Pick<
       SessionPeers,
-      'bindLease' | 'bindLeases' | 'claimOwner' | 'notify' | 'owner' | 'peer' | 'retire'
+      | 'bindLease'
+      | 'bindLeases'
+      | 'claimOwner'
+      | 'notify'
+      | 'owner'
+      | 'peer'
+      | 'recordWorkspaceReset'
+      | 'retire'
     >;
     snapshots: Pick<ReturnType<typeof createWorkspaceSnapshotState>, 'fence'>;
     provider: Pick<
@@ -492,12 +499,15 @@ export async function runPrepare(
   // attempt exists, so the caller gets the retryable pending-disk reason
   // instead of a create failure that spends its attempt budget.
   if (owners.teardown.releaseStarted()) {
+    // A fresh refusal id: recovery must not read a repeated refusal as the
+    // earlier attempt's failure and leave the new message queued.
+    const refusalAttemptId = crypto.randomUUID();
     logControlDiagnostic('route_prepare_refused', {
       sessionId: spec.sessionId,
-      attemptId: spec.attemptId,
+      attemptId: refusalAttemptId,
       reason: 'disk_recovery_pending',
     });
-    return { state: 'failed', attemptId: spec.attemptId, reason: 'disk_recovery_pending' };
+    return { state: 'failed', attemptId: refusalAttemptId, reason: 'disk_recovery_pending' };
   }
   let state = await owners.allocation.read();
   if (state.kind === 'connected' || state.kind === 'disconnected')
@@ -709,16 +719,14 @@ export async function runPrepare(
     ) {
       const reset = owners.teardown.resetMarker();
       if (reset !== undefined) {
-        owners.sessions.notify(route.sessionId, {
-          kind: 'route',
-          payload: {
-            state: 'preparing',
-            attemptId: route.attemptId,
-            step: 'workspace_reset',
-            detail: workspaceResetNotice(reset.graceMs),
-          },
-        });
-        owners.teardown.forgetResetMarker();
+        // The Session DO confirms that a queued user turn owns this attempt.
+        // A branch operation has none, so the marker stays for the next send.
+        const recorded = await owners.sessions.recordWorkspaceReset(
+          route.sessionId,
+          route.attemptId,
+          workspaceResetNotice(reset.graceMs)
+        );
+        if (recorded) owners.teardown.forgetResetMarker();
       }
     }
     if (state.kind === 'stopped') {
@@ -1453,7 +1461,7 @@ export async function retireRoute(
   db: RouteDatabase,
   owners: RouteOwners,
   sessionId: string
-): Promise<void> {
+): Promise<boolean> {
   owners.sessions.retire(sessionId);
   await forgetCommandFailureNote(storage, sessionId);
   owners.snapshots.fence('release', sessionId);
@@ -1465,7 +1473,7 @@ export async function retireRoute(
     // sessions' routes share, and a transient provider failure there would
     // stop the sandbox over a release this session does not own.
     await platform.reschedule();
-    return;
+    return false;
   }
   // A shared canonical handle survives on the other members, so removing
   // this route's path rules is not worth a policy rebuild: a transient
@@ -1491,4 +1499,5 @@ export async function retireRoute(
   if (socket !== null) {
     owners.wrapper.send(socket, { type: 'session.release', sessionId });
   }
+  return true;
 }

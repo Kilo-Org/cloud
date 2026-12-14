@@ -2688,6 +2688,90 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     }
   );
 
+  it('records one reset notice on a real send and keeps it across a reconnect', async () => {
+    const sessionId = newSessionId();
+    const sandboxId = unique('sbx__reset_notice');
+    const provider = createFakeProvider();
+    const sandboxStub = sandboxes.getByName(sandboxId);
+    const resetCopy =
+      'Your workspace files were reset because the workspace was not used for 14 days. This session started on a fresh VM.';
+    await runInDurableObject(sandboxStub, async (instance, state) => {
+      await instance.getAllocationState();
+      installFakeSandboxEnv(instance, createFakeCredentialBroker());
+      installFakeRuntimeProxyPeer(instance, async (ownerId, id) => {
+        const kiloId = registeredKiloSessions.get(id);
+        return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
+      });
+      installFakeProvider(instance, provider.adapter);
+      // A confirmed interactive release leaves this marker.
+      state.storage.kv.put('workspace_reset', { graceMs: 14 * 24 * 60 * 60 * 1_000 });
+    });
+    const sessionStub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+    const base = registration(sandboxId, sessionId);
+    await seedRegistration(sessionStub, {
+      ...base,
+      credentials: { ...base.credentials, createdOnPlatform: 'cloud-agent-web' },
+    });
+
+    await sessionStub.send(promptPayload('m1'));
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const launch = provider.launchEnvs[0];
+    const wrapper = await FakeWrapper.connect({
+      sandboxId,
+      credential: launch.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    try {
+      await wrapper.hello({
+        wrapperId: 'wr_reset_notice',
+        allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
+      });
+      expect(await wrapper.next()).toMatchObject({ type: 'session.prepare' });
+      wrapper.send({ type: 'session.ready', sessionId });
+      await waitFor(async () => expect(await messageStatus(sessionStub, 'm1')).toBe('running'));
+
+      // One wrapper prompt over the observation window, and no failed settle.
+      let prompts = 0;
+      const until = Date.now() + 1_000;
+      for (;;) {
+        const frame = await wrapper.next(Math.max(0, until - Date.now()));
+        if (frame === null) break;
+        if (frame.type === 'session.prompt') prompts += 1;
+      }
+      expect(prompts).toBe(1);
+      expect(await messageStatus(sessionStub, 'm1')).not.toBe('failed');
+
+      const attemptId = await runInDurableObject(
+        sessionStub,
+        instance => instance['route'].attemptId
+      );
+      const resetSteps = await runInDurableObject(sessionStub, instance =>
+        readPreparationSteps(instance['eventQueries'], attemptId).filter(
+          step => step.key === 'workspace_reset'
+        )
+      );
+      expect(resetSteps).toHaveLength(1);
+      expect(resetSteps[0]?.latestDetail).toBe(resetCopy);
+      expect(
+        await runInDurableObject(sandboxStub, (_instance, state) =>
+          state.storage.kv.get('workspace_reset')
+        )
+      ).toBeUndefined();
+
+      // A reconnect reads the persisted attempt, not a live notification.
+      await evictAllDurableObjects();
+      const revived = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
+      const replayed = await runInDurableObject(revived, instance =>
+        readPreparationSteps(instance['eventQueries'], attemptId).filter(
+          step => step.key === 'workspace_reset'
+        )
+      );
+      expect(replayed).toHaveLength(1);
+      expect(replayed[0]?.latestDetail).toBe(resetCopy);
+    } finally {
+      wrapper.close();
+    }
+  });
+
   it('completes the original queued message after a 186 s storage outage, once', async () => {
     const sessionId = newSessionId();
     const sandboxId = unique('sbx__session_storage_outage');

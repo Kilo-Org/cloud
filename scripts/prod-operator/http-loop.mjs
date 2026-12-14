@@ -284,9 +284,6 @@ export async function runHttpOperatorLoop(
     }
     batches += 1;
     for (const [k, v] of Object.entries(parsed.counts)) {
-      if (!(k in totals) && Object.keys(totals).length >= 64) {
-        throw new HttpOperatorError('invalid_counts');
-      }
       totals[k] = (totals[k] ?? 0) + v;
     }
     lastCursor = parsed.nextCursor;

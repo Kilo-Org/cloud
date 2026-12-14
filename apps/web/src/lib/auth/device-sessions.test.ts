@@ -14,7 +14,7 @@ import {
 } from '@kilocode/db/schema';
 import type { Organization } from '@workos-inc/node';
 import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import {
   cleanupExpiredDeviceRefreshTokens,
@@ -410,6 +410,35 @@ describe('device-sessions', () => {
   });
 
   describe('createDeviceSessionWithCredentials', () => {
+    test.each(['web_session_pepper', 'api_token_pepper'] as const)(
+      'refuses issuance after a legacy null %s rotates',
+      async pepper => {
+        const [legacyUser] = await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: null, api_token_pepper: null })
+          .where(eq(kilocode_users.id, testUserId))
+          .returning();
+        await db
+          .update(kilocode_users)
+          .set(
+            pepper === 'web_session_pepper'
+              ? { web_session_pepper: randomUUID() }
+              : { api_token_pepper: randomUUID() }
+          )
+          .where(eq(kilocode_users.id, testUserId));
+
+        await expect(
+          createDeviceSessionWithCredentials({ userId: testUserId, user: legacyUser })
+        ).rejects.toThrow(DeviceSessionOwnerUnavailableError);
+
+        const sessions = await db
+          .select({ id: device_sessions.id })
+          .from(device_sessions)
+          .where(eq(device_sessions.kilo_user_id, testUserId));
+        expect(sessions).toEqual([]);
+      }
+    );
+
     test('creates a session with a one-hour access token and a refresh token', async () => {
       const result = await createDeviceSessionWithCredentials({
         userId: testUserId,

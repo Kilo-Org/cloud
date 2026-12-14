@@ -41,6 +41,14 @@ import {
 import { createPendingLink, hashPendingLinkSecret } from '@/lib/auth/pending-link';
 import { createSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import type * as TokensModule from '@kilocode/web-shared/lib/tokens';
+import { POST as redeemDeviceAuthToken } from '@/app/api/device-auth/token/route';
+
+jest.mock('@kilocode/web-shared/lib/tokens', () => {
+  const actual = jest.requireActual<typeof TokensModule>('@kilocode/web-shared/lib/tokens');
+  return { ...actual, readNextAuthSecret: jest.fn(actual.readNextAuthSecret) };
+});
 
 // Capture real implementations for pass-through default behaviour.
 // Must use var declarations — jest.mock factories are hoisted and run before
@@ -985,6 +993,60 @@ describe('Device Auth', () => {
       expect(result.token).toBeUndefined();
       expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
     });
+
+    test.each(['pepper rotation', 'account block'])(
+      'returns terminal HTTP 403 when %s wins the race against credential issuance',
+      async change => {
+        await db
+          .update(kilocode_users)
+          .set({ api_token_pepper: null })
+          .where(eq(kilocode_users.id, testUserId));
+        const { userCode, deviceCode, requestId } = await createDeviceAuthRequest({});
+        await approveDeviceAuthRequest(userCode, testUserId);
+
+        // Secret prefetch starts after redemption reads the owner and before it locks the row.
+        const secret = await readNextAuthSecret();
+        jest.mocked(readNextAuthSecret).mockImplementationOnce(async () => {
+          await db
+            .update(kilocode_users)
+            .set(
+              change === 'pepper rotation'
+                ? { api_token_pepper: crypto.randomUUID() }
+                : { blocked_at: new Date().toISOString(), blocked_reason: 'test block' }
+            )
+            .where(eq(kilocode_users.id, testUserId));
+          return secret;
+        });
+
+        const poll = () =>
+          redeemDeviceAuthToken(
+            new Request('http://localhost:3000/api/device-auth/token', {
+              method: 'POST',
+              body: JSON.stringify({ deviceCode, supportsRefresh: true }),
+            })
+          );
+        const denied = await poll();
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toEqual({ status: 'denied' });
+        expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
+
+        // Once the owner is eligible again, only the terminal request state keeps it spent.
+        if (change === 'account block') {
+          await db
+            .update(kilocode_users)
+            .set({ blocked_at: null, blocked_reason: null })
+            .where(eq(kilocode_users.id, testUserId));
+        }
+        const retry = await poll();
+        expect(retry.status).toBe(403);
+        expect(await retry.json()).toEqual({ status: 'denied' });
+        const sessions = await db
+          .select({ id: device_sessions.id })
+          .from(device_sessions)
+          .where(eq(device_sessions.device_auth_request_id, requestId));
+        expect(sessions).toEqual([]);
+      }
+    );
 
     test('issues for an organization user whose personal account is disabled', async () => {
       await db

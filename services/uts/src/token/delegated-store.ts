@@ -23,6 +23,7 @@ import {
 } from '../grants/third-party-refresh';
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
@@ -131,6 +132,11 @@ export async function exchangeDelegated(
   authority: OrgAuthorityAnswer | null
 ): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
+  // The shared subject lock comes before every grant/family row lock below: membership
+  // removal holds the exclusive subject lock across its grant update and delegation
+  // delete, so taking a row lock first here deadlocks against it. A caller that already
+  // locked a child row (delegation renewal) takes this lock before that row instead.
+  await lockSubjectShared(tx, accountId);
   // Every refusal below flows through the throttled denied-exchange audit at the end; the
   // MCP pending-interactions gate and the org-authority refusal set `refusal` here instead
   // of returning early around it.

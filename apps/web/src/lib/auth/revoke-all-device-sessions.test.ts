@@ -16,10 +16,14 @@ import {
 } from './revoke-all-device-sessions';
 
 jest.mock('./device-session-realtime', () => ({
-  closeDeviceSessionRealtimeConnections: jest.fn().mockResolvedValue(undefined),
+  ...jest.requireActual('./device-session-realtime'),
+  closeDeviceSessionRealtimeConnections: jest.fn(),
   scheduleDeviceSessionRealtimeClose: jest.fn().mockResolvedValue(undefined),
 }));
-import { closeDeviceSessionRealtimeConnections } from './device-session-realtime';
+import {
+  closeDeviceSessionRealtimeConnections,
+  emptyUnconfirmedDeviceClosures,
+} from './device-session-realtime';
 
 const mockCloseRealtime = jest.mocked(closeDeviceSessionRealtimeConnections);
 
@@ -74,7 +78,7 @@ describe('revokeAllLiveDeviceSessions', () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    mockCloseRealtime.mockResolvedValue(undefined);
+    mockCloseRealtime.mockReset().mockResolvedValue(emptyUnconfirmedDeviceClosures());
     resetDeviceSessionCacheForTest();
     await db.insert(kilocode_users).values(
       userIds.map(id => ({
@@ -134,7 +138,11 @@ describe('revokeAllLiveDeviceSessions', () => {
       onBatch: ({ revokedInBatch }) => batches.push(revokedInBatch),
     });
 
-    expect(result).toEqual({ revoked: 5, batches: 3 });
+    expect(result).toEqual({
+      revoked: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(batches).toEqual([2, 2, 1]);
 
     const rows = await readSessions();
@@ -162,7 +170,11 @@ describe('revokeAllLiveDeviceSessions', () => {
 
     const rerun = await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
 
-    expect(rerun).toEqual({ revoked: 0, batches: 0 });
+    expect(rerun).toEqual({
+      revoked: 0,
+      batches: 0,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(await readSessions()).toEqual(afterFirstRun);
   });
 
@@ -211,6 +223,20 @@ describe('revokeAllLiveDeviceSessions', () => {
     for (const [arg] of mockCloseRealtime.mock.calls) {
       expect(expectedUserBySession.get(arg.deviceSessionId as string)).toBe(arg.kiloUserId);
     }
+  });
+
+  test('counts unconfirmed realtime closes per receiver across revocation batches', async () => {
+    mockCloseRealtime
+      .mockResolvedValue({ 'session-ingest': 1, 'event-service': 0 })
+      .mockResolvedValueOnce({ 'session-ingest': 1, 'event-service': 1 });
+
+    await expect(
+      revokeAllLiveDeviceSessions({ createdBefore: cutoff, batchSize: 2 })
+    ).resolves.toEqual({
+      revoked: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 5, 'event-service': 1 },
+    });
   });
 
   test('rejects a non-positive batch size', async () => {

@@ -120,6 +120,10 @@ async function main(): Promise<void> {
   const totalWithReason = await countSecretRotationRevokedSessions();
 
   console.log(`Revoked: ${result.revoked} in ${result.batches} batches`);
+  const unconfirmed = result.unconfirmedRealtimeClosures;
+  console.log(
+    `Unconfirmed realtime device-session closes: session-ingest ${unconfirmed['session-ingest']}, event-service ${unconfirmed['event-service']}`
+  );
   console.log(`Live device sessions remaining before cutoff: ${after.total}`);
   console.log(`Sessions with reason ${SECRET_ROTATION_REVOKED_REASON}: ${totalWithReason}`);
   console.log(

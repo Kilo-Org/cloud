@@ -283,6 +283,39 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     }
   );
 
+  it('takes the shared subject lock before the account row, so a membership removal serializes without a deadlock', async () => {
+    const parent = {
+      id: randomUUID(),
+      accountId: await insertAccount(ORG),
+      orgId: ORG,
+      root: rootSession(),
+    };
+    await insertParent(parent);
+    const observer = await db.connectAsOwner();
+    await owner.query('BEGIN');
+    try {
+      const {
+        rows: [{ pid }],
+      } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      // A membership removal in progress: exclusive subject lock first, account row next.
+      await owner.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+        [parent.accountId]
+      );
+      const current = mint(input(parent));
+      await waitForLockWaiters(observer, pid, 1);
+      // The removal's next step must not wait on the queued mint: the mint holds no
+      // account lock while it waits for the subject lock.
+      await owner.query('SELECT status FROM uts.accounts WHERE id = $1 FOR UPDATE', [
+        parent.accountId,
+      ]);
+      await owner.query('COMMIT');
+      expect((await current).outcome).toBe('issued');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+  });
+
   it('keeps an expired parent as the tombstone of its id', async () => {
     const parent = await livePersonalParent();
     await owner.query(

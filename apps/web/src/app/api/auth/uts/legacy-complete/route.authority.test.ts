@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import type { NextAuthOptions } from 'next-auth';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import type {
   BrowserAuthority,
   BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { POST } from './route';
-import { createOrUpdateUser, findUserIdByAuthProvider } from '@/lib/user';
+import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
+import type * as UserModule from '@/lib/user';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
@@ -19,10 +23,12 @@ import {
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import type * as AuthAuditModule from '@/lib/auth/auth-audit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, kilocode_users, pending_auth_links } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
+import { verifyTurnstileJwtValue } from '@/lib/auth/verify-turnstile-jwt';
 import { getImpactTrackingContextFromAuthFlow } from '@/lib/user/next-auth-options';
+import type * as NextAuthOptionsModule from '@/lib/user/next-auth-options';
 import {
   discardUtsAuthHandoff,
   recordAcceptedUtsAccountImport,
@@ -48,7 +54,17 @@ import {
 
 jest.mock('@/lib/auth/uts-account-import', () => ({
   discardUtsAuthHandoff: jest.fn(),
+  noteUtsAuthMethodReceipt: jest.fn(),
   recordAcceptedUtsAccountImport: jest.fn(),
+  utsAuthMethodReceipt: jest.fn(),
+}));
+jest.mock('next/headers', () => ({
+  cookies: async () => ({ get: () => undefined, set: jest.fn() }),
+  headers: async () => new Headers(),
+}));
+jest.mock('@/lib/auth/verify-turnstile-jwt', () => ({
+  ...jest.requireActual('@/lib/auth/verify-turnstile-jwt'),
+  verifyTurnstileJwtValue: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveSsoAuthorityForDomain: jest.fn(),
@@ -77,6 +93,7 @@ jest.mock('@/lib/auth/new-sign-in-check', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
   getBrowserSessionState: jest.fn(),
   getUserFromAuth: jest.fn(),
 }));
@@ -398,48 +415,171 @@ test.each([false, true])(
   }
 );
 
-test('refuses a new parked signup whose mailbox was never verified', async () => {
-  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
-    ...proof,
-    user_id: null,
-    facts: { ...proof.facts, verifiedEmail: false, githubMailboxProof: null },
-  });
-  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+test.each([true, false])(
+  'parks only the existing mailbox facts for a new GitHub account (verified: %s)',
+  async verified => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const { readAuthOptions } = jest.requireActual<typeof NextAuthOptionsModule>(
+      '@/lib/user/next-auth-options'
+    );
+    const options = await readAuthOptions();
+    const signIn = options.callbacks?.signIn;
+    if (!signIn) throw new Error('Expected the NextAuth sign-in callback');
 
-  const response = await complete();
+    const email = `github-${crypto.randomUUID()}@gmail.com`;
+    const oauth = {
+      id: attempt,
+      provider: 'github',
+      mode: 'issue',
+      returnPath: '/profile',
+    } as const;
+    jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+      ...proof,
+      kind: 'oauth_start',
+      facts: oauth,
+    });
+    jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValueOnce({
+      status: 'not_required',
+      domain: 'gmail.com',
+    });
+    jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+    jest.mocked(findUserByEmail).mockResolvedValueOnce(undefined);
+    jest.mocked(replaceOAuthStartWithVerification).mockResolvedValueOnce(true);
+    jest.mocked(verifyTurnstileJwtValue).mockResolvedValueOnce({
+      ok: true,
+      payload: { guid: captchaGuid, ip: '203.0.113.7', iat: 0, exp: 1 },
+    });
 
-  expect(response.status).toBe(403);
-  expect(await response.json()).toMatchObject({ error: 'EMAIL-REQUIRED' });
-  expect(createOrUpdateUser).not.toHaveBeenCalled();
-});
+    const stateCookie = legacyOAuthAttemptOptions(options, oauth, true).cookies?.state?.name;
+    const fetchEmails = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json([
+        { email, verified },
+        { email: 'different-mailbox@gmail.com', verified: true },
+      ])
+    );
+    try {
+      const response = await withLegacyBrowserAttempt(
+        new NextRequest(
+          `${origin}/api/auth/callback/github?state=fixture-github-state-1234&code=fixture-code`,
+          {
+            headers: { origin, cookie: `binding-marker=fixture; ${stateCookie}=sealed-state` },
+          }
+        ),
+        ['callback', 'github'],
+        async () => {
+          const location = await signIn({
+            user: { id: 'fixture', email, name: 'GitHub Fixture' },
+            account: {
+              type: 'oauth',
+              provider: 'github',
+              providerAccountId: 'github-fixture',
+              access_token: 'fixture-access-token',
+            },
+          });
+          return new Response(null, {
+            status: 302,
+            headers: typeof location === 'string' ? { location } : {},
+          });
+        }
+      );
+      expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+      expect(fetchEmails).toHaveBeenCalledWith(
+        'https://api.github.com/user/emails',
+        expect.anything()
+      );
+      expect(replaceOAuthStartWithVerification).toHaveBeenCalledTimes(1);
+      const [, , , storedFacts] = jest.mocked(replaceOAuthStartWithVerification).mock.calls[0];
+      expect(JSON.parse(JSON.stringify(storedFacts))).toEqual({
+        account: {
+          provider: 'github',
+          provider_account_id: 'github-fixture',
+          google_user_email: email,
+          google_user_name: 'GitHub Fixture',
+          google_user_image_url: '',
+          hosted_domain: '@@github@@',
+          display_name: null,
+        },
+        verifiedEmail: verified,
+        githubMailboxProof: null,
+        returnPath: '/profile',
+      });
+    } finally {
+      fetchEmails.mockRestore();
+    }
+  }
+);
 
-test('passes the parked email_verified attestation to settlement for a new signup', async () => {
+function settleUnverifiedParkedAppleCallback(email: string) {
+  const { createOrUpdateUser: settle } = jest.requireActual<typeof UserModule>('@/lib/user');
+  jest.mocked(createOrUpdateUser).mockImplementationOnce(settle);
   jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
     ...proof,
     user_id: null,
     facts: {
       ...proof.facts,
+      account: {
+        ...proof.facts.account,
+        google_user_email: email,
+        provider_account_id: `apple-${crypto.randomUUID()}`,
+      },
       verifiedEmail: false,
-      githubMailboxProof: null,
-      account: { ...proof.facts.account, email_verified: true },
     },
   });
   jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  return complete();
+}
 
-  const response = await complete();
+test('refuses a new parked signup whose mailbox was never verified', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const email = `unverified-${crypto.randomUUID()}@gmail.com`;
 
-  expect(response.status).toBe(200);
-  expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toMatchObject({
-    provider: 'apple',
-    email_verified: true,
+  const response = await settleUnverifiedParkedAppleCallback(email);
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'EMAIL-REQUIRED' });
+  expect(jest.mocked(createOrUpdateUser).mock.calls[0]?.[0]).toMatchObject({
+    email_verified: false,
   });
+  const users = await db
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.google_user_email, email));
+  expect(users).toEqual([]);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
 
-test('falls back to the stored verifiedEmail fact for a pre-deploy parked proof', async () => {
+test('parks a pending link when an unverified callback names a mailbox with another provider', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const owner = await insertTestUserAndGoogleAuth({
+    google_user_email: `existing-${crypto.randomUUID()}@gmail.com`,
+  });
+
+  const response = await settleUnverifiedParkedAppleCallback(owner.google_user_email);
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    error: 'DIFFERENT-OAUTH',
+    location: '/users/pending-link',
+  });
+  const links = await db
+    .select()
+    .from(pending_auth_links)
+    .where(eq(pending_auth_links.kilo_user_id, owner.id));
+  expect(links).toEqual([
+    expect.objectContaining({
+      kind: 'existing_account',
+      provider: 'apple',
+      email: owner.google_user_email,
+      consumed_at: null,
+    }),
+  ]);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('passes the stored verifiedEmail fact to settlement without an account attestation', async () => {
   jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
     ...proof,
     user_id: null,
-    // No account.email_verified: parked before the field rode along.
     facts: { ...proof.facts, verifiedEmail: true, githubMailboxProof: null },
   });
   jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);

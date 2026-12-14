@@ -9,7 +9,10 @@ import {
 import { eq, and, gt, inArray, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { createHash, randomInt, randomBytes } from 'node:crypto';
-import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
+import {
+  createDeviceSessionWithCredentials,
+  DeviceSessionOwnerUnavailableError,
+} from '@/lib/auth/device-sessions';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
@@ -730,13 +733,7 @@ async function redeemApprovedRequest<TCredentials>(params: {
       throw new Error('User not found');
     }
 
-    if (isBlockedAccount(user)) {
-      await db
-        .update(device_auth_requests)
-        .set({ status: 'denied' })
-        .where(eq(device_auth_requests.id, consumed.id));
-      return { outcome: 'denied', requestId: consumed.id, userId: user.id };
-    }
+    if (isBlockedAccount(user)) throw new DeviceSessionOwnerUnavailableError();
 
     const credentials = await params.mint({ user, request: consumed });
 
@@ -756,7 +753,15 @@ async function redeemApprovedRequest<TCredentials>(params: {
     };
   } catch (err) {
     await params.discard?.();
-    // Restore the row so the request remains redeemable.
+    if (err instanceof DeviceSessionOwnerUnavailableError && consumed.kilo_user_id) {
+      await db
+        .update(device_auth_requests)
+        .set({ status: 'denied' })
+        .where(eq(device_auth_requests.id, consumed.id));
+      return { outcome: 'denied', requestId: consumed.id, userId: consumed.kilo_user_id };
+    }
+
+    // Restore the row for other issuance failures.
     await db
       .update(device_auth_requests)
       .set({ status: 'approved', consumed_at: null })
@@ -771,8 +776,8 @@ async function redeemApprovedRequest<TCredentials>(params: {
  * Atomically consume an approved request by device code.
  * Returns the appropriate status and mints a token only once per row.
  *
- * Redemption goes through the shared pipeline, so a failed mint restores the
- * row to `approved` and the request remains redeemable.
+ * A failed mint restores the row to `approved` unless the owner is no longer
+ * authorized, in which case redemption is denied.
  */
 export async function consumeDeviceAuthByDeviceCode(
   deviceCode: string,
@@ -855,7 +860,7 @@ export async function consumeDeviceAuthByDeviceCode(
  * Poll for device authorization status and return token if approved.
  * Legacy path — matches the poll secret's digest or the raw `code` of an older row.
  * Redeems through the shared pipeline, which consumes atomically to prevent
- * double-spend and restores the row to `approved` when minting fails.
+ * double-spend. An unavailable owner denies the request instead of restoring it.
  */
 export async function pollDeviceAuthRequest(code: string): Promise<{
   status: 'pending' | 'approved' | 'denied' | 'expired';

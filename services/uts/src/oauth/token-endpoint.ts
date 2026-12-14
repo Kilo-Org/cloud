@@ -742,10 +742,10 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
   // the first refusal charges. A null address takes the shared `unknown` bucket. The slot is
   // released below on any outcome that is not a refusal; a refusal keeps it.
   const clientIp = requestNetwork(request).clientIp;
-  const limitedRetryAfter = reserveTokenExchangeRefusal(clientIp);
-  if (limitedRetryAfter !== null) {
+  const reservation = reserveTokenExchangeRefusal(clientIp);
+  if (!reservation.allowed) {
     return oauthError('temporarily_unavailable', 429, undefined, {
-      'Retry-After': String(limitedRetryAfter),
+      'Retry-After': String(reservation.retryAfterSeconds),
     });
   }
   let response: Response;
@@ -794,7 +794,7 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       }
     }
   } catch (error) {
-    releaseTokenExchangeRefusal(clientIp);
+    releaseTokenExchangeRefusal(reservation.reservation);
     return failureResponse(error, 'token');
   }
   // Only a grant refusal keeps the reserved slot: a success, and a device poll still
@@ -810,6 +810,6 @@ export async function handleToken(request: Request, deps: TokenDeps): Promise<Re
       .catch(() => undefined);
     refusal = error === 'invalid_grant' || error === 'invalid_client';
   }
-  if (!refusal) releaseTokenExchangeRefusal(clientIp);
+  if (!refusal) releaseTokenExchangeRefusal(reservation.reservation);
   return response;
 }

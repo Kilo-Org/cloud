@@ -1671,8 +1671,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               extra: { provider: accountInfo.provider },
             });
             // An organization-scoped connect starts on the organization's BYOK
-            // card, which reads `openai_error`; return the refusal there the
-            // same way the shared-services re-check below does.
+            // card, which reads `openai_error`.
             if (account.provider === 'openai' && linkingSession.organizationId) {
               return openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
             }
@@ -1709,11 +1708,16 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               };
             }
           }
-          // Flag-off (non-scoped) organization OpenAI connects are re-authorized
-          // live below, at the point the connection is persisted: the shared-
-          // services manager recheck ({@link mayConnectOpenAiChatGptSharedServices})
-          // for shared scope, and the server-derived owner from this link
-          // session otherwise. No second membership read runs here.
+          if (!scopedOpenAi && account.provider === 'openai' && linkingSession.organizationId) {
+            const { organizationId, chatGptScope } = linkingSession;
+            const allowed =
+              chatGptScope === 'shared_services'
+                ? await mayConnectOpenAiChatGptSharedServices(linkingPrincipal, organizationId)
+                : (await getUserOrgMemberships(linkingPrincipal.id)).some(
+                    membership => membership.orgId === organizationId
+                  );
+            if (!allowed) return openAiConnectRefusal(organizationId, 'LINKING-FAILED');
+          }
         }
         if (account.provider === 'claude' && !isAccountLinking) {
           const claims = claudeEmailClaimSchema.safeParse(profile);
@@ -1755,7 +1759,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             accountInfo.provider,
             accountInfo.provider_account_id
           );
-          const verifiedEmail =
+          let verifiedEmail =
             isEmailAuth || isFakeLogin || profileProvesEmailOwnership(profile, account.provider);
           let githubMailboxProof: boolean | null = null;
           if (
@@ -1765,7 +1769,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
             account.access_token
           ) {
             const collision = await findUserByEmail(accountInfo.google_user_email);
-            if (collision) {
+            if (!collision) {
+              verifiedEmail = await githubCallbackProvesEmail(
+                account,
+                accountInfo.google_user_email
+              );
+            } else {
               const providers = await getUserAuthProviders(collision.id);
               if (
                 !providers.some(p => p.provider === 'github') &&
@@ -1780,28 +1789,9 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
               }
             }
           }
-          // A brand-new GitHub account (no collision to link into) proves
-          // mailbox control from the emails API, mirroring the non-parked
-          // settlement below; without it the parked proof must not complete.
-          let githubNewAccountProof = false;
-          if (
-            !existingId &&
-            !verifiedEmail &&
-            githubMailboxProof === null &&
-            account.provider === 'github' &&
-            account.access_token
-          ) {
-            githubNewAccountProof = await githubCallbackProvesEmail(
-              account,
-              accountInfo.google_user_email
-            );
-          }
           const handoffId = receiptHandoff;
           const facts = legacyBrowserFactsSchema.safeParse({
-            account: {
-              ...accountInfo,
-              email_verified: verifiedEmail || githubMailboxProof === true || githubNewAccountProof,
-            },
+            account: accountInfo,
             verifiedEmail,
             githubMailboxProof,
             utsImportHandoffId: handoffId,
@@ -2159,23 +2149,6 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           return redirectUrlForCode(`BLOCKED`);
         }
 
-        // The link start authorized the connect, but the authorization can be
-        // consented to after that role is revoked: the callback re-reads the
-        // current membership before the jwt callback stores the organization's
-        // shared-services connection, and a refusal returns to the card that
-        // started the connect instead of failing silently.
-        if (
-          !scopedOpenAi &&
-          account.provider === 'openai' &&
-          linkingSession?.targetProvider === 'openai' &&
-          linkingSession.chatGptScope === 'shared_services' &&
-          linkingSession.organizationId &&
-          !(await mayConnectOpenAiChatGptSharedServices(result.user, linkingSession.organizationId))
-        ) {
-          const refusal = openAiConnectRefusal(linkingSession.organizationId, 'LINKING-FAILED');
-          refuse('shared_services_not_allowed');
-          return refusal;
-        }
         // A link keeps the session that started it. Returning a redirect makes
         // NextAuth stop before the jwt callback, so no new session token is
         // issued and the session keeps its sign-in time and its expiry: a link
@@ -2185,10 +2158,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         if (isAccountLinking) {
           if (account.provider === 'openai' && account.access_token) {
             if (!scopedOpenAi) {
-              // Server-derived owner from the link authorization (live membership
-              // rechecked above, shared-services role rechecked below in the
-              // sign-in path), never from provider profile fields. A personal
-              // link carries no organization and writes the personal row.
+              // The link session supplies the owner, never the provider profile.
               const { organizationId, chatGptScope } = linkingSession ?? {};
               const owner =
                 organizationId && chatGptScope === 'shared_services'

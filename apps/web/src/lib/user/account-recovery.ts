@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   magic_link_tokens,
@@ -78,8 +78,7 @@ export async function resetAccountToMagicLink(
     // Tokens are stored under the delivered address at issuance, so a lookup
     // by the account's exact or normalized spelling misses mixed-case and
     // `+tag`/Gmail-dot spellings of the same mailbox. Scan the account's
-    // normalized domain, keep only rows whose normalized mailbox matches,
-    // and retire those by id — no schema change needed.
+    // normalized domain but preserve alias tokens owned by a different account.
     const normalizedAccountEmail = normalizeEmail(user.email);
     const accountDomain = normalizedAccountEmail.slice(normalizedAccountEmail.lastIndexOf('@') + 1);
     const candidateDomains =
@@ -93,8 +92,26 @@ export async function resetAccountToMagicLink(
           isNull(magic_link_tokens.consumed_at)
         )
       );
-    const retireHashes = candidates
-      .filter(row => normalizeEmail(row.email) === normalizedAccountEmail)
+    const matchingTokens = candidates.filter(
+      row => normalizeEmail(row.email) === normalizedAccountEmail
+    );
+    const accountEmail = user.email.toLowerCase();
+    const aliases = new Set<string>();
+    for (const { email } of matchingTokens) {
+      const address = email.toLowerCase();
+      if (address !== accountEmail) aliases.add(address);
+    }
+    const ownedAliases = new Set<string>();
+    if (aliases.size > 0) {
+      const lowerUserEmail = sql<string>`lower(${kilocode_users.google_user_email})`;
+      const otherUsers = await tx
+        .select({ email: lowerUserEmail })
+        .from(kilocode_users)
+        .where(and(ne(kilocode_users.id, kiloUserId), inArray(lowerUserEmail, [...aliases])));
+      for (const { email } of otherUsers) ownedAliases.add(email);
+    }
+    const retireHashes = matchingTokens
+      .filter(row => !ownedAliases.has(row.email.toLowerCase()))
       .map(row => row.token_hash);
     if (retireHashes.length > 0) {
       await tx.delete(magic_link_tokens).where(inArray(magic_link_tokens.token_hash, retireHashes));

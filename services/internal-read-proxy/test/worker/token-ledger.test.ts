@@ -742,7 +742,7 @@ describe('TokenLedgerDO', () => {
 
   it('lists an older active token behind more than 200 revoked history rows', async () => {
     const stub = ledgerStub('test-ledger-history-cap');
-    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const now = Date.now();
     await runInDurableObject(stub, (_instance, state) => {
       const rows: [string, number, number | null][] = [['active-older', now, null]];
       for (let i = 0; i < 205; i += 1) {
@@ -769,6 +769,50 @@ describe('TokenLedgerDO', () => {
     expect(listed.tokens).toHaveLength(200);
     expect(listed.tokens[0]?.tokenId).toBe('active-older');
     expect(listed.tokens.map(token => token.tokenId)).toContain('active-older');
+  });
+
+  it('pages past null-summary history rows to fill the page with valid older history', async () => {
+    const stub = ledgerStub('test-ledger-history-paging');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        tokenId: string,
+        service: string,
+        createdAt: number,
+        allowedResources: string | null
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'paging-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1,
+          allowedResources
+        );
+      };
+      // Eight valid history rows, then five newer null-summary rows (legacy restricted R2)
+      // that fill a whole newest-first page of five on their own.
+      for (let i = 0; i < 8; i += 1) insert(`valid-${i}`, 'db', now - 10_000 + i * 1000, null);
+      for (let i = 0; i < 5; i += 1) {
+        insert(`null-${i}`, 'r2', now + i * 1000, '["kilo-audit-archive"]');
+      }
+    });
+    const listed = await stub.list({ subject: 'paging-user', limit: 5 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens.map(token => token.tokenId)).toEqual([
+      'valid-7',
+      'valid-6',
+      'valid-5',
+      'valid-4',
+      'valid-3',
+    ]);
   });
 
   it('does not count unusable legacy restricted-bucket R2 rows against the active cap or break summary schema', async () => {

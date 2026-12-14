@@ -212,13 +212,11 @@ async function enforceLiveAppSessionLimit(
   return evicted.map(row => row.id);
 }
 
-/**
- * Insert one device session inside the caller's transaction and enforce the
- * app-session cap when the session counts toward it.
- *
- * Runs in that transaction so a sign-in never commits above the cap. Returns
- * the evicted session ids for post-commit invalidation.
- */
+type DeviceSessionOwnerPeppers = {
+  webSessionPepper?: string | null;
+  apiTokenPepper?: string | null;
+};
+
 /**
  * Serializes device-session issuance per account and rechecks the owner's
  * lifecycle under that lock. Recovery and block rotate the owner's peppers
@@ -230,7 +228,7 @@ async function enforceLiveAppSessionLimit(
 async function lockDeviceSessionOwner(
   tx: DrizzleTransaction,
   userId: string,
-  expectedPeppers?: { webSessionPepper?: string; apiTokenPepper?: string }
+  expectedPeppers?: DeviceSessionOwnerPeppers
 ): Promise<void> {
   const [owner] = await tx
     .select({
@@ -247,9 +245,10 @@ async function lockDeviceSessionOwner(
   if (!owner) throw new DeviceSessionOwnerUnavailableError();
   if (owner.blockedAt || owner.blockedReason) throw new DeviceSessionOwnerUnavailableError();
   if (
-    (expectedPeppers?.webSessionPepper &&
+    (expectedPeppers?.webSessionPepper !== undefined &&
       expectedPeppers.webSessionPepper !== owner.webSessionPepper) ||
-    (expectedPeppers?.apiTokenPepper && expectedPeppers.apiTokenPepper !== owner.apiTokenPepper)
+    (expectedPeppers?.apiTokenPepper !== undefined &&
+      expectedPeppers.apiTokenPepper !== owner.apiTokenPepper)
   ) {
     throw new DeviceSessionOwnerUnavailableError();
   }
@@ -261,7 +260,7 @@ async function insertDeviceSession(
     userId: string;
     userAgent?: string;
     deviceAuthRequestId?: string;
-    expectedPeppers?: { webSessionPepper?: string; apiTokenPepper?: string };
+    expectedPeppers?: DeviceSessionOwnerPeppers;
     skipOwnerLock?: boolean;
   }
 ): Promise<{ sessionId: string; evictedSessionIds: string[] }> {
@@ -743,8 +742,8 @@ export async function createDeviceSessionWithAttestedKey(params: {
   const secret = await (params.signingSecret ?? readNextAuthSecret());
   const { credentials, evictedSessionIds } = await db.transaction(async tx => {
     const expectedPeppers = {
-      webSessionPepper: params.user.web_session_pepper ?? undefined,
-      apiTokenPepper: params.user.api_token_pepper ?? undefined,
+      webSessionPepper: params.user.web_session_pepper,
+      apiTokenPepper: params.user.api_token_pepper,
     };
     await lockDeviceSessionOwner(tx, params.user.id, expectedPeppers);
     await persistAttestedKey(params.user.id, params.verification, tx);
@@ -822,8 +821,8 @@ export async function createDeviceSessionWithCredentials(
         userAgent: params.userAgent,
         deviceAuthRequestId: params.deviceAuthRequestId,
         expectedPeppers: {
-          webSessionPepper: params.user.web_session_pepper ?? undefined,
-          apiTokenPepper: params.user.api_token_pepper ?? undefined,
+          webSessionPepper: params.user.web_session_pepper,
+          apiTokenPepper: params.user.api_token_pepper,
         },
       });
 

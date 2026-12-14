@@ -14,7 +14,6 @@ import {
   browserSessions,
   deviceCodes,
   deviceSessions,
-  dpopProofs,
   gatePasses,
   refreshGrants,
   thirdPartyClients,
@@ -54,16 +53,6 @@ const DeviceAuthoritySchema = z.object({
   authTime: z.string(),
   amr: z.array(z.string()).min(1),
 });
-
-/** Whether this DPoP proof's `jti` was already spent, without spending it. */
-async function proofSpent(tx: UtsDb, proof: { jkt: Uint8Array; jti: string }): Promise<boolean> {
-  const [row] = await tx
-    .select({ jti: dpopProofs.jti })
-    .from(dpopProofs)
-    .where(and(eq(dpopProofs.jkt, bytes(proof.jkt)), eq(dpopProofs.jti, proof.jti)))
-    .limit(1);
-  return row !== undefined;
-}
 
 async function tryLockSubjectShared(tx: UtsDb, subject: string): Promise<boolean> {
   const { rows } = await tx.execute<{ locked: boolean }>(
@@ -172,14 +161,12 @@ export async function exchangeDeviceCode(
     if (stored.status === 'pending') {
       if (stored.early) {
         // An early poll answers `slow_down` before its proof is consumed: a client that polls
-        // ahead of its interval must not burn the proof its next in-interval poll needs. Only
-        // a never-spent proof may still mutate the poll state (the interval growth below);
-        // replaying a spent proof answers `slow_down` read-only, so a captured proof cannot
-        // move `lastPolledAt` or grow the interval. Polls for one code serialize on its row
-        // lock above, so the spent check cannot race a concurrent consume. A third-party
-        // poll carries no DPoP proof and keeps the interval growth.
-        const spent = firstParty !== undefined && (await proofSpent(tx, firstParty.proof));
-        if (!spent) {
+        // ahead of its interval must not burn the proof its next in-interval poll needs. A
+        // first-party early poll is completely read-only — spent or never-spent, it writes
+        // nothing, so a duplicate of the first early poll cannot move `lastPolledAt` or grow
+        // the interval (and the same proof still serves the due poll). A third-party poll
+        // carries no DPoP proof and keeps the interval growth.
+        if (firstParty === undefined) {
           await tx
             .update(code)
             .set({

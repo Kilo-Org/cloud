@@ -3,7 +3,12 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { device_sessions } from '@kilocode/db/schema';
 import { and, count, eq, inArray, isNull, isNotNull, lt, sql } from 'drizzle-orm';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { closeDeviceSessionRealtimeConnections } from './device-session-realtime';
+import {
+  accumulateUnconfirmedDeviceClosures,
+  closeDeviceSessionRealtimeConnections,
+  emptyUnconfirmedDeviceClosures,
+  type UnconfirmedDeviceClosures,
+} from './device-session-realtime';
 
 /**
  * `revoked_reason` for sessions ended by a NEXTAUTH_SECRET rotation. The
@@ -73,7 +78,11 @@ export async function revokeAllLiveDeviceSessions(params: {
   createdBefore: Date;
   batchSize?: number;
   onBatch?: (progress: { batch: number; revokedInBatch: number; revokedTotal: number }) => void;
-}): Promise<{ revoked: number; batches: number }> {
+}): Promise<{
+  revoked: number;
+  batches: number;
+  unconfirmedRealtimeClosures: UnconfirmedDeviceClosures;
+}> {
   const batchSize = params.batchSize ?? DEFAULT_REVOKE_BATCH_SIZE;
   if (!Number.isInteger(batchSize) || batchSize <= 0) {
     throw new Error(`batchSize must be a positive integer, got ${batchSize}`);
@@ -81,6 +90,7 @@ export async function revokeAllLiveDeviceSessions(params: {
 
   let revoked = 0;
   let batches = 0;
+  const unconfirmedRealtimeClosures = emptyUnconfirmedDeviceClosures();
 
   for (;;) {
     const rows = await db
@@ -113,12 +123,13 @@ export async function revokeAllLiveDeviceSessions(params: {
     // same concurrency the scheduled path used.
     for (let offset = 0; offset < rows.length; offset += 16) {
       await Promise.all(
-        rows.slice(offset, offset + 16).map(row =>
-          closeDeviceSessionRealtimeConnections({
+        rows.slice(offset, offset + 16).map(async row => {
+          const unconfirmed = await closeDeviceSessionRealtimeConnections({
             kiloUserId: row.kiloUserId,
             deviceSessionId: row.id,
-          })
-        )
+          });
+          accumulateUnconfirmedDeviceClosures(unconfirmedRealtimeClosures, unconfirmed);
+        })
       );
     }
 
@@ -127,7 +138,7 @@ export async function revokeAllLiveDeviceSessions(params: {
     params.onBatch?.({ batch: batches, revokedInBatch: rows.length, revokedTotal: revoked });
   }
 
-  return { revoked, batches };
+  return { revoked, batches, unconfirmedRealtimeClosures };
 }
 
 /** Sessions this reason has revoked so far, for the operator's confirmation. */

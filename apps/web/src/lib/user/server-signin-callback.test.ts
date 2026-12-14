@@ -751,6 +751,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
   it('carries the linking session organization onto the profile and returns to its BYOK page', async () => {
     const owner = await insertLinkOwner();
     const org = await createTestOrganization('OpenAI BYOK org', owner.id, 0);
+    mockGetUserOrgMemberships.mockResolvedValueOnce([{ orgId: org.id, role: 'member' }]);
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'openai',
@@ -786,6 +787,32 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       .where(eq(openai_chatgpt_connections.organization_id, org.id));
     expect(row?.kilo_user_id).toBe(owner.id);
     expect(row?.encrypted_connection_envelope).not.toBeNull();
+  });
+
+  it('refuses a removed organization member before linking OpenAI or writing credentials', async () => {
+    const owner = await insertLinkOwner();
+    const otherOwner = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', otherOwner.id, 0);
+    mockGetUserOrgMemberships.mockResolvedValueOnce([]);
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: owner.id,
+      targetProvider: 'openai',
+      organizationId: org.id,
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+      createdAt: Date.now(),
+    });
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: owner });
+    await setOwnerSessionCookie(owner);
+
+    await expect(
+      signIn(openAiLinkCallback('removed-member@example.com', 'openai-removed-member-sub'))
+    ).resolves.toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+    const rows = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(rows).toEqual([]);
   });
 
   it('never redirects a completed link off the site', async () => {
@@ -827,7 +854,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     );
   }
 
-  it('refuses the shared-services connect when the connector role was revoked', async () => {
+  it('refuses the shared-services connect before linking when the connector role was revoked', async () => {
     mockGetUserOrgMemberships.mockResolvedValueOnce([
       { orgId: SHARED_SERVICES_ORGANIZATION_ID, role: 'member' },
     ]);
@@ -835,12 +862,10 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
 
     const result = await openAiSharedServicesSignIn();
 
-    // NextAuth stops before the jwt callback when the `signIn` callback returns
-    // a redirect string, so the refused connect writes no connection row. The
-    // redirect is the organization BYOK page, whose card renders the code.
     expect(result).toBe(
       `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
     );
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
   it('admits the shared-services connect while the connector still manages the organization', async () => {

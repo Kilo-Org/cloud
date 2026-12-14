@@ -2,7 +2,7 @@ import '@/tests/setup/mock-device-session-realtime';
 import { device_sessions, magic_link_tokens } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { resetAccountToMagicLink } from './account-recovery';
 
@@ -26,8 +26,15 @@ it('schedules close-all only after the recovery commits device revocation', asyn
   expect(schedule).toHaveBeenCalledWith({ kiloUserId: user.id });
 });
 
-it('retires pending tokens and codes stored under mixed-case and +tag spellings of the account mailbox', async () => {
-  const user = await insertTestUser({ google_user_email: 'User@Example.com' });
+it('retires mixed-case and unowned +tag tokens but preserves a token for a distinct account', async () => {
+  const user = await insertTestUser({ google_user_email: 'user@example.com' });
+  await insertTestUser({ google_user_email: 'User+Other@Example.com' });
+  const tokenHashes = [
+    'mixed-case-link',
+    'plus-tag-code',
+    'other-account-link',
+    'other-mailbox-link',
+  ];
   const futureDate = new Date(Date.now() + 1000 * 60 * 60).toISOString();
   await db.insert(magic_link_tokens).values([
     {
@@ -38,13 +45,18 @@ it('retires pending tokens and codes stored under mixed-case and +tag spellings 
     },
     {
       token_hash: 'plus-tag-code',
-      email: 'User+recovery@Example.com',
+      email: 'user+tag@example.com',
       expires_at: futureDate,
       purpose: 'sign_in_code',
       challenge_id: crypto.randomUUID(),
     },
     {
-      // A different mailbox on the same domain keeps its pending proof.
+      token_hash: 'other-account-link',
+      email: 'user+other@example.com',
+      expires_at: futureDate,
+      purpose: 'magic_link',
+    },
+    {
       token_hash: 'other-mailbox-link',
       email: 'other@example.com',
       expires_at: futureDate,
@@ -56,8 +68,10 @@ it('retires pending tokens and codes stored under mixed-case and +tag spellings 
 
   const remaining = await db
     .select({ token_hash: magic_link_tokens.token_hash })
-    .from(magic_link_tokens);
-  expect(remaining).toEqual([{ token_hash: 'other-mailbox-link' }]);
-
-  await db.delete(magic_link_tokens).where(eq(magic_link_tokens.email, 'other@example.com'));
+    .from(magic_link_tokens)
+    .where(inArray(magic_link_tokens.token_hash, tokenHashes));
+  expect(remaining.map(row => row.token_hash).sort()).toEqual([
+    'other-account-link',
+    'other-mailbox-link',
+  ]);
 });

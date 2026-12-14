@@ -358,19 +358,27 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return summary === null ? [] : [summary];
     });
     const tokens = activeSummaries.slice(0, limit);
-    if (tokens.length < limit) {
+    // Page through history in batches until the page fills or a batch comes back short:
+    // a single newest-first batch would let null-summary rows (unknown service, legacy
+    // restricted R2) crowd valid older history out of the page.
+    let offset = 0;
+    while (tokens.length < limit) {
       const historyRows = this.#db
         .select()
         .from(t)
         .where(and(scoped, or(isNotNull(t.revokedAt), lte(t.expiresAt, now))))
         .orderBy(desc(t.createdAt))
         .limit(limit)
+        .offset(offset)
         .all();
+      if (historyRows.length === 0) break;
       for (const row of historyRows) {
         if (tokens.length >= limit) break;
         const summary = toSummary(row);
         if (summary !== null) tokens.push(summary);
       }
+      if (historyRows.length < limit) break;
+      offset += historyRows.length;
     }
     return { status: 'listed', tokens };
   }

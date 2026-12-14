@@ -90,8 +90,11 @@ export function identityStoreRuntimeTokens(
         .from(parents)
         .where(eq(parents.id, input.parentId));
       if (!located) return { outcome: 'unknown_parent' };
-      const [account] = await lockAccount(tx, located.accountId, 'share');
+      // Subject lock first, account row second: membership removal holds the exclusive
+      // subject lock across its account `FOR UPDATE`, so minting in the opposite order
+      // deadlocks against it. The parent and account state below is re-read under both.
       await lockSubjectShared(tx, located.accountId);
+      const [account] = await lockAccount(tx, located.accountId, 'share');
       await lockSelectedOrgAuthority(tx, located.accountId);
       const [locked] = await lockSessionIngestParent(tx, input.parentId, located.accountId);
       if (!locked) return { outcome: 'unknown_parent' };

@@ -125,33 +125,50 @@ function tokenExchangeWindowKey(address: string | null): string {
   return `token_exchange:${anonymousWriter(address) ?? 'unknown'}`;
 }
 
+/** One writer's reserved slot, bound to the exact window object it was charged to. */
+export type TokenExchangeRefusalReservation = {
+  key: string;
+  window: Window;
+  released: boolean;
+};
+
+export type TokenExchangeReservation =
+  | { allowed: true; reservation: TokenExchangeRefusalReservation }
+  | { allowed: false; retryAfterSeconds: number };
+
 /**
  * Reserves one slot of this writer's token-exchange refusal window at request entry, before any
- * awaited grant work: null while the writer may still exchange, else the seconds until its
- * window ends. The reservation is synchronous, so concurrent requests from one writer cannot
- * all pass a read-only pre-check before any refusal is charged: the 121st concurrent entry is
- * refused here. A null address takes the shared `unknown` bucket, exactly like every other
- * anonymous limit. A successful exchange (or any outcome that is not a refusal) releases its
- * reservation with `releaseTokenExchangeRefusal`; a refusal keeps it.
+ * awaited grant work: an allowed reservation holding the exact window it charged, else the
+ * seconds until its window ends. The reservation is synchronous, so concurrent requests from
+ * one writer cannot all pass a read-only pre-check before any refusal is charged: the 121st
+ * concurrent entry is refused here. A null address takes the shared `unknown` bucket, exactly
+ * like every other anonymous limit. A successful exchange (or any outcome that is not a
+ * refusal) releases its reservation with `releaseTokenExchangeRefusal`; a refusal keeps it.
  */
 export function reserveTokenExchangeRefusal(
   address: string | null,
   now = Date.now()
-): number | null {
-  return anonymousWriteRetryAfter(address, 'token_exchange', now);
+): TokenExchangeReservation {
+  const retryAfter = anonymousWriteRetryAfter(address, 'token_exchange', now);
+  if (retryAfter !== null) return { allowed: false, retryAfterSeconds: retryAfter };
+  const key = tokenExchangeWindowKey(address);
+  const window = windows.get(key);
+  // The synchronous charge above just created or incremented this window, so it stands.
+  if (window === undefined) throw new Error('token-exchange window missing after reservation');
+  return { allowed: true, reservation: { key, window, released: false } };
 }
 
-/** Releases one entry reservation a successful (or non-refusal) exchange took, unspending it. */
-export function releaseTokenExchangeRefusal(address: string | null, now = Date.now()): void {
-  const key = tokenExchangeWindowKey(address);
-  const current = windows.get(key);
-  if (current === undefined) return;
-  if (now - current.startedAt >= 60_000) {
-    windows.delete(key);
-    return;
-  }
-  current.count = Math.max(0, current.count - 1);
-  if (current.count === 0) windows.delete(key);
+/**
+ * Releases one entry reservation a successful (or non-refusal) exchange took, unspending it.
+ * Only the reservation's own window is decremented: a release that lands after that window
+ * rolled over must not uncharge the writer's current window, and a second release is a no-op.
+ */
+export function releaseTokenExchangeRefusal(reservation: TokenExchangeRefusalReservation): void {
+  if (reservation.released) return;
+  reservation.released = true;
+  if (windows.get(reservation.key) !== reservation.window) return;
+  if (reservation.window.count > 0) reservation.window.count -= 1;
+  if (reservation.window.count === 0) windows.delete(reservation.key);
 }
 
 /**

@@ -107,9 +107,6 @@ export const legacyBrowserFactsSchema = z.strictObject({
     display_name: z.string().nullable().optional(),
     organization_id: z.string().nullable().optional(),
     connection_id: z.string().nullable().optional(),
-    // Optional only so a pre-deploy parked proof (10-minute TTL) still parses;
-    // completion treats a missing value as unverified for a new signup.
-    email_verified: z.boolean().optional(),
   }),
   verifiedEmail: z.boolean(),
   githubMailboxProof: z.boolean().nullable(),

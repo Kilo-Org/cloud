@@ -1665,12 +1665,49 @@ describe('device grant', () => {
     }
   );
 
-  it('answers pending, then slow_down for a poll inside the interval, which grows by 5 seconds', async () => {
+  it('answers pending, then a read-only slow_down for a first-party poll inside the interval', async () => {
     const { code } = await deviceCode();
     expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe(
       'authorization_pending'
     );
-    expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe('slow_down');
+    const pollState = async () =>
+      (
+        await owner.query<{ last_polled_at: Date; poll_interval_seconds: number }>(
+          'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+          [sha256(code)]
+        )
+      ).rows[0];
+    const before = await pollState();
+    expect(before.poll_interval_seconds).toBe(5);
+    // A first-party early poll is read-only even with a never-spent proof: repeating the
+    // same early proof grows no interval and moves no poll time, and spends no proof.
+    const early = exchangeInput(code, { proof: proofOf(randomBytes(32)) });
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
+    expect(await pollState()).toEqual(before);
+    // Once due, that same proof is consumed exactly once; its replay is refused.
+    await owner.query(
+      `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
+       WHERE device_code_hash = $1`,
+      [sha256(code)]
+    );
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('authorization_pending');
+    await owner.query(
+      `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
+       WHERE device_code_hash = $1`,
+      [sha256(code)]
+    );
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('dpop_replay');
+  });
+
+  it('grows the interval by 5 seconds for a third-party poll inside the interval', async () => {
+    const { code } = await deviceCode();
+    expect(
+      (await signIn.exchangeDeviceCode({ ...exchangeInput(code), firstParty: undefined })).outcome
+    ).toBe('authorization_pending');
+    expect(
+      (await signIn.exchangeDeviceCode({ ...exchangeInput(code), firstParty: undefined })).outcome
+    ).toBe('slow_down');
     const stored = await owner.query<{ poll_interval_seconds: number }>(
       'SELECT poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
       [sha256(code)]

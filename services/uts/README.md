@@ -420,7 +420,7 @@ failed signing no token carries those ids, and the retry's row (`token.issued`, 
 A blocked third-party client (`uts.third_party_clients.status`) gets nothing more: the code
 exchange, the refresh read and the introspection read each check the client's status, so the
 status change alone stops it at once. The TypeScript row maintenance (`maintainOAuthRows` in
-`src/audit/outbox.ts`, run by the minute cron) then revokes the client's live
+`src/grants/maintenance.ts`, run by the minute cron) then revokes the client's live
 families, at most 5,000 per call, each with its feed entry (`revoke_reason` `client_blocked`), so
 its live access tokens stop at the verifiers within one cron cycle plus feed propagation (they
 expire within 10 minutes anyway). The block itself stays one short statement whatever the client's
@@ -610,7 +610,7 @@ Design 5.9. A third-party client id is the HTTPS URL of its Client ID Metadata D
   `/authorize` answers `429 temporarily_unavailable` with `Retry-After`, and a cached client costs
   nothing. The minute cron deletes an active client that
   no consent names one day after its cache time ended (the TypeScript third-party client row
-  maintenance, `maintainThirdPartyClients` in `src/audit/outbox.ts`). Only the TypeScript
+  maintenance, `maintainThirdPartyClients` in `src/grants/maintenance.ts`). Only the TypeScript
   third-party client store (`src/third-party/store.ts`) writes a client. A Worker cannot see the address a name resolves
   to, so a public name that resolves to a private address relies on Workers not reaching private
   networks.
@@ -1401,7 +1401,7 @@ Open items before deploy:
 - The minute cron calls the TypeScript provider sign-in row maintenance
   (`maintainProviderSignInRows` in `src/signin/providers/maintenance.ts`, via
   `src/audit/maintenance.ts`) beside the sign-in row maintenance (`maintainSignInRows` in
-  `src/audit/outbox.ts`), so flow, email and network-count rows do not grow without bound.
+  `src/bff/session-maintenance.ts`), so flow, email and network-count rows do not grow without bound.
 
 ### Configuration
 
@@ -1676,7 +1676,7 @@ no membership row, and a membership change reaches UTS only as a removal event (
 once by `operation_id`. A block, unblock or email sync older than its own mark is superseded
 (`already_applied`, nothing changes); revocations and session ends neither read nor raise a
 mark. An operation for a subject UTS does not hold answers `no_subject` and writes a tombstone.
-The TypeScript import (`importAccount` in `src/subjects/account-import.ts`) reads them first: a
+The TypeScript import (`importAccountRows` in `src/subjects/account-import.ts`) reads them first: a
 deletion refuses the import for good, a block imports the account blocked (unless a later
 unblock), a revoke sets `revoked_before`, and an import older than any tombstone is `stale`. The
 subject-revoked check (`subjectRevoked` in `src/exchange/bot-runtime.ts`) reads the account's
@@ -2181,7 +2181,7 @@ its Hyperdrive configs, and those configs run with caching disabled.
 | Role | Logins | Hyperdrive config | Privileges |
 |---|---|---|---|
 | `uts_owner` | none | none | Owns the objects; the admin login acts as it during migrations. Holds the privileges of every UTS login (no SET), so `uts.end_long_transactions()` can end their sessions |
-| `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | DML on the ungated credential tables; on gated rows (CI trust policies, third-party consents) SELECT, DELETE and UPDATE of lifecycle columns only; PATs, org bot keys and gate passes SELECT only, written only through the account functions (migration 0005); codes, grants, device sessions, third-party families and tokens, revocations and DPoP proof `jti`s only through the OAuth functions, and passkeys, browser sessions, step-ups, device codes, tickets, WebAuthn challenges, sign-in methods, email codes and wrong user-code counts only through the sign-in functions (migration 0008), keeping SELECT on them; notices SELECT only, written by the statement of a change and moved only by the notice functions (migration 0020); INSERT on chosen audit columns and SELECT on audit rows; SELECT on relay watermarks, which it moves only through the relay's TypeScript watermark step (`advance` in `src/audit/outbox.ts`, run by `src/audit/relay.ts`); the TypeScript maintenance steps in `src/audit/maintenance.ts` (partition and row maintenance) and `uts.end_long_transactions()` |
+| `uts_app` | `uts_app_a`, `uts_app_b` | Primary: mint, sign-in, refresh, revoke, account API, audit relay | The TypeScript account, grant, sign-in and notice stores run their transactions under this role. See the grants in the Drizzle journal and the checks in `test/db/privileges.test.ts` for table and column access. The relay advances its watermark via `advance` in `src/audit/outbox.ts`. The minute cron runs `src/audit/maintenance.ts` and `uts.end_long_transactions()`. |
 | `uts_pat` | `uts_pat_a`, `uts_pat_b` | PAT lookups | `uts.lookup_pat(bytea)` and `uts.lookup_bot_key(bytea)` only |
 | `uts_reader` | `uts_reader_a`, `uts_reader_b` | Replica: account views | SELECT on the `uts_read` views; read-only transactions by default |
 
@@ -2618,7 +2618,7 @@ spread ages:
 ### OAuth row maintenance
 
 The app login cannot delete credential rows, so the TypeScript OAuth row maintenance
-(`maintainOAuthRows` in `src/audit/outbox.ts`, run by the minute cron through
+(`maintainOAuthRows` in `src/grants/maintenance.ts`, run by the minute cron through
 `src/audit/maintenance.ts`) removes the rows no transaction reads again and ends the families
 of blocked clients. Each call handles at most 5,000 rows of each kind and returns one
 `(kind, deleted)` row per kind. The minute cron calls it until every count is under 5,000 (at
@@ -2642,7 +2642,7 @@ for 10k, 50k and 200k clients: 1,250, 6,250 and 25,000 per minute; in a steady s
 age out at the rate they arrive, at most the same per third-party family, so a cron that runs
 every minute makes 1 to 5 calls.
 
-The TypeScript sign-in row maintenance (`maintainSignInRows` in `src/audit/outbox.ts`) does the
+The TypeScript sign-in row maintenance (`maintainSignInRows` in `src/bff/session-maintenance.ts`) does the
 same for the sign-in rows, on the same terms (5,000 per kind per call, no input, time-gated),
 and the minute cron calls it beside the OAuth row maintenance, with the provider sign-in row
 maintenance (`maintainProviderSignInRows` in `src/signin/providers/maintenance.ts`):

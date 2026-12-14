@@ -181,6 +181,7 @@ describe('SignedInDevicesCard', () => {
       });
       const dialog = container.querySelector('[role="dialog"]');
       expect(dialog?.textContent).toContain('Disconnect sign-in?');
+      expect(dialog?.textContent).toContain('Acme Corp');
       const confirmBtn = [...(dialog?.querySelectorAll('button') ?? [])].find(
         btn => btn.textContent === 'Disconnect'
       );

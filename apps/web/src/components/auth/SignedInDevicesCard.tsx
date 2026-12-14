@@ -81,6 +81,9 @@ export function SignedInDevicesCard({
     () => new Map(organizations.map(org => [org.id, org.name])),
     [organizations]
   );
+  function organizationLabel(device: DeviceGrant) {
+    return device.org === null ? 'Personal' : (orgNames.get(device.org) ?? 'Organization');
+  }
 
   const queryKey = useMemo(
     () => ['uts-signed-in-devices', sessionRef, instanceId],
@@ -313,8 +316,7 @@ export function SignedInDevicesCard({
               const isRowPending = disconnect.status === 'pending' && disconnect.sid === device.sid;
               const rowFailure =
                 disconnect.status === 'failed' && disconnect.sid === device.sid ? disconnect : null;
-              const orgLabel =
-                device.org === null ? 'Personal' : (orgNames.get(device.org) ?? 'Organization');
+              const orgLabel = organizationLabel(device);
               return (
                 <li key={device.sid} className="space-y-2 p-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
@@ -334,7 +336,7 @@ export function SignedInDevicesCard({
                       size="sm"
                       variant="outline"
                       disabled={blockNewDisconnect}
-                      aria-label={`${isRowPending ? 'Disconnecting' : 'Disconnect'} ${clientDisplayName(device.client_id)} ${device.device_label}`}
+                      aria-label={`${isRowPending ? 'Disconnecting' : 'Disconnect'} ${clientDisplayName(device.client_id)} ${device.device_label} · ${orgLabel}`}
                       onClick={() => setDisconnect({ status: 'confirming', device })}
                     >
                       <LogOut className="mr-1.5 h-3.5 w-3.5" aria-hidden />
@@ -377,7 +379,7 @@ export function SignedInDevicesCard({
               <AlertDialogTitle>Disconnect sign-in?</AlertDialogTitle>
               <AlertDialogDescription>
                 {disconnect.status === 'confirming'
-                  ? `Disconnect ${clientDisplayName(disconnect.device.client_id)} (${disconnect.device.device_label})? That app will stop accessing your Kilo account until it signs in again.`
+                  ? `Disconnect ${clientDisplayName(disconnect.device.client_id)} (${disconnect.device.device_label}) · ${organizationLabel(disconnect.device)}? That app will stop accessing your Kilo account until it signs in again.`
                   : ''}
               </AlertDialogDescription>
             </AlertDialogHeader>

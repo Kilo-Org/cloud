@@ -77,6 +77,85 @@ test('parseHttpLoopCli rejects apply on read-only op and mode/lane mismatches', 
     'default args check',
   ]);
   assert.deepEqual(parsed.args, {});
+  assert.throws(
+    () =>
+      parseHttpLoopCli([
+        '--op',
+        'health-check',
+        '--mode',
+        'dry-run',
+        '--lane',
+        'read',
+        '--sts-url',
+        'https://sts.kiloapps.io/extra',
+        '--reason',
+        'bad url',
+      ]),
+    err => err instanceof HttpOperatorError && err.code === 'invalid_sts_url'
+  );
+  const withDashCursor = parseHttpLoopCli([
+    '--op',
+    'health-check',
+    '--mode',
+    'dry-run',
+    '--lane',
+    'read',
+    '--cursor',
+    '--opaque-cursor',
+    '--reason',
+    'resume',
+  ]);
+  assert.equal(withDashCursor.cursor, '--opaque-cursor');
+});
+
+test('runHttpOperatorLoop rejects stalled cursors and preserves progress on failure', async () => {
+  const oidcServer = await startJsonServer(() => ({ body: { value: 'oidc-jwt' } }));
+  const stsServer = await startJsonServer(() => ({
+    body: {
+      tokens: [
+        { status: 'issued', audience: 'web', scope: 'web:operator.read', token: 'sts-jwt' },
+      ],
+    },
+  }));
+  let call = 0;
+  const webServer = await startJsonServer(() => {
+    call += 1;
+    if (call === 1) return { body: { nextCursor: 'cur-1', counts: { ok: 2 } } };
+    return { body: { nextCursor: 'cur-1', counts: { ok: 1 } } };
+  });
+
+  try {
+    const progress = { batches: 0, lastCursor: null, counts: {} };
+    await assert.rejects(
+      () =>
+        runHttpOperatorLoop(
+          {
+            op: 'health-check',
+            mode: 'dry-run',
+            lane: 'read',
+            args: {},
+            cursor: null,
+            reason: 'stalled cursor test',
+            stsUrl: stsServer.url,
+            appUrl: webServer.url,
+            summaryFile: 'unused.json',
+          },
+          {
+            env: {
+              ACTIONS_ID_TOKEN_REQUEST_URL: `${oidcServer.url}/oidc`,
+              ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'gh-oidc-req-token',
+            },
+            progress,
+          }
+        ),
+      err => err instanceof HttpOperatorError && err.code === 'stalled_cursor'
+    );
+    assert.equal(progress.batches, 1);
+    assert.equal(progress.lastCursor, 'cur-1');
+    assert.deepEqual(progress.counts, { ok: 2 });
+  } finally {
+    await Promise.all([oidcServer.close(), stsServer.close(), webServer.close()]);
+  }
 });
 
 test('runHttpOperatorLoop paginates cursors, mints a fresh STS token per batch, and sums counts', async () => {

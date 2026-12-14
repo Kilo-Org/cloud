@@ -119,6 +119,15 @@ export function parseHttpLoopCli(argv) {
     if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
       throw new HttpOperatorError(code);
     }
+    if (
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      (parsed.pathname !== '' && parsed.pathname !== '/') ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      throw new HttpOperatorError(code);
+    }
     return parsed.origin;
   };
 

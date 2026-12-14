@@ -32,6 +32,7 @@ import {
   integrityFindings,
   isStale,
   ledgerEntries,
+  routeInterceptsHostname,
   routeInterceptsSts,
   runsToCheck,
   scheduledWatermark,
@@ -567,6 +568,14 @@ const ENV = {
   STS_WATCH_ROUTES_DOMAINS_ENABLED: 'true',
 };
 
+const DEDICATED_HOSTNAME = 'sts.dedicated.test';
+const DEDICATED_ZONE_ID = 'dedicatedzoneid0000000000000000a';
+const DEDICATED_ENV = {
+  ...ENV,
+  STS_WATCH_DEDICATED_HOSTNAME: DEDICATED_HOSTNAME,
+  STS_WATCH_DEDICATED_ZONE_ID: DEDICATED_ZONE_ID,
+};
+
 const GH = { api: 'https://api.github.com/repos/Kilo-Org/cloud', headers: {} };
 
 const ledgerLine = ({ key, outcome }) =>
@@ -603,6 +612,11 @@ function stubFetch({
   cloudflare = () => ({ success: true, result: { deployments: [] } }),
   cloudflareStatus = 200,
   routes = [{ id: 'route-clean', pattern: 'kilo.kiloapps.io/*', script: 'kilo' }],
+  dedicatedRoutes = [
+    { id: 'route-dedicated-clean', pattern: 'other.dedicated.test/*', script: 'kilo' },
+  ],
+  dnsRecords = [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, proxied: true }],
+  wafRules = [],
   domains = [{ id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' }],
   domainPages = null,
   domainResultInfo = null,
@@ -651,8 +665,18 @@ function stubFetch({
       text: async () => body,
     });
     if (url.includes('api.cloudflare.com')) {
+      if (url.includes('/dns_records'))
+        return respond(integrityStatus.dns ?? 200, { success: true, result: dnsRecords });
+      if (url.includes('/rulesets/phases/http_request_firewall_custom/entrypoint'))
+        return respond(integrityStatus.waf ?? 200, {
+          success: true,
+          result: { rules: wafRules },
+        });
       if (url.endsWith('/workers/routes'))
-        return respond(integrityStatus.routes ?? 200, { success: true, result: routes });
+        return respond(integrityStatus.routes ?? 200, {
+          success: true,
+          result: url.includes(`/zones/${DEDICATED_ZONE_ID}/`) ? dedicatedRoutes : routes,
+        });
       if (url.includes('/workers/domains?') || url.endsWith('/workers/domains'))
         return respond(integrityStatus.domains ?? 200, {
           success: true,
@@ -1929,6 +1953,95 @@ test('a handled integrity finding is acknowledged in the ledger and not re-paged
   assert.equal(outputs.payload, undefined);
 });
 
+test('routeInterceptsHostname matches the named hostname, not only the STS one', () => {
+  assert.equal(routeInterceptsHostname('sts.dedicated.test/*', DEDICATED_HOSTNAME), true);
+  assert.equal(routeInterceptsHostname('*.dedicated.test/*', DEDICATED_HOSTNAME), true);
+  assert.equal(routeInterceptsHostname('sts.kiloapps.io/*', DEDICATED_HOSTNAME), false);
+  assert.equal(routeInterceptsHostname('other.dedicated.test/*', DEDICATED_HOSTNAME), false);
+});
+
+test('unset dedicated vars read no DNS or WAF surface and stay quiet as today', async () => {
+  const stub = stubFetch({
+    dnsRecords: [{ id: 'dns-stray', name: 'stray.dedicated.test', proxied: false }],
+    wafRules: [{ id: 'waf-skip', action: 'skip' }],
+    dedicatedRoutes: [
+      { id: 'r-dedicated-evil', pattern: `${DEDICATED_HOSTNAME}/*`, script: 'evil-worker' },
+    ],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '0');
+  assert.equal(outputs.payload, undefined);
+  assert.ok(!stub.calls.some(url => url.includes('/dns_records')));
+  assert.ok(!stub.calls.some(url => url.includes('/rulesets/')));
+  assert.ok(!stub.calls.some(url => url.includes(`/zones/${DEDICATED_ZONE_ID}/`)));
+});
+
+test('a clean dedicated zone stays quiet, an empty WAF entrypoint included', async () => {
+  for (const integrityStatus of [{}, { waf: 404 }]) {
+    const stub = stubFetch({ integrityStatus, wafRules: [{ id: 'waf-block', action: 'block' }] });
+    const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '0');
+    assert.equal(outputs.payload, undefined);
+    assert.ok(stub.calls.some(url => url.includes('/dns_records?per_page=100')));
+    assert.ok(
+      stub.calls.some(url =>
+        url.includes('/rulesets/phases/http_request_firewall_custom/entrypoint')
+      )
+    );
+    assert.ok(stub.calls.some(url => url.includes(`/zones/${DEDICATED_ZONE_ID}/workers/routes`)));
+  }
+});
+
+test('an intercepting route in the dedicated zone pages through watch', async () => {
+  const stub = stubFetch({
+    dedicatedRoutes: [
+      { id: 'r-dedicated-evil', pattern: `${DEDICATED_HOSTNAME}/*`, script: 'evil-worker' },
+    ],
+  });
+  const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /evil-worker/);
+  assert.match(outputs.payload, /sts\.dedicated\.test/);
+});
+
+test('a stray or unproxied DNS record in the dedicated zone pages through watch', async () => {
+  const stray = stubFetch({
+    dnsRecords: [
+      { id: 'dns-sts', name: DEDICATED_HOSTNAME, proxied: true },
+      { id: 'dns-stray', name: 'stray.dedicated.test', proxied: true },
+    ],
+  });
+  const strayOut = await watch({ env: DEDICATED_ENV, fetch: stray.fetchImpl, now: NOW });
+  assert.equal(strayOut.integrity, '1');
+  assert.match(strayOut.payload, /stray\.dedicated\.test/);
+
+  const unproxied = stubFetch({
+    dnsRecords: [{ id: 'dns-sts', name: DEDICATED_HOSTNAME, proxied: false }],
+  });
+  const unproxiedOut = await watch({ env: DEDICATED_ENV, fetch: unproxied.fetchImpl, now: NOW });
+  assert.equal(unproxiedOut.integrity, '1');
+  assert.match(unproxiedOut.payload, /is not proxied/);
+});
+
+test('a WAF skip or allow rule in the dedicated zone pages through watch', async () => {
+  for (const action of ['skip', 'allow']) {
+    const stub = stubFetch({ wafRules: [{ id: `waf-${action}`, action }] });
+    const outputs = await watch({ env: DEDICATED_ENV, fetch: stub.fetchImpl, now: NOW });
+    assert.equal(outputs.integrity, '1', action);
+    assert.match(outputs.payload, new RegExp(`action ${action}`));
+  }
+});
+
+test('exactly one dedicated watch var set fails the run closed', async () => {
+  for (const env of [
+    { ...ENV, STS_WATCH_DEDICATED_HOSTNAME: DEDICATED_HOSTNAME },
+    { ...ENV, STS_WATCH_DEDICATED_ZONE_ID: DEDICATED_ZONE_ID },
+  ]) {
+    const stub = stubFetch();
+    await assert.rejects(watch({ env, fetch: stub.fetchImpl, now: NOW }), /must be set together/);
+  }
+});
+
 test('the watch workflow wires the integrity env vars', () => {
   const check = watchWorkflow.jobs.watch.steps.find(item => item.id === 'watch');
   assert.equal(
@@ -1937,6 +2050,8 @@ test('the watch workflow wires the integrity env vars', () => {
   );
   assert.equal(check.env.STS_WATCH_ALLOWED_TOKEN_IDS, '${{ vars.STS_WATCH_ALLOWED_TOKEN_IDS }}');
   assert.equal(check.env.STS_WATCH_ZONE_ID, '${{ vars.STS_WATCH_ZONE_ID }}');
+  assert.equal(check.env.STS_WATCH_DEDICATED_HOSTNAME, '${{ vars.STS_WATCH_DEDICATED_HOSTNAME }}');
+  assert.equal(check.env.STS_WATCH_DEDICATED_ZONE_ID, '${{ vars.STS_WATCH_DEDICATED_ZONE_ID }}');
   assert.equal(
     check.env.STS_WATCH_EXPECTED_SCRIPT_TAG,
     '${{ vars.STS_WATCH_EXPECTED_SCRIPT_TAG }}'

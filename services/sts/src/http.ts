@@ -137,7 +137,7 @@ export function bundleResponse(result: BundleResult): Response {
 }
 
 function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVerifier {
-  const key = `${config.issuer}|${config.environment}`;
+  const key = `${config.issuer}|${config.environment}|${config.secondaryIssuer ?? ''}`;
   const cached = verifierCache;
   if (cached !== null && cached.key === key && cached.policies === policies) {
     return cached.instance;
@@ -145,7 +145,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
   const instance = new IdentityVerifier({
     policiesForIssuer: issuer => policies.byIssuer(issuer),
     environment: config.environment,
-    audience: config.issuer,
+    audiences: config.acceptedIssuers,
     fetch: (input, init) => fetch(input, init),
   });
   verifierCache = { key, policies, instance };

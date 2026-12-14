@@ -15,10 +15,14 @@ import { repoRoot } from './repo';
 
 const StsManifestSchema = z.looseObject({
   dev: z.looseObject({ port: z.number() }),
-  vars: z.looseObject({ STS_ISSUER: z.string() }),
+  vars: z.looseObject({ STS_ISSUER: z.string(), STS_ISSUER_SECONDARY: z.string() }),
   env: z.looseObject({
     local: z.looseObject({
-      vars: z.looseObject({ STS_ISSUER: z.string(), MANAGER_BASE_URL: z.string() }),
+      vars: z.looseObject({
+        STS_ISSUER: z.string(),
+        STS_ISSUER_SECONDARY: z.string(),
+        MANAGER_BASE_URL: z.string(),
+      }),
     }),
   }),
 });
@@ -54,6 +58,12 @@ describe('checked-in issuer and development-port defaults', () => {
     expect(manifest.vars.STS_ISSUER).toBe(STS_ISSUERS.production);
     expect(manifest.env.local.vars.STS_ISSUER).toBe(STS_ISSUERS.development);
     expect(manifest.env.local.vars.MANAGER_BASE_URL).toBe(managerOrigin);
+  });
+
+  it('keeps the dedicated-zone secondary issuer dormant in every STS manifest block', () => {
+    const manifest = stsManifest();
+    expect(manifest.vars.STS_ISSUER_SECONDARY).toBe('');
+    expect(manifest.env.local.vars.STS_ISSUER_SECONDARY).toBe('');
   });
 
   it('serves the local STS issuer on the manifest dev port', () => {

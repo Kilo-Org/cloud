@@ -745,7 +745,7 @@ describe('deploy-workers.yml caller pins', () => {
       const verifier = new IdentityVerifier({
         policies: policyIndex.all(),
         environment: stsEnvironment,
-        audience: STS_ISSUER,
+        audiences: [STS_ISSUER],
         fetch: providerFetch([github]).fetch,
       });
       for (const caller of callers) {

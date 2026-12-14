@@ -67,6 +67,44 @@ export function stsIssuerOf(environment: StsEnvironment, configured?: string): s
   return configured === STS_ISSUERS[environment] ? configured : null;
 }
 
+const LOOPBACK_HOSTS: Readonly<Record<string, true>> = {
+  localhost: true,
+  '127.0.0.1': true,
+  '[::1]': true,
+};
+
+/**
+ * The `iss` values a verifier accepts during the dedicated-zone cutover: the primary issuer of
+ * `stsIssuerOf`, plus an optional secondary origin while tokens minted under the new zone drain.
+ * `null`: the primary is misconfigured, or a non-empty `secondary` is not a clean origin — an
+ * `https:` origin, or a loopback `http:` origin in `development` only — with no path, query,
+ * fragment or userinfo beyond the origin (one trailing slash run is stripped), or it repeats the
+ * primary. An unset or empty `secondary` accepts the primary alone.
+ */
+export function acceptedStsIssuers(
+  environment: StsEnvironment,
+  configured?: string,
+  secondary?: string
+): readonly string[] | null {
+  const primary = stsIssuerOf(environment, configured);
+  if (primary === null) return null;
+  if (secondary === undefined || secondary === '') return [primary];
+  const candidate = secondary.replace(/\/+$/, '');
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    return null;
+  }
+  const allowed =
+    url.protocol === 'https:' ||
+    (url.protocol === 'http:' &&
+      environment === 'development' &&
+      Object.hasOwn(LOOPBACK_HOSTS, url.hostname));
+  if (!allowed || url.origin !== candidate || candidate === primary) return null;
+  return [primary, candidate];
+}
+
 /** A service that accepts tokens: one audience per token, never a list. */
 export const AudienceSchema = z.string().regex(/^[a-z0-9-]+$/);
 export type Audience = z.infer<typeof AudienceSchema>;

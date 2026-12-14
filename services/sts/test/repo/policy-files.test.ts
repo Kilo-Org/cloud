@@ -383,7 +383,7 @@ describe('lazy policy index', () => {
     const lazy = loadPolicyDocuments(poisoned, { lazy: true });
     const verifier = new IdentityVerifier({
       environment: 'production',
-      audience: 'https://sts.example',
+      audiences: ['https://sts.example'],
       fetch: async () => {
         throw new Error('must not fetch for an unknown issuer');
       },

@@ -94,6 +94,7 @@ import {
   MintRequestSchema,
   MintResultSchema,
   STS_ISSUERS,
+  acceptedStsIssuers,
   stsIssuerOf,
   ScopeSchema,
   ServiceTokenClaimsSchema,
@@ -870,5 +871,46 @@ describe('issuers', () => {
 
   it('reject the removed staging environment', () => {
     expect(StsEnvironmentSchema.safeParse('staging').success).toBe(false);
+  });
+
+  it('accepts the primary alone when no secondary issuer is configured', () => {
+    expect(acceptedStsIssuers('production')).toEqual(['https://sts.kiloapps.io']);
+    expect(acceptedStsIssuers('production', undefined, '')).toEqual(['https://sts.kiloapps.io']);
+    expect(acceptedStsIssuers('development', '')).toEqual(['http://localhost:8825']);
+  });
+
+  it('accepts a clean secondary origin beside the primary, stripping its trailing slash', () => {
+    expect(acceptedStsIssuers('production', undefined, 'https://sts.kilo.example')).toEqual([
+      'https://sts.kiloapps.io',
+      'https://sts.kilo.example',
+    ]);
+    expect(acceptedStsIssuers('production', undefined, 'https://sts.kilo.example/')).toEqual([
+      'https://sts.kiloapps.io',
+      'https://sts.kilo.example',
+    ]);
+    expect(acceptedStsIssuers('development', undefined, 'http://127.0.0.1:8826')).toEqual([
+      'http://localhost:8825',
+      'http://127.0.0.1:8826',
+    ]);
+  });
+
+  it.each([
+    ['an invalid primary', 'production', 'http://localhost:8825', 'https://sts.kilo.example'],
+    ['a secondary equal to the primary', 'production', undefined, 'https://sts.kiloapps.io'],
+    ['a secondary equal after stripping', 'production', undefined, 'https://sts.kiloapps.io/'],
+    ['a secondary with a path', 'production', undefined, 'https://sts.kilo.example/token'],
+    ['a secondary with a query', 'production', undefined, 'https://sts.kilo.example?x=1'],
+    ['a secondary with a fragment', 'production', undefined, 'https://sts.kilo.example#x'],
+    ['a secondary with userinfo', 'production', undefined, 'https://user@sts.kilo.example'],
+    ['an http secondary on a public host', 'development', undefined, 'http://sts.example.test'],
+    [
+      'a loopback http secondary outside development',
+      'production',
+      undefined,
+      'http://localhost:8826',
+    ],
+    ['a non-URL secondary', 'production', undefined, 'sts.kilo.example'],
+  ] as const)('refuses %s', (_name, environment, configured, secondary) => {
+    expect(acceptedStsIssuers(environment, configured, secondary)).toBeNull();
   });
 });

@@ -480,7 +480,7 @@ async function startAuthority(
 /**
  * Whether the WorkOS method this sign-in names belongs to an imported account and, if it does,
  * whether that account still holds an active membership in the organization the authority
- * resolved. Read before the transaction; the settlement refuses a `not_member` and retries an
+ * resolved. Read before the transaction; the settlement refuses a `denied` and retries an
  * `unavailable`, so a person Web removed never keeps signing in through WorkOS.
  */
 async function importedMembership(
@@ -515,7 +515,7 @@ async function importedMembership(
   if (orgs === null) return { kind: 'unavailable' };
   const membership = await orgMembershipOf(orgs, method.accountId, authority.appOrganizationId);
   if (membership.kind === 'unavailable') return { kind: 'unavailable' };
-  return membership.kind === 'ok' ? { kind: 'member' } : { kind: 'not_member' };
+  return membership.kind === 'ok' ? { kind: 'member' } : { kind: 'denied' };
 }
 
 /**

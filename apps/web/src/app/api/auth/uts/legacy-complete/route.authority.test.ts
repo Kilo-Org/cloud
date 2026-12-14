@@ -497,7 +497,7 @@ test('WorkOS completion restores ids from the sibling provenance receipt and sur
     credential: 'prior-uts-session',
   });
   jest.mocked(getBrowserSessionState).mockResolvedValueOnce({
-    status: 'ended',
+    status: 'signed_out',
     retirement: 'pending',
   } as never);
   jest
@@ -515,7 +515,7 @@ test('WorkOS completion restores ids from the sibling provenance receipt and sur
     credential: 'prior-uts-session',
   });
   jest.mocked(getBrowserSessionState).mockResolvedValueOnce({
-    status: 'ended',
+    status: 'signed_out',
     retirement: 'pending',
   } as never);
   jest.mocked(endBrowserSession).mockResolvedValueOnce({ kind: 'ended' } as never);
@@ -900,7 +900,7 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
 
   jest
     .mocked(getBrowserSessionState)
-    .mockResolvedValueOnce({ status: 'ended', retirement: 'pending' });
+    .mockResolvedValueOnce({ status: 'signed_out', retirement: 'pending' });
   jest
     .mocked(endBrowserSession)
     .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: 11 });
@@ -913,7 +913,9 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
   expect(consumeBrowserContinuation).not.toHaveBeenCalled();
   expect(releaseBrowserAuthority).not.toHaveBeenCalled();
 
-  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'pending' });
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValue({ status: 'signed_out', retirement: 'pending' });
   jest.mocked(ownsBrowserReservation).mockReturnValue(true);
   jest.mocked(endBrowserSession).mockResolvedValueOnce({
     kind: 'ended',

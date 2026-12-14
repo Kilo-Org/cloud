@@ -60,12 +60,15 @@ import {
 } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import {
-  admitsBrowserSsoOrganizationPolicy,
   assertOrganizationSso,
   resolveEffectiveOrganizationSsoPolicies,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { admitsInteractiveOrganizationPolicy } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 
 const warnSupportLookupFailure = sentryLogger('support_access_lookup', 'error');
 
@@ -1072,7 +1075,16 @@ export async function assertOrganizationsSso(
     }
     for (const organizationId of canonicalIds) {
       const policy = policies.get(organizationId);
-      if (policy === undefined || !admitsBrowserSsoOrganizationPolicy(policy, ctx.browserSso)) {
+      if (
+        policy === undefined ||
+        !admitsSsoPolicy(
+          policy,
+          browserSsoProof({
+            kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+            workosOrganizationId: ctx.browserSso.workosOrganizationId,
+          })
+        )
+      ) {
         throw new TRPCError({
           code: 'FORBIDDEN',
           message: 'This organization requires SSO sign-in',
@@ -1096,13 +1108,14 @@ export async function assertOrganizationsSso(
     const policy = policies.get(organizationId);
     if (
       policy === undefined ||
-      !admitsInteractiveOrganizationPolicy(policy, {
-        amr: sso.amr,
-        ...(ctx.signedOrganizationId !== undefined && {
+      !admitsSsoPolicy(
+        policy,
+        interactiveSsoProof({
+          amr: sso.amr,
           tokenOrganizationId: ctx.signedOrganizationId,
-        }),
-        ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
-      })
+          workosOrganizationId: sso.ssoOrganizationId,
+        })
+      )
     ) {
       throw new TRPCError({
         code: 'FORBIDDEN',

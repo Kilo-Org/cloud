@@ -28,6 +28,7 @@ import {
   deleteTransactionalEmailLogForUsers,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
+import { acceptOrganizationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
 import { WORKOS_PROOF_ISSUER } from '@kilocode/web-shared/lib/uts-bff/auth-method-proof';
 import { pushCommittedWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
@@ -99,6 +100,7 @@ jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
 const users: string[] = [];
 const organizationIds: string[] = [];
 const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
+const initialRoleFree = process.env.UTS_WEB_MIRROR_ROLE_FREE;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
 const admission = jest.mocked(verifyInternalServiceCall);
 const deployment = {
@@ -128,6 +130,7 @@ const call = (
 
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+  delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
   admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
@@ -159,6 +162,8 @@ beforeEach(() => {
 afterEach(async () => {
   if (initialSwitch === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;
   else process.env.UTS_WEB_ACCOUNT_COPY = initialSwitch;
+  if (initialRoleFree === undefined) delete process.env.UTS_WEB_MIRROR_ROLE_FREE;
+  else process.env.UTS_WEB_MIRROR_ROLE_FREE = initialRoleFree;
   if (initialBrowser === undefined) delete process.env.UTS_BROWSER_SESSIONS;
   else process.env.UTS_BROWSER_SESSIONS = initialBrowser;
   if (organizationIds.length > 0) {
@@ -770,7 +775,7 @@ it('admits an active WorkOS member even when a stale removal tombstone remains',
   expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
 });
 
-it('admits a removed WorkOS user with a newer live WorkOS restoration invite without granting membership early', async () => {
+async function seedPendingWorkosRestoration() {
   const input = await seedWorkosSignup();
   const id = await seedDomainAccount(input, [{ provider: 'workos', subject: input.subject }]);
   await db.insert(organization_membership_removals).values({
@@ -779,32 +784,91 @@ it('admits a removed WorkOS user with a newer live WorkOS restoration invite wit
     previous_role: 'member',
     removed_at: daysAgo(2),
   });
+  const token = `tok-${randomUUID()}`;
   await db.insert(organization_invitations).values({
     organization_id: input.appOrganizationId,
     email: input.email,
-    role: 'member',
+    role: 'admin',
     invited_by: id,
-    token: `tok-${randomUUID()}`,
+    token,
     expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
     created_at: daysAgo(1),
     authentication_requirement: 'workos',
     sso_source_organization_id: input.appOrganizationId,
   });
+  return { id, input, token };
+}
 
-  expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
-  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
-  const [tombstone] = await db
-    .select({ id: organization_membership_removals.id })
-    .from(organization_membership_removals)
-    .where(
-      and(
-        eq(organization_membership_removals.organization_id, input.appOrganizationId),
-        eq(organization_membership_removals.kilo_user_id, id)
-      )
+it.each(['legacy', 'role-free'])(
+  'copies a newer WorkOS restoration invite on the %s wire without granting membership early',
+  async wire => {
+    if (wire === 'role-free') process.env.UTS_WEB_MIRROR_ROLE_FREE = 'on';
+    const { id, input, token } = await seedPendingWorkosRestoration();
+    const removal = and(
+      eq(organization_membership_removals.organization_id, input.appOrganizationId),
+      eq(organization_membership_removals.kilo_user_id, id)
     );
-  expect(tombstone).toBeDefined();
-  expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
-  expect(mockSend).toHaveBeenCalledWith(expect.objectContaining({ app_user_id: id }));
+    const authority = {
+      app_organization_id: input.appOrganizationId,
+      workos_connection_id: input.connection,
+      workos_organization_id: input.organization,
+    };
+
+    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+    expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+    expect(
+      await db.query.organization_membership_removals.findFirst({ where: removal })
+    ).toBeDefined();
+    expect(await workosProofOf(id)).toMatchObject({ provider: 'workos', subject: input.subject });
+    expect(mockSend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        app_user_id: id,
+        sso_authority: wire === 'legacy' ? { ...authority, role: 'member' } : authority,
+      })
+    );
+    expect(await mockMirror(id)).toEqual({
+      outcome: 'unsupported_snapshot',
+      reason: 'workos_authority_unsynced',
+    });
+
+    expect(
+      await acceptOrganizationInvite(id, token, {
+        provider: 'workos',
+        ssoSourceOrganizationId: input.appOrganizationId,
+      })
+    ).toMatchObject({ success: true });
+    expect(await membershipOf(input.appOrganizationId, id)).toEqual({ role: 'admin' });
+    expect(
+      await db.query.organization_membership_removals.findFirst({ where: removal })
+    ).toBeUndefined();
+    expect(await (await call(input)).json()).toEqual({ outcome: 'ready', accountId: id });
+    expect(mockSend).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        app_user_id: id,
+        sso_authority: wire === 'legacy' ? { ...authority, role: 'admin' } : authority,
+      })
+    );
+  }
+);
+
+it('does not finish WorkOS sign-in when the restoration invitation expires during import', async () => {
+  process.env.UTS_WEB_MIRROR_ROLE_FREE = 'on';
+  const { id, input, token } = await seedPendingWorkosRestoration();
+  mockSend.mockImplementationOnce(async snapshot => {
+    await db
+      .update(organization_invitations)
+      .set({ expires_at: new Date(Date.now() - 60_000).toISOString() })
+      .where(eq(organization_invitations.token, token));
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+
+  expect(await (await call(input)).json()).toEqual({ outcome: 'retry' });
+  expect(await membershipOf(input.appOrganizationId, id)).toBeUndefined();
+  expect(mockSend).toHaveBeenCalledTimes(1);
 });
 
 it.each([

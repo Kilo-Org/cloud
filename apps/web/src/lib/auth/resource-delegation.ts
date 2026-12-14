@@ -13,11 +13,14 @@ import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import {
-  admitsBrowserSsoOrganizationPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
 } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { admitsInteractiveOrganizationPolicy } from '@kilocode/worker-utils/organization-sso';
+import {
+  admitsSsoPolicy,
+  browserSsoProof,
+  interactiveSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_API_AUDIENCE,
@@ -328,7 +331,7 @@ export async function getResourceDelegationAuthority(
         session.browserSessionSsoOrganization !== undefined
           ? { workosOrganizationId: session.browserSessionSsoOrganization }
           : {};
-      if (!admitsBrowserSsoOrganizationPolicy(policy, browserSso)) {
+      if (!admitsSsoPolicy(policy, browserSsoProof(browserSso))) {
         forbidden('This organization requires SSO sign-in');
       }
     }
@@ -531,13 +534,14 @@ async function forwardUtsControlToken(
     ) {
       const policy = await resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId);
       if (
-        !admitsInteractiveOrganizationPolicy(policy, {
-          amr: verified.claims.amr,
-          ...(tokenOrganizationId !== undefined && { tokenOrganizationId }),
-          ...(verified.claims.sso_org !== undefined && {
-            ssoOrganizationId: verified.claims.sso_org,
-          }),
-        })
+        !admitsSsoPolicy(
+          policy,
+          interactiveSsoProof({
+            amr: verified.claims.amr,
+            tokenOrganizationId,
+            workosOrganizationId: verified.claims.sso_org,
+          })
+        )
       ) {
         forbidden('This organization requires SSO sign-in');
       }

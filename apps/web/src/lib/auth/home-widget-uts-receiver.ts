@@ -5,8 +5,11 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
-  amrSatisfiesSso,
 } from '@kilocode/uts-contracts';
+import {
+  admitsSsoPolicy,
+  interactiveSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import {
@@ -98,6 +101,11 @@ export async function authenticateUtsHomeWidget(
   if (!user || user.blocked_at || user.blocked_reason) {
     throw new TRPCError({ code: 'UNAUTHORIZED' });
   }
+  const proof = interactiveSsoProof({
+    amr: parsed.data.amr,
+    workosOrganizationId: parsed.data.sso_org,
+    tokenOrganizationId: organizationId ?? undefined,
+  });
   if (organizationId !== null) {
     // The grant carries the organization the member picked at sign-in. Read it through the same
     // effective-membership rule UTS uses to offer that organization, so a role inherited from a
@@ -105,19 +113,7 @@ export async function authenticateUtsHomeWidget(
     const memberships = await loadEffectiveMembershipRows(userId, organizationId);
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
     const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
-    // `amr` alone only says some SSO happened: where the token carries `sso_org`
-    // (emitted once `UTS_EMIT_SSO_ORG_CLAIM` is enabled), it must match the
-    // policy's bound WorkOS organization, not a foreign IdP the user also belongs to.
-    // Tokens minted while `UTS_EMIT_SSO_ORG_CLAIM` is off omit `sso_org` and keep
-    // `amr`-only admission, matching `admitsInteractiveOrganizationPolicy`.
-    if (
-      sso.status === 'misconfigured' ||
-      (sso.status === 'required' &&
-        (!amrSatisfiesSso(parsed.data.amr) ||
-          (parsed.data.sso_org !== undefined && parsed.data.sso_org !== sso.workosOrganizationId)))
-    ) {
-      throw new TRPCError({ code: 'UNAUTHORIZED' });
-    }
+    if (!admitsSsoPolicy(sso, proof)) throw new TRPCError({ code: 'UNAUTHORIZED' });
   } else {
     // A personal widget still answers to the account domain's sign-in policy:
     // a domain that became SSO-required refuses a non-SSO personal token, and
@@ -137,9 +133,7 @@ export async function authenticateUtsHomeWidget(
         authority?.status === 'required' &&
         authority.workosOrganizationId !== null &&
         eligibility.ssoOrganizationId === authority.workosOrganizationId &&
-        amrSatisfiesSso(parsed.data.amr) &&
-        (parsed.data.sso_org === undefined ||
-          parsed.data.sso_org === authority.workosOrganizationId);
+        admitsSsoPolicy(authority, proof);
       if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }

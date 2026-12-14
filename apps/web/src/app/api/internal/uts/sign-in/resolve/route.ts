@@ -522,7 +522,7 @@ async function reconcileWorkosSignIn(
   proof: UtsAuthMethodProof,
   exactId: string | undefined
 ): Promise<
-  | { outcome: 'account'; id: string; pendingRestorationInvite?: boolean }
+  | { outcome: 'account'; id: string; admission: 'member' | 'pending_workos_invite' }
   | { outcome: 'refused'; reason: string }
   | typeof retry
   | typeof emailInUse
@@ -541,7 +541,8 @@ async function reconcileWorkosSignIn(
     if (owner.outcome === 'ambiguous') return { outcome: 'refused', reason: 'account_ambiguous' };
     if (owner.outcome === 'none') {
       const provisioned = await provisionWorkos(input, proof);
-      if (provisioned.outcome === 'created') return { outcome: 'account', id: provisioned.id };
+      if (provisioned.outcome === 'created')
+        return { outcome: 'account', id: provisioned.id, admission: 'member' };
       if (provisioned.outcome === 'linked')
         return reconcileWorkosSignIn(input, proof, provisioned.id);
       return provisioned;
@@ -569,7 +570,7 @@ async function reconcileWorkosSignIn(
           eq(organization_memberships.organization_id, input.appOrganizationId),
           eq(organization_memberships.kilo_user_id, accountId)
         ),
-        columns: { role: true },
+        columns: { organization_id: true },
       });
       if (!memberBefore) {
         await lockOrganizationGroupPolicy(tx, input.appOrganizationId);
@@ -702,9 +703,10 @@ async function reconcileWorkosSignIn(
       // An active membership supersedes any leftover removal tombstone. A removed non-member is
       // refused unless an explicitly authorized, newer WorkOS restoration invitation is waiting;
       // that invitation restores membership only upon acceptance, never during sign-in.
-      let pendingRestorationInvite = false;
-      if (!memberBefore && lockFence?.has_removal) {
-        pendingRestorationInvite = await hasPendingWorkosRestorationInvite(
+      const restoring = !memberBefore && lockFence?.has_removal === true;
+      if (
+        restoring &&
+        !(await hasPendingWorkosRestorationInvite(
           input.appOrganizationId,
           {
             id: locked.id,
@@ -712,12 +714,9 @@ async function reconcileWorkosSignIn(
             normalizedEmail: locked.normalized_email,
           },
           tx
-        );
-
-        if (!pendingRestorationInvite) {
-          return { outcome: 'refused', reason: 'organization_removed' } as const;
-        }
-      }
+        ))
+      )
+        return { outcome: 'refused', reason: 'organization_removed' } as const;
 
       // Every write below commits together or not at all. An already-linked account refreshes its
       // proof instead of replacing its methods again, which would end the other callback's session.
@@ -764,7 +763,7 @@ async function reconcileWorkosSignIn(
             .where(eq(users.id, locked.id));
         }
       }
-      if (!pendingRestorationInvite) {
+      if (!restoring) {
         await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
           isNewUser: false,
           tx,
@@ -775,12 +774,17 @@ async function reconcileWorkosSignIn(
               eq(organization_memberships.organization_id, input.appOrganizationId),
               eq(organization_memberships.kilo_user_id, locked.id)
             ),
-            columns: { role: true },
+            columns: { organization_id: true },
           });
           if (!membership) throw new WorkosMembershipMissingError();
         }
       }
-      return { outcome: 'settled', id: locked.id, linked, pendingRestorationInvite } as const;
+      return {
+        outcome: 'settled',
+        id: locked.id,
+        linked,
+        admission: restoring ? 'pending_workos_invite' : 'member',
+      } as const;
     });
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
@@ -791,11 +795,7 @@ async function reconcileWorkosSignIn(
         settled.linked
       );
     }
-    return {
-      outcome: 'account',
-      id: settled.id,
-      ...(settled.pendingRestorationInvite ? { pendingRestorationInvite: true } : {}),
-    };
+    return { outcome: 'account', id: settled.id, admission: settled.admission };
   } catch (error) {
     if (error instanceof WorkosMembershipMissingError)
       return { outcome: 'refused', reason: 'membership_missing' };
@@ -950,7 +950,7 @@ async function resolve(
     return outcome;
   };
   let id: string | undefined;
-  let allowPendingWorkosRestorationInvite = false;
+  let pendingWorkosRestorationFor: string | undefined;
   if (input.provider === 'email') {
     const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
     if ('outcome' in enrolled) return enrolled;
@@ -976,7 +976,8 @@ async function resolve(
       if (settled.outcome === 'refused') return refuse(settled.reason);
       if (settled.outcome !== 'account') return settled;
       id = settled.id;
-      allowPendingWorkosRestorationInvite = settled.pendingRestorationInvite === true;
+      if (settled.admission === 'pending_workos_invite')
+        pendingWorkosRestorationFor = input.appOrganizationId;
     } else {
       // Provider e-mail is only a collision hint when the exact key is absent. It never names an owner.
       const method = await db.query.user_auth_provider.findFirst({
@@ -1013,7 +1014,7 @@ async function resolve(
     // A resolved SSO redirect answers before the copy: its provider-registration lookup can stall
     // for the whole outer deadline, and no copy state can change that answer.
     sso: input.provider !== 'workos' && input.provider !== 'passkey',
-    allowPendingWorkosRestorationInvite,
+    pendingWorkosRestorationFor,
     // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
     // refusal this live sign-in can improve is worth the write and the second read.
     load: async () => {
@@ -1021,9 +1022,7 @@ async function resolve(
         subject,
         undefined,
         undefined,
-        allowPendingWorkosRestorationInvite
-          ? { allowPendingWorkosRestorationInvite: true }
-          : undefined
+        pendingWorkosRestorationFor === undefined ? undefined : { pendingWorkosRestorationFor }
       );
       if (
         input.provider !== 'email' &&

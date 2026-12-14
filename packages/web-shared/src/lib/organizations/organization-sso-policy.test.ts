@@ -3,8 +3,8 @@ import { eq } from 'drizzle-orm';
 
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
-  admitsBrowserSsoOrganizationPolicy,
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicies,
@@ -485,23 +485,23 @@ describe('organization SSO policy', () => {
     };
 
     // No SSO provenance, or through another organization, never admits.
-    expect(admitsBrowserSsoOrganizationPolicy(required, {})).toBe(false);
-    expect(admitsBrowserSsoOrganizationPolicy(required, { ssoOrganizationId: 'other-org' })).toBe(
-      false
-    );
+    expect(admitsSsoPolicy(required, browserSsoProof({}))).toBe(false);
     expect(
-      admitsBrowserSsoOrganizationPolicy(required, { workosOrganizationId: 'org_workos_other' })
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: 'other-org' }))
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ workosOrganizationId: 'org_workos_other' }))
     ).toBe(false);
     // The source organization, the organization itself (inherited policy), and
     // the source's WorkOS binding all prove the policy.
-    expect(admitsBrowserSsoOrganizationPolicy(required, { ssoOrganizationId: 'parent-org' })).toBe(
-      true
-    );
-    expect(admitsBrowserSsoOrganizationPolicy(required, { ssoOrganizationId: 'child-org' })).toBe(
-      true
-    );
     expect(
-      admitsBrowserSsoOrganizationPolicy(required, { workosOrganizationId: 'org_workos_parent' })
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: 'parent-org' }))
+    ).toBe(true);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: 'child-org' }))
+    ).toBe(true);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ workosOrganizationId: 'org_workos_parent' }))
     ).toBe(true);
   });
 
@@ -510,10 +510,10 @@ describe('organization SSO policy', () => {
       status: 'not_required',
       organizationId: 'plain-org',
     };
-    expect(admitsBrowserSsoOrganizationPolicy(notRequired, {})).toBe(true);
-    expect(admitsBrowserSsoOrganizationPolicy(notRequired, { ssoOrganizationId: 'any-org' })).toBe(
-      true
-    );
+    expect(admitsSsoPolicy(notRequired, browserSsoProof({}))).toBe(true);
+    expect(
+      admitsSsoPolicy(notRequired, browserSsoProof({ kiloSourceOrganizationId: 'any-org' }))
+    ).toBe(true);
   });
 });
 

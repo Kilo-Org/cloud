@@ -117,14 +117,16 @@ export type SsoDecision = {
 };
 
 /**
- * What the settlement knows about an imported account's live organization membership, read from
- * Web's organization list before the transaction. `unavailable` refuses with a retry: a removed
- * member must never keep signing in through an identity provider that still accepts them.
+ * The explicit sign-in admission for an imported account, read from Web before the transaction:
+ * `member` holds an active membership, `invited` holds a live WorkOS restoration invitation
+ * newer than any removal (the session it opens carries `restorationInvite` and no membership),
+ * `denied` refuses, and `unavailable` refuses with a retry: a removed member must never keep
+ * signing in through an identity provider that still accepts them.
  */
 export type MembershipCheck =
   | { kind: 'member' }
-  | { kind: 'pending_workos_invite' }
-  | { kind: 'not_member' }
+  | { kind: 'invited' }
+  | { kind: 'denied' }
   | { kind: 'unavailable' };
 
 /** The sign-in an SSO gate applies to: the account it would open a session for, however found. */
@@ -406,7 +408,7 @@ export async function signInWithMethod(
     // organization list is the authority, read before this transaction: no active membership
     // means no session, and a list that could not be read is a retry.
     if (membership === null || membership.kind === 'unavailable') throw authorityUnavailable();
-    if (membership.kind === 'not_member') {
+    if (membership.kind === 'denied') {
       await accountSignInDenied(tx, environment, accountId, 'sso_required', attributes);
       return { outcome: 'sso_required' };
     }
@@ -450,7 +452,7 @@ export async function signInWithMethod(
     provider: identity.provider,
     accountCreated,
     methodLinked,
-    ...(membership?.kind === 'pending_workos_invite' ? { restorationInvite: true } : {}),
+    ...(membership?.kind === 'invited' ? { restorationInvite: true } : {}),
   });
 
   return {

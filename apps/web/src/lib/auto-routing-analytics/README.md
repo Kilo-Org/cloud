@@ -8,21 +8,29 @@ This API relies on the routing rollup keeping deleted users' `user_numeric_id`, 
 
 ## Procedures
 
-`getTimeseries`, `getBreakdown` and `getTable` take the same filters as `usageAnalytics` (`UsageAnalyticsFiltersSchema`) and return the same shapes, plus `taskLabelsAvailableSince` when the read uses task labels and the lookup succeeds (see [Data availability](#data-availability)). They are authorized by the same rule: organization-wide and multi-organization reads need an owner, admin or billing manager role, a member's organization read covers only their own usage, and personal reads cover only the caller. They use the `kilo-api:billing.read` UTS scope.
+`getTimeseries`, `getBreakdown` and `getTable` take the same filters as `usageAnalytics` (`UsageAnalyticsFiltersSchema`), plus task and subtask filters (`AutoRoutingFiltersSchema`), and return the same shapes, plus `taskLabelsAvailableSince` when the read uses task labels and the lookup succeeds (see [Data availability](#data-availability)). They are authorized by the same rule: organization-wide and multi-organization reads need an owner, admin or billing manager role, a member's organization read covers only their own usage, and personal reads cover only the caller. They use the `kilo-api:billing.read` UTS scope.
 
-Besides the Usage dimensions, `taskType` and `subtaskType` can be used as `getTimeseries.splitBy`, `getBreakdown.dimension` and in `getTable.groupBy`, which takes up to three dimensions. The `organization` dimension is available in breakdowns only. A breakdown returns 100 rows by default, which covers every subtask label and `unknown`. There are no task filters yet.
+Besides the Usage dimensions, `taskType` and `subtaskType` can be used as `getTimeseries.splitBy`, `getBreakdown.dimension` and in `getTable.groupBy`, which takes up to three dimensions. The `organization` dimension is available in breakdowns only. A breakdown returns 100 rows by default, which covers every subtask label and `unknown`.
+
+## Task filters
+
+`taskTypes`, `subtaskTypes`, `excludedTaskTypes` and `excludedSubtaskTypes` take taxonomy labels and `unknown`, at most `MAX_FILTER_VALUES` each. Any other value is rejected with `BAD_REQUEST`. They work like the shared include and exclude filters: filters on different fields all apply, and any task and subtask combination is accepted, since the taxonomy has no hierarchy. `TASK_FILTER_DESCRIPTION` in [`auto-routing-analytics-schemas.ts`](../../routers/auto-routing-analytics-schemas.ts) is the published contract, including how `unknown` usage is matched and why filtered totals do not reconcile with `usageAnalytics`. `usageAnalytics` inputs strip these keys.
+
+The enum follows the append-only taxonomy of `@kilocode/usage-contracts`, so a new label changes the published input schema, and the MCP catalog check (`dump.ts --check`) fails until the catalog is regenerated.
+
+An include filter that does not list `unknown` leaves out hours that are not verified, stale or read live, with no clamp of the window. `taskLabelsAvailableSince`, returned with every task-filtered read unless its lookup fails, is the signal for that.
 
 Labels are the stable taxonomy keys of `@kilocode/usage-contracts`. A missing or unrecognized code reads as `unknown`.
 
 ## Behaviour
 
-Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged.
+Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.
 
 The same text is in the schema descriptions of the task dimensions and in the MCP summaries.
 
 ## Data availability
 
-A read that uses task labels, through `taskType` or `subtaskType` as `getTimeseries.splitBy`, `getBreakdown.dimension` or in `getTable.groupBy`, also returns `taskLabelsAvailableSince`, including when the window holds no readable history. Other reads, and `usageAnalytics`, do not return it.
+A read that uses task labels, through `taskType` or `subtaskType` as `getTimeseries.splitBy`, `getBreakdown.dimension` or in `getTable.groupBy`, or through a task filter, also returns `taskLabelsAvailableSince`, including when the window holds no readable history. Other reads, and `usageAnalytics`, do not return it.
 
 The field has three outcomes:
 
@@ -38,7 +46,7 @@ An early test backfill limits what the value says. If a few routing hours were b
 
 The MCP catalog does not publish output schemas, so this contract is appended to the MCP summaries of the three procedures (`TASK_LABELS_AVAILABLE_SINCE_DESCRIPTION`), and not to the task dimension descriptions.
 
-With the same source data, scope, filters, window and cost source, the totals of a complete read equal `usageAnalytics.getSummary`. For rebuilt routing hours (see [Requirements](#requirements)), that includes the usage of deleted accounts, which is counted under the account like in Usage reads. Every read uses `usage_hourly` and never `usage_daily`, so a day the Usage API reads from `usage_daily` reconciles only while that day is current, which `loadDailyDays` already requires.
+With the same source data, scope, filters, window and cost source, the totals of a complete read without task filters equal `usageAnalytics.getSummary`. For rebuilt routing hours (see [Requirements](#requirements)), that includes the usage of deleted accounts, which is counted under the account like in Usage reads. Every read uses `usage_hourly` and never `usage_daily`, so a day the Usage API reads from `usage_daily` reconciles only while that day is current, which `loadDailyDays` already requires.
 
 ## Row source
 
@@ -46,6 +54,8 @@ With the same source data, scope, filters, window and cost source, the totals of
 
 - general usage from `usage_hourly`, under `unknown`, leaving out the routing cohort (`isAutoRoutingUsageRollupRow`) of compatible hours;
 - the labelled rows of `auto_routing_usage_hourly` for compatible hours.
+
+`taskRowSource(filters)` builds the source for one read. Task filters add code conditions to the routing branch only. When they leave out `unknown` usage, the general and live branches, whose labels are all `unknown`, get a literal `false` condition, which the planner folds into a one-time filter so those scans are skipped. `queryUsage` calls the source on the normal read, the live savepoint and its fallback, so every attempt reads the same filters. A task-filtered read adds `_tasks` to its query label.
 
 A row source must apply the read's conditions to every branch it returns. They carry the scope that `authorizeAndPlan` authorized, and nothing else restricts the rows. `task-row-source.test.ts` asserts that each branch carries them. Plans come only from `authorizeAndPlan`, and the dimension registry is built from literal taxonomy codes, with one `idColumn` per dimension.
 
@@ -55,4 +65,4 @@ The routing rollup keeps a deleted user's `user_numeric_id`, as `usage_hourly` d
 
 ## Tests
 
-`auto-routing-analytics-router.test.ts` covers the parity gate, fallback attribution, anonymous and deleted users, scopes and access, limits and cross-dimension groupings. Its deleted-user tests write deleted users' `user_numeric_id` into both rollups directly. `auto-routing-analytics-sources.test.ts` reconciles live, mixed and daily windows with the Usage totals. `task-labels-available-since.test.ts` covers verified, stale and never verified hours and verified hours before the coverage start, and `auto-routing-analytics-summary.test.ts` checks that the MCP summaries carry the published text.
+`auto-routing-analytics-router.test.ts` covers the parity gate, fallback attribution, anonymous and deleted users, scopes and access, limits and cross-dimension groupings. Its deleted-user tests write deleted users' `user_numeric_id` into both rollups directly. Its task filter tests cover include and exclude lists, a listed `unknown`, grouping and model filters, and that `usageAnalytics` ignores the keys. `auto-routing-analytics-sources.test.ts` reconciles live, mixed and daily windows with the Usage totals, and checks that an include filter leaves out live usage unless `unknown` is listed. `task-labels-available-since.test.ts` covers verified, stale and never verified hours and verified hours before the coverage start, and `auto-routing-analytics-summary.test.ts` checks that the MCP summaries and filter descriptions carry the published text.

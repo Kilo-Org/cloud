@@ -207,4 +207,24 @@ test('task breakdowns reconcile across live, mixed, and complete daily windows',
       expect(timeseries).toEqual(general.timeseries);
     }
   }
+
+  // An include filter leaves out live usage, which is unknown, unless unknown is listed.
+  for (const [{ startDate, endDate, granularity }, taskTypes, counts] of [
+    [windows[0], ['implementation'], {}],
+    [windows[0], ['unknown'], { unknown: 1 }],
+    [windows[1], ['implementation'], { implementation: 1 }],
+    [windows[1], ['implementation', 'unknown'], { implementation: 1, unknown: 2 }],
+  ] as const) {
+    const { breakdown } = await caller.getBreakdown({
+      startDate,
+      endDate,
+      granularity,
+      organizationId: organization.id,
+      models: ['acme/alpha'],
+      taskTypes: [...taskTypes],
+      dimension: 'taskType',
+      metric: 'requests',
+    });
+    expect(Object.fromEntries(breakdown.map(item => [item.key, item.value]))).toEqual(counts);
+  }
 });

@@ -340,7 +340,12 @@ export function reportAuthTerminalFailure(
   status: number,
   answer?: AuthRefusalAnswer
 ): void {
-  if (status === 403 && answer !== undefined && answer.code === undefined) {
+  if (
+    status === 403 &&
+    answer !== undefined &&
+    answer.code === undefined &&
+    !isRefreshRefusalBody(answer.body)
+  ) {
     addTelemetryBreadcrumb({
       category: 'auth',
       message: 'auth edge refusal',

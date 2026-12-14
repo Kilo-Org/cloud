@@ -377,6 +377,61 @@ describe('Kilo-Org/cloud deploy policies', () => {
     }
   });
 
+  it('pins the reserved script tags to their dedicated workloads and script names', () => {
+    expect(CLOUDFLARE_DEPLOY_PINS.reservedScriptTags).toEqual({
+      '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+      b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
+      '944c7e786101476f93d024c78517d17b': {
+        script: 'uts-feed',
+        ownerWorkload: 'ci-deploy-uts-feed',
+      },
+    });
+    // The dedicated owners still load cleanly under those pins (policyIndex itself is built
+    // by the loader, so a reserved-tag refusal would have failed this file's import).
+    for (const workload of ['ci-deploy-sts', 'ci-deploy-uts', 'ci-deploy-uts-feed']) {
+      const policy = policyIndex.get('production', workload);
+      if (policy === null) throw new Error(`no ${workload} policy`);
+      expect(policyFileProblems(policy).join('\n'), workload).not.toContain('reserved script tag');
+    }
+    // Empty reserved pins fail closed at load, not open.
+    const shared = policyIndex.get('production', 'ci-deploy-cloud');
+    if (shared === null) throw new Error('no ci-deploy-cloud policy');
+    expect(
+      policyFileProblems(shared, undefined, {
+        ...CLOUDFLARE_DEPLOY_PINS,
+        reservedScriptTags: {},
+      }).join('\n')
+    ).toContain('CLOUDFLARE_DEPLOY_PINS pins no reserved script tags');
+  });
+
+  it.each([
+    ['innocent-worker', '1c85818c62ee49379f27b2592db9330a', 'sts', 'ci-deploy-sts'],
+    ['sts', '1c85818c62ee49379f27b2592db9330a', 'sts', 'ci-deploy-sts'],
+    ['innocent-worker', 'b9f7077af4ae4addbe235d82385fe75f', 'uts', 'ci-deploy-uts'],
+    ['innocent-worker', '944c7e786101476f93d024c78517d17b', 'uts-feed', 'ci-deploy-uts-feed'],
+  ])(
+    'refuses a non-owner grant mapping %s to the reserved tag of %s at load',
+    (script, tag, reservedScript, owner) => {
+      const source = deployPolicy({
+        rest: `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+    intendedScripts: [${script}]
+    scriptTags: { ${script}: '${tag}' }
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`,
+      });
+      expect(() => load(source)).toThrow(
+        `scriptTags maps ${script} to the script tag of ${reservedScript}, which is reserved for ${owner}`
+      );
+    }
+  );
+
   it('refuses the shared deploy identity a scoped token for sts, uts or uts-feed', () => {
     const shared = policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0];
     if (shared?.grant !== 'cloudflare-deploy') throw new Error('no shared deploy grant');

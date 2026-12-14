@@ -408,6 +408,29 @@ function selectedTagsForRow(
   return everyTag;
 }
 
+/** The script name a selected tag maps under, when it is reserved for another workload or name. */
+function reservedScriptTagViolation(
+  pins: CloudflareDeployPins,
+  workload: string,
+  scriptTags: Readonly<Record<string, string>> | undefined,
+  selectedTags: readonly string[] | undefined
+): string | undefined {
+  if (scriptTags === undefined || selectedTags === undefined) return undefined;
+  for (const [name, tag] of Object.entries(scriptTags)) {
+    if (!selectedTags.includes(tag)) continue;
+    const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
+      ? pins.reservedScriptTags[tag]
+      : undefined;
+    if (
+      reserved !== undefined &&
+      (reserved.ownerWorkload !== workload || name !== reserved.script)
+    ) {
+      return name;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Canonical source of a minted token's full privilege fingerprint: the grant coverage above plus
  * the account, the resolved script-tag selection and the canonical `deployTokenPolicies` output
@@ -590,10 +613,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     const pins = (this.constructor as typeof DeployTokenDO).cloudflareDeployPins;
-    if (pins.forbiddenGroupIds.length === 0 || pins.allowedGroups.length === 0) {
+    if (
+      pins.forbiddenGroupIds.length === 0 ||
+      pins.allowedGroups.length === 0 ||
+      Object.keys(pins.reservedScriptTags).length === 0
+    ) {
       // Setup step 5 set the account before step 3 pinned the groups.
       console.error(
-        'sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is set but CLOUDFLARE_DEPLOY_PINS has no forbidden or allowed groups'
+        'sts: deploy token refused: CF_DEPLOY_ACCOUNT_ID is set but CLOUDFLARE_DEPLOY_PINS has no forbidden or allowed groups, or no reserved script tags'
       );
       return { status: 'refused', reason: 'not_configured' };
     }
@@ -640,6 +667,22 @@ export class DeployTokenDO extends DurableObject<Env> {
         return { status: 'refused', reason: 'script_not_allowed' };
       }
       selectedTags = Object.values(scriptTags);
+    }
+    // Defense in depth past the loader: a reserved tag may only be minted by its dedicated
+    // workload under its own script name, whatever a (stale or direct) grant maps. This runs
+    // before any manager or Cloudflare call.
+    const reservedViolation = reservedScriptTagViolation(
+      pins,
+      caller.workload,
+      scriptTags,
+      selectedTags
+    );
+    if (reservedViolation !== undefined) {
+      console.error('sts: deploy token refused: a reserved script tag outside its owner', {
+        workload: caller.workload,
+        script: reservedViolation,
+      });
+      return { status: 'refused', reason: 'script_not_allowed' };
     }
     const callStartedAt = Date.now();
     // A Worker clock ahead of this one must not lengthen the budget.
@@ -1204,7 +1247,28 @@ export class DeployTokenDO extends DurableObject<Env> {
         const coverageOnly = await sha256Base64Url(deployGrantCoverageSource(live.grant));
         fingerprintMatches = stored === fingerprint || stored === coverageOnly;
       }
-      if (live.permissionSet === row.permissionSet && fingerprintMatches) {
+      // A live token minted before a tag was reserved (or under a grant the loader would now
+      // refuse) is withdrawn, not left to run to expiry.
+      let reservedViolation: string | undefined;
+      if (
+        live.grant !== undefined &&
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches
+      ) {
+        const intended = StringListSchema.safeParse(JSON.parse(row.intendedScripts));
+        const rowScripts = intended.success ? intended.data : [];
+        reservedViolation = reservedScriptTagViolation(
+          pins,
+          row.workload,
+          live.grant.scriptTags,
+          selectedTagsForRow(live.grant, rowScripts)
+        );
+      }
+      if (
+        live.permissionSet === row.permissionSet &&
+        fingerprintMatches &&
+        reservedViolation === undefined
+      ) {
         continue;
       }
       console.warn('sts: deploy token owed for deletion; its grant was withdrawn or narrowed', {

@@ -343,8 +343,14 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  * - `perWorkerScriptsGroup`: Cloudflare's `Individual Workers Editor` group, whose resource is
  *   `{"com.cloudflare.api.account.<account>": {"com.cloudflare.edge.worker.script.<tag>": "*"}}`.
  *   A policy declares tags, not this group, so only the mint adds it.
- * While `forbiddenGroupIds` or `allowedGroups` is empty the deploy-token object mints nothing
- * once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect before step 3.
+ * - `reservedScriptTags`: immutable script tags owned by one dedicated `ci-deploy-*` workload
+ *   each, keyed by tag. The loader refuses a grant that maps a reserved tag under any other
+ *   workload or script name, and the deploy-token object refuses a mint that selects one,
+ *   so a policy or a direct stub call can never deploy STS, UTS or UTS-Feed from another
+ *   workload's token.
+ * While `forbiddenGroupIds`, `allowedGroups` or `reservedScriptTags` is empty the deploy-token
+ * object mints nothing once `CF_DEPLOY_ACCOUNT_ID` is set, so setup step 5 cannot take effect
+ * before step 3.
  */
 export type CloudflareDeployPins = {
   forbiddenGroupIds: readonly string[];
@@ -352,6 +358,9 @@ export type CloudflareDeployPins = {
   allowedZones: Readonly<Record<StsEnvironment, readonly string[]>>;
   scriptsWriteGroupId: string;
   perWorkerScriptsGroup: { id: string; name: string };
+  reservedScriptTags: Readonly<
+    Record<string, { readonly script: string; readonly ownerWorkload: string }>
+  >;
 };
 
 // Copied on 2026-11-26 from `GET /accounts/e115e769bcdd4c3d66af59d3332cb394/tokens/permission_groups`,
@@ -403,6 +412,16 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
   perWorkerScriptsGroup: {
     id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
     name: 'Individual Workers Editor',
+  },
+  // The immutable production script tags of the three dedicated deploy policies
+  // (`policy/ci-deploy-{sts,uts,uts-feed}.yaml`). No staging deploy policies exist.
+  reservedScriptTags: {
+    '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+    b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
+    '944c7e786101476f93d024c78517d17b': {
+      script: 'uts-feed',
+      ownerWorkload: 'ci-deploy-uts-feed',
+    },
   },
 };
 

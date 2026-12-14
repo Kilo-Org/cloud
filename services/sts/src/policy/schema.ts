@@ -1295,12 +1295,28 @@ function cloudflareDeployProblems(
       `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: allowAllScripts requires scriptTags for at least two Workers`
     );
   }
+  if (Object.keys(pins.reservedScriptTags).length === 0) {
+    problems.push(
+      `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: CLOUDFLARE_DEPLOY_PINS pins no reserved script tags`
+    );
+  }
   const { scriptTags } = entry;
   if (scriptTags !== undefined) {
-    for (const script of Object.keys(scriptTags)) {
+    for (const [script, tag] of Object.entries(scriptTags)) {
       if (!entry.intendedScripts.includes(script)) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script}, which intendedScripts does not list`
+        );
+      }
+      const reserved = Object.hasOwn(pins.reservedScriptTags, tag)
+        ? pins.reservedScriptTags[tag]
+        : undefined;
+      if (
+        reserved !== undefined &&
+        (policy.workload !== reserved.ownerWorkload || script !== reserved.script)
+      ) {
+        problems.push(
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: scriptTags maps ${script} to the script tag of ${reserved.script}, which is reserved for ${reserved.ownerWorkload}`
         );
       }
     }

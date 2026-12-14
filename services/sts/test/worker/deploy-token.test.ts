@@ -86,6 +86,8 @@ const PER_WORKER_NAME = 'Individual Workers Editor';
 /** Queues Write's pinned id (constants.ts); the pure per-script narrowing test grants it. */
 const QUEUES_GROUP = '366f57075ffc42689627bcf8242a1b6d';
 const SCRIPT_TAG = '3'.repeat(32);
+/** A tag no synthetic grant maps, reserved in TEST_PINS for a dedicated owner workload. */
+const RESERVED_SCRIPT_TAG = '8'.repeat(32);
 const OTHER_SCRIPT_TAG = '4'.repeat(32);
 const PAIRED_TAG = '5'.repeat(32);
 const OTHER_PAIRED_TAG = '6'.repeat(32);
@@ -110,6 +112,9 @@ const TEST_PINS: CloudflareDeployPins = {
   allowedZones: { development: [ZONE_ID, ...MORE_ZONES], production: [ZONE_ID] },
   scriptsWriteGroupId: SCRIPTS_GROUP,
   perWorkerScriptsGroup: { id: PER_WORKER_GROUP, name: PER_WORKER_NAME },
+  reservedScriptTags: {
+    [RESERVED_SCRIPT_TAG]: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+  },
 };
 
 const GROUP_NAMES: Record<string, string> = {
@@ -1240,6 +1245,59 @@ describe('mint', () => {
     expect(cloudflare.calls).toEqual([]);
   });
 
+  it('refuses a direct mint of a reserved script tag outside its owner, and mints for the owner', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const request = {
+      environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        'ci-deploy-scripted'
+      ),
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      script: 'bouncer',
+      requestedAt: Date.now(),
+    } as const;
+    // The scripted grant maps SCRIPT_TAG to bouncer; reserving that tag for sts's dedicated
+    // workload must refuse this mint before any manager or Cloudflare call, past the loader.
+    DeployTokenDO.cloudflareDeployPins = {
+      ...TEST_PINS,
+      reservedScriptTags: {
+        [SCRIPT_TAG]: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+      },
+    };
+    try {
+      expect(await getDeployTokenStub(env, config).mint(request)).toEqual({
+        status: 'refused',
+        reason: 'script_not_allowed',
+      });
+      expect(cloudflare.calls).toEqual([]);
+      expect(cloudflare.manager.reads).toEqual([]);
+      // The same tag reserved for this workload under this script name mints cleanly.
+      DeployTokenDO.cloudflareDeployPins = {
+        ...TEST_PINS,
+        reservedScriptTags: {
+          [SCRIPT_TAG]: { script: 'bouncer', ownerWorkload: 'ci-deploy-scripted' },
+        },
+      };
+      expect(await getDeployTokenStub(env, config).mint(request)).toMatchObject({
+        status: 'minted',
+      });
+      expect(cloudflare.creates()).toHaveLength(1);
+    } finally {
+      DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+    }
+  });
+
   it('refuses a workload with no compiled deploy grant, never falling back to the request grant', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1694,6 +1752,7 @@ describe('mint', () => {
   it.each<[string, CloudflareDeployPins]>([
     ['the forbidden-id pin is empty', { ...TEST_PINS, forbiddenGroupIds: [] }],
     ['the allowed-group pin is empty', { ...TEST_PINS, allowedGroups: [] }],
+    ['the reserved-script-tag pin is empty', { ...TEST_PINS, reservedScriptTags: {} }],
   ])('refuses every mint while CF_DEPLOY_ACCOUNT_ID is set and %s', async (_name, pins) => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});

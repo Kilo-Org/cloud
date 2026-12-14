@@ -74,6 +74,19 @@ describe('verifyAppleJwtWithJwks', () => {
     );
   });
 
+  it('rejects verification without a configured audience before fetching keys', async () => {
+    const { verifyAppleJwtWithJwks } = await loadFreshModule();
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue(jwksResponse([jwkForKey('key')]));
+    const token = signToken('key');
+
+    for (const audience of ['', [], ['']]) {
+      await expect(verifyAppleJwtWithJwks(token, audience)).rejects.toThrow(
+        'Apple JWT verification requires an audience'
+      );
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('preserves JWKS fetch failures as server errors', async () => {
     const { verifyAppleJwtWithJwks } = await loadFreshModule();
     jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 503 }));

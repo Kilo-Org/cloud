@@ -44,6 +44,24 @@ afterEach(() => {
 });
 
 describe('GET /api/auth/[...nextauth]', () => {
+  test.each(['on', 'off'])('refuses extra session path segments with UTS %s', async mode => {
+    const replaced = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: mode,
+    });
+    try {
+      const request = new NextRequest('https://app.kilo.ai/api/auth/session/extra');
+      const response = await GET(request, context(['session', 'extra']));
+
+      expect(response.status).toBe(404);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+      expect(mockGetBrowserSessionState).not.toHaveBeenCalled();
+    } finally {
+      replaced.restore();
+    }
+  });
+
   test.each([
     ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
     ['on a preview deployment', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],

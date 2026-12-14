@@ -10763,4 +10763,83 @@ describe('User', () => {
       }
     });
   });
+
+  describe('verified mailbox control at settlement', () => {
+    test('refuses a new account whose provider did not verify the mailbox', async () => {
+      const email = `unverified-new-${randomUUID()}@example.com`;
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Unverified',
+          google_user_image_url: '',
+          hosted_domain: hosted_domain_specials.github,
+          provider: 'github',
+          provider_account_id: `github-unverified-${randomUUID()}`,
+          email_verified: false,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.71' })
+      );
+
+      expect(result).toMatchObject({ success: false, error: 'EMAIL-REQUIRED' });
+      const rows = await db
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.google_user_email, email));
+      expect(rows).toHaveLength(0);
+    });
+
+    test('keeps stable-subject sign-in for an existing link without mailbox proof', async () => {
+      const existing = await insertTestUser();
+      const subject = `github-stable-${existing.id}`;
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: existing.id,
+        provider: 'github',
+        provider_account_id: subject,
+        email: existing.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existing.google_user_email,
+          google_user_name: 'Stable Subject',
+          google_user_image_url: '',
+          hosted_domain: hosted_domain_specials.github,
+          provider: 'github',
+          provider_account_id: subject,
+          email_verified: false,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.72' })
+      );
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.user.id).toBe(existing.id);
+    });
+
+    test('refuses to link a provider onto a blocked account inside the linking transaction', async () => {
+      const blocked = await insertTestUser({ blocked_reason: 'abuse' });
+
+      const result = await linkAuthProviderToUser({
+        kilo_user_id: blocked.id,
+        provider: 'github',
+        provider_account_id: `github-blocked-${blocked.id}`,
+        email: blocked.google_user_email,
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+      });
+
+      expect(result).toMatchObject({ success: false, error: 'LINKING-FAILED' });
+      const rows = await db
+        .select({ provider: user_auth_provider.provider })
+        .from(user_auth_provider)
+        .where(eq(user_auth_provider.kilo_user_id, blocked.id));
+      expect(rows).toHaveLength(0);
+    });
+  });
 });

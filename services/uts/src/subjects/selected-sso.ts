@@ -234,6 +234,21 @@ export function cliOrgAuthorityIsCurrent(
 }
 
 /**
+ * Whether the WorkOS connection a proof was originally minted under is still live. `undefined`
+ * means the caller did not resolve it (the check is skipped, for callers that hold no authority
+ * port); a resolved-but-absent or failed read for a proof that names a connection refuses as
+ * retryable, never as a silent pass, and a proof naming no connection needs no check.
+ */
+export function originalConnectionLive(
+  sessionSso: OrgAuthority | null | undefined,
+  proof: { connection: string | null; organization: string | null }
+): boolean {
+  if (proof.connection === null || sessionSso === undefined) return true;
+  if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+  return proofMatches(sessionSso, proof);
+}
+
+/**
  * Whether a live browser session admits the account to the selected organization. A membership
  * that no longer holds admits nobody; an organization that does not require SSO admits the member
  * on the caller's membership check alone; a required one admits only a session whose SSO proof

@@ -93,6 +93,7 @@ import {
   insertBrowserSession,
   insertDeviceSession,
   randomHash,
+  waitForLockWaiters,
 } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
@@ -1593,6 +1594,33 @@ it('binds Discord tickets to the admitted run and never extends its authority', 
 });
 
 describe('Cloud Agent runtime delegation', () => {
+  it('takes the shared subject lock before the lease row, so a membership removal serializes without a deadlock', async () => {
+    const { accountId, grantId, id } = await issue();
+    const observer = await db.connectAsOwner();
+    await owner.query('BEGIN');
+    try {
+      const {
+        rows: [{ pid }],
+      } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      // A membership removal in progress: exclusive subject lock first, then the parent
+      // grant update and the lease delete under it.
+      await owner.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+        [accountId]
+      );
+      const renewal = act(id);
+      await waitForLockWaiters(observer, pid, 1);
+      // The removal's next steps must not wait on the queued renewal: the renewal holds
+      // no lease or grant row lock while it waits for the subject lock.
+      await owner.query('SELECT id FROM uts.refresh_grants WHERE id = $1 FOR UPDATE', [grantId]);
+      await owner.query('DELETE FROM uts.runtime_delegations WHERE id = $1', [id]);
+      await owner.query('COMMIT');
+      await invalidGrant(await renewal);
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+  });
+
   it('publishes a revoked lease as runtime_lease and republishes it on a repeated revoke', async () => {
     const { id } = await issue();
     runtimePublish.mockClear();

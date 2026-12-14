@@ -1,7 +1,6 @@
 import {
   gatewayCiBotAccountId,
   isGatewayCiBotAccountId,
-  isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -68,9 +67,10 @@ export function identityStoreBotTokens(store: IdentityStore, orgs: OrgsDirectory
         gatewayCiBotAccountId(input.workload) === input.accountId &&
         orgId === KILO_CI_BOT_PAYER_ORGANIZATION_ID;
       const membership = ciBot ? null : await orgMembershipOf(orgs, input.accountId, orgId);
-      // A CI bot and an ensurable internal bot keep their `active` status after a revocation, so
-      // the revocation itself is read, under the subject lock that orders it against this mint.
-      const revocable = ciBot || isEnsurableInternalBotAccount(input.accountId);
+      // Every bot class keeps its `active` status after a subject revocation, so the durable
+      // revocation is read for every bot (not only ensurable ones), under the subject lock
+      // that orders it against this mint.
+      const revocable = true;
       return store.transaction<BotTokenResult>(async tx => {
         let accountStatus: string | undefined | null;
         let revoked = false;

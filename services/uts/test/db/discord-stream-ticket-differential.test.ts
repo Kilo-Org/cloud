@@ -171,6 +171,7 @@ it('audits a stream ticket issue and its redemption with a hashed reference', as
   );
   const ref = ticket.toString('base64url').slice(0, 8);
   expect(rows).toEqual([
+    { event_type: 'ai.kilo.uts.discord_stream.registered', ref: null, run: runId },
     { event_type: 'ai.kilo.uts.ticket.issued', ref, run: runId },
     { event_type: 'ai.kilo.uts.ticket.redeemed', ref, run: runId },
   ]);

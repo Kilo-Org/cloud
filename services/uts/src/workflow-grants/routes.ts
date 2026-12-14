@@ -44,6 +44,8 @@ import {
   admitServiceCaller,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
+import { slowDown } from '../exchange/endpoint';
 import type { SignerAccess } from '../token/mint';
 
 import type { WorkflowGrantAccess, WorkflowGrantStore } from './store';
@@ -93,7 +95,12 @@ export type WorkflowTokenDeps = {
   grants: WorkflowGrantAccess | null;
   policies: WorkflowTokenPolicies;
   nowSeconds: () => number;
+  /** Per-isolate caller + per-grant attempt budgets, charged before the store. */
+  windows?: ExchangeWindows;
 };
+
+/** This isolate's workflow-token budgets when the caller wires none. */
+const WORKFLOW_TOKEN_WINDOWS = newExchangeWindows();
 
 /** The audited migration route's dependency: the STS check and the workflow-grant store. */
 export type WorkflowGrantMigrationDeps = {
@@ -269,11 +276,16 @@ export async function handleWorkflowTokenRequest(
   const caller = await admitServiceCaller(request, deps.callers, UTS_WORKFLOW_TOKEN_MINT_SCOPE);
   if (caller instanceof Response) return caller;
   const { workload } = caller;
+  const windows = deps.windows ?? WORKFLOW_TOKEN_WINDOWS;
+  const callerWait = exchangeRetryAfter(windows, 'caller', workload, Date.now());
+  if (callerWait !== null) return slowDown('caller', callerWait);
   const body = WorkflowTokenRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError('invalid_request', 400, 'the body names a grant and a scope');
   }
   const { grant_id: grantId, scope } = body.data;
+  const grantWait = exchangeRetryAfter(windows, 'subject', `${workload}:${grantId}`, Date.now());
+  if (grantWait !== null) return slowDown('subject', grantWait);
   const entry = deps.scopes(scope);
   if (entry === null) {
     return oauthError('invalid_scope', 400, 'the scope is not registered');

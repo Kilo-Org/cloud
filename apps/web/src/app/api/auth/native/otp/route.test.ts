@@ -97,13 +97,15 @@ describe('POST /api/auth/native/otp', () => {
       body: { success: false, error: 'Email addresses with + aliases are not allowed.' },
     });
 
-    const response = await POST(createRequest({ email: 'new+alias@example.com' }));
+    const response = await POST(createRequest({ email: 'New+Alias@Example.com' }));
 
     expect(response.status).toBe(200);
-    const data = await response.json();
-    expect(data.success).toBe(true);
-    expect(data.challengeId).toMatch(UUID_REGEX);
-    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    await expect(response.json()).resolves.toEqual({
+      success: true,
+      challengeId: 'c0000000-0000-0000-0000-000000000001',
+    });
+    expect(mockCreateSignInCode).toHaveBeenCalledWith('new+alias@example.com', { decoy: true });
+    expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
   });
 
   it('delivers a real code to a new address while email signups are disabled', async () => {
@@ -138,7 +140,7 @@ describe('POST /api/auth/native/otp', () => {
     const data = await response.json();
     expect(data.success).toBe(true);
     expect(data.challengeId).toMatch(UUID_REGEX);
-    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).toHaveBeenCalledWith('user@blocked.example.com', { decoy: true });
     expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
   });
 
@@ -165,8 +167,6 @@ describe('POST /api/auth/native/otp', () => {
     expect(blockedData).toHaveProperty('challengeId');
     expect(eligibleData.challengeId).toMatch(UUID_REGEX);
     expect(blockedData.challengeId).toMatch(UUID_REGEX);
-    // Different challenge IDs (eligible real, blocked fake)
-    expect(eligibleData.challengeId).not.toBe(blockedData.challengeId);
   });
 
   it('allows a grandfathered user on a blocked TLD to sign in', async () => {
@@ -185,7 +185,7 @@ describe('POST /api/auth/native/otp', () => {
   });
 
   it('returns indistinguishable status and body shape for blocked and grandfathered .zzz addresses', async () => {
-    // Blocked .zzz address — no code issued, no email sent
+    // Blocked .zzz address — challenge stored, no email sent
     mockCheckEmailSignInEligibility.mockResolvedValue({
       ok: false,
       status: 403,
@@ -198,7 +198,7 @@ describe('POST /api/auth/native/otp', () => {
     expect(blockedResponse.status).toBe(200);
     expect(blockedData.success).toBe(true);
     expect(blockedData.challengeId).toMatch(UUID_REGEX);
-    expect(mockCreateSignInCode).not.toHaveBeenCalled();
+    expect(mockCreateSignInCode).toHaveBeenCalledWith('user@blocked.zzz', { decoy: true });
     expect(mockSendSignInCodeEmail).not.toHaveBeenCalled();
 
     // Grandfathered .zzz address (existingUser: true) — real code issued, real email sent

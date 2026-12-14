@@ -87,6 +87,10 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
           zones: ['9f7103cbcadbe93a052c120f231e8507'],
           intendedScripts: ['kilo-bench-dashboard', 'kilo-bench-ingest'],
           intendedRoutes: ['bench.kiloapps.io/*', 'bench-ingest.kiloapps.io/*'],
+          intendedRoutesByScript: {
+            'kilo-bench-dashboard': ['bench.kiloapps.io/*'],
+            'kilo-bench-ingest': ['bench-ingest.kiloapps.io/*'],
+          },
           ttlSeconds: 900,
           maxActive: 2,
           maxPerHour: 12,

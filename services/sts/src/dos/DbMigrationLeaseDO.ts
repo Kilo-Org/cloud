@@ -52,7 +52,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   DbMigrationLeaseGrantSchema,
   dbMigrationLeaseGrant,
@@ -103,6 +103,7 @@ const HyperdriveBindingSchema = z.object({ connectionString: z.string().min(1) }
 /** What STS asks the DB migration lease object for, after its policy check allowed the grant. */
 export type DbMigrationLeaseIssueRequest = {
   environment: string;
+  policyIdentityDigest?: string;
   caller: DbMigrationLeaseAuditCaller;
   grant: DbMigrationLeaseGrant;
   ttlSeconds: number;
@@ -114,6 +115,7 @@ export type DbMigrationLeaseIssueRequest = {
 const DbMigrationLeaseIssueRequestSchema = z
   .strictObject({
     environment: StsEnvironmentSchema,
+    policyIdentityDigest: z.string().length(43).optional(),
     caller: GithubHttpCallerSchema,
     grant: DbMigrationLeaseGrantSchema,
     ttlSeconds: z
@@ -285,6 +287,13 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       return { status: 'refused', reason: 'grant_not_allowed' };
     }
 
+    if (
+      bundledPolicy === null ||
+      (input.policyIdentityDigest !== undefined &&
+        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+    ) {
+      return UNAVAILABLE;
+    }
     const callStartedAt = Date.now();
     const deadline =
       Math.min(input.requestedAt, callStartedAt) + DB_MIGRATION_LEASE_ISSUE_BUDGET_MS;
@@ -370,8 +379,16 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
     // The alarm may finish this drop: the row keeps whoever asked for it, so the audit names the
     // run attempt that revoked rather than the one that issued the lease. A caller whose drop
     // joins one already in flight started nothing, so the initiating attempt's caller stays.
-    if (!this.#dropping.has(row.leaseId) && this.#pendingDropFor(row.slot) === null) {
-      this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
+    if (!this.#dropping.has(row.leaseId)) {
+      const pending = this.#pendingDropFor(row.slot);
+      if (pending === null) {
+        this.ctx.storage.kv.put(this.#revokerKey(row.slot), JSON.stringify(input.caller));
+      }
+      const retryAt = pending?.retryAt ?? row.dropRetryAt;
+      const now = Date.now();
+      if (retryAt !== null && retryAt > now) {
+        return { status: 'unavailable', retryAfterSeconds: retryAfterSeconds(retryAt - now) };
+      }
     }
 
     try {

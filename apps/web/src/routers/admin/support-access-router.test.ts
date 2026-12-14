@@ -11,7 +11,10 @@ import {
   support_access_grants,
 } from '@kilocode/db/schema';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
-import { supportApprovalTargetId } from '@kilocode/web-shared/lib/admin/support-step-up';
+import {
+  supportApprovalTargetId,
+  supportEmergencyIssueTargetId,
+} from '@kilocode/web-shared/lib/admin/support-step-up';
 import {
   SUPPORT_READ_MAX_DURATION_SECONDS,
   SUPPORT_WRITE_MAX_DURATION_SECONDS,
@@ -549,7 +552,12 @@ async function grantFreshStepUp(userId: string, organizationId?: string) {
       userId,
       credential.id,
       route,
-      route === 'admin.supportAccess.review' ? null : organizationId
+      route === 'admin.supportAccess.review'
+        ? null
+        : route === 'admin.supportAccess.emergencyIssue'
+          ? // The resolver binds the effective (default-maximum) window.
+            supportEmergencyIssueTargetId(organizationId, SUPPORT_WRITE_MAX_DURATION_SECONDS)
+          : organizationId
     );
   }
 }

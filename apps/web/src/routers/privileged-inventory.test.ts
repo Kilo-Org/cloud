@@ -15,6 +15,7 @@ import {
   actionClassForAdminProcedure,
   actionClassForRoute,
   actionClassForEntry,
+  derivedTargetForAdminProcedure,
   findPrivilegedInventoryEntry,
   internalElevationSites,
   organizationElevationWriteSites,
@@ -2314,6 +2315,21 @@ describe('targetIdFromInput', () => {
   test('binds kilo_user_id when a body also carries userId', () => {
     const field = targetIdFieldForAdminProcedure('admin.users.addNote');
     expect(targetIdFromInput(field, { kilo_user_id: 'user-2', userId: 'user-9' })).toBe('user-2');
+  });
+
+  test('derives the emergency-issue target from organization and effective duration', () => {
+    const derived = derivedTargetForAdminProcedure('admin.supportAccess.emergencyIssue');
+    expect(derived?.kind).toBe('organization');
+    // Omitted duration binds the write maximum, matching the resolver.
+    expect(derived?.id({ organizationId: 'org-1' })).toBe('org-1/duration/900s');
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 300 })).toBe(
+      'org-1/duration/300s'
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 99999 })).toBe(
+      'org-1/duration/900s'
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 0 })).toBeNull();
+    expect(targetIdFieldForAdminProcedure('admin.supportAccess.emergencyIssue')).toBeNull();
   });
 
   test('names no target for a body that carries an extra organizationId', () => {

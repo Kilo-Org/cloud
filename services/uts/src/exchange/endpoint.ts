@@ -128,7 +128,7 @@ function invalidClient(description: string): Response {
   return oauthError('invalid_client', 401, description, { 'WWW-Authenticate': 'Bearer' });
 }
 
-function slowDown(limit: ExchangeLimit, retryAfter: number): Response {
+export function slowDown(limit: ExchangeLimit, retryAfter: number): Response {
   const body: TokenExchangeSlowDown = { error: 'slow_down', limit };
   return jsonResponse(body, 429, { 'Retry-After': String(retryAfter), Pragma: 'no-cache' });
 }
@@ -272,7 +272,15 @@ export async function handleTokenExchange(
     if (service === undefined)
       return oauthError('invalid_grant', 400, 'work source exchange is disabled');
     const grantId = parsedId.data.toLowerCase();
-    const subjectWait = exchangeRetryAfter(exchange.windows, 'subject', grantId, exchange.now());
+    // The caller bucket above is already charged; key the grant attempt by the
+    // authenticated caller + grant so one workload cannot burn another's subject slot
+    // with a guessed grant id before ownership is verified downstream.
+    const subjectWait = exchangeRetryAfter(
+      exchange.windows,
+      'subject',
+      `${actor}:${grantId}`,
+      exchange.now()
+    );
     if (subjectWait !== null) return slowDown('subject', subjectWait);
     return await exchangeWorkSource({
       config,

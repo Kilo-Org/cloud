@@ -74,7 +74,7 @@ export async function serveDbMigrationLease(
 
   const policy = input.policies.get(config.environment, caller.workload);
   const grant = policy === null ? undefined : dbMigrationLeaseGrant(policy);
-  if (grant === undefined) {
+  if (policy === null || grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordDbMigrationLeaseDenial(env, config, caller, waitUntil, reason, 'create', {
       target: parsed.data.target,
@@ -112,6 +112,7 @@ export async function serveDbMigrationLease(
 
   const ttlSeconds = Math.min(parsed.data.ttlSeconds ?? grant.ttlSeconds, grant.ttlSeconds);
   const requestedAt = Date.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const result = await callCiObject({
     label: 'db migration lease',
     workload: caller.workload,

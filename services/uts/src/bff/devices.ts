@@ -2,6 +2,8 @@ import { UTS_DEVICE_LIST_MAX, type DeviceGrant } from '@kilocode/uts-contracts';
 import { sql } from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, deviceSessions, refreshGrants } from '../db/schema';
+import type { OrgAuthority } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { byteaParameter } from './session-queries';
 import type { DeviceListResult, HandleInput } from './store';
 
@@ -14,6 +16,8 @@ type DeviceListRow = {
   session_live: boolean | null;
   account_active: boolean | null;
   account_held: boolean | null;
+  sso_connection_id: string | null;
+  sso_organization_id: string | null;
   proof_accepted: boolean;
   sid: string | null;
   client_id: string | null;
@@ -34,11 +38,17 @@ type DeviceListRow = {
  * from the caller, and a child grant (the home-widget grant hangs off its parent) is not a
  * sign-in of its own. Listing writes no audit row, like the PAT list.
  */
-export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<DeviceListResult> {
+export async function listWebDevices(
+  tx: UtsDb,
+  input: HandleInput,
+  sessionSso?: OrgAuthority | null
+): Promise<DeviceListResult> {
   const { rows } = await tx.execute<DeviceListRow>(sql`
     WITH session_state AS (
       SELECT
         bs.account_id,
+        bs.sso_connection_id,
+        bs.sso_organization_id,
         (bs.status = 'active'
           AND bs.idle_expires_at > now()
           AND bs.expires_at > now()
@@ -98,6 +108,8 @@ export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<Dev
       s.session_live,
       s.account_active,
       s.account_held,
+      s.sso_connection_id,
+      s.sso_organization_id,
       EXISTS (SELECT 1 FROM proof) AS proof_accepted,
       g.sid,
       g.client_id,
@@ -118,6 +130,15 @@ export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<Dev
   }
   if (!first?.proof_accepted) return { outcome: 'assertion_replay' };
   if (!first?.session_live || !first.account_active) return { outcome: 'invalid_session' };
+  // The session's original WorkOS connection must still be live here as on every handle path;
+  // an unresolved resolution throws inside this transaction, rolling the proof spend back.
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: first.sso_connection_id,
+      organization: first.sso_organization_id,
+    })
+  )
+    return { outcome: 'invalid_session' };
   const devices: DeviceGrant[] = [];
   for (const row of rows) {
     if (

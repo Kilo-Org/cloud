@@ -192,6 +192,14 @@ export type TRPCContext = {
    */
   utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
   /**
+   * Verified browser-session SSO provenance, present for an interactive
+   * browser credential (legacy NextAuth or UTS browser session): the Kilo
+   * source organization the session signed through, and the WorkOS
+   * organization a UTS browser session attests. Organization procedures
+   * enforce the target's live SSO policy against it.
+   */
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
+  /**
    * The organization the credential itself signs, in canonical spelling: a target-bound UTS
    * bearer's route organization or a legacy API token's signed claim. Absent for a personal
    * credential and for an organization selected only by a mutable header.
@@ -479,6 +487,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
+    ssoSourceOrganizationId,
+    browserSessionSsoOrganization,
   } = await readContextAuth({
     headersList,
     requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
@@ -538,6 +548,17 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),
     ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
+    ...(webSessionId !== undefined &&
+      userBearerFamily !== 'uts' && {
+        browserSso: {
+          ...(ssoSourceOrganizationId !== undefined && {
+            ssoOrganizationId: ssoSourceOrganizationId,
+          }),
+          ...(browserSessionSsoOrganization !== undefined && {
+            workosOrganizationId: browserSessionSsoOrganization,
+          }),
+        },
+      }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),

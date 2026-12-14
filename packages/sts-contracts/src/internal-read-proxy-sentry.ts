@@ -2,7 +2,22 @@ import { z } from 'zod';
 import { InternalReadProxyServiceErrorSchema } from './internal-read-proxy';
 
 export const SentryCursorSchema = z.string().regex(/^\d{1,20}:\d{1,20}:[01]$/);
-export const SentryProjectSlugSchema = z.string().regex(/^(?![+-]?\d+$)[a-z0-9_-]{1,100}$/);
+/**
+ * Server-owned Sentry project allowlist for the fixed org: the IRP credential must never act as
+ * an org-wide read key for caller-chosen projects. Every caller-supplied slug (issue list
+ * filter, event get) and every upstream-resolved issue/event/release project is checked against
+ * this list; projects outside it are filtered or answered `not_found`. Add a slug here (only
+ * here) when a new Kilo project joins the org.
+ */
+export const INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS = ['web', 'web_app'] as const;
+export type InternalReadProxySentryAllowedProjectSlug =
+  (typeof INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS)[number];
+export function isAllowedSentryProjectSlug(
+  slug: string
+): slug is InternalReadProxySentryAllowedProjectSlug {
+  return (INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS as readonly string[]).includes(slug);
+}
+export const SentryProjectSlugSchema = z.enum(INTERNAL_READ_PROXY_SENTRY_ALLOWED_PROJECT_SLUGS);
 export const SentryIssueIdSchema = z.string().regex(/^\d{1,20}$/);
 export const SentryShortIdSchema = z.string().regex(/^[A-Z0-9_-]{1,100}-[A-Z0-9]{1,24}$/);
 export const SentryEventIdSchema = z.string().regex(/^[0-9a-f]{32}$/);

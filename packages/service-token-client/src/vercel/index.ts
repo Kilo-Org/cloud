@@ -1,5 +1,5 @@
 import { getVercelOidcToken } from '@vercel/oidc';
-import type { IdentityTokenSource } from '@kilocode/sts-contracts';
+import { readBoundedJson, type IdentityTokenSource } from '@kilocode/sts-contracts';
 import { clearableTimeout } from '../http';
 import {
   SharedExchangedToken,
@@ -34,6 +34,8 @@ export type {
  */
 export const VERCEL_EXCHANGE_URL = 'https://oidc.vercel.com/~token';
 const EXCHANGE_TIMEOUT_MS = 10_000;
+/** An exchange answer is a small JSON envelope carrying one token. */
+export const VERCEL_EXCHANGE_MAX_BYTES = 32 * 1024;
 
 /** The identity source `vercelIdentity` returns, with its read-only exchanged-token probe. */
 export type VercelIdentitySource = IdentityTokenSource & {
@@ -90,7 +92,11 @@ export function vercelExchange(fetchFn: typeof fetch = fetch): Exchange {
         await response.body?.cancel();
         return { kind: 'failed', detail: `the exchange answered ${response.status}` };
       }
-      const body: unknown = await response.json().catch(() => null);
+      const body: unknown = await readBoundedJson(
+        response,
+        VERCEL_EXCHANGE_MAX_BYTES,
+        'exchange'
+      ).catch(() => null);
       if (typeof body === 'object' && body !== null && 'token' in body) {
         if (typeof body.token === 'string' && body.token !== '') {
           return { kind: 'token', token: body.token };

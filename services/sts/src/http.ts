@@ -27,7 +27,6 @@ import {
   type GithubAppTokenResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
-import { plainRpcResult } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { recordDenial } from './audit/denials';
@@ -227,7 +226,12 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
   ) {
     return jsonResponse(cached.jwks, 200, 'public, max-age=300');
   }
-  const jwks = await plainRpcResult(getSignerStub(env, config).getJwks());
+  const outcome = await callWithDeadline(
+    async () => await getSignerStub(env, config).getJwks(),
+    TOKEN_KEY_SET_DEADLINE_MS
+  );
+  if (outcome.status !== 'answered') return unavailableResponse();
+  const jwks = outcome.value;
   jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
   return jsonResponse(jwks, 200, 'public, max-age=300');
 }
@@ -517,7 +521,10 @@ async function bundleRequest(
         claims: subject.claims,
       }),
     serve: (caller, body) =>
-      serveBundle(env, config, caller.workload, body, { channel: 'http', run: caller.run }),
+      serveBundle(env, config, caller.workload, body, {
+        channel: 'http',
+        run: caller.run,
+      }),
     respond: bundleRouteResponse,
   });
 }

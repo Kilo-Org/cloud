@@ -162,7 +162,12 @@ function memoizedPort<Request, Response>(
   };
 }
 
-/** A failed SSO read is never cached; only definite answers and absences have a TTL. */
+/**
+ * No answer is retained across requests: every sequential authorization or issuance read is
+ * live, so a member removed, demoted, blocked, or placed under SSO enforcement after an
+ * earlier answer can never keep minting on it. Concurrent reads of one key still coalesce
+ * onto the single in-flight read (single-flight only, never a positive cache).
+ */
 export const { memoize: memoizeSsoAuthority, reset: resetSsoAuthorityCache } = memoizedPort<
   UtsSsoResolveRequest,
   UtsSsoResolveResponse
@@ -177,12 +182,11 @@ export const { memoize: memoizeSsoAuthority, reset: resetSsoAuthorityCache } = m
         return `organization:${request.appOrganizationId.toLowerCase()}`;
     }
   },
-  response =>
-    response.outcome === 'retry' ? 'skip' : response.outcome === 'not_found' ? 15_000 : 60_000,
+  () => 'skip',
   () => ({ outcome: 'retry' })
 );
 
-/** Only positive, single-organization membership reads are cached. */
+/** Single-organization membership reads are never retained across requests (see above). */
 export const { memoize: memoizeOrgsDirectory, reset: resetOrgsDirectoryCache } = memoizedPort<
   UtsOrgsListRequest,
   UtsOrgsListResponse
@@ -191,6 +195,5 @@ export const { memoize: memoizeOrgsDirectory, reset: resetOrgsDirectoryCache } =
     request.appOrganizationId === undefined
       ? null
       : `${request.appUserId}:${request.appOrganizationId.toLowerCase()}`,
-  response =>
-    response.outcome !== 'ok' ? 'skip' : response.organizations.length === 0 ? 'clear' : 30_000
+  () => 'skip'
 );

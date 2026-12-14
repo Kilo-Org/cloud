@@ -189,7 +189,7 @@ async function revocationFeed(
         jwks: read.jwks,
         key_ages: read.keyAges,
         head: read.head,
-        list: encodeBase64Url(read.list),
+        list: read.listEncoded ?? encodeBase64Url(read.list),
       };
       // The body keeps exactly the shape every reader release accepts; the incomplete signers
       // travel only in the header, as on the key-set response.
@@ -248,6 +248,20 @@ export async function handleRequest(
   }
   if (request.method !== 'GET') return jsonError('method_not_allowed', 405, { Allow: 'GET' });
   const config = readConfig(env);
+  // Pre-verification ingress limit on the trusted client-IP identity, ahead of Ed25519
+  // verification, so plausible-but-bad bearers cannot spend verify CPU for free. The post-auth
+  // per-workload quota below still applies to admitted callers.
+  if (config.environment === 'production' && env.HTTPS_FEED_LIMITER !== undefined) {
+    const ingress = request.headers.get('cf-connecting-ip') ?? 'unknown';
+    try {
+      if (!(await env.HTTPS_FEED_LIMITER.limit({ key: `preauth:${ingress}` })).success) {
+        return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
+      }
+    } catch {
+      console.error(JSON.stringify({ event: 'uts_feed.https.preauth_limiter_unavailable' }));
+      return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
+    }
+  }
   const admission = await admitFeedRequest(request, config, ctx);
   if (admission.status !== 'admitted') return admission.response;
   if (config.environment === 'production') {

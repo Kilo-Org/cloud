@@ -2789,6 +2789,19 @@ scopes: ['gateway:models.read']
   const expectEnvironmentThrow = (source: string, fragment: string) =>
     expect(() => load(source)).toThrow(fragment);
 
+  it('restricts an environment secret to its own folder only in that environment', () => {
+    const source = `${allEnvironments}${developmentGrants}`;
+    const index = load(`${source}    localOnlySecrets: [APP_ONE_EXTRA]
+`);
+    expect(index.get('development', 'app-one')?.localOnlySecrets).toEqual(['APP_ONE_EXTRA']);
+    expect(index.get('production', 'app-one')?.localOnlySecrets).toBeUndefined();
+    expectEnvironmentThrow(
+      `${source}    localOnlySecrets: [UNGRANTED_KEY]
+`,
+      'local-only secret UNGRANTED_KEY is not granted'
+    );
+  });
+
   it('adds a development grant where STS runs in development and nowhere else', async () => {
     const index = load(`${allEnvironments}${developmentGrants}`);
     expect(index.get('development', 'app-one')).toMatchObject({

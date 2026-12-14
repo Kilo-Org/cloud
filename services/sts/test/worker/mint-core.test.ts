@@ -145,6 +145,14 @@ describe('worker-binding mint', () => {
     expect(kids.size).toBe(TOKEN_SIGNER_SHARDS);
   });
 
+  it('refuses an oversized token list before inspecting any entry', async () => {
+    const tokens = entries(9);
+    const inspect = vi.fn(() => 'aud-1');
+    Object.defineProperty(tokens[0], 'audience', { get: inspect });
+    expect(await mint('probe', { tokens })).toEqual({ status: 'invalid_request' });
+    expect(inspect).not.toHaveBeenCalled();
+  });
+
   it('refuses 9 tokens and a duplicate audience as invalid requests, signing nothing', async () => {
     expect(await mint('probe', { tokens: entries(9) })).toEqual({ status: 'invalid_request' });
     expect(

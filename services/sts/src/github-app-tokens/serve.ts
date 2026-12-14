@@ -120,7 +120,7 @@ export async function serveGithubAppToken(
   if (!parsed.success) return { status: 'invalid_request' };
   const policy = input.policies.get(config.environment, caller.workload);
   const grants = policy === null ? [] : githubAppTokenGrants(policy);
-  if (grants.length === 0) {
+  if (policy === null || grants.length === 0) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordGithubAppTokenDenial(env, config, caller, waitUntil, reason);
     return { status: 'denied', reason };
@@ -138,6 +138,7 @@ export async function serveGithubAppToken(
   }
 
   const requestedAt = Date.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const result = await callCiObject({
     label: 'github app token',
     workload: caller.workload,

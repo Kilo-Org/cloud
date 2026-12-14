@@ -8,6 +8,7 @@ import {
   isDeadlineAbort,
   mintResultHttpStatus,
   postStsWithIdentityRetry,
+  readBoundedJson,
   type IdentityTokenSource,
   type MintRequest,
   type MintResult,
@@ -32,6 +33,8 @@ const ATTEMPT_DEADLINE_MARGIN_MS = 500;
  * finish and keep it (the shared Vercel cache does), so the next attempt starts with it.
  */
 const MINT_RESERVE_MS = 5_000;
+/** A mint answer carries at most `MAX_AUDIENCES_PER_MINT` tokens; cap its streamed body. */
+export const MINT_RESPONSE_MAX_BYTES = 256 * 1024;
 
 export type HttpServiceTokensOptions = {
   /** Base URL of the STS Worker, for example `https://sts.kiloapps.io`. */
@@ -171,8 +174,9 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
       // so a 503 with a broken body stays an upstream failure instead of a contract breach.
       let body: unknown;
       try {
-        body = await response.json();
+        body = await readBoundedJson(response, MINT_RESPONSE_MAX_BYTES, 'mint');
       } catch (cause) {
+        if (cause instanceof StsTransportError) throw cause;
         throw bodyReadError(response, cause, 'mint');
       }
       const parsed = MintResultSchema.safeParse(body);

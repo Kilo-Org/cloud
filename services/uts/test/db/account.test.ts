@@ -848,6 +848,7 @@ describe('org bot keys', () => {
       workosConnectionId: connection,
       workosOrganizationId: workosOrganization,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
       'org_sso_required'
@@ -869,6 +870,57 @@ describe('org bot keys', () => {
     );
     expect(await account.listBotKeys({ ...signedIn, orgId })).toMatchObject({ outcome: 'listed' });
   });
+
+  it('refuses every credential write once the original WorkOS connection is disabled', async () => {
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrganization = `org_${randomUUID()}`;
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    const admin = await webSession({
+      amr: ['sso'],
+      sso: { connection, organization: workosOrganization },
+    });
+    authorityFixture.member(admin.accountId, orgId, 'admin');
+    // Control: while the connection is live, the same session writes.
+    const pat = await createdPat(admin);
+    const key = await createdBotKey(admin, orgId);
+    await owner.query(
+      `UPDATE uts.org_bot_keys SET status = 'flagged', flagged_at = now() WHERE id = $1`,
+      [key.id]
+    );
+    // The identity provider connection the session was minted under is disabled.
+    authorityFixture.connectionStatus(connection, 'inactive');
+    expect((await account.createPat(patInput(admin).input)).outcome).toBe('invalid_session');
+    expect(await account.revokePat({ environment, ...admin, patId: pat.id })).toEqual({
+      outcome: 'invalid_session',
+      feedEntries: [],
+    });
+    expect((await account.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe(
+      'invalid_session'
+    );
+    expect(await account.revokeBotKey({ environment, ...admin, orgId, keyId: key.id })).toEqual({
+      outcome: 'invalid_session',
+      feedEntries: [],
+    });
+    expect(await account.keepBotKey({ environment, ...admin, orgId, keyId: key.id })).toBe(
+      'invalid_session'
+    );
+    // Nothing was written: the PAT is still active and the bot key still flagged.
+    const pats = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.personal_access_tokens WHERE id = $1',
+      [pat.id]
+    );
+    expect(pats.rows).toEqual([{ status: 'active' }]);
+    const keys = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.org_bot_keys WHERE id = $1',
+      [key.id]
+    );
+    expect(keys.rows).toEqual([{ status: 'flagged' }]);
+  });
 });
 
 describe('org-bound PAT admission', () => {
@@ -885,6 +937,7 @@ describe('org-bound PAT admission', () => {
       workosConnectionId: connection,
       workosOrganizationId: workosOrganization,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     expect((await account.createPat(patInput(member, { orgId }).input)).outcome).toBe(
       'org_sso_required'

@@ -153,9 +153,6 @@ export function attestationExpired(
 ): boolean {
   return nowSeconds >= attestationExp + (provider === 'gcp' ? 0 : CLOCK_TOLERANCE_SECONDS);
 }
-/** A Fly org slug or a Vercel team slug; Vercel's team id issuer form (`team_...`) is refused. */
-const ISSUER_SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
-
 // Leave room for the 5 s signer hop inside the HTTP client's 10 s request timeout.
 const VERCEL_JWKS_BUDGET_MS = 4_000;
 const VERCEL_JWKS_FIRST_ATTEMPT_MS = 1_500;
@@ -216,16 +213,6 @@ function githubRun(payload: JWTPayload, jobWorkflowRef: string): GithubRun | nul
   const run = { jobWorkflowRef, runId };
   const runAttempt = claim(payload, 'run_attempt');
   return runAttempt !== null && RUN_NUMBER.test(runAttempt) ? { ...run, runAttempt } : run;
-}
-
-function isKnownProviderIssuer(issuer: string): boolean {
-  if (issuer === GITHUB_ISSUER || issuer === GCP_OIDC_ISSUER) return true;
-  if (issuer.startsWith(VERCEL_ISSUER_PREFIX)) {
-    return ISSUER_SLUG.test(issuer.slice(VERCEL_ISSUER_PREFIX.length));
-  }
-  return (
-    issuer.startsWith(FLY_ISSUER_PREFIX) && ISSUER_SLUG.test(issuer.slice(FLY_ISSUER_PREFIX.length))
-  );
 }
 
 /** Only called for an issuer some policy names, so anything else is a Fly org issuer. */
@@ -618,10 +605,7 @@ export class IdentityVerifier {
 
     const candidates = this.policiesForIssuer?.(issuer) ?? this.policiesByIssuer.get(issuer) ?? [];
     if (candidates.length === 0) {
-      return {
-        status: 'denied',
-        reason: isKnownProviderIssuer(issuer) ? 'unknown_workload' : 'identity_rejected',
-      };
+      return { status: 'denied', reason: 'identity_rejected' };
     }
 
     const provider = providerFor(issuer);

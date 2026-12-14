@@ -237,7 +237,41 @@ export type InteractiveOrganizationSsoContext = {
     ssoOrganizationId?: string;
   };
   signedOrganizationId?: string | null;
+  /**
+   * Verified browser-session SSO provenance (legacy NextAuth or UTS browser):
+   * present for every interactive browser credential, with whichever
+   * provenance the session carries. `ssoOrganizationId` is the Kilo source
+   * organization the session signed through; `workosOrganizationId` is the
+   * WorkOS organization a UTS browser session attests.
+   */
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
 };
+
+/**
+ * Whether a browser session's verified SSO provenance admits an organization
+ * policy: a non-SSO organization admits every browser credential, a required
+ * policy admits only a session that signed through its source (or the
+ * organization itself, for an inherited policy), and a misconfigured policy
+ * admits none.
+ */
+export function admitsBrowserSsoOrganizationPolicy(
+  policy: EffectiveOrganizationSsoPolicy,
+  browserSso: { ssoOrganizationId?: string; workosOrganizationId?: string }
+): boolean {
+  if (policy.status === 'not_required') return true;
+  if (policy.status !== 'required') return false;
+  if (
+    browserSso.ssoOrganizationId !== undefined &&
+    (browserSso.ssoOrganizationId === policy.sourceOrganizationId ||
+      browserSso.ssoOrganizationId === policy.organizationId)
+  )
+    return true;
+  return (
+    browserSso.workosOrganizationId !== undefined &&
+    policy.workosOrganizationId !== undefined &&
+    browserSso.workosOrganizationId === policy.workosOrganizationId
+  );
+}
 
 /**
  * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
@@ -251,7 +285,28 @@ export async function assertOrganizationSso(
   organizationId: string
 ): Promise<void> {
   const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) return;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
+    // Browser credentials carry verified SSO provenance instead of a bearer
+    // `amr`: enforce the target organization's live policy against it. A
+    // non-SSO organization admits every browser credential.
+    if (ctx.browserSso === undefined) return;
+    let policy: EffectiveOrganizationSsoPolicy;
+    try {
+      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+    } catch {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      });
+    }
+    if (!admitsBrowserSsoOrganizationPolicy(policy, ctx.browserSso)) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
+    return;
+  }
   let admitted: boolean;
   try {
     admitted = await admitsInteractiveOrganizationCredential(db, {

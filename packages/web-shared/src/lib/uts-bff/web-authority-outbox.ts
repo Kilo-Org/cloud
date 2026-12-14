@@ -435,7 +435,16 @@ export async function revokeInternalReadProxyOnAuthorityEvents(
     'account_blocked' | 'account_deleted' | 'permission_revoked'
   >();
   for (const ev of events) {
-    if (ev.kind !== 'revoke' && ev.kind !== 'credential-removal' && ev.kind !== 'email') continue;
+    // A staff API-credential reset is a permission revocation for read-proxy
+    // purposes in both branches: the generation advances with the event, not
+    // only when the legacy pepper path runs.
+    if (
+      ev.kind !== 'revoke' &&
+      ev.kind !== 'credential-removal' &&
+      ev.kind !== 'email' &&
+      ev.kind !== 'revoke-api-credentials'
+    )
+      continue;
     const reason =
       ev.kind === 'revoke' && ev.body.reason === 'account_deleted'
         ? 'account_deleted'

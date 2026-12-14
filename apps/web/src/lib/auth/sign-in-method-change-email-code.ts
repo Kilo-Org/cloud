@@ -33,6 +33,9 @@ const store = createPurposeEmailCodeStore<SignInMethodChangeCodeBinding>({
   maxFailedAttempts: 5,
   lockoutMinutes: SIGN_IN_METHOD_CHANGE_CODE_LOCKOUT_MINUTES,
   resendCooldownSeconds: 60,
+  // The same hourly mailbox cap the passkey-enrollment codes carry: a held
+  // session must not sustain sign-in change mail to the account owner.
+  maxSendsPerHour: 5,
   accountEmail: binding => normalizeEmail(binding.email),
   lockAccount: binding => normalizeEmail(binding.email),
   // The hash binds the user, the change, the provider and the browser session.

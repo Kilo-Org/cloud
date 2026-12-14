@@ -152,8 +152,8 @@ async function sendClose(
 export async function closeDeviceSessionRealtimeConnections({
   kiloUserId,
   deviceSessionId,
-}: Revocation): Promise<void> {
-  await Promise.all([
+}: Revocation): Promise<UnconfirmedDeviceClosures> {
+  const [sessionIngest, eventService] = await Promise.all([
     sendClose(
       'session-ingest',
       { kiloUserId, deviceSessionId },
@@ -165,6 +165,7 @@ export async function closeDeviceSessionRealtimeConnections({
       AbortSignal.timeout(WEB_CLOSE_REQUEST_BUDGET_MS)
     ),
   ]);
+  return { 'session-ingest': sessionIngest, 'event-service': eventService };
 }
 
 export async function closeBlockedAccounts(

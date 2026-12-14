@@ -380,6 +380,8 @@ describe('settle_code_attestation', () => {
         result: { kind: 'refused', reason: 'package_mismatch' },
       })
     ).toBe('refused');
+    // B3-C3: the refused verdict exhausts the account's daily Play decode budget.
+    expect(await attestations.reservePlayDecode(fixture.accountId)).toBe(false);
     expect(await claim(fixture, { type: 'play_integrity', keyId: null })).toEqual({
       outcome: 'refused',
     });
@@ -530,7 +532,7 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     );
   }
 
-  it('B3-29: reserves one decode of the account and of the exchange on the Pacific day, up to 50 for the account', async () => {
+  it('B3-29: reserves one decode of the account and of the exchange on the Pacific day, up to 5 for the account', async () => {
     await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
     const accountId = await insertAccount(owner);
     expect(await attestations.reservePlayDecode(accountId)).toBe(true);
@@ -539,12 +541,33 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
       { scope: 'project', key: 'exchange', decodes: 1, today: true },
     ]);
     expect(await attestations.reservePlayDecode(accountId)).toBe(true);
-    await setDecodes('account', accountId, 50);
+    await setDecodes('account', accountId, 5);
     expect(await attestations.reservePlayDecode(accountId)).toBe(false);
     expect(await budgetRows(accountId)).toEqual([
-      { scope: 'account', key: accountId, decodes: 50, today: true },
+      { scope: 'account', key: accountId, decodes: 5, today: true },
       { scope: 'project', key: 'exchange', decodes: 2, today: true },
     ]);
+  });
+
+  it('B3-C3: caps one network at 20 exchange decodes a day across accounts, rolling back the account count', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    const network = '198.51.100.9';
+    for (let round = 0; round < 20; round += 1) {
+      const accountId = await insertAccount(owner);
+      expect(await attestations.reservePlayDecode(accountId, network)).toBe(true);
+    }
+    const refusedAccount = await insertAccount(owner);
+    expect(await attestations.reservePlayDecode(refusedAccount, network)).toBe(false);
+    expect(await budgetRows(refusedAccount)).toEqual([
+      { scope: 'project', key: 'exchange', decodes: 20, today: true },
+    ]);
+    const [row] = (
+      await owner.query<{ decodes: number }>(
+        `SELECT decodes FROM uts.play_decode_budget
+         WHERE scope = 'account' AND key = 'network:198.51.100.0/24'`
+      )
+    ).rows;
+    expect(row?.decodes).toBe(20);
   });
 
   it('B3-29: rolls the account decode back when the exchange budget of 5000 is spent', async () => {

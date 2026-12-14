@@ -15,6 +15,7 @@ import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
+  isSensitiveFieldKey,
   mapUpstreamStatus,
   readBoundedResponse,
   readRequiredProxySecret,
@@ -84,7 +85,8 @@ function redactAeField(
 ): unknown {
   const canContainCredential =
     typeof value === 'string' || (value !== null && typeof value === 'object');
-  if (canContainCredential && (sensitive ?? SENSITIVE_KEY.test(key))) return REDACTED_SECRET;
+  if (canContainCredential && (sensitive ?? (SENSITIVE_KEY.test(key) || isSensitiveFieldKey(key))))
+    return REDACTED_SECRET;
   return redactAeValue(value, memo, depth);
 }
 
@@ -166,7 +168,9 @@ async function executeQueryWithSignal(
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
-    const sensitiveCols = meta.map(column => SENSITIVE_KEY.test(column.name));
+    const sensitiveCols = meta.map(
+      column => SENSITIVE_KEY.test(column.name) || isSensitiveFieldKey(column.name)
+    );
     let visibleRows = 0;
     let rowCount = 0;
     let rowBytes = 0;

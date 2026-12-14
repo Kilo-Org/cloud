@@ -2,6 +2,7 @@ import {
   THIRD_PARTY_CLIENTS,
   UTS_ACCESS_TOKEN_TYPE,
   UTS_ACCOUNT_AUDIENCE,
+  UTS_SIGNER_KEYS_HOLD_MS,
   UtsAccessTokenClaimsSchema,
   UtsTokenKidSchema,
   signerOfTokenKid,
@@ -103,6 +104,12 @@ export type AccessTokenKeyCopy = {
      */
     unavailableSigners: number[];
     readAt: number;
+    /**
+     * Each signer's own last-good read time, aligned by signer index. The copy's `readAt` is
+     * when the isolate last read the shard; a held signer's keys keep their original age here
+     * so an outage can never refresh them past the 24-hour hold.
+     */
+    readAts?: readonly (number | null)[];
   } | null;
   attemptedAt?: number;
   leases?: Map<number, number>;
@@ -144,10 +151,18 @@ export function cachedAccessTokenKeys(
   const find = (
     keys: readonly UtsPublicJwk[],
     unavailableSigners: readonly number[],
-    kid: string
+    kid: string,
+    readAts?: readonly (number | null)[]
   ): KeyLookup => {
     const key = keys.find(candidate => candidate.kid === kid);
-    if (key !== undefined) return { status: 'found', key };
+    if (key !== undefined) {
+      const signer = signerOfTokenKid(kid);
+      const signerReadAt = signer === null ? null : (readAts?.[signer] ?? null);
+      if (signerReadAt !== null && Date.now() - signerReadAt >= UTS_SIGNER_KEYS_HOLD_MS) {
+        return { status: 'unavailable' };
+      }
+      return { status: 'found', key };
+    }
     const signer = signerOfTokenKid(kid);
     return signer !== null && unavailableSigners.includes(signer)
       ? { status: 'unavailable' }
@@ -157,7 +172,8 @@ export function cachedAccessTokenKeys(
     const startedAt = Date.now();
     const copy = held.copy;
     const age = copy === null ? Infinity : startedAt - copy.readAt;
-    const found = copy === null ? undefined : find(copy.keys, copy.unavailableSigners, kid);
+    const found =
+      copy === null ? undefined : find(copy.keys, copy.unavailableSigners, kid, copy.readAts);
     if (found !== undefined && (age < recheckMs || (age < freshMs && found.status === 'found'))) {
       return found;
     }
@@ -168,7 +184,7 @@ export function cachedAccessTokenKeys(
       if (current === null || Date.now() - current.readAt >= failureHoldMs) {
         return { status: 'unavailable' };
       }
-      const currentFound = find(current.keys, current.unavailableSigners, kid);
+      const currentFound = find(current.keys, current.unavailableSigners, kid, current.readAts);
       return currentFound.status === 'found' ? currentFound : { status: 'unavailable' };
     };
     if (failureHoldMs > 0 && held.failedAt !== undefined && startedAt - held.failedAt < recheckMs) {
@@ -207,7 +223,7 @@ export function cachedAccessTokenKeys(
             await delay.promise;
             const current = held.copy;
             if (current !== null && current !== copy && Date.now() - current.readAt < freshMs) {
-              return find(current.keys, current.unavailableSigners, kid);
+              return find(current.keys, current.unavailableSigners, kid, current.readAts);
             }
             if (leases.size === 0) break;
           }
@@ -248,12 +264,18 @@ export function cachedAccessTokenKeys(
         : []
     );
     const keys = result.answer.signers.flatMap(entry => (entry.status === 'ok' ? entry.keys : []));
+    // `readAts` is consumed by signer index, but the answer guarantees each signer's identity,
+    // not the entries' order: index by `entry.signer`, never by position.
+    const readAts: (number | null)[] = [];
+    for (const entry of result.answer.signers) {
+      readAts[entry.signer] = entry.status === 'ok' ? entry.readAt : null;
+    }
     if ((held.readOrder ?? 0) < readOrder) {
       held.readOrder = readOrder;
-      held.copy = { keys, unavailableSigners, readAt: startedAt };
+      held.copy = { keys, unavailableSigners, readAt: startedAt, readAts };
       if ((held.failedAt ?? -Infinity) <= startedAt) delete held.failedAt;
     }
-    return find(keys, unavailableSigners, kid);
+    return find(keys, unavailableSigners, kid, readAts);
   };
 }
 

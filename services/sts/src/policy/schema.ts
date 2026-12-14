@@ -573,10 +573,8 @@ export const CloudflareDeployGrantSchema = z.strictObject({
   allowAllScripts: z.literal(true).optional(),
   intendedRoutes: z.array(CloudflareRoutePatternSchema).max(16).default([]),
   /**
-   * Optional per-script route tuples: `script -> patterns`. When present for a script, the
-   * window check expects a route only when the same token intends that exact
-   * `(zone, pattern, script)` tuple. Absent (all existing policies): legacy independent
-   * script/pattern membership, so every current policy loads unchanged.
+   * Per-script route tuples: `script -> patterns`. Required for grants with routes and multiple
+   * scripts so the window check expects only the exact `(zone, pattern, script)` tuple.
    */
   intendedRoutesByScript: z
     .record(
@@ -640,9 +638,11 @@ export const FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS: readonly string[] = [
   'organization_administration',
   'organization_custom_org_roles',
   'organization_custom_roles',
+  'organization_hooks',
   'organization_secrets',
   'organization_self_hosted_runners',
   'organization_user_blocking',
+  'repository_hooks',
   'secrets',
 ];
 
@@ -770,6 +770,7 @@ const EnvironmentGrantsSchema = z
   .strictObject({
     scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
     secrets: z.array(SecretNameSchema).max(256).default([]),
+    localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
     /**
      * Dynamic grants for this exact environment. Only an installation-token grant may sit here:
      * the deploy-token capacity check reads the base policy.
@@ -784,6 +785,7 @@ const EnvironmentGrantsSchema = z
     audiences: audiencesOf(grants.scopes),
     scopes: grants.scopes,
     secrets: grants.secrets,
+    localOnlySecrets: grants.localOnlySecrets,
     dynamic: grants.dynamic,
     aliases: grants.aliases,
   }));
@@ -831,6 +833,9 @@ export function effectivePolicy(policy: Policy, environment: StsEnvironment): Po
     audiences: [...new Set([...policy.audiences, ...(extra?.audiences ?? [])])],
     scopes: [...policy.scopes, ...(extra?.scopes ?? [])],
     secrets: [...policy.secrets, ...(extra?.secrets ?? [])],
+    ...(extra?.localOnlySecrets === undefined
+      ? {}
+      : { localOnlySecrets: [...(policy.localOnlySecrets ?? []), ...extra.localOnlySecrets] }),
     dynamic: [...policy.dynamic, ...(extra?.dynamic ?? [])],
     ...(extra?.aliases === undefined ? {} : { aliases: extra.aliases }),
     environmentGrants: {},
@@ -1313,27 +1318,40 @@ function cloudflareDeployProblems(
   if (hasDuplicates(entry.intendedRoutes)) {
     problems.push(`dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutes contains a duplicate`);
   }
-  if (entry.intendedRoutesByScript !== undefined) {
+  if (entry.intendedRoutesByScript === undefined) {
+    if (entry.intendedScripts.length > 1 && entry.intendedRoutes.length > 0) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: multi-script grants with intendedRoutes require intendedRoutesByScript`
+      );
+    }
+  } else {
+    const mappedPatterns = new Set<string>();
     for (const [script, patterns] of Object.entries(entry.intendedRoutesByScript)) {
       if (entry.intendedScripts.length > 0 && !entry.intendedScripts.includes(script)) {
         problems.push(
           `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript names ${script}, which intendedScripts does not`
         );
       }
-      if (hasDuplicates(patterns)) {
-        problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript for ${script} contains a duplicate`
-        );
-      }
       // `intendedRoutes` stays the grant's whole route list, so the Workers Routes Write gate
       // below sees every tuple's pattern, and a tuple can only narrow a declared route.
       for (const pattern of patterns) {
+        if (mappedPatterns.has(pattern)) {
+          problems.push(
+            `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript maps ${pattern} more than once`
+          );
+        }
+        mappedPatterns.add(pattern);
         if (!entry.intendedRoutes.includes(pattern)) {
           problems.push(
             `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript for ${script} names ${pattern}, which intendedRoutes does not`
           );
         }
       }
+    }
+    if (entry.intendedRoutes.some(pattern => !mappedPatterns.has(pattern))) {
+      problems.push(
+        `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: intendedRoutesByScript must map every intended route`
+      );
     }
   }
   for (const group of entry.permissionGroups) {
@@ -1623,7 +1641,8 @@ export function policyFileProblems(
       grants.audiences.length +
         grants.scopes.length +
         grants.secrets.length +
-        grants.dynamic.length ===
+        grants.dynamic.length +
+        (grants.localOnlySecrets?.length ?? 0) ===
         0 &&
       Object.keys(grants.aliases ?? {}).length === 0
     ) {

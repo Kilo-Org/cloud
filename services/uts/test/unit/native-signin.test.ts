@@ -823,6 +823,93 @@ describe('native email start attestation', () => {
     expect(provider.calls).toHaveLength(0);
   });
 
+  it('does not exhaust the network day after one refused Play Integrity verdict', async () => {
+    let decodes = 0;
+    let dayAttempts = 0;
+    // The legacy day-stop a refused verdict used to call, modelled on the shared counter the
+    // route charges: raising it to the cap makes the next Play attempt answer 429 on old code.
+    const fakeStore: AttestationStore & {
+      stopEmailStartAttestationsForDay: () => Promise<void>;
+    } = {
+      claim: async () => {
+        throw new Error('unexpected claim');
+      },
+      settle: async () => {
+        throw new Error('unexpected settle');
+      },
+      reservePlayDecode: async () => true,
+      exempt: async () => {
+        throw new Error('unexpected exempt');
+      },
+      appAttestKey: async () => null,
+      registerAppAttestKey: async () => 'registered' as const,
+      advanceAppAttestKey: async () => true,
+      countEmailStartPlayDecode: async () => true,
+      stopEmailStartAttestationsForDay: async () => {
+        dayAttempts = 3;
+      },
+    };
+    const service = await verifiedAttestation(
+      work => work(fakeStore),
+      async () => {
+        decodes += 1;
+        return { status: 'invalid_token' as const };
+      }
+    );
+    const { deps, provider } = emailStartDeps({
+      attestation: service.attestation,
+      countAttestation: async () => {
+        if (dayAttempts >= 3) return { allowed: false, retryAfterSeconds: 3600 };
+        dayAttempts += 1;
+        return { allowed: true };
+      },
+    });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const challenge = await issueEmailChallenge(deps);
+      const result = await call(
+        deps,
+        UTS_NATIVE_EMAIL_START_PATH,
+        emailStartBody(challenge, { type: 'play_integrity', proof: playIntegrityToken() })
+      );
+      // Each refused verdict spends only its own counted attempt: the next start on the same
+      // network still reaches a decode instead of answering 429 for the rest of the day.
+      expect(result).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    }
+    expect(decodes).toBe(2);
+    expect(dayAttempts).toBe(2);
+    expect(provider.calls).toHaveLength(0);
+  });
+
+  it('does not charge an App Attest proof to the Play Integrity network budget', async () => {
+    const store = keyStore();
+    const service = await verifiedAttestation(store.access, unexpectedDecode);
+    let playAttempts = 0;
+    const { deps, provider } = emailStartDeps({
+      attestation: service.attestation,
+      countAttestation: async () => {
+        playAttempts += 1;
+        return { allowed: false, retryAfterSeconds: 900 };
+      },
+    });
+    const challenge = await issueEmailChallenge(deps);
+    const device = await standInAppAttestDevice(service.ca, APP_ID);
+    const { clientDataHash } = await emailProofTarget(challenge.challenge);
+    const result = await call(
+      deps,
+      UTS_NATIVE_EMAIL_START_PATH,
+      emailStartBody(challenge, {
+        type: 'app_attest_key',
+        proof: await device.attest(clientDataHash),
+        key_id: device.keyId,
+      })
+    );
+    // Even with the Play Integrity network budget spent, the iOS proof spends no decode and
+    // the start goes through.
+    expect(result.status).toBe(200);
+    expect(playAttempts).toBe(0);
+    expect(provider.calls.filter(call => call.method === 'startEmail')).toHaveLength(1);
+  });
+
   it.each([
     ['late in the Pacific day', '2026-12-11T07:30:00Z', 1800],
     ['late in the UTC day', '2026-12-11T23:30:00Z', 30_600],

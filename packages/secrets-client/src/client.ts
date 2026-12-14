@@ -23,7 +23,18 @@ export type BundleAnswer = { result: BundleResult; httpStatus?: number };
  * A `PendingIdentityDenialError` keeps the bundle unservable for one backoff, then the client asks
  * again with whatever identity the source answers.
  */
-export type BundleTransport = (request: BundleRequest) => Promise<BundleResult | BundleAnswer>;
+export type BundleHooks = {
+  /**
+   * Called when the first verified `identity_rejected` for this attempt lands, before any retry:
+   * the client suspends the held bundle at once instead of serving it during invalidation/retry.
+   */
+  onIdentityRejected?: () => void;
+};
+
+export type BundleTransport = (
+  request: BundleRequest,
+  hooks?: BundleHooks
+) => Promise<BundleResult | BundleAnswer>;
 
 const CACHE_TTL_MS = BUNDLE_CACHE_SECONDS * 1000;
 const REVALIDATE_AFTER_MS = BUNDLE_REVALIDATE_AFTER_SECONDS * 1000;
@@ -75,7 +86,7 @@ type UnavailableResult = Extract<BundleResult, { status: 'unavailable' }>;
 type Outcome =
   | { kind: 'ok'; result: OkBundle }
   | { kind: 'not_modified'; result: NotModifiedResult }
-  | { kind: 'denied' }
+  | { kind: 'denied'; reason: Extract<BundleResult, { status: 'denied' }>['reason'] }
   | { kind: 'pending_denial'; error: SecretUnavailableError; retryAfterMs: number }
   | { kind: 'unavailable'; result: UnavailableResult; httpStatus?: number }
   | { kind: 'transport_error'; cause: unknown };
@@ -88,6 +99,8 @@ type CachedBundle = {
   fetchedAt: string;
   values: Record<string, string>;
   missing: ReadonlySet<string>;
+  /** True when the bundle's freshness came from `not_modified` rather than a fresh `ok`. */
+  confirmedByNotModified?: boolean;
 };
 
 /**
@@ -132,7 +145,7 @@ type Cache =
   | { phase: 'cold'; windowEndsAt: number; fetch: Running | BackingOff }
   | { phase: 'ready'; bundle: CachedBundle; fetch: Fetch }
   /** `retryAt`: a pending denial, unservable until then; absent: STS's final refusal. */
-  | { phase: 'denied'; error: SecretUnavailableError; retryAt?: number };
+  | { phase: 'denied'; error: SecretUnavailableError; retryAt?: number; pendingAttempt?: Attempt };
 
 /**
  * How often a read that waits for another request's attempt checks the shared cache. It cannot
@@ -162,6 +175,11 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
    * replaces it; a newer answer, even a success after an older attempt's denial, does.
    */
   let authoritativeAttemptId = 0;
+  /**
+   * An attempt whose verified identity refusal suspended the cache. Older attempts may not
+   * restore a bundle over it; this attempt itself may, when its retry succeeds.
+   */
+  let suspendedAttemptId = 0;
   let cache: Cache = { phase: 'empty' };
   /**
    * Attempts still awaiting an answer, including timed-out ones whose success can still land.
@@ -171,9 +189,43 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
   let inFlight = 0;
 
   function succeed(attempt: Attempt, bundle: CachedBundle): void {
-    if (attempt.id <= authoritativeAttemptId) return;
+    if (attempt.id < suspendedAttemptId) return;
+    if (attempt.id <= authoritativeAttemptId) {
+      // An older overlapping attempt landed after a newer one confirmed a different ETag
+      // (for example `not_modified` for the pre-rotation bundle). The newer answer is stale:
+      // dispute the held copy so the next read revalidates instead of serving it fresh.
+      if (
+        cache.phase === 'ready' &&
+        cache.bundle.confirmedByNotModified === true &&
+        cache.bundle.etag !== bundle.etag
+      ) {
+        cache = {
+          phase: 'ready',
+          bundle: { ...cache.bundle, receivedAt: Date.now() - CACHE_TTL_MS },
+          fetch: { state: 'idle' },
+        };
+      }
+      return;
+    }
     authoritativeAttemptId = attempt.id;
     cache = { phase: 'ready', bundle, fetch: { state: 'idle' } };
+  }
+
+  /** Suspends the held bundle the moment a verified identity refusal lands for `attempt`. */
+  function suspendForIdentityRejection(attempt: Attempt): void {
+    if (attempt.id < authoritativeAttemptId || attempt.id < suspendedAttemptId) return;
+    suspendedAttemptId = attempt.id;
+    if (cache.phase !== 'ready') return;
+    cache = {
+      phase: 'denied',
+      error: new SecretUnavailableError('unavailable', {
+        code: 'upstream_unavailable',
+        cause: new PendingIdentityDenialError(),
+      }),
+      retryAt: Date.now() + PENDING_DENIAL_RETRY_MS,
+      pendingAttempt: attempt,
+    };
+    for (const wake of waiters) wake();
   }
 
   function fail(
@@ -253,6 +305,7 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
           receivedAt: at,
           stale: outcome.result.stale,
           fetchedAt: outcome.result.fetchedAt,
+          confirmedByNotModified: true,
         });
         return;
       }
@@ -262,7 +315,18 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
         // newer than this denial still replaces it.
         if (attempt.id <= authoritativeAttemptId) return;
         authoritativeAttemptId = attempt.id;
-        cache = { phase: 'denied', error: new SecretUnavailableError('denied') };
+        cache =
+          outcome.reason === 'identity_rejected'
+            ? {
+                phase: 'denied',
+                error: new SecretUnavailableError('denied', {
+                  cause: new PendingIdentityDenialError(),
+                }),
+                // Bounded recovery: the refusal may lift when its source drops the token, so a
+                // warm isolate must retry instead of latching offline until restart.
+                retryAt: at + PENDING_DENIAL_RETRY_MS,
+              }
+            : { phase: 'denied', error: new SecretUnavailableError('denied') };
         return;
       case 'pending_denial':
         // The identity source never confirmed the refused token was dropped, so the refusal may
@@ -321,7 +385,9 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
     inFlight++;
     const own: Owned = {
       attempt,
-      settled: requestBundle(transport, attempt.base?.etag).then(outcome => {
+      settled: requestBundle(transport, attempt.base?.etag, () =>
+        suspendForIdentityRejection(attempt)
+      ).then(outcome => {
         inFlight--;
         own.pending = false;
         apply(attempt, outcome);
@@ -411,7 +477,19 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
     for (;;) {
       const at = Date.now();
       switch (cache.phase) {
-        case 'denied':
+        case 'denied': {
+          const pending = cache.pendingAttempt;
+          if (pending !== undefined) {
+            const own = owned.find(entry => entry.attempt === pending && entry.pending);
+            if (own !== undefined) {
+              const timesOutAt = pending.startedAt + ATTEMPT_TIMEOUT_MS;
+              if (at < timesOutAt) {
+                await waitFor(owned, timesOutAt, pollMs);
+                pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
+                continue;
+              }
+            }
+          }
           if (cache.retryAt !== undefined && at >= cache.retryAt) {
             // The backoff ended: the source may have dropped the refused token meanwhile. The
             // bundle was dropped with the denial, so this is a first load with a fresh identity.
@@ -423,6 +501,7 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
             continue;
           }
           throw cache.error;
+        }
         case 'empty':
           cache = {
             phase: 'cold',
@@ -485,19 +564,25 @@ export function createSecrets(transport: BundleTransport, options: SecretsOption
           if (!crossed && age < REVALIDATE_AFTER_MS) return bundle;
           const fetch = cache.fetch;
           switch (fetch.state) {
-            case 'idle':
-              cache = {
-                ...cache,
-                fetch: { state: 'running', attempt: start(at, owned), failure: null },
-              };
+            case 'idle': {
+              const attempt = start(at, owned);
+              if (cache.phase === 'ready') {
+                cache = { ...cache, fetch: { state: 'running', attempt, failure: null } };
+              } else if (!pastLimit && age < CACHE_TTL_MS) {
+                return bundle;
+              }
               continue;
-            case 'backing_off':
+            }
+            case 'backing_off': {
               if (at < fetch.failure.retryAt) return bundle;
-              cache = {
-                ...cache,
-                fetch: { state: 'running', attempt: start(at, owned), failure: fetch.failure },
-              };
+              const attempt = start(at, owned);
+              if (cache.phase === 'ready') {
+                cache = { ...cache, fetch: { state: 'running', attempt, failure: fetch.failure } };
+              } else if (!pastLimit && age < CACHE_TTL_MS) {
+                return bundle;
+              }
               continue;
+            }
             case 'running': {
               const timesOutAt = fetch.attempt.startedAt + ATTEMPT_TIMEOUT_MS;
               if (at >= timesOutAt) {
@@ -563,12 +648,13 @@ function toCachedBundle(result: OkBundle, receivedAt: number): CachedBundle {
 
 async function requestBundle(
   transport: BundleTransport,
-  ifNoneMatch: string | undefined
+  ifNoneMatch: string | undefined,
+  onIdentityRejected?: () => void
 ): Promise<Outcome> {
   const request: BundleRequest = ifNoneMatch === undefined ? {} : { ifNoneMatch };
   let raw: BundleResult | BundleAnswer;
   try {
-    raw = await transport(request);
+    raw = await transport(request, { onIdentityRejected });
   } catch (cause) {
     if (cause instanceof PendingIdentityDenialError) {
       return {
@@ -595,7 +681,7 @@ async function requestBundle(
     case 'not_modified':
       return { kind: 'not_modified', result };
     case 'denied':
-      return { kind: 'denied' };
+      return { kind: 'denied', reason: result.reason };
     case 'unavailable':
       return { kind: 'unavailable', result, httpStatus: answer.httpStatus };
   }

@@ -4,12 +4,12 @@ import {
   STS_FETCHED_AT_HEADER,
   STS_STALE_HEADER,
   StsTransportError,
-  bodyReadError,
   bundleResultHttpStatus,
   classifyHttpFailure,
   identityWithin,
   isDeadlineAbort,
   postStsWithIdentityRetry,
+  readBoundedJson,
   type BundleRequest,
   type IdentityTokenSource,
 } from '@kilocode/sts-contracts';
@@ -17,9 +17,14 @@ import {
   FIRST_LOAD_DEADLINE_MS,
   createSecrets,
   type BundleAnswer,
+  type BundleHooks,
   type BundleTransport,
 } from './client';
+
 import type { Secrets } from './types';
+
+/** A bundle answer is small JSON; past this it is a broken contract, never buffered whole. */
+export const BUNDLE_RESPONSE_MAX_BYTES = 4 * 1024 * 1024;
 
 /**
  * One HTTP request may outlive the attempt that sent it: a fill of an empty bundle object can
@@ -71,7 +76,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
   const fetchFn = options.fetch ?? fetch;
   const identity = options.getIdentityToken;
 
-  const transport: BundleTransport = async request => {
+  const transport: BundleTransport = async (request, hooks?: BundleHooks) => {
     const deadline = Date.now() + REQUEST_TIMEOUT_MS;
     const token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
     if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
@@ -85,7 +90,8 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
       identity,
       deadline,
       firstToken: token,
-      attempt: fresh => postBundle(fetchFn, url, request, fresh, deadline),
+      attempt: fresh =>
+        postBundle(fetchFn, url, request, fresh, deadline, hooks?.onIdentityRejected),
       classify: answer =>
         answer.result.status === 'denied' && answer.result.reason === 'identity_rejected'
           ? { kind: 'identity_rejected' }
@@ -98,6 +104,7 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
         return fresh;
       },
       secondRefusalPendingOnDrop: true,
+      onIdentityRejected: hooks?.onIdentityRejected,
     });
   };
   // Node and Vercel keep a promise alive across requests, so a waiting read wakes on the answer.
@@ -109,7 +116,8 @@ async function postBundle(
   url: string,
   request: BundleRequest,
   token: string,
-  deadline: number
+  deadline: number,
+  onIdentityRejected?: () => void
 ): Promise<BundleAnswer> {
   const headers: Record<string, string> = {
     Authorization: `Bearer ${token}`,
@@ -136,13 +144,20 @@ async function postBundle(
         { cause }
       );
     }
-    return await bundleResultFor(response);
+    return await bundleResultFor(response, onIdentityRejected);
   } finally {
     timeout.clear();
   }
 }
 
-async function bundleResultFor(response: Response): Promise<BundleAnswer> {
+function identityRejection(httpStatus: number): BundleAnswer {
+  return { result: { status: 'denied', reason: 'identity_rejected' }, httpStatus };
+}
+
+async function bundleResultFor(
+  response: Response,
+  onIdentityRejected?: () => void
+): Promise<BundleAnswer> {
   if (response.status === 304) {
     // A 304 has no body: its headers are synthesized into a result here, so this transport
     // validates that result once (a missing or invalid header fails it), and the client then
@@ -174,21 +189,31 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
     );
   }
 
-  // A contract answer explains itself; any other body is classified by the status it came with,
-  // so a 503 with a broken body stays an upstream failure instead of a contract breach.
+  if (response.status === 401) {
+    // Every 401 refuses the identity. Nothing in its body can change this classification.
+    void response.body?.cancel().catch(() => undefined);
+    return identityRejection(response.status);
+  }
+  const forbidden = response.status === 403;
+  // A 403 always stops serving the held bundle. Its body only distinguishes a contract
+  // authorization denial from an upstream refusal that must invalidate and retry the identity.
+  if (forbidden) onIdentityRejected?.();
   let body: unknown;
   try {
-    body = await response.json();
+    body = await readBoundedJson(response, BUNDLE_RESPONSE_MAX_BYTES, 'bundle');
   } catch (cause) {
-    throw bodyReadError(response, cause, 'bundle');
+    if (forbidden) return identityRejection(response.status);
+    throw cause;
   }
   const parsed = BundleResultSchema.safeParse(body);
   if (!parsed.success) {
+    if (forbidden) return identityRejection(response.status);
     throw classifyHttpFailure(response, 'STS answered a body that does not match the contract');
   }
   const result = parsed.data;
   const expected = bundleResultHttpStatus(result);
   if (expected !== response.status) {
+    if (forbidden) return identityRejection(response.status);
     throw classifyHttpFailure(
       response,
       `STS answered ${response.status} for a ${result.status} result`

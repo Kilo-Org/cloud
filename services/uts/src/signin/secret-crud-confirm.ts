@@ -34,6 +34,7 @@ import { readSameOriginJson } from './requests';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from './limits';
+import { requestNetwork } from './network';
 import type { BrowserSession } from './store';
 
 /**
@@ -187,6 +188,12 @@ export async function handleSecretCrudConfirmPage(
   if (ref === null) {
     return invalidLinkPage(deps);
   }
+  // One network window bounds these page reads before any session read reaches the store.
+  const networkRetryAfter = anonymousWriteRetryAfter(
+    requestNetwork(request).clientIp,
+    'secret_crud_confirm'
+  );
+  if (networkRetryAfter !== null) return rateLimitedPage(networkRetryAfter, null);
   let session: BrowserSession | null;
   try {
     session = await requestSession(request, deps);
@@ -241,6 +248,12 @@ export async function handleSecretCrudConfirmStart(
 ): Promise<Response> {
   const body = await readSameOriginJson(request, StartSchema, MAX_BODY_BYTES);
   if (body instanceof Response) return body;
+  // One network window bounds these starts before any session read reaches the store.
+  const networkLimited = anonymousWriteRefusal(
+    requestNetwork(request).clientIp,
+    'secret_crud_confirm'
+  );
+  if (networkLimited !== null) return networkLimited;
   let session: BrowserSession | null;
   try {
     session = await requestSession(request, deps);
@@ -318,6 +331,10 @@ export async function handleSecretCrudConfirmFinish(
   if (sessionTokenHash === null) return jsonResponse({ error: 'no_session' }, 401);
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
+  // The same per-network session-verify window the generic passkey verify applies, before
+  // any store statement runs.
+  const limited = anonymousWriteRefusal(requestNetwork(request).clientIp, 'passkey_session_verify');
+  if (limited !== null) return limited;
   try {
     const outcome = await deps.signIn(async store => {
       const pendingRead = await store.readSecretCrudConfirmation({

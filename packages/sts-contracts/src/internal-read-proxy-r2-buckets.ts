@@ -38,17 +38,27 @@ export const INTERNAL_READ_PROXY_R2_BUCKETS = {
     description: 'Kilo Pages assets',
     sensitivity: 'standard',
   },
-  'kilo-audit-archive': {
-    jurisdiction: 'eu',
-    description: 'Write-once audit archive (400-day retention)',
-    sensitivity: 'restricted',
-  },
-  'user-data-export': {
-    jurisdiction: 'default',
-    description: 'GDPR user exports',
-    sensitivity: 'restricted',
-  },
 } as const;
+
+/**
+ * Buckets reachable only through their owning services (export owner/expiry checks, audit-refusal
+ * policy), never through an ordinary IRP bucket grant. They stay out of
+ * `INTERNAL_READ_PROXY_R2_BUCKETS` so mint, request, result, and stored-token schemas all refuse
+ * them — including tokens minted before this exclusion. The IRP R2 client also denies these names
+ * at connect time as defense in depth if a caller bypasses schema parsing.
+ */
+export const INTERNAL_READ_PROXY_R2_RESTRICTED_BUCKETS = [
+  'kilo-audit-archive',
+  'user-data-export',
+] as const;
+export type InternalReadProxyR2RestrictedBucket =
+  (typeof INTERNAL_READ_PROXY_R2_RESTRICTED_BUCKETS)[number];
+
+export function isInternalReadProxyR2RestrictedBucket(
+  bucket: string
+): bucket is InternalReadProxyR2RestrictedBucket {
+  return (INTERNAL_READ_PROXY_R2_RESTRICTED_BUCKETS as readonly string[]).includes(bucket);
+}
 
 export type InternalReadProxyR2Bucket = keyof typeof INTERNAL_READ_PROXY_R2_BUCKETS;
 export const InternalReadProxyR2BucketSchema = z.enum(

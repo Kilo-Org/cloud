@@ -243,6 +243,14 @@ export async function verifyAppleJwtWithJwks(
   token: string,
   audience: string | string[]
 ): Promise<jwt.JwtPayload> {
+  if (
+    !audience ||
+    (Array.isArray(audience)
+      ? audience.length === 0 || audience.some(value => !value?.trim())
+      : !audience.trim())
+  ) {
+    throw new Error('Apple JWT verification requires an audience');
+  }
   const decoded = jwt.decode(token, { complete: true });
   if (!decoded || typeof decoded === 'string') {
     throw new AppleJwtClientError('Invalid JWT');

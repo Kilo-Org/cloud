@@ -65,12 +65,65 @@ describe('sql-sanitize catalog backing-function denylist', () => {
   it('still allows harmless formatting helpers and ordinary queries', () => {
     for (const sql of [
       'SELECT pg_typeof(1)',
-      "SELECT pg_size_pretty(pg_table_size('t'))",
+      'SELECT pg_size_pretty(1024)',
       'SELECT pg_column_size(payload) FROM t',
       'SELECT id, label FROM items WHERE id = $1 ORDER BY id',
+      // Identity-helper names as plain columns stay readable; only call form is rejected.
+      'SELECT version, current_database FROM items',
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(true);
     }
+  });
+
+  it('rejects relation/database size helpers and server identity metadata routines', () => {
+    for (const sql of [
+      "SELECT pg_size_pretty(pg_table_size('t'))",
+      "SELECT pg_relation_size('t')",
+      "SELECT pg_total_relation_size('t')",
+      "SELECT pg_indexes_size('t')",
+      "SELECT pg_database_size('db')",
+      'SELECT version()',
+      'SELECT current_database()',
+      'SELECT current_schema()',
+      'SELECT inet_server_addr(), inet_server_port()',
+      'SELECT inet_client_addr(), inet_client_port()',
+      'SELECT current_user',
+      'SELECT session_user',
+      'SELECT current_schema',
+      'SELECT current_schema()',
+      'SELECT user',
+      'SELECT user FROM t',
+    ]) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('allows ordinary columns named users, qualified t.user, and quoted "user"', () => {
+    for (const sql of ['SELECT users FROM t', 'SELECT t.user FROM t', 'SELECT "user" FROM t']) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(true);
+    }
+  });
+
+  it('makes audit previews shape-only: identifiers and literals never survive', () => {
+    expect(
+      redactSqlPreview(
+        'SELECT kilo_pat_secret_col, "weird name" FROM users WHERE email = $1 AND id = 42'
+      )
+    ).toBe('SELECT ?, ? FROM ? WHERE ? = $1 AND ? = ?');
+    const longPreview = redactSqlPreview(
+      `SELECT ${'some_column, '.repeat(200)}x FROM secret_table_name WHERE note = 'hidden'`
+    );
+    expect(longPreview).not.toContain('secret_table_name');
+    expect(longPreview).not.toContain('hidden');
+    expect(longPreview).toContain('[tables: 1]');
+    expect(longPreview.length).toBeLessThanOrEqual(512);
+  });
+
+  it('extracts relation counts from deeply nested FROMs without rescanning', () => {
+    const nested = `SELECT * FROM (${'SELECT * FROM (t0) UNION ALL '.repeat(50)}SELECT * FROM t_last)`;
+    const preview = redactSqlPreview(nested.repeat(4));
+    expect(preview).toContain('[tables:');
+    expect(preview).not.toContain('t_last');
   });
 
   it('rejects vertical-tab escape continuation smuggling, block comments in continuations, and pgsodium', () => {

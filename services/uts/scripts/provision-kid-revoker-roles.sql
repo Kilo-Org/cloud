@@ -12,8 +12,11 @@
 -- before granting anything when a reserved role carries a privileged attribute (or the capability
 -- role can log in), or when any membership touches one beyond the expected ones (the capability
 -- role granted to its two logins, each login granted to `uts_owner`, and the admin-only grant
--- PostgreSQL gives the operator that created a role). Each block runs with the catalog alone on
--- its search path, so no routine in a writable schema can stand in for a built-in.
+-- PostgreSQL gives the operator that created a role). On first activation (the capability role
+-- does not yet exist, so this script has never run) any pre-existing login is refused as
+-- unknown-provenance: adopting one could adopt a password and memberships its creator chose.
+-- Each block runs with the catalog alone on its search path, so no routine in a writable schema
+-- can stand in for a built-in.
 DO $kid_revoker_role$
 DECLARE
   login_suffix text;
@@ -54,6 +57,16 @@ BEGIN
   IF offending IS NOT NULL THEN
     RAISE EXCEPTION 'reserved role memberships outside the expected set: %', offending
       USING ERRCODE = '42501';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'uts_kid_revoker') THEN
+    SELECT pg_catalog.string_agg(r.rolname::text, ', ' ORDER BY r.rolname) INTO offending
+    FROM pg_catalog.pg_roles AS r
+    WHERE r.rolname IN ('uts_kid_revoker_a', 'uts_kid_revoker_b');
+    IF offending IS NOT NULL THEN
+      RAISE EXCEPTION
+        'pre-existing kid revoker login(s) % have unknown provenance; refusing first activation',
+        offending USING ERRCODE = '42501';
+    END IF;
   END IF;
   IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'uts_kid_revoker') THEN
     CREATE ROLE uts_kid_revoker NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;

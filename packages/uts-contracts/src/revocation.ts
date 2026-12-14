@@ -644,7 +644,8 @@ async function okResponse(
  * base64url beside the key set), so these leave headroom and still bound an isolate's memory.
  */
 const HEAD_BODY_LIMIT = 16 * 1024;
-const LIST_BODY_LIMIT = 16 * 1024 * 1024;
+export const UTS_FEED_LIST_BODY_LIMIT = 16 * 1024 * 1024;
+const LIST_BODY_LIMIT = UTS_FEED_LIST_BODY_LIMIT;
 
 /**
  * The feed and bootstrap ports over HTTPS on the feed Worker's origin, for Vercel and Fly

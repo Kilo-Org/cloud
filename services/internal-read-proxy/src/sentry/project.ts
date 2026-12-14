@@ -1,4 +1,4 @@
-import { SentryTagKeySchema } from '@kilocode/sts-contracts';
+import { isAllowedSentryProjectSlug, SentryTagKeySchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { redactCredentials, redactEmailAddresses, redactSensitive } from '../upstream';
 
@@ -23,24 +23,33 @@ const ALLOWED_TAG_KEYS: ReadonlyMap<string, SentryTagKey> = new Map(
 function secretValueEnd(text: string, start: number): number {
   const first = text[start];
   if (first === undefined) return start;
-  if (first === '[' || first === '"' || first === "'") {
+  if (first === '[' || first === '{' || first === '(' || first === '"' || first === "'") {
     let quote: string | undefined;
-    let depth = 0;
+    const closers: string[] = [];
     for (let cursor = start; cursor < text.length; cursor++) {
       const char = text[cursor];
       if (quote !== undefined) {
         if (char === '\r' || char === '\n') return cursor;
         if (char === '\\' && text[cursor + 1] !== '\r' && text[cursor + 1] !== '\n') cursor++;
         else if (char === quote) {
-          if (depth === 0) return cursor + 1;
+          if (closers.length === 0) return cursor + 1;
           quote = undefined;
         }
       } else if (char === '"' || char === "'") {
         quote = char;
-      } else if (char === '[') {
-        depth++;
-      } else if (char === ']') {
-        if (--depth === 0) return cursor + 1;
+      } else if (char === '[' || char === '{' || char === '(') {
+        closers.push(char === '[' ? ']' : char === '{' ? '}' : ')');
+      } else if (char === closers[closers.length - 1]) {
+        closers.pop();
+        if (closers.length === 0 && first !== '"' && first !== "'") {
+          // Consume a word tail glued to the bracketed value (`[secret]tail`): a placeholder
+          // prefix is not a redacted value.
+          let end = cursor + 1;
+          while (end < text.length && /[A-Za-z0-9_-]/.test(text[end])) end++;
+          return end;
+        }
+      } else if (char === '\r' || char === '\n') {
+        return cursor;
       }
     }
     return text.length;
@@ -88,10 +97,10 @@ function secretValueEnd(text: string, start: number): number {
 }
 
 const SECRET_KEY_NAMES =
-  '[a-z0-9_-]{0,32}(?:api_?key|access_?token|refresh_?token|client_?secret|private_?key|auth_?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token)';
+  '[a-z0-9_-]{0,32}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token)[a-z0-9_-]{0,32}';
 
 const SECRET_KEY_RE = new RegExp(
-  `([\\[(]\\s*)?(?:(["'])(${SECRET_KEY_NAMES})\\2|\\b(${SECRET_KEY_NAMES})\\b)\\s*([:,=])\\s*`,
+  `([\\[(]\\s*)?(?:(\\\\?["'])(${SECRET_KEY_NAMES})\\2|\\b(${SECRET_KEY_NAMES})\\b)\\s*([:,=])\\s*`,
   'gi'
 );
 
@@ -115,9 +124,11 @@ function redactQuotedSecrets(text: string): string {
     if (pair && (listPrefix === undefined || !isQuotedKey)) continue;
     if (!isQuotedKey && sep === ',') continue;
     const valueStart = key.lastIndex;
-    if (text.slice(valueStart, valueStart + 8) === '[secret]') continue;
     const valueEnd = secretValueEnd(text, valueStart);
     if (valueEnd === valueStart) continue;
+    // Keep an already-redacted standalone `[secret]` header (`Authorization: [secret]`) intact,
+    // while still consuming any placeholder-prefixed tail (`[secret]tail`) whole.
+    if (valueEnd === valueStart + 8 && text.slice(valueStart, valueEnd) === '[secret]') continue;
     const openList = listPrefix?.trimStart().startsWith('(') ? '(' : '[';
     (chunks ??= []).push(
       text.slice(copiedUntil, match.index),
@@ -237,24 +248,39 @@ export function createSentryProjections() {
     });
 
   // Raw-scope filter for `issues.list`: runs on the unredacted element, before projection.
-  const issueProjectFilter = (project: string | undefined) =>
-    project === undefined
-      ? undefined
-      : (issue: unknown): boolean =>
-          issue !== null &&
-          typeof issue === 'object' &&
-          'project' in issue &&
-          issue.project !== null &&
-          typeof issue.project === 'object' &&
-          'slug' in issue.project &&
-          issue.project.slug === project;
+  // The resolved issue's own project slug must be server-allowlisted even when the caller
+  // named no project (org-wide list), and must equal the caller's slug when one was named.
+  const issueProjectFilter =
+    (project: string | undefined) =>
+    (issue: unknown): boolean =>
+      issue !== null &&
+      typeof issue === 'object' &&
+      'project' in issue &&
+      issue.project !== null &&
+      typeof issue.project === 'object' &&
+      'slug' in issue.project &&
+      typeof issue.project.slug === 'string' &&
+      isAllowedSentryProjectSlug(issue.project.slug) &&
+      (project === undefined || issue.project.slug === project);
 
   const buildRelease = () =>
-    z.object({
-      version: ReleaseVersionText,
-      dateCreated: OptionalText,
-      lastCommit: z.object({ id: Text }).nullish().catch(undefined),
-    });
+    z
+      .object({
+        version: ReleaseVersionText,
+        dateCreated: OptionalText,
+        lastCommit: z.object({ id: Text }).nullish().catch(undefined),
+        // Raw upstream release scope, checked then stripped: a release is visible only when
+        // at least one of its projects is server-allowlisted. Missing scope fails closed.
+        projects: z
+          .array(z.object({ slug: z.string() }))
+          .optional()
+          .catch(undefined),
+      })
+      .superRefine((release, ctx) => {
+        if (release.projects?.some(project => isAllowedSentryProjectSlug(project.slug))) return;
+        ctx.addIssue({ code: 'custom', message: 'release project scope is not allowed' });
+      })
+      .transform(({ projects: _projects, ...release }) => release);
 
   const buildEvent = () => {
     const Frame = z.object({

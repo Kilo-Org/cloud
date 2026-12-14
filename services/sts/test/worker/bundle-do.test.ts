@@ -21,7 +21,7 @@ import {
 } from '../../src/types';
 import { installManager, secret, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -82,7 +82,13 @@ async function workloadBundle(
 }
 
 async function read(stub: DurableObjectStub<BundleDO>, ifNoneMatch?: string) {
-  return await stub.getBundle('o11y', 'development', ifNoneMatch ? { ifNoneMatch } : {});
+  return await stub.getBundle(
+    'o11y',
+    'development',
+    ifNoneMatch ? { ifNoneMatch } : {},
+    null,
+    workerBindingDigest
+  );
 }
 
 let seedGeneration = 0;
@@ -125,7 +131,9 @@ environmentGrants:
         EXACT: { ...fixture, source: 'own', sharedTarget: 'CANONICAL' },
       };
       expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
-      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
         status: 'ok',
         secrets: { EXACT: { value: 'fixture', version: 1 } },
         missing: ['PLAIN', 'SHARED', 'WRONG_TARGET'],
@@ -173,7 +181,13 @@ environmentGrants:
         .one().etag;
       // The policy file never changed, yet the version bump forces projection: an old etag is
       // never a 304, and the cached /shared row for an aliased name never serves.
-      const served = await object.getBundle('o11y', 'development', { ifNoneMatch: storedEtag });
+      const served = await object.getBundle(
+        'o11y',
+        'development',
+        { ifNoneMatch: storedEtag },
+        null,
+        workerBindingDigest
+      );
       expect(served).toMatchObject({
         status: 'ok',
         secrets: {
@@ -239,7 +253,9 @@ environmentGrants:
       expect(await object.putBundleV2({ ...bundle, generation: 1 })).toMatchObject({
         status: 'stored',
       });
-      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
         status: 'ok',
         secrets: { O11Y_CF_AE_API_TOKEN: { value: 'canonical-fixture', version: 2 } },
         missing: [],
@@ -255,7 +271,9 @@ environmentGrants:
       runId: '9001',
       runAttempt: '2',
     };
-    expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({ status: 'ok' });
+    expect(await stub.getBundle('o11y', 'development', {}, run, workerBindingDigest)).toMatchObject(
+      { status: 'ok' }
+    );
     const attributes = JSON.parse((await auditRows(stub)).latest ?? '{}').data.attributes;
     expect(attributes).toMatchObject(run);
   });
@@ -269,7 +287,9 @@ environmentGrants:
       { jobWorkflowRef: 'x'.repeat(600), runId: '9001' },
       { jobWorkflowRef: workflow, runId: '9001', token: 'eyJ.secret' },
     ]) {
-      expect(await stub.getBundle('o11y', 'development', {}, run)).toMatchObject({
+      expect(
+        await stub.getBundle('o11y', 'development', {}, run, workerBindingDigest)
+      ).toMatchObject({
         status: 'unavailable',
         reason: 'internal',
       });
@@ -503,7 +523,9 @@ environmentGrants:
         status: 'superseded',
       });
       expect(state.storage.kv.get('bundle-generation')).toBe(3);
-      expect(await object.getBundle('o11y', 'development', {})).toMatchObject({
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
         status: 'ok',
         fetchedAt: newer.fetchedAt,
         stale: false,
@@ -620,7 +642,13 @@ sharedFolder: /workloads/kwf
           sealed.ciphertext
         );
         const object = new GroupProjectionBundleDO(state, env);
-        const served = await object.getBundle('kwf-janitor', 'development', {});
+        const served = await object.getBundle(
+          'kwf-janitor',
+          'development',
+          {},
+          null,
+          workerBindingDigest
+        );
         if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
         // Projection drops both group rows to missing and keeps the shared one.
         expect(served.secrets).toEqual({
@@ -673,9 +701,15 @@ sharedFolder: /workloads/kwf
         .exec<{ etag: string }>('SELECT etag FROM bundle')
         .one().etag;
       // The opt-in serves the legacy warm row (projected), never as a 304 of the old ETag.
-      const warm = await object.getBundle('kwf-janitor', 'development', {
-        ifNoneMatch: storedEtag,
-      });
+      const warm = await object.getBundle(
+        'kwf-janitor',
+        'development',
+        {
+          ifNoneMatch: storedEtag,
+        },
+        null,
+        workerBindingDigest
+      );
       if (warm.status !== 'ok') throw new Error(`expected ok, got ${warm.status}`);
       expect(warm.secrets.GROUP_SECRET?.value).toBe('shared-value');
       expect(warm.etag).not.toBe(storedEtag);
@@ -694,9 +728,15 @@ sharedFolder: /workloads/kwf
       });
       // The same-generation rebuild replaces the legacy row.
       expect(await object.putBundleV2(grouped)).toMatchObject({ status: 'stored' });
-      const served = await object.getBundle('kwf-janitor', 'development', {
-        ifNoneMatch: warm.etag,
-      });
+      const served = await object.getBundle(
+        'kwf-janitor',
+        'development',
+        {
+          ifNoneMatch: warm.etag,
+        },
+        null,
+        workerBindingDigest
+      );
       if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
       expect(served.secrets.GROUP_SECRET?.value).toBe('group-value');
       expect(served.etag).not.toBe(warm.etag);
@@ -774,9 +814,15 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
         .exec<{ etag: string }>('SELECT etag FROM bundle')
         .one().etag;
       const plain = new PlainBundleDO(state, env);
-      const served = await plain.getBundle('kwf-janitor', 'development', {
-        ifNoneMatch: storedEtag,
-      });
+      const served = await plain.getBundle(
+        'kwf-janitor',
+        'development',
+        {
+          ifNoneMatch: storedEtag,
+        },
+        null,
+        workerBindingDigest
+      );
       expect(served).toMatchObject({
         status: 'unavailable',
         reason: 'manager_unreachable_no_copy',
@@ -926,7 +972,9 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
     await runInDurableObject(stub, async (_instance, state) => {
       const stale = new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
       // A fresh instance has never been stamped: its first read checks once.
-      expect((await stale.getBundle('o11y', 'development', {})).status).toBe('ok');
+      expect(
+        (await stale.getBundle('o11y', 'development', {}, null, workerBindingDigest)).status
+      ).toBe('ok');
       expect(ensureStartedCalls).toBe(1);
       const fence = state.storage.kv.get<number>('bundle-generation') ?? 0;
       expect(
@@ -940,13 +988,18 @@ ${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
         })
       ).toEqual({ status: 'ok' });
       // The touch stamped the check: the next read makes no refresher RPC.
-      expect((await stale.getBundle('o11y', 'development', {})).status).toBe('ok');
+      expect(
+        (await stale.getBundle('o11y', 'development', {}, null, workerBindingDigest)).status
+      ).toBe('ok');
       expect(ensureStartedCalls).toBe(1);
       const pushedInstance = new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
       expect(await pushedInstance.putBundleV2({ ...bundle, generation: fence + 2 })).toMatchObject({
         status: 'stored',
       });
-      expect((await pushedInstance.getBundle('o11y', 'development', {})).status).toBe('ok');
+      expect(
+        (await pushedInstance.getBundle('o11y', 'development', {}, null, workerBindingDigest))
+          .status
+      ).toBe('ok');
       expect(ensureStartedCalls).toBe(1);
     });
   });
@@ -1127,7 +1180,9 @@ describe('empty bundle objects', () => {
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
           'development',
-          {}
+          {},
+          null,
+          workerBindingDigest
         )
       );
       expect(first).toEqual({
@@ -1151,7 +1206,9 @@ describe('empty bundle objects', () => {
           new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
             'o11y',
             'development',
-            {}
+            {},
+            null,
+            workerBindingDigest
           )
         )
       ).toMatchObject({
@@ -1212,7 +1269,9 @@ describe('empty bundle objects', () => {
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
           'development',
-          {}
+          {},
+          null,
+          workerBindingDigest
         )
       )
     ).toEqual({
@@ -1236,7 +1295,9 @@ describe('empty bundle objects', () => {
         new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace }).getBundle(
           'o11y',
           'development',
-          {}
+          {},
+          null,
+          workerBindingDigest
         )
       )
     ).toMatchObject({
@@ -1294,7 +1355,9 @@ describe('empty bundle objects', () => {
         },
       });
       const bundle = new BundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
-      expect(await bundle.getBundle('o11y', 'development', {})).toMatchObject({
+      expect(
+        await bundle.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({
         status: 'ok',
         fetchedAt: snapshot.fetchedAt,
         secrets: { O11Y_CF_AE_API_TOKEN: { value: row.value, version: row.version } },
@@ -1320,7 +1383,9 @@ describe('empty bundle objects', () => {
     const auditRelay = getBundleStub(env, config, 'audit-relay');
     const reads = [
       ...Array.from({ length: 4 }, () => read(o11y)),
-      ...Array.from({ length: 2 }, () => auditRelay.getBundle('audit-relay', 'development', {})),
+      ...Array.from({ length: 2 }, () =>
+        auditRelay.getBundle('audit-relay', 'development', {}, null, workerBindingDigest)
+      ),
     ];
     const results = await Promise.all(reads);
 
@@ -1394,7 +1459,13 @@ secrets: []
         })
       ).toMatchObject({ status: 'stored' });
 
-      const refreshed = await bundle.getBundle('o11y', 'development', {});
+      const refreshed = await bundle.getBundle(
+        'o11y',
+        'development',
+        {},
+        null,
+        workerBindingDigest
+      );
       expect(refreshed).toMatchObject({
         status: 'ok',
         stale: false,
@@ -1491,7 +1562,9 @@ describe('bundle audit relay', () => {
         return originalPut(key, value);
       });
       try {
-        expect(await instance.getBundle('o11y', 'development', {})).toMatchObject({
+        expect(
+          await instance.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+        ).toMatchObject({
           status: 'unavailable',
           reason: 'audit_write_failed',
         });

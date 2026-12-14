@@ -354,9 +354,12 @@ async function handlerInner(
  * these itself whenever the response did not already; body and status never change.
  */
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
-  const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
+  if (action === 'session' && nextauth.length !== 1) {
+    return new Response(null, { status: 404 });
+  }
+  const cookie = request.headers.get('cookie');
   let authorityRead: Promise<BrowserAuthorityRead> | undefined;
   const browserAuthority = () =>
     (authorityRead ??= readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://')));

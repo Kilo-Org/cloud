@@ -544,7 +544,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       scopeRegistry: config.uts.scopeRegistry,
       feed: trust.feed,
       bootstrap: trust.bootstrap,
-      pats: config.uts.pat === undefined ? null : createPatResolver(config.uts.pat),
+      pats:
+        config.uts.pat === undefined
+          ? null
+          : createPatResolver({
+              ...config.uts.pat,
+              issuer: config.uts.issuer,
+              environment,
+            }),
       botKeys:
         config.uts.botKeys === undefined
           ? null

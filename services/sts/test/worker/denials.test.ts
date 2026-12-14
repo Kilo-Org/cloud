@@ -23,8 +23,8 @@ const now = (): string => utcMinute(Date.now());
 function githubDenial(ref: string): Denial {
   return {
     channel: 'http',
-    reason: 'unknown_workload',
-    actor: 'github:999',
+    reason: 'identity_rejected',
+    actor: 'ci-configured',
     claims: { provider: 'github', repository_id: '999', ref, event_name: 'push' },
   };
 }
@@ -111,7 +111,7 @@ describe('denial stream', () => {
     expect(written.every(event => event.data.outcome === 'denied')).toBe(true);
     const github = written.find(event => event.data.attributes.channel === 'http');
     expect(github?.data.attributes).toMatchObject({
-      reason: 'unknown_workload',
+      reason: 'identity_rejected',
       count: 3,
       windowStart: '2020-01-01T00:00:00.000Z',
       overflow: false,
@@ -134,6 +134,16 @@ describe('denial stream', () => {
     for (let index = 0; index < MAX_DISTINCT_PER_MINUTE + 5; index += 1) {
       await stub.record([
         {
+          denial: { ...githubDenial(`unknown-${index}`), reason: 'unknown_workload' },
+          count: 1,
+          overflow: false,
+          minute,
+        },
+      ]);
+    }
+    for (let index = 0; index < MAX_DISTINCT_PER_MINUTE + 5; index += 1) {
+      await stub.record([
+        {
           denial: githubDenial(`refs/heads/branch-${index}`),
           count: 1,
           overflow: false,
@@ -145,10 +155,18 @@ describe('denial stream', () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
 
     const written = await events();
-    expect(written).toHaveLength(MAX_DISTINCT_PER_MINUTE + 1);
+    expect(written).toHaveLength(MAX_DISTINCT_PER_MINUTE + 2);
     const overflow = written.filter(event => event.data.attributes.overflow === true);
-    expect(overflow).toHaveLength(1);
-    expect(overflow[0].data.attributes).toMatchObject({ count: 5, claims: [] });
+    expect(overflow.map(event => event.data.attributes)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ reason: 'identity_rejected', count: 5, claims: [] }),
+        expect.objectContaining({
+          reason: 'unknown_workload',
+          count: MAX_DISTINCT_PER_MINUTE + 5,
+          claims: [],
+        }),
+      ])
+    );
   });
 
   it('writes one alarm budget of closed windows and keeps the rest for the next alarm', async () => {

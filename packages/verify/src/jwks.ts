@@ -1,6 +1,7 @@
 import { Ed25519PublicJwkSchema, JWKS_PATH } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import {
+  WaiterGate,
   abandoned,
   backoffMs,
   liveness,
@@ -60,7 +61,13 @@ export const KEY_SET_OLDEST_READ_AT_HEADER = 'kilo-key-set-oldest-read-at';
 export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = 'kilo-key-set-incomplete-signers';
 
 /**
- * The `kid` prefix of every UTS token-signing key. UTS must publish its token keys under it; a
+ * An HTTP key-set body past this many decoded bytes is refused before JSON parsing, and a key
+ * set past this many entries is refused before any key is classified or imported.
+ */
+export const JWKS_MAX_BODY_BYTES = 1024 * 1024;
+export const JWKS_MAX_KEYS = 1024;
+
+/** The `kid` prefix of every UTS token-signing key. UTS must publish its token keys under it; a
  * UTS token under any other `kid` is refused before any key-set fetch.
  */
 export const UTS_TOKEN_KID_PREFIX = 'uts-token-';
@@ -182,7 +189,7 @@ function fetchJwksSource(url: string, fetcher: FetchLike): JwksSource {
       await response.body?.cancel();
       throw new Error(`key set answered HTTP ${response.status}`);
     }
-    const body: unknown = await response.json();
+    const body: unknown = await readBoundedJwksJson(response);
     const age = headerSeconds(response.headers, 'age');
     const oldestReadAtSeconds = headerSeconds(response.headers, KEY_SET_OLDEST_READ_AT_HEADER);
     let oldestAge = headerSeconds(response.headers, KEY_SET_OLDEST_AGE_HEADER);
@@ -203,6 +210,47 @@ function fetchJwksSource(url: string, fetcher: FetchLike): JwksSource {
       incompleteSigners: headerSigners(response.headers),
     };
   };
+}
+
+/** Streams a key-set body under `JWKS_MAX_BODY_BYTES`, cancelling the reader past the bound. */
+async function readBoundedJwksJson(response: Response): Promise<unknown> {
+  if (response.body === null) throw new SyntaxError('key set body is empty');
+  const reader = response.body.getReader();
+  const slabs: { bytes: Uint8Array<ArrayBuffer>; used: number }[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      size += value.byteLength;
+      if (size > JWKS_MAX_BODY_BYTES) throw new Error('key set body exceeds the byte bound');
+      let offset = 0;
+      while (offset < value.byteLength) {
+        let slab = slabs[slabs.length - 1];
+        if (slab === undefined || slab.used === slab.bytes.byteLength) {
+          slab = { bytes: new Uint8Array(Math.min(64 * 1024, JWKS_MAX_BODY_BYTES)), used: 0 };
+          slabs.push(slab);
+        }
+        const count = Math.min(slab.bytes.byteLength - slab.used, value.byteLength - offset);
+        slab.bytes.set(value.subarray(offset, offset + count), slab.used);
+        slab.used += count;
+        offset += count;
+      }
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const slab of slabs) {
+    bytes.set(slab.bytes.subarray(0, slab.used), offset);
+    offset += slab.used;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
 }
 
 /** An HTTP delta-seconds header (RFC 9111): null when absent; any other form fails the fetch. */
@@ -268,6 +316,9 @@ export async function importKeySet(
   reuse?: KeyReuse
 ): Promise<ImportedKeys> {
   const document = JwksDocumentSchema.parse(body);
+  if (document.keys.length > JWKS_MAX_KEYS) {
+    throw new Error(`key set lists ${document.keys.length} keys, over the ${JWKS_MAX_KEYS} bound`);
+  }
   const classified: { namespace: string; kid: string; x: string }[] = [];
   const seen = new Set<string>();
   for (const entry of document.keys) {
@@ -388,6 +439,8 @@ function jittered(ms: number): number {
  * `flight.ts`); concurrent refreshes merge into one fetch.
  */
 export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetCache {
+  /** Bounds requests polling another request's fetch; excess answers retryable unavailability. */
+  const waiters = new WaiterGate();
   let set: KeySet | null = null;
   let refresh: Refresh = { state: 'idle' };
   /**
@@ -582,6 +635,17 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
 
   /** `kid` null: the caller needs a usable set, not a token key (the feed path). */
   async function lookup(kid: string | null, scope: CallScope): Promise<KeyLookup | KeySetReady> {
+    try {
+      return await lookupLoop(kid, scope);
+    } finally {
+      waiters.release(scope);
+    }
+  }
+
+  async function lookupLoop(
+    kid: string | null,
+    scope: CallScope
+  ): Promise<KeyLookup | KeySetReady> {
     /** The refresh this lookup started or joined. */
     let refreshFor: number | null = null;
     for (;;) {
@@ -614,6 +678,9 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
           const until =
             attempt.startedAt + (held === undefined ? JWKS_FETCH_TIMEOUT_MS : JWKS_STALE_WAIT_MS);
           if (held !== undefined && now >= until) return held;
+          if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+            return unavailable(now);
+          }
           await sleep(scope, until);
           continue;
         }
@@ -634,6 +701,9 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       // keeps answering the retryable failure through its cooldown instead.
       if (attempt !== null) {
         refreshFor ??= attempt.id;
+        if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+          return unavailable(now);
+        }
         await sleep(scope, attempt.startedAt + JWKS_FETCH_TIMEOUT_MS);
         continue;
       }

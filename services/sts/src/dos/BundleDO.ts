@@ -51,6 +51,7 @@ import { policyIndex } from '../policy';
 import {
   groupedBundlePolicyHashPrefix,
   hasBundlePolicyPrefix,
+  policyIdentityDigest,
   taggedGroupBundlePolicyHash,
   type PolicyIndex,
 } from '../policy/load';
@@ -335,7 +336,8 @@ export class BundleDO extends DurableObject<Env> {
     workload: string,
     environment: string,
     request: BundleRequest,
-    run: GithubRun | null = null
+    run: GithubRun | null = null,
+    identityDigest?: string
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
@@ -374,6 +376,13 @@ export class BundleDO extends DurableObject<Env> {
       return {
         status: 'denied',
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
+      };
+    }
+    if (identityDigest !== undefined && identityDigest !== (await policyIdentityDigest(policy))) {
+      return {
+        status: 'unavailable',
+        reason: 'internal',
+        retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
     }
     this.#checkRefresher();

@@ -121,6 +121,40 @@ export function resolveSecretCrudCredentials(
   );
 }
 
+/** A secret-CRUD answer is small JSON; past this bound the peer is broken, never buffered whole. */
+const SECRET_CRUD_MAX_RESPONSE_BYTES = 256 * 1024;
+
+async function readBoundedCrudJson(response: Response): Promise<unknown> {
+  if (response.body === null) throw new SyntaxError('empty body');
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      size += value.byteLength;
+      if (size > SECRET_CRUD_MAX_RESPONSE_BYTES) {
+        throw new Error('secret-CRUD response over bound');
+      }
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+}
+
 export async function callStsSecretCrud(
   path: SecretCrudPath,
   body: Record<string, unknown>,
@@ -163,7 +197,9 @@ export async function callStsSecretCrud(
     void response.body?.cancel().catch(() => undefined);
     throw unavailable();
   }
-  const parsed = SecretCrudResultSchema.safeParse(await response.json().catch(() => null));
+  const parsed = SecretCrudResultSchema.safeParse(
+    await readBoundedCrudJson(response).catch(() => null)
+  );
   if (!parsed.success) throw unavailable();
   if (parsed.data.status !== 'ok') throw new StsSecretCrudError(parsed.data);
   return parsed.data;

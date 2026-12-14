@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import * as z from 'zod';
 import {
   SECRET_CHANGE_REASON_CODES,
@@ -38,6 +38,8 @@ import {
   scrubbedReauthUrl,
 } from '@/components/admin/step-up/StepUpSignInAgainButton';
 import { UtsStepUpButton } from '@/components/admin/step-up/UtsStepUpButton';
+import { useBrowserViewer, useUtsBrowserStatus } from '@/components/auth/UtsSessionProvider';
+import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 type EnvTab = 'dev' | 'production';
 
 const VALIDATE_NON_RETRYABLE_CODES = [
@@ -420,6 +422,8 @@ function DevTab({
   onReauthRequired: () => void;
 }) {
   const trpc = useTRPC();
+  const { status, kiloUserId } = useBrowserViewer();
+  const utsViewerAttempt = useUtsBrowserStatus()?.viewerAttempt;
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [value, setValue] = useState('');
@@ -428,6 +432,7 @@ function DevTab({
     null
   );
   const revealAttemptRef = useRef(0);
+  const exportLifetimeRef = useRef(0);
   const pendingRevealRef = useRef<{ folder: string; key: string } | null>(null);
   const clearRevealFor = (folderName: string, keyName: string) => {
     if (
@@ -482,7 +487,7 @@ function DevTab({
       },
     })
   );
-  const read = useMutation(trpc.admin.secrets.devRead.mutationOptions());
+  const read = useMutation(trpc.admin.secrets.devRead.mutationOptions({ gcTime: 1_000 }));
   const revealSecret = (folderName: string, keyName: string) => {
     const attempt = revealAttemptRef.current + 1;
     revealAttemptRef.current = attempt;
@@ -518,56 +523,95 @@ function DevTab({
   const overExportFolderLimit = folders.length > MAX_DEV_EXPORT_FOLDERS;
 
   const exportSecrets = useMutation(
-    trpc.admin.secrets.devExport.mutationOptions({
-      onSuccess: (data, variables) => {
-        const currentFolders = foldersRef.current;
-        if (
-          variables.folders.length !== currentFolders.length ||
-          variables.folders.some((folderName, idx) => currentFolders[idx] !== folderName)
-        ) {
-          setExportNotice({
-            kind: 'warning',
-            text: 'Dev folders changed while exporting — click Download .env.local again.',
-          });
-          return;
-        }
-        const result = buildDotenvExport(data.folders, '/workloads/web');
-        const warnings: string[] = [];
-        if (result.conflicts.length > 0) {
-          warnings.push(
-            `Conflicting values were omitted: ${result.conflicts.map(c => c.key).join(', ')}.`
-          );
-        }
-        if (result.skipped.length > 0) {
-          warnings.push(`Unrepresentable values were skipped: ${result.skipped.join(', ')}.`);
-        }
-        if (result.count === 0) {
-          setExportNotice(
-            warnings.length > 0
-              ? { kind: 'warning', text: `No dev secrets exported. ${warnings.join(' ')}` }
-              : { kind: 'empty', text: 'No dev secrets to download.' }
-          );
-          return;
-        }
-        const blob = new Blob([`${result.text}\n`], { type: 'text/plain;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        try {
-          const anchor = document.createElement('a');
-          anchor.href = url;
-          anchor.download = '.env.local';
-          anchor.click();
-        } finally {
-          URL.revokeObjectURL(url);
-        }
-        setExportNotice(warnings.length > 0 ? { kind: 'warning', text: warnings.join(' ') } : null);
-        toast.success('Downloaded .env.local');
-      },
-      onError: error => {
-        if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(formatSecretCrudRefusal(errorMessage(error), '', 'export'));
-      },
-    })
+    trpc.admin.secrets.devExport.mutationOptions({ gcTime: 1_000 })
   );
+  const resetRead = read.reset;
+  const resetExport = exportSecrets.reset;
+  useLayoutEffect(() => {
+    const retire = () => {
+      revealAttemptRef.current += 1;
+      exportLifetimeRef.current += 1;
+      pendingRevealRef.current = null;
+      setRevealed(null);
+      setExportNotice(null);
+      resetRead();
+      resetExport();
+    };
+    retire();
+    const onStorage = (event: StorageEvent) => {
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      retire();
+      window.location.reload();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => {
+      revealAttemptRef.current += 1;
+      exportLifetimeRef.current += 1;
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [status, kiloUserId, utsViewerAttempt, resetRead, resetExport]);
+
+  const downloadSecrets = () => {
+    if (folders.length === 0 || overExportFolderLimit) return;
+    const lifetime = exportLifetimeRef.current;
+    setExportNotice(null);
+    exportSecrets.mutate(
+      { folders },
+      {
+        onSuccess: (data, variables) => {
+          if (exportLifetimeRef.current !== lifetime) return;
+          const currentFolders = foldersRef.current;
+          if (
+            variables.folders.length !== currentFolders.length ||
+            variables.folders.some((folderName, idx) => currentFolders[idx] !== folderName)
+          ) {
+            setExportNotice({
+              kind: 'warning',
+              text: 'Dev folders changed while exporting — click Download .env.local again.',
+            });
+            return;
+          }
+          const result = buildDotenvExport(data.folders, '/workloads/web');
+          const warnings: string[] = [];
+          if (result.conflicts.length > 0) {
+            warnings.push(
+              `Conflicting values were omitted: ${result.conflicts.map(c => c.key).join(', ')}.`
+            );
+          }
+          if (result.skipped.length > 0) {
+            warnings.push(`Unrepresentable secrets were skipped: ${result.skipped.join(', ')}.`);
+          }
+          if (result.count === 0) {
+            setExportNotice(
+              warnings.length > 0
+                ? { kind: 'warning', text: `No dev secrets exported. ${warnings.join(' ')}` }
+                : { kind: 'empty', text: 'No dev secrets to download.' }
+            );
+            return;
+          }
+          const blob = new Blob([`${result.text}\n`], { type: 'text/plain;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          try {
+            const anchor = document.createElement('a');
+            anchor.href = url;
+            anchor.download = '.env.local';
+            anchor.click();
+          } finally {
+            URL.revokeObjectURL(url);
+          }
+          setExportNotice(
+            warnings.length > 0 ? { kind: 'warning', text: warnings.join(' ') } : null
+          );
+          toast.success('Downloaded .env.local');
+        },
+        onError: error => {
+          if (exportLifetimeRef.current !== lifetime) return;
+          if (isStepUpRequired(error)) onReauthRequired();
+          toast.error(formatSecretCrudRefusal(errorMessage(error), '', 'export'));
+        },
+      }
+    );
+  };
   return (
     <div className="flex flex-col gap-4">
       <form
@@ -718,12 +762,7 @@ function DevTab({
             <Button
               type="button"
               disabled={folders.length === 0 || overExportFolderLimit || exportSecrets.isPending}
-              onClick={() => {
-                if (folders.length > 0 && !overExportFolderLimit) {
-                  setExportNotice(null);
-                  exportSecrets.mutate({ folders });
-                }
-              }}
+              onClick={downloadSecrets}
             >
               {exportSecrets.isPending ? 'Downloading…' : 'Download .env.local'}
             </Button>

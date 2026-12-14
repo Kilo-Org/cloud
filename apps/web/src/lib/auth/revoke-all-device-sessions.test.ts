@@ -10,10 +10,23 @@ import {
 import { rotateRefreshToken } from './device-sessions';
 import {
   SECRET_ROTATION_REVOKED_REASON,
+  closeSecretRotationRevokedDeviceSessions,
   countLiveDeviceSessions,
   countSecretRotationRevokedSessions,
   revokeAllLiveDeviceSessions,
 } from './revoke-all-device-sessions';
+
+jest.mock('./device-session-realtime', () => ({
+  ...jest.requireActual('./device-session-realtime'),
+  closeDeviceSessionRealtimeConnections: jest.fn(),
+  scheduleDeviceSessionRealtimeClose: jest.fn().mockResolvedValue(undefined),
+}));
+import {
+  closeDeviceSessionRealtimeConnections,
+  emptyUnconfirmedDeviceClosures,
+} from './device-session-realtime';
+
+const mockCloseRealtime = jest.mocked(closeDeviceSessionRealtimeConnections);
 
 const suffix = Date.now();
 const userIds = [`test-revoke-all-a-${suffix}`, `test-revoke-all-b-${suffix}`];
@@ -65,6 +78,8 @@ describe('revokeAllLiveDeviceSessions', () => {
   let fixture: Fixture;
 
   beforeEach(async () => {
+    jest.clearAllMocks();
+    mockCloseRealtime.mockReset().mockResolvedValue(emptyUnconfirmedDeviceClosures());
     resetDeviceSessionCacheForTest();
     await db.insert(kilocode_users).values(
       userIds.map(id => ({
@@ -124,7 +139,11 @@ describe('revokeAllLiveDeviceSessions', () => {
       onBatch: ({ revokedInBatch }) => batches.push(revokedInBatch),
     });
 
-    expect(result).toEqual({ revoked: 5, batches: 3 });
+    expect(result).toEqual({
+      revoked: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(batches).toEqual([2, 2, 1]);
 
     const rows = await readSessions();
@@ -152,7 +171,11 @@ describe('revokeAllLiveDeviceSessions', () => {
 
     const rerun = await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
 
-    expect(rerun).toEqual({ revoked: 0, batches: 0 });
+    expect(rerun).toEqual({
+      revoked: 0,
+      batches: 0,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
     expect(await readSessions()).toEqual(afterFirstRun);
   });
 
@@ -179,6 +202,121 @@ describe('revokeAllLiveDeviceSessions', () => {
     await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
 
     expect(await isDeviceSessionActive(sessionId, userId, async () => false)).toBe(false);
+  });
+
+  test('awaits a direct realtime close for every revoked session, with no request scope', async () => {
+    // Regression: scheduling the close through `after()` silently no-ops
+    // when the secret-rotation script runs outside a request scope, so
+    // realtime sockets stayed open. The bulk revoke must close directly.
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
+
+    const closedSessionIds = mockCloseRealtime.mock.calls
+      .map(([arg]) => arg.deviceSessionId)
+      .sort();
+    expect(closedSessionIds).toEqual([...fixture.liveApp, fixture.liveDeviceAuth].sort());
+    const expectedUserBySession = new Map<string, string>([
+      [fixture.liveApp[0] as string, userIds[0] as string],
+      [fixture.liveApp[1] as string, userIds[0] as string],
+      [fixture.liveApp[2] as string, userIds[1] as string],
+      [fixture.liveApp[3] as string, userIds[1] as string],
+      [fixture.liveDeviceAuth, userIds[0] as string],
+    ]);
+    for (const [arg] of mockCloseRealtime.mock.calls) {
+      expect(expectedUserBySession.get(arg.deviceSessionId as string)).toBe(arg.kiloUserId);
+    }
+  });
+
+  test('counts unconfirmed realtime closes per receiver across revocation batches', async () => {
+    mockCloseRealtime
+      .mockResolvedValue({ 'session-ingest': 1, 'event-service': 0 })
+      .mockResolvedValueOnce({ 'session-ingest': 1, 'event-service': 1 });
+
+    await expect(
+      revokeAllLiveDeviceSessions({ createdBefore: cutoff, batchSize: 2 })
+    ).resolves.toEqual({
+      revoked: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 5, 'event-service': 1 },
+    });
+  });
+
+  test('retries realtime closes for already-revoked secret-rotation sessions only', async () => {
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
+    jest.clearAllMocks();
+    mockCloseRealtime.mockReset().mockResolvedValue(emptyUnconfirmedDeviceClosures());
+
+    const result = await closeSecretRotationRevokedDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+    });
+
+    expect(result).toEqual({
+      scanned: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    const closedSessionIds = mockCloseRealtime.mock.calls
+      .map(([arg]) => arg.deviceSessionId)
+      .sort();
+    // The logout-revoked session and the after-cutoff live session are excluded.
+    expect(closedSessionIds).toEqual([...fixture.liveApp, fixture.liveDeviceAuth].sort());
+    expect(await countLiveDeviceSessions(cutoff)).toEqual({ app: 0, deviceAuth: 0, total: 0 });
+  });
+
+  test('counts unconfirmed closes when retrying already-revoked sessions', async () => {
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
+    mockCloseRealtime.mockReset().mockResolvedValue({ 'session-ingest': 1, 'event-service': 0 });
+
+    await expect(
+      closeSecretRotationRevokedDeviceSessions({ createdBefore: cutoff, batchSize: 2 })
+    ).resolves.toEqual({
+      scanned: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 5, 'event-service': 0 },
+    });
+  });
+
+  test('skipRealtimeClose revokes without closes and one later pass closes each session once', async () => {
+    const [sessionId] = fixture.liveApp;
+    const [userId] = userIds;
+    expect(
+      await isDeviceSessionActive(sessionId as string, userId as string, async () => true)
+    ).toBe(true);
+
+    const result = await revokeAllLiveDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+      skipRealtimeClose: true,
+    });
+
+    expect(result).toEqual({
+      revoked: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    expect(mockCloseRealtime).not.toHaveBeenCalled();
+    // The local cache answer is still dropped in this process.
+    expect(
+      await isDeviceSessionActive(sessionId as string, userId as string, async () => false)
+    ).toBe(false);
+    const rows = await readSessions();
+    for (const id of [...fixture.liveApp, fixture.liveDeviceAuth]) {
+      expect(byId(rows, id).revoked_reason).toBe(SECRET_ROTATION_REVOKED_REASON);
+    }
+
+    const closed = await closeSecretRotationRevokedDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+    });
+    expect(closed).toEqual({
+      scanned: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    const closedSessionIds = mockCloseRealtime.mock.calls
+      .map(([arg]) => arg.deviceSessionId)
+      .sort();
+    expect(closedSessionIds).toEqual([...fixture.liveApp, fixture.liveDeviceAuth].sort());
   });
 
   test('rejects a non-positive batch size', async () => {

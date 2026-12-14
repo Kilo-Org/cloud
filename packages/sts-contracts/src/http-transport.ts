@@ -202,6 +202,68 @@ export function bodyReadError(
 }
 
 /**
+ * Reads a response body as JSON through a bounded streaming reader, so a compromised or
+ * malfunctioning peer cannot make the client buffer an unbounded body before schema validation.
+ * An oversize body fails as `malformed_response` classified like any other broken contract
+ * answer; a body read failure is classified by `bodyReadError`.
+ */
+export async function readBoundedJson(
+  response: Response,
+  limit: number,
+  answer: string
+): Promise<unknown> {
+  if (response.body === null) {
+    throw bodyReadError(response, new SyntaxError('empty body'), answer);
+  }
+  const reader = response.body.getReader();
+  const slabs: { bytes: Uint8Array<ArrayBuffer>; used: number }[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength === 0) continue;
+      size += value.byteLength;
+      if (size > limit) {
+        throw classifyHttpFailure(
+          response,
+          `STS answered a ${answer} body over the ${limit} byte bound`
+        );
+      }
+      let offset = 0;
+      while (offset < value.byteLength) {
+        let slab = slabs[slabs.length - 1];
+        if (slab === undefined || slab.used === slab.bytes.byteLength) {
+          slab = { bytes: new Uint8Array(Math.min(64 * 1024, limit)), used: 0 };
+          slabs.push(slab);
+        }
+        const count = Math.min(slab.bytes.byteLength - slab.used, value.byteLength - offset);
+        slab.bytes.set(value.subarray(offset, offset + count), slab.used);
+        slab.used += count;
+        offset += count;
+      }
+    }
+  } catch (cause) {
+    await reader.cancel().catch(() => {});
+    if (cause instanceof StsTransportError) throw cause;
+    throw bodyReadError(response, cause, answer);
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const slab of slabs) {
+    bytes.set(slab.bytes.subarray(0, slab.used), offset);
+    offset += slab.used;
+  }
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  } catch (cause) {
+    throw bodyReadError(response, cause, answer);
+  }
+}
+
+/**
  * How one STS answer sits against the identity-retry state machine: the identity was refused, the
  * answer is an outage a retry may clear (with STS's retry delay, when it named one), or neither.
  */
@@ -233,11 +295,22 @@ export async function postStsWithIdentityRetry<Answer>(options: {
   classify: (answer: Answer) => StsAnswerKind;
   freshToken: () => Promise<string>;
   secondRefusalPendingOnDrop?: boolean;
+  /**
+   * Fires synchronously when the first verified `identity_rejected` lands, before invalidation
+   * or the retry: a holder of cached answers (the secrets client) suspends them at once instead
+   * of serving them while the retry runs. A throw from it never changes the retry outcome.
+   */
+  onIdentityRejected?: () => void;
 }): Promise<Answer> {
   const { identity, deadline, firstToken, attempt, classify, freshToken } = options;
   if (Date.now() >= deadline) throw new StsTransportError('timeout', 'STS request timed out');
   const first = await attempt(firstToken);
   if (classify(first).kind !== 'identity_rejected') return first;
+  try {
+    options.onIdentityRejected?.();
+  } catch {
+    // A suspension hook must never turn a verified refusal into a different outcome.
+  }
 
   const invalidation = await invalidateWithin(identity, firstToken, deadline);
   if (invalidation === 'timed_out') throw new PendingIdentityDenialError();

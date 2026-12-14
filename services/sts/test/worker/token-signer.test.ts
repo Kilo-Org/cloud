@@ -18,7 +18,7 @@ import type { Policy } from '../../src/policy/schema';
 import type { KeyRing } from '../../src/tokens/key-ring';
 import { stubOfflineNetwork } from './manager';
 import { resetTokenSignerObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 type StoredEvent = { type: string; data: { attributes: Record<string, unknown> } };
 
@@ -214,6 +214,17 @@ describe('token signer', () => {
           .count
       ).toBe(before);
     });
+  });
+
+  it('accepts omitted and matching policy identity digests but refuses a mismatch', async () => {
+    expect(await signer().mint(signRequest({ policyIdentityDigest: 'A'.repeat(43) }))).toEqual({
+      status: 'unavailable',
+    });
+    expect(await auditEvents()).toEqual([]);
+    expect(await signer().mint(signRequest())).toMatchObject({ status: 'signed' });
+    expect(
+      await signer().mint(signRequest({ policyIdentityDigest: workerBindingDigest }))
+    ).toMatchObject({ status: 'signed' });
   });
 
   it('refuses a call for another environment', async () => {

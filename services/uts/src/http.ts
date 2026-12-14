@@ -101,6 +101,7 @@ import {
   identityStoreBotKeyLookup,
   identityStorePatLookup,
   lookupBotKeyHash,
+  lookupLimiter,
   lookupPatHash,
   patStoreBinding,
   patTargetKey,
@@ -224,10 +225,15 @@ const DEPLOYED: Omit<
   metadataFetcher: (url, init) => fetch(url, init),
 };
 
+/** Sandbox PAT lookups never consume the gateway PAT/bot-key limiter's leases. */
+const sandboxPatLookupLimiter = lookupLimiter();
+const gatewayPatLookupLimiter = lookupLimiter();
+
 const delegationWindows = {
   issue: newExchangeWindows(),
   renew: newExchangeWindows(),
   revoke: newExchangeWindows(),
+  workspace: newExchangeWindows(),
 };
 /** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
 const workflowWindows: HandleWindows = new Map();
@@ -259,6 +265,7 @@ function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, 
       connectionString,
       keys: shardAccessTokenKeys(env, config),
       scope,
+      sso: stsSsoAuthority(env.STS, config, ctx),
     }),
     publish: feedPublisher(env, config, ctx),
   };
@@ -745,7 +752,14 @@ async function handleMintRequest(
       environment: config.environment,
       callers: sandbox ? callers.sandboxPatLookupCallers : callers.patLookupCallers,
       lookup: lookupRoute(env, ctx, config, identityStorePatLookup, (hash, store, cap, targetKey) =>
-        lookupPatHash(hash, store, cap, undefined, undefined, targetKey)
+        lookupPatHash(
+          hash,
+          store,
+          cap,
+          sandbox ? sandboxPatLookupLimiter : gatewayPatLookupLimiter,
+          undefined,
+          targetKey
+        )
       ),
       touch: patLastUsedTouch(env, ctx),
     });
@@ -760,7 +774,7 @@ async function handleMintRequest(
         config,
         identityStoreBotKeyLookup,
         (hash, store, cap, targetKey) =>
-          lookupBotKeyHash(hash, store, cap, undefined, undefined, targetKey)
+          lookupBotKeyHash(hash, store, cap, gatewayPatLookupLimiter, undefined, targetKey)
       ),
       touch: botKeyLastUsedTouch(env, ctx),
     });
@@ -907,6 +921,7 @@ async function handleMintRequest(
       ctx,
       ports: service.deps.ports,
       publish: feedPublisher(env, config, ctx),
+      windows: delegationWindows.workspace,
     });
   }
   if (pathname === UTS_AUTHORIZATION_SERVER_METADATA_PATH) {

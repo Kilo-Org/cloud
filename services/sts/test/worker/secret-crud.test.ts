@@ -1,6 +1,7 @@
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
   SECRET_CRUD_PATHS,
+  SecretFolderSchema,
   STS_SECRET_CRUD,
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
   STS_SECRET_CRUD_APPROVE_PATH,
@@ -234,6 +235,19 @@ describe('secret-crud production gates', () => {
         { key: 'LEGACY_KEY', ownFolder: 1 },
       ])
     );
+  });
+
+  it('accepts a shared key only if a declaring policy permits shared storage', () => {
+    const local = policies.map(policy => ({ ...policy, localOnlySecrets: ['SHARED_KEY'] }));
+    expect(checkProductionWriteTarget(local, '/shared', 'SHARED_KEY')).toMatchObject({ ok: false });
+    expect(checkProductionWriteTarget([...local, ...policies], '/shared', 'SHARED_KEY')).toEqual({
+      ok: true,
+    });
+  });
+
+  it.each(['/ci/', '/workloads/'])('bounds the folder segment under %s', prefix => {
+    expect(SecretFolderSchema.safeParse(prefix + 'a'.repeat(63)).success).toBe(true);
+    expect(SecretFolderSchema.safeParse(prefix + 'a'.repeat(64)).success).toBe(false);
   });
 
   it('refuses undeclared keys and unknown folder owners, accepts declared ones', () => {
@@ -4453,12 +4467,12 @@ describe('secret-crud serve flow', () => {
         d
       );
       if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('slot failed');
-      d.ledger = ledgerWith(stub, {
-        markFailed: params =>
-          runInDurableObject(stub, (_instance, state) =>
-            new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
-          ),
-      });
+      const markFailed = vi.fn<SecretCrudDO['markFailed']>(params =>
+        runInDurableObject(stub, (_instance, state) =>
+          new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).markFailed(params)
+        )
+      );
+      d.ledger = ledgerWith(stub, { markFailed });
       if (d.client === null) throw new Error('missing CRUD client');
       let subjectlessTarget: unknown;
       let subjectlessSettlement: unknown;
@@ -4488,6 +4502,12 @@ describe('secret-crud serve flow', () => {
         mutationOutcome === 'not_applied'
           ? { status: 'not_configured' }
           : { status: 'unavailable', retryAfterSeconds: 30 }
+      );
+      expect(markFailed).toHaveBeenCalledWith(
+        expect.objectContaining({
+          failureCode:
+            mutationOutcome === 'unknown' ? 'mutation_outcome_unknown' : 'infisical_unavailable',
+        })
       );
       expect(subjectlessTarget).toBeNull();
       expect(subjectlessSettlement).toEqual({ ok: false, reason: 'not_staff' });
@@ -4546,6 +4566,16 @@ describe('secret-crud serve flow', () => {
         stub.claimDelete({ ...params, deadlineMs: now + 10_000, protocolVersion: 2 })
       ).resolves.toMatchObject({ ok: true, request: { status: 'executing' } });
       await stub[method](params);
+      const released = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+          .map(row => JSON.parse(row.event))
+      );
+      expect(released.at(-1)).toMatchObject({
+        type: 'ai.kilo.sts.secret_crud.production_delete_claim_released',
+        data: { attributes: { requestId } },
+      });
       await expect(stub.target({ requestId, staffSub: 'admin-1', now })).resolves.toMatchObject({
         status: 'approved_awaiting_write',
       });

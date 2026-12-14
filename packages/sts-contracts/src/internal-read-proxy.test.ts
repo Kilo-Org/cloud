@@ -449,6 +449,8 @@ describe('internal-read-proxy contracts', () => {
       ['sk', '-proj-', 'a'.repeat(20)].join(''),
       ['gh', 'p_', 'a'.repeat(36)].join(''),
       ['github', '_pat_', 'a'.repeat(40)].join(''),
+      ['kilo', '_pat_', 'a'.repeat(43), 'bcdefg'].join(''),
+      ['kilo', '_bot_', 'a'.repeat(43), 'bcdefg'].join(''),
       'Authorization: Bearer abc.def-ghi',
       'authorization: Basic dXNlcjpwYXNz',
       ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
@@ -628,7 +630,7 @@ describe('internal-read-proxy contracts', () => {
       isInternalReadProxyAuditEvent(
         eventWith('ai.kilo.internal_read_proxy.token.issued', {
           ...issued,
-          allowedBuckets: ['kilo-audit-archive', 'cloud-agent-runtime'],
+          allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime'],
         })
       )
     ).toBe(true);
@@ -637,6 +639,8 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
     for (const allowedBuckets of [
       [],
+      ['kilo-audit-archive'],
+      ['user-data-export'],
       ['not-an-allowlisted-bucket'],
       ['Bad_Bucket!'],
       ['ab'],

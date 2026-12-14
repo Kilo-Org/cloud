@@ -1,8 +1,14 @@
+import { UTS_ENDPOINTS, UTS_GRANT_TYPES, utsScopeEntry } from '@kilocode/uts-contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import {
   anonymousWriteRefusal,
   anonymousWriteRetryAfter,
   emailStartPlayDecodeAllowed,
+  releaseTokenExchangeRefusal,
+  reserveTokenExchangeRefusal,
+  tokenExchangeRetryAfter,
+  type TokenExchangeRefusalReservation,
 } from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
 import { ticketIssueRetryAfter } from '../../src/tickets/routes';
@@ -252,6 +258,135 @@ describe('anonymous sign-in write limit', () => {
       ).toBeNull();
     }
     expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
+  });
+});
+
+describe('token exchange refusal limit', () => {
+  it('B3-C12: peeks without counting, then refuses a writer past 120 charged refusals', () => {
+    const start = 7_000_000;
+    const office = '198.51.14.14';
+    // Peeking never spends the window.
+    for (let peek = 0; peek < 200; peek++) {
+      expect(tokenExchangeRetryAfter(office, start + peek)).toBeNull();
+    }
+    for (let refusal = 0; refusal < 120; refusal++) {
+      expect(reserveTokenExchangeRefusal(office, start + refusal).allowed).toBe(true);
+    }
+    expect(tokenExchangeRetryAfter(office, start + 30_000)).toBe(30);
+    expect(tokenExchangeRetryAfter('198.51.14.15', start + 30_000)).toBeNull();
+    expect(tokenExchangeRetryAfter(office, start + 60_000)).toBeNull();
+  });
+
+  it('counts a null address in the shared unknown bucket, and releases a success reservation', () => {
+    const start = Date.now();
+    // 120 entry reservations with no connecting address share one bucket.
+    let released: TokenExchangeRefusalReservation | undefined;
+    for (let reserve = 0; reserve < 120; reserve++) {
+      const entry = reserveTokenExchangeRefusal(null, start + reserve);
+      expect(entry.allowed).toBe(true);
+      if (reserve === 0 && entry.allowed) released = entry.reservation;
+    }
+    expect(reserveTokenExchangeRefusal(null, start + 30_000).allowed).toBe(false);
+    expect(tokenExchangeRetryAfter(null, start + 30_000)).not.toBeNull();
+    // A named writer is a different bucket.
+    expect(reserveTokenExchangeRefusal('198.51.14.99', start + 30_000).allowed).toBe(true);
+    // Releasing one reservation (a success) frees exactly one slot, and only once.
+    if (released === undefined) throw new Error('expected an allowed reservation to release');
+    releaseTokenExchangeRefusal(released);
+    releaseTokenExchangeRefusal(released);
+    expect(reserveTokenExchangeRefusal(null, start + 30_002).allowed).toBe(true);
+    expect(reserveTokenExchangeRefusal(null, start + 30_003).allowed).toBe(false);
+  });
+
+  it('does not decrement the next window when a reservation from the last window releases', () => {
+    const start = 8_000_000;
+    const office = '198.51.14.20';
+    const first = reserveTokenExchangeRefusal(office, start);
+    if (!first.allowed) throw new Error('expected the first window to admit');
+    // Fill the first window, then cross the 60-second boundary into a fresh one.
+    for (let refusal = 1; refusal < 120; refusal++) {
+      expect(reserveTokenExchangeRefusal(office, start + refusal).allowed).toBe(true);
+    }
+    expect(reserveTokenExchangeRefusal(office, start + 30_000).allowed).toBe(false);
+    for (let refusal = 0; refusal < 120; refusal++) {
+      expect(reserveTokenExchangeRefusal(office, start + 60_000 + refusal).allowed).toBe(true);
+    }
+    expect(reserveTokenExchangeRefusal(office, start + 90_000).allowed).toBe(false);
+    // Releasing the window-1 reservation must not uncharge window 2's full count.
+    releaseTokenExchangeRefusal(first.reservation);
+    expect(reserveTokenExchangeRefusal(office, start + 90_001).allowed).toBe(false);
+    expect(tokenExchangeRetryAfter(office, start + 90_001)).not.toBeNull();
+  });
+
+  it('reserves concurrent entries atomically, so refusals past 120 never reach the grant step', async () => {
+    let entered = 0;
+    let settled = 0;
+    const gate = Promise.withResolvers<void>();
+    const deps: TokenDeps = {
+      config: {
+        environment: 'development',
+        endpoints: UTS_ENDPOINTS.development,
+        jurisdiction: 'none',
+        relyingParty: { rpId: 'localhost', origins: ['http://localhost'] },
+        managerBaseUrl: null,
+        loginRotation: { status: 'off' },
+      },
+      grants: async () => {
+        throw new Error('unexpected grants read');
+      },
+      refusals: {
+        write: async () => undefined,
+        background: () => undefined,
+        windows: new Map(),
+        now: Date.now,
+      },
+      scopes: utsScopeEntry,
+      sign: async () => {
+        throw new Error('unexpected sign');
+      },
+      publish: async () => 'published',
+      deviceCodeGrant: async () => ({
+        status: 'served',
+        grant: async () => {
+          entered += 1;
+          await gate.promise;
+          return Response.json({ error: 'invalid_grant' }, { status: 400 });
+        },
+      }),
+      webClient: async () => null,
+      exchange: null,
+      homeWidgetGrant: async () => {
+        throw new Error('unexpected home-widget exchange');
+      },
+      attestation: async () => ({ kind: 'unavailable' }),
+    };
+    const requests = Array.from({ length: 130 }, () =>
+      handleToken(
+        new Request('https://uts.example/token', {
+          method: 'POST',
+          headers: { 'CF-Connecting-IP': '203.0.113.77' },
+          body: new URLSearchParams({
+            grant_type: UTS_GRANT_TYPES.deviceCode,
+            device_code: 'code',
+            client_id: 'kilo-cli',
+          }),
+        }),
+        deps
+      ).then(response => {
+        settled += 1;
+        return response;
+      })
+    );
+    // While the first 120 grant steps are still in flight, the other 10 were refused at entry.
+    await vi.waitFor(() => {
+      expect(entered).toBe(120);
+      expect(settled).toBe(10);
+    });
+    gate.resolve();
+    const responses = await Promise.all(requests);
+    expect(responses.filter(response => response.status === 429)).toHaveLength(10);
+    expect(responses.filter(response => response.status === 400)).toHaveLength(120);
+    expect(entered).toBe(120);
   });
 });
 

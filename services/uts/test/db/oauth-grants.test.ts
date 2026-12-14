@@ -487,7 +487,7 @@ describe('authorization codes', () => {
 });
 
 describe('code exchange', () => {
-  it('caps concurrent live grants without removing the right to revoke one and free a slot', async () => {
+  it('B3-C1: caps grants counting just-revoked ones until their feed row expires, then frees the slot', async () => {
     const accountId = await insertAccount(owner);
     const existing = await firstPartyGrant(accountId);
     const fixture = await issueFirstPartyCode(accountId);
@@ -511,9 +511,32 @@ describe('code exchange', () => {
       clientId: input.clientId,
     });
     expect(revoked.feedEntries).toEqual([feedEntry('grant', existing.grantId)]);
+    // The revoked grant's feed row lives 20 minutes, so its cap slot is held until then:
+    // revoking cannot free slots for a create-and-revoke cycle that overflows the feed.
+    expect(
+      (await grants.exchangeCode(exchangeInput(fixture, { grantId: input.grantId }))).outcome
+    ).toBe('grant_limit');
+    await owner.query(
+      `UPDATE uts.refresh_grants SET revoked_at = now() - interval '21 minutes' WHERE id = $1`,
+      [existing.grantId]
+    );
     expect(
       (await grants.exchangeCode(exchangeInput(fixture, { grantId: input.grantId }))).outcome
     ).toBe('issued');
+  });
+
+  it('B3-C5: refuses a fresh code whose issuing browser session ended before redemption', async () => {
+    const accountId = await insertAccount(owner);
+    const browserSessionId = await insertBrowserSession(owner, accountId);
+    const fixture = await issueFirstPartyCode(accountId, { browserSessionId });
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out' WHERE id = $1`,
+      [browserSessionId]
+    );
+    expect(await grants.exchangeCode(exchangeInput(fixture))).toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [],
+    });
   });
 
   it('creates a device session and a DPoP-bound desktop grant, and lists every jti in one audit row', async () => {
@@ -1185,6 +1208,71 @@ describe('code exchange', () => {
       [familyId]
     );
     expect(stored.rows).toEqual([{ sso_organization_id: ssoOrganization }]);
+  });
+
+  it('B3-C6: binds a cross-organization family to the browser session SSO organization without a selected proof', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const ssoOrganization = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'off');
+    const { clientId, consentId } = await thirdPartyConsent(accountId, '{kilo-api:profile.read}');
+    await owner.query('UPDATE uts.third_party_consents SET org_id = $2 WHERE id = $1', [
+      consentId,
+      orgId,
+    ]);
+    const authTime = new Date();
+    const session = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions
+         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, sso_connection_id, sso_organization_id)
+       VALUES ($1, $2, $3, '{sso}', now() + interval '1 day', now() + interval '2 days', $4, $5)
+       RETURNING id`,
+      [accountId, sha256(token()), authTime, `conn_${randomUUID()}`, ssoOrganization]
+    );
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId,
+        browserSessionId: session.rows[0].id,
+        redirectUri: 'https://client.example.com/callback',
+        audiences: ['kilo-api'],
+        scopes: ['kilo-api:profile.read'],
+        orgId,
+        codeChallenge: challenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: 'member' });
+    const familyId = randomUUID();
+    const exchanged = await grants.exchangeCode({
+      environment,
+      codeHash: sha256(code),
+      clientId,
+      redirectUri: 'https://client.example.com/callback',
+      codeChallenge: challenge,
+      binding: { kind: 'third_party' },
+      grantId: familyId,
+      refreshTokenHash: sha256(token()),
+      scopes: null,
+      resources: null,
+    });
+    expect(exchanged).toMatchObject({
+      outcome: 'issued',
+      orgId,
+      ssoOrganizationId: ssoOrganization,
+    });
+    expect(
+      (
+        await owner.query<{ sso_organization_id: string | null }>(
+          'SELECT sso_organization_id FROM uts.third_party_grant_families WHERE id = $1',
+          [familyId]
+        )
+      ).rows
+    ).toEqual([{ sso_organization_id: ssoOrganization }]);
   });
 
   it('B3-32: keeps a family without a stored SSO organization at null through rotation', async () => {

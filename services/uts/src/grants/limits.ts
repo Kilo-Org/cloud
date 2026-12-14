@@ -122,15 +122,20 @@ export async function grantIssuanceAllowed(
   replacingApproval?: string
 ) {
   await lockIssuance(tx, accountId, 'grant');
+  // A revoked grant keeps its slot until its 20-minute feed row expires (`grantFeedCutoff`):
+  // counting only active grants would let revocation free slots at once, so cycling
+  // create-and-revoke could overflow the capped revocation feed.
   const grants = tx
     .select({ clientId: refreshGrants.clientId })
     .from(refreshGrants)
     .where(
       and(
         eq(refreshGrants.accountId, accountId),
-        eq(refreshGrants.status, 'active'),
         isNull(refreshGrants.parentGrantId),
-        gt(refreshGrants.idleExpiresAt, grantFeedCutoff)
+        or(
+          and(eq(refreshGrants.status, 'active'), gt(refreshGrants.idleExpiresAt, grantFeedCutoff)),
+          gt(refreshGrants.revokedAt, grantFeedCutoff)
+        )
       )
     )
     .limit(GRANTS_PER_ACCOUNT);
@@ -152,9 +157,14 @@ export async function grantIssuanceAllowed(
     .where(
       and(
         eq(family.accountId, accountId),
-        eq(family.status, 'active'),
         replacingApproval === undefined ? undefined : ne(family.id, replacingApproval),
-        or(and(familyWithinFeedGrace, activeApproval), thirdPartyFamilyFeedEligible(tx))
+        or(
+          and(
+            eq(family.status, 'active'),
+            or(and(familyWithinFeedGrace, activeApproval), thirdPartyFamilyFeedEligible(tx))
+          ),
+          gt(family.revokedAt, grantFeedCutoff)
+        )
       )
     )
     .limit(GRANTS_PER_ACCOUNT);

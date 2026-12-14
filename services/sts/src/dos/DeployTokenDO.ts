@@ -73,7 +73,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   CloudflareDeployGrantSchema,
   cloudflareDeployGrant,
@@ -95,6 +95,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /** What STS asks the deploy-token object for, after its policy check allowed the grant. */
 export type DeployTokenMintRequest = {
   environment: string;
+  policyIdentityDigest?: string;
   caller: DeployTokenAuditCaller;
   /** The policy's `cloudflare-deploy` entry, as loaded. */
   grant: CloudflareDeployGrant;
@@ -106,6 +107,7 @@ export type DeployTokenMintRequest = {
 
 const DeployTokenMintRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
+  policyIdentityDigest: z.string().length(43).optional(),
   caller: GithubHttpCallerSchema,
   grant: CloudflareDeployGrantSchema,
   script: CloudflareDeployScriptSchema.optional(),
@@ -461,6 +463,13 @@ export class DeployTokenDO extends DurableObject<Env> {
         workload: caller.workload,
       });
       return { status: 'refused', reason: 'grant_not_allowed' };
+    }
+    if (
+      bundledPolicy === null ||
+      (input.policyIdentityDigest !== undefined &&
+        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+    ) {
+      return UNAVAILABLE;
     }
     const { script } = input;
     const { scriptTags } = grant;
@@ -1166,18 +1175,21 @@ export class DeployTokenDO extends DurableObject<Env> {
     // Each other run attempt: when its last unexpired token expires, and its last creation.
     const activeUntil = new Map<string, number>();
     const lastCreated = new Map<string, number>();
+    let ownActive = false;
     for (const row of rows) {
       const key = runKey(row.runId, row.runAttempt);
-      if (key === ownKey) continue;
-      if ((row.state === 'pending' || row.state === 'active') && row.expiresAt > now) {
+      const active = (row.state === 'pending' || row.state === 'active') && row.expiresAt > now;
+      if (key === ownKey) {
+        ownActive ||= active;
+        continue;
+      }
+      if (active) {
         activeUntil.set(key, Math.max(activeUntil.get(key) ?? 0, row.expiresAt));
       }
       if (row.createdAt > now - HOUR_MS) lastCreated.set(key, row.createdAt);
     }
-    // A run attempt that made a token in the last hour is already counted, as for the hourly cap,
-    // so an ordered later job of the same run (one that starts after the earlier jobs revoked
-    // theirs) is never refused while another run holds tokens. Every token lives at most an hour.
-    if (own.length === 0 && activeUntil.size >= grant.maxActive) {
+    // Only a run already holding a live token occupies one of the reserved active slots.
+    if (!ownActive && activeUntil.size >= grant.maxActive) {
       const soonest = Math.min(...activeUntil.values());
       return {
         status: 'limited',
@@ -1870,8 +1882,8 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * The `deploy_token.unexpected_domain` rows of one check; throws `WindowCheckFailure`. A domain
    * list has no time, so a domain counts when it was added, repointed or removed since the
-   * previous list (every domain of a first list), and no token live since that list intended its
-   * Worker (the previous one, for a removed domain).
+   * previous list (every domain of a first list). One token live since that list must intend
+   * both Workers for a move, or the one Worker for an addition or removal.
    */
   async #auditUnexpectedDomains(
     domains: ListedCustomDomain[],
@@ -1895,7 +1907,18 @@ export class DeployTokenDO extends DurableObject<Env> {
     for (const domain of domains) {
       current.add(domain.hostname);
       const previousService = previous.get(domain.hostname) ?? null;
-      if (previousService === domain.service || intended(domain.service)) continue;
+      if (previousService === domain.service) continue;
+      if (
+        previousService === null
+          ? intended(domain.service)
+          : live.some(
+              window =>
+                window.intended.includes(domain.service) &&
+                window.intended.includes(previousService)
+            )
+      ) {
+        continue;
+      }
       unexpected.push({ hostname: domain.hostname, service: domain.service, previousService });
     }
     for (const [hostname, previousService] of previous) {

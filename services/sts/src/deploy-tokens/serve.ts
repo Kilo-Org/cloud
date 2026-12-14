@@ -70,7 +70,7 @@ export async function serveDeployToken(
   }
   const policy = input.policies.get(config.environment, caller.workload);
   const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-  if (grant === undefined) {
+  if (policy === null || grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordDeployTokenDenial(env, config, caller, waitUntil, reason, 'create');
     return { status: 'denied', reason };
@@ -93,6 +93,7 @@ export async function serveDeployToken(
   // An older deploy-token object must reject the new opt-in field rather than mint from its
   // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const result = await callCiObject({
     label: 'deploy-token',
     workload: caller.workload,

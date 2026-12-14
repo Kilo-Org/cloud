@@ -39,7 +39,11 @@ import {
   settleAuthorityEffect,
 } from './held-effects';
 import { recordOperation, repeatedOperation } from './operation-receipts';
-import { revokeEmailCredentials } from './revoke-store';
+import {
+  consumeSignInEmailCodesForAddresses,
+  revokeEmailCredentials,
+  revokePats,
+} from './revoke-store';
 import type { EmailSyncInput, SyncRow } from './store';
 
 const operation = 'email_sync';
@@ -170,6 +174,51 @@ async function revokeDerivedEmailAccess(tx: UtsDb, subject: string, environment:
   };
 }
 
+async function revokeNonSsoMailboxAccess(
+  tx: UtsDb,
+  subject: string,
+  environment: string,
+  feedMode: FeedMode
+) {
+  const ssoAmr = sql`ARRAY['sso']::uts.auth_method[]`;
+  const b = browserSessions;
+  const sessions = await tx
+    .update(b)
+    .set(revoked)
+    .where(and(eq(b.accountId, subject), eq(b.status, 'active'), sql`not (${b.amr} @> ${ssoAmr})`));
+  const g = refreshGrants;
+  const d = deviceSessions;
+  const grants = await tx
+    .select({ id: g.id })
+    .from(g)
+    .innerJoin(d, eq(d.id, g.deviceSessionId))
+    .where(and(eq(g.accountId, subject), eq(g.status, 'active'), sql`not (${d.amr} @> ${ssoAmr})`))
+    .orderBy(sql`${g.parentGrantId} NULLS FIRST`, g.id);
+  let endedGrants = 0;
+  for (const { id } of grants)
+    if ((await endGrant(tx, 'first_party', id, 'scim_mailbox_move', feedMode)) !== null)
+      endedGrants++;
+  await tx
+    .update(d)
+    .set(revoked)
+    .where(and(eq(d.accountId, subject), eq(d.status, 'active'), sql`not (${d.amr} @> ${ssoAmr})`));
+  const f = thirdPartyGrantFamilies;
+  const families = await tx
+    .select({ id: f.id })
+    .from(f)
+    .where(and(eq(f.accountId, subject), eq(f.status, 'active'), sql`not (${f.amr} @> ${ssoAmr})`));
+  let endedFamilies = 0;
+  for (const { id } of families)
+    if ((await endGrant(tx, 'third_party', id, 'scim_mailbox_move', feedMode)) !== null)
+      endedFamilies++;
+  return {
+    endedNonSsoSessions: sessions.rowCount ?? 0,
+    endedNonSsoGrants: endedGrants,
+    endedNonSsoFamilies: endedFamilies,
+    revokedNonSsoPats: await revokePats(tx, subject, 'scim_mailbox_move', environment),
+  };
+}
+
 function auditEmail(
   tx: UtsDb,
   input: EmailSyncInput,
@@ -205,6 +254,15 @@ async function settleEmailRemoval(
     await containCredentialRecovery(tx, subject, 'scim_mailbox_move', input.environment, feedMode);
   } else {
     counts = await revokeMailboxAccess(tx, subject, input.environment, feedMode);
+    if (required.kind === 'required') {
+      // The mailbox moved into an SSO-required domain: pre-existing non-SSO sessions,
+      // grants and PATs do not carry over, even where a WorkOS method keeps the account
+      // usable. SSO-proven sessions (amr contains `sso`) stay.
+      counts = {
+        ...counts,
+        ...(await revokeNonSsoMailboxAccess(tx, subject, input.environment, feedMode)),
+      };
+    }
   }
   const feedEntries = await feedEntriesOfTransaction(tx);
   await auditEmail(
@@ -251,8 +309,9 @@ export async function syncPrimaryEmail(
   const operationId = request.operationId.toLowerCase();
   const input = { ...request, operationId };
   const unconfirmed = request.move === 'unconfirmed';
-  if (unconfirmed && (workload !== 'web' || subject.startsWith('uts_')))
-    rejectAuthorityEffect('22023');
+  // Web sync never rewrites a UTS-native account's mailbox, confirmed or unconfirmed.
+  if (workload === 'web' && subject.startsWith('uts_')) rejectAuthorityEffect('22023');
+  if (unconfirmed && workload !== 'web') rejectAuthorityEffect('22023');
   const body = {
     operation_id: operationId,
     subject,
@@ -435,6 +494,10 @@ async function syncMailboxRows(
       sourceVersion: version,
     });
   } else if (changed) {
+    // Consume the old address's pending sign-in codes/links before releasing it, on every
+    // settlement path (including recovery, which otherwise skips code consumption): a code
+    // minted for the old address must not redeem into whoever holds it next.
+    await consumeSignInEmailCodesForAddresses(tx, [account.email]);
     await tx
       .update(a)
       .set({ primaryEmail: email, emailVersion: versionString, updatedAt: now })

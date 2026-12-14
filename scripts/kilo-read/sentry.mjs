@@ -1,4 +1,4 @@
-import { integerOption, parseCommandArgs } from './args.mjs';
+import { integerOption, parseCommandArgs, stringifyForDisplay } from './args.mjs';
 
 const ISSUE_COLUMNS = ['id', 'shortId', 'title', 'level', 'status', 'count', 'lastSeen'];
 const EVENT_COLUMNS = [
@@ -129,7 +129,7 @@ export const SENTRY_COMMANDS = {
       const action = ACTIONS[opts.input];
       const body = await client.post(`/v1/sentry/${action.path}`, opts.params);
       if (opts.format === 'json') {
-        stdout.write(`${JSON.stringify(body, null, 2)}\n`);
+        stdout.write(`${stringifyForDisplay(body, stdout)}\n`);
         return;
       }
       const records = body[action.result];

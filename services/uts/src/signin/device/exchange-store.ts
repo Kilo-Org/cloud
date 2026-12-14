@@ -159,27 +159,32 @@ export async function exchangeDeviceCode(
     if (!stored.live) return { outcome: 'expired_token', feedEntries: [] };
     if (stored.status === 'denied') return { outcome: 'access_denied', feedEntries: [] };
     if (stored.status === 'pending') {
-      // A live poll of a first-party code is a DPoP-bound request like the exchange itself: its
-      // proof is consumed here, after the code matched and before any poll state changes, so a
-      // replayed proof cannot advance the interval or the last-poll time. A third-party poll
-      // carries no DPoP proof, and an unknown or refused code spends nothing.
+      if (stored.early) {
+        // An early poll answers `slow_down` before its proof is consumed: a client that polls
+        // ahead of its interval must not burn the proof its next in-interval poll needs. A
+        // first-party early poll is completely read-only — spent or never-spent, it writes
+        // nothing, so a duplicate of the first early poll cannot move `lastPolledAt` or grow
+        // the interval (and the same proof still serves the due poll). A third-party poll
+        // carries no DPoP proof and keeps the interval growth.
+        if (firstParty === undefined) {
+          await tx
+            .update(code)
+            .set({
+              lastPolledAt: now,
+              pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)`,
+            })
+            .where(eq(code.id, stored.id));
+        }
+        return { outcome: 'slow_down', feedEntries: [] };
+      }
+      // A consumed proof guards every in-interval poll, so a replayed proof cannot pass as a
+      // live poll. A third-party poll carries no DPoP proof.
       if (firstParty !== undefined) {
         if (!(await consumeProof(tx, firstParty.proof)))
           return { outcome: 'dpop_replay', feedEntries: [] };
       }
-      await tx
-        .update(code)
-        .set({
-          lastPolledAt: now,
-          ...(stored.early
-            ? { pollIntervalSeconds: sql`least(60, ${code.pollIntervalSeconds} + 5)` }
-            : {}),
-        })
-        .where(eq(code.id, stored.id));
-      return {
-        outcome: stored.early ? 'slow_down' : 'authorization_pending',
-        feedEntries: [],
-      };
+      await tx.update(code).set({ lastPolledAt: now }).where(eq(code.id, stored.id));
+      return { outcome: 'authorization_pending', feedEntries: [] };
     }
   }
   if (firstParty === undefined) {

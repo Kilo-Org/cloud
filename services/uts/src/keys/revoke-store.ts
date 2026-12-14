@@ -5,6 +5,8 @@ import { subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
 import { accounts, browserSessions } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
+import type { OrgAuthority } from '../sso-authority/ports';
+import { originalConnectionLive } from '../subjects/selected-sso';
 import { KID_REMOVAL_RECEIPT_MS, type KidRemoval } from './lifecycle';
 
 /**
@@ -23,12 +25,15 @@ export type StaffSession = { accountId: string; stepUpSatisfied: boolean };
 export async function readStaffSession(
   store: IdentityStore,
   sessionId: string,
-  kid: string
+  kid: string,
+  sessionSso?: OrgAuthority | null
 ): Promise<StaffSession | null> {
   const [row] = await store.drizzle(db =>
     db
       .select({
         accountId: browserSessions.accountId,
+        ssoConnectionId: browserSessions.ssoConnectionId,
+        ssoOrganizationId: browserSessions.ssoOrganizationId,
         stepUpSatisfied:
           sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
           and ${browserSessions.handleAuthTime} > now() - interval '10 minutes'
@@ -49,7 +54,17 @@ export async function readStaffSession(
       )
       .limit(1)
   );
-  return row ?? null;
+  if (row === undefined) return null;
+  // The staff session's original WorkOS connection must still be live, as on every other
+  // browser-session admission; an unresolved resolution throws for the caller to retry.
+  if (
+    !originalConnectionLive(sessionSso, {
+      connection: row.ssoConnectionId,
+      organization: row.ssoOrganizationId,
+    })
+  )
+    return null;
+  return row;
 }
 
 /**

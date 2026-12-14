@@ -105,7 +105,20 @@ function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
       return Response.json({ ingested: body.length, failed: 0 });
     }
     if (!url.startsWith(INFISICAL_URL)) return new Response('unexpected', { status: 500 });
-    return Response.json({ auditLogs: logs });
+    const parsed = new URL(url);
+    const start = Date.parse(parsed.searchParams.get('startDate') ?? '');
+    const end = Date.parse(parsed.searchParams.get('endDate') ?? '');
+    const startParam = parsed.searchParams.get('startDate');
+    const adjusted =
+      startParam !== null && Number.isFinite(start) && Number.isFinite(end)
+        ? logs.map(item => {
+            if (typeof item !== 'object' || item === null || !('createdAt' in item)) return item;
+            const at = Date.parse(String(item.createdAt));
+            if (Number.isFinite(at) && at >= start && at <= end) return item;
+            return { ...item, createdAt: startParam };
+          })
+        : logs;
+    return Response.json({ auditLogs: adjusted });
   };
   return { impl, requests };
 }
@@ -286,25 +299,29 @@ describe('runInfisicalAuditExport', () => {
     expect(await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly)).toHaveLength(1);
   });
 
-  it('keeps the checkpoint when Axiom fails, and the retry writes nothing new to R2', async () => {
+  it('replays an hourly archive after repeated partial Axiom receipts without writing new R2 objects', async () => {
     await resetCursor();
     const logs = [rawLog(LOG_B, '2026-12-08T11:10:00.000Z')];
-    const failing = sink(logs, { axiomFails: true });
-    const failed = await runInfisicalAuditExport(
-      testEnv(TOKEN),
-      new Date('2026-12-08T12:10:00.000Z'),
-      failing.impl
-    );
-    expect(failed).toMatchObject({ status: 'failed' });
-    const stored = await getRegistryDOStub(env).readInfisicalAuditCursor();
-    expect(stored.hourlyThrough).toBeNull();
+    const healthy = rangeStub(logs);
+    const partial: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') return Response.json({ ingested: 0, failed: 1 });
+      return healthy(input, init);
+    };
+    const registry = getRegistryDOStub(env);
+    const now = new Date('2026-12-08T12:10:00.000Z');
+    for (let run = 0; run < 4; run++) {
+      expect(await runInfisicalAuditExport(testEnv(TOKEN), now, partial)).toMatchObject({
+        status: 'failed',
+      });
+      expect(await registry.readInfisicalAuditCursor()).toMatchObject({
+        hourlyThrough: null,
+        hourlyGaps: [],
+        pendingHourly: { hourStart: '2026-12-08T11:00:00.000Z' },
+      });
+    }
 
-    const healthy = sink(logs);
-    const retried = await runInfisicalAuditExport(
-      testEnv(TOKEN),
-      new Date('2026-12-08T12:10:00.000Z'),
-      healthy.impl
-    );
+    const retried = await runInfisicalAuditExport(testEnv(TOKEN), now, healthy);
     expect(retried).toMatchObject({ status: 'ok', hours: 1 });
     const after = await getRegistryDOStub(env).readInfisicalAuditCursor();
     expect(after.hourlyThrough).toBe('2026-12-08T11:00:00.000Z');
@@ -312,6 +329,41 @@ describe('runInfisicalAuditExport', () => {
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
     expect(hourly.filter(key => key.includes('2026-12-08T11'))).toHaveLength(1);
   });
+
+  it.each(['hourly', 'daily'])(
+    'exports a %s window after repeated temporary Infisical failures',
+    async lane => {
+      await resetCursor();
+      const registry = getRegistryDOStub(env);
+      const now = new Date('2026-12-19T01:10:00.000Z');
+      const hour = lane === 'hourly' ? '2026-12-19T00:00:00.000Z' : '2026-12-18T00:00:00.000Z';
+      const cursor = await registry.readInfisicalAuditCursor();
+      cursor.hourlyAnchor = '2026-12-19T00:00:00.000Z';
+      cursor.dailyAnchor = '2026-12-18T00:00:00.000Z';
+      await registry.writeInfisicalAuditCursor(cursor);
+      const healthy = rangeStub([rawLog(LOG_A, hour)]);
+      const temporaryFailure: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.searchParams.get('startDate') === hour) return new Response(null, { status: 503 });
+        return healthy(input, init);
+      };
+      for (let run = 0; run < 4; run++) {
+        expect(await runInfisicalAuditExport(testEnv(TOKEN), now, temporaryFailure)).toMatchObject({
+          status: 'failed',
+        });
+        expect(await registry.readInfisicalAuditCursor()).toMatchObject({
+          hourlyGaps: [],
+          dailyGappedHours: [],
+        });
+      }
+      expect(await runInfisicalAuditExport(testEnv(TOKEN), now, healthy)).toMatchObject({
+        status: 'ok',
+        ...(lane === 'hourly' ? { hours: 1 } : { days: 1 }),
+      });
+      const recovered = await registry.readInfisicalAuditCursor();
+      expect(lane === 'hourly' ? recovered.hourlyThrough : recovered.dailyThrough).toBe(hour);
+    }
+  );
 
   it('does nothing while the exporter is disabled', async () => {
     const mock = sink([]);

@@ -102,6 +102,14 @@ export type PatConfig = {
   lookup: PatLookup;
   /** The workload name; part of every shared-cache key and of the authenticated text. */
   workload: string;
+  /**
+   * The issuer whose PATs this resolver accepts (`iss`); part of the shared-cache address and
+   * its HMAC-authenticated domain, so two deployments sharing a backend and key cannot reuse
+   * each other's entries. Defaults keep direct callers on a stable domain.
+   */
+  issuer?: string;
+  /** The deployment environment; part of the shared-cache address and authenticated domain. */
+  environment?: string;
   sharedCache?: SharedPatCache;
   /**
    * Reads the shared-cache HMAC keys from the workload's bundle on each shared-cache read and
@@ -210,7 +218,9 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
   /** Imported HMAC keys by version; a version whose secret changed is imported again. */
   const hmacKeys = new Map<string, { secret: string; key: CryptoKey }>();
   function sharedKey(hash: string): string {
-    return `pat:${config.workload}:${hash}`;
+    const segment = (value: string | undefined): string =>
+      value === undefined || value === '' ? 'default' : encodeURIComponent(value);
+    return `pat:${segment(config.issuer)}:${segment(config.environment)}:${config.workload}:${hash}`;
   }
 
   async function hmacKey(key: PatCacheKey): Promise<CryptoKey> {

@@ -559,6 +559,46 @@ describe('passkey registration', () => {
     expect(await signIn.registerPasskey(input)).toMatchObject({ outcome: 'registered' });
   });
 
+  it('serializes passkey registration against a concurrent sign-out of the session', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    await insertGatePass(owner, accountId, 'passkey_add', session.id);
+    const { hash, result } = await challenge('registration', session.hash);
+    if (result.outcome !== 'created') throw new Error('expected a registration challenge');
+    const input = {
+      environment,
+      sessionTokenHash: session.hash,
+      challengeHash: hash,
+      credentialId: randomBytes(32),
+      publicKey: randomBytes(77),
+      signCount: 0n,
+      aaguid: null,
+      transports: [],
+      backupEligible: false,
+      backedUp: false,
+      name: 'Key',
+    } satisfies RegistrationInput;
+    // A sign-out holds the session row uncommitted: registration's re-read under the account
+    // lock takes the row FOR SHARE and waits, instead of registering into an ending session.
+    const blocker = await db.connectAsOwner();
+    const blockerPid = (await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid'))
+      .rows[0].pid;
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(),
+         revoke_reason = 'sign_out' WHERE id = $1`,
+      [session.id]
+    );
+    const registering = signIn.registerPasskey(input);
+    try {
+      await waitForLockWaiters(owner, blockerPid, 1);
+    } finally {
+      await blocker.query('COMMIT');
+      await blocker.end();
+    }
+    expect(await registering).toEqual({ outcome: 'no_session' });
+  });
+
   it('needs a session, and refuses a challenge without its tier A pass so no credential is orphaned', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
@@ -761,6 +801,55 @@ describe('passkey step-up', () => {
     );
     expect(stored.rows).toEqual([{ lifetime: 600, purpose: 'gate' }]);
     expect(await auditTypes(accountId)).toEqual(['ai.kilo.uts.step_up.completed']);
+  });
+
+  it('B3-C11: refuses a secret-CRUD confirmation challenge as a generic step-up', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const passkey = await storedPasskey(accountId, 1);
+    const { hash } = await challenge('step_up', session.hash);
+    await owner.query(
+      `INSERT INTO uts.secret_crud_confirmations
+         (account_id, browser_session_id, action, request_id, nonce, target, challenge_hash, expires_at)
+       VALUES ($1, $2, 'secret_crud_approve', $4, 'nonce-c11', 'folder/key', $3, now() + interval '5 minutes')`,
+      [accountId, session.id, hash, randomUUID()]
+    );
+    expect(
+      await signIn.completeStepUp({
+        environment,
+        challengeHash: hash,
+        sessionTokenHash: session.hash,
+        passkeyId: passkey.id,
+        previousCount: 1n,
+        newCount: 2n,
+        backedUp: true,
+        purpose: 'generic',
+      })
+    ).toEqual({ outcome: 'challenge_used' });
+  });
+
+  it('B3-C2: a session through a deactivated SSO connection fails closed on session ceremonies', async () => {
+    const accountId = await insertAccount(owner);
+    await storedPasskey(accountId, 1);
+    const session = await browserSession(accountId);
+    const orgId = randomUUID();
+    const connection = authorityFixture.connection(orgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
+    authorityFixture.member(accountId, orgId, 'member');
+    await owner.query(
+      `UPDATE uts.browser_sessions
+       SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3
+       WHERE token_hash = $1`,
+      [session.hash, connection.workosConnectionId, connection.workosOrganizationId]
+    );
+    expect((await challenge('step_up', session.hash)).result).toMatchObject({
+      outcome: 'created',
+    });
+    authorityFixture.connectionStatus(connection.workosConnectionId, 'inactive');
+    expect((await challenge('step_up', session.hash)).result).toEqual({ outcome: 'no_session' });
   });
 
   it('keeps one issued step-up challenge per session however often the options are asked (B3-13)', async () => {
@@ -1226,9 +1315,11 @@ describe('device grant', () => {
       [deviceCodeId]
     );
     expect(pending.rows).toEqual([{ status: 'pending', gate_pass_id: null }]);
+    // A freshly revoked grant still holds its slot for the 20-minute revocation-feed window;
+    // once that window passes, the slot opens and the pending code can approve.
     await owner.query(
       `UPDATE uts.refresh_grants
-       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       SET status = 'revoked', revoked_at = now() - interval '25 minutes', revoke_reason = 'user_revoke'
        WHERE id = $1`,
       [existing.grantId]
     );
@@ -1405,11 +1496,19 @@ describe('device grant', () => {
       sso: false,
       approval: { hasPasskey: true, hasFreshStepUp: false },
     });
-    // The SSO shape requires the session's amr to name SSO with its connection.
+    // The SSO shape requires the session's amr to name SSO with its connection, and the
+    // connection must still be the live authority the session proved through (B3-C2).
+    const ssoOrgId = randomUUID();
+    const ssoConnection = authorityFixture.connection(ssoOrgId, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    authorityFixture.domain(ssoOrgId, `${ssoOrgId.slice(0, 8)}.example.test`);
     await owner.query(
       `UPDATE uts.browser_sessions
-       SET sso_connection_id = 'conn_1', amr = '{sso}'::uts.auth_method[] WHERE id = $1`,
-      [stale.id]
+       SET sso_connection_id = $2, sso_organization_id = $3, amr = '{sso}'::uts.auth_method[]
+       WHERE id = $1`,
+      [stale.id, ssoConnection.workosConnectionId, ssoConnection.workosOrganizationId]
     );
     // The passkey counts only for the relying party the entry page was rendered for.
     expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toMatchObject({
@@ -1566,12 +1665,49 @@ describe('device grant', () => {
     }
   );
 
-  it('answers pending, then slow_down for a poll inside the interval, which grows by 5 seconds', async () => {
+  it('answers pending, then a read-only slow_down for a first-party poll inside the interval', async () => {
     const { code } = await deviceCode();
     expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe(
       'authorization_pending'
     );
-    expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe('slow_down');
+    const pollState = async () =>
+      (
+        await owner.query<{ last_polled_at: Date; poll_interval_seconds: number }>(
+          'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+          [sha256(code)]
+        )
+      ).rows[0];
+    const before = await pollState();
+    expect(before.poll_interval_seconds).toBe(5);
+    // A first-party early poll is read-only even with a never-spent proof: repeating the
+    // same early proof grows no interval and moves no poll time, and spends no proof.
+    const early = exchangeInput(code, { proof: proofOf(randomBytes(32)) });
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('slow_down');
+    expect(await pollState()).toEqual(before);
+    // Once due, that same proof is consumed exactly once; its replay is refused.
+    await owner.query(
+      `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
+       WHERE device_code_hash = $1`,
+      [sha256(code)]
+    );
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('authorization_pending');
+    await owner.query(
+      `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
+       WHERE device_code_hash = $1`,
+      [sha256(code)]
+    );
+    expect((await signIn.exchangeDeviceCode(early)).outcome).toBe('dpop_replay');
+  });
+
+  it('grows the interval by 5 seconds for a third-party poll inside the interval', async () => {
+    const { code } = await deviceCode();
+    expect(
+      (await signIn.exchangeDeviceCode({ ...exchangeInput(code), firstParty: undefined })).outcome
+    ).toBe('authorization_pending');
+    expect(
+      (await signIn.exchangeDeviceCode({ ...exchangeInput(code), firstParty: undefined })).outcome
+    ).toBe('slow_down');
     const stored = await owner.query<{ poll_interval_seconds: number }>(
       'SELECT poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
       [sha256(code)]
@@ -1584,6 +1720,23 @@ describe('device grant', () => {
     const jkt = randomBytes(32);
     const poll = exchangeInput(code, { proof: proofOf(jkt) });
     expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('authorization_pending');
+    // B3-C12: an early poll with a spent proof still answers slow_down, but read-only: it must
+    // not move `lastPolledAt` or grow the interval (a captured proof cannot mutate poll state).
+    const pollState = async () =>
+      (
+        await owner.query<{ last_polled_at: Date; poll_interval_seconds: number }>(
+          'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
+          [sha256(code)]
+        )
+      ).rows[0];
+    const beforeEarlyReplay = await pollState();
+    expect((await signIn.exchangeDeviceCode(poll)).outcome).toBe('slow_down');
+    expect(await pollState()).toEqual(beforeEarlyReplay);
+    await owner.query(
+      `UPDATE uts.device_codes SET last_polled_at = now() - interval '61 seconds'
+       WHERE device_code_hash = $1`,
+      [sha256(code)]
+    );
     const before = await owner.query(
       'SELECT last_polled_at, poll_interval_seconds FROM uts.device_codes WHERE device_code_hash = $1',
       [sha256(code)]
@@ -1932,11 +2085,17 @@ describe('device grant', () => {
   it('records the approving session’s SSO organization and returns it for the sso_org claim', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
+    const ssoOrg = randomUUID();
     const organization = `org_${randomUUID()}`;
+    const ssoConn = authorityFixture.connection(ssoOrg, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: organization,
+    });
+    authorityFixture.domain(ssoOrg, `${ssoOrg.slice(0, 8)}.example.test`);
     await owner.query(
       `UPDATE uts.browser_sessions SET amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3
        WHERE id = $1`,
-      [session.id, `conn_${randomUUID()}`, organization]
+      [session.id, ssoConn.workosConnectionId, organization]
     );
     const { code, userCodeHash, deviceCodeId } = await deviceCode();
     expect(
@@ -2063,14 +2222,20 @@ describe('device grant', () => {
 
   it('B3-32: stores the approving session’s SSO organization on a third-party device family and keeps it through rotation', async () => {
     const accountId = await insertAccount(owner);
+    const ssoOrg = randomUUID();
     const ssoOrganization = `org_${randomUUID()}`;
+    const ssoConn = authorityFixture.connection(ssoOrg, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: ssoOrganization,
+    });
+    authorityFixture.domain(ssoOrg, `${ssoOrg.slice(0, 8)}.example.test`);
     const sessionValue = token();
     const session = await owner.query<{ id: string }>(
       `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at,
          expires_at, sso_connection_id, sso_organization_id)
        VALUES ($1, $2, now(), '{sso}', now() + interval '14 days', now() + interval '29 days', $3, $4)
        RETURNING id`,
-      [accountId, sha256(sessionValue), `conn_${randomUUID()}`, ssoOrganization]
+      [accountId, sha256(sessionValue), ssoConn.workosConnectionId, ssoOrganization]
     );
     const clientId = `https://client.example.com/${randomUUID()}/client.json`;
     await identityStoreThirdParty(
@@ -2437,6 +2602,7 @@ describe('device grant with an organization', () => {
       workosConnectionId: `conn_${randomUUID()}`,
       workosOrganizationId: `org_${randomUUID()}`,
     });
+    authorityFixture.domain(orgB, `${orgB.slice(0, 8)}.example.test`);
     const session = await browserSession(accountId);
     await owner.query(
       `UPDATE uts.browser_sessions

@@ -558,6 +558,28 @@ describe('issueAdmissionChallenge', () => {
     );
   });
 
+  test('issues a challenge when the request URL is missing or invalid', async () => {
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: false });
+    const mockValues = jest.fn().mockResolvedValue(undefined);
+    jest.mocked(db.insert).mockReturnValue({ values: mockValues } as never);
+
+    // Regression: the stripped-header extraction parsed `request.url`
+    // unguarded, so a relative/missing URL threw `TypeError: Invalid URL`
+    // instead of reaching the limiter.
+    const result = await issueAdmissionChallenge(
+      { headers: new Map(), url: 'not a url' } as unknown as Request,
+      '127.0.0.1'
+    );
+    expect(result.challenge).toEqual(expect.any(String));
+    expect(mockCheckRateLimit).toHaveBeenCalledWith(
+      'native-admission-challenge',
+      expect.objectContaining({
+        headers: { host: '', 'x-forwarded-for': '', 'x-real-ip': '' },
+        rateLimitKey: 'native-challenge:127.0.0.1',
+      })
+    );
+  });
+
   test('throws ChallengeRateLimitError when rate limited', async () => {
     mockCheckRateLimit.mockResolvedValue({ rateLimited: true });
 

@@ -38,8 +38,8 @@ function folderOwner(policies: readonly Policy[], folder: string): Policy | unde
 
 /**
  * Effective-production-policy gate for Create/Update: the key must already be declared in the
- * compiled production policy of the folder's canonical owner, or by any production policy for
- * `/shared`. Undeclared keys are refused — declaring a new secret stays a reviewed policy
+ * compiled production policy of the folder's canonical owner, or by a production policy that
+ * permits the key in `/shared`. Undeclared keys are refused — declaring a new secret stays a reviewed policy
  * change. `/ci/minting` is hard-blocked before anything else.
  */
 export function checkProductionWriteTarget(
@@ -50,7 +50,7 @@ export function checkProductionWriteTarget(
   if (isReservedSharedFolder(folder)) return { ok: false, reason: 'folder_not_canonical_owner' };
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
   if (folder === '/shared') {
-    return policies.some(policy => declares(policy, key))
+    return policies.some(policy => declares(policy, key) && !policy.localOnlySecrets?.includes(key))
       ? OK
       : { ok: false, reason: 'undeclared_in_production_policy' };
   }

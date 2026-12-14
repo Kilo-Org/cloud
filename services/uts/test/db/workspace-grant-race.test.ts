@@ -281,6 +281,59 @@ it('B4-39: a revoke before register tombstones the sidebar grant, and a mismatch
   }
 }, 30_000);
 
+it('X-c2c8271a1d: refuses a sidebar verify proof issued before the parent renewal', async () => {
+  const db = await TestDatabase.create();
+  try {
+    const owner = await db.connectAsOwner();
+    const store = new IdentityStore(await db.connect('uts_app_a'));
+    const account = await insertAccount(owner);
+    const id = await insertBrowserSession(owner, account);
+    const issuedAt = new Date(Date.now() - 60_000);
+    const kid = 'workspace-fixture';
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash=$3, handle_issued_at=$2, handle_auth_time=$2, handle_amr='{oauth}' WHERE id=$1",
+      [id, issuedAt, randomHash()]
+    );
+    const source = { id, issuedAt, kid };
+    const parent = WorkspaceParentBindingSchema.parse({
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+      ownerId: account,
+      organizationId: null,
+      workspaceSessionId: `workspace_${crypto.randomUUID()}`,
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      deadline: Math.floor(Date.now() / 1000) + 3600,
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent },
+        source,
+        null
+      )
+    ).not.toBeNull();
+    const renewedAt = Math.floor(issuedAt.getTime() / 1000);
+    const verify = (proofIssuedAt: number) =>
+      sidebarGrant(
+        store,
+        environment,
+        { action: 'verify', parent, operation: { type: 'list' }, proof: 'fixture-proof' },
+        undefined,
+        null,
+        kid,
+        proofIssuedAt
+      );
+    // A proof from before the live parent renewal is refused even while unexpired…
+    expect(await verify(renewedAt - 60)).toBeNull();
+    // …and a proof at or after the renewal verifies.
+    expect(await verify(renewedAt)).not.toBeNull();
+    expect(await verify(renewedAt + 60)).not.toBeNull();
+  } finally {
+    await db.drop();
+  }
+}, 30_000);
+
 it('reports an expired but unrevoked sidebar grant as not allowed', async () => {
   const db = await TestDatabase.create();
   try {

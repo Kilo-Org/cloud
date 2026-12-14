@@ -15,8 +15,16 @@ import {
 import { revokeThirdPartyFamilies } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount } from '../subjects/authority-locks';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { browserSessionSatisfiesOrgSso, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import {
+  browserSessionProofMatches,
+  type OrgAuthority,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
+import {
+  browserSessionSatisfiesOrgSso,
+  orgAuthorityUnavailable,
+  selectedOrgSsoFromBrowser,
+} from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type {
@@ -26,7 +34,12 @@ import type {
   WithdrawConsentResult,
 } from './store';
 
-async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
+/**
+ * The live session a token names, with its stored SSO proof checked against the live authority
+ * the caller resolved (`sessionSso`): a disabled or rotated connection ends the session here,
+ * and a missing or unavailable authority fails closed. Left out where no SSO port exists.
+ */
+async function readSession(tx: UtsDb, tokenHash: Uint8Array, sessionSso?: OrgAuthority | null) {
   const [session] = await tx
     .select({
       id: browserSessions.id,
@@ -48,16 +61,21 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
         subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
       )
     );
+  if (session && session.ssoConnectionId !== null && sessionSso !== undefined) {
+    if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+    if (!browserSessionProofMatches(sessionSso, session)) return undefined;
+  }
   return session;
 }
 
 export async function grantConsent(
   tx: UtsDb,
   input: GrantConsentInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<GrantConsentResult> {
   const { clientId, orgId, scopes, environment } = input;
-  const session = await readSession(tx, input.sessionTokenHash);
+  const session = await readSession(tx, input.sessionTokenHash, sessionSso);
   if (!session) return { outcome: 'no_session' };
   const [client] = await tx
     .select({ id: thirdPartyClients.clientId })
@@ -176,9 +194,10 @@ export async function grantConsent(
 
 export async function withdrawConsent(
   tx: UtsDb,
-  input: WithdrawConsentInput
+  input: WithdrawConsentInput,
+  sessionSso?: OrgAuthority | null
 ): Promise<WithdrawConsentResult> {
-  const session = await readSession(tx, input.sessionTokenHash);
+  const session = await readSession(tx, input.sessionTokenHash, sessionSso);
   if (!session) return { outcome: 'no_session' };
   if (input.expectedAccountId !== undefined && session.accountId !== input.expectedAccountId) {
     return { outcome: 'wrong_account', primaryEmail: session.primaryEmail };

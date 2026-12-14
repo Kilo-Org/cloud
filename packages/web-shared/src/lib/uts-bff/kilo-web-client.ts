@@ -435,7 +435,9 @@ export function createKiloWebClient(config: {
         }
         if (response.status === 429 || response.status === 503) {
           const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
-          const retryAfterSeconds = SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null;
+          const retryAfterSeconds = SECONDS_PATTERN.test(retryAfter)
+            ? Math.min(Number(retryAfter), 3600)
+            : null;
           if (response.status === 429) {
             void response.body?.cancel().catch(() => undefined);
             return { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds };
@@ -451,10 +453,21 @@ export function createKiloWebClient(config: {
               }
             })
             .catch(() => null);
+          // An indeterminate 503 (missing or malformed body, or an
+          // unrecognized code) proves nothing about the hold state: it is a
+          // failed outcome, never grace-eligible cached admission. Only the
+          // recognized transient code may serve the stale-serve grace.
+          if (refusal === 'account_held') {
+            return { kind: 'retryable', reason: 'account_held', retryAfterSeconds };
+          }
+          if (refusal === 'temporarily_unavailable') {
+            return { kind: 'retryable', reason: 'unavailable', retryAfterSeconds };
+          }
           return {
-            kind: 'retryable',
-            reason: refusal === 'account_held' ? 'account_held' : 'unavailable',
-            retryAfterSeconds,
+            kind: 'failed',
+            reason: 'malformed_response',
+            error: null,
+            httpStatus: response.status,
           };
         }
         if (response.status >= 500) {

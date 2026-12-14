@@ -190,6 +190,45 @@ describe('internal-read-proxy web client', () => {
     stalled.resolve();
   });
 
+  it('rejects an oversized declared response before parsing it', async () => {
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(
+        Response.json(
+          { status: 'revoked', revokedCount: 1 },
+          { headers: { 'content-length': String(2 * 1024 * 1024) } }
+        )
+      );
+    await expect(
+      revokeInternalReadProxySubject({
+        operationId: 'op-1',
+        subject: 'user-1',
+        maxGeneration: 1,
+        reason: 'permission_revoked',
+      })
+    ).rejects.toMatchObject({ status: 502, code: 'unexpected_response', reason: 'upstream' });
+  });
+
+  it('rejects a streamed response that crosses the decoded-byte cap', async () => {
+    const body = JSON.stringify({ status: 'revoked', revokedCount: 1 });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(body));
+        controller.enqueue(new TextEncoder().encode('x'.repeat(2 * 1024 * 1024)));
+        controller.close();
+      },
+    });
+    jest.mocked(fetch).mockResolvedValue(new Response(stream));
+    await expect(
+      revokeInternalReadProxySubject({
+        operationId: 'op-1',
+        subject: 'user-1',
+        maxGeneration: 1,
+        reason: 'permission_revoked',
+      })
+    ).rejects.toMatchObject({ status: 502, code: 'unexpected_response', reason: 'upstream' });
+  });
+
   it('mints the subject-revocation sts token via the deadline-bounded shared client', async () => {
     jest.mocked(fetch).mockResolvedValue(Response.json({ status: 'revoked', revokedCount: 1 }));
     const deadlineMs = Date.now() + 5_000;

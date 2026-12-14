@@ -182,7 +182,9 @@ async function signedEnvelope(hash: string, entry: unknown, key: PatCacheKey): P
     await crypto.subtle.sign(
       'HMAC',
       hmac,
-      new TextEncoder().encode(`pat:session-ingest:${hash}\n${text}`)
+      new TextEncoder().encode(
+        `pat:https%3A%2F%2Futs.test:production:session-ingest:${hash}\n${text}`
+      )
     )
   );
   return JSON.stringify({ v: 1, k: key.version, e: text, m: btoa(String.fromCharCode(...mac)) });
@@ -401,7 +403,9 @@ describe('two cache layers keyed by the full hash', () => {
   it('keys shared entries by workload and hash, never by the PAT', async () => {
     await verify();
     await drain(h.background);
-    expect([...shared.entries.keys()]).toEqual([`pat:session-ingest:${await hashPat(pat)}`]);
+    expect([...shared.entries.keys()]).toEqual([
+      `pat:https%3A%2F%2Futs.test:production:session-ingest:${await hashPat(pat)}`,
+    ]);
     expect(JSON.stringify([...shared.entries])).not.toContain(pat);
   });
 
@@ -415,7 +419,10 @@ describe('two cache layers keyed by the full hash', () => {
       kind === 'found'
         ? { kind, record: record(), expiresAt: Date.now() + lifetimeMs }
         : { kind, expiresAt: Date.now() + lifetimeMs };
-    shared.entries.set(`pat:session-ingest:${hash}`, await signedEnvelope(hash, entry, KEY_V1));
+    shared.entries.set(
+      `pat:https%3A%2F%2Futs.test:production:session-ingest:${hash}`,
+      await signedEnvelope(hash, entry, KEY_V1)
+    );
     expect(await verify()).toMatchObject({ ok: true });
     expect(lookup.hashes).toEqual([hash]);
   });
@@ -427,7 +434,10 @@ describe('two cache layers keyed by the full hash', () => {
       record: record({ patId: 'pat-shared' }),
       expiresAt: Date.now() + 1_000,
     };
-    shared.entries.set(`pat:session-ingest:${hash}`, await signedEnvelope(hash, entry, KEY_V1));
+    shared.entries.set(
+      `pat:https%3A%2F%2Futs.test:production:session-ingest:${hash}`,
+      await signedEnvelope(hash, entry, KEY_V1)
+    );
     expect(await verify()).toMatchObject({ ok: true, caller: { patId: 'pat-shared' } });
     expect(lookup.hashes).toEqual([]);
   });
@@ -842,7 +852,10 @@ describe('shared-cache keys from the bundle on each access', () => {
     // A new entry is signed with v2.
     await verify(newer);
     await drain(h.background);
-    const written = shared.entries.get(`pat:session-ingest:${await hashPat(newer)}`) ?? '{}';
+    const written =
+      shared.entries.get(
+        `pat:https%3A%2F%2Futs.test:production:session-ingest:${await hashPat(newer)}`
+      ) ?? '{}';
     expect(JSON.parse(written)).toMatchObject({ k: 'v2' });
 
     // v1 leaves the bundle: its entries no longer count; v2 entries still do.

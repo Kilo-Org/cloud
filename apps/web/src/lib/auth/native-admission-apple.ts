@@ -5,6 +5,22 @@ import { AsnParser } from '@peculiar/asn1-schema';
 import { Certificate } from '@peculiar/asn1-x509';
 import * as asn1js from 'asn1js';
 import { APPLE_APP_BUNDLE_ID, APPLE_TEAM_ID } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+
+/** Production App Attest AAGUID: `appattest` followed by seven zero bytes. */
+const PRODUCTION_AAGUID = Buffer.concat([Buffer.from('appattest', 'utf8'), Buffer.alloc(7)]);
+/** Development App Attest AAGUID (`appattestdevelop`). */
+const DEVELOPMENT_AAGUID = Buffer.from('appattestdevelop', 'utf8');
+
+/**
+ * A development attestation is admitted only on an explicitly isolated
+ * deployment: never in production, and only with the operator opt-in set.
+ */
+function developmentAttestationAllowed(): boolean {
+  const production =
+    process.env.NODE_ENV === 'production' || process.env.VERCEL_ENV === 'production';
+  return !production && getEnvVariable('NATIVE_APPLE_APP_ATTEST_ALLOW_DEVELOPMENT') === 'true';
+}
 
 /**
  * Apple App Attest attestation verifier.
@@ -210,6 +226,17 @@ export async function verifyAppleAttestation(
     return { ok: false, error: 'RP_ID_MISMATCH' };
   }
 
+  // The AAGUID names the attestation environment. Production accepts only
+  // the production AAGUID; a development attestation for the same app must
+  // not meet the production verifier.
+  const aaguid = authData.subarray(37, 53);
+  if (
+    !aaguid.equals(PRODUCTION_AAGUID) &&
+    !(developmentAttestationAllowed() && aaguid.equals(DEVELOPMENT_AAGUID))
+  ) {
+    return { ok: false, error: 'RP_ID_MISMATCH' };
+  }
+
   const attStmt = attestMap.get('attStmt');
   if (!(attStmt instanceof Map)) return { ok: false, error: 'INVALID_ATTEST_FORMAT' };
   const x5c = attStmt.get('x5c');
@@ -411,7 +438,8 @@ export function coseKeyToPublicKey(coseKey: Map<unknown, unknown>) {
 export async function verifyAppleAssertion(
   clientDataHash: Buffer,
   assertionBase64: string,
-  publicKeySpkiBase64: string
+  publicKeySpkiBase64: string,
+  bundleId: string = APPLE_APP_BUNDLE_ID
 ): Promise<{ ok: true; signCount: number } | { ok: false; error: AppleAssertionError }> {
   const assertionBuf = Buffer.from(assertionBase64, 'base64');
 
@@ -426,6 +454,16 @@ export async function verifyAppleAssertion(
 
   // Extract sign count from authenticatorData (bytes 33-36, big-endian uint32)
   if (authenticatorData.length < 37) {
+    return { ok: false, error: 'INVALID_ASSERTION' };
+  }
+
+  // The assertion carries the same RP ID binding as the attestation:
+  // authData bytes 0-31 must be SHA256(TeamID.BundleID) for this app, or a
+  // signature made for a different app verifies against the stored key.
+  const expectedAssertionRpIdHash = createHash('sha256')
+    .update(`${APPLE_TEAM_ID}.${bundleId}`)
+    .digest();
+  if (!authenticatorData.subarray(0, 32).equals(expectedAssertionRpIdHash)) {
     return { ok: false, error: 'INVALID_ASSERTION' };
   }
   const signCount = authenticatorData.readUInt32BE(33);

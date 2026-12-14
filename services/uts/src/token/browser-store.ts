@@ -11,7 +11,7 @@ import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
 import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
   authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
@@ -30,7 +30,8 @@ const deadline = sql<string>`least(${session.idleExpiresAt}, ${session.expiresAt
 export async function mintBrowserToken(
   tx: UtsDb,
   input: MintInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<MintResult> {
   const { environment, scope, orgId, assertion, inheritedMembership } = input;
   // One snapshot classifies the session before the assertion is spent: an ended, expired or
@@ -39,11 +40,24 @@ export async function mintBrowserToken(
   // same statement carries the transaction `now()` and the freshness flags, so neither the mint
   // time nor a touch/step-up decision needs a second clock read.
   const hash = byteaParameter(input.handleHash);
-  const { state, proofAccepted } = await webSessionStateWithAssertion(tx, hash, assertion);
+  const { state, proofAccepted, connectionLive } = await webSessionStateWithAssertion(
+    tx,
+    hash,
+    assertion,
+    sessionSso
+  );
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
   if (state === undefined || !state.sessionLive || !state.accountActive) {
+    return { outcome: 'invalid_session' };
+  }
+  // A dead original connection is an invalid session, except that an organization-bound mint
+  // first classifies against the organization's live authority below: a proof that names
+  // another organization's authority is `org_denied` there, not a dead session. The check
+  // still refuses after that block when the organization admits the proof but the connection
+  // itself is gone.
+  if (!connectionLive && orgId === null) {
     return { outcome: 'invalid_session' };
   }
   const live = state.session;
@@ -84,6 +98,18 @@ export async function mintBrowserToken(
     if (!locked) return { outcome: 'invalid_session' };
     touch = locked.stale;
     sessionDeadline = new Date(locked.deadline);
+  } else {
+    // Even without a touch, lock the exact handle being minted from: a concurrent
+    // exchange rotating `handle_hash` on this session must not let a mint from the
+    // superseded handle complete.
+    const [current] = await tx
+      .select({ id: session.id })
+      .from(session)
+      .where(
+        and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
+      )
+      .for('share');
+    if (!current) return { outcome: 'invalid_session' };
   }
   let orgRole: UtsOrgRole | null = null;
   if (inheritedMembership !== undefined && orgId === null) return { outcome: 'org_denied' };
@@ -98,6 +124,7 @@ export async function mintBrowserToken(
     if (inheritedMembership !== undefined && orgRole !== 'admin' && orgRole !== 'owner')
       return { outcome: 'org_denied' };
   }
+  if (!connectionLive) return { outcome: 'invalid_session' };
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
   let decisionBinding:

@@ -14,6 +14,7 @@ import {
   validHttpsImageUrl,
 } from '@/lib/user/profile-image-url';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
+import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
@@ -304,6 +305,13 @@ async function enrollMailbox(
     const existing = enrollState?.existing_method ?? undefined;
     if (existing) return matches(existing) ? { id } : refused;
     if (enrollState?.auth_hold_required) return refused;
+    const signInMethods = await tx.query.user_auth_provider.findMany({
+      where: eq(methods.kilo_user_id, id),
+      columns: { provider: true, email: true, hosted_domain: true },
+    });
+    if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, signInMethods))
+      return refused;
+
     const inserted = await tx
       .insert(methods)
       .values({

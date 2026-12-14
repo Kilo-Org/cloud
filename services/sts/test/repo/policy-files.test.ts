@@ -1,12 +1,17 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
 import { POLICY_FILES, policyIndex } from '../../src/policy';
 import compiledPolicies from '../../src/policy/compiled.generated.json';
-import { loadPolicies, loadPolicyDocuments, parsePolicySources } from '../../src/policy/load';
+import {
+  loadPolicies,
+  loadPolicyDocuments,
+  parsePolicySources,
+  policyIdentityDigest,
+} from '../../src/policy/load';
 import { PolicySchema, PolicySnapshotSchema, policyFileProblems } from '../../src/policy/schema';
 import {
   policyFileNames,
@@ -245,6 +250,26 @@ describe('policy files', () => {
 });
 
 describe('lazy policy index', () => {
+  it('isolates overlapping policy identity digests from failed reads', async () => {
+    const policy = loadPolicyDocuments(compiledPolicies, { lazy: true }).get('production', 'web');
+    if (policy === null) throw new Error('missing fixture policy');
+    const failed = Promise.withResolvers<ArrayBuffer>();
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => failed.promise);
+    try {
+      const first = policyIdentityDigest(policy);
+      const second = policyIdentityDigest(policy);
+      const rejected = expect(first).rejects.toThrow('digest failed');
+      const resolvedDigest = expect(second).resolves.toMatch(/^[A-Za-z0-9_-]{43}$/);
+      failed.reject(new Error('digest failed'));
+      await Promise.all([rejected, resolvedDigest]);
+      const resolved = await second;
+      await expect(policyIdentityDigest(policy)).resolves.toBe(resolved);
+      expect(digest).toHaveBeenCalledTimes(2);
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
   it('matches the eager index for every workload, environment and issuer', async () => {
     const eager = loadPolicies(shippedPolicySources());
     const lazy = loadPolicyDocuments(compiledPolicies as Record<string, unknown>, {
@@ -359,7 +384,6 @@ describe('lazy policy index', () => {
     expect(() =>
       loadPolicyDocuments(
         {
-          ...documents,
           'rogue-deploy.yaml': {
             ...deployDoc,
             workload: 'rogue-deploy',
@@ -376,7 +400,6 @@ describe('lazy policy index', () => {
     expect(() =>
       loadPolicyDocuments(
         {
-          ...documents,
           'dup-tag-a.yaml': {
             ...o11yDoc,
             workload: 'dup-tag-a',

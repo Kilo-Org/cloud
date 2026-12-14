@@ -185,6 +185,41 @@ describe('redactSensitive', () => {
     expect(redactSensitive(`postgres${'ql://user:pass@db.internal/app'}`)).toBe('[secret]');
   });
 
+  it('redacts UTS PAT and bot-key prefixes', () => {
+    const pat = ['kilo', '_pat_', 'A'.repeat(43), 'Bcdefg'].join('');
+    const bot = ['kilo', '_bot_', 'A'.repeat(43), 'Bcdefg'].join('');
+    expect(redactSensitive(`leaked ${pat} and ${bot}`)).toBe('leaked [secret] and [secret]');
+    expect(redactSensitiveDeep({ note: pat })).toEqual({ note: '[secret]' });
+  });
+
+  it('scrubs quoted, escaped, and bare JSON credential fields inside serialized strings', () => {
+    expect(redactSensitive('{"note":"x","token":"hunter2-secret","n":1}')).toBe(
+      '{"note":"x","token":"[secret]","n":1}'
+    );
+    expect(redactSensitive('\\"password\\":\\"hunter2\\"')).toBe('\\"password\\":\\"[secret]\\"');
+    expect(redactSensitive('token: hunter2-secret next')).toBe('token:[secret] next');
+    expect(redactSensitive('token: [secret]tail-value')).toBe('token:[secret]');
+    expect(redactSensitiveDeep({ note: '{"api_key":"hunter2"}' })).toEqual({
+      note: '{"api_key":"[secret]"}',
+    });
+    expect(redactSensitiveDeep({ auth_token: { nested: 'hunter2' } })).toEqual({
+      auth_token: '[secret]',
+    });
+  });
+
+  it('redacts IPs embedded against word characters and terminal-compressed IPv6', () => {
+    expect(redactSensitive('x10.0.0.1y')).toBe('x[ip]y');
+    expect(redactSensitive('addr 2001:db8:1:2:3:4:5:: end')).toBe('addr [ip] end');
+    expect(redactSensitive('addr 1:2:3:4:5:6:7:: end')).toBe('addr [ip] end');
+    expect(redactSensitive('time 12:30:45 stays')).toBe('time 12:30:45 stays');
+  });
+
+  it('redacts quoted and punctuation-led email local parts', () => {
+    expect(redactSensitive('"user name"@example.com')).toBe('[email]');
+    expect(redactSensitive('"user@inner"@example.com')).toBe('[email]');
+    expect(redactSensitive('!#$user@example.com')).toBe('[email]');
+  });
+
   it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
     const started = performance.now();
     redactSensitive('eyJ'.repeat(100_000));

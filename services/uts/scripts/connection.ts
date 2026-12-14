@@ -54,11 +54,27 @@ export function operatorClientConfig(
   const caPath = url.searchParams.get('sslrootcert');
 
   if (sslMode === 'verify-full') {
-    if (caPath === null) {
+    if (caPath === null || caPath === '') {
       throw new ConnectionPolicyError('sslmode=verify-full needs sslrootcert=<CA file>');
     }
+    let ca: string;
+    try {
+      ca = readCa(caPath);
+    } catch {
+      throw new ConnectionPolicyError('sslrootcert file cannot be read');
+    }
+    // Empty or non-certificate material must never reach the privileged client: `pg` would
+    // otherwise fail open or with an opaque error after the login is already attempted.
+    if (
+      typeof ca !== 'string' ||
+      ca.trim() === '' ||
+      !ca.includes('-----BEGIN CERTIFICATE-----') ||
+      !ca.includes('-----END CERTIFICATE-----')
+    ) {
+      throw new ConnectionPolicyError('sslrootcert file holds no valid CA certificate material');
+    }
     // `pg` checks the server name against the certificate for a host name.
-    return { ...base, ssl: { ca: readCa(caPath), rejectUnauthorized: true } };
+    return { ...base, ssl: { ca, rejectUnauthorized: true } };
   }
   if (sslMode !== null && sslMode !== 'disable') {
     throw new ConnectionPolicyError(`sslmode=${sslMode} is not allowed; use verify-full`);

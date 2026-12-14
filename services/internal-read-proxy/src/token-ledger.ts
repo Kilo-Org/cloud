@@ -1,6 +1,7 @@
 import {
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE,
+  INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY,
   INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE,
   INTERNAL_READ_PROXY_TOKEN_PREFIX,
   OCSF_API_ACTIVITY,
@@ -15,7 +16,7 @@ import {
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, desc, eq, gt, inArray, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../drizzle.token-ledger/migrations';
@@ -36,6 +37,10 @@ const SERVICE_KEY = 'ledger-service';
 const SCHEMA_MIGRATION_COUNT_KEY = 'schema-migration-count';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
 const WATERMARK_PRUNE_BATCH_SIZE = 500;
+const HISTORY_SCAN_BATCH_SIZE = 100;
+// A ledger full of obsolete null-summary rows must not turn one list() into an unbounded
+// history scan: at most this many history rows are scanned per list() call (8 queries).
+const MAX_HISTORY_SCAN_ROWS = INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY * 4;
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
 // saturate the shared 5-connection Hyperdrive origin pool.
 // 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
@@ -53,6 +58,41 @@ function feedVerifiedKey(tokenId: string): string {
 }
 type LedgerDb = DrizzleSqliteDODatabase<typeof schema>;
 type TokenRow = typeof schema.readProxyToken.$inferSelect;
+
+/**
+ * Builds the exact keyset-paged history batch query used by `TokenLedgerDO.list`.
+ * Exported so the query-plan regression test can `EXPLAIN QUERY PLAN` the production Drizzle query.
+ */
+export function buildTokenHistoryBatchQuery(
+  db: LedgerDb,
+  input: {
+    subject: string;
+    service?: InternalReadProxyKnownService;
+    now: number;
+    cursor: { createdAt: number; tokenId: string } | null;
+    batchSize: number;
+  }
+) {
+  const t = schema.readProxyToken;
+  const scoped =
+    input.service === undefined
+      ? eq(t.subject, input.subject)
+      : and(eq(t.subject, input.subject), eq(t.service, input.service));
+  return db
+    .select()
+    .from(t)
+    .where(
+      and(
+        scoped,
+        or(isNotNull(t.revokedAt), lte(t.expiresAt, input.now)),
+        input.cursor === null
+          ? undefined
+          : sql`(${t.createdAt}, ${t.tokenId}) < (${input.cursor.createdAt}, ${input.cursor.tokenId})`
+      )
+    )
+    .orderBy(desc(t.createdAt), desc(t.tokenId))
+    .limit(input.batchSize);
+}
 const sweepTokenColumns = {
   tokenId: schema.readProxyToken.tokenId,
   subject: schema.readProxyToken.subject,
@@ -146,7 +186,11 @@ function readAllowedBuckets(row: TokenRow): InternalReadProxyR2Bucket[] | undefi
   }
 }
 
-/** `null` for a row with an unknown service or invalid bucket binding. */
+/**
+ * Returns `null` for rows with an unknown service or a legacy R2 binding whose buckets are no
+ * longer allowed (matching `auth`'s all-or-nothing `readAllowedBuckets` check and keeping every
+ * emitted summary strictly valid under `InternalReadProxyTokenSummarySchema`).
+ */
 function toSummary(row: TokenRow): InternalReadProxyTokenSummary | null {
   const service = InternalReadProxyKnownServiceSchema.safeParse(row.service);
   if (!service.success) return null;
@@ -257,7 +301,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
           return 'stale_permission_generation';
         }
         const currentActive = this.#db
-          .select({ tokenId: schema.readProxyToken.tokenId })
+          .select()
           .from(schema.readProxyToken)
           .where(
             and(
@@ -267,7 +311,8 @@ export class TokenLedgerDO extends DurableObject<Env> {
               gt(schema.readProxyToken.expiresAt, now)
             )
           )
-          .all();
+          .all()
+          .filter(row => row.service !== 'r2' || readAllowedBuckets(row) !== undefined);
         if (currentActive.length >= INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE) {
           return 'limit_reached';
         }
@@ -324,33 +369,66 @@ export class TokenLedgerDO extends DurableObject<Env> {
   async list(input: {
     subject: string;
     service?: InternalReadProxyKnownService;
+    limit?: number;
   }): Promise<InternalReadProxyManageResult> {
-    const rows =
+    const limit = Math.min(
+      Math.max(1, Math.floor(input.limit ?? INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY)),
+      INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY
+    );
+    const now = Date.now();
+    const t = schema.readProxyToken;
+    const scoped =
       input.service === undefined
-        ? this.#db
-            .select()
-            .from(schema.readProxyToken)
-            .where(eq(schema.readProxyToken.subject, input.subject))
-            .orderBy(desc(schema.readProxyToken.createdAt))
-            .all()
-        : this.#db
-            .select()
-            .from(schema.readProxyToken)
-            .where(
-              and(
-                eq(schema.readProxyToken.subject, input.subject),
-                eq(schema.readProxyToken.service, input.service)
-              )
-            )
-            .orderBy(desc(schema.readProxyToken.createdAt))
-            .all();
-    return {
-      status: 'listed',
-      tokens: rows.flatMap(row => {
+        ? eq(t.subject, input.subject)
+        : and(eq(t.subject, input.subject), eq(t.service, input.service));
+    // Active tokens first, always: a page capped at the newest rows would hide an older
+    // active token behind more than `limit` revoked/expired history rows, stranding it
+    // unrevocable in the UI while it occupies an active slot. History fills only the budget
+    // the active rows leave. Rows whose summary is null (unknown service) never displace an
+    // active row either, so the page is topped up from further history when one is dropped.
+    const activeRows = this.#db
+      .select()
+      .from(t)
+      .where(and(scoped, isNull(t.revokedAt), gt(t.expiresAt, now)))
+      .orderBy(desc(t.createdAt))
+      .all();
+    const activeSummaries = activeRows.flatMap(row => {
+      const summary = toSummary(row);
+      return summary === null ? [] : [summary];
+    });
+    const tokens = activeSummaries.slice(0, limit);
+    // Page through history by keyset cursor in fixed-size batches until the page fills, a
+    // batch comes back short, or the total scan budget runs out: a single newest-first
+    // batch would let null-summary rows (unknown service, legacy restricted R2) crowd
+    // valid older history out of the page, while OFFSET paging with a caller-sized limit
+    // re-sorts the whole history on every iteration. The cursor orders by
+    // (createdAt, tokenId) descending, so tied timestamps paginate deterministically.
+    // The row-value comparison seeks the composite (subject, [service,] createdAt,
+    // tokenId) indexes directly; the equivalent OR form scans in index order from the
+    // newest row and filters, re-reading already-passed history on every batch.
+    let scanned = 0;
+    let cursor: { createdAt: number; tokenId: string } | null = null;
+    while (tokens.length < limit && scanned < MAX_HISTORY_SCAN_ROWS) {
+      const batchSize = Math.min(HISTORY_SCAN_BATCH_SIZE, MAX_HISTORY_SCAN_ROWS - scanned);
+      const historyRows: TokenRow[] = buildTokenHistoryBatchQuery(this.#db, {
+        subject: input.subject,
+        service: input.service,
+        now,
+        cursor,
+        batchSize,
+      }).all();
+      if (historyRows.length === 0) break;
+      scanned += historyRows.length;
+      for (const row of historyRows) {
+        if (tokens.length >= limit) break;
         const summary = toSummary(row);
-        return summary === null ? [] : [summary];
-      }),
-    };
+        if (summary !== null) tokens.push(summary);
+      }
+      const last = historyRows[historyRows.length - 1];
+      cursor = { createdAt: last.createdAt, tokenId: last.tokenId };
+      if (historyRows.length < batchSize) break;
+    }
+    return { status: 'listed', tokens };
   }
 
   async revoke(input: {
@@ -854,7 +932,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         needsAlarm = true;
         return { status: 'revoked_coverage_gap' };
       }
-      const rateLimit = this.#consumeRateWindowSync(row.tokenId, now);
+      // Persistent per-subject+service window: rotating to a fresh token must not reset the
+      // sustained query quota (the window row lives in the token_id column by design).
+      const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
       if (rateLimit !== null) return rateLimit;
 
       const lease = this.#acquireLeaseSync(`inflight:${row.subject}`, now);
@@ -912,7 +992,9 @@ export class TokenLedgerDO extends DurableObject<Env> {
         return { status: 'unauthorized' };
       }
 
-      const rateLimit = this.#consumeRateWindowSync(row.tokenId, now);
+      // Persistent per-subject+service window: rotating to a fresh token must not reset the
+      // sustained query quota (the window row lives in the token_id column by design).
+      const rateLimit = this.#consumeRateWindowSync(`${row.subject}:${row.service}`, now);
       if (rateLimit !== null) return rateLimit;
 
       this.#db
@@ -940,19 +1022,41 @@ export class TokenLedgerDO extends DurableObject<Env> {
     leaseId: string;
     service?: InternalReadProxyKnownService;
     outcomeEvent?: AuditEvent;
+    // Optional delivery fence (backward-compatible: omitting it keeps the legacy answer):
+    // when supplied, completion re-checks live token/generation state and the caller must
+    // refuse the output unless `live` is true.
+    tokenId?: string;
+    permissionGeneration?: number;
     nowMs?: number;
-  }): Promise<{ outcomeRecorded: boolean }> {
+  }): Promise<{ outcomeRecorded: boolean; live?: boolean }> {
     const { service, outcomeEvent, leaseId } = input;
     const kvKey = `inflight:${input.subject}`;
+    const isLive = (): boolean | undefined => {
+      if (input.tokenId === undefined || service === undefined) return undefined;
+      const row = this.#liveTokenSync(
+        { by: 'id', tokenId: input.tokenId, service },
+        {
+          subject: input.subject,
+          ...(input.permissionGeneration === undefined
+            ? {}
+            : { permissionGeneration: input.permissionGeneration }),
+        },
+        input.nowMs ?? Date.now()
+      );
+      return row !== undefined;
+    };
     if (outcomeEvent === undefined || service === undefined) {
       this.#deleteLeaseSync(kvKey, leaseId);
-      return { outcomeRecorded: false };
+      const live = isLive();
+      return live === undefined ? { outcomeRecorded: false } : { outcomeRecorded: false, live };
     }
+    let live: boolean | undefined;
     try {
       this.#transactionSync(() => {
         this.#deleteLeaseSync(kvKey, leaseId);
         this.#bindStream(service);
         this.#outbox.appendSync(outcomeEvent);
+        live = isLive();
       });
     } catch {
       // Retain the concurrency lease until the caller writes the fallback outcome audit and
@@ -960,7 +1064,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return { outcomeRecorded: false };
     }
     this.#scheduleRelay(input.nowMs ?? Date.now());
-    return { outcomeRecorded: true };
+    return live === undefined ? { outcomeRecorded: true } : { outcomeRecorded: true, live };
   }
 
   /**

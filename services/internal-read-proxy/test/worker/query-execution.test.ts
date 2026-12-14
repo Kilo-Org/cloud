@@ -85,6 +85,46 @@ describe('runAdmittedQuery outcome audit', () => {
     expect(harness.releaseLease.mock.calls[1]?.[0]).toBeNull();
   });
 
+  it('refuses output when lease completion reports the token is no longer live', async () => {
+    const executor = vi.fn(async () => encodeRouteOutput(payload));
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+      recordAudit: async () => undefined,
+      releaseLease: async () => ({ outcomeRecorded: true, live: false }),
+    });
+    expect(executor).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'unauthorized' });
+  });
+
+  it('refuses output when liveness is uncertain on the fallback audit path', async () => {
+    const executor = vi.fn(async () => encodeRouteOutput(payload));
+    let calls = 0;
+    const response = await runAdmittedQuery({
+      config,
+      service: 'sentry',
+      operation: 'release.get',
+      actor: { kind: 'user', id: 'admin-audit-test' },
+      auditTokenId: TOKEN_ID,
+      lease: { expiresAtMs: Date.now() + 45_000, admittedRecorded: true },
+      dispatch: { kind: 'ready', executor, requestAttributes: REQUEST_ATTRIBUTES },
+      recordAudit: async () => undefined,
+      releaseLease: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('ledger unavailable');
+        return { outcomeRecorded: false, live: false };
+      },
+    });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'unauthorized' });
+  });
+
   it('withholds the result and retains the lease when neither audit store accepts the outcome', async () => {
     const harness = executorHarness(async () => {
       throw new Error('audit unavailable');

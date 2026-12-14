@@ -242,6 +242,7 @@ export async function serveBundle(
   }
 ): Promise<BundleResult> {
   const started = performance.now();
+  // Rollout step 2: send the identity digest once all objects accept it, then require it.
   const outcome = await callWithDeadline(
     async () =>
       await getBundleStub(env, config, workload).getBundle(

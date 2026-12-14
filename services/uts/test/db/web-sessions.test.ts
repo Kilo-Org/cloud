@@ -1379,6 +1379,7 @@ describe('an organization-bound token from the browser session', () => {
       workosConnectionId: connection,
       workosOrganizationId: organization,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     return {
       orgId,
       proof: { connection, organization, activation: selectedSsoActivation },

@@ -33,6 +33,32 @@ const PLAY_INTEGRITY_WIF = {
 /** Abort budget for both outbound Google calls. */
 const GOOGLE_FETCH_TIMEOUT_MS = 10_000;
 
+/** Play verdicts are small JSON documents; a larger body is refused unread. */
+const MAX_VERDICT_BYTES = 64 * 1024;
+
+/**
+ * Reads a response body under a byte cap before any JSON parsing, cancelling
+ * on overflow. A response without a readable stream (test doubles) falls
+ * back to its `json()` read.
+ */
+async function readBoundedVerdict(response: Response): Promise<unknown> {
+  const reader = response.body?.getReader();
+  if (!reader) return response.json();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_VERDICT_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error('Play Integrity verdict exceeded the size budget');
+    }
+    chunks.push(value);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+}
+
 /** Refresh the cached access token this long before its actual expiry. */
 const TOKEN_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
 
@@ -382,11 +408,19 @@ export async function verifyPlayIntegrity(
         dropRejectedAccessToken(clientEmail, accessToken);
       }
     }
+    // An ordinary invalid token is a 400 from Google: a client refusal, not
+    // an infrastructure fault. Map it to the invalid-token outcome instead
+    // of reporting and throwing it as a 500.
+    if (response.status === 400) {
+      await response.body?.cancel().catch(() => undefined);
+      countAdmissionCondition('play_integrity_invalid_token');
+      return { ok: false, error: 'INVALID_TOKEN', diagnostics: UNPARSED_VERDICT_DIAGNOSTICS };
+    }
     captureMessage(`play_integrity_api_status: ${response.status}`);
     throw new Error(`Play Integrity API returned ${response.status}`);
   }
 
-  const result = (await response.json()) as {
+  const result = (await readBoundedVerdict(response)) as {
     tokenPayloadExternal?: {
       requestDetails?: {
         requestPackageName?: string;

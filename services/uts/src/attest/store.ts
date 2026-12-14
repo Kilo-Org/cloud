@@ -64,7 +64,7 @@ export type AttestationStore = {
    * exchange's daily budgets (migration `wave2_audit_schema`), both or neither; false once either
    * is spent. Its transaction commits before Google is asked.
    */
-  reservePlayDecode(accountId: string): Promise<boolean>;
+  reservePlayDecode(accountId: string, clientIp?: string | null): Promise<boolean>;
   /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
@@ -98,7 +98,8 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
-    reservePlayDecode: accountId => store.transaction(tx => reservePlayDecode(tx, accountId)),
+    reservePlayDecode: (accountId, clientIp) =>
+      store.transaction(tx => reservePlayDecode(tx, accountId, clientIp)),
     appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
     registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
     advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),

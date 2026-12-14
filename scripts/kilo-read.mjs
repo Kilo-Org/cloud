@@ -23,6 +23,7 @@ import {
   integerOption,
   parseCommandArgs,
   parseQueryArgs,
+  stringifyForDisplay,
 } from './kilo-read/args.mjs';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
 import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
@@ -94,10 +95,19 @@ export function validateOrigin(rawOrigin) {
   );
 }
 
-function configPath(service, scope = 'prod') {
+/** Filesystem-safe label for one canonical loopback origin (`127.0.0.1:8828`, `localhost:3000`). */
+function localOriginLabel(canonicalOrigin) {
+  const url = new URL(canonicalOrigin);
+  return `${url.hostname.replace(/[^A-Za-z0-9.-]+/g, '-')}${url.port ? `-${url.port}` : ''}`;
+}
+
+function configPath(service, scope = 'prod', canonicalOrigin = DEFAULT_ORIGIN) {
   const safeService = validateService(service);
   const base = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
-  const suffix = scope === 'local' ? `${safeService}.local` : safeService;
+  // Saved loopback credentials are keyed by canonical origin: two listeners on different ports
+  // never share a credential slot, so a key saved for one listener is not forwarded to another.
+  const suffix =
+    scope === 'local' ? `${safeService}.local-${localOriginLabel(canonicalOrigin)}` : safeService;
   return join(base, 'kilo-read', `token-${suffix}`);
 }
 
@@ -145,14 +155,14 @@ function assertPrivatePath(targetPath, { isDir }) {
 
 export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = process.env } = {}) {
   const safeService = validateService(service);
-  const { scope } = validateOrigin(origin);
+  const { scope, origin: canonicalOrigin } = validateOrigin(origin);
   // Keep production and local loopback environment overrides strictly isolated so an exported
   // production KILO_READ_TOKEN is never sent to a loopback listener.
   for (const envVar of tokenEnvVars(safeService, scope)) {
     const fromEnv = (env[envVar] || '').trim();
     if (fromEnv) return assertTokenForService(fromEnv, safeService, envVar);
   }
-  const file = configPath(safeService, scope);
+  const file = configPath(safeService, scope, canonicalOrigin);
   if (existsSync(file)) {
     const dir = dirname(file);
     assertTrustedParentDir(dirname(dir));
@@ -187,9 +197,9 @@ export function saveToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
   } else {
     safeService = validateService(safeService);
   }
-  const { scope } = validateOrigin(origin);
+  const { scope, origin: canonicalOrigin } = validateOrigin(origin);
   const trimmed = assertTokenForService(trimmedToken, safeService, 'The pasted token');
-  const file = configPath(safeService, scope);
+  const file = configPath(safeService, scope, canonicalOrigin);
   const dir = dirname(file);
   const parent = dirname(dir);
   if (!existsSync(parent)) {
@@ -269,10 +279,9 @@ export function formatCsvCell(value, { sanitize = false } = {}) {
   if (FORMULA_TRIGGER_RE.test(text) || text.startsWith('\t') || text.startsWith('\r')) {
     text = `'${text}`;
   }
-  if (/[",\n\r]/.test(text)) {
-    return `"${text.replaceAll('"', '""')}"`;
-  }
-  return text;
+  // Quote every text field (headers included): alternate-delimiter spreadsheet imports must
+  // not split an unquoted formula-looking cell into a new column/cell.
+  return `"${text.replaceAll('"', '""')}"`;
 }
 
 export function formatCsv(columns, rows, { sanitize = false } = {}) {
@@ -318,7 +327,7 @@ export function formatTable(columns, rows) {
  */
 export function writeTabularResult(body, opts, stdout) {
   if (opts.format === 'json') {
-    stdout.write(`${JSON.stringify(body, null, 2)}\n`);
+    stdout.write(`${stringifyForDisplay(body, stdout)}\n`);
   } else if (opts.format === 'csv') {
     stdout.write(`${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`);
   } else {
@@ -690,7 +699,7 @@ const DB_COMMANDS = {
     async run(opts, client, stdout) {
       const sql = await readQueryText(opts, 'kilo-read explain "SELECT 1"');
       const body = await client.post('/v1/db/explain', dbPayload('explain', sql, opts));
-      stdout.write(`${JSON.stringify(body.plan, null, 2)}\n`);
+      stdout.write(`${stringifyForDisplay(body.plan, stdout)}\n`);
     },
   },
 };

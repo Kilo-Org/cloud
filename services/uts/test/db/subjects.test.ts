@@ -1633,6 +1633,25 @@ describe('tombstones and source versions', () => {
       'already_applied'
     );
   });
+
+  it('refuses a generic account-deleted revoke for reserved uts_* and bot-* subjects (FIX-24)', async () => {
+    for (const subject of [`uts_reserved_${randomUUID()}`, `bot-reserved-${randomUUID()}`]) {
+      await expect(operation('revoke', subject, 'account_deleted', 1)).rejects.toMatchObject({
+        failure: 'permanent',
+        sqlState: '22023',
+      });
+      expect(
+        (await owner.query('SELECT id FROM uts.accounts WHERE id = $1', [subject])).rows
+      ).toEqual([]);
+      expect(
+        (
+          await owner.query('SELECT subject FROM uts.subject_tombstones WHERE subject = $1', [
+            subject,
+          ])
+        ).rows
+      ).toEqual([]);
+    }
+  });
 });
 
 describe('uts.apply_subject_operation', () => {
@@ -2199,13 +2218,16 @@ describe('membership removal authority', () => {
     const orgX = randomUUID();
     const x = await orgCredentials(member, orgX);
     const demoted = await membership(member, orgX, 'demoted', [admin]);
-    expect(demoted).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(demoted).toEqual({
+      outcome: 'applied',
+      feedEntries: [expect.objectContaining({ kind: 'sandbox_grant', id: x.sandbox })],
+    });
     expect(await orgStatuses(member)).toEqual({
       [x.pat]: 'active',
       [x.botKey]: 'flagged',
       [x.grant]: 'active',
       [x.workflow]: 'active',
-      [x.sandbox]: 'active',
+      [x.sandbox]: 'ended',
       [x.lease]: 'live',
     });
     expect(await flagNotices(admin)).toEqual([

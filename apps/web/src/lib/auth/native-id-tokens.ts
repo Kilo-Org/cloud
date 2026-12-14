@@ -82,7 +82,10 @@ export type VerifiedAppleIdToken = { sub: string; email: string };
  */
 function recordTtlSeconds(exp: number | undefined, capSeconds: number): number {
   if (typeof exp !== 'number') return capSeconds;
-  const remaining = Math.floor(exp - Date.now() / 1000);
+  // Round up: the marker must outlive the verifier's acceptance deadline,
+  // never expire a fraction of a second before it. The cap still bounds the
+  // record for tokens whose stated lifetime exceeds policy.
+  const remaining = Math.ceil(exp - Date.now() / 1000);
   return Math.max(1, Math.min(remaining, capSeconds));
 }
 
@@ -198,6 +201,12 @@ export async function verifyNativeAppleIdToken(
   // Each digest is accepted once: the record below exists only for a digest that
   // is not yet present, and it expires with the token.
   if (nonce === undefined || nonce === '') {
+    // Compatibility never discards a nonce the signed token actually
+    // carries: only a genuinely nonce-less assertion may use the relaxed
+    // path, and every nonce-bearing assertion requires proof of it.
+    if (typeof payload.nonce === 'string' && payload.nonce !== '') {
+      throw new NativeIdTokenError('Apple nonce missing');
+    }
     if (!(await relaxedNoncePathAllowed())) {
       throw new NativeIdTokenError('Apple nonce missing');
     }

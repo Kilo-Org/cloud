@@ -514,6 +514,22 @@ export async function handleEmailRequest(
         formReturn
       );
     }
+    // A caller without the start's binder reads a stopped or locked code exactly like an
+    // unbound wrong guess: neither outcome may tell it a sign-in is pending for the address.
+    if (
+      (result.outcome === 'codes_stopped' || result.outcome === 'code_locked') &&
+      result.bound === false
+    ) {
+      return codeEntryPage(
+        email,
+        true,
+        clientReturnOrigin(formReturn, environment),
+        'That code is not right. If no code is waiting, request a new email.',
+        400,
+        formReturn === null ? null : changeMethodHref(formReturn),
+        formReturn
+      );
+    }
     if (result.outcome === 'codes_stopped')
       return refusalPage('codes_stopped', null, null, appSignInHref(environment));
     if (result.outcome === 'network_limited')

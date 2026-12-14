@@ -257,6 +257,7 @@ export async function reconcileWebAccount(
     subject,
     actor: 'system:web',
     sourceVersion,
+    mirrorReconciliation: true,
   };
   // `mark` writes every column of web_account_mirrors (subject, sourceVersion,
   // snapshotHash, deleted, feedEntries) from these closures, and nothing else in this
@@ -738,6 +739,7 @@ export async function reconcileWebAccount(
       {
         workload: 'web',
         environment,
+        mirrorReconciliation: true,
         request: {
           operation_id: randomUUID(),
           subject,
@@ -764,6 +766,7 @@ export async function reconcileWebAccount(
       {
         workload: 'web',
         environment,
+        mirrorReconciliation: true,
         request: {
           operation_id: randomUUID(),
           subject,

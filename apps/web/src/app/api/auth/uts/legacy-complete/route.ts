@@ -32,9 +32,11 @@ import {
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
+  consumeWorkOsProvenanceReceipt,
   legacyBrowserFactsSchema,
   legacyBrowserReturnPath,
   pendingLegacyBrowserProof,
+  readWorkOsProvenanceReceipt,
 } from '@/lib/auth/legacy-browser-attempt';
 import { publishLegacyBrowserSignIn } from '@/lib/auth/legacy-browser-publication';
 import {
@@ -222,6 +224,25 @@ export async function POST(request: NextRequest): Promise<Response> {
     ) {
       return refused(403, 'INVALID_VERIFICATION');
     }
+    // A WorkOS settlement rechecks the exact organization and connection the
+    // callback verified. Preflight reads the sibling provenance receipt
+    // non-destructively so a retryable 503 during prior-session retirement
+    // keeps both the main proof and its receipt intact; the receipt is deleted
+    // only after retirement succeeds and the main proof is claimed. An unmarked
+    // pre-cutover continuation has neither and is refused 409.
+    let organizationId =
+      account.organization_id && account.connection_id ? account.organization_id : undefined;
+    let connectionId =
+      account.organization_id && account.connection_id ? account.connection_id : undefined;
+    const needsWorkOsReceipt = provider === 'workos' && !(organizationId && connectionId);
+    if (needsWorkOsReceipt) {
+      const provenance = await readWorkOsProvenanceReceipt(
+        proof.proof_hash,
+        authority.binding_hash,
+        authority.generation
+      );
+      if (!provenance) return refused(409, 'fresh_sign_in_required');
+    }
     const retirement = `legacy-retirement:${receipt}`;
     const ownsRetirement = ownsBrowserReservation(authority, retirement, 'issue');
     if (
@@ -269,13 +290,26 @@ export async function POST(request: NextRequest): Promise<Response> {
       return refused(409, 'fresh_sign_in_required');
     }
     claim = { authority, receipt };
+    if (needsWorkOsReceipt) {
+      const provenance = await consumeWorkOsProvenanceReceipt(
+        proof.proof_hash,
+        authority.binding_hash,
+        authority.generation
+      );
+      organizationId = provenance?.organizationId;
+      connectionId = provenance?.connectionId;
+      if (!organizationId || !connectionId) return refused(409, 'fresh_sign_in_required');
+    }
 
     const { affiliateTrackingId, trackingContext } = await getImpactTrackingContextFromAuthFlow(
       request.headers
     );
     if (provider === 'workos') {
+      if (!organizationId || !connectionId) return refused(409, 'fresh_sign_in_required');
+      // Strict settlement: the restored ids are re-verified against the
+      // domain's live WorkOS authority inside `processSSOUserLogin`.
       const result = await processSSOUserLogin(
-        account,
+        { ...account, organization_id: organizationId, connection_id: connectionId },
         request.headers,
         affiliateTrackingId,
         trackingContext,
@@ -308,8 +342,10 @@ export async function POST(request: NextRequest): Promise<Response> {
       await recordAcceptedUtsAccountImport(user.id, account, handoffId);
       return response;
     }
+    // Settlement resolves existing-account links before requiring mailbox proof for signup.
+    const effectiveEmailVerified = verifiedEmail || githubMailboxProof === true;
     const result = await createOrUpdateUser(
-      account,
+      { ...account, email_verified: effectiveEmailVerified },
       proof.captcha_guid === null
         ? undefined
         : z.custom<UUID>(value => z.uuid().safeParse(value).success).parse(proof.captcha_guid),
@@ -322,6 +358,7 @@ export async function POST(request: NextRequest): Promise<Response> {
       githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
     );
     if (!result.success) {
+      if (result.error === 'DIFFERENT-OAUTH') failedSignIn.userId = result.targetUserId;
       const pending =
         result.error === 'DIFFERENT-OAUTH'
           ? await createPendingLinkForDifferentOAuth(

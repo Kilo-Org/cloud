@@ -146,6 +146,9 @@ test('saveToken validates format, writes atomic mode 0600, isolates prod/local, 
       resolveToken({ service: 'db', origin: 'http://127.0.0.1:8828', env: {} }),
       localTok
     );
+    // Saved credentials are keyed by canonical origin: another loopback port gets nothing.
+    assert.equal(resolveToken({ service: 'db', origin: 'http://127.0.0.1:9999', env: {} }), '');
+    assert.equal(resolveToken({ service: 'db', origin: 'http://localhost:8828', env: {} }), '');
     // Reject loose permissions on read
     chmodSync(saved, 0o644);
     assert.throws(() => resolveToken({ service: 'db', env: {} }));
@@ -174,6 +177,8 @@ test('formatCsv neutralizes formula injection while preserving negative numbers,
     [4, '\u001b[31mred\u001b[0m\nline2'],
   ];
   const csv = formatCsv(cols, rows);
+  // Every text field is quoted, headers included, so alternate delimiters cannot split cells.
+  assert.ok(csv.startsWith('"id","note"\n'));
   assert.ok(csv.includes('1,"hello, ""world"""'));
   assert.ok(csv.includes('-42,'));
   assert.ok(csv.includes('3,"\'=CMD(""calc"")"'));
@@ -182,6 +187,24 @@ test('formatCsv neutralizes formula injection while preserving negative numbers,
   assert.match(tbl, /-42\s+\| NULL/);
   assert.ok(!tbl.includes('\u001b'));
   assert.ok(tbl.includes('red line2'));
+});
+
+test('writeTabularResult escapes C1 and bidi controls in TTY JSON without changing decoded values', () => {
+  const body = {
+    columns: [{ name: 'note' }],
+    rows: [['a' + String.fromCharCode(0x85) + 'b' + String.fromCharCode(0x202e) + 'c']],
+    truncated: false,
+    rowCount: 1,
+    durationMs: 1,
+  };
+  let ttyText = '';
+  writeTabularResult(body, { format: 'json' }, { isTTY: true, write: s => (ttyText += s) });
+  assert.ok(ttyText.includes('\\u0085'));
+  assert.ok(ttyText.includes('\\u202e'));
+  assert.deepEqual(JSON.parse(ttyText), body);
+  let pipeText = '';
+  writeTabularResult(body, { format: 'json' }, { isTTY: false, write: s => (pipeText += s) });
+  assert.deepEqual(JSON.parse(pipeText), body);
 });
 
 test('tokenEnvVars names a per-service variable and keeps the legacy one for db only', () => {

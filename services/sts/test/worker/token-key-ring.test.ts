@@ -169,7 +169,7 @@ describe('emergency key removal', () => {
     expect(states(revoked.ring)).toEqual({ [kid(2)]: 'current' });
   });
 
-  it('drops co-resident current key when revoking next key, while retired revocation leaves current intact', async () => {
+  it('drops the overlapping current key when revoking either a next or retired key', async () => {
     const generate = keyFactory();
     const initial = await ringAt({ keys: [] }, START, generate);
     const published = await ringAt(initial.ring, START + 23 * DAY_MS, generate);
@@ -185,8 +185,9 @@ describe('emergency key removal', () => {
     const retiredRevoked = await ringAt(switched.ring, START + 30 * DAY_MS + 1, generate, [kid(1)]);
     expect(retiredRevoked.revocations).toEqual([
       { kid: kid(1), state: 'retired', cause: 'listed', replacementKid: null },
+      { kid: kid(2), state: 'current', cause: 'same_ring', replacementKid: kid(5) },
     ]);
-    expect(states(retiredRevoked.ring)).toEqual({ [kid(2)]: 'current' });
+    expect(states(retiredRevoked.ring)).toEqual({ [kid(5)]: 'current' });
   });
 });
 

@@ -17,6 +17,8 @@ import {
   admitServiceCaller,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
+import { slowDown } from '../exchange/endpoint';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
 import type { SignerAccess } from '../token/mint';
 import type { RuntimeTokenStore } from './store';
 
@@ -43,7 +45,12 @@ export type RuntimeTokenDeps = {
   /** Null until the identity store's primary config is bound; every call then answers 503. */
   mint: RuntimeTokenStore | null;
   nowSeconds: () => number;
+  /** Per-isolate caller attempt budget, charged before the store. */
+  windows?: ExchangeWindows;
 };
+
+/** This isolate's runtime-mint budgets when the caller wires none. */
+const RUNTIME_TOKEN_WINDOWS = newExchangeWindows();
 
 const MAX_BODY_BYTES = 1024;
 
@@ -62,6 +69,13 @@ export async function handleRuntimeTokenRequest(
     workload => workload === SESSION_INGEST_RUNTIME_ACTOR
   );
   if (caller instanceof Response) return caller;
+  const callerWait = exchangeRetryAfter(
+    deps.windows ?? RUNTIME_TOKEN_WINDOWS,
+    'caller',
+    caller.workload,
+    Date.now()
+  );
+  if (callerWait !== null) return slowDown('caller', callerWait);
   const store = deps.mint;
   if (store === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
@@ -90,8 +104,10 @@ export async function handleRuntimeTokenRequest(
       maxLifetimeSeconds: SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
     });
     // The expiry is the statement's absolute one, never past the parent's; this clock only caps
-    // the lifetime and refuses an expiry it already sees as past.
+    // the lifetime and refuses an expiry it already sees as past. The token's `iat` is the
+    // store's DB mint time, never this clock read after the transaction.
     const now = deps.nowSeconds();
+    const issuedAt = stored.outcome === 'issued' ? (stored.issuedAt ?? now) : now;
     const expiresAt =
       stored.outcome === 'issued'
         ? Math.min(stored.expiresAt, now + SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS)
@@ -113,7 +129,7 @@ export async function handleRuntimeTokenRequest(
       aud: audienceOfScope(SESSION_INGEST_RUNTIME_WRITE_SCOPE),
       sub: stored.accountId,
       client_id: SESSION_INGEST_RUNTIME_ACTOR,
-      iat: now,
+      iat: issuedAt,
       jti: stored.tokenId,
       scope: SESSION_INGEST_RUNTIME_WRITE_SCOPE,
       ...(orgId === null ? {} : { org: orgId }),
@@ -129,7 +145,7 @@ export async function handleRuntimeTokenRequest(
     const answer: SessionIngestRuntimeTokenResponse = {
       access_token: signed.tokens[0],
       token_type: 'Bearer',
-      expires_in: expiresAt - now,
+      expires_in: expiresAt - issuedAt,
       scope: SESSION_INGEST_RUNTIME_WRITE_SCOPE,
     };
     return jsonResponse(answer, 200, { Pragma: 'no-cache' });

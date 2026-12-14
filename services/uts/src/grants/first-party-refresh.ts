@@ -288,8 +288,9 @@ export async function refreshFirstParty(
     outcome: 'issued',
     subjectId: grant.accountId,
     orgId: mintedOrgId,
-    // Silent org mints never assert a different organization's SSO proof.
-    ssoOrganizationId: silentOrgId !== null ? null : grant.ssoOrganizationId,
+    // Emit the device session's real SSO organization even on a silent cross-organization
+    // mint, so the token carries true provenance instead of an `amr`-only admission.
+    ssoOrganizationId: grant.ssoOrganizationId,
     orgRole: mintedOrgRole,
     authTime: new Date(grant.authTime),
     amr: grant.amr,

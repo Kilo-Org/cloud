@@ -8,6 +8,7 @@ import {
 import {
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
+  DeviceSessionOwnerUnavailableError,
 } from '@/lib/auth/device-sessions';
 import {
   countAdmissionCondition,
@@ -146,6 +147,9 @@ async function exchangeForDeviceSession(
         reportAttestedKeyCollision();
         return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
       }
+      if (error instanceof DeviceSessionOwnerUnavailableError) {
+        return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+      }
       // Without the key row the client would hold an id the server cannot
       // assert. The long-lived token stays valid, so refuse and retry later.
       captureMessage('native_attested_key_persist_failed_during_exchange');
@@ -153,24 +157,31 @@ async function exchangeForDeviceSession(
     }
   }
 
-  const credentials = await createDeviceSessionWithCredentials({
-    userId: auth.user.id,
-    userAgent,
-    user: auth.user,
-  });
+  try {
+    const credentials = await createDeviceSessionWithCredentials({
+      userId: auth.user.id,
+      userAgent,
+      user: auth.user,
+    });
 
-  // The device session and its signed pair are committed before this response exists.
-  return withCredentialIssuanceReceipt(
-    NextResponse.json(
-      {
-        token: credentials.token,
-        refreshToken: credentials.refreshToken,
-        expiresIn: credentials.expiresIn,
-      },
-      { status: 200, headers: { 'Cache-Control': 'no-store' } }
-    ),
-    { route: 'native_exchange', returnedRefresh: true }
-  );
+    // The device session and its signed pair are committed before this response exists.
+    return await withCredentialIssuanceReceipt(
+      NextResponse.json(
+        {
+          token: credentials.token,
+          refreshToken: credentials.refreshToken,
+          expiresIn: credentials.expiresIn,
+        },
+        { status: 200, headers: { 'Cache-Control': 'no-store' } }
+      ),
+      { route: 'native_exchange', returnedRefresh: true }
+    );
+  } catch (error) {
+    if (error instanceof DeviceSessionOwnerUnavailableError) {
+      return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+    }
+    throw error;
+  }
 }
 
 async function getSessionAuth(request: Request) {

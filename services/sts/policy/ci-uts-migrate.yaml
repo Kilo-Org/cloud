@@ -13,6 +13,9 @@ identity:
   environment: uts-production-migrations
   refs: [refs/heads/main]
   jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/uts-production-migrations.yml@refs/heads/main]
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/ci.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/uts-production-migrations.yml@refs/heads/main
   events: [push, workflow_dispatch]
 secrets: []
 dynamic:

@@ -41,6 +41,8 @@ export const KEY_SET_READ_GUARD_MS = 10 * 1000;
  * yet. Each isolate reads on its own; requests inside one isolate share its read through `read`.
  */
 const WAIT_STEP_MS = 5;
+/** At most this many public requests may wait on one origin fill; excess answers retryable. */
+export const KEY_SET_MAX_WAITERS = 64;
 
 export type KeySetFailure =
   /** The read failed or timed out, or every signer failed; a later read can succeed. */
@@ -110,6 +112,8 @@ type FeedIsolate = {
   incompleteStartedAt: number;
   served: ServedSet | null;
   read: ReadState;
+  /** Requests currently waiting on another request's fill. */
+  waiters: number;
 };
 
 let isolate: FeedIsolate | null = null;
@@ -328,6 +332,7 @@ function isolateFor(environment: UtsEnvironment): FeedIsolate {
       incompleteStartedAt: -1,
       served: null,
       read: { status: 'idle' },
+      waiters: 0,
     };
   }
   return isolate;
@@ -367,9 +372,21 @@ export async function serveKeySet(
     const pending = runRead(state, mint, now);
     ctx.waitUntil(pending);
     if (copy !== null && age < KEY_SET_MAX_SERVED_AGE_MS) return okRead(copy, now);
-    await pending;
+    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
+    state.waiters += 1;
+    try {
+      await pending;
+    } finally {
+      state.waiters -= 1;
+    }
   } else if (state.read.status === 'reading' && age >= KEY_SET_MAX_SERVED_AGE_MS) {
-    await waitForReads(state, now + KEY_SET_READ_GUARD_MS);
+    if (state.waiters >= KEY_SET_MAX_WAITERS) return { status: 'unavailable' };
+    state.waiters += 1;
+    try {
+      await waitForReads(state, now + KEY_SET_READ_GUARD_MS);
+    } finally {
+      state.waiters -= 1;
+    }
   }
   const at = Date.now();
   const after = servedFor(state, at);

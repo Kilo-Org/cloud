@@ -28,17 +28,18 @@ describe('sql-sanitize', () => {
       `SELECT * FROM t WHERE path = 'foo\\' AND email = 'leaked@example.com'`
     );
     expect(stdBackslash).not.toContain('leaked@example.com');
-    expect(stdBackslash).toContain('FROM t');
+    expect(stdBackslash).toContain('FROM ?');
 
     // E'' escape strings are accepted by normalizeSingleStatementSql and redacted properly.
     expect(normalizeSingleStatementSql(`SELECT E'it\\'s'`).ok).toBe(true);
     const eStr = redactSqlPreview(`SELECT E'it\\'s', 'second@example.com' FROM users`);
     expect(eStr).not.toContain('second@example.com');
-    expect(eStr).toContain('FROM users');
+    expect(eStr).toContain('FROM ?');
 
     // Identifier containing `$tag$` (e.g. `e$q$`) must NOT open a dollar-quote hiding FROM clause.
     const identDollar = redactSqlPreview(`SELECT e$q$ FROM secret_table WHERE x = 'e$q$'`);
-    expect(identDollar).toContain('FROM secret_table');
+    expect(identDollar).toContain('FROM ?');
+    expect(identDollar).not.toContain('secret_table');
 
     // Non-ASCII dollar-quote tags redact their body.
     const unicodeDollar = redactSqlPreview(`SELECT $é$pii@example.com$é$ FROM t`);
@@ -49,7 +50,8 @@ describe('sql-sanitize', () => {
       `SELECT "id" FROM "kilocode_users" WHERE email = "alice@example.com"`
     );
     expect(dblQuoted).not.toContain('alice@example.com');
-    expect(dblQuoted).toContain('"kilocode_users"');
+    expect(dblQuoted).not.toContain('kilocode_users');
+    expect(dblQuoted).toBe('SELECT ? FROM ? WHERE ? = ?');
 
     // Hex/octal/binary numeric literals redact completely (no xDEADBEEF suffix leak).
     const hexPreview = redactSqlPreview(`SELECT 0xDEADBEEF, 0b10101, 0o777 FROM t`);
@@ -82,21 +84,32 @@ describe('sql-sanitize', () => {
     const paddedDerived = `SELECT ${Array.from({ length: 100 }, () => `'x'`).join(', ')} FROM (SELECT 1) AS sub JOIN joined_tbl j ON true, (left_paren_tbl JOIN right_paren_tbl ON true), ONLY secret_audit_table AS s, postgres.public.three_part_tbl t WHERE ${Array.from({ length: 100 }, () => `c = 'y'`).join(' AND ')}`;
     const paddedPreview = redactSqlPreview(paddedDerived);
     expect(paddedPreview.length).toBeLessThanOrEqual(512);
-    expect(paddedPreview).toContain('joined_tbl');
-    expect(paddedPreview).toContain('left_paren_tbl');
-    expect(paddedPreview).toContain('right_paren_tbl');
-    expect(paddedPreview).toContain('secret_audit_table');
-    expect(paddedPreview).toContain('postgres.public.three_part_tbl');
-    const tableStmt = `WITH p AS (SELECT ${Array.from({ length: 150 }, () => `'x'`).join(', ')}) TABLE ONLY direct_table_read`;
-    expect(redactSqlPreview(tableStmt)).toContain('direct_table_read');
+    // Shape-only: relation names never survive; only their count is appended.
+    expect(paddedPreview).toContain('[tables: 5]');
+    for (const name of [
+      'joined_tbl',
+      'left_paren_tbl',
+      'right_paren_tbl',
+      'secret_audit_table',
+      'three_part_tbl',
+    ]) {
+      expect(paddedPreview).not.toContain(name);
+    }
+    const tableStmt = `WITH p AS (SELECT ${Array.from({ length: 250 }, () => `'x'`).join(', ')}) TABLE ONLY direct_table_read`;
+    expect(redactSqlPreview(tableStmt)).toContain('[tables: 1]');
+    expect(redactSqlPreview(tableStmt)).not.toContain('direct_table_read');
+    expect(redactSqlPreview(tableStmt).length).toBeLessThanOrEqual(512);
     // Deeply nested opening parens before a joined relation must complete in O(N), not O(N^2).
     const nestedParens = `SELECT 1 FROM ${'('.repeat(2000)}nested_target${')'.repeat(2000)}`;
     const started = performance.now();
-    expect(redactSqlPreview(nestedParens)).toContain('nested_target');
+    const nestedPreview = redactSqlPreview(nestedParens);
+    expect(nestedPreview).not.toContain('nested_target');
+    expect(nestedPreview.length).toBeLessThanOrEqual(512);
     expect(performance.now() - started).toBeLessThan(500);
     // Quoted alias named like a clause keyword ("where") must not terminate FROM-clause scanning.
     const quotedKeywordAlias = `SELECT ${Array.from({ length: 120 }, () => `'x'`).join(', ')} FROM base_tbl AS "where", secret_after_quoted_where_alias WHERE ${Array.from({ length: 120 }, () => `c = 'y'`).join(' AND ')}`;
-    expect(redactSqlPreview(quotedKeywordAlias)).toContain('secret_after_quoted_where_alias');
+    expect(redactSqlPreview(quotedKeywordAlias)).toContain('[tables: 2]');
+    expect(redactSqlPreview(quotedKeywordAlias)).not.toContain('secret_after_quoted_where_alias');
   });
 
   it('rejects multiple statements, forbidden backend/lock/sleep/XML/ts_stat/pg_stat_get_activity/dblink functions, U& escapes, CR-comment smuggling, unbalanced parens, and row-locking clauses', () => {

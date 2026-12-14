@@ -24,6 +24,45 @@ import { mintStaffCredentials, type StaffBrowserContext } from '@/lib/admin/staf
 const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:8828';
 const REQUEST_TIMEOUT_MS = 10_000;
+// Decoded-byte cap enforced BEFORE JSON parsing: management results (a bounded token-history
+// page plus summaries) fit far below this, and an oversized upstream body must fail as
+// `unexpected_response` without ever materializing.
+const MAX_RESPONSE_BYTES = 1_048_576;
+const responseDecoder = new TextDecoder();
+
+async function readBoundedJson(response: Response): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) return null;
+  if (response.body === null) return response.json().catch(() => null);
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        void reader.cancel().catch(() => undefined);
+        return null;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(responseDecoder.decode(bytes)) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 export class InternalReadProxyStepUpRequiredError extends Error {
   constructor() {
@@ -124,7 +163,7 @@ async function postProxy(args: {
       void response.body?.cancel().catch(() => undefined);
       throw new InternalReadProxyClientError(502, 'unexpected_redirect', 'upstream');
     }
-    const json: unknown = await response.json().catch(() => null);
+    const json: unknown = await readBoundedJson(response);
     const parsed = InternalReadProxyManageResultSchema.safeParse(json);
     if (
       !parsed.success ||

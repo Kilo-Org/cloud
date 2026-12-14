@@ -348,6 +348,38 @@ describe('Analytics Engine data plane', () => {
     });
   });
 
+  it('masks top-level columns the shared field-key test names, not only the anchored key regex', async () => {
+    const sql = `
+      SELECT double1 AS token_count, blob1 AS access_key, blob2 AS password_hash,
+             blob3 AS token_value
+      FROM o11y_session_metrics
+    `;
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [
+          { name: 'token_count', type: 'UInt64' },
+          { name: 'access_key', type: 'String' },
+          { name: 'password_hash', type: 'String' },
+          { name: 'token_value', type: 'String' },
+        ],
+        data: [
+          {
+            token_count: 42,
+            access_key: 'opaque-access-key',
+            password_hash: 'opaque-hash',
+            token_value: 'opaque-token',
+          },
+        ],
+      })
+    );
+    const result = await query({ sql }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      rows: [[42, '[secret]', '[secret]', '[secret]']],
+    });
+  });
+
   it('masks common credential names without masking longer telemetry aliases', async () => {
     const credentialKeys = [
       'session_id',

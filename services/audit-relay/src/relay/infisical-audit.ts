@@ -90,6 +90,29 @@ function optionalString(value: unknown, max: number): string | null {
   return typeof value === 'string' && value.length > 0 && value.length <= max ? value : null;
 }
 
+/**
+ * A canonical opaque identifier: no email, whitespace, or free text. Anything else is omitted,
+ * so an unexpected PII-bearing alias never crosses into the archive or Axiom.
+ */
+function canonicalId(value: unknown, max: number): string | null {
+  if (typeof value !== 'string' || value.length === 0 || value.length > max) return null;
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) || value.includes('@')) return null;
+  return value;
+}
+
+const CANONICAL_ACTOR_TYPES: Record<string, true> = {
+  user: true,
+  identity: true,
+  service: true,
+  system: true,
+  machine: true,
+};
+
+/** A supported agent/actor type verbatim, else the neutral `system` with no retained id. */
+function canonicalActorType(value: string): string {
+  return Object.hasOwn(CANONICAL_ACTOR_TYPES, value) ? value : 'system';
+}
+
 function optionalInteger(value: unknown, max: number): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max
     ? value
@@ -125,14 +148,17 @@ export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
       createdAt: log.createdAt,
       eventType: log.event.type,
       eventClass: log.event.class,
-      actorType: log.actor.type,
+      actorType: canonicalActorType(log.actor.type),
       // Never the email or username: the machine id is enough to correlate.
-      actorId:
-        optionalString(actorMetadata.userId, 128) ?? optionalString(actorMetadata.identityId, 128),
-      orgId: optionalString(source.orgId, 64),
-      projectId: optionalString(source.projectId, 128),
+      actorId: canonicalId(actorMetadata.userId, 128) ?? canonicalId(actorMetadata.identityId, 128),
+      orgId: canonicalId(source.orgId, 64),
+      projectId: canonicalId(source.projectId, 128),
       projectName: optionalString(source.projectName, 256),
-      userAgentType: optionalString(source.userAgentType, 64),
+      userAgentType:
+        typeof source.userAgentType === 'string' &&
+        /^[A-Za-z][A-Za-z0-9_-]{0,63}$/.test(source.userAgentType)
+          ? source.userAgentType
+          : null,
       environment: optionalString(eventMetadata.environment, 64),
       secretPath: optionalString(eventMetadata.secretPath, 512),
       secretKey: optionalString(eventMetadata.secretKey, 256),
@@ -386,10 +412,24 @@ export async function fetchInfisicalAuditPage(
   const parsed = AuditLogsResponseSchema.safeParse(payload);
   if (!parsed.success) throw new InfisicalAuditFetchError('body');
   const logs: SanitizedInfisicalAuditLog[] = [];
+  let pageOrgId: string | null = null;
   for (const raw of parsed.data.auditLogs) {
     const sanitized = sanitizeInfisicalAuditLog(raw);
     if (!sanitized.ok) throw new InfisicalAuditFetchError('validation');
-    logs.push(sanitized.log);
+    const log = sanitized.log;
+    // The returned interval must match the requested one (the query end already carries the
+    // intentional overlap): a mismatched upstream page is incomplete, never certified.
+    const createdMs = Date.parse(log.createdAt);
+    if (!Number.isFinite(createdMs) || createdMs < from.getTime() || createdMs > to.getTime()) {
+      throw new InfisicalAuditFetchError('validation');
+    }
+    if (log.orgId !== null) {
+      if (pageOrgId !== null && pageOrgId !== log.orgId) {
+        throw new InfisicalAuditFetchError('validation');
+      }
+      pageOrgId = log.orgId;
+    }
+    logs.push(log);
   }
   return { logs, bytes, more: parsed.data.auditLogs.length >= limit };
 }
@@ -426,8 +466,21 @@ async function fetchRange(
   queryEndMs: number,
   http: typeof fetch,
   budget: FetchBudget,
-  pageByOffset: boolean
+  pageByOffset: boolean,
+  retained: { bytes: number }
 ): Promise<RangeResult> {
+  const rangeStartBytes = retained.bytes;
+  let budgetExceeded = false;
+  /** Charges one unique row against the remaining window budget before it is retained. */
+  const charge = (log: SanitizedInfisicalAuditLog): void => {
+    const cost = sanitizedBytes([log]);
+    if (retained.bytes + cost > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
+      retained.bytes = rangeStartBytes;
+      budgetExceeded = true;
+      throw new InfisicalAuditFetchError('size');
+    }
+    retained.bytes += cost;
+  };
   const pageAt = (offset: number, limit?: number) =>
     fetchInfisicalAuditPage(
       baseUrl,
@@ -442,11 +495,13 @@ async function fetchRange(
   if (!pageByOffset) {
     const result = await pageAt(0);
     if (result.more) throw new InfisicalAuditFetchError('split');
-    return { logs: result.logs, bytes: sanitizedBytes(result.logs) };
+    for (const log of result.logs) charge(log);
+    return { logs: result.logs, bytes: retained.bytes - rangeStartBytes };
   }
   let limit: number = INFISICAL_AUDIT_PAGE_LIMIT;
   let unstableAttempts = 0;
   while (unstableAttempts < 2) {
+    retained.bytes = rangeStartBytes;
     const byId = new Map<string, SanitizedInfisicalAuditLog>();
     let firstPageIds: string[] = [];
     let firstPageMore = false;
@@ -465,7 +520,10 @@ async function fetchRange(
         }
         for (const log of result.logs) {
           if (byId.has(log.id)) duplicated = true;
-          else byId.set(log.id, log);
+          else {
+            charge(log);
+            byId.set(log.id, log);
+          }
         }
         if (duplicated) break;
         if (offset + result.logs.length > INFISICAL_AUDIT_MAX_RANGE_EVENTS) {
@@ -478,7 +536,7 @@ async function fetchRange(
       // One short page: the range is complete as read; no offset walk happened to verify.
       if (pages === 1 && !firstPageMore && !duplicated) {
         const logs = [...byId.values()];
-        return { logs, bytes: sanitizedBytes(logs) };
+        return { logs, bytes: retained.bytes - rangeStartBytes };
       }
       const again = await pageAt(0, limit);
       const againIds = again.logs.map(log => log.id);
@@ -489,7 +547,7 @@ async function fetchRange(
         againIds.every((id, index) => id === firstPageIds[index]);
       if (stable) {
         const logs = [...byId.values()];
-        return { logs, bytes: sanitizedBytes(logs) };
+        return { logs, bytes: retained.bytes - rangeStartBytes };
       }
       unstableAttempts++;
     } catch (error) {
@@ -497,11 +555,16 @@ async function fetchRange(
       // a single event over the bound (limit already 1) is permanently unexportable. A page
       // cap `size` is about count, not bytes: halving cannot help it (the event cap scales).
       const oversizedPage =
+        !budgetExceeded &&
         !capReached &&
         error instanceof InfisicalAuditFetchError &&
         error.stage === 'size' &&
         limit > 1;
-      if (!oversizedPage) throw error;
+      if (!oversizedPage) {
+        retained.bytes = rangeStartBytes;
+        throw error;
+      }
+      retained.bytes = rangeStartBytes;
       limit = Math.max(1, Math.floor(limit / 2));
     }
   }
@@ -528,14 +591,11 @@ async function fetchAdaptive(
       queryEndMs,
       http,
       budget,
-      spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS
+      spanMs <= INFISICAL_AUDIT_MIN_SPAN_MS,
+      retained
     );
-    // Only an accepted leaf is retained; a discarded parent probe costs I/O but
-    // never the 24 MiB retained-window budget.
-    if (retained.bytes + result.bytes > INFISICAL_AUDIT_MAX_WINDOW_BYTES) {
-      throw new InfisicalAuditFetchError('size');
-    }
-    retained.bytes += result.bytes;
+    // `fetchRange` charged each unique row against the remaining budget before retaining it;
+    // a discarded parent probe charged nothing, so the retained total is already exact.
     return result;
   } catch (error) {
     const stage = error instanceof InfisicalAuditFetchError ? error.stage : null;

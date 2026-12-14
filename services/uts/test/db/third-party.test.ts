@@ -662,6 +662,7 @@ describe('third-party device approval and redemption', () => {
         workosConnectionId,
         workosOrganizationId,
       });
+      authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
       connectionOf.set(orgId, {
         connection: seeded.workosConnectionId,
         organization: workosOrganizationId,
@@ -942,6 +943,14 @@ it('refuses an MCP consent for an optional organization whose session proved ano
     workosConnectionId: 'conn_target',
     workosOrganizationId: 'org_target',
   });
+  // Register the foreign organization's connection as live so the session itself is valid,
+  // proving the refusal comes from cross-organization mismatch rather than an inactive connection.
+  const foreignOrg = randomUUID();
+  authorityFixture.connection(foreignOrg, {
+    workosConnectionId: 'conn_foreign',
+    workosOrganizationId: 'org_foreign',
+  });
+  authorityFixture.domain(foreignOrg, `${foreignOrg.slice(0, 8)}.example.test`);
   // The browser proved another organization's connection: an optional policy is no excuse for the
   // selected scope, which always carries the target organization's own proof.
   await owner.query(
@@ -1563,6 +1572,7 @@ describe('consent', () => {
         workosConnectionId: connection,
         workosOrganizationId: workosOrganization,
       });
+      authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
       authorityFixture.member(accountId, orgId, 'member');
       authorityFixture.policy(orgId, enforcement);
       return {
@@ -1960,6 +1970,7 @@ describe('the broker exchange statement', () => {
       workosConnectionId,
       workosOrganizationId,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     await owner.query(
       `INSERT INTO uts.browser_sessions
        (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at,
@@ -2147,6 +2158,7 @@ describe('selected organization MCP delegation', () => {
       workosConnectionId: workosConnectionId,
       workosOrganizationId: workosOrganizationId,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     await owner.query(
       `INSERT INTO uts.browser_sessions
@@ -2516,6 +2528,7 @@ describe('bearer-only selected organization MCP families', () => {
       workosConnectionId: `conn_${randomUUID()}`,
       workosOrganizationId: `org_${randomUUID()}`,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     authorityFixture.policy(orgId, 'required');
     await owner.query(
       `INSERT INTO uts.browser_sessions

@@ -1,17 +1,11 @@
 import 'server-only';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import {
-  device_sessions,
-  device_refresh_tokens,
-  kilocode_users,
-  user_auth_provider,
-} from '@kilocode/db/schema';
+import { device_sessions, device_refresh_tokens, kilocode_users } from '@kilocode/db/schema';
 import type { User } from '@kilocode/db/schema';
 import { eq, and, isNull, gte, lt, ne, inArray, desc, sql, getTableColumns } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { createHash, randomBytes } from 'node:crypto';
 import { persistAttestedKey, type VerifyAdmissionOk } from './native-admission';
@@ -52,10 +46,16 @@ function isWithinLostRotationGrace(consumedAt: string, atMs = Date.now()): boole
 }
 
 async function revokeForReuse(deviceSessionId: string, revokedAt: string): Promise<void> {
-  await revokeDeviceSession(deviceSessionId, 'refresh_reuse_detected', revokedAt);
-  console.warn('[native-refresh] refresh token reuse detected; session revoked', {
+  const transitioned = await revokeDeviceSession(
     deviceSessionId,
-  });
+    'refresh_reuse_detected',
+    revokedAt
+  );
+  if (transitioned) {
+    console.warn('[native-refresh] refresh token reuse detected; session revoked', {
+      deviceSessionId,
+    });
+  }
 }
 
 function hashToken(token: string): string {
@@ -70,8 +70,10 @@ type RenewalDomainPolicy = 'allow' | 'revoke' | 'unavailable';
  * means the policy could not be evaluated and the caller must not treat it as
  * a refusal.
  *
- * A domain that requires SSO allows renewal when the account is linked to that
- * domain's SSO authority, since such an account signs in through SSO.
+ * A WorkOS link row for the account is not session SSO proof: a session that
+ * signed in before SSO became mandatory does not gain provenance from the
+ * account's link, so renewal is refused and the user reauthenticates through
+ * the supported SSO flow.
  */
 async function evaluateRenewalDomainPolicy(
   user: {
@@ -94,21 +96,6 @@ async function evaluateRenewalDomainPolicy(
 
   if (eligibility.errorCode === 'BLOCKED') {
     return 'revoke';
-  }
-
-  const domain = getLowerDomainFromEmail(user.google_user_email);
-  if (domain) {
-    const ssoLink = await db.query.user_auth_provider.findFirst({
-      where: and(
-        eq(user_auth_provider.kilo_user_id, user.id),
-        eq(user_auth_provider.provider, 'workos'),
-        eq(user_auth_provider.hosted_domain, domain)
-      ),
-      columns: { kilo_user_id: true },
-    });
-    if (ssoLink) {
-      return 'allow';
-    }
   }
 
   return 'revoke';
@@ -141,6 +128,20 @@ export class DeviceSessionClaimLostError extends Error {
 }
 
 /**
+ * The account that owns a new device session is missing, blocked, or its
+ * peppers rotated since the caller read it, so no session may be issued for
+ * it. Distinct from a lost claim: claim callers map it to the same clean
+ * refusal, but non-claim callers (whose return type is non-nullable) receive
+ * this throw instead of a `null` they cannot type.
+ */
+export class DeviceSessionOwnerUnavailableError extends Error {
+  constructor() {
+    super('Device session owner is unavailable');
+    this.name = 'DeviceSessionOwnerUnavailableError';
+  }
+}
+
+/**
  * Run one claim guard inside the transaction. A falsy result is a lost claim.
  */
 async function runSessionClaim(
@@ -153,13 +154,17 @@ async function runSessionClaim(
 }
 
 /**
- * Map a caught transaction error to its outcome: a lost claim is a null
- * result, everything else keeps throwing.
+ * Map a caught transaction error to its outcome. A lost claim resolves to
+ * `null` only for a caller that supplied one; an unavailable owner likewise
+ * refuses cleanly for claim callers. Non-claim callers keep throwing on both,
+ * so a non-nullable overload never resolves `null`.
  */
-function rethrowUnlessClaimLost(error: unknown): void {
-  if (!(error instanceof DeviceSessionClaimLostError)) {
-    throw error;
-  }
+function isSessionCreationRefusal(error: unknown, hasClaim: boolean): boolean {
+  if (!hasClaim) return false;
+  return (
+    error instanceof DeviceSessionClaimLostError ||
+    error instanceof DeviceSessionOwnerUnavailableError
+  );
 }
 
 /**
@@ -207,17 +212,61 @@ async function enforceLiveAppSessionLimit(
   return evicted.map(row => row.id);
 }
 
+type DeviceSessionOwnerPeppers = {
+  webSessionPepper?: string | null;
+  apiTokenPepper?: string | null;
+};
+
 /**
- * Insert one device session inside the caller's transaction and enforce the
- * app-session cap when the session counts toward it.
- *
- * Runs in that transaction so a sign-in never commits above the cap. Returns
- * the evicted session ids for post-commit invalidation.
+ * Serializes device-session issuance per account and rechecks the owner's
+ * lifecycle under that lock. Recovery and block rotate the owner's peppers
+ * on the same row, so an issuance racing either waits, then either sees the
+ * rotated peppers / block and refuses, or committed first and is revoked by
+ * the reset that follows. The lock also serializes the cap enforcement, so
+ * concurrent issuances cannot each miss the other's row.
  */
+async function lockDeviceSessionOwner(
+  tx: DrizzleTransaction,
+  userId: string,
+  expectedPeppers?: DeviceSessionOwnerPeppers
+): Promise<void> {
+  const [owner] = await tx
+    .select({
+      id: kilocode_users.id,
+      blockedAt: kilocode_users.blocked_at,
+      blockedReason: kilocode_users.blocked_reason,
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .for('update')
+    .limit(1);
+  if (!owner) throw new DeviceSessionOwnerUnavailableError();
+  if (owner.blockedAt || owner.blockedReason) throw new DeviceSessionOwnerUnavailableError();
+  if (
+    (expectedPeppers?.webSessionPepper !== undefined &&
+      expectedPeppers.webSessionPepper !== owner.webSessionPepper) ||
+    (expectedPeppers?.apiTokenPepper !== undefined &&
+      expectedPeppers.apiTokenPepper !== owner.apiTokenPepper)
+  ) {
+    throw new DeviceSessionOwnerUnavailableError();
+  }
+}
+
 async function insertDeviceSession(
   tx: DrizzleTransaction,
-  params: { userId: string; userAgent?: string; deviceAuthRequestId?: string }
+  params: {
+    userId: string;
+    userAgent?: string;
+    deviceAuthRequestId?: string;
+    expectedPeppers?: DeviceSessionOwnerPeppers;
+    skipOwnerLock?: boolean;
+  }
 ): Promise<{ sessionId: string; evictedSessionIds: string[] }> {
+  if (!params.skipOwnerLock) {
+    await lockDeviceSessionOwner(tx, params.userId, params.expectedPeppers);
+  }
   const [session] = await tx
     .insert(device_sessions)
     .values({
@@ -244,7 +293,7 @@ async function insertDeviceSession(
 /**
  * Drop the cached auth of evicted sessions. Must run after the transaction commits.
  */
-async function closeEvictedSessions(
+export async function closeEvictedSessions(
   kiloUserId: string,
   evictedSessionIds: string[]
 ): Promise<void> {
@@ -293,7 +342,9 @@ export async function createDeviceSession(
       return inserted;
     }));
   } catch (error) {
-    rethrowUnlessClaimLost(error);
+    if (!isSessionCreationRefusal(error, params.claim !== undefined)) {
+      throw error;
+    }
     return null;
   }
 
@@ -336,10 +387,11 @@ async function mintSessionCredentials(
  *
  * Precondition checks (session validity, user blocked_reason, and the domain
  * policy of the account's current email) happen BEFORE the atomic consume, so a
- * refusal does not consume the token. A domain that requires SSO keeps renewing
- * for an account linked to that domain's SSO authority; a refused domain
- * revokes the session. A policy that cannot be evaluated throws without
- * revoking. An unknown or expired token is refused without revocation.
+ * refusal does not consume the token. A domain that requires SSO refuses
+ * renewal for a session without SSO provenance, WorkOS link row notwithstanding;
+ * a refused domain revokes the session. A policy that cannot be evaluated
+ * throws without revoking. An unknown or expired token is refused without
+ * revocation.
  *
  * A domain-policy refusal is reported as `USER_BLOCKED`, the same error a
  * blocked account gets: the native refresh response contract allows only
@@ -689,11 +741,18 @@ export async function createDeviceSessionWithAttestedKey(params: {
 }): Promise<SessionCredentialPair & { sessionId: string }> {
   const secret = await (params.signingSecret ?? readNextAuthSecret());
   const { credentials, evictedSessionIds } = await db.transaction(async tx => {
+    const expectedPeppers = {
+      webSessionPepper: params.user.web_session_pepper,
+      apiTokenPepper: params.user.api_token_pepper,
+    };
+    await lockDeviceSessionOwner(tx, params.user.id, expectedPeppers);
     await persistAttestedKey(params.user.id, params.verification, tx);
 
     const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {
       userId: params.user.id,
       userAgent: params.userAgent,
+      expectedPeppers,
+      skipOwnerLock: true,
     });
 
     const credentials = {
@@ -761,6 +820,10 @@ export async function createDeviceSessionWithCredentials(
         userId: params.userId,
         userAgent: params.userAgent,
         deviceAuthRequestId: params.deviceAuthRequestId,
+        expectedPeppers: {
+          webSessionPepper: params.user.web_session_pepper,
+          apiTokenPepper: params.user.api_token_pepper,
+        },
       });
 
       await runSessionClaim(tx, params.claim);
@@ -777,13 +840,49 @@ export async function createDeviceSessionWithCredentials(
       };
     }));
   } catch (error) {
-    rethrowUnlessClaimLost(error);
+    if (!isSessionCreationRefusal(error, params.claim !== undefined)) {
+      throw error;
+    }
     return null;
   }
 
   await closeEvictedSessions(params.user.id, evictedSessionIds);
 
   return credentials;
+}
+
+/**
+ * Create a device session and mint its credential pair inside the caller's
+ * transaction, for a caller that already holds the owner row lock there (the
+ * device-auth redemption pipeline locks `kilocode_users` before claiming the
+ * request, in the same lock order account recovery takes). The signing
+ * secret is already read, so no credential read stalls inside the caller's
+ * transaction. Evicted sessions are returned for the caller to close after
+ * its transaction commits.
+ */
+export async function createDeviceSessionWithCredentialsInTransaction(
+  tx: DrizzleTransaction,
+  params: {
+    userId: string;
+    userAgent?: string;
+    user: User;
+    deviceAuthRequestId?: string;
+    signingSecret: string;
+  }
+): Promise<SessionCredentialPair & { sessionId: string; evictedSessionIds: string[] }> {
+  const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {
+    userId: params.userId,
+    userAgent: params.userAgent,
+    deviceAuthRequestId: params.deviceAuthRequestId,
+    skipOwnerLock: true,
+  });
+  const credentials = await mintSessionCredentials(
+    tx,
+    params.user,
+    sessionId,
+    params.signingSecret
+  );
+  return { ...credentials, sessionId, evictedSessionIds };
 }
 
 /**
@@ -795,21 +894,26 @@ export async function revokeDeviceSession(
   sessionId: string,
   reason: string,
   revokedAt?: string
-): Promise<void> {
+): Promise<boolean> {
+  // Only the live-to-revoked transition writes: a repeated revocation never
+  // rewrites an already-revoked row's timestamp or reason, and dispatches
+  // close work only for the row that changed.
   const revoked = await db
     .update(device_sessions)
     .set({
       revoked_at: revokedAt ?? new Date().toISOString(),
       revoked_reason: reason,
     })
-    .where(eq(device_sessions.id, sessionId))
+    .where(and(eq(device_sessions.id, sessionId), isNull(device_sessions.revoked_at)))
     .returning({ kiloUserId: device_sessions.kilo_user_id });
+  if (!revoked[0]) return false;
   invalidateDeviceSession(sessionId);
 
-  const kiloUserId = revoked[0]?.kiloUserId;
-  if (kiloUserId) {
-    await scheduleDeviceSessionRealtimeClose({ kiloUserId, deviceSessionId: sessionId });
-  }
+  await scheduleDeviceSessionRealtimeClose({
+    kiloUserId: revoked[0].kiloUserId,
+    deviceSessionId: sessionId,
+  });
+  return true;
 }
 
 /**

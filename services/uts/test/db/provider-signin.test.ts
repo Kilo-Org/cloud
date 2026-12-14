@@ -1861,7 +1861,8 @@ describe('email sign-in', () => {
     clientIp: string | null,
     email: string,
     code = '123456',
-    turnstilePassed = true
+    turnstilePassed = true,
+    returnTo = '/signin/done'
   ) {
     const link = token();
     const binder = token();
@@ -1874,7 +1875,7 @@ describe('email sign-in', () => {
       linkHash: sha256(link),
       codeHash: keyed('kilo-uts-email-code', `${email}:${code}`),
       binderHash: sha256(binder),
-      returnTo: '/signin/done',
+      returnTo,
       clientIp,
       turnstilePassed,
     });
@@ -2240,13 +2241,35 @@ describe('email sign-in', () => {
   it('asks for a confirmation when a link is opened in another browser', async () => {
     const email = address();
     await accountWithEmailMethod(email);
-    const { link } = await sendEmail(email);
+    const { link } = await sendEmailFrom(
+      network.clientIp,
+      email,
+      '123456',
+      true,
+      '/device?user_code=STARTER'
+    );
     expect(await follow(link, 'other')).toEqual({
       outcome: 'confirm_other_browser',
+      returnTo: '/device?user_code=STARTER',
+    });
+    // B3-C8: confirming in another browser never follows the starter's stored return path.
+    expect(await follow(link, 'other_confirmed')).toMatchObject({
+      outcome: 'signed_in',
       returnTo: '/signin/done',
     });
-    expect(await follow(link, 'other_confirmed')).toMatchObject({ outcome: 'signed_in' });
     expect(await store.readEmailLink(sha256(link))).toBeNull();
+    // The starting browser still follows its stored return path.
+    const own = await sendEmailFrom(
+      network.clientIp,
+      email,
+      '654321',
+      true,
+      '/device?user_code=STARTER'
+    );
+    expect(await follow(own.link)).toMatchObject({
+      outcome: 'signed_in',
+      returnTo: '/device?user_code=STARTER',
+    });
   });
 
   it('follows the stored return only for the browser that started the email (B3-01)', async () => {
@@ -2441,7 +2464,7 @@ describe('email sign-in', () => {
       { outcome: 'invalid_code', entriesLeft: 3, returnTo: '/signin/done', bound: true },
       { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done', bound: true },
       { outcome: 'invalid_code', entriesLeft: 1, returnTo: '/signin/done', bound: true },
-      { outcome: 'code_locked', returnTo: '/signin/done' },
+      { outcome: 'code_locked', returnTo: '/signin/done', bound: true },
     ]);
     // The right code no longer works.
     expect((await enter(email, '123456')).result).toEqual({
@@ -2467,6 +2490,58 @@ describe('email sign-in', () => {
     // once.
     expect(await follow(link)).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
     expect(await follow(link)).toEqual({ outcome: 'invalid_link' });
+  });
+
+  it('B3-C10: a link-only newest row never swallows wrong-guess accounting for an older live code', async () => {
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email, '123456');
+    await sendEmail(email, '654321');
+    // The newest row becomes link-only (as a stopped-period start stores it).
+    await owner.query(
+      `UPDATE uts.email_codes SET code_hash = NULL
+       WHERE id = (SELECT id FROM uts.email_codes WHERE email = $1 ORDER BY created_at DESC LIMIT 1)`,
+      [email]
+    );
+    expect((await enter(email, '000000')).result).toEqual({
+      outcome: 'invalid_code',
+      entriesLeft: 4,
+      returnTo: '/signin/done',
+      bound: true,
+    });
+    expect(
+      (
+        await owner.query<{ attempts: number }>(
+          `SELECT attempts FROM uts.email_codes WHERE email = $1 AND code_hash IS NOT NULL`,
+          [email]
+        )
+      ).rows
+    ).toEqual([{ attempts: 1 }]);
+  });
+
+  it('B3-C9: an entry against a stopped mailbox still charges its network', async () => {
+    const email = address();
+    await accountWithEmailMethod(email);
+    await sendEmail(email);
+    await owner.query(
+      `UPDATE uts.email_code_limits SET status = 'stopped', stopped_until = now() + interval '1 day'
+       WHERE email_hash = $1`,
+      [limitKey(email)]
+    );
+    expect(
+      (await enter(email, '123456', { ...network, clientIp: '198.51.100.77' })).result
+    ).toEqual({
+      outcome: 'codes_stopped',
+      bound: false,
+    });
+    expect(
+      (
+        await owner.query<{ failures: number }>(
+          `SELECT failures FROM uts.network_email_code_failures
+           WHERE client_network = '198.51.100.0/24'`
+        )
+      ).rows
+    ).toEqual([{ failures: 1 }]);
   });
 
   it('refuses an expired code and an expired link', async () => {
@@ -2574,7 +2649,8 @@ describe('email sign-in', () => {
 
   it('limits each network to a small share of the project-wide decodes without spending a send', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
-    for (let round = 0; round < 6; round += 1) {
+    // The fixed day window allows 3 decode-spending attempts per network, inside its 6 an hour.
+    for (let round = 0; round < 3; round += 1) {
       expect(await signIn.countEmailStartAttestationAttempt('203.0.113.9')).toEqual({
         allowed: true,
       });
@@ -2582,8 +2658,8 @@ describe('email sign-in', () => {
     const capped = await signIn.countEmailStartAttestationAttempt('203.0.113.200');
     expect(capped.allowed).toBe(false);
     if (!capped.allowed) {
-      expect(capped.retryAfterSeconds).toBeGreaterThan(0);
-      expect(capped.retryAfterSeconds).toBeLessThanOrEqual(3600);
+      expect(capped.retryAfterSeconds).toBeGreaterThan(3600);
+      expect(capped.retryAfterSeconds).toBeLessThanOrEqual(86400);
     }
     // The send window is untouched: a browser email from the same /24 still stores and mails.
     expect((await sendEmailFrom('203.0.113.9', address())).result).toMatchObject({
@@ -2591,7 +2667,7 @@ describe('email sign-in', () => {
     });
     expect(
       (await owner.query('SELECT attempts FROM uts.network_email_start_attestations')).rows
-    ).toEqual([{ attempts: 6 }]);
+    ).toEqual([{ attempts: 3 }]);
     await expect(
       app.query('UPDATE uts.network_email_start_attestations SET attempts = 1')
     ).rejects.toMatchObject({ code: '23514', constraint: 'sign_in_start_window' });
@@ -2600,7 +2676,7 @@ describe('email sign-in', () => {
     });
   });
 
-  it('B3-30: also caps a network at 20 device proofs per rolling 24 hours, counting both windows or neither', async () => {
+  it('B3-30: also caps a network at 3 device proofs per fixed 24-hour day window, counting both windows or neither', async () => {
     const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
     const row = async () =>
       (
@@ -2617,7 +2693,7 @@ describe('email sign-in', () => {
     await owner.query(
       `UPDATE uts.network_email_start_attestations
          SET window_started_at = now() - interval '61 minutes',
-           day_started_at = now() - interval '23 hours', day_attempts = 20
+           day_started_at = now() - interval '23 hours', day_attempts = 3
        WHERE client_network = '203.0.113.0/24'`
     );
     const daily = await signIn.countEmailStartAttestationAttempt('203.0.113.9');
@@ -2626,7 +2702,7 @@ describe('email sign-in', () => {
       expect(daily.retryAfterSeconds).toBeGreaterThan(3500);
       expect(daily.retryAfterSeconds).toBeLessThanOrEqual(3600);
     }
-    expect(await row()).toEqual([{ attempts: 1, day_attempts: 20, day_live: false }]);
+    expect(await row()).toEqual([{ attempts: 1, day_attempts: 3, day_live: false }]);
     // Both windows are full: the longer one decides the wait.
     await owner.query(
       `UPDATE uts.network_email_start_attestations
@@ -2654,6 +2730,31 @@ describe('email sign-in', () => {
       allowed: true,
     });
     expect(await row()).toEqual([{ attempts: 1, day_attempts: 1, day_live: true }]);
+  });
+
+  it('B3-C4: one charged attempt (a single refused verdict) leaves the rest of the network day usable', async () => {
+    const signIn = identityStoreSignIn(new IdentityStore(app), authorityFixture.sso);
+    // The one attempt a refused Play Integrity verdict spends: day_attempts rises by one only.
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.20')).toEqual({
+      allowed: true,
+    });
+    expect(
+      (
+        await owner.query<{ day_attempts: number }>(
+          `SELECT day_attempts FROM uts.network_email_start_attestations
+           WHERE client_network = '198.51.100.0/24'`
+        )
+      ).rows
+    ).toEqual([{ day_attempts: 1 }]);
+    // The remaining daily attempts on the same /24 still go through; only the fourth is capped.
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.21')).toEqual({
+      allowed: true,
+    });
+    expect(await signIn.countEmailStartAttestationAttempt('198.51.100.22')).toEqual({
+      allowed: true,
+    });
+    const capped = await signIn.countEmailStartAttestationAttempt('198.51.100.23');
+    expect(capped.allowed).toBe(false);
   });
 
   it('B3-30: starts the day of a row written before the daily window', async () => {
@@ -2781,7 +2882,10 @@ describe('email sign-in', () => {
     expect(limits.rows).toEqual([{ failures_in_day: 20, status: 'stopped' }]);
     expect((await sendEmail(email)).result).toMatchObject({ outcome: 'stored', withCode: false });
     // A stop refuses every code until the day window ends, even a right one.
-    expect((await enter(email, '123456')).result).toEqual({ outcome: 'codes_stopped' });
+    expect((await enter(email, '123456')).result).toEqual({
+      outcome: 'codes_stopped',
+      bound: false,
+    });
     const stop = await owner.query<{ stopped_for_hours: number }>(
       `SELECT round(extract(epoch FROM stopped_until - day_started_at) / 3600)::int AS stopped_for_hours
        FROM uts.email_code_limits WHERE email_hash = $1`,

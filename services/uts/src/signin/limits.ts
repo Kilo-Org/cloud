@@ -58,6 +58,12 @@ const ALLOWANCES = {
   native_token: 10,
   secret_crud_lookup: 10,
   signup_card_read: 10,
+  // Refused token exchanges only: a successful exchange or an in-flight device poll never
+  // spends one. 120 a minute per writer bounds unauthenticated grant-probing load.
+  token_exchange: 120,
+  // Secret-CRUD confirmation page reads and starts, per writer: 60 a minute, apart from the
+  // session passkey verify window the finish shares with generic step-up verifications.
+  secret_crud_confirm: 60,
 } as const;
 const windows = new Map<string, Window>();
 
@@ -83,7 +89,9 @@ export type AnonymousWrite =
   | 'passkey_session_verify'
   | 'native_token'
   | 'secret_crud_lookup'
-  | 'signup_card_read';
+  | 'signup_card_read'
+  | 'token_exchange'
+  | 'secret_crud_confirm';
 
 const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_sign_in_challenge: 'passkey',
@@ -108,7 +116,73 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   native_token: 'native_token',
   secret_crud_lookup: 'secret_crud_lookup',
   signup_card_read: 'signup_card_read',
+  token_exchange: 'token_exchange',
+  secret_crud_confirm: 'secret_crud_confirm',
 };
+
+/** The token-exchange refusal window of one writer; a null address shares the `unknown` bucket. */
+function tokenExchangeWindowKey(address: string | null): string {
+  return `token_exchange:${anonymousWriter(address) ?? 'unknown'}`;
+}
+
+/** One writer's reserved slot, bound to the exact window object it was charged to. */
+export type TokenExchangeRefusalReservation = {
+  key: string;
+  window: Window;
+  released: boolean;
+};
+
+export type TokenExchangeReservation =
+  | { allowed: true; reservation: TokenExchangeRefusalReservation }
+  | { allowed: false; retryAfterSeconds: number };
+
+/**
+ * Reserves one slot of this writer's token-exchange refusal window at request entry, before any
+ * awaited grant work: an allowed reservation holding the exact window it charged, else the
+ * seconds until its window ends. The reservation is synchronous, so concurrent requests from
+ * one writer cannot all pass a read-only pre-check before any refusal is charged: the 121st
+ * concurrent entry is refused here. A null address takes the shared `unknown` bucket, exactly
+ * like every other anonymous limit. A successful exchange (or any outcome that is not a
+ * refusal) releases its reservation with `releaseTokenExchangeRefusal`; a refusal keeps it.
+ */
+export function reserveTokenExchangeRefusal(
+  address: string | null,
+  now = Date.now()
+): TokenExchangeReservation {
+  const retryAfter = anonymousWriteRetryAfter(address, 'token_exchange', now);
+  if (retryAfter !== null) return { allowed: false, retryAfterSeconds: retryAfter };
+  const key = tokenExchangeWindowKey(address);
+  const window = windows.get(key);
+  // The synchronous charge above just created or incremented this window, so it stands.
+  if (window === undefined) throw new Error('token-exchange window missing after reservation');
+  return { allowed: true, reservation: { key, window, released: false } };
+}
+
+/**
+ * Releases one entry reservation a successful (or non-refusal) exchange took, unspending it.
+ * Only the reservation's own window is decremented: a release that lands after that window
+ * rolled over must not uncharge the writer's current window, and a second release is a no-op.
+ */
+export function releaseTokenExchangeRefusal(reservation: TokenExchangeRefusalReservation): void {
+  if (reservation.released) return;
+  reservation.released = true;
+  if (windows.get(reservation.key) !== reservation.window) return;
+  if (reservation.window.count > 0) reservation.window.count -= 1;
+  if (reservation.window.count === 0) windows.delete(reservation.key);
+}
+
+/**
+ * The seconds until this writer's token-exchange refusal window ends, without counting this
+ * request; null while the writer may still exchange. A refusal window of 120 refused exchanges
+ * a minute per writer refuses the next exchange before any grant statement runs.
+ */
+export function tokenExchangeRetryAfter(address: string | null, now = Date.now()): number | null {
+  const key = tokenExchangeWindowKey(address);
+  const current = windows.get(key);
+  if (current === undefined || now - current.startedAt >= 60_000) return null;
+  if (current.count < ALLOWANCES.token_exchange) return null;
+  return Math.min(60, Math.max(1, Math.ceil((current.startedAt + 60_000 - now) / 1000)));
+}
 
 /**
  * Null when the writer of `address` may write now (and counts the write); otherwise the seconds

@@ -7,6 +7,7 @@ import {
   type RuntimeTokenStore,
   identityStoreRuntimeTokens,
 } from '../../src/session-ingest-runtime/store';
+import { identityStoreSubjects } from '../../src/subjects/store';
 import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
 import { AuthorityFixture } from './sso-stub';
 
@@ -282,6 +283,127 @@ describe('uts.mint_session_ingest_runtime_token', () => {
       }
     }
   );
+
+  it('takes the shared subject lock before the account row, so a membership removal serializes without a deadlock', async () => {
+    const parent = {
+      id: randomUUID(),
+      accountId: await insertAccount(ORG),
+      orgId: ORG,
+      root: rootSession(),
+    };
+    await insertParent(parent);
+    const observer = await db.connectAsOwner();
+    await owner.query('BEGIN');
+    try {
+      const {
+        rows: [{ pid }],
+      } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      // A membership removal in progress: exclusive subject lock first, account row next.
+      await owner.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+        [parent.accountId]
+      );
+      const current = mint(input(parent));
+      await waitForLockWaiters(observer, pid, 1);
+      // The removal's next step must not wait on the queued mint: the mint holds no
+      // account lock while it waits for the subject lock.
+      await owner.query('SELECT status FROM uts.accounts WHERE id = $1 FOR UPDATE', [
+        parent.accountId,
+      ]);
+      await owner.query('COMMIT');
+      expect((await current).outcome).toBe('issued');
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+  });
+
+  it('refuses a mint queued behind a real membership removal that ends its parent', async () => {
+    const parent = {
+      id: randomUUID(),
+      accountId: await insertAccount(ORG),
+      orgId: ORG,
+      root: rootSession(),
+    };
+    await insertParent(parent);
+    // The removal runs on its own app connection: a single client cannot interleave the
+    // two concurrent transactions.
+    const subjects = identityStoreSubjects(
+      new IdentityStore(await db.connect('uts_app_a')),
+      undefined,
+      undefined,
+      false,
+      { sso: authorityFixture.sso }
+    );
+    const observer = await db.connectAsOwner();
+    await owner.query('BEGIN');
+    try {
+      const {
+        rows: [{ pid }],
+      } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      // Hold the exclusive subject lock so both the removal and the mint queue behind it,
+      // the removal first: its prefetch-free path takes the exclusive lock before any
+      // other statement, while the mint prefetches live membership off-transaction and
+      // then waits for the shared lock inside its transaction.
+      await owner.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+        [parent.accountId]
+      );
+      const removal = subjects.syncMembershipRemoval({
+        environment: 'development',
+        workload: 'web',
+        request: {
+          operation_id: randomUUID(),
+          subject: parent.accountId,
+          actor: 'user:owner-1',
+          source_version: 7,
+          org_id: ORG,
+          change: 'removed',
+          notify: [],
+        },
+      });
+      await waitForLockWaiters(observer, pid, 1);
+      const current = mint(input(parent));
+      await waitForLockWaiters(observer, pid, 2);
+      await owner.query('COMMIT');
+      // No deadlock: the removal commits first (it queued first and holds the exclusive
+      // lock while it ends the parent), then the queued mint re-reads the parent under
+      // the shared lock and is refused instead of issued for the removed member. The
+      // authority fixture still reports the membership live, so only the ended parent
+      // can refuse it.
+      const removalResult = await removal;
+      if (removalResult.outcome !== 'applied')
+        throw new Error(`expected applied, got ${removalResult.outcome}`);
+      expect(await current).toEqual({ outcome: 'parent_ended' });
+      const {
+        rows: [ended],
+      } = await owner.query<{ ended_at: string | null }>(
+        'SELECT ended_at FROM uts.session_ingest_runtime_parents WHERE id = $1',
+        [parent.id]
+      );
+      expect(ended.ended_at).not.toBeNull();
+      expect(removalResult.feedEntries).toContainEqual(
+        expect.objectContaining({ kind: 'runtime_lease', id: parent.id, revokedBefore: null })
+      );
+      const { rows: leaseRevocations } = await owner.query<{
+        kind: string;
+        subject_id: string;
+        revoked_before: string | null;
+        window_ok: boolean;
+      }>(
+        `SELECT kind, subject_id, revoked_before,
+                feed_expires_at >= revoked_at + interval '19 minutes'
+                  AND feed_expires_at <= revoked_at + interval '21 minutes' AS window_ok
+           FROM uts.revocations
+           WHERE kind = 'runtime_lease' AND subject_id = $1`,
+        [parent.id]
+      );
+      expect(leaseRevocations).toEqual([
+        { kind: 'runtime_lease', subject_id: parent.id, revoked_before: null, window_ok: true },
+      ]);
+    } finally {
+      await owner.query('ROLLBACK');
+    }
+  });
 
   it('keeps an expired parent as the tombstone of its id', async () => {
     const parent = await livePersonalParent();

@@ -137,9 +137,18 @@ export type AdmissionMissingReason =
   | 'platform_invalid'
   | 'kind_invalid'
   | 'challenge_missing'
+  | 'challenge_invalid'
   | 'payload_missing'
   | 'payload_oversized'
-  | 'key_id_missing';
+  | 'key_id_missing'
+  | 'key_id_invalid';
+
+/** Server challenges are 32 random bytes in base64url; the bound leaves headroom. */
+const MAX_ADMISSION_CHALLENGE_CHARS = 128;
+/** Apple credential IDs are 32 bytes; both base64 alphabets stay well under this. */
+const MAX_ADMISSION_KEY_ID_CHARS = 256;
+const ADMISSION_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
 
 export type AdmissionClassification =
   | { ok: true; payload: AdmissionPayload }
@@ -177,6 +186,14 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   if (typeof challenge !== 'string' || !challenge) {
     return { ok: false, reason: 'challenge_missing' };
   }
+  // Bounds before any indexed DB work: an out-of-contract challenge never
+  // reaches a lookup.
+  if (
+    challenge.length > MAX_ADMISSION_CHALLENGE_CHARS ||
+    !ADMISSION_CHALLENGE_PATTERN.test(challenge)
+  ) {
+    return { ok: false, reason: 'challenge_invalid' };
+  }
 
   const payload = obj['payload'];
   if (typeof payload !== 'string' || !payload) {
@@ -186,6 +203,13 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   const keyId = obj['keyId'];
   if (platform === 'ios' && (typeof keyId !== 'string' || !keyId)) {
     return { ok: false, reason: 'key_id_missing' };
+  }
+  if (
+    typeof keyId === 'string' &&
+    keyId &&
+    (keyId.length > MAX_ADMISSION_KEY_ID_CHARS || !ADMISSION_KEY_ID_PATTERN.test(keyId))
+  ) {
+    return { ok: false, reason: 'key_id_invalid' };
   }
 
   return {

@@ -14,7 +14,9 @@ import {
   type SsoAuthority,
   orgAuthorityOf,
   orgMembershipOf,
+  ssoAuthorityForConnection,
 } from '../sso-authority/ports';
+import { accountSessionTarget } from '../sso-authority/prefetch';
 import { readBotKeys, readPats } from './credential-reads';
 import { createBotKey, createPat, keepBotKey, revokeBotKey, revokePat } from './credential-writes';
 
@@ -237,34 +239,63 @@ async function patAdmission(
   return { kind: 'allowed', sso: authority };
 }
 
+/**
+ * The live authority of the WorkOS connection the caller's session was minted under, resolved
+ * before the transaction from the session target: `undefined` when no live target named one (the
+ * transaction then answers invalid itself), so every account read and write refuses a session
+ * whose original connection has since been disabled or rotated.
+ */
+async function sessionSsoOf(
+  store: IdentityStore,
+  ports: AccountPorts,
+  session: AccountSession
+): Promise<OrgAuthority | null | undefined> {
+  const target = await store.drizzle(db => accountSessionTarget(db, session));
+  return target === null
+    ? undefined
+    : target.connection === null
+      ? null
+      : await ssoAuthorityForConnection(ports.sso, target.connection);
+}
+
 export function identityStoreAccount(store: IdentityStore, ports: AccountPorts): AccountStore {
   return {
     async createPat(input) {
-      if (input.orgId === null) return store.transaction(tx => createPat(tx, input, null));
+      const sessionSso = await sessionSsoOf(store, ports, input);
+      if (input.orgId === null)
+        return store.transaction(tx => createPat(tx, input, null, sessionSso));
       const admission = await patAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      return store.transaction(tx => createPat(tx, input, admission.sso));
+      return store.transaction(tx => createPat(tx, input, admission.sso, sessionSso));
     },
 
     async listPats(session) {
-      const row = await store.drizzle(db => readPats(db, session));
+      const sessionSso = await sessionSsoOf(store, ports, session);
+      const row = await store.drizzle(db => readPats(db, session, sessionSso));
       return row === undefined
         ? { outcome: 'invalid_session' }
         : { outcome: 'listed', pats: PatListSchema.parse(row.pats) };
     },
 
-    revokePat: input => store.transaction(tx => revokePat(tx, input)),
+    async revokePat(input) {
+      const sessionSso = await sessionSsoOf(store, ports, input);
+      return store.transaction(tx => revokePat(tx, input, sessionSso));
+    },
 
     async createBotKey(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      return store.transaction(tx => createBotKey(tx, input, admission.sso));
+      const sessionSso = await sessionSsoOf(store, ports, input);
+      return store.transaction(tx => createBotKey(tx, input, admission.sso, sessionSso));
     },
 
     async listBotKeys(session) {
       const admission = await botKeyAdmission(ports, session.accountId, session.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind };
-      const row = await store.transaction(tx => readBotKeys(tx, session, admission.sso));
+      const sessionSso = await sessionSsoOf(store, ports, session);
+      const row = await store.transaction(tx =>
+        readBotKeys(tx, session, admission.sso, sessionSso)
+      );
       return row.outcome === 'listed'
         ? { outcome: 'listed', botKeys: BotKeyListSchema.parse(row.keys) }
         : row;
@@ -273,13 +304,15 @@ export function identityStoreAccount(store: IdentityStore, ports: AccountPorts):
     async revokeBotKey(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return { outcome: admission.kind, feedEntries: [] };
-      return store.transaction(tx => revokeBotKey(tx, input, admission.sso));
+      const sessionSso = await sessionSsoOf(store, ports, input);
+      return store.transaction(tx => revokeBotKey(tx, input, admission.sso, sessionSso));
     },
 
     async keepBotKey(input) {
       const admission = await botKeyAdmission(ports, input.accountId, input.orgId);
       if (admission.kind !== 'allowed') return admission.kind;
-      return store.transaction(tx => keepBotKey(tx, input, admission.sso));
+      const sessionSso = await sessionSsoOf(store, ports, input);
+      return store.transaction(tx => keepBotKey(tx, input, admission.sso, sessionSso));
     },
   };
 }

@@ -4,6 +4,7 @@ import type { UtsDb } from '../db/client';
 import { discordRunStreams as runs, discordRunStreamTickets as streamTickets } from '../db/schema';
 import { liveBotRuntimeLease, lockBotRuntime } from '../exchange/bot-runtime-authority';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockSelectedOrgAuthority } from '../subjects/selected-sso';
 
 function liveTicket() {
   return and(
@@ -55,7 +56,8 @@ export async function registerDiscordStreamRun(
     sql`SELECT ${live.deadline}::timestamptz = to_timestamp(${input.deadline}::double precision) AS same`
   );
   if (!deadline.same) return null;
-  await tx
+  await lockSelectedOrgAuthority(tx, live.subject);
+  const inserted = await tx
     .insert(runs)
     .values({
       runId: input.runId,
@@ -63,7 +65,23 @@ export async function registerDiscordStreamRun(
       payerId: input.payerId,
       payerOrg: input.payerOrganizationId,
     })
-    .onConflictDoNothing({ target: runs.runId });
+    .onConflictDoNothing({ target: runs.runId })
+    .returning({ runId: runs.runId });
+  if (inserted.length !== 0) {
+    await writeSessionAudit(tx, {
+      environment,
+      type: 'ai.kilo.uts.discord_stream.registered',
+      activity: 1,
+      accountId: live.subject,
+      system: true,
+      attributes: {
+        purpose: 'discord-stream',
+        runId: input.runId,
+        grantId: live.grantId,
+        org: live.organizationId,
+      },
+    });
+  }
   const [stored] = await tx
     .select({ reference: runs.reference })
     .from(runs)
@@ -100,6 +118,7 @@ export async function readDiscordStreamLink(
   if (!target) return null;
   const live = await liveRun(tx, environment, target.runId, authority);
   if (!live) return null;
+  await lockSelectedOrgAuthority(tx, live.subject);
   return {
     grantId: live.grantId,
     subject: live.subject,
@@ -125,6 +144,7 @@ export async function issueDiscordStreamTicket(
   await lockBotRuntime(tx, environment, target.runId);
   const live = await liveRun(tx, environment, target.runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return false;
+  await lockSelectedOrgAuthority(tx, live.subject);
   const inserted =
     await tx.execute(sql`INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
     SELECT ${hash}::bytea, ${target.runId}::uuid, least(${live.deadline}::timestamptz, clock_timestamp() + interval '60 seconds')
@@ -180,6 +200,7 @@ export async function redeemDiscordStreamTicket(
   await lockBotRuntime(tx, environment, runId);
   const live = await liveRun(tx, environment, runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return null;
+  await lockSelectedOrgAuthority(tx, live.subject);
   const [stream] = await tx
     .select({ kiloSessionId: runs.kiloSessionId })
     .from(runs)

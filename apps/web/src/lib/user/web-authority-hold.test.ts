@@ -455,6 +455,9 @@ describe('durable Web authority hold', () => {
       .from(uts_web_authority_intents)
       .where(eq(uts_web_authority_intents.subject, subject));
     const retry = jest.fn(async () => undefined);
+    // The custody drain above deferred the row (+30s); make it due again so
+    // the reconciliation pass below is the one that claims it.
+    await expireLease(subject);
     await expect(
       drainWebAuthorityHold(transport, async id => {
         await runHeldWebAuthorityMutation({ ...mutationFor(id), beforeApply: retry }, transport);

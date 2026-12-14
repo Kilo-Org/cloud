@@ -15,7 +15,7 @@ import {
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { webAuthorityTransportConfig } from './web-authority-transport';
+import { readBoundedAuthorityJson, webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import {
   isSubjectOperation,
@@ -25,6 +25,8 @@ import {
 import { z } from 'zod';
 
 export const WEB_AUTHORITY_BATCH_SIZE = 16;
+/** Ceiling for any one durable retry delay, upstream-supplied or computed. */
+const MAX_RETRY_DELAY_SECONDS = 3600;
 const claimedRow = z.object({
   operation_id: z.uuid(),
   subject: z.string(),
@@ -102,14 +104,19 @@ export function createWebAuthoritySender({
         signal: signal ?? AbortSignal.timeout(8_000),
       });
       const retryHeader = response.headers.get('retry-after');
+      // The upstream delay is clamped to the same ceiling as the local
+      // backoff: an unclamped six-digit value would stall security work
+      // behind a durable deadline weeks out.
       const retryAfter =
-        retryHeader && /^\d{1,6}$/.test(retryHeader) ? Number(retryHeader) : undefined;
+        retryHeader && /^\d{1,6}$/.test(retryHeader)
+          ? Math.min(Number(retryHeader), MAX_RETRY_DELAY_SECONDS)
+          : undefined;
       // A deployment or grant mismatch can be repaired without discarding committed mutations.
       if ([401, 403, 404, 408, 429].includes(response.status) || response.status >= 500) {
         await response.body?.cancel();
         return { state: 'retry', retryAfter };
       }
-      const body: unknown = await response.json().catch(() => null);
+      const body: unknown = await readBoundedAuthorityJson(response);
       const answer = (
         isSubjectOperation(kind) ? SubjectOperationAnswerSchema : AuthorityAnswerSchema
       ).safeParse(body).data;
@@ -248,7 +255,7 @@ function authorityCandidates(subjects: SQL) {
       q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_deleted', 'access_block'), false) AS urgent,
       q.stream = 'user' AND (
         (q.kind = 'revoke' AND coalesce(q.body->>'reason' IN ('account_recovery', 'account_reset'), false))
-        OR q.kind IN ('credential-removal', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials')
+        OR q.kind IN ('credential-removal', 'end-browser-sessions', 'end-device-sessions', 'revoke-api-credentials', 'membership-removed')
       ) AS security_effect
     ) lane
     WHERE ${subjects} AND q.dead_reason IS NULL
@@ -433,9 +440,12 @@ async function deliverAuthorityBatch(send: WebAuthoritySender, operationIds?: re
           ordinary.push(entry);
         }
       } else {
-        const retryDelay = Math.max(
-          result.retryAfter ?? 0,
-          Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
+        const retryDelay = Math.min(
+          Math.max(
+            result.retryAfter ?? 0,
+            Math.min(15 * 2 ** Math.min(row.attempts - 1, 8), 3_600)
+          ),
+          MAX_RETRY_DELAY_SECONDS
         );
         if (result.confirmedMailboxConflict) {
           counts[await settleMailboxConflict(row, leaseId, retryDelay)]++;

@@ -1387,20 +1387,19 @@ function rememberSessionRead(key: string, session: BrowserSession, now: number):
 
 /**
  * Whether an issuer refusal is transient enough to answer from the last good read: a spent
- * allowance (429) or any 5xx, which the client reports as `unavailable` (503) or `upstream_error`
- * (every other 5xx). A deliberate prepared hold (`account_held`) is answered before this and is
- * never transient: its cached session was proof from before the hold. A timeout, a network error
- * or a missing client key says nothing about whether the session is live yet, so it stays an
- * outage.
+ * allowance (429), or a 503 carrying the recognized transient code, which the client reports
+ * as `unavailable`. A deliberate prepared hold (`account_held`) is answered before this and is
+ * never transient: its cached session was proof from before the hold. Every other failure —
+ * an indeterminate 503, another 5xx, a timeout, a network error, or a missing client key —
+ * says nothing about whether the session is live yet, so it stays an outage and never serves
+ * the cached session.
  */
 function isTransientIssuerRefusal(
   read: IssuerSessionRead
 ): read is Extract<IssuerSessionRead, { status: 'unavailable' }> {
   return (
     read.status === 'unavailable' &&
-    (read.reason === 'rate_limited' ||
-      read.reason === 'unavailable' ||
-      read.reason === 'upstream_error')
+    (read.reason === 'rate_limited' || read.reason === 'unavailable')
   );
 }
 
@@ -1413,6 +1412,7 @@ async function readIssuerSessionWithGrace(
   key: string,
   handle: string
 ): Promise<IssuerSessionRead> {
+  const epochBefore = browserSessionReadEpoch();
   const read = await readIssuerSession(setup, handle);
   if (read.status === 'unavailable' && read.reason === 'account_held') {
     // The read itself already dropped the cached entry and any in-flight answer racing the hold.
@@ -1428,6 +1428,9 @@ async function readIssuerSessionWithGrace(
   const fallback = sessionReadCache.get(key);
   if (
     fallback !== undefined &&
+    // Grace is generation-bound: a hold prepared or an authoritative end
+    // during the issuer call advances the epoch and retires the fallback.
+    browserSessionReadEpoch() === epochBefore &&
     sessionIsLive(fallback.session, after) &&
     after - fallback.readAt <= BROWSER_SESSION_READ_MAX_AGE_MS
   ) {

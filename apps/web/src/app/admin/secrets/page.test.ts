@@ -28,6 +28,10 @@ const mockToastError = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockInvalidateQueries = jest.fn();
 const mockCancelQueries = jest.fn(async () => {});
+const mockResetDevRead = jest.fn();
+const mockResetDevExport = jest.fn();
+let mockBrowserUserId = 'admin-one';
+let mockBrowserViewerAttempt = 'session-one';
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
 const mockMutateCalls: Array<{ kind: string; variables: unknown }> = [];
 let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup' = 'success';
@@ -210,6 +214,7 @@ jest.mock('@tanstack/react-query', () => ({
     invalidateQueries: mockInvalidateQueries,
   }),
   useMutation: (options: { __mockKind?: string; onSuccess?: unknown; onError?: unknown }) => ({
+    reset: options.__mockKind === 'devRead' ? mockResetDevRead : mockResetDevExport,
     isPending:
       (options.__mockKind === 'devRead' && mockDeferDevRead) ||
       (options.__mockKind === 'approvalChallenge' && mockApprovalChallengePending),
@@ -260,8 +265,7 @@ jest.mock('@tanstack/react-query', () => ({
       } else if (options.__mockKind === 'devDelete') {
         invokeSuccess({ ok: true });
       } else if (options.__mockKind === 'devExport' && mockDeferDevExport) {
-        mockPendingDevExportOnSuccess =
-          (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined) ?? null;
+        mockPendingDevExportOnSuccess = data => invokeSuccess(data);
         mockPendingDevExportVariables = variables;
       } else if (options.__mockKind === 'devExport' && mockDevExportResult !== null) {
         invokeSuccess(mockDevExportResult);
@@ -282,6 +286,11 @@ jest.mock('@/lib/trpc/utils', () => ({
       },
     },
   }),
+}));
+
+jest.mock('@/components/auth/UtsSessionProvider', () => ({
+  useBrowserViewer: () => ({ status: 'authenticated', kiloUserId: mockBrowserUserId }),
+  useUtsBrowserStatus: () => ({ viewerAttempt: mockBrowserViewerAttempt }),
 }));
 
 jest.mock('@/app/admin/useAdminPermissions', () => ({
@@ -406,6 +415,8 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockDevListCalls = 0;
     mockActors = {};
     mockViewerSub = 'sub-requester';
+    mockBrowserUserId = 'admin-one';
+    mockBrowserViewerAttempt = 'session-one';
     mockDevSecrets = [];
     mockProdSecrets = [];
     const { parseHTML } = createRequire(__filename)('linkedom') as {
@@ -2025,7 +2036,7 @@ describe('AdminSecretsPage production creation guidance', () => {
       .join('\n');
     expect(alerts).toContain('No dev secrets exported.');
     expect(alerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
-    expect(alerts).toContain('Unrepresentable values were skipped: DOLLAR_KEY.');
+    expect(alerts).toContain('Unrepresentable secrets were skipped: DOLLAR_KEY.');
     expect(container.textContent).not.toContain('secret-alpha-val');
     expect(container.textContent).not.toContain('secret-beta-val');
     expect(container.textContent).not.toContain('has$dollar-val');
@@ -2055,7 +2066,7 @@ describe('AdminSecretsPage production creation guidance', () => {
       .map(el => el.textContent ?? '')
       .join('\n');
     expect(partialAlerts).toContain('Conflicting values were omitted: CONFLICT_KEY.');
-    expect(partialAlerts).toContain('Unrepresentable values were skipped: DOLLAR_KEY.');
+    expect(partialAlerts).toContain('Unrepresentable secrets were skipped: DOLLAR_KEY.');
     expect(container.textContent).not.toContain('secret-alpha-val');
     expect(container.textContent).not.toContain('good-val');
   });
@@ -2160,6 +2171,83 @@ describe('AdminSecretsPage production creation guidance', () => {
     typeIntoTextarea(textareaByLabel('Value'), 'replacement-value');
     submitFormContaining('Create / update');
     expect(container.textContent).not.toContain('revealed-value');
+  });
+
+  it.each(['peer sign-out', 'viewer change', 'session change'] as const)(
+    'clears revealed plaintext and discards a pending export on %s',
+    transition => {
+      mockDevSecrets = [{ folder: '/shared', key: 'PRIVATE_KEY', version: 1, updatedAt: null }];
+      mockDevReadResult = 'revealed-plaintext';
+      mockDeferDevExport = true;
+      const createObjectURL = jest.fn(() => 'blob:retired-export');
+      const originalURL = Object.getOwnPropertyDescriptor(globalThis, 'URL');
+      Object.defineProperty(globalThis, 'URL', {
+        configurable: true,
+        value: { createObjectURL, revokeObjectURL: jest.fn() },
+      });
+      try {
+        renderPage();
+        act(() => buttonByText('Reveal').click());
+        expect(container.textContent).toContain('revealed-plaintext');
+        act(() => buttonByText('Download .env.local').click());
+        expect(mockPendingDevExportOnSuccess).not.toBeNull();
+        mockResetDevRead.mockClear();
+        mockResetDevExport.mockClear();
+
+        if (transition === 'peer sign-out') {
+          const reload = jest.fn();
+          Object.defineProperty(window, 'location', {
+            configurable: true,
+            value: { ...window.location, reload },
+          });
+          const event = new Event('storage');
+          Object.defineProperties(event, {
+            key: { value: 'nextauth.message' },
+            newValue: { value: JSON.stringify({ event: 'session', data: { trigger: 'signout' } }) },
+          });
+          act(() => {
+            window.dispatchEvent(event);
+          });
+          expect(reload).toHaveBeenCalledTimes(1);
+        } else {
+          if (transition === 'viewer change') mockBrowserUserId = 'admin-two';
+          else mockBrowserViewerAttempt = 'session-two';
+          renderPage();
+        }
+
+        expect(container.textContent).not.toContain('revealed-plaintext');
+        expect(mockResetDevRead).toHaveBeenCalledTimes(1);
+        expect(mockResetDevExport).toHaveBeenCalledTimes(1);
+        act(() => {
+          mockPendingDevExportOnSuccess?.(
+            { folders: [{ folder: '/shared', entries: [{ key: 'PRIVATE_KEY', value: 'late' }] }] },
+            mockPendingDevExportVariables
+          );
+        });
+        expect(createObjectURL).not.toHaveBeenCalled();
+      } finally {
+        if (originalURL) Object.defineProperty(globalThis, 'URL', originalURL);
+      }
+    }
+  );
+
+  it('does not reveal a response that lands after the viewer changes', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'PRIVATE_KEY', version: 1, updatedAt: null }];
+    renderPage();
+    mockDeferDevRead = true;
+    act(() => buttonByText('Reveal').click());
+    expect(mockPendingDevReadOnSuccess).not.toBeNull();
+
+    mockBrowserUserId = 'admin-two';
+    renderPage();
+    act(() => {
+      mockPendingDevReadOnSuccess?.(
+        { value: 'late-plaintext', version: 1 },
+        mockPendingDevReadVariables
+      );
+    });
+
+    expect(container.textContent).not.toContain('late-plaintext');
   });
 
   it('disables overlapping Reveal actions while a reveal is pending', () => {

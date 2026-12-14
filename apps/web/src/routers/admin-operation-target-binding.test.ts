@@ -142,7 +142,7 @@ describe('admin.readProxy.mintToken operation proof', () => {
           service: 'r2' as const,
           name: 'debug',
           ttlDays: 7 as const,
-          allowedBuckets: ['cloud-agent-runtime' as const, 'user-data-export' as const],
+          allowedBuckets: ['cloud-agent-runtime' as const, 'kilocode-sessions' as const],
         },
       ]) {
         await expect(caller.admin.readProxy.mintToken(input)).rejects.toMatchObject({

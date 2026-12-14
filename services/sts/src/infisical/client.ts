@@ -1028,6 +1028,9 @@ export class InfisicalClient {
     const entries: ManagerEntry[] = [];
     let hidden = 0;
     for (const secret of parsed.data.secrets) {
+      if (recursive && secret.secretPath === undefined) {
+        throw new ManagerUnreachableError('manager recursive read omitted secret path', null);
+      }
       const path = (secret.secretPath ?? folder).replace(/(.)\/+$/, '$1');
       const minting = path === MINTING_FOLDER || path.startsWith(`${MINTING_FOLDER}/`);
       if (folder !== MINTING_FOLDER && minting) continue;

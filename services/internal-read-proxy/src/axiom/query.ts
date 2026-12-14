@@ -12,6 +12,7 @@ import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
   assignRedactedProperty,
+  isSensitiveFieldKey,
   mapUpstreamStatus,
   readBoundedResponse,
   readRequiredProxySecret,
@@ -48,7 +49,10 @@ function redactCellDeep(value: unknown, memo: Map<string, string>, depth = 0): u
     assignRedactedProperty(
       out,
       redactSensitiveMemoized(key, memo),
-      redactCellDeep(item, memo, depth + 1),
+      isSensitiveFieldKey(key) &&
+        (typeof item === 'string' || (item !== null && typeof item === 'object'))
+        ? '[secret]'
+        : redactCellDeep(item, memo, depth + 1),
       nextSuffix
     );
   }

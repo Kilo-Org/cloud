@@ -1,7 +1,9 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
-import type { User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 
 import {
   createRegistrationOptions,
@@ -187,20 +189,21 @@ async function refuseStaleEnrollment(params: {
  * challenge.
  */
 async function recordAdminPasskeyEnrollment(params: {
-  user: User;
+  userId: string;
   credential: 'session' | 'human_bearer';
   authViaToken: boolean;
   headersList: Headers;
 }): Promise<void> {
-  if (!params.user.is_admin) return;
   try {
+    const user = await findUserById(params.userId, db);
+    if (!user?.is_admin) return;
     await recordAdminAction(
       {
         user: {
-          id: params.user.id,
-          google_user_email: params.user.google_user_email,
-          google_user_name: params.user.google_user_name,
-          is_super_admin: params.user.is_super_admin,
+          id: user.id,
+          google_user_email: user.google_user_email,
+          google_user_name: user.google_user_name,
+          is_super_admin: user.is_super_admin,
         },
         authViaToken: params.authViaToken,
         credential: params.credential,
@@ -209,7 +212,7 @@ async function recordAdminPasskeyEnrollment(params: {
       },
       {
         action: 'admin.passkey.enrolled',
-        target: { type: 'user', id: params.user.id },
+        target: { type: 'user', id: user.id },
         message: 'Enrolled a passkey for a platform admin',
       }
     );
@@ -318,7 +321,7 @@ async function handleNativeRegistration(
     );
 
     await recordAdminPasskeyEnrollment({
-      user,
+      userId: user.id,
       credential: 'human_bearer',
       authViaToken: true,
       headersList: request.headers,
@@ -369,6 +372,10 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
   // fresh, the person must prove control of the account's mailbox, and a
   // bearer token never takes this path: see the native handler.
   attempt.method = 'session';
+  if (!isSameOriginSubmission(request)) {
+    return NextResponse.json({ error: 'INVALID_ORIGIN' }, { status: 403 });
+  }
+
   const {
     user,
     authFailedResponse,
@@ -453,7 +460,7 @@ async function registerPasskey(request: NextRequest, attempt: AuthAuditAttempt):
     );
 
     await recordAdminPasskeyEnrollment({
-      user,
+      userId: user.id,
       credential: 'session',
       authViaToken: false,
       headersList: request.headers,

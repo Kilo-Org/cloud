@@ -22,6 +22,7 @@ import {
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
+import { lockSubjectShared } from '../subjects/authority-locks';
 import { exchangeDelegated } from '../token/delegated-store';
 
 import { lockRuntimePepper } from './bot-runtime-authority';
@@ -95,6 +96,10 @@ export function runtimeDelegations(
             input.subjectScope !== 'kilo-api:cloud-agent.sessions.write'
           )
             return { outcome: 'invalid_scope' };
+          // Subject lock before the pepper and grant rows: the same hierarchy membership
+          // removal takes (exclusive subject, then grant rows), so creation serializes
+          // against a removal instead of deadlocking or minting through one.
+          await lockSubjectShared(tx, input.accountId);
           if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
             return { outcome: 'pepper_unavailable' };
           }
@@ -147,6 +152,12 @@ export function runtimeDelegations(
         if (binding === null) return null;
         const authority = await authorityOf(binding);
         return store.transaction(async tx => {
+          // Subject lock before the lease row: renewal used to lock the lease, then the
+          // parent grant inside `exchangeDelegated`, while a membership removal holds the
+          // exclusive subject lock across that grant update and the lease delete — a
+          // lock-order cycle. Holding the shared subject lock while waiting for nothing
+          // else makes the two serialize.
+          await lockSubjectShared(tx, binding.accountId);
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;
           const issued = issuedAt.toISOString();

@@ -22,7 +22,7 @@ import {
   type AuthorityHoldReference,
 } from '@kilocode/uts-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { webAuthorityTransportConfig } from './web-authority-transport';
+import { readBoundedAuthorityJson, webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy } from './account-import-marker';
@@ -131,7 +131,7 @@ export function createWebAuthorityHoldTransport({
         await response.body?.cancel();
         return null;
       }
-      const answer = answerSchema.safeParse(await response.json()).data;
+      const answer = answerSchema.safeParse(await readBoundedAuthorityJson(response)).data;
       return answer && (response.status === 409) === (answer.outcome === 'refused') ? answer : null;
     } catch {
       return null;
@@ -171,6 +171,10 @@ async function prepareHold(
   requireReadiness: boolean,
   request: AuthorityHoldPrepare
 ): Promise<AuthorityHoldAnswer | null | 'not_sent'> {
+  // Invalidate cached browser-session reads before the external prepare:
+  // from this point the issuer may mask the account, and a warm or racing
+  // read must not outlive the hold on this isolate's grace.
+  bumpBrowserSessionReadEpoch();
   const signal = AbortSignal.timeout(45_000);
   const call = (deadline: AbortSignal) => transport.command('prepare', request, deadline);
   if (!requireReadiness) return call(signal);
@@ -539,26 +543,46 @@ export async function drainWebAuthorityHold(
   const row = await claimIntent();
   if (!row) return 'idle';
   if (row.recovery_required) {
-    if (row.phase === 'committed') return 'recovery_required';
+    // Every non-progressing custody outcome advances the row's deadline, so
+    // one quarantined subject cannot beat unrelated actionable work forever.
+    const deferCustody = () =>
+      db
+        .update(uts_web_authority_intents)
+        .set({ due_at: nextAttempt })
+        .where(
+          and(
+            eq(uts_web_authority_intents.subject, row.subject),
+            eq(uts_web_authority_intents.phase, row.phase),
+            eq(uts_web_authority_intents.recovery_required, true)
+          )
+        );
+    if (row.phase === 'committed') {
+      await deferCustody();
+      return 'recovery_required';
+    }
     if (row.phase === 'prepared' && row.due && reconcileDeletion) {
       try {
         await reconcileDeletion(row.subject);
         return 'pending';
       } catch {
+        await deferCustody();
         return 'external_reconciliation_required';
       }
     }
     console.warn('[uts-web-authority] external reconciliation required', {
       subject: row.subject,
     });
+    await deferCustody();
     return 'external_reconciliation_required';
   }
   const owns = intentOwner(row.intent_id, row.lease_id);
   const progress = HoldProgressSchema.safeParse(row.request).data;
   const request = progress?.prepare ?? HoldPlanSchema.safeParse(row.request).data;
   let acknowledged = progress?.acknowledged ?? 0;
-  if (!request || request.intent_id !== row.intent_id || request.subject !== row.subject)
+  if (!request || request.intent_id !== row.intent_id || request.subject !== row.subject) {
+    await db.update(uts_web_authority_intents).set({ due_at: nextAttempt }).where(owns);
     return 'failed';
+  }
   const terminal = row.phase === 'committed' ? 'committed' : 'aborted';
   const expectedCount = terminal === 'committed' ? request.effects.length : 0;
   const digest = row.batch_digest;

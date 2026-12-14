@@ -376,7 +376,7 @@ describe('the production feed as deployed', () => {
     const reads = feedReads();
     const headGate = Promise.withResolvers<void>();
     const listGate = Promise.withResolvers<void>();
-    const limit = vi.fn(async () => ({ success: true }));
+    const limit = vi.fn(async (_input: { key: string }) => ({ success: true }));
     const env = envOf(
       { UTS_ENVIRONMENT: 'production', STS_URL: issuer, HTTPS_FEED_LIMITER: { limit } },
       {
@@ -400,7 +400,9 @@ describe('the production feed as deployed', () => {
     const reader = new FeedReader(ctx, { ...env, UTS_FEED_READS: reads.binding });
     try {
       await vi.waitFor(() => {
-        expect(limit).toHaveBeenCalledTimes(64);
+        // 64 pre-auth ingress checks + 64 post-auth per-workload checks.
+        expect(limit).toHaveBeenCalledTimes(128);
+        expect(limit.mock.calls.filter(([arg]) => arg.key === 'ai-gateway')).toHaveLength(64);
         expect(reads.calls).toContain('head 0');
       });
       expect(await reader.head()).toEqual({ status: 'ok', head });
@@ -488,25 +490,35 @@ describe('the production feed as deployed', () => {
       reads.binding
     );
     const options = { issuer, environment: 'production' } as const;
-    const denied = await get(
-      '/revocation/head',
-      env,
-      await bearer({ ...options, workload: 'o11y' })
-    );
+    const denied = await get('/revocation/head', env, {
+      ...(await bearer({ ...options, workload: 'o11y' })),
+      'cf-connecting-ip': '198.51.100.1',
+    });
     expect(denied.status).toBe(403);
-    expect(limit).not.toHaveBeenCalled();
+    // Denied caller hit only the pre-auth ingress limiter, never the post-auth workload limiter.
+    expect(limit.mock.calls).toEqual([[{ key: 'preauth:198.51.100.1' }]]);
 
     const headers = await bearer({ ...options, workload: 'ai-gateway' });
     const missingList = '/revocation/list/' + 'A'.repeat(43);
-    expect((await get(missingList, env, headers)).status).toBe(404);
+    expect(
+      (await get(missingList, env, { ...headers, 'cf-connecting-ip': '198.51.100.2' })).status
+    ).toBe(404);
     expect(reads.calls).toEqual(['list 0', 'list 1']);
-    for (const path of ['/revocation/head', '/revocation/bootstrap', missingList]) {
-      const shed = await get(path, env, headers);
+    for (const [index, path] of [
+      '/revocation/head',
+      '/revocation/bootstrap',
+      missingList,
+    ].entries()) {
+      const shed = await get(path, env, {
+        ...headers,
+        'cf-connecting-ip': `198.51.100.${index + 3}`,
+      });
       expect(shed.status).toBe(429);
       expect(shed.headers.get('Retry-After')).toBe('10');
       expect(shed.headers.get('Cache-Control')).toBe('no-store');
     }
-    expect(limit.mock.calls).toEqual(Array.from({ length: 4 }, () => [{ key: 'ai-gateway' }]));
+    const workloadCalls = limit.mock.calls.filter(([arg]) => !arg.key.startsWith('preauth:'));
+    expect(workloadCalls).toEqual(Array.from({ length: 4 }, () => [{ key: 'ai-gateway' }]));
     expect(reads.calls).toEqual(['list 0', 'list 1']);
 
     const ctx = Object.assign(createExecutionContext(), { props: { caller: 'session-sync' } });
@@ -514,7 +526,7 @@ describe('the production feed as deployed', () => {
     expect(await reader.head()).toEqual({ status: 'ok', head });
     await waitOnExecutionContext(ctx);
     expect(reads.calls).toEqual(['list 0', 'list 1', 'head 0']);
-    expect(limit).toHaveBeenCalledTimes(4);
+    expect(limit.mock.calls.filter(([arg]) => !arg.key.startsWith('preauth:'))).toHaveLength(4);
   });
 
   it('limits production cache fills per workload and route, leaving cache hits and Session Sync RPC available', async () => {

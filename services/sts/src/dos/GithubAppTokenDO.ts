@@ -41,7 +41,7 @@ import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import {
   GITHUB_APP_TOKEN_MAX_PER_HOUR_CEILING,
   GITHUB_APP_TOKEN_READ_ONLY_MAX_PER_HOUR_CEILING,
@@ -66,6 +66,7 @@ const HOUR_MS = 60 * 60 * 1000;
 /** What STS asks the GitHub App token object for, after its policy check allowed the grant. */
 export type GithubAppTokenMintRequest = {
   environment: string;
+  policyIdentityDigest?: string;
   caller: GithubAppTokenAuditCaller;
   /** The policy's grant, as loaded. */
   grant: GithubAppTokenGrant;
@@ -78,6 +79,7 @@ export type GithubAppTokenMintRequest = {
 
 const GithubAppTokenMintRequestSchema = z.strictObject({
   environment: StsEnvironmentSchema,
+  policyIdentityDigest: z.string().length(43).optional(),
   caller: GithubAppTokenCallerSchema,
   grant: GithubAppTokenGrantSchema,
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32),
@@ -268,6 +270,13 @@ export class GithubAppTokenDO extends DurableObject<Env> {
             grant => grant.installation === input.grant.installation
           );
     if (candidates.length === 0) return { status: 'denied', reason: 'grant_not_allowed' };
+    if (
+      bundledPolicy === null ||
+      (input.policyIdentityDigest !== undefined &&
+        input.policyIdentityDigest !== (await policyIdentityDigest(bundledPolicy)))
+    ) {
+      return UNAVAILABLE;
+    }
     const asked = input.repositories;
     // The one compiled grant that holds every asked repository and permission at its level.
     const grant = candidates.find(candidate => {

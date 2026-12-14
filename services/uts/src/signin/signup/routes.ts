@@ -206,6 +206,11 @@ function cardPage(
 async function readCard(request: Request, methods: SignInMethods): Promise<Response> {
   const id = ID_FORMAT.safeParse(new URL(request.url).searchParams.get('id'));
   if (!id.success) return expiredPage(appSignInHref(methods.config.environment));
+  // A request without the sign-up cookie reads no pending row and spends none of the shared
+  // card-read window legitimate reads need: it ends on the expired page before the charge.
+  if (cookieHeaderBinder(request.headers.get('Cookie') ?? '', signUpCookieName(id.data)) === null) {
+    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
+  }
   // Every format-valid id and cookie reads the primary: the card's own window bounds them.
   const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'signup_card_read');
   if (retryAfter !== null) return rateLimitedPage(retryAfter, null);

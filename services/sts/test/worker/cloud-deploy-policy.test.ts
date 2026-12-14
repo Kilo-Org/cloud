@@ -495,6 +495,7 @@ dynamic:
       },
       zones: [KILOAPPS_ZONE],
       intendedRoutes: [],
+      maxPerRun: 2,
     });
   });
 
@@ -577,6 +578,33 @@ dynamic:
     expect(() => load(source)).toThrow('does not match the policy schema');
   });
 
+  it.each([
+    [undefined, 'require intendedRoutesByScript'],
+    ['', 'must map every intended route'],
+    [
+      "\n      x: ['example.com/*']\n      y: ['example.com/*']",
+      'maps example.com/* more than once',
+    ],
+  ])('refuses ambiguous route ownership (%s)', (mapping, problem) => {
+    const source = deployPolicy().replace(
+      '    intendedScripts: [x]',
+      `    intendedScripts: [x, y]
+    intendedRoutes: ['example.com/*']${mapping === undefined ? '' : `\n    intendedRoutesByScript:${mapping || ' {}'}`}`
+    );
+    expect(() => load(source)).toThrow(problem);
+  });
+
+  it('binds each production deploy route to its owning Worker', () => {
+    expect(policyIndex.get('production', 'ci-deploy-cloud')?.dynamic[0]).toMatchObject({
+      intendedRoutesByScript: {
+        'kilo-ai-attribution': ['ai-attribution.kiloapps.io/*'],
+        'kilo-ops': ['ops.kiloapps.io/*'],
+        'cloud-agent-next': ['*.cloud-agent.kiloapps.ai/*'],
+        kiloclaw: ['*.kiloclaw.ai/*'],
+      },
+    });
+  });
+
   it('accepts Cloudflare hostname and wildcard route forms', () => {
     const source = deployPolicy().replace(
       '    intendedScripts: [x]',
@@ -599,7 +627,7 @@ dynamic:
     ).toThrow(
       "the production cloudflare-deploy policies may hold 160 tokens at once, above the environment's share of 100"
     );
-    // The shipped set fits: 2 x 40 + bouncer 2 + kilo-bench 2 + runtime 1 + catalog 1 in production.
+    // The shipped set fits: 2 x 40 + bouncer 4 + kilo-bench 2 + runtime 1 + catalog 1 in production.
     expect(policyIndex.has('ci-deploy-cloud')).toBe(true);
   });
 });

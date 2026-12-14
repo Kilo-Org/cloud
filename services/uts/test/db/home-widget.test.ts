@@ -550,17 +550,18 @@ describe('the home-widget exchange in an organization', () => {
     });
   });
 
-  it('drops the SSO organization of a personal app grant from a widget minted for an organization', async () => {
+  it('B3-C6: carries the SSO organization of a personal app grant onto a widget minted for an organization', async () => {
     const parent = await appGrant();
+    const ssoOrganization = `org_${randomUUID()}`;
     await owner.query('UPDATE uts.device_sessions SET sso_organization_id = $2 WHERE id = $1', [
       parent.sessionId,
-      `org_${randomUUID()}`,
+      ssoOrganization,
     ]);
     const orgId = randomUUID();
     await member(parent.accountId, orgId);
     expect((await issuedWidget(parent, { orgId })).result).toMatchObject({
       orgId,
-      ssoOrganizationId: null,
+      ssoOrganizationId: ssoOrganization,
     });
   });
 });

@@ -34,7 +34,7 @@ const requestSchema = z.discriminatedUnion('proof', [
     operation: operationSchema,
     email: z.string().email(),
     code: z.string().min(1).max(64),
-    challengeId: z.string().uuid().optional(),
+    challengeId: z.string().uuid(),
     admission: z.unknown().optional(),
   }),
   z.object({
@@ -78,6 +78,10 @@ export const POST = withRestTiming(AUTHORIZE_PATH, async (request: Request) => {
   // so a refused device leaves no side effect behind.
   const admission = await verifyNativeAdmissionOrRefuse(data);
   if (!admission.ok) return admission.response;
+  const { existingKeyUserId } = admission.verification;
+  if (existingKeyUserId && existingKeyUserId !== user.id) {
+    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+  }
 
   // The proof must resolve to the account the bearer names. The passkey ticket
   // is read here and redeemed only once the request is going to succeed: a

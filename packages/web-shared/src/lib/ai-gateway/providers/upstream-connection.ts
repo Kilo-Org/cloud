@@ -7,9 +7,9 @@
  * dials an address the policy approved and checks it again as it opens. The
  * lookup never answers an address the policy did not check.
  *
- * A connection that opens after a request had to wait, for one whose pool sat
- * behind the per-host connection cap while the budget ran, can outlive the pin
- * TTL. A stale pin still refuses, but the lookup then asks the policy for a
+ * A connection that opens later, such as on a retry or after an idle keep-alive
+ * socket closes, can outlive the pin TTL. A stale pin still refuses, but the
+ * lookup then asks the policy for a
  * fresh check of the same host and answers from it when the fresh answers are
  * public, so a long request reconnects without failing. It registers the fresh
  * list as the host's pin again, so the next connection this pool opens answers
@@ -37,15 +37,6 @@ export { normalizeUpstreamHostname };
 const UPSTREAM_PIN_TTL_MS = 60 * 1000;
 const UPSTREAM_PIN_MAX_HOSTS = 1000;
 const UPSTREAM_AGENT_MAX_ENTRIES = 64;
-/**
- * Sockets one host's pool may keep open at once. Queued requests hold no
- * socket: undici queues in-process once the cap is reached. 64 is far above the
- * concurrency one gateway instance sends to one upstream host, so the cap
- * bounds only a degenerate single-host pile-up; the exception is the
- * secure-proxy relay, whose one shared hostname aggregates every proxied
- * request the instance sends.
- */
-const UPSTREAM_AGENT_CONNECTIONS_PER_HOST = 64;
 
 type UpstreamPin = { addresses: string[]; expiresAt: number };
 
@@ -138,9 +129,12 @@ export function upstreamDispatcherFor(
     return cached;
   }
 
+  // Leave per-host socket concurrency unbounded (undici's default, matching
+  // Node's global fetch): Fluid Compute multiplexes many long-lived upstream
+  // streams onto one instance, so a small per-host cap queues short requests
+  // behind active streams to the same host.
   const agent = new Agent({
     connect: { lookup: lookupPinnedUpstreamAddress },
-    connections: UPSTREAM_AGENT_CONNECTIONS_PER_HOST,
   });
   upstreamDispatchers.set(normalized, agent);
   while (upstreamDispatchers.size > UPSTREAM_AGENT_MAX_ENTRIES) {

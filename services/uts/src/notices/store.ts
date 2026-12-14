@@ -1,3 +1,4 @@
+import { UTS_NOTICE_DELIVERY_MAX_ROUNDS } from '@kilocode/uts-contracts';
 import { and, eq, sql, type SQL } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -50,12 +51,49 @@ export type FinishResult =
   | { outcome: 'finished'; delivery: 'pending' | 'delivered' | 'failed' }
   | { outcome: 'stale_claim' };
 
+/**
+ * The identity of one created credential's notice (design 5.13): the JSON `credential` field and
+ * the kind-specific identifier field the create statement writes into the notice `details`.
+ */
+export type CredentialCreatedKey =
+  | { credential: 'pat'; patId: string }
+  | { credential: 'bot_key'; botKeyId: string };
+
+export function credentialCreatedKey(
+  credential: 'pat' | 'bot_key',
+  credentialId: string
+): CredentialCreatedKey {
+  return credential === 'pat'
+    ? { credential: 'pat', patId: credentialId }
+    : { credential: 'bot_key', botKeyId: credentialId };
+}
+
+/** The `details` fields that name this credential's notice; the claim matches on these. */
+export function credentialNoticeMatch(key: CredentialCreatedKey): Record<string, string> {
+  return key.credential === 'pat'
+    ? { credential: 'pat', patId: key.patId }
+    : { credential: 'bot_key', botKeyId: key.botKeyId };
+}
+
+/** The `details` the create statement writes: the notice identity plus its kind-specific fields. */
+export function credentialCreatedDetails(
+  key: CredentialCreatedKey,
+  extra: Readonly<Record<string, string | null>>
+): Record<string, string | null> {
+  return { ...credentialNoticeMatch(key), ...extra };
+}
+
+/**
+ * Days a known device or network stays known: a sign-in after this gap is new again, and cleanup
+ * deletes the observations older than it.
+ */
+export const KNOWN_SIGN_IN_CONTEXT_DAYS = 90;
+
 export type NoticeStore = {
   claimNotice(noticeId: string): Promise<ClaimedNotice | null>;
   claimCredentialNotice(
     accountId: string,
-    credential: 'pat' | 'bot_key',
-    credentialId: string
+    key: CredentialCreatedKey
   ): Promise<ClaimedNotice | null>;
   claimDueNotices(limit: number): Promise<ClaimedNotice[]>;
   finishNotice(input: FinishInput): Promise<FinishResult>;
@@ -90,7 +128,7 @@ const ClaimedRowSchema = z
       .string()
       .transform(value => new Date(value))
       .pipe(z.date()),
-    round: z.number().int().min(1).max(3),
+    round: z.number().int().min(1).max(UTS_NOTICE_DELIVERY_MAX_ROUNDS),
     recipient_email: z.string(),
     primary_email: z.string(),
     old_email: z.string().nullable(),
@@ -113,7 +151,7 @@ const ClaimedRowSchema = z
 const pending = sql`delivery = 'pending' AND next_attempt_at <= now()
   AND created_at >= now() - interval '24 hours'`;
 const expiredClaim = sql`delivery = 'sending' AND claimed_at < now() - interval '5 minutes'`;
-const retry = sql`${expiredClaim} AND rounds < 3
+const retry = sql`${expiredClaim} AND rounds < ${UTS_NOTICE_DELIVERY_MAX_ROUNDS}
   AND created_at >= now() - interval '24 hours'`;
 
 function requireBatchSize(size: number, maximum: number) {
@@ -171,15 +209,15 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
       return claimOne(sql`SELECT ${noticeId}::uuid`);
     },
 
-    claimCredentialNotice(accountId, credential, credentialId) {
+    claimCredentialNotice(accountId, key) {
+      const match = Object.entries(credentialNoticeMatch(key)).map(
+        ([name, value]) => sql`${name}::text, ${value}::text`
+      );
       return claimOne(sql`
         SELECT id FROM ${notices}
         WHERE account_id = ${accountId} AND created_at > now() - interval '1 hour'
           AND delivery = 'pending' AND kind = 'credential_created'
-          AND details @> jsonb_build_object(
-            'credential', ${credential}::text,
-            ${credential === 'pat' ? 'patId' : 'botKeyId'}::text, ${credentialId}::uuid
-          )
+          AND details @> jsonb_build_object(${sql.join(match, sql`, `)})
       `);
     },
 
@@ -195,7 +233,7 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
             FROM ${notices} AS stale
             WHERE (delivery = 'pending' AND next_attempt_at <= now()
                 AND created_at < now() - interval '24 hours')
-              OR (${expiredClaim} AND rounds = 3)
+              OR (${expiredClaim} AND rounds = ${UTS_NOTICE_DELIVERY_MAX_ROUNDS})
               OR (${expiredClaim} AND created_at < now() - interval '24 hours')
             LIMIT 500
             FOR UPDATE SKIP LOCKED
@@ -263,7 +301,12 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
             )
         );
         const sent = history.some(attempt => attempt.outcome === 'sent');
-        const delivery = unsettled && claim.round < 3 ? 'pending' : sent ? 'delivered' : 'failed';
+        const delivery =
+          unsettled && claim.round < UTS_NOTICE_DELIVERY_MAX_ROUNDS
+            ? 'pending'
+            : sent
+              ? 'delivered'
+              : 'failed';
 
         await tx
           .update(notices)
@@ -297,15 +340,15 @@ export function identityStoreNotices(store: IdentityStore): NoticeStore {
           DELETE FROM ${knownDevices}
           WHERE (account_id, device_key) IN (
             SELECT account_id, device_key FROM ${knownDevices}
-            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
-          ) AND last_seen_at < now() - interval '90 days'
+            WHERE last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS}) LIMIT ${batch}
+          ) AND last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
         `);
         const networks = await tx.execute(sql`
           DELETE FROM ${knownNetworks}
           WHERE (account_id, network_key) IN (
             SELECT account_id, network_key FROM ${knownNetworks}
-            WHERE last_seen_at < now() - interval '90 days' LIMIT ${batch}
-          ) AND last_seen_at < now() - interval '90 days'
+            WHERE last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS}) LIMIT ${batch}
+          ) AND last_seen_at < now() - make_interval(days => ${KNOWN_SIGN_IN_CONTEXT_DAYS})
         `);
         const finished = sql`delivery IN ('delivered', 'failed')
           AND created_at < now() - interval '400 days'`;

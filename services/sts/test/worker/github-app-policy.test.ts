@@ -607,10 +607,9 @@ ${permissions}
       statuses: read`;
     expect(problems(kwfPolicy('kwf-readonly', readAll, '[]'))).toEqual([]);
     for (const name of ['contents', 'pull_requests', 'checks', 'statuses']) {
-      expect(
-        problems(kwfPolicy('kwf-readonly', `      ${name}: write`, '[]')),
-        name
-      ).toContain(`dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds ${name} at read only`);
+      expect(problems(kwfPolicy('kwf-readonly', `      ${name}: write`, '[]')), name).toContain(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds ${name} at read only`
+      );
     }
     expect(
       problems(kwfPolicy('kwf-readonly', readAll, '[KWF_READONLY_APP_PRIVATE_KEY]'))

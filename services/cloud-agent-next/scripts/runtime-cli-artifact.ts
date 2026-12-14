@@ -36,10 +36,10 @@ export const PINNED_CLIS = {
     reportedVersion: KILO_CLI_VERSION,
   },
   kilo2: {
-    version: '0.0.0-v2-141',
-    sha256: '399e6e24afa311fa73e7eed1ceb9388bdec999aa462a1a4e44da3fef7db7afb0',
+    version: '0.0.0-v2-273',
+    sha256: 'c8927019bd79831c8a0f70f0354f8260ee0242d7a2f14650e4f65680b5a665ed',
     executable: 'package/bin/kilo2',
-    reportedVersion: 'kilo2 v0.0.0-v2-141',
+    reportedVersion: 'kilo2 v0.0.0-v2-273',
   },
 } as const satisfies Record<
   RuntimeHarness,

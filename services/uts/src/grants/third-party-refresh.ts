@@ -30,6 +30,7 @@ import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
+import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
 import { readThirdPartyRefresh, selectTokenScopes } from './refresh-queries';
 import { THIRD_PARTY_REFRESH_IDLE_INTERVAL } from './third-party-family';
 import type {
@@ -165,7 +166,8 @@ export async function familyOrgAuthorityIsCurrent(
 export async function refreshThirdParty(
   tx: UtsDb,
   input: ThirdPartyRefreshInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<ThirdPartyRefreshResult> {
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
   if (grant && grant.orgId !== null) {
@@ -231,6 +233,17 @@ export async function refreshThirdParty(
     return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(grant.orgId, authority);
   if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  // A personal family has no organization authority to re-check, so its stored SSO proof and
+  // its primary-email domain are checked here instead (src/grants/personal-sso.ts).
+  if (
+    grant.orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      { connection: grant.connection, organization: grant.organization },
+      { flow: 'third_party_refresh', clientKind: 'third_party' }
+    )
+  )
     return { outcome: 'invalid_grant', feedEntries: [] };
   const role = orgAuthorityRole(authority);
   const chosen = selectTokenScopes(grant.scopes, input, role);

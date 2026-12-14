@@ -16,6 +16,11 @@ import {
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
+import {
+  noPersonalGrantSso,
+  personalGrantSsoAllows,
+  type PersonalGrantSso,
+} from '../grants/personal-sso';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import {
   familyOrgAuthorityIsCurrent,
@@ -131,7 +136,8 @@ export async function exchangeDelegated(
   tx: UtsDb,
   input: DelegatedExchangeInput,
   authority: OrgAuthorityAnswer | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
   // The shared subject lock comes before every grant/family row lock below: membership
@@ -203,9 +209,20 @@ export async function exchangeDelegated(
     if (refusal === undefined) {
       if (!grantState?.live) {
         refusal = 'invalid_grant';
-      } else if (!originalConnectionLive(sessionSso, grantState)) {
-        // The grant's original WorkOS connection died: a personal (org-free) exchange never
-        // reaches the org-authority check above, so enforce liveness here when resolved.
+      } else if (
+        input.orgId === null
+          ? !personalGrantSsoAllows(personal, grantState, {
+              flow: 'delegated_exchange',
+              clientKind,
+            })
+          : !originalConnectionLive(sessionSso, grantState)
+      ) {
+        // A personal (org-free) exchange never reaches the org-authority check above, so its
+        // stored proof and primary-email domain are checked here instead: the subject token
+        // this exchange derives from is short-lived, but the underlying personal grant is
+        // long-lived and a refused-on-refresh grant must not keep minting delegated tokens.
+        // An organization-bound exchange keeps only the original-connection check beside its
+        // organization authority re-check above.
         refusal = 'invalid_grant';
       } else {
         const [revoked] = await tx

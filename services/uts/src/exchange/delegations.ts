@@ -13,6 +13,7 @@ import {
   revocations,
   runtimeDelegations as leases,
 } from '../db/schema';
+import { resolvePersonalGrantSso, type PersonalDomainSsoMode } from '../grants/personal-sso';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
 import { grantFeedExpiry, type FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
@@ -77,8 +78,10 @@ export type RuntimeDelegations = {
 export function runtimeDelegations(
   connectionString: string,
   context: WaitUntil,
-  ports: AuthorityPorts
+  ports: AuthorityPorts,
+  options: { personalDomainSsoMode?: PersonalDomainSsoMode } = {}
 ): RuntimeDelegations {
+  const personalMode = options.personalDomainSsoMode ?? 'observe';
   const authorityOf = (
     binding: { accountId: string; orgId: string | null } | null
   ): Promise<OrgAuthorityAnswer | null> =>
@@ -90,11 +93,14 @@ export function runtimeDelegations(
     create: input =>
       withIdentityStore(connectionString, context, async store => {
         const binding = await store.drizzle(db => grantBinding(db, input.grantId));
+        const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
         const [authority, sessionSso] = await Promise.all([
           authorityOf(binding),
-          binding?.ssoConnectionId == null
-            ? Promise.resolve(null)
-            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+          binding === null || binding.orgId === null
+            ? Promise.resolve(personal.sessionSso ?? null)
+            : binding.ssoConnectionId == null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
         ]);
         return store.transaction(async tx => {
           if (
@@ -132,7 +138,7 @@ export function runtimeDelegations(
           ) {
             return { outcome: 'invalid_grant' };
           }
-          const issuance = await exchangeDelegated(tx, input, authority, sessionSso);
+          const issuance = await exchangeDelegated(tx, input, authority, sessionSso, personal);
           if (issuance.outcome !== 'issued') return issuance;
           await tx.insert(leases).values({
             id: input.id,
@@ -158,11 +164,14 @@ export function runtimeDelegations(
       withIdentityStore(connectionString, context, async store => {
         const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
         if (binding === null) return null;
+        const personal = await resolvePersonalGrantSso(ports, binding, personalMode);
         const [authority, sessionSso] = await Promise.all([
           authorityOf(binding),
-          binding.ssoConnectionId == null
-            ? Promise.resolve(null)
-            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+          binding.orgId === null
+            ? Promise.resolve(personal.sessionSso ?? null)
+            : binding.ssoConnectionId == null
+              ? Promise.resolve(null)
+              : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
         ]);
         return store.transaction(async tx => {
           // Subject lock before the lease row: renewal used to lock the lease, then the
@@ -235,7 +244,8 @@ export function runtimeDelegations(
               subjectIssuedAt: new Date(lease.subjectIssuedAt),
             },
             authority,
-            sessionSso
+            sessionSso,
+            personal
           );
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({

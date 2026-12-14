@@ -226,6 +226,7 @@ export function oauthService(
   const signInStore = signInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
     freshOrgs,
+    personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
   });
   const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
     freshSso: liveSso,
@@ -329,7 +330,9 @@ export function oauthService(
     deps: {
       config,
       ports,
-      grants: grantsAccess(binding.connectionString, ctx, ports),
+      grants: grantsAccess(binding.connectionString, ctx, ports, {
+        personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+      }),
       refusals: {
         write: tokenRefusalAccess(binding.connectionString, ctx),
         background: work => ctx.waitUntil(work),
@@ -379,7 +382,9 @@ export function oauthService(
                 };
               },
               runtime: {
-                store: runtimeDelegations(binding.connectionString, ctx, ports),
+                store: runtimeDelegations(binding.connectionString, ctx, ports, {
+                  personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+                }),
                 pepper: (id: string) => delegationPepper(secrets, id),
                 publish,
               },

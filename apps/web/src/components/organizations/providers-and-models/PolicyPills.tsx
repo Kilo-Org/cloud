@@ -62,7 +62,7 @@ export function ProviderPolicyTag({
       className={`${PILL_BASE} border-orange-500/30 bg-orange-500/15 text-orange-300`}
       title={RETAINS_PROMPTS_DESCRIPTION}
     >
-      Retains prompts
+      Retains
     </span>
   );
 }

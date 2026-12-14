@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo } from 'react';
+import { OrganizationDataRegionSchema } from '@kilocode/db/schema-types';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import {
   useOrganizationWithMembers,
@@ -365,6 +366,9 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         providerDisplayName: provider.displayName,
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         modelCount: providerModels.length,
+        vercelInferenceRegions: OrganizationDataRegionSchema.options.filter(region =>
+          providerModels.some(model => model.endpoint?.vercel_inference_regions?.includes(region))
+        ),
         trains: provider.dataPolicy.training,
         retainsPrompts: provider.dataPolicy.retainsPrompts,
         headquarters: provider.headquarters,
@@ -471,6 +475,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         sourceIndex,
+        vercelInferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
@@ -548,6 +553,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
           <TabsContent value="providers" className="mt-6">
             <ProvidersTab
+              showGatewayAvailability={showGatewayAvailability}
               isLoading={isProvidersLoading}
               canEdit={canEdit}
               search={state.providerSearch}
@@ -620,6 +626,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         />
 
         <ProviderDetailsDialog
+          showGatewayAvailability={showGatewayAvailability}
           open={state.infoProviderSlug !== null}
           canEdit={canEdit}
           infoProvider={infoProvider}

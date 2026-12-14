@@ -16,6 +16,8 @@ export type ProviderRow = {
   providerDisplayName: string;
   providerIconUrl: string | null;
   modelCount: number;
+  /** Inference regions available for at least one of the provider's models. */
+  vercelInferenceRegions?: OrganizationDataRegion[];
   trains: boolean;
   retainsPrompts: boolean;
   headquarters?: string;
@@ -45,6 +47,7 @@ export type ProviderOffering = OfferingPricing & {
 };
 
 export type ProviderModelRow = OfferingPricing & {
+  vercelInferenceRegions: OrganizationDataRegion[];
   modelId: string;
   modelName: string;
   preferredIndex: number | undefined;

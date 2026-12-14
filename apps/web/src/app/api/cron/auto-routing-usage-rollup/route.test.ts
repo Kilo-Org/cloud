@@ -1,19 +1,26 @@
 import { captureException } from '@sentry/nextjs';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { withCronRunLock } from '@/lib/cron-run-lock';
-import { buildAutoRoutingUsageHours } from '@/lib/auto-routing-usage-hourly-rollup';
+import { buildScheduledAutoRoutingUsageHours } from '@/lib/auto-routing-usage-hourly-rollup';
 import { GET } from './route';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/server-secret', () => ({ readServerSecret: jest.fn() }));
 jest.mock('@/lib/cron-run-lock', () => ({ withCronRunLock: jest.fn() }));
 jest.mock('@/lib/auto-routing-usage-hourly-rollup', () => ({
-  buildAutoRoutingUsageHours: jest.fn(),
+  buildScheduledAutoRoutingUsageHours: jest.fn(),
 }));
+
+const SWITCH = 'AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED';
 
 beforeEach(() => {
   jest.resetAllMocks();
   jest.mocked(readServerSecret).mockResolvedValue('fixture-secret');
+  process.env[SWITCH] = 'true';
+});
+
+afterEach(() => {
+  delete process.env[SWITCH];
 });
 
 function request(authorization?: string) {
@@ -22,11 +29,20 @@ function request(authorization?: string) {
   });
 }
 
+test('rejects an unauthorized request with 401 even while the switch is unset', async () => {
+  delete process.env[SWITCH];
+  const response = await GET(request());
+  expect(response.status).toBe(401);
+  expect(await response.json()).toEqual({ error: 'Unauthorized' });
+  expect(withCronRunLock).not.toHaveBeenCalled();
+  expect(buildScheduledAutoRoutingUsageHours).not.toHaveBeenCalled();
+});
+
 test('requires cron authorization before acquiring the routing job lock or writing', async () => {
   expect((await GET(request())).status).toBe(401);
   expect((await GET(request('Bearer wrong'))).status).toBe(401);
   expect(withCronRunLock).not.toHaveBeenCalled();
-  expect(buildAutoRoutingUsageHours).not.toHaveBeenCalled();
+  expect(buildScheduledAutoRoutingUsageHours).not.toHaveBeenCalled();
 });
 
 test('a secret-store read failure returns 500 without the secret or credentials', async () => {
@@ -39,7 +55,7 @@ test('a secret-store read failure returns 500 without the secret or credentials'
   expect(response.status).toBe(500);
   expect(await response.json()).toEqual({ error: 'Cron secret unavailable' });
   expect(withCronRunLock).not.toHaveBeenCalled();
-  expect(buildAutoRoutingUsageHours).not.toHaveBeenCalled();
+  expect(buildScheduledAutoRoutingUsageHours).not.toHaveBeenCalled();
   expect(captureException).toHaveBeenCalledTimes(1);
   const reported = String(jest.mocked(captureException).mock.calls[0]);
   expect(reported).toContain('CRON_SECRET');
@@ -53,14 +69,18 @@ test('an authorized run uses the separate routing lock and reports failed builds
     value: await run(),
   }));
   const summary = {
-    built: ['2026-11-10T08:00:00Z'],
-    failed: ['2026-11-10T09:00:00Z'],
+    window: { start: '2026-12-03T00:00:00.000Z', end: '2026-12-14T11:00:00.000Z' },
+    pending: 5,
+    missing: ['2026-12-14T09:00:00.000Z'],
+    stale: [],
+    selected: ['2026-12-14T10:00:00.000Z', '2026-12-14T09:00:00.000Z'],
+    built: ['2026-12-14T10:00:00.000Z'],
+    failed: ['2026-12-14T09:00:00.000Z'],
     overBudget: [],
-    remaining: [],
-    resumeEnd: null,
-    withoutTaskCoverage: ['2026-11-10T08:00:00Z'],
+    remaining: 3,
+    withoutTaskCoverage: ['2026-12-14T10:00:00.000Z'],
   };
-  jest.mocked(buildAutoRoutingUsageHours).mockResolvedValue(summary);
+  jest.mocked(buildScheduledAutoRoutingUsageHours).mockResolvedValue(summary);
 
   const response = await GET(request('Bearer fixture-secret'));
   expect(withCronRunLock).toHaveBeenCalledWith(
@@ -73,8 +93,33 @@ test('an authorized run uses the separate routing lock and reports failed builds
     built: 1,
     failed: summary.failed,
     overBudget: [],
-    remaining: 0,
+    remaining: 3,
     hoursWithoutTaskCoverage: 1,
     success: false,
   });
+});
+
+test.each([undefined, '', 'false', 'TRUE', '1', 'on'])(
+  'with the switch set to %p an authorized run builds no hours',
+  async value => {
+    if (value === undefined) delete process.env[SWITCH];
+    else process.env[SWITCH] = value;
+
+    const response = await GET(request('Bearer fixture-secret'));
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ skipped: 'disabled' });
+    expect(withCronRunLock).not.toHaveBeenCalled();
+    expect(buildScheduledAutoRoutingUsageHours).not.toHaveBeenCalled();
+  }
+);
+
+test('an overlapping run skips while the previous run holds the routing lock', async () => {
+  jest.mocked(withCronRunLock).mockResolvedValue({ locked: true });
+
+  const response = await GET(request('Bearer fixture-secret'));
+
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ skipped: 'locked' });
+  expect(buildScheduledAutoRoutingUsageHours).not.toHaveBeenCalled();
 });

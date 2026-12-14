@@ -11,7 +11,11 @@ import {
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { defineTestUserInsert } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { UTS_ORGS_LIST_MAX, UtsOrgsListResponseSchema } from '@kilocode/uts-contracts';
+import {
+  UTS_AUTHORITY_VERSION_HEADER,
+  UTS_ORGS_LIST_MAX,
+  UtsOrgsListResponseSchema,
+} from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import type { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { POST } from './route';
@@ -37,16 +41,25 @@ const development = {
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
-const call = (body: object, extraHeaders?: Record<string, string>) =>
+// Calls opt in to the authority-version field by default; pass `false` to send the exact
+// legacy request an un-updated UTS Worker sends (no `x-uts-authority-version` header).
+const call = (
+  body: object,
+  extraHeaders?: Record<string, string>,
+  includeAuthorityVersion = true
+) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/orgs/list', {
       method: 'POST',
-      headers: extraHeaders,
+      headers: {
+        ...(includeAuthorityVersion ? { [UTS_AUTHORITY_VERSION_HEADER]: '1' } : {}),
+        ...extraHeaders,
+      },
       body: JSON.stringify(body),
     })
   );
-const callJson = async (body: object) => {
-  const response = await call(body);
+const callJson = async (body: object, includeAuthorityVersion = true) => {
+  const response = await call(body, undefined, includeAuthorityVersion);
   return {
     status: response.status,
     cache: response.headers.get('cache-control'),
@@ -172,6 +185,51 @@ describe('the organizations list answer', () => {
       ],
       authority_version: 987_654_321,
     });
+  });
+
+  it('omits authority_version without the opt-in header, even when a version row exists', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Legacy' });
+    await seedMembership(organizationId, userId, 'member');
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 987_654_321,
+    });
+
+    const { body } = await callJson({ appUserId: userId }, false);
+
+    expect(UtsOrgsListResponseSchema.parse(body)).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: organizationId, name: 'Legacy', role: 'member', ssoEnforcement: 'off' },
+      ],
+    });
+    expect(body).not.toHaveProperty('authority_version');
+  });
+
+  it('carries a seeded version on an empty list only when opted in', async () => {
+    const userId = await seedUser();
+
+    const before = await callJson({ appUserId: userId });
+    expect(before.body).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
+
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'user',
+      subject: userId,
+      source_version: 555_000_111,
+    });
+
+    const after = await callJson({ appUserId: userId });
+    expect(UtsOrgsListResponseSchema.parse(after.body)).toEqual({
+      outcome: 'ok',
+      organizations: [],
+      authority_version: 555_000_111,
+    });
+
+    const legacy = await callJson({ appUserId: userId }, false);
+    expect(legacy.body).toEqual({ outcome: 'ok', organizations: [] });
+    expect(legacy.body).not.toHaveProperty('authority_version');
   });
 
   it('lists a live membership with its name, role and SSO enforcement in name order', async () => {

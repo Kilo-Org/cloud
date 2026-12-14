@@ -5,6 +5,7 @@ import {
   utsOrganizationDisplayName,
 } from './subjects';
 import {
+  UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
@@ -24,6 +25,7 @@ describe('the organizations list contract', () => {
   it('names the list scope and path UTS calls', () => {
     expect(UTS_ORGS_LIST_SCOPE).toBe('web:uts-orgs.list');
     expect(UTS_ORGS_LIST_PATH).toBe('/api/internal/uts/orgs/list');
+    expect(UTS_AUTHORITY_VERSION_HEADER).toBe('x-uts-authority-version');
   });
 
   it('carries at most five hundred organizations', () => {

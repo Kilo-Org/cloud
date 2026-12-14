@@ -3,6 +3,7 @@ import type { WorkOS } from '@workos-inc/node';
 import { and, eq, isNull } from 'drizzle-orm';
 import { organizations } from '@kilocode/db/schema';
 import {
+  UTS_AUTHORITY_VERSION_HEADER,
   UTS_SSO_MAX_CONNECTIONS,
   UTS_SSO_MAX_VERIFIED_DOMAINS,
   UTS_SSO_RESOLVE_SCOPE,
@@ -143,6 +144,7 @@ function authority(input: {
   workos: WorkosAuthority;
   enforcement: SsoEnforcement;
   organizationAuthorityVersion: number;
+  includeAuthorityVersion: boolean;
 }): UtsSsoResolveResponse {
   const verifiedDomains = [...input.workos.verifiedDomains].sort();
   if (verifiedDomains.length > UTS_SSO_MAX_VERIFIED_DOMAINS) return misconfigured('invalid_domain');
@@ -156,14 +158,19 @@ function authority(input: {
       input.workos.connectionIds.length === 1 ? input.workos.connectionIds[0] : null,
     verifiedDomains,
     enforcement: input.enforcement,
-    organization_authority_version: input.organizationAuthorityVersion,
+    // Zero-downtime opt-in: the field is omitted entirely unless the caller asked for it, so
+    // an un-updated `strictObject` UTS Worker keeps receiving the exact legacy answer.
+    ...(input.includeAuthorityVersion
+      ? { organization_authority_version: input.organizationAuthorityVersion }
+      : {}),
   };
 }
 
 /** The live WorkOS half of an answer, read outside the Postgres snapshot that produced it. */
 async function answerSnapshot(
   snapshot: PolicySnapshot,
-  workos?: WorkOS
+  workos?: WorkOS,
+  includeAuthorityVersion = false
 ): Promise<UtsSsoResolveResponse> {
   if (snapshot.kind === 'answered') return snapshot.response;
   if (snapshot.kind === 'required') {
@@ -184,6 +191,7 @@ async function answerSnapshot(
       workos: live.authority,
       enforcement: 'required',
       organizationAuthorityVersion: snapshot.organizationAuthorityVersion,
+      includeAuthorityVersion,
     });
   }
   const live = await lookupLiveSso(snapshot.organizationId, UTS_SSO_MAX_CONNECTIONS, workos);
@@ -195,22 +203,29 @@ async function answerSnapshot(
     workos: live.authority,
     enforcement: 'optional',
     organizationAuthorityVersion: snapshot.organizationAuthorityVersion,
+    includeAuthorityVersion,
   });
 }
 
 /** The organization whose policy holds `domain`, and its authority; zero WorkOS calls without one. */
-async function resolveDomain(domain: string): Promise<UtsSsoResolveResponse> {
+async function resolveDomain(
+  domain: string,
+  includeAuthorityVersion = false
+): Promise<UtsSsoResolveResponse> {
   return answerSnapshot(
     await db.transaction(tx => domainSnapshot(tx, domain), {
       isolationLevel: 'repeatable read',
       accessMode: 'read only',
-    })
+    }),
+    undefined,
+    includeAuthorityVersion
   );
 }
 
 async function resolveOrganization(
   appOrganizationId: string,
-  workos?: WorkOS
+  workos?: WorkOS,
+  includeAuthorityVersion = false
 ): Promise<UtsSsoResolveResponse> {
   // Postgres keys its policy map by its own lowercase UUID, and a WorkOS `externalId` is one, so
   // an uppercase request names the same organization without matching either.
@@ -220,7 +235,8 @@ async function resolveOrganization(
       isolationLevel: 'repeatable read',
       accessMode: 'read only',
     }),
-    workos
+    workos,
+    includeAuthorityVersion
   );
 }
 
@@ -230,7 +246,10 @@ async function resolveOrganization(
  * to an organization this app does not map, or not one the organization's policy serves answers
  * `not_found` (or `connection_organization_mismatch` while the policy still requires SSO).
  */
-async function resolveConnection(workosConnectionId: string): Promise<UtsSsoResolveResponse> {
+async function resolveConnection(
+  workosConnectionId: string,
+  includeAuthorityVersion = false
+): Promise<UtsSsoResolveResponse> {
   const workos = await getWorkOsClient();
   const connection = await workos.sso.getConnection(workosConnectionId).catch((error: unknown) => {
     if (isWorkosNotFound(error)) return null;
@@ -250,7 +269,11 @@ async function resolveConnection(workosConnectionId: string): Promise<UtsSsoReso
   if (!appOrganizationId.success) return notFound;
   // The reverse lookup still has to agree with getOrganization(id): reusing that response would
   // accept a stale mapping after the external ID moves to a different provider organization.
-  const resolved = await resolveOrganization(appOrganizationId.data, workos);
+  const resolved = await resolveOrganization(
+    appOrganizationId.data,
+    workos,
+    includeAuthorityVersion
+  );
   if (resolved.outcome !== 'ok') return resolved;
   // The connection the identity provider named must be one the organization's live policy serves;
   // a connection bound elsewhere is a stale provider mapping, never a sign-in.
@@ -265,10 +288,14 @@ async function resolveConnection(workosConnectionId: string): Promise<UtsSsoReso
   return resolved;
 }
 
-async function resolve(input: UtsSsoResolveRequest): Promise<UtsSsoResolveResponse> {
-  if (input.kind === 'domain') return resolveDomain(input.domain);
-  if (input.kind === 'connection') return resolveConnection(input.workosConnectionId);
-  return resolveOrganization(input.appOrganizationId);
+async function resolve(
+  input: UtsSsoResolveRequest,
+  includeAuthorityVersion = false
+): Promise<UtsSsoResolveResponse> {
+  if (input.kind === 'domain') return resolveDomain(input.domain, includeAuthorityVersion);
+  if (input.kind === 'connection')
+    return resolveConnection(input.workosConnectionId, includeAuthorityVersion);
+  return resolveOrganization(input.appOrganizationId, undefined, includeAuthorityVersion);
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -276,8 +303,10 @@ export async function POST(request: Request): Promise<Response> {
   if (!admission.ok) return admission.response;
   const parsed = UtsSsoResolveRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+  // Zero-downtime opt-in: only a caller that understands the new field asks for it.
+  const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';
   try {
-    return Response.json(await resolve(parsed.data), { headers });
+    return Response.json(await resolve(parsed.data, includeAuthorityVersion), { headers });
   } catch {
     return Response.json(retry, { status: 503, headers });
   }

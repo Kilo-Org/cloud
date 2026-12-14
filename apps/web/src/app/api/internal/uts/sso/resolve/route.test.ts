@@ -6,7 +6,7 @@ import {
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { UtsSsoResolveResponseSchema } from '@kilocode/uts-contracts';
+import { UTS_AUTHORITY_VERSION_HEADER, UtsSsoResolveResponseSchema } from '@kilocode/uts-contracts';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { POST } from './route';
 
@@ -55,15 +55,18 @@ const development = {
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
-const call = (body: object) =>
+// Calls opt in to the authority-version field by default; pass `false` to send the exact
+// legacy request an un-updated UTS Worker sends (no `x-uts-authority-version` header).
+const call = (body: object, includeAuthorityVersion = true) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/sso/resolve', {
       method: 'POST',
+      headers: includeAuthorityVersion ? { [UTS_AUTHORITY_VERSION_HEADER]: '1' } : undefined,
       body: JSON.stringify(body),
     })
   );
-const callJson = async (body: object) => {
-  const response = await call(body);
+const callJson = async (body: object, includeAuthorityVersion = true) => {
+  const response = await call(body, includeAuthorityVersion);
   return {
     status: response.status,
     cache: response.headers.get('cache-control'),
@@ -227,6 +230,35 @@ describe('the domain branch', () => {
     });
   });
 
+  it('omits organization_authority_version without the opt-in header, even when a row exists', async () => {
+    const domain = uniqueDomain();
+    const organizationId = await seedOrganization({ name: 'Legacy', domains: [domain] });
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: [domain],
+      connections: [{ id: 'conn_legacy1' }],
+    });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organizationId,
+      source_version: 424_242,
+    });
+
+    const { body } = await callJson({ kind: 'domain', domain }, false);
+
+    expect(UtsSsoResolveResponseSchema.parse(body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Legacy',
+      workosOrganizationId,
+      workosConnectionIds: ['conn_legacy1'],
+      workosConnectionId: 'conn_legacy1',
+      verifiedDomains: [domain],
+      enforcement: 'required',
+    });
+    expect(body).not.toHaveProperty('organization_authority_version');
+  });
+
   it('answers not_found without a provider call when no policy claims the domain', async () => {
     const { status, cache, body } = await callJson({ kind: 'domain', domain: uniqueDomain() });
 
@@ -297,6 +329,43 @@ describe('the domain branch', () => {
 });
 
 describe('the organization branch', () => {
+  it('omits the version without the opt-in header and carries it when opted in', async () => {
+    const organizationId = await seedOrganization({ name: 'Acme' });
+    const { workosOrganizationId } = seedWorkosOrganization({
+      appOrganizationId: organizationId,
+      domains: ['acme.example.test'],
+      connections: [{ id: 'conn_abc123' }],
+    });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organizationId,
+      source_version: 777_000,
+    });
+
+    const legacy = await callJson(
+      { kind: 'organization', appOrganizationId: organizationId },
+      false
+    );
+    expect(UtsSsoResolveResponseSchema.parse(legacy.body)).toEqual({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      orgName: 'Acme',
+      workosOrganizationId,
+      workosConnectionIds: ['conn_abc123'],
+      workosConnectionId: 'conn_abc123',
+      verifiedDomains: ['acme.example.test'],
+      enforcement: 'optional',
+    });
+    expect(legacy.body).not.toHaveProperty('organization_authority_version');
+
+    const optedIn = await callJson({ kind: 'organization', appOrganizationId: organizationId });
+    expect(UtsSsoResolveResponseSchema.parse(optedIn.body)).toMatchObject({
+      outcome: 'ok',
+      appOrganizationId: organizationId,
+      organization_authority_version: 777_000,
+    });
+  });
+
   it('answers the authority of an organization whose own policy requires SSO', async () => {
     const domain = uniqueDomain();
     const organizationId = await seedOrganization({ name: 'Acme', domains: [domain] });
@@ -325,6 +394,11 @@ describe('the organization branch', () => {
       domains: [domain],
       connections: [{ id: 'conn_abc123' }],
     });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: parentId,
+      source_version: 666_000,
+    });
 
     const { body } = await callJson({ kind: 'organization', appOrganizationId: childId });
 
@@ -333,6 +407,7 @@ describe('the organization branch', () => {
       appOrganizationId: parentId,
       orgName: 'Parent',
       enforcement: 'required',
+      organization_authority_version: 666_000,
     });
     expect(mockGetOrganizationByExternalId).toHaveBeenCalledWith(parentId);
   });
@@ -377,6 +452,11 @@ describe('the organization branch', () => {
   it('answers the same authority for an uppercase organization id', async () => {
     const organizationId = await seedOrganization({ name: 'Acme' });
     seedWorkosOrganization({ appOrganizationId: organizationId });
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: organizationId,
+      source_version: 555_000,
+    });
 
     const { body } = await callJson({
       kind: 'organization',
@@ -386,6 +466,7 @@ describe('the organization branch', () => {
     expect(UtsSsoResolveResponseSchema.parse(body)).toMatchObject({
       outcome: 'ok',
       appOrganizationId: organizationId,
+      organization_authority_version: 555_000,
     });
   });
 
@@ -534,6 +615,11 @@ describe('the connection branch', () => {
 
   it('answers the authority of the organization the connection is bound to', async () => {
     const fixture = await seedConnectedOrganization();
+    await db.insert(uts_web_authority_versions).values({
+      stream: 'organization',
+      subject: fixture.organizationId,
+      source_version: 777_111,
+    });
     mockWorkos
       .mockResolvedValueOnce(workosClient)
       .mockRejectedValue(new Error('client unavailable'));
@@ -552,7 +638,7 @@ describe('the connection branch', () => {
       workosConnectionId: fixture.connectionId,
       verifiedDomains: [fixture.domain],
       enforcement: 'required',
-      organization_authority_version: 0,
+      organization_authority_version: 777_111,
     });
   });
 

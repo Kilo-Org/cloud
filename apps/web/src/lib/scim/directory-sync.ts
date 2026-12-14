@@ -785,7 +785,20 @@ export async function bindDirectorySubOrganization(
       .where(eq(organizations.id, input.organizationId));
     let leftFamily: BindDirectorySubOrganizationResult['leftFamily'] = null;
     if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
-      for (const id of candidateOrganizationIds) await advanceOrganizationAuthorityVersion(tx, id);
+      // Bump the locked hierarchy, not just the pre-lock candidates: the locked
+      // child's parent and the locked directory root are re-read under the locks,
+      // so a parent or root that moved after the pre-lock read must still advance.
+      const lockedOrganizationIds = [
+        ...new Set(
+          [
+            child.id,
+            child.parent_organization_id,
+            newParent.id,
+            ...lockedRows.map(row => row.id),
+          ].filter((id): id is string => Boolean(id))
+        ),
+      ].sort();
+      for (const id of lockedOrganizationIds) await advanceOrganizationAuthorityVersion(tx, id);
       await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(input.organizationId, tx);
       leftFamily = {
         organizationId: input.organizationId,

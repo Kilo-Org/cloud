@@ -2,6 +2,7 @@ import { eq } from 'drizzle-orm';
 import { kilocode_users as users } from '@kilocode/db/schema';
 import { ORGANIZATION_ROLE_PRIORITY } from '@kilocode/app-shared/organizations';
 import {
+  UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_SCOPE,
   UtsOrgsListRequestSchema,
@@ -38,13 +39,17 @@ function byNameAndId(a: Membership, b: Membership): number {
 
 /**
  * One `REPEATABLE READ` snapshot holds the account row, its memberships, the SSO policies and
- * the account's authority version, so `authority_version` names exactly the state of the
- * memberships and policies this answer carries — never a version read from a later commit.
+ * the account's authority version, so `authority_version` fences exactly the user-stream
+ * membership/subject authority snapshot this answer carries — never a version read from a later
+ * commit. It does not fence org-wide SSO policy flips: those advance the separate
+ * `organization` stream, so a policy change alone does not move this version even though the
+ * `ssoEnforcement` values here are read in the same snapshot.
  */
 async function listOrganizations(
   appUserId: string,
   appOrganizationId?: string,
-  checkPendingWorkosInvite = false
+  checkPendingWorkosInvite = false,
+  includeAuthorityVersion = false
 ): Promise<{ body: UtsOrgsListResponse; pendingWorkosInvite: boolean }> {
   return db.transaction(
     async tx => {
@@ -62,7 +67,9 @@ async function listOrganizations(
       if (!user || isBlockedAccount(user)) {
         return { body: { outcome: 'not_found' } as const, pendingWorkosInvite: false };
       }
-      const authorityVersion = await readAuthoritySourceVersion(tx, 'user', appUserId);
+      const authorityVersion = includeAuthorityVersion
+        ? await readAuthoritySourceVersion(tx, 'user', appUserId)
+        : undefined;
       const normalizedOrgId = appOrganizationId?.toLowerCase();
       // A named organization is looked up by key, independent of the picker limit. The same read
       // handles direct and inherited memberships; if both apply, keep the higher-priority role.
@@ -84,7 +91,7 @@ async function listOrganizations(
         const empty: UtsOrgsListResponse = {
           outcome: 'ok',
           organizations: [],
-          authority_version: authorityVersion,
+          ...(authorityVersion === undefined ? {} : { authority_version: authorityVersion }),
         };
         return { body: empty, pendingWorkosInvite };
       }
@@ -126,7 +133,7 @@ async function listOrganizations(
           ssoEnforcement:
             policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
         })),
-        authority_version: authorityVersion,
+        ...(authorityVersion === undefined ? {} : { authority_version: authorityVersion }),
       };
       return { body, pendingWorkosInvite: false };
     },
@@ -140,11 +147,15 @@ export async function POST(request: Request): Promise<Response> {
   const parsed = UtsOrgsListRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   const checkPendingWorkosInvite = request.headers.get(ORGS_PURPOSE_HEADER) === 'signin';
+  // Zero-downtime opt-in: only a caller that understands the new field asks for it, so an
+  // un-updated `strictObject` UTS Worker keeps receiving the exact legacy answer.
+  const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';
   try {
     const result = await listOrganizations(
       parsed.data.appUserId,
       parsed.data.appOrganizationId,
-      checkPendingWorkosInvite
+      checkPendingWorkosInvite,
+      includeAuthorityVersion
     );
     return Response.json(result.body, {
       headers: result.pendingWorkosInvite

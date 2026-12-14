@@ -15,6 +15,15 @@ import {
 export const UTS_ORGS_LIST_SCOPE = 'web:uts-orgs.list';
 export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
 
+/**
+ * The zero-downtime opt-in for the authority-version fields on the `ok` answers of the orgs-list
+ * and SSO-resolve reads: a caller that understands `authority_version` (orgs list) and
+ * `organization_authority_version` (SSO resolve) sends this header with value `1`, and only then
+ * does Web emit the field. Without it the answer is the exact legacy shape, so an un-updated or
+ * rolled-back `strictObject` UTS Worker never rejects Web during a Vercel-before-Workers rollout.
+ */
+export const UTS_AUTHORITY_VERSION_HEADER = 'x-uts-authority-version';
+
 /** The most organizations one answer carries; a picker beyond this lists the first names. */
 export const UTS_ORGS_LIST_MAX = 500;
 
@@ -45,10 +54,11 @@ export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;
 
 /**
  * The answer. `ok` carries the sorted list, which is empty for an account in no organization.
- * Its `authority_version`, when present, is the account's user-stream authority version read in
+ * Its `authority_version` is present only when the caller opted in with
+ * {@link UTS_AUTHORITY_VERSION_HEADER}: it is the account's user-stream authority version read in
  * the same snapshot as the memberships (`0` when the account has no version row), so UTS can
- * fence a cached copy of this answer against a later membership write. It is optional only for
- * the expand window in which an older Web may answer without it. `not_found` is an account that
+ * fence a cached copy of this answer against a later membership write. Without the opt-in the
+ * field is omitted entirely and the answer keeps its legacy shape. `not_found` is an account that
  * does not exist or is blocked, which is never an error. `retry` means the live read failed and
  * the same question may succeed later.
  */

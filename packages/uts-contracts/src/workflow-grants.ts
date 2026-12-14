@@ -1,3 +1,7 @@
+import {
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE,
+  STS_UTS_WORKFLOW_TOKEN_MINT,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import type { UtsEnvironment } from './environment';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
@@ -55,7 +59,8 @@ export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_PATH =
 export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_REVOKE_PATH =
   '/internal/workflow-grants/migrate-git-forge/revoke';
 /** The STS scope the Web migration caller presents. Production Web only. */
-export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE = 'uts:workflow-grant.migrate-git-forge';
+export const UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE =
+  STS_UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE.scope;
 /**
  * Ends the exact `git-forge` grant the web app created for one organization's Bitbucket
  * workspace access token. The caller presents the STS mint scope, as it does to mint, and the
@@ -84,7 +89,7 @@ export function bitbucketCodeReviewerSubject(organizationId: string): string {
 }
 
 /** The STS scope (audience `uts`) a caller's service token must carry to mint. */
-export const UTS_WORKFLOW_TOKEN_MINT_SCOPE = 'uts:workflow-token.mint';
+export const UTS_WORKFLOW_TOKEN_MINT_SCOPE = STS_UTS_WORKFLOW_TOKEN_MINT.scope;
 
 /** A workflow access token lives at most 5 minutes; the workload mints again. */
 export const UTS_WORKFLOW_TOKEN_MAX_LIFETIME_SECONDS = 300;

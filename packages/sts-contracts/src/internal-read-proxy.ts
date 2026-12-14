@@ -12,29 +12,14 @@ import {
  * `analytics-engine` through read-only upstream credentials).
  */
 
-export const INTERNAL_READ_PROXY_AUDIENCE = 'internal-read-proxy' as const;
-
-export const STS_INTERNAL_READ_PROXY_TOKENS_MANAGE = {
-  audience: INTERNAL_READ_PROXY_AUDIENCE,
-  scope: 'internal-read-proxy:tokens.manage',
-} as const;
-
-export const STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE = {
-  audience: INTERNAL_READ_PROXY_AUDIENCE,
-  scope: 'internal-read-proxy:subjects.revoke',
-} as const;
-
-export const STS_INTERNAL_READ_PROXY_SENTRY_READ = {
-  audience: INTERNAL_READ_PROXY_AUDIENCE,
-  scope: 'internal-read-proxy:sentry.read',
-} as const;
-
-export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = {
-  audience: 'web',
-  scope: 'web:internal-read-proxy.eligibility.read',
-} as const;
-
-export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = 'internal-read-proxy:staff.manage' as const;
+export {
+  INTERNAL_READ_PROXY_AUDIENCE,
+  INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
+  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
+} from './service-names';
 
 /**
  * Every service the contracts, ledgers, audit streams, and token format know. Ledger, audit, and

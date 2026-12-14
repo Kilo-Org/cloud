@@ -1,3 +1,7 @@
+import {
+  STS_UTS_SANDBOX_GRANT_ISSUE,
+  STS_UTS_SANDBOX_TOKEN_MINT,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SubjectSchema } from './subjects';
 import { UtsAudienceSchema, UtsScopeSchema } from './token';
@@ -38,9 +42,9 @@ export const UTS_SANDBOX_GRANT_PATH = '/internal/sandbox-grants';
 export const UTS_SANDBOX_TOKEN_PATH = '/internal/sandbox-tokens';
 
 /** The STS scope (audience `uts`) the issue route requires. */
-export const UTS_SANDBOX_GRANT_ISSUE_SCOPE = 'uts:sandbox-grant.issue';
+export const UTS_SANDBOX_GRANT_ISSUE_SCOPE = STS_UTS_SANDBOX_GRANT_ISSUE.scope;
 /** The STS scope (audience `uts`) the broker mint route requires. */
-export const UTS_SANDBOX_TOKEN_MINT_SCOPE = 'uts:sandbox-token.mint';
+export const UTS_SANDBOX_TOKEN_MINT_SCOPE = STS_UTS_SANDBOX_TOKEN_MINT.scope;
 
 /** The one workload the routes admit, as the STS token names it. */
 export const UTS_SANDBOX_WORKLOAD = 'cloud-agent-next';

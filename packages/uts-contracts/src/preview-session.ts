@@ -1,3 +1,7 @@
+import {
+  STS_UTS_PREVIEW_SESSION_ISSUE,
+  STS_UTS_PREVIEW_SESSION_VERIFY,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { SubjectSchema } from './subjects';
 
@@ -5,8 +9,8 @@ export const UTS_PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
 export const UTS_PREVIEW_TICKET_SCOPE = 'cloud-agent-next:preview';
 export const UTS_PREVIEW_SESSION_PATH = '/internal/preview-sessions';
 export const UTS_PREVIEW_SESSION_VERIFY_PATH = '/internal/preview-sessions/verify';
-export const UTS_PREVIEW_SESSION_ISSUE_SCOPE = 'uts:preview-session.issue';
-export const UTS_PREVIEW_SESSION_VERIFY_SCOPE = 'uts:preview-session.verify';
+export const UTS_PREVIEW_SESSION_ISSUE_SCOPE = STS_UTS_PREVIEW_SESSION_ISSUE.scope;
+export const UTS_PREVIEW_SESSION_VERIFY_SCOPE = STS_UTS_PREVIEW_SESSION_VERIFY.scope;
 export const UTS_PREVIEW_SESSION_PREFIX = 'kilo_pvs_';
 export const UTS_PREVIEW_PARENT_SID_HEADER = 'x-kilo-preview-parent-sid';
 export const UTS_PREVIEW_PARENT_ISSUED_AT_HEADER = 'x-kilo-preview-parent-issued-at';

@@ -489,7 +489,7 @@ async function reconcileWorkosSignIn(
   proof: UtsAuthMethodProof,
   exactId: string | undefined
 ): Promise<
-  | { outcome: 'account'; id: string }
+  | { outcome: 'account'; id: string; pendingRestorationInvite?: boolean }
   | { outcome: 'refused'; reason: string }
   | typeof retry
   | typeof emailInUse
@@ -747,7 +747,7 @@ async function reconcileWorkosSignIn(
           if (!membership) throw new WorkosMembershipMissingError();
         }
       }
-      return { outcome: 'settled', id: locked.id, linked } as const;
+      return { outcome: 'settled', id: locked.id, linked, pendingRestorationInvite } as const;
 
     });
     if (settled.outcome === 'refused') return settled;
@@ -759,7 +759,11 @@ async function reconcileWorkosSignIn(
         settled.linked
       );
     }
-    return { outcome: 'account', id: settled.id };
+    return {
+      outcome: 'account',
+      id: settled.id,
+      ...(settled.pendingRestorationInvite ? { pendingRestorationInvite: true } : {}),
+    };
   } catch (error) {
     if (error instanceof WorkosMembershipMissingError)
       return { outcome: 'refused', reason: 'membership_missing' };
@@ -914,6 +918,7 @@ async function resolve(
     return outcome;
   };
   let id: string | undefined;
+  let allowPendingWorkosRestorationInvite = false;
   if (input.provider === 'email') {
     const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
     if ('outcome' in enrolled) return enrolled;
@@ -939,6 +944,7 @@ async function resolve(
       if (settled.outcome === 'refused') return refuse(settled.reason);
       if (settled.outcome !== 'account') return settled;
       id = settled.id;
+      allowPendingWorkosRestorationInvite = settled.pendingRestorationInvite === true;
     } else {
       // Provider e-mail is only a collision hint when the exact key is absent. It never names an owner.
       const method = await db.query.user_auth_provider.findFirst({
@@ -978,7 +984,12 @@ async function resolve(
     // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
     // refusal this live sign-in can improve is worth the write and the second read.
     load: async () => {
-      let source = await loadWebAccountMirror(subject);
+      let source = await loadWebAccountMirror(
+        subject,
+        undefined,
+        undefined,
+        allowPendingWorkosRestorationInvite ? { allowPendingWorkosRestorationInvite: true } : undefined
+      );
       if (
         input.provider !== 'email' &&
         input.provider !== 'passkey' &&

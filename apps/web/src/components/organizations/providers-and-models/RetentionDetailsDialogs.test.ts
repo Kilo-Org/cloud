@@ -60,10 +60,11 @@ function renderDialog(node: ReactNode) {
 function expectRetentionStates(document: Document) {
   const retentionCells = [...document.querySelectorAll('tbody tr td:nth-child(6)')];
   expect(retentionCells.map(cell => cell.textContent)).toEqual(['Safety only', 'Yes', 'No']);
-  expect(document.body.textContent).toContain('“Safety only” limits storage to abuse monitoring.');
+  expect(document.body.textContent).toContain('“Safety only”: storage for abuse monitoring.');
   expect(document.body.textContent).toContain(
-    '“No” means the provider reports zero data retention, subject to legal requirements.'
+    '“No”: reported zero data retention, subject to legal requirements.'
   );
+  expect(document.body.textContent).toContain('Not independently verified by Anaconda.');
 }
 
 it('shows model retention by provider in the model details dialog', () => {

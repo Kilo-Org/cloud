@@ -10,7 +10,7 @@ export const RETAINS_PROMPTS_DESCRIPTION =
   'Routinely stores prompts or responses after processing. “No” means zero data retention, which may still allow keeping them to prevent abuse or meet legal obligations.';
 
 export const MODEL_RETENTION_DESCRIPTION =
-  '“Yes” means the provider may routinely store prompts or responses. “Safety only” limits storage to abuse monitoring. “No” means the provider reports zero data retention, subject to legal requirements.';
+  '“Yes”: prompts or responses may be stored routinely. “Safety only”: storage for abuse monitoring. “No”: reported zero data retention, subject to legal requirements. Based on public sources. Not independently verified by Anaconda.';
 
 type PolicyPillProps =
   | { value: boolean; variant: 'trains' }

@@ -6,6 +6,7 @@ import {
   REASONING_COMPLEXITY_CODES,
   RISK_LEVEL_CODES,
   ROUTING_CANDIDATES_MAX_LENGTH,
+  ROUTING_OUTCOME_CODES,
   ROUTING_MODE_CODES,
   ROUTING_MODE_SOURCE_CODES,
   ROUTING_MODE_OVERRIDE_CODES,
@@ -14,6 +15,7 @@ import {
   SUBTASK_TYPE_CODES,
   SWITCH_REASON_CODES,
   TASK_TYPE_CODES,
+  type AnswerRoutingUsage,
   type DecisionRoutingUsage,
   type RoutingCandidate,
 } from './routing-metadata';
@@ -80,4 +82,19 @@ export function projectRoutingUsageMetadata(
     picked_variant: decision?.variant ?? decision?.reasoningEffort ?? null,
     routing_table_version: decision?.tableVersion ?? null,
   });
+}
+
+/**
+ * The decision-time fields of a custom pool's gateway pick, with its routing outcome. Not capped:
+ * the direct gateway path stores the full record, and only the signed CLI record is trimmed.
+ */
+export function projectCustomRouterRoutingUsage(
+  response: Pick<AutoRoutingDecisionResponse, 'decision' | 'classifierResult'>
+): AnswerRoutingUsage | null {
+  const { decision } = response;
+  if (decision?.entry?.kind !== 'gateway') return null;
+  return {
+    ...projectRoutingUsageMetadata(response),
+    routing_outcome: ROUTING_OUTCOME_CODES[decision.fallback ? 'fallback' : 'auto'],
+  };
 }

@@ -4,6 +4,7 @@ import {
   customRouterEntryKey,
   customRouterModelId,
   isVirtualAutoModelId,
+  OptionalAutoRoutingRecordSchema,
   parseCustomRouterCandidateModel,
   toCustomRouterEntryRef,
   type AutoRoutingDecision,
@@ -12,6 +13,7 @@ import {
   type CustomRouterDefinition,
   type CustomRouterEntry,
   type CustomRouterEntryRef,
+  type CustomRouterFallbackRecord,
   type CustomRouterReference,
   type CustomRouterServingPin,
   type RoutingTable,
@@ -384,6 +386,7 @@ export function customRouterTarget(
       }
       return {
         routingMode: router.mode,
+        routingModeSource: router.ownerType,
         capabilities,
         routingTable,
         shadowRoutingTable: null,
@@ -422,6 +425,11 @@ function servesRetiredPinFallback(
     routing.servingFallback.has(customRouterEntryKey(entry))
     ? { servingFallback: true }
     : {};
+}
+
+// Read through the consumer schema, so the fields a fallback lacks become unknown.
+function fallbackRecord(record: CustomRouterFallbackRecord): AutoRoutingDecision['routing'] {
+  return OptionalAutoRoutingRecordSchema.parse(record);
 }
 
 // A custom router never routes outside its pool: a null decision takes the default entry, then
@@ -464,20 +472,25 @@ export function customRouterDecision(
       'No entry of this custom router is available to this client'
     );
   }
-  const classification = run.response.classifierResult?.classification ?? null;
+  // A sticky-immediate run has no classifier result; its labels live on the sticky decision.
+  const labels = run.response.classifierResult?.classification ?? decision;
   return {
     model: fallback.target.model,
     ...(fallback.target.servingPin ? { servingPin: fallback.target.servingPin } : {}),
     entry: toCustomRouterEntryRef(fallback.entry),
     variant: fallbackVariant(fallback.entry),
-    taskType: classification?.taskType ?? null,
-    subtaskType: classification?.subtaskType ?? null,
+    taskType: labels?.taskType ?? null,
+    subtaskType: labels?.subtaskType ?? null,
     source: 'benchmark',
     tableVersion: run.routingTable?.version ?? null,
     sticky: false,
     switchReason: null,
     stale: false,
     fallback: true,
+    routing: fallbackRecord({
+      labelSource: run.labelSource,
+      mode: { configured: routing.router.mode, source: routing.router.ownerType },
+    }),
     ...servesRetiredPinFallback(routing, fallback.entry, fallback.target),
   };
 }

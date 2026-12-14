@@ -81,6 +81,7 @@ import {
 import { findCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { findDecisionPool } from '@kilocode/web-shared/lib/ai-gateway/auto-model/decision-pool';
 import {
+  openAutoDecisionRecord,
   signAutoDecision,
   type AutoDecisionPayload,
   type AutoRoutingDecision,
@@ -105,6 +106,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
+import type * as AutoRoutingContractsModule from '@kilocode/auto-routing-contracts';
 import type * as AutoRoutingDeniedModelsModule from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
 import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -234,6 +236,12 @@ import { FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { validateGatewayBotLink } from './gateway-bot-link';
 
 jest.mock('./gateway-bot-link', () => ({ validateGatewayBotLink: jest.fn() }));
+jest.mock('@kilocode/auto-routing-contracts', () => {
+  const actual = jest.requireActual<typeof AutoRoutingContractsModule>(
+    '@kilocode/auto-routing-contracts'
+  );
+  return { ...actual, openAutoDecisionRecord: jest.fn(actual.openAutoDecisionRecord) };
+});
 
 jest.mock('next/server', () => {
   return {
@@ -604,6 +612,7 @@ function usageAccountingResult(
 const mockedFetchEfficientAutoDecision = jest.mocked(fetchEfficientAutoDecision);
 const NO_ROUTING_USAGE = toRoutingUsageMetadata(KILO_AUTO_EFFICIENT_MODEL.id, null);
 const mockedFetchCustomRouterDecision = jest.mocked(fetchCustomRouterDecision);
+const mockedOpenAutoDecisionRecord = jest.mocked(openAutoDecisionRecord);
 const mockedFindCustomRouter = jest.mocked(findCustomRouter);
 const mockedFindDecisionPool = jest.mocked(findDecisionPool);
 const mockedReadLatestAliasTargets = jest.mocked(readLatestAliasTargets);
@@ -7647,6 +7656,18 @@ describe('custom routers and signed auto decisions', () => {
     return mockedAccountForMicrodollarUsage.mock.calls[0]?.[1];
   }
 
+  function capturedRoutingUsage(model: string) {
+    return {
+      ...NO_ROUTING_USAGE,
+      picked_model: model,
+      routing_table_version: 'custom-table-v1',
+      classification_source: 1,
+      task_type: 1,
+      execution_mode: 2,
+      routing_outcome: 1,
+    } as const;
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockDecisionSecret = 'test-decision-secret';
@@ -7724,6 +7745,13 @@ describe('custom routers and signed auto decisions', () => {
     });
 
     it('routes a personal router inside its pool and attributes usage to it', async () => {
+      const routingUsage = capturedRoutingUsage(haiku);
+      mockedFetchCustomRouterDecision.mockResolvedValueOnce({
+        kind: 'ok',
+        decision: haikuDecision,
+        costUsd: 0,
+        routingUsage,
+      });
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/custom/mine')));
 
       expect(response.status).toBe(200);
@@ -7747,6 +7775,8 @@ describe('custom routers and signed auto decisions', () => {
       expect(usageContext()).toMatchObject({
         auto_model: 'kilo-auto/custom/mine',
         requested_model: haiku,
+        routing_usage: routingUsage,
+        custom_router_id: personalRouter.id,
       });
     });
 
@@ -7775,6 +7805,89 @@ describe('custom routers and signed auto decisions', () => {
       expect(response.status).toBe(200);
       const decideParams = mockedFetchCustomRouterDecision.mock.calls[0]?.[0];
       expect(decideParams?.customRouterDefinition).toBe(personalRouter);
+    });
+
+    it('keeps kilo-auto/org as auto_model when Organization Auto delegates to a custom pool', async () => {
+      const poolId = 'kilo-auto/custom/org/team';
+      const router = {
+        ...personalRouter,
+        ownerType: 'org',
+        ownerId: 'org-1',
+        slug: 'team',
+      } as const;
+      const routingUsage = capturedRoutingUsage(haiku);
+      setOrganizationAuth('org-1');
+      mockedGetBalanceAndOrgSettings.mockResolvedValueOnce({
+        balance: 1000,
+        settings: {
+          default_model: 'kilo-auto/org',
+          org_auto_model: { routes: {}, fallback_model: poolId },
+        },
+        plan: 'enterprise',
+      });
+      mockedFindCustomRouter.mockResolvedValueOnce(router);
+      mockedFindDecisionPool.mockResolvedValueOnce({ router, aliasTargets: new Map() });
+      mockedFetchCustomRouterDecision.mockResolvedValueOnce({
+        kind: 'ok',
+        decision: haikuDecision,
+        costUsd: 0,
+        routingUsage,
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/org')));
+
+      expect(response.status).toBe(200);
+      expect(mockedFindDecisionPool).toHaveBeenCalledWith({ type: 'org', id: 'org-1' }, 'team');
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(haiku);
+      // auto_model keeps its meaning; only custom_router_id identifies the pool.
+      expect(usageContext()).toMatchObject({
+        auto_model: 'kilo-auto/org',
+        organizationId: 'org-1',
+        requested_model: haiku,
+        routing_usage: routingUsage,
+        custom_router_id: router.id,
+      });
+    });
+
+    it('keeps kilo-auto/org on a legacy classifier row when Organization Auto delegates to a pool', async () => {
+      const poolId = 'kilo-auto/custom/org/team';
+      const router = {
+        ...personalRouter,
+        ownerType: 'org',
+        ownerId: 'org-1',
+        slug: 'team',
+      } as const;
+      setOrganizationAuth('org-1');
+      mockedGetBalanceAndOrgSettings.mockResolvedValueOnce({
+        balance: 1000,
+        settings: {
+          default_model: 'kilo-auto/org',
+          org_auto_model: { routes: {}, fallback_model: poolId },
+        },
+        plan: 'enterprise',
+      });
+      mockedFindCustomRouter.mockResolvedValueOnce(router);
+      mockedFindDecisionPool.mockResolvedValueOnce({ router, aliasTargets: new Map() });
+      mockedFetchCustomRouterDecision.mockResolvedValueOnce({
+        kind: 'ok',
+        decision: haikuDecision,
+        costUsd: 0.002,
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/org')));
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(response.status).toBe(200);
+      expect(mockedLogMicrodollarUsage).toHaveBeenCalledTimes(1);
+      const [stats, classifierRow] = mockedLogMicrodollarUsage.mock.calls[0];
+      expect(stats.model).toBe('auto-routing/classifier');
+      expect(classifierRow.auto_model).toBe('kilo-auto/org');
+      expect(classifierRow).not.toHaveProperty('custom_router_id');
+      expect(usageContext()).toMatchObject({
+        auto_model: 'kilo-auto/org',
+        custom_router_id: router.id,
+      });
     });
 
     it('resolves an organization router in the active organization and applies its policy', async () => {
@@ -7984,16 +8097,18 @@ describe('custom routers and signed auto decisions', () => {
 
     async function requestWithDecision(
       overrides: Partial<AutoDecisionPayload> = {},
-      model = DECISION_MODEL
+      model = DECISION_MODEL,
+      routingRecordJson?: string
     ) {
       const token = await signAutoDecision(
         { ...signedPayload, ...overrides },
-        'test-decision-secret'
+        'test-decision-secret',
+        routingRecordJson
       );
       return handleLlmProxyRequest(makeRequest(makeBody(model), { 'x-kilo-auto-decision': token }));
     }
 
-    it('serves the signed model and attributes usage to the custom router', async () => {
+    it('serves a legacy signed model and keeps the missing routing fields unknown', async () => {
       const response = await requestWithDecision();
 
       expect(response.status).toBe(200);
@@ -8005,9 +8120,55 @@ describe('custom routers and signed auto decisions', () => {
       expect(usageContext()).toMatchObject({
         auto_model: 'kilo-auto/custom/mine',
         requested_model: DECISION_MODEL,
+        routing_usage: null,
+        custom_router_id: null,
       });
       expect(mockedFetchCustomRouterDecision).not.toHaveBeenCalled();
       expect(mockedFetchEfficientAutoDecision).not.toHaveBeenCalled();
+    });
+
+    it('attaches the encrypted decision to the same usage context as the observed answer', async () => {
+      const routingUsage = capturedRoutingUsage(DECISION_MODEL);
+      const response = await requestWithDecision(
+        { customRouterId: signedPool.id },
+        DECISION_MODEL,
+        JSON.stringify(routingUsage)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedUpstreamRequest.mock.calls[0]?.[0].request.body.model).toBe(DECISION_MODEL);
+      expect(usageContext()).toMatchObject({
+        auto_model: 'kilo-auto/custom/mine',
+        requested_model: DECISION_MODEL,
+        routing_usage: routingUsage,
+        custom_router_id: signedPool.id,
+      });
+      expect(mockedOpenAutoDecisionRecord).toHaveBeenCalledTimes(1);
+      expect(mockedFetchCustomRouterDecision).not.toHaveBeenCalled();
+    });
+
+    it('refuses a decision for a deleted pool even if its replacement uses the same slug and model', async () => {
+      mockedFindCustomRouter.mockResolvedValueOnce({ ...signedPool, id: crypto.randomUUID() });
+
+      const response = await requestWithDecision({ customRouterId: signedPool.id });
+
+      expect(response.status).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: { code: 'invalid_auto_decision', reason: 'pool_mismatch' },
+        error_type: 'invalid_auto_decision',
+      });
+      expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+      expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+    });
+
+    it('still bills the observed answer when a signed record is unreadable', async () => {
+      const response = await requestWithDecision({ encryptedRoutingUsage: 'invalid-ciphertext' });
+
+      expect(response.status).toBe(200);
+      expect(usageContext()).toMatchObject({
+        auto_model: 'kilo-auto/custom/mine',
+        routing_usage: null,
+      });
     });
 
     it('accepts an organization decision in the same organization context', async () => {
@@ -8124,13 +8285,59 @@ describe('custom routers and signed auto decisions', () => {
     ] satisfies Array<[string, Partial<AutoDecisionPayload>, string]>)(
       'rejects %s',
       async (_name, overrides, reason) => {
-        const response = await requestWithDecision(overrides);
+        const response = await requestWithDecision(
+          overrides,
+          DECISION_MODEL,
+          JSON.stringify(capturedRoutingUsage(DECISION_MODEL))
+        );
 
         expect(response.status).toBe(400);
         expect(await response.json()).toMatchObject({
           error: { code: 'invalid_auto_decision', reason },
           error_type: 'invalid_auto_decision',
         });
+        expect(mockedUpstreamRequest).not.toHaveBeenCalled();
+        expect(mockedAccountForMicrodollarUsage).not.toHaveBeenCalled();
+        expect(mockedOpenAutoDecisionRecord).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each([
+      [
+        'a decision for a deleted pool',
+        () =>
+          mockedFindCustomRouter.mockResolvedValueOnce({ ...signedPool, id: crypto.randomUUID() }),
+        { customRouterId: signedPool.id },
+        DECISION_MODEL,
+      ],
+      [
+        'a decision whose entry left the saved pool',
+        () => undefined,
+        { entryModel: 'meta/llama-4', model: 'meta/llama-4' },
+        'meta/llama-4',
+      ],
+      [
+        'a decision for a pool the caller does not own',
+        () => mockedFindCustomRouter.mockResolvedValueOnce(null),
+        {},
+        DECISION_MODEL,
+      ],
+    ] satisfies Array<[string, () => unknown, Partial<AutoDecisionPayload>, string]>)(
+      'never opens the signed record of %s',
+      async (_name, arrange, overrides, model) => {
+        arrange();
+
+        const response = await requestWithDecision(
+          overrides,
+          model,
+          JSON.stringify(capturedRoutingUsage(model))
+        );
+
+        expect(response.status).toBe(400);
+        expect(await response.json()).toMatchObject({
+          error: { code: 'invalid_auto_decision', reason: 'pool_mismatch' },
+        });
+        expect(mockedOpenAutoDecisionRecord).not.toHaveBeenCalled();
         expect(mockedUpstreamRequest).not.toHaveBeenCalled();
       }
     );

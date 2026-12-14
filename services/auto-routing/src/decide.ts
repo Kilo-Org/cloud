@@ -351,7 +351,7 @@ function recordDecision(
 
 export type RoutingPrerequisites = {
   routingMode: AutoRoutingMode;
-  // Where routingMode came from; reported only for Auto Efficient and Frontier.
+  // Where the configured mode came from.
   routingModeSource?: AutoRoutingModeSource;
   capabilities: ModelCapabilitiesMap;
   routingTable: RoutingTable | null;
@@ -370,6 +370,7 @@ export type DecisionTarget = {
 
 export type DecisionRun = {
   response: AutoRoutingDecisionResponse;
+  labelSource: AutoRoutingLabelSource | null;
   routingTable: RoutingTable | null;
   capabilities: ModelCapabilitiesMap;
   constraints: RoutingConstraints | undefined;
@@ -674,13 +675,12 @@ export async function runDecision(
   } = routing;
   const { ctx, sticky, speculative, pendingCacheRead, outcome } = prepared;
   const incumbent = stickyToIncumbent(sticky);
-  // Only Auto Efficient and Frontier decisions carry the routing record.
   const reported = (
     decision: AutoRoutingDecision | null,
     labelSource: AutoRoutingLabelSource,
     selection: DecisionSelection | null
   ) =>
-    customTable || routingModeSource === undefined
+    routingModeSource === undefined
       ? decision
       : withRoutingRecord(
           decision,
@@ -797,6 +797,7 @@ export async function runDecision(
     );
     return {
       response: { cost: 0, decision: responseDecision, classifierResult: null },
+      labelSource: 'sticky',
       routingTable,
       capabilities,
       constraints,
@@ -870,6 +871,7 @@ export async function runDecision(
     }
     return {
       response: decisionResponse(cached, payload.input, reported(decision, 'cached', selection)),
+      labelSource: 'cached',
       routingTable,
       capabilities,
       constraints,
@@ -950,6 +952,7 @@ export async function runDecision(
         payload.input,
         reported(decision, 'fresh', selection)
       ),
+      labelSource: 'fresh',
       routingTable,
       capabilities,
       constraints,
@@ -965,7 +968,13 @@ export async function runDecision(
       sticky,
       speculative ? 'speculative' : 'sync'
     );
-    return { response: emptyDecisionResponse(), routingTable, capabilities, constraints };
+    return {
+      response: emptyDecisionResponse(),
+      labelSource: null,
+      routingTable,
+      capabilities,
+      constraints,
+    };
   }
 }
 

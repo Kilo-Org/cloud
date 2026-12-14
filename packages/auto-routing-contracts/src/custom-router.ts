@@ -549,12 +549,26 @@ export const AUTO_DECISION_HEADER = 'x-kilo-auto-decision';
 export const AUTO_DECISION_TTL_MS = 5 * 60 * 1000;
 const AUTO_DECISION_CLOCK_SKEW_MS = 30 * 1000;
 const AUTO_DECISION_TOKEN_VERSION = 'v1';
+// The decision travels in a request header, with the ciphertext base64url-encoded twice: once as
+// a field and again inside the signed body. A 2 KiB plaintext keeps the worst-case header near
+// 6 KiB, well under Node's 16 KiB header limit. A larger record is dropped, not the dispatch.
+export const MAX_AUTO_DECISION_RECORD_BYTES = 2048;
+const DECISION_RECORD_IV_BYTES = 12;
+const DECISION_RECORD_TAG_BYTES = 16;
+const MAX_ENCODED_DECISION_RECORD_LENGTH = Math.ceil(
+  ((MAX_AUTO_DECISION_RECORD_BYTES + DECISION_RECORD_IV_BYTES + DECISION_RECORD_TAG_BYTES) * 4) / 3
+);
 
+// Every redemption of one unexpired token inherits its single classification, so repeated CLI
+// requests weigh label distributions differently from direct ones (deduplication is separate).
+// Tokens signed before customRouterId and encryptedRoutingUsage leave pool usage fields unknown.
 export const AutoDecisionPayloadSchema = z
   .object({
     userId: z.string().min(1),
     organizationId: z.string().min(1).nullable(),
     routerModelId: z.string().min(1),
+    // Bind new CLI gateway decisions to the exact saved pool, even if the slug is reused.
+    customRouterId: z.uuid().optional(),
     model: z.string().min(1),
     variant: z.string().min(1).nullable(),
     // The saved gateway entry this decision's pool picked, so the gateway re-checks that pool
@@ -568,6 +582,12 @@ export const AutoDecisionPayloadSchema = z
     // The concrete target the alias's stored target proved at signing. A move after signing would
     // serve a different model than the worker ranked, so the target is signed and re-checked.
     servingFallbackTarget: z.string().min(1).optional(),
+    // Optional encrypted reporting data. Older verifiers strip it and retain the same dispatch.
+    encryptedRoutingUsage: z
+      .string()
+      .max(MAX_ENCODED_DECISION_RECORD_LENGTH)
+      .optional()
+      .catch(undefined),
     // Epoch milliseconds.
     expiresAt: z.number().int().nonnegative(),
   })
@@ -633,14 +653,88 @@ function importDecisionKey(secret: string) {
   );
 }
 
+async function importDecisionRecordKey(secret: string) {
+  const material = await crypto.subtle.importKey('raw', textEncoder.encode(secret), 'HKDF', false, [
+    'deriveKey',
+  ]);
+  return await crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(32),
+      info: textEncoder.encode('kilo:auto-decision:routing-record:v1'),
+    },
+    material,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['encrypt', 'decrypt']
+  );
+}
+
+async function sealDecisionRecord(json: string, secret: string): Promise<string | undefined> {
+  const plaintext = textEncoder.encode(json);
+  // The only size check: an oversized optional record is omitted and the decision still signs.
+  if (plaintext.byteLength > MAX_AUTO_DECISION_RECORD_BYTES) return undefined;
+  const iv = crypto.getRandomValues(new Uint8Array(DECISION_RECORD_IV_BYTES));
+  const key = await importDecisionRecordKey(secret);
+  const encrypted = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, plaintext);
+  const record = new Uint8Array(iv.byteLength + encrypted.byteLength);
+  record.set(iv);
+  record.set(new Uint8Array(encrypted), iv.byteLength);
+  return base64UrlEncode(record);
+}
+
+// Call only after verifying the signature and authorizing the dispatch. The outer HMAC binds the
+// ciphertext to the caller, pool, model and expiry. Reporting has no bearing on that authorization.
+export async function openAutoDecisionRecord(record: string, secret: string): Promise<unknown> {
+  if (record.length > MAX_ENCODED_DECISION_RECORD_LENGTH) return null;
+  const bytes = base64UrlDecode(record);
+  if (bytes === null || bytes.byteLength <= DECISION_RECORD_IV_BYTES + DECISION_RECORD_TAG_BYTES) {
+    return null;
+  }
+  const key = await importDecisionRecordKey(secret);
+  try {
+    const plaintext = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: bytes.subarray(0, DECISION_RECORD_IV_BYTES) },
+      key,
+      bytes.subarray(DECISION_RECORD_IV_BYTES)
+    );
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(plaintext)
+    );
+  } catch (error) {
+    // Authenticated dispatch can proceed when its optional reporting JSON is unreadable.
+    if (
+      error instanceof DOMException ||
+      error instanceof SyntaxError ||
+      error instanceof TypeError
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
 export async function signAutoDecision(
   payload: AutoDecisionPayload,
-  secret: string
+  secret: string,
+  routingRecordJson?: string
 ): Promise<string> {
-  const body = `${AUTO_DECISION_TOKEN_VERSION}.${base64UrlEncode(
-    textEncoder.encode(JSON.stringify(AutoDecisionPayloadSchema.parse(payload)))
-  )}`;
   const key = await importDecisionKey(secret);
+  const encryptedRoutingUsage =
+    routingRecordJson === undefined
+      ? undefined
+      : await sealDecisionRecord(routingRecordJson, secret);
+  const body = `${AUTO_DECISION_TOKEN_VERSION}.${base64UrlEncode(
+    textEncoder.encode(
+      JSON.stringify(
+        AutoDecisionPayloadSchema.parse({
+          ...payload,
+          ...(encryptedRoutingUsage === undefined ? {} : { encryptedRoutingUsage }),
+        })
+      )
+    )
+  )}`;
   const signature = await crypto.subtle.sign('HMAC', key, textEncoder.encode(body));
   return `${body}.${base64UrlEncode(new Uint8Array(signature))}`;
 }

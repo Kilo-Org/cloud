@@ -8,6 +8,7 @@ import {
   customRouterModelId,
   isCustomRouterModelId,
   isVirtualAutoModelId,
+  openAutoDecisionRecord,
   type AutoRouter,
   type CustomRouterErrorCode,
   type CustomRouterReference,
@@ -28,7 +29,7 @@ import {
 import type { AutoFreeStickiness } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { gatewaySessionId } from '@kilocode/web-shared/lib/ai-gateway/session-cache';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
-import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
+import { AnswerRoutingUsageSchema, ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { decideCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
 import {
   checkAutoDecision,
@@ -138,8 +139,9 @@ type ModelResolution =
       poolRouted: boolean;
       /** Positive only for auto-routing workers still on the protocol that leaves billing to us. */
       classifierCostUsd: number;
-      /** Reporting fields for an Auto Efficient or Frontier answer; null for every other route. */
+      /** Decision reporting fields carried onto observed inference usage. */
       routingUsage: AnswerRoutingUsage | null;
+      customRouterId: string | null;
       /** The kilo-auto/free session's sticky model, remembered once the upstream answers. */
       autoFreeStickiness?: AutoFreeStickiness;
     }
@@ -331,6 +333,13 @@ async function resolveSignedDecision(
   if (check.kind === 'rejected') {
     return rejected({ kind: 'invalid_auto_decision', reason: check.reason });
   }
+  // Optional reporting is opened only after the signed dispatch is authorized.
+  const routingUsage =
+    check.encryptedRoutingUsage === undefined
+      ? null
+      : (AnswerRoutingUsageSchema.safeParse(
+          await openAutoDecisionRecord(check.encryptedRoutingUsage, secret)
+        ).data ?? null);
   const signedEntryModel = ctx.request.body.model;
   applyResolvedModel(ctx.request, check.resolved);
   return {
@@ -340,7 +349,8 @@ async function resolveSignedDecision(
     ...(signedEntryModel !== check.resolved.model ? { signedEntryModel } : {}),
     poolRouted: false,
     classifierCostUsd: 0,
-    routingUsage: null,
+    routingUsage,
+    customRouterId: check.customRouterId ?? null,
   };
 }
 
@@ -359,6 +369,8 @@ async function resolveAutoModelId(
   let classifierCostUsd = 0;
   // The built-in decision's reporting fields, kept even when the gateway then serves its fallback.
   let builtInDecision: { tier: string; routingUsage: DecisionRoutingUsage | null } | null = null;
+  let customRoutingUsage: AnswerRoutingUsage | null = null;
+  let customRouterId: string | null = null;
   let gatewaySettingsRouting: Promise<GatewaySettingsRouting | null> | undefined;
   const getGatewaySettingsRouting = () =>
     (gatewaySettingsRouting ??= resolveGatewaySettingsRouting(ctx));
@@ -480,7 +492,11 @@ async function resolveAutoModelId(
           requestedModel: customRouterModelId(router.ownerType, router.slug),
           deniedModelIds,
         });
-        if (outcome.kind === 'ok') classifierCostUsd = outcome.costUsd;
+        if (outcome.kind === 'ok') {
+          classifierCostUsd = outcome.costUsd;
+          customRoutingUsage = outcome.routingUsage ?? null;
+          customRouterId = router.id;
+        }
         return outcome;
       },
     });
@@ -555,7 +571,9 @@ async function resolveAutoModelId(
           autoModel === KILO_AUTO_FRONTIER_MODEL.id ||
           isCustomRouterModelId(autoModel),
         classifierCostUsd,
-        routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
+        customRouterId,
+        routingUsage:
+          customRoutingUsage ?? answerRoutingUsage(builtInDecision, result.routingOutcome),
         ...(result.autoFreeStickiness ? { autoFreeStickiness: result.autoFreeStickiness } : {}),
       };
     case 'no_free_models_available':

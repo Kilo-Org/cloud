@@ -848,7 +848,69 @@ describe('fetchCustomRouterDecision', () => {
     });
     expect(sent).not.toHaveProperty('clientEntries');
     expect(sent).not.toHaveProperty('customRouterDefinition');
-    expect(result).toEqual({ kind: 'ok', decision: customDecision, costUsd: 0 });
+    expect(result).toMatchObject({
+      kind: 'ok',
+      decision: customDecision,
+      costUsd: 0,
+      routingUsage: {
+        picked_model: customDecision.model,
+        routing_table_version: customDecision.tableVersion,
+        routing_outcome: 1,
+        classification_source: null,
+        context_complexity: null,
+      },
+    });
+  });
+
+  it('projects private classifier details and distinguishes a pool fallback', async () => {
+    mockedFetch.mockResolvedValueOnce(
+      Response.json({
+        cost: 0,
+        decision: {
+          ...customDecision,
+          fallback: true,
+          routing: { labelSource: 'cached', switched: null },
+        },
+        classifierResult: {
+          classification: {
+            taskType: 'implementation',
+            subtaskType: 'feature_development',
+            contextComplexity: 'medium',
+            reasoningComplexity: 'high',
+            riskLevel: 'low',
+            executionMode: 'code_change',
+            requiresTools: true,
+            confidence: 0.82,
+          },
+          normalized: {
+            apiKind: 'chat_completions',
+            requestedModel: 'kilo-auto/custom/org/team',
+            systemPromptPrefix: '',
+            userPromptPrefix: 'Private prompt',
+            latestUserPromptPrefix: null,
+            messageCount: 1,
+            hasTools: false,
+            stream: true,
+            providerHints: { provider: null, providerOptions: null },
+          },
+        },
+      })
+    );
+    const result = await fetchCustomRouterDecision(customParams(), options);
+
+    expect(result).toMatchObject({
+      kind: 'ok',
+      routingUsage: {
+        classification_source: 2,
+        context_complexity: 2,
+        reasoning_complexity: 3,
+        risk_level: 1,
+        execution_mode: 2,
+        requires_tools: true,
+        routing_outcome: 2,
+      },
+    });
+    expect(JSON.stringify(result)).not.toContain('Private prompt');
   });
 
   it('forwards the trusted pool definition the gateway derived its policy from', async () => {

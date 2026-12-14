@@ -19,13 +19,15 @@ import { base64url } from '../token/credentials';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
+import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
 import { consumeProof, readFirstPartyRefresh, roleAllowsScopes } from './refresh-queries';
 import type { HomeWidgetExchangeInput, HomeWidgetExchangeResult } from './store';
 
 export async function exchangeWidget(
   tx: UtsDb,
   input: HomeWidgetExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<HomeWidgetExchangeResult> {
   const [located] = await tx
     .select({
@@ -95,6 +97,22 @@ export async function exchangeWidget(
   // blocked, or a blocked account without a prepared hold, stays terminal.
   if (parent.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!parent.accountActive) return { outcome: 'invalid_grant' };
+  // A purely personal parent (no bound or requested organization) has no organization
+  // authority to re-check, so its stored SSO proof and its primary-email domain are checked
+  // here instead (src/grants/personal-sso.ts).
+  if (
+    parent.orgId === null &&
+    requestedOrg === null &&
+    !personalGrantSsoAllows(
+      personal,
+      {
+        connection: parent.selectedSsoConnection,
+        organization: parent.selectedSsoOrganization,
+      },
+      { flow: 'home_widget', clientKind: 'first_party' }
+    )
+  )
+    return { outcome: 'invalid_grant' };
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   authorityForBoundRow(parent.orgId ?? requestedOrg, authority);
   if (

@@ -40,6 +40,8 @@ export type OrgBinding = {
   orgId: string | null;
   requireSsoAuthority?: boolean;
   ssoConnectionId?: string | null;
+  /** The account's primary email, where the binding read joined the account row. */
+  primaryEmail?: string | null;
 };
 
 /** Whether a grant's scope always carries the selected organization's WorkOS proof. */
@@ -61,8 +63,11 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
       accountId: authorizationCodes.accountId,
       orgId: authorizationCodes.orgId,
       scopes: authorizationCodes.scopes,
+      ssoConnectionId: authorizationCodes.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(authorizationCodes)
+    .innerJoin(accounts, eq(accounts.id, authorizationCodes.accountId))
     .where(eq(authorizationCodes.codeHash, bytes(codeHash)));
   return row === undefined
     ? null
@@ -70,6 +75,8 @@ export async function codeBinding(db: UtsDb, codeHash: Uint8Array): Promise<OrgB
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -282,8 +289,11 @@ export async function grantBindingByToken(
       accountId: refreshGrants.accountId,
       orgId: refreshGrants.orgId,
       scopes: refreshGrants.allowedScopes,
+      ssoConnectionId: refreshGrants.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(refreshGrants)
+    .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
     .where(sql`${refreshGrants.tokenHash} = ${bytes(tokenHash)}`);
   return row === undefined
     ? null
@@ -291,6 +301,8 @@ export async function grantBindingByToken(
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 
@@ -328,12 +340,15 @@ export async function thirdPartyBindingByToken(
       accountId: thirdPartyGrantFamilies.accountId,
       orgId: thirdPartyGrantFamilies.orgId,
       scopes: thirdPartyGrantFamilies.scopes,
+      ssoConnectionId: thirdPartyGrantFamilies.selectedSsoConnection,
+      primaryEmail: accounts.primaryEmail,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
       thirdPartyGrantFamilies,
       eq(thirdPartyGrantFamilies.id, thirdPartyRefreshTokens.familyId)
     )
+    .innerJoin(accounts, eq(accounts.id, thirdPartyGrantFamilies.accountId))
     .where(sql`${thirdPartyRefreshTokens.tokenHash} = ${bytes(tokenHash)}`);
   return row === undefined
     ? null
@@ -341,6 +356,8 @@ export async function thirdPartyBindingByToken(
         accountId: row.accountId,
         orgId: row.orgId,
         requireSsoAuthority: requiresSelectedOrgProof(row.scopes),
+        ssoConnectionId: row.ssoConnectionId,
+        primaryEmail: row.primaryEmail,
       };
 }
 

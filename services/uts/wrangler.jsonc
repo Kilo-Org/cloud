@@ -125,6 +125,10 @@
     "UTS_MAILGUN_DOMAIN": "app.kilocode.ai",
     "UTS_MAIL_FROM": "Kilo Code <hi@app.kilocode.ai>",
     "UTS_TURNSTILE_SITE_KEY": "0x4AAAAAAGf6ms6rusQO-TwK",
+    // Personal grants whose primary-email domain requires SSO they do not prove are only
+    // logged (`uts.grant.personal_domain_sso_mismatch`) until the cohort is reviewed; a
+    // reviewed deploy flips this to `enforce` to refuse them (src/grants/personal-sso.ts).
+    "UTS_PERSONAL_DOMAIN_SSO_MODE": "observe",
     // Third-party OAuth device-code sign-in and consent organization picker (migration 0045).
     "UTS_THIRD_PARTY_DEVICE_GRANTS": "on",
     "UTS_THIRD_PARTY_CONSENT_ORG_PICKER": "on",

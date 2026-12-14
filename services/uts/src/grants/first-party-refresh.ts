@@ -24,6 +24,7 @@ import {
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accessTokenLifetimeSeconds } from '../token/mint';
+import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
 import {
   consumeProof,
   readFirstPartyRefresh,
@@ -112,7 +113,8 @@ async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary'
 export async function refreshFirstParty(
   tx: UtsDb,
   input: FirstPartyRefreshInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<FirstPartyRefreshResult> {
   // Every grant, personal ones included, is read under its row lock (no-wait, so a concurrent
   // revocation answers retryable instead of queueing): liveness decided from an unlocked
@@ -173,6 +175,22 @@ export async function refreshFirstParty(
   const hold = await subjectHoldState(tx, grant.accountId);
   if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
   if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+  // A personal grant has no organization authority to re-check, so its stored SSO proof and
+  // its primary-email domain are checked here instead (src/grants/personal-sso.ts): after the
+  // grant proved live and its key matched, before the proof is consumed, exactly where the
+  // organization-bound checks above run.
+  if (
+    grant.orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      {
+        connection: grant.selectedSsoConnection,
+        organization: grant.selectedSsoOrganization,
+      },
+      { flow: 'first_party_refresh', clientKind: 'first_party' }
+    )
+  )
+    return { outcome: 'invalid_grant' };
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const requestedOrgId = input.requestedOrgId ?? null;
@@ -303,7 +321,8 @@ export async function refreshFirstParty(
 export async function introspectRefresh(
   tx: UtsDb,
   input: IntrospectInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<IntrospectResult> {
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
@@ -312,6 +331,15 @@ export async function introspectRefresh(
     if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
       return { outcome: 'inactive' };
     }
+    if (
+      grant.orgId === null &&
+      !personalGrantSsoAllows(
+        personal,
+        { connection: grant.connection, organization: grant.organization },
+        { flow: 'introspection', clientKind: 'third_party' }
+      )
+    )
+      return { outcome: 'inactive' };
     if (
       grant.orgId !== null &&
       grant.scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
@@ -379,6 +407,14 @@ export async function introspectRefresh(
   ) {
     return { outcome: 'inactive' };
   }
+  if (
+    grant.orgId === null &&
+    !personalGrantSsoAllows(personal, proof, {
+      flow: 'introspection',
+      clientKind: 'first_party',
+    })
+  )
+    return { outcome: 'inactive' };
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   return {
     outcome: 'active',

@@ -37,6 +37,7 @@ import { base64url } from '../token/credentials';
 import { accessTokenLifetimeSeconds } from '../token/mint';
 import { endGrant } from './end';
 import { codeIssuanceAllowed, grantIssuanceAllowed } from './limits';
+import { noPersonalGrantSso, personalGrantSsoAllows, type PersonalGrantSso } from './personal-sso';
 import {
   consumeProof,
   grantAuthority,
@@ -276,7 +277,8 @@ async function consumeFreshCode(tx: UtsDb, key: SQL, grantId: string): Promise<b
 export async function exchangeCode(
   tx: UtsDb,
   input: ExchangeCodeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  personal: PersonalGrantSso = noPersonalGrantSso
 ): Promise<ExchangeResult> {
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
@@ -414,6 +416,22 @@ export async function exchangeCode(
       .for('share');
     if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  // A personal code has no organization authority to re-check, so the stored proof the grant
+  // it creates will carry and the account's primary-email domain are checked here instead
+  // (src/grants/personal-sso.ts). The issuing session's own SSO provenance is not that proof:
+  // a foreign-SSO session may still approve a personal grant, exactly as it could before.
+  if (
+    code.orgId === null &&
+    !personalGrantSsoAllows(
+      personal,
+      {
+        connection: code.selectedSsoConnection,
+        organization: code.selectedSsoOrganization,
+      },
+      { flow: 'authorization_code', clientKind: binding.kind }
+    )
+  )
+    return { outcome: 'invalid_grant', feedEntries: [] };
   authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&

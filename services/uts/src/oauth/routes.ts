@@ -329,7 +329,9 @@ export function oauthService(
     deps: {
       config,
       ports,
-      grants: grantsAccess(binding.connectionString, ctx, ports),
+      grants: grantsAccess(binding.connectionString, ctx, ports, {
+        personalDomainSsoMode: config.personalDomainSsoMode ?? 'observe',
+      }),
       refusals: {
         write: tokenRefusalAccess(binding.connectionString, ctx),
         background: work => ctx.waitUntil(work),

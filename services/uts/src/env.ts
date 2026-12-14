@@ -60,6 +60,11 @@ const EnvVarsSchema = z
     /** Each switch reads `on` to serve its route; absent or `off` keeps it off. */
     UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
     UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE: z.enum(['on', 'off']).optional(),
+    /**
+     * Personal grants whose primary-email domain requires SSO they do not prove:
+     * `observe` (the default) only logs the cohort, `enforce` refuses the grant.
+     */
+    UTS_PERSONAL_DOMAIN_SSO_MODE: z.enum(['observe', 'enforce']).optional(),
     UTS_ACCOUNT_IMPORT_BULK_RECEIVER: z.enum(['on', 'off']).optional(),
     UTS_ACCOUNT_IMPORT_SSO_POLICY_MODE: z.enum(['on', 'off']).optional(),
     /** The one app user id production's account import and read admit; the same one Web pins. */
@@ -187,6 +192,8 @@ export type UtsConfig = {
   mcpOrgPendingInteractions?: true;
   /** Serves the mobile organization pending-interactions scope; absent keeps it unserved. */
   mobileOrgPendingInteractions?: true;
+  /** Personal-grant domain-SSO handling; absent means `observe` (log only, never refuse). */
+  personalDomainSsoMode?: 'observe' | 'enforce';
   /** Admits mirror imports through the bulk writer; absent keeps the on-demand writer. */
   accountImportBulkReceiver?: true;
   /** Enforces the synced SSO domain policy at the account import boundary. */
@@ -253,6 +260,8 @@ export type Env = {
   UTS_THIRD_PARTY_CONSENT_ORG_PICKER?: string;
   /** `on` admits the mobile organization pending-interactions scope; absent keeps it unserved. */
   UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE?: string;
+  /** `observe` (default) logs personal domain-SSO mismatches only; `enforce` refuses them. */
+  UTS_PERSONAL_DOMAIN_SSO_MODE?: string;
   WEBHOOK_RUNTIME_ADMISSION?: WebhookRuntimeAdmissionBinding;
   STS?: SecretsEnv['STS'] & Partial<PrincipalMintBinding> & Partial<SecretCrudChallengeBinding>;
   UTS_ACCOUNT_IMPORT_BULK_RECEIVER?: string;
@@ -361,6 +370,7 @@ export function readConfig(env: Env): UtsConfig {
     ...(vars.UTS_MOBILE_ORG_PENDING_INTERACTIONS_MODE === 'on'
       ? { mobileOrgPendingInteractions: true as const }
       : {}),
+    personalDomainSsoMode: vars.UTS_PERSONAL_DOMAIN_SSO_MODE ?? 'observe',
     ...(vars.UTS_ACCOUNT_IMPORT_BULK_RECEIVER === 'on'
       ? { accountImportBulkReceiver: true as const }
       : {}),

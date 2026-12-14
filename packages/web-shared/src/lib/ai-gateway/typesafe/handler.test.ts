@@ -124,6 +124,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
   getCachedVercelInferenceProviderIdsForModel: jest.fn(),
   getOpenRouterModelsMetadataFromDatabase: jest.fn(),
   getOpenRouterSystemOneModelIdsFromDatabase: jest.fn(),
+  getVercelModelsMetadataFromDatabase: async () => ({}),
   resolveOpenRouterModelAlias: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
@@ -209,6 +210,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes', () =>
   resolveEmbeddingOrDecisionRoute: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
+  ...jest.requireActual<Record<string, unknown>>(
+    '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel'
+  ),
+  getVercelModelIdOverrides: async () => new Map(),
   mapModelIdToVercel: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providerHash', () => ({
@@ -1172,6 +1177,18 @@ describe('handleSystemOneRequest', () => {
       expect(deferredUsageCallbacks()).toHaveLength(0);
     }
   );
+
+  it('rejects a retired ID even when the System One model list is unavailable', async () => {
+    jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set());
+    const response = await handleSystemOneRequest(
+      makeRequest({ ...requestBody, model: 'gpt-4o-mini' })
+    );
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining('openai/gpt-4o-mini'),
+    });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
 
   it('answers 503 when the catalog has no metadata for the model', async () => {
     jest.mocked(getOpenRouterSystemOneModelIdsFromDatabase).mockResolvedValue(new Set());

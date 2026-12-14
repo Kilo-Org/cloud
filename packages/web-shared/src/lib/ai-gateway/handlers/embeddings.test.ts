@@ -95,6 +95,7 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/get-provider', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => ({
   mapModelIdToVercel: jest.fn(),
+  getVercelModelIdOverrides: async () => new Map(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -295,6 +296,17 @@ describe('POST /api/gateway/embeddings provider privacy', () => {
       expect(upstreamBody).not.toHaveProperty('user');
     }
   );
+
+  it('does not forward a retired ID to the default embedding provider', async () => {
+    const { handleEmbeddingsRequest } = await import('./embeddings');
+    const response = await handleEmbeddingsRequest(makeRequest({ model: 'gpt-4o-mini' }));
+    expect(response.status).toBe(404);
+    expect(await response.json()).toMatchObject({
+      message: expect.stringContaining('openai/gpt-4o-mini'),
+    });
+    expect(mockedGetEmbeddingProvider).not.toHaveBeenCalled();
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
 
   it('passes dimensions for an unknown model without discovering catalog metadata', async () => {
     const unknownModel = 'vendor/new-embedding-model';

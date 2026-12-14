@@ -22,6 +22,7 @@ import type {
 import {
   getVercelModelIdOverrides,
   mapModelIdToVercel,
+  mapResolvedModelIdToVercel,
   mapVercelModelIdToOpenRouter,
   resolveVercelModelId,
   type VercelModelIdOverrides,
@@ -358,7 +359,7 @@ export async function canRouteToVercelInRegion(
 
 /**
  * Whether a request to Vercel may name the model. Vercel must serve the model, and the request must
- * name it by a Kilo model ID: an OpenRouter ID, a retained legacy alias, or the OpenRouter-style ID
+ * name it by a Kilo model ID: an OpenRouter ID or the OpenRouter-style ID
  * a Vercel-only model is listed under. Vercel's own spelling, such as `zai/glm-5` for `z-ai/glm-5`,
  * is rejected. Like `isValidOpenRouterModelId`, it assumes the model is valid while Vercel's model
  * list is unavailable, so requests through a user's own Vercel key keep working during a metadata
@@ -369,6 +370,15 @@ export async function isValidVercelModelId(requestedModel: string) {
   if (vercelModels.size === 0) return true;
   if (!vercelModels.has(vercelModelId)) return false;
 
+  // Until the next successful sync a stale override can reverse a listed model to a
+  // retired alias. The listed model isn't Vercel-only, so that doesn't make the alias valid.
+  if (
+    overrides.has(requestedModel) &&
+    mapResolvedModelIdToVercel(vercelModelId, overrides) === vercelModelId &&
+    (await isValidOpenRouterModelId(vercelModelId))
+  ) {
+    return isValidOpenRouterModelId(requestedModel);
+  }
   return (
     mapVercelModelIdToOpenRouter(vercelModelId, overrides) === requestedModel ||
     (await isValidOpenRouterModelId(requestedModel))

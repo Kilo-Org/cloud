@@ -56,6 +56,7 @@ export {
   FEED_MAX_RETRY_MS,
   FEED_REFRESH_AFTER_MS,
   FEED_RETRY_MS,
+  FEED_SHARD_COUNT,
   FEED_WAIT_AFTER_MS,
   FeedHeadPayloadSchema,
   RevocationListWireSchema,

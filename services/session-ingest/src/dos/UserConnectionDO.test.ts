@@ -3059,6 +3059,42 @@ describe('UserConnectionDO', () => {
       clock.mockRestore();
     });
 
+    it('arms from the attention mirror when the ready-push rebuild fails', async () => {
+      const { doInstance, ctx } = setup();
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      await ctx.storage.put('attentionReset:s1', {
+        kiloUserId: 'usr_1',
+        dueAt: now - 1,
+        connectionId: 'cli-1',
+      });
+      const internal = doInstance as unknown as {
+        readyPushRebuilt: boolean;
+        attentionResetsRebuilt: boolean;
+        pendingAttentionResetAt: Map<string, number>;
+        scheduleNextAlarmNow(at: number): Promise<void>;
+      };
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      // The ready-push prefix read fails; the attention read that follows it succeeds.
+      ctx.storage.list.mockRejectedValueOnce(new Error('readyPush read failed'));
+      ctx.storage.setAlarm.mockClear();
+
+      await expect(internal.scheduleNextAlarmNow(now)).rejects.toThrow('readyPush read failed');
+
+      // The independent attention rebuild still ran and its due hold armed the alarm.
+      expect(internal.attentionResetsRebuilt).toBe(true);
+      expect(internal.pendingAttentionResetAt.get('s1')).toBe(now - 1);
+      expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      // The failed gate stays false for the next schedule to retry.
+      expect(internal.readyPushRebuilt).toBe(false);
+      expect(error).toHaveBeenCalledWith('Failed to rebuild readyPush mirror', {
+        errorClass: 'Error',
+      });
+
+      error.mockRestore();
+      clock.mockRestore();
+    });
+
     it('does not arm the alarm for a viewer that is closing', async () => {
       const { doInstance, mockCtx, ctx } = setup();
       const now = Math.floor(Date.now() / 1000);

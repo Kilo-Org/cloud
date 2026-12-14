@@ -914,8 +914,12 @@ export class UserConnectionDO extends DurableObject<Env> {
     let schedulingError: unknown;
     try {
       // Both queue phases select their batch from these mirrors, so a cold
-      // object restores them before the first phase reads them.
-      await this.runAlarmPhase('queue_mirrors', () => this.rebuildQueueMirrors());
+      // object restores them before the first phase reads them. Each mirror is
+      // attempted even when the other fails.
+      await this.runAlarmPhase('queue_mirrors', async () => {
+        const failure = await this.rebuildQueueMirrors();
+        if (failure !== undefined) throw failure;
+      });
       await this.runAlarmPhase('expire_pending_commands', () => this.expirePendingCommands(now));
       await this.runAlarmPhase('close_expired_relay_grants', () => this.closeExpiredRelayGrants());
       // One failing grant check must not skip the sockets after it.
@@ -4626,10 +4630,13 @@ export class UserConnectionDO extends DurableObject<Env> {
    * durable entries stay the source of truth; the mirrors are what the alarm
    * selects from, so a fresh object restores both before it fires or schedules.
    * The entries are merged, not replaced: a push written while the read was in
-   * flight is already in KV and stays. A failed read leaves its gate false so
-   * the next schedule retries, and the caller sees the failure.
+   * flight is already in KV and stays. Each mirror is attempted even when the
+   * other read fails, since the queues are independent; the first failure is
+   * returned so a caller can surface it after arming from what it already knows.
+   * A failed read leaves its gate false so the next schedule retries.
    */
-  private async rebuildQueueMirrors(): Promise<void> {
+  private async rebuildQueueMirrors(): Promise<unknown> {
+    let failure: unknown;
     if (!this.readyPushRebuilt) {
       try {
         const pending = await this.ctx.storage.list<ReadyPushEntry>({
@@ -4642,9 +4649,8 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         this.readyPushRebuilt = true;
       } catch (error: unknown) {
-        // Leave readyPushRebuilt false so the next schedule retries.
         console.error('Failed to rebuild readyPush mirror', { errorClass: errorClass(error) });
-        throw error;
+        failure = error;
       }
     }
 
@@ -4660,13 +4666,13 @@ export class UserConnectionDO extends DurableObject<Env> {
         }
         this.attentionResetsRebuilt = true;
       } catch (error: unknown) {
-        // Leave attentionResetsRebuilt false so the next schedule retries.
         console.error('Failed to rebuild held attention reset mirror', {
           errorClass: errorClass(error),
         });
-        throw error;
+        if (failure === undefined) failure = error;
       }
     }
+    return failure;
   }
 
   /** The awaited form of `scheduleNextAlarm`, so the alarm handler sees a failed read or write. */
@@ -4674,8 +4680,9 @@ export class UserConnectionDO extends DurableObject<Env> {
     // The alarm phases select their batches from these mirrors, so a cold object
     // restores them before it computes the next wake. Skip the await on a warm
     // object, where the mirrors are already complete.
+    let rebuildFailure: unknown;
     if (!this.readyPushRebuilt || !this.attentionResetsRebuilt) {
-      await this.rebuildQueueMirrors();
+      rebuildFailure = await this.rebuildQueueMirrors();
     }
 
     let nextAlarmAt: number | undefined;
@@ -4735,6 +4742,10 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (nextAlarmAt !== undefined) {
       await this.ctx.storage.setAlarm(nextAlarmAt);
     }
+
+    // Arm first, then surface a failed rebuild: an already-mirrored due entry
+    // must not lose its wake because an unrelated prefix read failed.
+    if (rebuildFailure !== undefined) throw rebuildFailure;
   }
 
   /**

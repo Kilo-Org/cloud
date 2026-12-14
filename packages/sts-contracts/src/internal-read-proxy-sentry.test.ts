@@ -48,6 +48,8 @@ describe('Sentry request contracts', () => {
       'level:"error level"',
       '(level:"error")',
       'level:"error" is:unhandled',
+      'level:[error,warning]',
+      '(level:[error])',
     ]) {
       expect(isAllowedSentryQuery(query)).toBe(true);
     }
@@ -58,6 +60,10 @@ describe('Sentry request contracts', () => {
       '"hello"extra',
       'level:er"ror"',
       'level:"er\\ror"',
+      'level:[error]user.email:foo',
+      'level:[error,user.email:foo]',
+      'level:[error]extra',
+      'level:]error[',
     ]) {
       expect(isAllowedSentryQuery(query)).toBe(false);
     }

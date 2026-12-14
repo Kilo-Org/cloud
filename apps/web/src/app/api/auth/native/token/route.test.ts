@@ -65,7 +65,7 @@ jest.mock('@/lib/auth/pending-link', () => ({
 }));
 jest.mock('@/lib/auth/native-token-rate-limit', () => ({
   isNativeTokenAddressRateLimited: jest.fn(),
-  isNativeTokenUserRateLimited: jest.fn(),
+  checkNativeTokenUserRateLimit: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   GOOGLE_CLIENT_ID: 'web-client-id',
@@ -123,7 +123,7 @@ import {
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   isNativeTokenAddressRateLimited,
-  isNativeTokenUserRateLimited,
+  checkNativeTokenUserRateLimit,
 } from '@/lib/auth/native-token-rate-limit';
 import { captureMessage } from '@sentry/nextjs';
 import {
@@ -199,7 +199,7 @@ const mockCreateDeviceSessionWithCredentials =
     } | null>
   >;
 const mockIsNativeTokenAddressRateLimited = jest.mocked(isNativeTokenAddressRateLimited);
-const mockIsNativeTokenUserRateLimited = jest.mocked(isNativeTokenUserRateLimited);
+const mockIsNativeTokenUserRateLimited = jest.mocked(checkNativeTokenUserRateLimit);
 const mockRevokeDeviceSession = jest.mocked(revokeDeviceSession);
 const mockCaptureMessage = jest.mocked(captureMessage);
 const mockCreatePendingLink = jest.mocked(createPendingLinkForDifferentOAuth);
@@ -286,7 +286,7 @@ describe('POST /api/auth/native/token', () => {
     mockReadSignInTicket.mockResolvedValue(liveSignInTicket());
     mockConsumeSignInTicket.mockResolvedValue(liveSignInTicket());
     mockIsNativeTokenAddressRateLimited.mockResolvedValue(false);
-    mockIsNativeTokenUserRateLimited.mockResolvedValue(false);
+    mockIsNativeTokenUserRateLimited.mockResolvedValue('allowed');
     mockRevokeDeviceSession.mockResolvedValue(true);
     mockCreatePendingLink.mockResolvedValue(null);
     mockResolvePendingLink.mockResolvedValue(undefined);
@@ -328,11 +328,16 @@ describe('POST /api/auth/native/token', () => {
         undefined,
         undefined,
         true,
-        expect.any(Function)
+        expect.any(Function),
+        { forbidSsoRequiredDomain: true }
       );
       expect(mockCreateDeviceSession).toHaveBeenCalledWith({
         userId: fakeUser.id,
         userAgent: undefined,
+        expectedPeppers: {
+          webSessionPepper: fakeUser.web_session_pepper,
+          apiTokenPepper: fakeUser.api_token_pepper,
+        },
       });
       expect(mockGenerateApiToken).toHaveBeenCalledWith(
         fakeUser,
@@ -361,7 +366,8 @@ describe('POST /api/auth/native/token', () => {
         undefined,
         undefined,
         true,
-        expect.any(Function)
+        expect.any(Function),
+        { forbidSsoRequiredDomain: true }
       );
     });
 
@@ -531,7 +537,8 @@ describe('POST /api/auth/native/token', () => {
         undefined,
         undefined,
         true,
-        expect.any(Function)
+        expect.any(Function),
+        { forbidSsoRequiredDomain: true }
       );
     });
 
@@ -551,7 +558,8 @@ describe('POST /api/auth/native/token', () => {
         undefined,
         undefined,
         true,
-        expect.any(Function)
+        expect.any(Function),
+        { forbidSsoRequiredDomain: true }
       );
     });
 
@@ -812,7 +820,8 @@ describe('POST /api/auth/native/token', () => {
         undefined,
         undefined,
         true,
-        expect.any(Function)
+        expect.any(Function),
+        { forbidSsoRequiredDomain: true }
       );
       expect(mockCheckDomainSignInEligibility).toHaveBeenCalledWith('emailuser@example.com');
       expect(mockReleaseSignInCode).not.toHaveBeenCalled();
@@ -884,7 +893,8 @@ describe('POST /api/auth/native/token', () => {
         undefined,
         undefined,
         true,
-        expect.any(Function)
+        expect.any(Function),
+        { forbidSsoRequiredDomain: true }
       );
     });
 
@@ -911,7 +921,8 @@ describe('POST /api/auth/native/token', () => {
         undefined,
         undefined,
         true,
-        expect.any(Function)
+        expect.any(Function),
+        { forbidSsoRequiredDomain: true }
       );
     });
 
@@ -2226,6 +2237,10 @@ describe('POST /api/auth/native/token', () => {
       expect(mockCreateDeviceSession).toHaveBeenCalledWith({
         userId: fakeUser.id,
         userAgent: undefined,
+        expectedPeppers: {
+          webSessionPepper: fakeUser.web_session_pepper,
+          apiTokenPepper: fakeUser.api_token_pepper,
+        },
       });
       expect(mockGenerateApiToken).toHaveBeenCalledWith(
         fakeUser,
@@ -2256,6 +2271,10 @@ describe('POST /api/auth/native/token', () => {
       expect(mockCreateDeviceSession).toHaveBeenCalledWith({
         userId: fakeUser.id,
         userAgent: undefined,
+        expectedPeppers: {
+          webSessionPepper: fakeUser.web_session_pepper,
+          apiTokenPepper: fakeUser.api_token_pepper,
+        },
       });
       expect(mockGenerateApiToken).toHaveBeenCalledWith(
         fakeUser,
@@ -2647,7 +2666,7 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('keeps the ticket usable when the account is refused by the rate limit', async () => {
-      mockIsNativeTokenUserRateLimited.mockResolvedValue(true);
+      mockIsNativeTokenUserRateLimited.mockResolvedValue('limited');
 
       const refused = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
 
@@ -2655,7 +2674,7 @@ describe('POST /api/auth/native/token', () => {
       expect(await refused.json()).toEqual({ error: 'RATE_LIMITED' });
       expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
 
-      mockIsNativeTokenUserRateLimited.mockResolvedValue(false);
+      mockIsNativeTokenUserRateLimited.mockResolvedValue('allowed');
       const retried = await POST(createRequest({ ...ticketBody, supportsRefresh: true }));
 
       expect(retried.status).toBe(200);
@@ -2851,7 +2870,7 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('refuses a rate-limited account after settlement and writes no session', async () => {
-      mockIsNativeTokenUserRateLimited.mockResolvedValue(true);
+      mockIsNativeTokenUserRateLimited.mockResolvedValue('limited');
       mockVerifyNativeAppleIdToken.mockResolvedValue({
         sub: 'apple-sub-1',
         email: 'appleuser@example.com',
@@ -2877,9 +2896,42 @@ describe('POST /api/auth/native/token', () => {
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
     });
 
+    it('answers a retryable 503 and writes no session when the account limiter cannot answer', async () => {
+      mockIsNativeTokenUserRateLimited.mockResolvedValue('unavailable');
+      mockVerifyNativeAppleIdToken.mockResolvedValue({
+        sub: 'apple-sub-1',
+        email: 'appleuser@example.com',
+      });
+
+      const response = await POST(
+        createRequest({
+          provider: 'apple',
+          idToken: 'apple-id-token',
+          nonce: 'test-nonce',
+          supportsRefresh: true,
+        })
+      );
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+      expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
+      expect(mockCreateDeviceSession).not.toHaveBeenCalled();
+      expect(mockGenerateApiToken).not.toHaveBeenCalled();
+    });
+
+    it('refuses an oversized body with 413 before admission or settlement', async () => {
+      const response = await POST(
+        createRequest({ provider: 'apple', idToken: 'x'.repeat(70 * 1024) })
+      );
+
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ error: 'PAYLOAD_TOO_LARGE' });
+      expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
+    });
+
     it('refuses a rate-limited account on the passkey path without minting a session', async () => {
       mockFindUserById.mockResolvedValue(fakeUser);
-      mockIsNativeTokenUserRateLimited.mockResolvedValue(true);
+      mockIsNativeTokenUserRateLimited.mockResolvedValue('limited');
 
       const response = await POST(
         createRequest({ provider: 'passkey', ticket: 'ticket-1', supportsRefresh: true })
@@ -2892,7 +2944,7 @@ describe('POST /api/auth/native/token', () => {
     });
 
     it('releases the email code reservation when the account is rate limited', async () => {
-      mockIsNativeTokenUserRateLimited.mockResolvedValue(true);
+      mockIsNativeTokenUserRateLimited.mockResolvedValue('limited');
 
       const response = await POST(
         createRequest({ provider: 'email', email: 'emailuser@example.com', code: '123456' })
@@ -3179,7 +3231,7 @@ describe('POST /api/auth/native/token', () => {
         sub: 'apple-sub-1',
         email: 'appleuser@example.com',
       });
-      mockIsNativeTokenUserRateLimited.mockResolvedValue(true);
+      mockIsNativeTokenUserRateLimited.mockResolvedValue('limited');
 
       const response = await POST(mobileRequest({ provider: 'apple', idToken: 'apple-id-token' }));
 

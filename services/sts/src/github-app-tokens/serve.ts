@@ -13,7 +13,7 @@ import {
 } from '../constants';
 import { getGithubAppTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { githubAppTokenGrants, type GithubAppTokenGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -138,7 +138,8 @@ export async function serveGithubAppToken(
   }
 
   const requestedAt = Date.now();
-  // Rollout step 2: send the identity digest once all objects accept it, then require it.
+  // Rollout step 2: bind the digest of the exact policy that admitted this caller.
+  const identityDigest = await policyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'github app token',
     workload: caller.workload,
@@ -150,6 +151,7 @@ export async function serveGithubAppToken(
         repositories: matched.repositories,
         permissions: matched.permissions,
         requestedAt,
+        policyIdentityDigest: identityDigest,
       }),
     deadlineMs: GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   });

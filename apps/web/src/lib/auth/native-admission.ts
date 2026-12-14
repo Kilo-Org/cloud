@@ -140,6 +140,7 @@ export type AdmissionMissingReason =
   | 'challenge_invalid'
   | 'payload_missing'
   | 'payload_oversized'
+  | 'payload_invalid'
   | 'key_id_missing'
   | 'key_id_invalid';
 
@@ -149,6 +150,9 @@ const MAX_ADMISSION_CHALLENGE_CHARS = 128;
 const MAX_ADMISSION_KEY_ID_CHARS = 256;
 const ADMISSION_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
+/** A compact JWE has five base64url segments; a real verdict is far longer than this floor. */
+const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^(?:[A-Za-z0-9_-]+\.){4}[A-Za-z0-9_-]+$/;
+const MIN_PLAY_INTEGRITY_PAYLOAD_CHARS = 100;
 
 export type AdmissionClassification =
   | { ok: true; payload: AdmissionPayload }
@@ -198,6 +202,20 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   const payload = obj['payload'];
   if (typeof payload !== 'string' || !payload) {
     return { ok: false, reason: 'payload_missing' };
+  }
+
+  // An Android proof is a Play Integrity verdict: a five-segment base64url
+  // compact JWE. Anything else cannot decode, so it is refused here instead
+  // of spending a Play Integrity decode (a quota'd provider call) on it. The
+  // non-production sentinel keeps its exact spelling; the gate below still
+  // only honors it outside production.
+  if (
+    platform === 'android' &&
+    payload !== DEV_SENTINEL_PAYLOAD &&
+    (payload.length < MIN_PLAY_INTEGRITY_PAYLOAD_CHARS ||
+      !PLAY_INTEGRITY_PAYLOAD_PATTERN.test(payload))
+  ) {
+    return { ok: false, reason: 'payload_invalid' };
   }
 
   const keyId = obj['keyId'];

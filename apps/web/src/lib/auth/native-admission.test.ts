@@ -285,7 +285,8 @@ describe('classifyAdmissionPayload wire contract', () => {
         platform: 'android',
         kind: 'attestation',
         challenge: 'abc123',
-        payload: 'integrityToken',
+        payload:
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
       })
     ).toMatchObject({ ok: true, payload: { platform: 'android', keyId: undefined } });
   });
@@ -351,6 +352,25 @@ describe('classifyAdmissionPayload', () => {
     expect(result).toEqual({ ok: false, reason: expected });
   });
 
+  test('refuses an Android payload that is not a five-segment JWE without a decode', () => {
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'ch123',
+        payload: 'garbage-not-a-jwe',
+      })
+    ).toEqual({ ok: false, reason: 'payload_invalid' });
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'assertion',
+        challenge: 'ch123',
+        payload: 'only.three.segments',
+      })
+    ).toEqual({ ok: false, reason: 'payload_invalid' });
+  });
+
   test('separates an absent field from a supplied explicit null', () => {
     expect(classifyAdmissionPayload(undefined)).toEqual({ ok: false, reason: 'absent' });
     expect(classifyAdmissionPayload(null)).toEqual({ ok: false, reason: 'not_an_object' });
@@ -361,7 +381,8 @@ describe('classifyAdmissionPayload', () => {
       platform: 'android',
       kind: 'assertion',
       challenge: 'ch123',
-      payload: 'integrityToken',
+      payload:
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
     });
     expect(result).toEqual({
       ok: true,
@@ -369,7 +390,8 @@ describe('classifyAdmissionPayload', () => {
         platform: 'android',
         kind: 'assertion',
         challenge: 'ch123',
-        payload: 'integrityToken',
+        payload:
+          'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
         keyId: undefined,
       },
     });
@@ -427,14 +449,16 @@ describe('requireAdmissionPayload', () => {
           platform: 'android',
           kind: 'assertion',
           challenge: 'ch123',
-          payload: 'integrityToken',
+          payload:
+            'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
         },
       })
     ).toEqual({
       platform: 'android',
       kind: 'assertion',
       challenge: 'ch123',
-      payload: 'integrityToken',
+      payload:
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
       keyId: undefined,
     });
   });
@@ -505,7 +529,8 @@ describe('requireAdmissionPayload', () => {
           platform: 'android',
           kind: 'assertion',
           challenge: 'ch123',
-          payload: 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS),
+          // A five-segment JWE spelling at exactly the payload limit.
+          payload: `${'A'.repeat(4000)}.${'B'.repeat(4000)}.${'C'.repeat(4000)}.${'D'.repeat(4000)}.${'E'.repeat(MAX_ADMISSION_PAYLOAD_CHARS - 16_004)}`,
         },
       })
     ).toBeDefined();
@@ -1182,7 +1207,8 @@ describe('verifyAdmissionAsync', () => {
       platform: 'android',
       kind: 'assertion',
       challenge: 'ch123',
-      payload: 'integrityToken',
+      payload:
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
     };
     const result = await verifyAdmissionAsync(admission);
     expect(result).toEqual({
@@ -1213,7 +1239,8 @@ describe('verifyAdmissionAsync', () => {
       platform: 'android',
       kind: 'assertion',
       challenge: 'ch123',
-      payload: 'integrityToken',
+      payload:
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
     };
     const result = await verifyAdmissionAsync(admission);
     expect(result).toEqual({
@@ -1260,7 +1287,8 @@ describe('verifyAdmissionAsync', () => {
       platform: 'android',
       kind: 'attestation',
       challenge: 'ch123',
-      payload: 'integrityToken',
+      payload:
+        'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.cccccccccccccccccccccccccccccc.dddddddddddddddddddddddddddddd.eeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
     };
     const result = await verifyAdmissionAsync(admission);
     expect(result).toEqual({

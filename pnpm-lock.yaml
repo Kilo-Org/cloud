@@ -229,7 +229,7 @@ patchedDependencies:
   '@expo/react-native-action-sheet@4.1.1': 6c5a51f63014cf72209ab55847db73304854dd6afe4d60241e0fc9d6853601db
   '@expo/router-server@58.0.22': c1be15e147a672b8b276b1e2f5d22c7a234bae8de20a18a1b437224ae9b6344b
   '@expo/ui@58.0.28': b35675a75ff6182ace064378cc454a3ffec42e92d2f3b85fae9ccfd59174967f
-  '@sentry/cloudflare@10.69.0': 7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980
+  '@sentry/cloudflare@10.69.0': 26b4462b7a8aaf730823e6692e1747808a3654ca0837cfecc06dc82bd190b36d
   '@shopify/flash-list@2.3.3': fb36de69e91c6d4bfd824a5f7f54281ed084da51f979169e3c8216a75260adf5
   eas-cli@27.9.0: c3f24e15c4ec8b5842f449f37fbd99380ea17cbe2209fa0923b9d8f97614831c
   expo-dev-launcher@58.0.20: 7ba3ff7110dbe4563648e254e484f69ad1e550adc93f6ac1436f5ebf222000ac
@@ -2219,6 +2219,9 @@ importers:
 
   packages/usage-contracts:
     dependencies:
+      '@kilocode/auto-routing-contracts':
+        specifier: workspace:*
+        version: link:../auto-routing-contracts
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -2864,7 +2867,7 @@ importers:
         version: link:../../packages/worker-uts-auth
       '@sentry/cloudflare':
         specifier: 10.69.0
-        version: 10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))
+        version: 10.69.0(patch_hash=26b4462b7a8aaf730823e6692e1747808a3654ca0837cfecc06dc82bd190b36d)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))
       '@sentry/core':
         specifier: 10.69.0
         version: 10.69.0
@@ -30559,7 +30562,7 @@ snapshots:
       '@sentry/cli-win32-i686': 3.8.2
       '@sentry/cli-win32-x64': 3.8.2
 
-  '@sentry/cloudflare@10.69.0(patch_hash=7849f81a47b4a4f38cc8efdc44b3e3bc7f399f0e8de027355ba30608c33f5980)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))':
+  '@sentry/cloudflare@10.69.0(patch_hash=26b4462b7a8aaf730823e6692e1747808a3654ca0837cfecc06dc82bd190b36d)(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(wrangler@4.170.0(@cloudflare/workers-types@5.20261201.1(patch_hash=83702d36c14d11cd1f4461c1ca3d33ac34d7f247782fddb6242be73854a3afaa))(@types/node@24.12.4)(bufferutil@4.2.0)(utf-8-validate@6.0.6)(vitest@4.1.12))':
     dependencies:
       '@opentelemetry/api': 1.9.1
       '@sentry/core': 10.69.0

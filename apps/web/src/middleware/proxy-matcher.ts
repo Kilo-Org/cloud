@@ -14,7 +14,10 @@
 export const PROXY_MATCHER = [
   '/api/:path*',
   '/admin/:path*',
-  '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+  // A path carrying a `%` never takes the static-asset exclusion: an encoded
+  // spelling of an admin path named with an image extension must still run
+  // the proxy (and its admin edge guard) instead of skipping it as an asset.
+  '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
 ] as const;
 
 const ASSET_SUFFIX = /\.(?:svg|png|jpg|jpeg|gif|webp)$/;
@@ -24,5 +27,5 @@ export function proxyMatcherMatches(pathname: string): boolean {
   if (pathname === '/api' || pathname.startsWith('/api/')) return true;
   if (pathname === '/admin' || pathname.startsWith('/admin/')) return true;
   if (pathname.startsWith('/_next/static') || pathname.startsWith('/_next/image')) return false;
-  return pathname !== '/favicon.ico' && !ASSET_SUFFIX.test(pathname);
+  return pathname !== '/favicon.ico' && (pathname.includes('%') || !ASSET_SUFFIX.test(pathname));
 }

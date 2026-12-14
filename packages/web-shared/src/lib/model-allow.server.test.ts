@@ -217,7 +217,6 @@ describe('model access predicates', () => {
         name: 'Acme',
         base_url: 'https://llm.acme.example/v1',
         api_kinds: ['chat_completions'],
-        client_api: 'chat_completions',
         reasoning_format: 'reasoning-details',
         send_prompt_cache_key: false,
         disable_url_suffix: false,

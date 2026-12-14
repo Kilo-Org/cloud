@@ -147,16 +147,6 @@ describe('anonymous sign-in write limit', () => {
     });
   });
 
-  it('drops the oldest window once it holds 10,000 networks', () => {
-    const start = 6_000_000;
-    spend('198.51.6.1', start);
-    for (let index = 0; index < 10_000; index++) {
-      const address = `10.${index >> 8}.${index & 255}.1`;
-      expect(anonymousWriteRefusal(address, 'device_authorization', start + 1)).toBeNull();
-    }
-    expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + 2)).toBeNull();
-  });
-
   it('gives SSO starts their own 60 a minute, apart from the shared 10', () => {
     const start = 3_000_000;
     const office = '198.51.9.9';
@@ -401,5 +391,23 @@ describe('ticket issue limit', () => {
     expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 30_000)).toBe(30);
     expect(ticketIssueRetryAfter(request('198.51.13.14'), start + 30_000)).toBeNull();
     expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 60_000)).toBeNull();
+  });
+
+  it('keeps live windows at the 10,000 cap instead of evicting the oldest', () => {
+    const start = Date.now() + 10 * 60_000;
+    for (let write = 0; write < 10; write++) {
+      expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + write)).toBeNull();
+    }
+    let refused = 0;
+    for (let index = 0; index < 10_000; index++) {
+      const address = `10.${index >> 8}.${index & 255}.1`;
+      if (anonymousWriteRefusal(address, 'device_authorization', start + 1) !== null) refused += 1;
+    }
+    // Once the cap fills, new networks wait rather than displacing a live window.
+    expect(refused).toBeGreaterThan(0);
+    // The first network's spent window survived the churn: it is still rate limited.
+    expect(anonymousWriteRefusal('198.51.6.1', 'device_authorization', start + 2)?.status).toBe(
+      429
+    );
   });
 });

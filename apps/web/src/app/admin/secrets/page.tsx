@@ -534,6 +534,10 @@ function DevTab({
       pendingRevealRef.current = null;
       setRevealed(null);
       setExportNotice(null);
+      // The typed draft is a secret too: it must not survive a sign-out or a
+      // viewer change into the next staff member's session.
+      setValue('');
+      setKeepExactWhitespace(false);
       resetRead();
       resetExport();
     };
@@ -811,6 +815,8 @@ function ProdTab({
   canApprove: boolean;
 }) {
   const trpc = useTRPC();
+  const { status, kiloUserId } = useBrowserViewer();
+  const utsViewerAttempt = useUtsBrowserStatus()?.viewerAttempt;
   const [folder, setFolder] = useState('/workloads/web');
   const [key, setKey] = useState('');
   const [operation, setOperation] = useState<'create' | 'update' | 'delete'>('create');
@@ -1013,6 +1019,32 @@ function ProdTab({
       },
     })
   );
+
+  // The blind-write draft belongs to the signed-in staff member who typed
+  // it: a peer sign-out, a viewer change, or a new browser session retires
+  // it (and the pending execute mutation) exactly as the dev tab retires a
+  // revealed value, so no typed production secret outlives its author.
+  const resetExecuteWrite = executeWrite.reset;
+  const resetExecuteDelete = executeDelete.reset;
+  useLayoutEffect(() => {
+    const retire = () => {
+      setBlindValue('');
+      setKeepExactWhitespace(false);
+      setAckDuplicate(false);
+      setSelectedRequestId(null);
+      setAttestation([false, false, false]);
+      resetExecuteWrite();
+      resetExecuteDelete();
+    };
+    retire();
+    const onStorage = (event: StorageEvent) => {
+      if (!isPeerSignOutNotice(event.key, event.newValue)) return;
+      retire();
+      window.location.reload();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [status, kiloUserId, utsViewerAttempt, resetExecuteWrite, resetExecuteDelete]);
 
   const secrets = list.data?.secrets ?? [];
   const prodFolders = [...new Set(secrets.map(secret => secret.folder))].sort();

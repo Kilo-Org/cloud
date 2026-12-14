@@ -66,7 +66,10 @@ import {
   applyFreeEndpointDataPolicy,
   getOpenRouterFreeEndpoints,
 } from '@/lib/providers/openrouter/free-endpoint-data-policy';
-import { injectVercelModels } from '@/lib/providers/openrouter/inject-vercel-models';
+import {
+  injectVercelModels,
+  type ProviderModelData,
+} from '@/lib/providers/openrouter/inject-vercel-models';
 import { withSnapshotDataPolicy } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { openRouterRetention, openRouterZdrSource, type ZdrRoutes } from './endpoint-retention';
 import { getModelDisplayPricing } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
@@ -162,9 +165,6 @@ export function withDisplayPricing(model: OpenRouterModel): OpenRouterModel {
     },
   };
 }
-
-/** One provider with the models its own listing returned, before any snapshot-only injection. */
-type ProviderModelData = Array<{ provider: OpenRouterProvider; models: OpenRouterModel[] }>;
 
 /**
  * Fetches every provider's own model listing. This is the only network fan-out the sync performs,
@@ -296,7 +296,7 @@ export async function renderProviders(params: {
     const uniqueModelsMap = new Map<string, OpenRouterModel>();
     data.models.forEach(model => {
       const normalizedModel = withDisplayPricing(
-        withSnapshotDataPolicy(model, data.provider.dataPolicy)
+        withSnapshotDataPolicy(model, data.provider.dataPolicy, data.trainingPolicySource)
       );
       uniqueModelsMap.set(normalizeModelId(model.slug), normalizedModel);
     });

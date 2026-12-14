@@ -75,6 +75,7 @@ import {
 import {
   findUserIdByAuthProvider,
   findUserByEmail,
+  findUserByEmailCaseInsensitive,
   getUserAuthProviders,
   linkAccountToExistingUser,
 } from '@/lib/user';
@@ -240,6 +241,34 @@ export function parseAnacondaProfile(profile: unknown) {
   };
 }
 
+/**
+ * The browser-session pepper the sign-in credential proved, carried on the
+ * NextAuth user from credential consumption (or, for OAuth, from the sign-in
+ * settlement) to the jwt callback. Account recovery rotates the pepper, so a
+ * proof consumed before a recovery must not mint a session stamped with the
+ * post-recovery pepper: the jwt callback compares this stamp against its
+ * fresh read and refuses on mismatch. The stamp is never copied into the
+ * token or session, and the session callback deletes it defensively.
+ */
+type PepperStampedUser = {
+  webSessionPepperAtConsume?: string | null;
+};
+
+// A null capture means no account row was locked at consume time (first
+// sign-up, or an alias spelling of an existing account): there is no epoch
+// to compare, so nothing is stamped and the jwt callback applies no pepper
+// comparison for that sign-in.
+function stampPepperAtConsume(user: object, pepper: string | null): void {
+  if (pepper === null) return;
+  Object.assign(user as PepperStampedUser, { webSessionPepperAtConsume: pepper });
+}
+
+function pepperStampedAtConsume(user: unknown): string | undefined {
+  if (!user || typeof user !== 'object') return undefined;
+  const stamped = (user as PepperStampedUser).webSessionPepperAtConsume;
+  return typeof stamped === 'string' ? stamped : undefined;
+}
+
 export function parseWorkOsProfile(profile: {
   id: string;
   email: string;
@@ -265,19 +294,18 @@ export function parseWorkOsProfile(profile: {
   const picture = typeof rawAttributes.picture === 'string' ? rawAttributes.picture : null;
   // The authenticated WorkOS organization and connection ride along: SSO
   // settlement binds local authority to the sign-in's connection, never to
-  // the asserted mailbox alone.
+  // the asserted mailbox alone. Only the top-level WorkOS-owned exchange
+  // fields count: `raw_attributes` is IdP-controlled profile data, so an
+  // IdP that asserts a mailbox could otherwise also assert the victim
+  // organization's and connection's ids.
   const organizationId =
     typeof profile.organization_id === 'string' && profile.organization_id
       ? profile.organization_id
-      : typeof rawAttributes.organization_id === 'string' && rawAttributes.organization_id
-        ? rawAttributes.organization_id
-        : null;
+      : null;
   const connectionId =
     typeof profile.connection_id === 'string' && profile.connection_id
       ? profile.connection_id
-      : typeof rawAttributes.connection_id === 'string' && rawAttributes.connection_id
-        ? rawAttributes.connection_id
-        : null;
+      : null;
 
   return {
     id: profile.id,
@@ -1492,12 +1520,18 @@ const authProviders = new Map<string, AuthProviderDefinition>(
                 return null;
               }
 
-              return {
+              // Carry the epoch the consume transaction locked: if a
+              // recovery rotates the pepper before the jwt callback mints,
+              // that callback refuses instead of stamping the new pepper.
+              // A null capture (no account row at consume) stamps nothing.
+              const stamped = {
                 id: `email-${tokenData.email}`,
                 email: tokenData.email,
                 name: tokenData.email.split('@')[0],
                 image: '',
               };
+              stampPepperAtConsume(stamped, tokenData.webSessionPepperAtConsume);
+              return stamped;
             }),
         }),
     },
@@ -1538,12 +1572,17 @@ const authProviders = new Map<string, AuthProviderDefinition>(
                 return null;
               }
 
-              return {
+              const stamped = {
                 id: user.id,
                 email: user.google_user_email,
                 name: user.google_user_name || user.google_user_email.split('@')[0],
                 image: user.google_user_image_url,
               };
+              // The ticket was consumed just above; stamp its epoch so a
+              // recovery landing before the jwt callback cannot be laundered
+              // into a live session by that callback's fresh pepper read.
+              stampPepperAtConsume(stamped, user.web_session_pepper);
+              return stamped;
             }),
         }),
     },
@@ -1619,6 +1658,7 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
       if (result) {
         delete result.webSessionId;
         delete result.webSessionPepper;
+        delete (result as PepperStampedUser).webSessionPepperAtConsume;
       }
       return result;
     },
@@ -2102,6 +2142,11 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
         // `user_auth_provider` row is written for a passkey: the jwt callback
         // resolves it by user id.
         if (accountInfo.provider === 'passkey') {
+          // The authorize stamp already names the consumed ticket's epoch;
+          // only fill it when that read found no account row.
+          if (existingUser && pepperStampedAtConsume(user) === undefined) {
+            stampPepperAtConsume(user, existingUser.web_session_pepper);
+          }
           decision = { outcome: 'success' };
           return true;
         }
@@ -2132,6 +2177,15 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           if (typeof result === 'string') {
             refuse(new URL(result, 'http://localhost').searchParams.get('error') ?? 'sso_refused');
             return preserveSignInRedirectContext(result, redirectContext);
+          }
+          // Settlement may have rotated the pepper (a claimed account); stamp
+          // the settled epoch so the jwt callback mints against it, not
+          // against a recovery that lands after this point.
+          const settledUser = (
+            await findUserByEmailCaseInsensitive(accountInfo.google_user_email)
+          )[0];
+          if (settledUser && pepperStampedAtConsume(user) === undefined) {
+            stampPepperAtConsume(user, settledUser.web_session_pepper);
           }
           decision = { outcome: 'success' };
           return result;
@@ -2490,6 +2544,11 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           // mutate the profile to track if its new (only for new user registrations)
           extendedProfile.isNewUser = 'isNew' in result ? result.isNew : false; // Add isNewUser to the profile
         }
+        // Stamp the settled epoch for the jwt callback (see the WorkOS branch
+        // above); the authorize stamp of a credentials provider already won.
+        if (pepperStampedAtConsume(user) === undefined) {
+          stampPepperAtConsume(user, result.user.web_session_pepper);
+        }
         decision = { outcome: 'success' };
         return true;
       } catch {
@@ -2553,6 +2612,14 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
 
         assert(existingUser, `TRAP: No existing user found for ${accountInfo.google_user_email}`);
         signedInUser = existingUser;
+
+        // A credential consumed before an account recovery proved the old
+        // pepper; stamping the fresh one would launder the pre-recovery
+        // holder into a post-recovery session. Refuse the mint instead.
+        const pepperAtConsume = pepperStampedAtConsume(user);
+        if (pepperAtConsume !== undefined && pepperAtConsume !== existingUser.web_session_pepper) {
+          throw new Error('Sign-in superseded by account recovery');
+        }
 
         token.kiloUserId = existingUser.id;
 

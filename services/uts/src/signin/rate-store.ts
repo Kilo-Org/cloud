@@ -41,6 +41,16 @@ export function clientNetwork(clientIp: string | null, v4Mask = 24) {
   return sql<string>`network(set_masklen(${ip}, case family(${ip}) when 4 then ${v4Mask} else 48 end))::inet`;
 }
 
+/**
+ * The counter key of a request's network: its /24 or /48, or the shared unknown-network
+ * bucket when the request carries no connecting address. An address is present on every
+ * Cloudflare request, so a missing one (a non-Cloudflare ingress) must share one small
+ * budget rather than skip the cap every identified network is held to.
+ */
+export function networkKey(clientIp: string | null, v4Mask = 24) {
+  return clientIp === null ? '0.0.0.0/32' : clientNetwork(clientIp, v4Mask);
+}
+
 export async function accountOfEmail(tx: UtsDb, email: string) {
   const matches = await tx
     .select({ id: accounts.id, status: accounts.status })
@@ -97,13 +107,13 @@ async function reserveUserCodeAttempt(tx: UtsDb, accountId: string, clientIp: st
       setWhere: or(expired, sql`${account.failures} < ${accountCodeLimit}`),
     })
     .returning({ failures: account.failures });
-  if (reserved === undefined || clientIp === null) return reserved !== undefined;
+  if (reserved === undefined) return false;
 
   const network = networkUserCodeFailures;
   const networkExpired = lte(network.windowStartedAt, hourAgo);
   const [networkAttempt] = await tx
     .insert(network)
-    .values({ clientNetwork: clientNetwork(clientIp), failures: 1, windowStartedAt: now })
+    .values({ clientNetwork: networkKey(clientIp), failures: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
@@ -141,18 +151,18 @@ export type EmailNetworkStartCount =
 /**
  * Counts one email start of the address's network; refused once the network has started 30 this
  * hour already, with the seconds its window has left. A request without a connecting address
- * names no network and counts nothing.
+ * counts against the shared unknown-network bucket, never for free.
  */
 export async function countEmailNetworkStart(
   tx: UtsDb,
   clientIp: string | null
 ): Promise<EmailNetworkStartCount> {
-  if (clientIp === null) return { allowed: true };
+  const key = networkKey(clientIp);
   const network = networkEmailSignInStarts;
   const expired = lte(network.windowStartedAt, hourAgo);
   const rows = await tx
     .insert(network)
-    .values({ clientNetwork: clientNetwork(clientIp), starts: 1, windowStartedAt: now })
+    .values({ clientNetwork: key, starts: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {
@@ -168,7 +178,7 @@ export async function countEmailNetworkStart(
       retryAfter: sql<number>`greatest(1, ceil(extract(epoch from ${network.windowStartedAt} + interval '1 hour' - now())))::int`,
     })
     .from(network)
-    .where(eq(network.clientNetwork, clientNetwork(clientIp)));
+    .where(eq(network.clientNetwork, key));
   return { allowed: false, retryAfterSeconds: window?.retryAfter ?? 3600 };
 }
 
@@ -185,7 +195,7 @@ export async function countEmailStartAttestationAttempt(
   tx: UtsDb,
   clientIp: string | null
 ): Promise<EmailNetworkStartCount> {
-  const key = clientIp === null ? '0.0.0.0/32' : clientNetwork(clientIp);
+  const key = networkKey(clientIp);
   const network = networkEmailStartAttestations;
   const hourExpired = lte(network.windowStartedAt, hourAgo);
   // A row from before the daily window (NULL start, zero attempts) has not started its day.
@@ -255,7 +265,7 @@ export async function countEmailStartPlayDecode(tx: UtsDb): Promise<boolean> {
  */
 export async function chargeEmailCodeEntry(
   tx: UtsDb,
-  clientIp: string,
+  clientIp: string | null,
   correct: boolean
 ): Promise<boolean> {
   if (!correct) return await countEmailNetworkFailure(tx, clientIp);
@@ -266,12 +276,12 @@ export async function chargeEmailCodeEntry(
   return allowed;
 }
 
-async function countEmailNetworkFailure(tx: UtsDb, clientIp: string) {
+async function countEmailNetworkFailure(tx: UtsDb, clientIp: string | null) {
   const network = networkEmailCodeFailures;
   const expired = lte(network.windowStartedAt, hourAgo);
   const rows = await tx
     .insert(network)
-    .values({ clientNetwork: clientNetwork(clientIp), failures: 1, windowStartedAt: now })
+    .values({ clientNetwork: networkKey(clientIp), failures: 1, windowStartedAt: now })
     .onConflictDoUpdate({
       target: network.clientNetwork,
       set: {

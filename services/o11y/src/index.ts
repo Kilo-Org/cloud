@@ -34,6 +34,6 @@ export default class extends WorkerEntrypoint<Env> {
   /** RPC method called by session-ingest via service binding. */
   async ingestSessionMetrics(params: SessionMetricsParamsInput): Promise<void> {
     const parsed = SessionMetricsParamsSchema.parse(params);
-    await writeSessionMetricsDataPoint(parsed, this.env);
+    writeSessionMetricsDataPoint(parsed, this.env, promise => this.ctx.waitUntil(promise));
   }
 }

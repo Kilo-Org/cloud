@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  kilocode_users,
   passkey_credentials,
   pending_auth_links,
   uts_auth_import_handoffs,
@@ -322,9 +323,61 @@ async function completePendingLinkByHash(
       .where(and(eq(pending_auth_links.id, row.id), sql`${pending_auth_links.expires_at} > NOW()`));
   };
 
+  // The claim above is an autocommit UPDATE, so account recovery (which
+  // deletes only unclaimed pending links) can commit between the claim and
+  // the link insert and the provider would be re-attached to the recovered
+  // account. Capture the account's peppers at claim time and revalidate
+  // inside the linking transaction, under its user-row lock: recovery rotates
+  // both peppers under that same lock, so it either committed first and the
+  // comparison refuses, or it waits for the link and then deletes the
+  // provider with every other method.
+  const [claimedOwner] = await db
+    .select({
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, row.kilo_user_id))
+    .limit(1);
+  if (!claimedOwner) {
+    await restoreClaim();
+    return { status: 'failed', reason: 'LINKING-FAILED' };
+  }
+
   let linkResult: Awaited<ReturnType<typeof linkAccountToExistingUser>>;
   try {
-    linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row));
+    linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row), {
+      assertAuthorized: async tx => {
+        const [owner] = await tx
+          .select({
+            webSessionPepper: kilocode_users.web_session_pepper,
+            apiTokenPepper: kilocode_users.api_token_pepper,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, row.kilo_user_id))
+          .limit(1);
+        if (
+          !owner ||
+          owner.webSessionPepper !== claimedOwner.webSessionPepper ||
+          owner.apiTokenPepper !== claimedOwner.apiTokenPepper
+        ) {
+          return false;
+        }
+        const [pending] = await tx
+          .select({ id: pending_auth_links.id })
+          .from(pending_auth_links)
+          .where(
+            and(
+              eq(pending_auth_links.id, row.id),
+              eq(pending_auth_links.kilo_user_id, row.kilo_user_id),
+              sql`${pending_auth_links.consumed_at} IS NOT NULL`,
+              sql`${pending_auth_links.expires_at} > NOW()`
+            )
+          )
+          .limit(1);
+        return pending !== undefined;
+      },
+    });
   } catch (error) {
     await restoreClaim();
     throw error;

@@ -38,6 +38,17 @@ export type DbOperation =
 /** PostgreSQL SQLSTATE class 08: connection exception. Every code in it retries. */
 const CONNECTION_STATES = new Set(['08000', '08001', '08003', '08004', '08006', '08007', '08P01']);
 
+/**
+ * A code a proxy in front of PostgreSQL returns for a failure of its own.
+ * Cloudflare Hyperdrive uses 58000, the class PostgreSQL reserves for errors
+ * external to itself, for every failure of its own that has no PostgreSQL code,
+ * and it passes origin errors through unchanged. PostgreSQL raises the same code
+ * for its own operating-system faults, so the code does not blame the proxy by
+ * itself: the burst recorded here carried 58000 with no class-58 error in the
+ * server log, and that absence is what places it in the connection layer.
+ */
+const PROXY_FAILURE_STATES = new Set(['58000']);
+
 const SERVER_SHUTDOWN_STATES = new Set(['57P01', '57P02']);
 
 /**
@@ -185,13 +196,18 @@ export function isConnectionFailure(error: unknown): boolean {
 /**
  * Whether a failed statement may be repeated on a fresh connection. A connect
  * timeout already spent the pool's whole connection budget, so a repeat doubles
- * the wait for a failure that may not clear; every other connection fault fails
- * fast and is worth one repeat. The caller decides that its operation is
- * idempotent; this answers only the transport question.
+ * the wait for a failure that may not clear; a connection fault that fails fast is
+ * worth one repeat. A proxy failure code (see `PROXY_FAILURE_STATES`) is repeated
+ * too, as a policy for an idempotent statement, not because its wait was short:
+ * the proxy can fail after waiting for a connection, so the repeat can cost
+ * another full wait. The caller decides that its operation is idempotent and that
+ * the extra attempt is affordable; this answers only the transport question.
  */
-export function isRetryableConnectionFailure(error: unknown): boolean {
+export function isRetryableTransportFailure(error: unknown): boolean {
   const reason = connectionFailureReason(error);
-  return reason !== null && reason !== 'connection_timeout';
+  if (reason !== null) return reason !== 'connection_timeout';
+  const sqlState = sqlStateOf(error);
+  return sqlState !== null && PROXY_FAILURE_STATES.has(sqlState);
 }
 
 /**

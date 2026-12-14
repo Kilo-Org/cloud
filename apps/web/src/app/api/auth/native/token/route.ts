@@ -25,6 +25,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import {
   createOrUpdateUser,
   findUserBySignInCodeEmail,
+  SsoRequiredDomainError,
   type CreateOrUpdateUserArgs,
   type CreateOrUpdateUserResult,
 } from '@/lib/user';
@@ -63,9 +64,11 @@ import {
 } from '@/lib/auth/device-sessions';
 import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import {
+  checkNativeTokenUserRateLimit,
   isNativeTokenAddressRateLimited,
-  isNativeTokenUserRateLimited,
 } from '@/lib/auth/native-token-rate-limit';
+import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import {
   createPendingLinkForDifferentOAuth,
   getPendingLinkMethods,
@@ -183,10 +186,11 @@ async function settlementFailureResponse(
  * outruns the firewall rule leaves no credential rows behind.
  */
 async function userRateLimitResponse(request: Request, kiloUserId: string) {
-  if (await isNativeTokenUserRateLimited(request, kiloUserId)) {
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
-  }
-  return undefined;
+  // A limited account answers 429; a limiter that cannot answer answers a
+  // retryable 503, never an unbounded issuance.
+  return (
+    firewallRateLimitRefusal(await checkNativeTokenUserRateLimit(request, kiloUserId)) ?? undefined
+  );
 }
 
 /**
@@ -305,19 +309,34 @@ async function settleNativeSignIn(params: {
   attempt: AuthAuditAttempt;
 }): Promise<StepResult<SettledSignIn>> {
   const { request, admission, attempt } = params;
-  const result = await createOrUpdateUser(
-    params.args,
-    undefined,
-    params.autoLinkToExistingUser,
-    request.headers,
-    undefined,
-    undefined,
-    true,
-    // A proof bound to a key that already belongs to an account cannot create
-    // a second one. Checked before settlement so a collision never leaves a
-    // user row or a Stripe customer behind.
-    () => Promise.resolve(!admission.existingKeyUserId)
-  );
+  let result: CreateOrUpdateUserResult;
+  try {
+    result = await createOrUpdateUser(
+      params.args,
+      undefined,
+      params.autoLinkToExistingUser,
+      request.headers,
+      undefined,
+      undefined,
+      true,
+      // A proof bound to a key that already belongs to an account cannot create
+      // a second one. Checked before settlement so a collision never leaves a
+      // user row or a Stripe customer behind.
+      () => Promise.resolve(!admission.existingKeyUserId),
+      // Rechecked inside the settlement transaction: a domain that became
+      // SSO-required after the pre-settlement eligibility check refuses there.
+      { forbidSsoRequiredDomain: true }
+    );
+  } catch (error) {
+    if (!(error instanceof SsoRequiredDomainError)) throw error;
+    const eligibility = await checkDomainSignInEligibility(params.args.google_user_email);
+    return {
+      ok: false,
+      response: eligibility.ok
+        ? NextResponse.json({ error: 'SSO_ERROR' }, { status: 403 })
+        : eligibilityResponse(eligibility),
+    };
+  }
   if (!result.success) {
     return { ok: false, response: await settlementFailureResponse(result, params.args) };
   }
@@ -407,7 +426,16 @@ async function createNativeSignInSession(params: {
       });
       return { ok: true, value: { sessionId, credentials } };
     }
-    const bareSessionId = await createDeviceSession({ userId: user.id, userAgent });
+    const bareSessionId = await createDeviceSession({
+      userId: user.id,
+      userAgent,
+      // The bare-session path mints for the settled snapshot only: a pepper
+      // rotation (recovery/block) since settlement refuses under the owner lock.
+      expectedPeppers: {
+        webSessionPepper: user.web_session_pepper,
+        apiTokenPepper: user.api_token_pepper,
+      },
+    });
     return { ok: true, value: { sessionId: bareSessionId } };
   } catch (error) {
     if (error instanceof DeviceSessionOwnerUnavailableError) {
@@ -599,14 +627,30 @@ async function runNativeTokenExchange(
     return refusal;
   }
 
+  // ── Step 0: Client-address rate limit ────────────────────────────────────
+  // Counted before the body is read and before the admission gate so one
+  // address cannot spend the parsing or the provider calls that admission and
+  // identity verification make. Only a rule that answered may let the exchange
+  // through: a rule that is not configured refuses here, before any of that
+  // work, and is reported.
+  if (await isNativeTokenAddressRateLimited(request)) {
+    telemetry.addressRateLimited();
+    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
+  }
+
   // A body that did not parse is a transport error; a body that parsed but did
   // not match the schema is a request error. They stay separate so neither is
-  // reported as an admission stage.
-  let parsed = true;
-  const body: unknown = await request.json().catch(() => {
-    parsed = false;
-    return undefined;
-  });
+  // reported as an admission stage. The read is bounded: an admission proof
+  // plus an identity token stays well inside 64 KiB.
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    telemetry.requestRejected('invalid_request');
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
+  const parsed = body !== undefined;
   const validation = requestSchema.safeParse(body);
 
   if (!validation.success) {
@@ -616,16 +660,6 @@ async function runNativeTokenExchange(
 
   const data = validation.data;
   attempt.method = data.provider;
-
-  // ── Step 0: Client-address rate limit ────────────────────────────────────
-  // Counted before the admission gate so one address cannot spend the provider
-  // calls that admission and identity verification make. Only a rule that
-  // answered may let the exchange through: a rule that is not configured
-  // refuses here, before any of that work, and is reported.
-  if (await isNativeTokenAddressRateLimited(request)) {
-    telemetry.addressRateLimited();
-    return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
-  }
 
   // ── Steps 1-2: Admission gate and proof verification ─────────────────────
   // The raw body carries the proof: the passkey variant of the schema does not

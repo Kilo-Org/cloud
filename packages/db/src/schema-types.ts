@@ -1903,6 +1903,9 @@ export const ORGANIZATION_BROWSER_CONTROL_MODES = ['allow', 'playwright_only', '
 export const OrganizationBrowserControlSchema = z.enum(ORGANIZATION_BROWSER_CONTROL_MODES);
 export type OrganizationBrowserControl = z.infer<typeof OrganizationBrowserControlSchema>;
 
+export const OrganizationLocalSessionSyncSchema = z.enum(['allow', 'deny']);
+export type OrganizationLocalSessionSync = z.infer<typeof OrganizationLocalSessionSyncSchema>;
+
 export const MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS = 200;
 export const MAX_ORGANIZATION_BROWSER_ORIGIN_LENGTH = 2048;
 
@@ -2013,6 +2016,8 @@ const OrganizationSettingsSchema = z.object({
   // Browser automation policy. Absent means `allow`, which leaves the choice of
   // backend and origins to each member's client.
   browserControl: OrganizationBrowserControlSchema.optional(),
+  // Absent allows members' local v2 sessions to sync to this organization.
+  localSessionSync: OrganizationLocalSessionSyncSchema.optional(),
   // Origins every member's client treats as granted for browser read, act, and navigate.
   browserAllowedOrigins: z
     .array(OrganizationBrowserAllowedOriginSchema)
@@ -3497,10 +3502,7 @@ export const ReasoningDetailsTransformSchema = z.enum(ReasoningDetailsTransform)
 
 export type ReasoningDetailsTransform = z.infer<typeof ReasoningDetailsTransformSchema>;
 
-/**
- * Every gateway API. Kilo clients do not call Gemini's `generate_content`, so it is never the API
- * clients use, only one more an upstream serves.
- */
+/** Every gateway chat API. */
 export const CustomLlmApiKindSchema = z.enum([
   'chat_completions',
   'messages',
@@ -3692,7 +3694,7 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
 >;
 
 /**
- * The request headers a private provider may set, lowercase. The definition is stored
+ * The request headers offered for private providers, lowercase. The definition is stored
  * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
  * credentials:
  * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
@@ -3700,7 +3702,6 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
  * - `openai-beta`: OpenAI beta feature flags.
  * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
  *   `anthropic-beta` is added to the flags the gateway sets.
- * - `http-referer`, `x-title`: OpenRouter's app attribution, replacing Kilo's.
  * - `x-goog-user-project`: the Google Cloud project billed for quota.
  * Configured headers are applied after the gateway's own and never include the auth headers
  * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
@@ -3711,8 +3712,6 @@ export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
   'openai-beta',
   'anthropic-version',
   'anthropic-beta',
-  'http-referer',
-  'x-title',
   'x-goog-user-project',
 ] as const;
 
@@ -3869,8 +3868,8 @@ export const ByokPrivateProviderBaseUrlSchema = z
  * How a private provider's requests are built. The type follows the upstream's protocol, not its
  * vendor: vendor differences are explicit settings.
  * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
- *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway, and
- *   optionally Gemini's `generateContent` API.
+ *   Messages API, or Gemini's `generateContent` API, such as an OpenAI, Anthropic, Gemini, Mistral,
+ *   Azure OpenAI v1, or gateway endpoint.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
  * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
  */
@@ -3899,7 +3898,7 @@ export type ByokPrivateBedrockEndpoint = z.infer<typeof ByokPrivateBedrockEndpoi
 /**
  * The family of a Google Vertex AI model, which decides its URL, API and response handling:
  * - `gemini`: Gemini over the OpenAI-compatible Chat Completions endpoint, with Gemini thought
- *   signatures.
+ *   signatures, and over Gemini's `generateContent` API.
  * - `claude`: Claude over Anthropic Messages on its `rawPredict` URL.
  * - `mistral`: Mistral over Mistral's Chat Completions on its `rawPredict` URL. Vertex AI serves
  *   Mistral only in some regions, not in `global`.
@@ -3988,11 +3987,6 @@ export const ByokPrivateVertexModelSchema = ByokPrivateModelBaseSchema.extend({
   family: ByokPrivateVertexModelFamilySchema,
 });
 
-export type ByokPrivateModel =
-  | z.infer<typeof ByokPrivateModelBaseSchema>
-  | z.infer<typeof ByokPrivateBedrockModelSchema>
-  | z.infer<typeof ByokPrivateVertexModelSchema>;
-
 export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
 
 function modelsSchema<T extends z.ZodType>(model: T) {
@@ -4011,6 +4005,11 @@ const ByokPrivateProviderCommonFields = {
   reasoning_effort_map: ReasoningEffortMapSchema.optional(),
 };
 
+const ByokPrivateApiKindsSchema = z
+  .array(CustomLlmApiKindSchema)
+  .min(1)
+  .refine(apiKinds => new Set(apiKinds).size === apiKinds.length, 'Duplicate supported API');
+
 /**
  * Where a private provider sends requests and how it authenticates, without its models and request
  * options. `credentials_type` is the type of the encrypted credentials, stored in the clear so
@@ -4028,10 +4027,8 @@ export const ByokPrivateProviderConnectionSchemas = {
     type: z.literal('standard'),
     credentials_type: z.enum(['api_key', 'x-api-key', 'service_account']),
     base_url: ByokPrivateProviderBaseUrlSchema,
-    /** The APIs the upstream serves. */
-    api_kinds: z.array(CustomLlmApiKindSchema).min(1),
-    /** The API clients use; one of `api_kinds`. */
-    client_api: CustomLlmApiKindSchema,
+    /** The APIs the upstream serves, with the default client API first. */
+    api_kinds: ByokPrivateApiKindsSchema,
     /**
      * Sends requests to the base URL itself instead of appending the API path, for full request
      * URLs. The provider then supports one API.
@@ -4068,6 +4065,23 @@ export const ByokPrivateProviderConnectionSchemas = {
 } as const satisfies Record<ByokPrivateProviderType, z.ZodObject>;
 
 const connections = ByokPrivateProviderConnectionSchemas;
+const standardProviderFields = connections.standard.shape;
+
+/** Standard models may override request behavior without changing the provider's connection. */
+export const ByokPrivateStandardModelSchema = ByokPrivateModelBaseSchema.extend({
+  /** Replaces the provider's API list with a subset in the model's preferred order. */
+  api_kinds: ByokPrivateApiKindsSchema.optional(),
+  reasoning_format: standardProviderFields.reasoning_format.optional(),
+  send_prompt_cache_key: standardProviderFields.send_prompt_cache_key.optional(),
+  send_max_completion_tokens: standardProviderFields.send_max_completion_tokens.optional(),
+});
+
+export type ByokPrivateStandardModel = z.infer<typeof ByokPrivateStandardModelSchema>;
+
+export type ByokPrivateModel =
+  | ByokPrivateStandardModel
+  | z.infer<typeof ByokPrivateBedrockModelSchema>
+  | z.infer<typeof ByokPrivateVertexModelSchema>;
 
 export const ByokPrivateProviderConnectionSchema = z.discriminatedUnion('type', [
   connections.standard,
@@ -4088,7 +4102,7 @@ export const BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS: ReadonlySet<ByokP
 const ByokPrivateProviderDefinitionUnionSchema = z.discriminatedUnion('type', [
   connections.standard.extend({
     ...ByokPrivateProviderCommonFields,
-    models: modelsSchema(ByokPrivateModelBaseSchema),
+    models: modelsSchema(ByokPrivateStandardModelSchema),
   }),
   connections.bedrock.extend({
     ...ByokPrivateProviderCommonFields,
@@ -4114,6 +4128,18 @@ export const ByokPrivateProviderDefinitionSchema =
       }
       seen.add(model.id);
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
+      if (definition.type === 'standard' && 'api_kinds' in model) {
+        const unsupportedApi = model.api_kinds?.find(
+          apiKind => !definition.api_kinds.includes(apiKind)
+        );
+        if (unsupportedApi !== undefined) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['models', index, 'api_kinds'],
+            message: `The provider does not support ${unsupportedApi}`,
+          });
+        }
+      }
       if (model.reasoning_options && !model.flags?.includes('reasoning')) {
         ctx.addIssue({
           code: 'custom',
@@ -4135,39 +4161,12 @@ export const ByokPrivateProviderDefinitionSchema =
       }
     }
     if (definition.type === 'standard') {
-      const apiKinds: readonly CustomLlmApiKind[] = definition.api_kinds;
-      if (new Set(apiKinds).size !== apiKinds.length) {
-        ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
-      }
-      if (apiKinds.every(apiKind => apiKind === 'generate_content')) {
+      const apiKinds = definition.api_kinds;
+      if (apiKinds.includes('generate_content') && definition.base_url.includes('?')) {
         ctx.addIssue({
           code: 'custom',
-          path: ['api_kinds'],
-          message:
-            'Kilo clients do not call Gemini generateContent; select another supported API too',
-        });
-      } else if (definition.client_api === 'generate_content') {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['client_api'],
-          message: 'Kilo clients do not call Gemini generateContent; choose another client API',
-        });
-      }
-      if (apiKinds.includes('generate_content')) {
-        // The gateway sends generateContent requests without a query, and its path names the model.
-        if (definition.base_url.includes('?')) {
-          ctx.addIssue({
-            code: 'custom',
-            path: ['base_url'],
-            message: 'Gemini generateContent needs a base URL without a query',
-          });
-        }
-      }
-      if (!apiKinds.includes(definition.client_api)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['client_api'],
-          message: `The supported APIs must include ${definition.client_api}, the API clients use`,
+          path: ['base_url'],
+          message: 'Gemini generateContent needs a base URL without a query',
         });
       }
       if (definition.disable_url_suffix && apiKinds.length !== 1) {

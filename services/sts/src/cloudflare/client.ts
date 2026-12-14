@@ -1,6 +1,23 @@
-import { fetchWithTimeout } from '@kilocode/worker-utils';
+import { fetchWithTimeout, readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { CLOUDFLARE_FETCH_TIMEOUT_MS, DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX } from '../constants';
+
+/** Reads a JSON body only up to `limit` bytes; null on overflow or invalid JSON (never partial). */
+async function readCappedJson(response: Response, limit: number): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > limit) {
+    void response.body?.cancel().catch(() => undefined);
+    return null;
+  }
+  if (response.body === null) return null;
+  const read = await readBoundedBody(response.body, limit).catch(() => null);
+  if (read === null || !read.ok) return null;
+  try {
+    return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+  } catch {
+    return null;
+  }
+}
 
 /** https://developers.cloudflare.com/api/ */
 export const CLOUDFLARE_API_BASE = 'https://api.cloudflare.com/client/v4';
@@ -287,7 +304,7 @@ export class CloudflareTokens {
         httpStatus: response.status,
       };
     }
-    const body: unknown = await response.json().catch(() => null);
+    const body: unknown = await readCappedJson(response, 1024 * 1024);
     const parsed = CreatedTokenSchema.safeParse(body);
     if (!parsed.success) {
       const named = CreatedTokenIdSchema.safeParse(body);
@@ -487,7 +504,7 @@ export class CloudflareTokens {
         retryAfterMs: retryAfterMs(response),
       };
     }
-    const parsed = schema.safeParse(await response.json().catch(() => null));
+    const parsed = schema.safeParse(await readCappedJson(response, 4 * 1024 * 1024));
     if (!parsed.success) {
       return {
         status: 'unreachable',

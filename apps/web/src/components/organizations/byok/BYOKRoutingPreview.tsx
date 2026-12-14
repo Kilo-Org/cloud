@@ -114,6 +114,12 @@ function describeStepReason(
       break;
     }
     case 'chatgpt':
+      if (step.outcome === 'skipped') {
+        return {
+          title: 'Sign in with ChatGPT',
+          detail: 'Skipped: ChatGPT connections require the Responses API.',
+        };
+      }
       return {
         title: 'Sign in with ChatGPT',
         detail: isOrganization

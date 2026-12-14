@@ -16,7 +16,13 @@ import {
   KeyCollisionError,
 } from '@/lib/auth/native-admission';
 import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
-import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
+import {
+  checkNativeTokenUserRateLimit,
+  isNativeTokenAddressRateLimited,
+} from '@/lib/auth/native-token-rate-limit';
+import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
@@ -90,9 +96,14 @@ async function exchangeForDeviceSession(
     return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
   }
 
-  const admission = await verifyNativeAdmissionOrRefuse(
-    await request.json().catch(() => undefined)
-  );
+  let exchangeBody: unknown;
+  try {
+    exchangeBody = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
+  const admission = await verifyNativeAdmissionOrRefuse(exchangeBody);
   if (!admission.ok) return admission.response;
   const { verification } = admission;
 
@@ -109,6 +120,30 @@ async function exchangeForDeviceSession(
   }
   attempt.userId = auth.user.id;
   attempt.email = auth.user.google_user_email;
+
+  // An exchange mints the same credentials as a native sign-in, so it re-runs
+  // the sign-in gates the token route applies: the resolved account's domain
+  // eligibility (mandatory SSO included) and the per-account issuance budget.
+  // The presented bearer/session stays valid either way, so a refusal here is
+  // a retryable no-mint, never a lockout.
+  const eligibility = await checkDomainSignInEligibility(auth.user.google_user_email, {
+    knownExistingUser: { google_user_email: auth.user.google_user_email },
+  });
+  if (!eligibility.ok) {
+    return NextResponse.json(
+      {
+        error: eligibility.errorCode,
+        ...(eligibility.ssoOrganizationId
+          ? { ssoOrganizationId: eligibility.ssoOrganizationId }
+          : {}),
+      },
+      { status: eligibility.status }
+    );
+  }
+  const userLimitRefusal = firewallRateLimitRefusal(
+    await checkNativeTokenUserRateLimit(request, auth.user.id)
+  );
+  if (userLimitRefusal) return userLimitRefusal;
 
   const userAgent = request.headers.get('user-agent') ?? undefined;
 

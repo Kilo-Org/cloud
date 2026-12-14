@@ -15,6 +15,7 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
   #name: string | undefined;
   #constructorClient = getClient();
   #releaseFailure?: () => void;
+  #releaseBackgroundWork?: () => void;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -66,6 +67,20 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     if (kind === 'type') throw new TypeError('private-concurrent-session-failure');
     if (kind === 'range') throw new RangeError('private-concurrent-sandbox-failure');
     throw new SyntaxError('private-concurrent-other-session-failure');
+  }
+
+  /** Fails while work it handed to waitUntil, like a status subscription, is still running. */
+  async failWithBackgroundWork(): Promise<void> {
+    this.ctx.waitUntil(
+      new Promise<void>(resolve => {
+        this.#releaseBackgroundWork = resolve;
+      })
+    );
+    throw new TypeError('private-background-work-failure');
+  }
+
+  releaseBackgroundWork(): void {
+    this.#releaseBackgroundWork?.();
   }
 
   hasHeldFailure(): boolean {

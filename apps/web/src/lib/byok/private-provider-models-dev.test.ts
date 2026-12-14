@@ -301,7 +301,6 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       name: 'Anthropic',
       base_url: 'https://api.anthropic.com/v1',
       api_kinds: ['messages'],
-      client_api: 'messages',
       reasoning_format: 'reasoning-content',
       send_max_completion_tokens: false,
       models: [
@@ -325,7 +324,6 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       type: 'standard',
       base_url: 'https://api.openai.com/v1',
       api_kinds: ['responses', 'chat_completions'],
-      client_api: 'responses',
       // OpenAI rejects OpenRouter's `reasoning` object on Chat Completions.
       reasoning_format: 'reasoning-content',
       // OpenAI's reasoning models reject `max_tokens`.
@@ -378,7 +376,6 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       type: 'standard',
       base_url: 'https://api.deepseek.com',
       api_kinds: ['chat_completions'],
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning-content',
       send_max_completion_tokens: false,
     });
@@ -415,7 +412,6 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       name: 'Mistral',
       base_url: 'https://api.mistral.ai/v1',
       api_kinds: ['chat_completions'],
-      client_api: 'chat_completions',
       reasoning_format: 'mistral-thinking',
       send_max_completion_tokens: false,
       models: [
@@ -485,7 +481,6 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
         type: 'standard',
         base_url: `https://\${${resourceName}}.openai.azure.com/openai/v1`,
         api_kinds: ['responses', 'chat_completions'],
-        client_api: 'responses',
         reasoning_format: 'reasoning-content',
         // Azure's reasoning models reject `max_tokens`.
         send_max_completion_tokens: true,
@@ -508,7 +503,6 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       type: 'standard',
       base_url: 'https://ai-gateway.vercel.sh/v1',
       api_kinds: ['chat_completions', 'responses'],
-      client_api: 'chat_completions',
       reasoning_format: 'reasoning-details',
     });
     // The native gateway API root of a model without its own SDK is ignored: the model is served

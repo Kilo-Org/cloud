@@ -570,6 +570,22 @@ describe('the Play decode budget of the code exchange (B3-29)', () => {
     expect(row?.decodes).toBe(20);
   });
 
+  it('counts a decode without a connecting address against the unknown-network budget', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    await owner.query(
+      `DELETE FROM uts.play_decode_budget WHERE scope = 'account' AND key = 'network:0.0.0.0/32'`
+    );
+    const accountId = await insertAccount(owner);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    const [row] = (
+      await owner.query<{ decodes: number }>(
+        `SELECT decodes FROM uts.play_decode_budget
+         WHERE scope = 'account' AND key = 'network:0.0.0.0/32'`
+      )
+    ).rows;
+    expect(row?.decodes).toBe(1);
+  });
+
   it('B3-29: rolls the account decode back when the exchange budget of 5000 is spent', async () => {
     const accountId = await insertAccount(owner);
     await setDecodes('project', 'exchange', 5000);

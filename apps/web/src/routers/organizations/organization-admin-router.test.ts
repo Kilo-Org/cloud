@@ -6,6 +6,7 @@ import {
   organizations,
   credit_transactions,
   organization_seats_purchases,
+  organization_membership_removals,
   organization_memberships,
   organization_service_fee_exemptions,
   platform_integrations,
@@ -2892,6 +2893,48 @@ describe('organization admin router', () => {
           )
         );
       expect(membership?.role).toBe('member');
+    });
+
+    it('clears a stale removal tombstone when re-adding a removed user', async () => {
+      const org = await createTestOrganization(
+        `Admin Readd Tombstone ${crypto.randomUUID()}`,
+        adminUser.id,
+        0
+      );
+      const removedMember = await insertTestUser();
+      await db.insert(organization_membership_removals).values({
+        organization_id: org.id,
+        kilo_user_id: removedMember.id,
+        previous_role: 'member',
+      });
+      const caller = await createSessionCallerForUser(adminUser.id);
+
+      await caller.organizations.admin.addMember({
+        organizationId: org.id,
+        userId: removedMember.id,
+        role: 'member',
+      });
+
+      const [membership] = await db
+        .select({ role: organization_memberships.role })
+        .from(organization_memberships)
+        .where(
+          and(
+            eq(organization_memberships.organization_id, org.id),
+            eq(organization_memberships.kilo_user_id, removedMember.id)
+          )
+        );
+      expect(membership?.role).toBe('member');
+      const [tombstone] = await db
+        .select({ id: organization_membership_removals.id })
+        .from(organization_membership_removals)
+        .where(
+          and(
+            eq(organization_membership_removals.organization_id, org.id),
+            eq(organization_membership_removals.kilo_user_id, removedMember.id)
+          )
+        );
+      expect(tombstone).toBeUndefined();
     });
 
     it('rejects adding a parent member after the parent organization is deleted', async () => {

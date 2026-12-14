@@ -10,6 +10,7 @@ import {
   support_access_grant_events,
   support_access_grants,
 } from '@kilocode/db/schema';
+import { derivedTargetForAdminProcedure } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   supportApprovalTargetId,
@@ -354,6 +355,7 @@ describe('admin.supportAccess emergency issue and review', () => {
     const lifetime = new Date(grant.expiresAt!).getTime() - new Date(grant.issuedAt!).getTime();
     expect(lifetime).toBeLessThanOrEqual(15 * 60 * 1000);
 
+    await grantFreshStepUp(superadmin.id, organization.id);
     await expect(caller.admin.supportAccess.review({ grantId: grant.id })).rejects.toMatchObject({
       code: 'BAD_REQUEST',
     });
@@ -481,7 +483,8 @@ async function grantOperationStepUp(
   userId: string,
   credentialId: string,
   route: string,
-  targetId: string | null
+  targetId: string | null,
+  targetKind: 'organization' | 'user' | 'service' | 'none' = 'organization'
 ) {
   const now = new Date();
   await db.insert(session_step_up_proofs).values({
@@ -494,7 +497,7 @@ async function grantOperationStepUp(
       surface: 'trpc',
       route,
       method: 'mutation',
-      target: { kind: 'organization', id: targetId },
+      target: { kind: targetKind, id: targetId },
     }),
     verified_at: now.toISOString(),
     expires_at: new Date(now.getTime() + 5 * 60_000).toISOString(),
@@ -548,16 +551,31 @@ async function grantFreshStepUp(userId: string, organizationId?: string) {
       }
       continue;
     }
+    if (route === 'admin.supportAccess.review') {
+      const reviewable = await db
+        .select({ id: support_access_grants.id })
+        .from(support_access_grants)
+        .where(eq(support_access_grants.organization_id, organizationId));
+      for (const grant of reviewable) {
+        const target = derivedTargetForAdminProcedure(route);
+        await grantOperationStepUp(
+          userId,
+          credential.id,
+          route,
+          target?.id({ grantId: grant.id }) ?? null,
+          target?.kind ?? 'none'
+        );
+      }
+      continue;
+    }
     await grantOperationStepUp(
       userId,
       credential.id,
       route,
-      route === 'admin.supportAccess.review'
-        ? null
-        : route === 'admin.supportAccess.emergencyIssue'
-          ? // The resolver binds the effective (default-maximum) window.
-            supportEmergencyIssueTargetId(organizationId, SUPPORT_WRITE_MAX_DURATION_SECONDS)
-          : organizationId
+      route === 'admin.supportAccess.emergencyIssue'
+        ? // The resolver binds the effective (default-maximum) window.
+          supportEmergencyIssueTargetId(organizationId, SUPPORT_WRITE_MAX_DURATION_SECONDS)
+        : organizationId
     );
   }
 }

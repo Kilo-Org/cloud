@@ -588,6 +588,15 @@ describe('resource delegation authority', () => {
     ).rejects.toThrow('Unauthorized resource delegation request');
   });
 
+  test('refuses a modern human-api token that is not credential-exchange eligible', async () => {
+    const current = await user();
+    await expect(
+      getResourceDelegationAuthority(current, {
+        headers: bearer(modernToken(current, { exchange: false })),
+      })
+    ).rejects.toMatchObject({ status: 403, delegationCode: 'FORBIDDEN' });
+  });
+
   test('mints a bounded single-audience control token from a verified authority', async () => {
     const current = await user();
     const result = await createControlTokenForRequest(current, 'cloud-agent-next', {

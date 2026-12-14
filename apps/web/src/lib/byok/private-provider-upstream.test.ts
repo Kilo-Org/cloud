@@ -61,7 +61,6 @@ describe('fetchByokPrivateProviderModels', () => {
     credentials_type: 'api_key',
     base_url,
     api_kinds: ['chat_completions'],
-    client_api: 'chat_completions',
     reasoning_format: 'reasoning-content',
     send_prompt_cache_key: false,
     send_max_completion_tokens: false,

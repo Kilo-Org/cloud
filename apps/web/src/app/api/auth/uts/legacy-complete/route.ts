@@ -50,7 +50,12 @@ import {
   pendingLinkPageUrl,
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
-import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
+import {
+  createOrUpdateUser,
+  findUserByEmail,
+  findUserIdByAuthProvider,
+  SsoRequiredDomainError,
+} from '@/lib/user';
 import { processSSOUserLogin } from '@/lib/user/sso';
 import {
   getImpactTrackingContextFromAuthFlow,
@@ -344,19 +349,35 @@ export async function POST(request: NextRequest): Promise<Response> {
     }
     // Settlement resolves existing-account links before requiring mailbox proof for signup.
     const effectiveEmailVerified = verifiedEmail || githubMailboxProof === true;
-    const result = await createOrUpdateUser(
-      { ...account, email_verified: effectiveEmailVerified },
-      proof.captcha_guid === null
-        ? undefined
-        : z.custom<UUID>(value => z.uuid().safeParse(value).success).parse(proof.captcha_guid),
-      verifiedEmail,
-      request.headers,
-      affiliateTrackingId,
-      trackingContext,
-      true,
-      undefined,
-      githubMailboxProof === null ? {} : { resolveEmailProof: async () => githubMailboxProof }
-    );
+    let result: Awaited<ReturnType<typeof createOrUpdateUser>>;
+    try {
+      result = await createOrUpdateUser(
+        { ...account, email_verified: effectiveEmailVerified },
+        proof.captcha_guid === null
+          ? undefined
+          : z.custom<UUID>(value => z.uuid().safeParse(value).success).parse(proof.captcha_guid),
+        verifiedEmail,
+        request.headers,
+        affiliateTrackingId,
+        trackingContext,
+        true,
+        undefined,
+        // Rechecked inside the settlement transaction: a domain that became
+        // SSO-required after the pre-check refuses there instead of settling.
+        {
+          forbidSsoRequiredDomain: true,
+          ...(githubMailboxProof === null
+            ? {}
+            : { resolveEmailProof: async () => githubMailboxProof }),
+        }
+      );
+    } catch (error) {
+      if (!(error instanceof SsoRequiredDomainError)) throw error;
+      const domain = getLowerDomainFromEmail(account.google_user_email);
+      return domain
+        ? refused(403, 'SSO-REQUIRED', ssoSignInRedirectUrl(domain))
+        : refused(409, 'fresh_sign_in_required');
+    }
     if (!result.success) {
       if (result.error === 'DIFFERENT-OAUTH') failedSignIn.userId = result.targetUserId;
       const pending =

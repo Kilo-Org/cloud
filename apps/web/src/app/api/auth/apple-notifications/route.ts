@@ -1,8 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, user_auth_provider } from '@kilocode/db/schema';
-import { and, eq, inArray, lte } from 'drizzle-orm';
+import { kilocode_users, pending_auth_links, user_auth_provider } from '@kilocode/db/schema';
+import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
 import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
@@ -88,6 +88,20 @@ async function handleAppleEvent(
   if (type === 'consent-revoked' || type === 'account-delete' || type === 'account-deleted') {
     // Apple events appear with Unix timestamps in seconds or in milliseconds.
     const eventTime = new Date(event_time < 100_000_000_000 ? event_time * 1000 : event_time);
+    // A pending link for this Apple identity has no provider row yet, so the
+    // unlink below cannot reach it: without this delete it stays completable
+    // and re-attaches the identity Apple just revoked. Links created after
+    // the event (a fresh consent) are untouched.
+    await db
+      .delete(pending_auth_links)
+      .where(
+        and(
+          eq(pending_auth_links.provider, 'apple'),
+          eq(pending_auth_links.provider_account_id, sub),
+          isNull(pending_auth_links.consumed_at),
+          lte(pending_auth_links.created_at, eventTime.toISOString())
+        )
+      );
     const appleKey = and(
       eq(user_auth_provider.provider, 'apple'),
       eq(user_auth_provider.provider_account_id, sub),

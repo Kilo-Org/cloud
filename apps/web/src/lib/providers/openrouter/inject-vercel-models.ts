@@ -21,7 +21,11 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 
-type ProviderModelData = Array<{ provider: OpenRouterProvider; models: OpenRouterModel[] }>;
+export type ProviderModelData = Array<{
+  provider: OpenRouterProvider;
+  models: OpenRouterModel[];
+  trainingPolicySource?: 'provider' | 'endpoints';
+}>;
 
 function getUniqueModels(providerModelData: ProviderModelData) {
   const models = new Map<string, OpenRouterModel>();
@@ -377,7 +381,11 @@ export async function injectVercelModels({
           );
           continue;
         }
-        providerData = { provider: createVercelOnlyProvider(providerId), models: [] };
+        providerData = {
+          provider: createVercelOnlyProvider(providerId),
+          models: [],
+          trainingPolicySource: 'endpoints',
+        };
         vercelOnlyProviders.set(providerId, providerData);
       }
       addToVercelOnlyProvider(providerData, offering, endpoint);

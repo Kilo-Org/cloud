@@ -193,3 +193,10 @@ export const RoutingUsageMetadataSchema = z.object({
 });
 
 export type RoutingUsageMetadata = z.infer<typeof RoutingUsageMetadataSchema>;
+
+export const AnswerRoutingUsageSchema = RoutingUsageMetadataSchema.omit({
+  parent_session_id: true,
+});
+export type AnswerRoutingUsage = z.infer<typeof AnswerRoutingUsageSchema>;
+export const DecisionRoutingUsageSchema = AnswerRoutingUsageSchema.omit({ routing_outcome: true });
+export type DecisionRoutingUsage = z.infer<typeof DecisionRoutingUsageSchema>;

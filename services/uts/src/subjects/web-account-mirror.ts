@@ -418,14 +418,27 @@ export async function reconcileWebAccount(
   for (const row of wantedKeys.values()) refs.push(passkeyRef(row.credentialId));
   const f = credentialRemovalFences;
   const fences = await tx
-    .select({ version: f.sourceVersion, ref: f.targetRef, legacyClass: f.legacyClass })
+    .select({
+      version: f.sourceVersion,
+      ref: f.targetRef,
+      effectiveRef: f.effectiveRef,
+      legacyClass: f.legacyClass,
+    })
     .from(f)
     .where(eq(f.subject, subject));
   if (
     fences.some(
       fence =>
         BigInt(fence.version) > BigInt(version) ||
-        (fence.version === version && refs.some(ref => ref.equals(fence.ref)))
+        // A removal recorded under a legacy alias fences the canonical row it actually deleted
+        // too: a same-version snapshot presenting the canonical subject without the alias must
+        // not re-insert the removed method.
+        (fence.version === version &&
+          refs.some(
+            ref =>
+              ref.equals(fence.ref) ||
+              (fence.effectiveRef !== null && ref.equals(fence.effectiveRef))
+          ))
     )
   )
     return stale;
@@ -581,6 +594,27 @@ export async function reconcileWebAccount(
     )
       return conflict;
     await adoptMethods();
+    // A same-revision replay still carries WebAuthn counters the Web side advanced: apply the
+    // same monotonic update as the normal path, or clone detection loses the advance.
+    const replayKeys = keys.flatMap(row => {
+      const desired = wantedKeys.get(row.credentialId.toString('hex'));
+      return desired === undefined
+        ? []
+        : [{ id: row.id, name: desired.name, signCount: desired.signCount }];
+    });
+    if (replayKeys.length !== 0)
+      await tx.execute(sql`
+        UPDATE ${k} AS passkey
+        SET name = incoming.name,
+          sign_count = greatest(passkey.sign_count, incoming.sign_count)
+        FROM unnest(${sql.param(replayKeys.map(row => row.id))}::uuid[],
+          ${sql.param(replayKeys.map(row => row.name))}::text[],
+          ${sql.param(replayKeys.map(row => row.signCount))}::bigint[])
+          AS incoming (id, name, sign_count)
+        WHERE passkey.id = incoming.id
+          AND passkey.account_id = ${subject}
+          AND passkey.rp_id = ${rpId}
+      `);
     const feedEntries =
       account.status === 'active'
         ? replayFeedEntries.filter(entry => entry.kind !== 'blocked_account')

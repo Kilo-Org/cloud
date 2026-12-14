@@ -544,9 +544,13 @@ export async function handleRequest(
       }
       if (!deniedRecorded) {
         const shard = queryAuditShard(token.tokenId);
-        await plainRpcResult(auditShardStub(env, config, shard).record(shard, deniedEvent)).catch(
-          () => undefined
-        );
+        const fallback = await plainRpcResult(
+          auditShardStub(env, config, shard).record(shard, deniedEvent)
+        ).catch(() => undefined);
+        deniedRecorded = fallback?.ok === true;
+      }
+      if (!deniedRecorded) {
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
       }
       const body =
         authority.kind === 'forbidden'

@@ -64,6 +64,9 @@ const ALLOWANCES = {
   // Secret-CRUD confirmation page reads and starts, per writer: 60 a minute, apart from the
   // session passkey verify window the finish shares with generic step-up verifications.
   secret_crud_confirm: 60,
+  // Passkey step-up page reads, per writer: 60 a minute before the session read reaches the
+  // store, in a window of their own like the secret-CRUD confirmation page's.
+  passkey_step_up_page: 60,
 } as const;
 const windows = new Map<string, Window>();
 
@@ -91,7 +94,8 @@ export type AnonymousWrite =
   | 'secret_crud_lookup'
   | 'signup_card_read'
   | 'token_exchange'
-  | 'secret_crud_confirm';
+  | 'secret_crud_confirm'
+  | 'passkey_step_up_page';
 
 const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   passkey_sign_in_challenge: 'passkey',
@@ -118,6 +122,7 @@ const WINDOW_OF: Readonly<Record<AnonymousWrite, keyof typeof ALLOWANCES>> = {
   signup_card_read: 'signup_card_read',
   token_exchange: 'token_exchange',
   secret_crud_confirm: 'secret_crud_confirm',
+  passkey_step_up_page: 'passkey_step_up_page',
 };
 
 /** The token-exchange refusal window of one writer; a null address shares the `unknown` bucket. */

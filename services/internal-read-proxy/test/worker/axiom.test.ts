@@ -118,6 +118,44 @@ async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
 }
 
 describe('Axiom APL query route', () => {
+  it('redacts top-level sensitive columns including numeric cells while preserving counts', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [
+              { name: 'password', type: 'string' },
+              { name: 'session_id', type: 'long' },
+              { name: 'token_count', type: 'long' },
+              { name: 'message', type: 'string' },
+            ],
+            columns: [['opaque-value'], [987654], [42], ['hello']],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [['[secret]', '[secret]', 42, 'hello']],
+    });
+  });
+
+  it('rejects crafted unterminated block comments without rescanning', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
+    const started = performance.now();
+    const { result } = await postApl(
+      { ...BODY, apl: `['vercel'] /*${' /*'.repeat(4_000)}` },
+      fetchImpl
+    );
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(result.status).not.toBe('ok');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
   it('strips comments, queries allowed datasets, transposes and redacts cells, and audits the result', async () => {
     const apl = [
       '/* audit comment body */ vercel',

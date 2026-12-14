@@ -67,11 +67,15 @@ const realPasskeyManagementModule = jest.requireActual<typeof PasskeyManagementM
   '@/lib/auth/passkey-management'
 );
 
+// A five-segment base64url JWE spelling at least 100 chars long: the shape
+// `classifyAdmissionPayload` requires before the mocked verifier runs.
+const androidPlayIntegrityPayload = `${'a'.repeat(30)}.${'b'.repeat(30)}.${'c'.repeat(30)}.${'d'.repeat(30)}.${'e'.repeat(30)}`;
+
 const admission = {
   platform: 'android',
   kind: 'assertion',
   challenge: 'challenge',
-  payload: 'integrity-token',
+  payload: androidPlayIntegrityPayload,
 };
 
 const AUTHORIZE_URL = 'http://localhost:3000/api/auth/passkey/management/authorize';

@@ -1,9 +1,11 @@
 import { captureException } from '@sentry/nextjs';
+import { isScheduledAutoRoutingUsageBuildEnabled } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { withCronRunLock } from '@/lib/cron-run-lock';
-import { buildAutoRoutingUsageHours } from '@/lib/auto-routing-usage-hourly-rollup';
+import { buildScheduledAutoRoutingUsageHours } from '@/lib/auto-routing-usage-hourly-rollup';
 
 export const maxDuration = 300;
 
@@ -21,8 +23,16 @@ export async function GET(request: Request) {
     captureException(new Error(`auto-routing-usage-rollup could not read CRON_SECRET (${name})`));
     return Response.json({ error: 'Cron secret unavailable' }, { status: 500 });
   }
+  if (!isScheduledAutoRoutingUsageBuildEnabled()) {
+    logExceptInTest(JSON.stringify({ type: 'routing_usage_rollup_run', skipped: 'disabled' }));
+    return Response.json({ skipped: 'disabled' });
+  }
   const result = await withCronRunLock('routing-usage-rollup', RUN_LOCK_TTL_MS, () =>
-    buildAutoRoutingUsageHours({ db, now: new Date(), deadline: Date.now() + RUN_BUDGET_MS })
+    buildScheduledAutoRoutingUsageHours({
+      db,
+      now: new Date(),
+      deadline: Date.now() + RUN_BUDGET_MS,
+    })
   );
   if (result.locked) return Response.json({ skipped: 'locked' });
   const { built, failed, overBudget, remaining, withoutTaskCoverage } = result.value;
@@ -33,7 +43,7 @@ export async function GET(request: Request) {
       built: built.length,
       failed,
       overBudget,
-      remaining: remaining.length,
+      remaining,
       hoursWithoutTaskCoverage: withoutTaskCoverage.length,
     },
     { status: success ? 200 : 500 }

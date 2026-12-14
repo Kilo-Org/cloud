@@ -2,6 +2,7 @@ import { ACCESS_TOKEN_ALGORITHM } from '@kilocode/sts-contracts';
 import { base64url } from 'jose';
 import { z } from 'zod';
 import {
+  WaiterGate,
   abandoned,
   backoffMs,
   liveness,
@@ -187,6 +188,7 @@ export function createRevocationFeed(
   let copy: Copy | null = null;
   let attempt: Attempt | null = null;
   let failure: Failure | null = null;
+  const waiters = new WaiterGate();
   let nextAttemptId = 1;
 
   /**
@@ -305,6 +307,14 @@ export function createRevocationFeed(
   }
 
   async function read(scope: CallScope, requireFresh = false): Promise<FeedRead> {
+    try {
+      return await readLoop(scope, requireFresh);
+    } finally {
+      waiters.release(scope);
+    }
+  }
+
+  async function readLoop(scope: CallScope, requireFresh = false): Promise<FeedRead> {
     const initialCopy = copy;
     let waited = false;
     for (;;) {
@@ -321,6 +331,9 @@ export function createRevocationFeed(
 
       if (needsRefresh || headAge > FEED_WAIT_AFTER_MS) {
         if (attempt !== null) {
+          if (attempt.owner !== scope.id && !waiters.acquire(scope, attempt.deadlineAt, now)) {
+            return unavailable(now);
+          }
           waited = true;
           await sleep(scope, attempt.deadlineAt);
           continue;

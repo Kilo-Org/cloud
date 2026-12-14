@@ -17,6 +17,7 @@ import {
   ByokPrivateVertexModelFamilySchema,
 } from '@kilocode/db/schema-types';
 import {
+  PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
   setPrivateModelFlag,
   type PrivateModelRow,
   type PrivateProviderForm,
@@ -31,6 +32,7 @@ import {
 } from '@/lib/byok/private-provider-kind';
 import {
   AdvancedSection,
+  ApiKindCheckboxes,
   BooleanOverrideSelect,
   CodeTextarea,
   EffortMapEditor,
@@ -38,9 +40,11 @@ import {
   FieldHint,
   HeaderRowsEditor,
   OptionSelect,
+  OverrideSelect,
   REMOVE_FROM_BODY_PLACEHOLDER,
   ReasoningOptionsField,
 } from './fields';
+import { REASONING_FORMAT_OPTIONS } from './ProviderAdvancedSettings';
 
 const BEDROCK_ENDPOINT_OPTIONS = ByokPrivateBedrockEndpointSchema.options.map(value => ({
   value,
@@ -52,8 +56,7 @@ const VERTEX_FAMILY_OPTIONS = ByokPrivateVertexModelFamilySchema.options.map(val
   label: PRIVATE_PROVIDER_VERTEX_FAMILY_LABELS[value],
 }));
 
-/** An override that replaces the private provider's setting while its checkbox is on. */
-function ReplaceField({
+function RequestOverride({
   label,
   overridden,
   onToggle,
@@ -68,7 +71,7 @@ function ReplaceField({
     <div className="space-y-2">
       <label className="flex items-center gap-2 text-sm">
         <Checkbox checked={overridden} onCheckedChange={onToggle} />
-        Replace {label}
+        Customize {label}
       </label>
       {overridden ? <div className="pl-6">{children}</div> : null}
     </div>
@@ -91,83 +94,160 @@ function ModelOverrides({
   const visible = getModelFieldVisibility(row, form);
   const idPrefix = `private-model-${row.rowKey}`;
   const showCatalogMode = canChangeCatalogMode || row.serve_catalog_models !== null;
-  const catalogLabel = (on: boolean) => (on ? 'Kilo catalog ID only' : 'private-…/<model ID> only');
+  const catalogMode = row.serve_catalog_models ?? keyCatalogMode;
+  const catalogLabel = (on: boolean) => (on ? 'Kilo catalog ID' : 'Private model ID');
 
   return (
     <AdvancedSection
       label="Overrides"
-      setCount={countModelOverrides(row)}
-      description="Settings that replace the private provider's for this model."
+      setCount={countModelOverrides(row, form)}
+      description="This model follows the provider defaults unless you choose a different value."
     >
-      {showCatalogMode ? (
-        <div className="space-y-2 sm:w-1/2 sm:pr-2">
-          <Label htmlFor={`${idPrefix}-catalog`}>Served as</Label>
-          {canChangeCatalogMode ? (
-            <BooleanOverrideSelect
-              id={`${idPrefix}-catalog`}
-              value={row.serve_catalog_models}
-              inheritedValue={keyCatalogMode}
-              onLabel={catalogLabel(true)}
-              offLabel={catalogLabel(false)}
-              onChange={serve_catalog_models => onChange({ serve_catalog_models })}
-            />
-          ) : (
-            <p id={`${idPrefix}-catalog`} className="text-sm">
-              {catalogLabel(row.serve_catalog_models ?? keyCatalogMode)}
-              <span className="text-muted-foreground"> · set by an owner or admin</span>
-            </p>
-          )}
-        </div>
-      ) : null}
-      <ReplaceField
-        label="extra headers"
-        overridden={row.extra_headers !== null}
-        onToggle={overridden => onChange({ extra_headers: overridden ? [] : null })}
-      >
-        <HeaderRowsEditor
-          idPrefix={`${idPrefix}-header`}
-          rows={row.extra_headers ?? []}
-          names={visible.extraHeaderNames}
-          onChange={extra_headers => onChange({ extra_headers })}
-        />
-      </ReplaceField>
-      <ReplaceField
-        label="extra body fields"
-        overridden={row.extra_body !== null}
-        onToggle={overridden => onChange({ extra_body: overridden ? '' : null })}
-      >
-        <CodeTextarea
-          id={`${idPrefix}-extra-body`}
-          value={row.extra_body ?? ''}
-          placeholder={EXTRA_BODY_PLACEHOLDER}
-          rows={4}
-          onChange={extra_body => onChange({ extra_body })}
-        />
-      </ReplaceField>
-      <ReplaceField
-        label="fields removed from the body"
-        overridden={row.remove_from_body !== null}
-        onToggle={overridden => onChange({ remove_from_body: overridden ? '' : null })}
-      >
-        <CodeTextarea
-          id={`${idPrefix}-remove-from-body`}
-          value={row.remove_from_body ?? ''}
-          placeholder={REMOVE_FROM_BODY_PLACEHOLDER}
-          onChange={remove_from_body => onChange({ remove_from_body })}
-        />
-      </ReplaceField>
-      {visible.reasoningEffortMap ? (
-        <ReplaceField
-          label="reasoning effort map"
-          overridden={row.reasoning_effort_map !== null}
-          onToggle={overridden => onChange({ reasoning_effort_map: overridden ? [] : null })}
+      {form.type === 'standard' && (form.api_kinds.length > 1 || row.api_kinds !== null) ? (
+        <RequestOverride
+          label="supported APIs"
+          overridden={row.api_kinds !== null}
+          onToggle={enabled => onChange({ api_kinds: enabled ? form.api_kinds : null })}
         >
-          <EffortMapEditor
-            rows={row.reasoning_effort_map ?? []}
-            onChange={reasoning_effort_map => onChange({ reasoning_effort_map })}
+          <ApiKindCheckboxes
+            idPrefix={`${idPrefix}-api-kind`}
+            options={form.api_kinds}
+            value={visible.apiKinds ?? form.api_kinds}
+            onChange={api_kinds => onChange({ api_kinds })}
           />
-        </ReplaceField>
+        </RequestOverride>
       ) : null}
+      <div className="grid gap-4 sm:grid-cols-2">
+        {showCatalogMode ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-catalog`}>Served as</Label>
+            {canChangeCatalogMode ? (
+              <BooleanOverrideSelect
+                id={`${idPrefix}-catalog`}
+                value={row.serve_catalog_models}
+                inheritedValue={keyCatalogMode}
+                onLabel={catalogLabel(true)}
+                offLabel={catalogLabel(false)}
+                onChange={serve_catalog_models => onChange({ serve_catalog_models })}
+              />
+            ) : (
+              <p id={`${idPrefix}-catalog`} className="text-sm">
+                {catalogLabel(catalogMode)}
+                <span className="text-muted-foreground"> · set by an owner or admin</span>
+              </p>
+            )}
+            <FieldHint>
+              {catalogMode
+                ? 'Use the Kilo catalog ID. Model access rules apply.'
+                : 'Use private-…/ followed by the model ID.'}
+            </FieldHint>
+          </div>
+        ) : null}
+        {visible.reasoningFormat ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-format`}>Reasoning format</Label>
+            <OverrideSelect
+              id={`${idPrefix}-format`}
+              value={row.reasoning_format}
+              inheritedLabel={PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[form.reasoning_format]}
+              options={REASONING_FORMAT_OPTIONS}
+              onChange={reasoning_format => onChange({ reasoning_format })}
+            />
+            <FieldHint>How Chat Completions returns reasoning.</FieldHint>
+          </div>
+        ) : null}
+        {visible.maxCompletionTokens ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-token-field`}>Output token field</Label>
+            <BooleanOverrideSelect
+              id={`${idPrefix}-token-field`}
+              value={row.send_max_completion_tokens}
+              inheritedValue={form.send_max_completion_tokens}
+              onLabel="max_completion_tokens"
+              offLabel="max_tokens"
+              onChange={send_max_completion_tokens => onChange({ send_max_completion_tokens })}
+            />
+            <FieldHint>How Chat Completions sends the output limit.</FieldHint>
+          </div>
+        ) : null}
+        {visible.promptCacheKey ? (
+          <div className="space-y-2">
+            <Label htmlFor={`${idPrefix}-cache`}>Prompt cache key</Label>
+            <BooleanOverrideSelect
+              id={`${idPrefix}-cache`}
+              value={row.send_prompt_cache_key}
+              inheritedValue={form.send_prompt_cache_key}
+              onLabel="Send"
+              offLabel="Omit"
+              onChange={send_prompt_cache_key => onChange({ send_prompt_cache_key })}
+            />
+            <FieldHint>For Chat Completions and Responses.</FieldHint>
+          </div>
+        ) : null}
+      </div>
+      <div className="space-y-3">
+        <FieldHint>
+          Check a setting to copy the provider’s values. Clear the values to disable that setting
+          for this model, or uncheck to use the provider defaults again.
+        </FieldHint>
+        <RequestOverride
+          label="extra headers"
+          overridden={row.extra_headers !== null}
+          onToggle={overridden =>
+            onChange({ extra_headers: overridden ? form.extra_headers : null })
+          }
+        >
+          <HeaderRowsEditor
+            idPrefix={`${idPrefix}-header`}
+            rows={row.extra_headers ?? []}
+            onChange={extra_headers => onChange({ extra_headers })}
+          />
+        </RequestOverride>
+        <RequestOverride
+          label="extra body fields"
+          overridden={row.extra_body !== null}
+          onToggle={overridden => onChange({ extra_body: overridden ? form.extra_body : null })}
+        >
+          <CodeTextarea
+            id={`${idPrefix}-extra-body`}
+            label="Extra body fields (JSON)"
+            value={row.extra_body ?? ''}
+            placeholder={EXTRA_BODY_PLACEHOLDER}
+            rows={4}
+            onChange={extra_body => onChange({ extra_body })}
+          />
+        </RequestOverride>
+        <RequestOverride
+          label="body fields to remove"
+          overridden={row.remove_from_body !== null}
+          onToggle={overridden =>
+            onChange({ remove_from_body: overridden ? form.remove_from_body : null })
+          }
+        >
+          <CodeTextarea
+            id={`${idPrefix}-remove-from-body`}
+            label="Body fields to remove"
+            value={row.remove_from_body ?? ''}
+            placeholder={REMOVE_FROM_BODY_PLACEHOLDER}
+            onChange={remove_from_body => onChange({ remove_from_body })}
+          />
+          <FieldHint>One path per line. Use * to match any key or item.</FieldHint>
+        </RequestOverride>
+        {visible.reasoningEffortMap ? (
+          <RequestOverride
+            label="reasoning effort map"
+            overridden={row.reasoning_effort_map !== null}
+            onToggle={overridden =>
+              onChange({ reasoning_effort_map: overridden ? form.reasoning_effort_map : null })
+            }
+          >
+            <EffortMapEditor
+              rows={row.reasoning_effort_map ?? []}
+              onChange={reasoning_effort_map => onChange({ reasoning_effort_map })}
+            />
+          </RequestOverride>
+        ) : null}
+      </div>
     </AdvancedSection>
   );
 }
@@ -213,7 +293,11 @@ export function ModelEditorDialog({
                 id={`${idPrefix}-id`}
                 value={row.id}
                 onChange={e => update({ id: e.target.value })}
-                placeholder={keyCatalogMode ? 'anthropic/claude-sonnet-4.5' : 'my-model'}
+                placeholder={
+                  (row.serve_catalog_models ?? keyCatalogMode)
+                    ? 'anthropic/claude-sonnet-4.5'
+                    : 'my-model'
+                }
                 className="font-mono text-xs"
                 autoFocus={isNew}
               />
@@ -327,7 +411,7 @@ export function ModelEditorDialog({
           <Button variant="outline" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={save} disabled={row.id.trim() === ''}>
+          <Button onClick={save} disabled={row.id.trim() === '' || visible.apiKinds?.length === 0}>
             {isNew ? 'Add model' : 'Done'}
           </Button>
         </DialogFooter>

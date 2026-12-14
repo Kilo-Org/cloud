@@ -11,7 +11,10 @@ import {
   legacyOAuthAttemptOptions,
   withLegacyBrowserAttempt,
 } from '@/lib/auth/legacy-browser-attempt';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  getBrowserSessionStateWithAuthority,
+} from '@kilocode/web-shared/lib/user/server';
 import {
   browserProblemResponse,
   browserSessionResponse,
@@ -103,10 +106,16 @@ async function replacingStaleUtsSession(
   if (setup === null) {
     return signInNotConfirmedResponse();
   }
-  const state = await getBrowserSessionState();
+  const { state, authorityRead } = await getBrowserSessionStateWithAuthority();
   if (state.status === 'signed_in' || state.status === 'signed_out') return response;
 
   const audit = authAuditRequestFromHeaders(request.headers, request.nextUrl.pathname);
+  // Attribute the sign-out to the account the scoped authority names, when
+  // the read selected one: a subject-less row is dropped by the audit sink.
+  const subject =
+    authorityRead !== undefined && 'authority' in authorityRead
+      ? authorityRead.authority.user_id
+      : null;
   let failureReason = 'session_check_unavailable';
   let retryAfterSeconds = state.status === 'unavailable' ? state.retryAfterSeconds : null;
   if (state.status !== 'unavailable') {
@@ -120,6 +129,7 @@ async function replacingStaleUtsSession(
           action: 'auth.sign_out',
           outcome: 'success',
           method: 'uts',
+          userId: subject,
         });
       }
       const headers = new Headers(response.headers);
@@ -137,6 +147,7 @@ async function replacingStaleUtsSession(
     action: 'auth.sign_out',
     outcome: 'failure',
     method: 'uts',
+    userId: subject,
     failureReason,
   });
   if (response.headers.has('location')) {

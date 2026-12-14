@@ -2,6 +2,7 @@ import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from '
 import {
   decodeBase64Url,
   encodeBase64Url,
+  FEED_READS_LIST_MAX_LENGTH,
   feedKid,
   feedListHash,
   FeedReaderBootstrapSchema,
@@ -271,6 +272,23 @@ describe('list', () => {
     expect(await list(reads.binding, 'not-a-hash')).toEqual({ status: 'not_found' });
     const broken = feedReads([], [async () => failing(), okList]);
     expect(await list(broken.binding, 'B'.repeat(43))).toEqual({ status: 'unavailable' });
+  });
+
+  it('rejects an over-limit list answer as invalid instead of encoding and hashing it', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const oversized = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH + 1);
+      const tooLarge = async () => ({ status: 'ok', list: oversized });
+      const reads = feedReads([], [tooLarge, tooLarge]);
+      expect(await list(reads.binding, listHash)).toEqual({ status: 'unavailable' });
+      expect(reads.calls).toEqual(['list 0', 'list 1']);
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('uts_feed.list.invalid_answer')
+      );
+      expect(errorSpy).not.toHaveBeenCalledWith(expect.stringContaining('hash_mismatch'));
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('reads a skipped object before it answers not_found, since the list it holds can differ', async () => {

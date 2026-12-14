@@ -12,9 +12,11 @@ import {
   hasTaskFilters,
   taskRowSource,
 } from '@/lib/auto-routing-analytics/task-row-source';
+import { usageSelectionSql } from '@/lib/auto-routing-analytics/usage-selection';
 import {
   dimensionColumn,
   groupedUsageSql,
+  measureSumsSql,
   metricSql,
   type UsageSource,
 } from '@/lib/usage-analytics/query';
@@ -28,14 +30,108 @@ import {
 import {
   AutoRoutingBreakdownInputSchema,
   AutoRoutingBreakdownOutputSchema,
+  AutoRoutingSummaryOutputSchema,
   AutoRoutingTableInputSchema,
   AutoRoutingTableOutputSchema,
   AutoRoutingTimeseriesInputSchema,
   AutoRoutingTimeseriesOutputSchema,
+  USAGE_SELECTIONS,
   type AutoRoutingBreakdownDimension,
   type AutoRoutingDimension,
   type AutoRoutingFilters,
+  type AutoRoutingSummaryOutput,
+  type UsageSelection,
+  type UsageSelectionBucket,
+  type UsageSelectionUserBucket,
 } from '@/routers/auto-routing-analytics-schemas';
+import {
+  UsageAnalyticsFiltersSchema,
+  type UsageAnalyticsFilters,
+} from '@/routers/usage-analytics-schemas';
+
+function ratioSafe(numerator: number, denominator: number): number {
+  return denominator === 0 ? 0 : numerator / denominator;
+}
+
+function selectionBucket(row: Record<string, unknown> | undefined): UsageSelectionBucket {
+  const costMicrodollars = toSafeNumber(row?.cost);
+  const requestCount = toSafeNumber(row?.request_count);
+  const errorCount = toSafeNumber(row?.error_count);
+  return {
+    requestCount,
+    costMicrodollars,
+    errorCount,
+    costPerRequest: ratioSafe(costMicrodollars, requestCount),
+    requestsWithoutErrors: Math.max(requestCount - errorCount, 0),
+  };
+}
+
+function selectionUserBucket(row: Record<string, unknown> | undefined): UsageSelectionUserBucket {
+  return { ...selectionBucket(row), distinctUsers: toSafeNumber(row?.distinct_users) };
+}
+
+function isUsageSelection(value: unknown): value is UsageSelection {
+  return (USAGE_SELECTIONS as readonly unknown[]).includes(value);
+}
+
+/**
+ * The summary of the rows of the summary statement: the totals row and one row
+ * per selection with usage. Zeros for a missing row.
+ */
+function summaryFromRows(
+  rows: Record<string, unknown>[],
+  filters: UsageAnalyticsFilters
+): AutoRoutingSummaryOutput {
+  const row = rows.find(r => r.is_total === true);
+  const bySelection = new Map<UsageSelection, Record<string, unknown>>();
+  for (const r of rows) {
+    if (r !== row && isUsageSelection(r.selection)) bySelection.set(r.selection, r);
+  }
+
+  const costMicrodollars = toSafeNumber(row?.cost);
+  const requestCount = toSafeNumber(row?.request_count);
+  const inputTokens = toSafeNumber(row?.input_tokens);
+  const outputTokens = toSafeNumber(row?.output_tokens);
+  const cacheWriteTokens = toSafeNumber(row?.cache_write_tokens);
+  const cacheHitTokens = toSafeNumber(row?.cache_hit_tokens);
+  const errorCount = toSafeNumber(row?.error_count);
+  const totalLatencyMs = toSafeNumber(row?.latency_ms_sum);
+  const latencyCount = toSafeNumber(row?.latency_count);
+  const totalGenerationTimeMs = toSafeNumber(row?.generation_time_ms_sum);
+  const generationTimeCount = toSafeNumber(row?.generation_time_count);
+  const totalTokens = inputTokens + outputTokens;
+
+  return {
+    costMicrodollars,
+    requestCount,
+    inputTokens,
+    outputTokens,
+    cacheWriteTokens,
+    cacheHitTokens,
+    errorCount,
+    cancelledCount: toSafeNumber(row?.cancelled_count),
+    totalLatencyMs,
+    totalGenerationTimeMs,
+    latencyCount,
+    generationTimeCount,
+    totalTokens,
+    distinctUsers: toSafeNumber(row?.distinct_users),
+    errorRate: ratioSafe(errorCount, requestCount),
+    avgLatencyMs: ratioSafe(totalLatencyMs, latencyCount),
+    avgGenerationTimeMs: ratioSafe(totalGenerationTimeMs, generationTimeCount),
+    costPerRequest: ratioSafe(costMicrodollars, requestCount),
+    tokensPerRequest: ratioSafe(totalTokens, requestCount),
+    cacheHitRatio: ratioSafe(cacheHitTokens, inputTokens + cacheHitTokens),
+    outputInputRatio: ratioSafe(outputTokens, inputTokens),
+    effectiveGranularity: filters.granularity,
+    usageSelection: {
+      auto: selectionUserBucket(bySelection.get('auto')),
+      manual: selectionUserBucket(bySelection.get('manual')),
+      unknown: selectionUserBucket(bySelection.get('unknown')),
+      classifier: selectionBucket(bySelection.get('classifier')),
+    },
+  };
+}
 
 /**
  * Reads usage with task labels, narrowed by the task filters. Labels are
@@ -97,12 +193,53 @@ async function taskLabelsAvailability(
 
 /**
  * Auto routing analytics: Usage Analytics reads that can also group and filter
- * by the task and subtask labels of Auto routing. They take the same filters,
- * plus task and subtask filters, and are authorized the same way as
- * `usageAnalytics`. They return its shapes, plus `taskLabelsAvailableSince` when a read uses a
- * task or subtask dimension or filter and the lookup succeeds.
+ * by the task and subtask labels of Auto routing. They take the same filters
+ * and are authorized the same way as `usageAnalytics`. `getTimeseries`,
+ * `getBreakdown` and `getTable` also take task and subtask filters, and return
+ * its shapes plus `taskLabelsAvailableSince` when a read uses a task or subtask
+ * dimension or filter and the lookup succeeds. `getSummary` takes Usage filters
+ * only and does not return `taskLabelsAvailableSince`.
  */
 export const autoRoutingAnalyticsRouter = createTRPCRouter({
+  /**
+   * The Usage summary's totals, split by the Auto alias recorded
+   * (`USAGE_SELECTION_DESCRIPTION`). One statement returns the totals and one
+   * row per selection. Each bucket carries cost, requests and errors, which add
+   * up to the totals, and figures derived from them (`costPerRequest`,
+   * `requestsWithoutErrors`). The Auto, manual and unknown buckets also carry
+   * their distinct users, which do not add up to the total: a user active in
+   * more than one bucket counts in each. Tokens and latency are totals only.
+   * FIM and Edit requests are included and count as manual unless an
+   * Auto alias was saved. Custom-pool usage stays unknown until custom pools
+   * are reported separately.
+   */
+  getSummary: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .input(UsageAnalyticsFiltersSchema)
+    .output(AutoRoutingSummaryOutputSchema)
+    .query(async ({ input, ctx }): Promise<AutoRoutingSummaryOutput> => {
+      const route = 'autoRoutingAnalytics.getSummary';
+      const plan = await authorizeAndPlan(ctx, input, route);
+      if (!plan) return summaryFromRows([], input);
+
+      const rows = await queryTaskUsage(
+        { ctx, filters: input, plan, route, queryLabel: 'summary' },
+        // Distinct users are counted per grouping set over the whole period, so
+        // a user active in several selections counts once in each of them and
+        // once in the totals.
+        source => sql`
+          SELECT
+            GROUPING(u.selection) = 1 AS is_total,
+            u.selection,
+            ${measureSumsSql(input.costSource)},
+            COUNT(DISTINCT u.user_numeric_id) AS distinct_users
+          FROM (SELECT u.*, ${usageSelectionSql()} AS selection FROM ${source.from}) u
+          GROUP BY GROUPING SETS ((u.selection), ())
+        `
+      );
+      return summaryFromRows(rows, input);
+    }),
+
   getTimeseries: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(AutoRoutingTimeseriesInputSchema)

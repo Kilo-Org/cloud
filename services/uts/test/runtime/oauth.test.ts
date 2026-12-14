@@ -39,6 +39,7 @@ import {
   REFUSAL_AUDIT_INTERVAL_MS,
   type TokenRefusal,
   type TokenRefusals,
+  tokenErrorKeepsRefusalSlot,
 } from '../../src/oauth/refusals';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { completeMint } from '../../src/oauth/token-endpoint';
@@ -2335,6 +2336,49 @@ describe('token endpoint: refused grants', () => {
     } finally {
       errors.mockRestore();
     }
+  });
+
+  it('writes a denied row per client in one minute, so no client suppresses another', async () => {
+    const recorder = refusalRecorder();
+    const grants = fakeGrants({
+      exchangeCode: async () => ({ outcome: 'invalid_grant', feedEntries: [] }),
+    });
+    const otherClient = 'https://other.example.com/oauth/metadata.json';
+    for (const clientId of [THIRD_PARTY, otherClient, THIRD_PARTY]) {
+      const refused = await call(
+        formRequest('/token', {
+          grant_type: 'authorization_code',
+          code: randomCredential(),
+          redirect_uri: 'https://client.example.com/callback',
+          client_id: clientId,
+          code_verifier: VERIFIER,
+        }),
+        oauthDeps(grants.access, { refusals: recorder.refusals })
+      );
+      expect(refused.status).toBe(400);
+    }
+    await recorder.settled();
+    // One row for each client; the first client's repeat in the same minute adds none.
+    expect(recorder.rows.map(row => row.refusal.clientId)).toEqual([THIRD_PARTY, otherClient]);
+  });
+
+  it('keeps the refusal slot for DB-backed 4xx answers, not for polling or success', () => {
+    for (const error of [
+      'invalid_grant',
+      'invalid_client',
+      'access_denied',
+      'invalid_scope',
+      'invalid_target',
+      'invalid_dpop_proof',
+      'invalid_request',
+    ]) {
+      expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(true);
+    }
+    for (const error of ['authorization_pending', 'slow_down', 'temporarily_unavailable']) {
+      expect(tokenErrorKeepsRefusalSlot(400, error)).toBe(false);
+    }
+    expect(tokenErrorKeepsRefusalSlot(200, undefined)).toBe(false);
+    expect(tokenErrorKeepsRefusalSlot(503, 'temporarily_unavailable')).toBe(false);
   });
 
   it('audits a grant-limit refusal without changing the access-denied response', async () => {

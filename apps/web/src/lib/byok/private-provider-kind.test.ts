@@ -18,16 +18,12 @@ import {
   countModelOverrides,
   credentialsTypeForType,
   formatTokenCount,
-  getClientApiKinds,
-  getExtraHeaderNames,
-  getModelApiKinds,
   getModelFieldVisibility,
   getProviderFieldVisibility,
   hasVertexMistralInGlobalLocation,
   sendsPromptCacheKeyOver,
   suggestBedrockEndpoint,
   suggestVertexFamily,
-  withApiKinds,
 } from './private-provider-kind';
 
 const MODEL = { id: 'm', internal_id: 'm', context_length: 1000, max_completion_tokens: 100 };
@@ -64,7 +60,7 @@ describe('PRIVATE_PROVIDER_TYPE_SPECS', () => {
   test('labels each type', () => {
     expect(
       ByokPrivateProviderTypeSchema.options.map(type => PRIVATE_PROVIDER_TYPE_SPECS[type].label)
-    ).toEqual(['OpenAI- or Anthropic-compatible API', 'Amazon Bedrock', 'Google Vertex AI']);
+    ).toEqual(['Standard (OpenAI, Anthropic, Gemini)', 'Amazon Bedrock', 'Google Vertex AI']);
   });
 });
 
@@ -74,42 +70,6 @@ describe('credentialsTypeForType', () => {
     expect(credentialsTypeForType('standard', 'aws_bedrock')).toBe('api_key');
     expect(credentialsTypeForType('vertex', 'x-api-key')).toBe('service_account');
     expect(credentialsTypeForType('bedrock', 'api_key')).toBe('api_key');
-  });
-});
-
-describe('withApiKinds', () => {
-  test('keeps the client API one of the supported APIs', () => {
-    const form = formOf('standard', {
-      api_kinds: ['chat_completions', 'responses'],
-      client_api: 'responses',
-    });
-
-    expect(withApiKinds(form, ['chat_completions']).client_api).toBe('chat_completions');
-    expect(withApiKinds(form, ['responses', 'chat_completions']).client_api).toBe('responses');
-  });
-
-  test('never picks Gemini generateContent as the client API', () => {
-    const form = formOf('standard', {
-      api_kinds: ['generate_content', 'messages'],
-      client_api: 'messages',
-    });
-
-    const withGenerateContent = withApiKinds(form, ['generate_content', 'chat_completions']);
-    expect(withGenerateContent.api_kinds).toEqual(['generate_content', 'chat_completions']);
-    expect(withGenerateContent.client_api).toBe('chat_completions');
-    expect(withApiKinds(form, ['messages', 'generate_content']).client_api).toBe('messages');
-    // Nothing a client can call: the client API stays as it was.
-    expect(withApiKinds(form, ['generate_content']).client_api).toBe('messages');
-  });
-});
-
-describe('getClientApiKinds', () => {
-  test('leaves out Gemini generateContent', () => {
-    expect(
-      getClientApiKinds(['chat_completions', 'generate_content', 'messages', 'responses'])
-    ).toEqual(['chat_completions', 'messages', 'responses']);
-    expect(getClientApiKinds(['generate_content'])).toEqual([]);
-    expect(getClientApiKinds([])).toEqual([]);
   });
 });
 
@@ -156,7 +116,6 @@ describe('getProviderFieldVisibility', () => {
     const visibility = (change: Partial<PrivateProviderForm>) => {
       const visible = getProviderFieldVisibility(formOf('standard', change));
       return {
-        clientApi: visible.clientApi,
         reasoningFormat: visible.reasoningFormat,
         promptCacheKey: visible.promptCacheKey,
         maxCompletionTokens: visible.maxCompletionTokens,
@@ -164,58 +123,20 @@ describe('getProviderFieldVisibility', () => {
     };
 
     expect(visibility({ api_kinds: ['chat_completions'] })).toEqual({
-      clientApi: false,
       reasoningFormat: true,
       promptCacheKey: true,
       maxCompletionTokens: true,
     });
-    expect(visibility({ api_kinds: ['responses', 'messages'], client_api: 'responses' })).toEqual({
-      clientApi: true,
+    expect(visibility({ api_kinds: ['responses', 'messages'] })).toEqual({
       reasoningFormat: false,
       promptCacheKey: true,
       maxCompletionTokens: false,
     });
-    expect(visibility({ api_kinds: ['messages'], client_api: 'messages' })).toEqual({
-      clientApi: false,
+    expect(visibility({ api_kinds: ['messages'] })).toEqual({
       reasoningFormat: false,
       promptCacheKey: false,
       maxCompletionTokens: false,
     });
-  });
-
-  test('lets the user choose a client API only among the APIs clients call', () => {
-    const visibility = (api_kinds: PrivateProviderForm['api_kinds']) => {
-      const visible = getProviderFieldVisibility(formOf('standard', { api_kinds }));
-      return {
-        clientApi: visible.clientApi,
-        reasoningFormat: visible.reasoningFormat,
-        promptCacheKey: visible.promptCacheKey,
-        maxCompletionTokens: visible.maxCompletionTokens,
-      };
-    };
-
-    expect(visibility(['chat_completions', 'generate_content'])).toEqual({
-      clientApi: false,
-      reasoningFormat: true,
-      promptCacheKey: true,
-      maxCompletionTokens: true,
-    });
-    expect(visibility(['messages', 'generate_content'])).toMatchObject({
-      clientApi: false,
-      promptCacheKey: false,
-    });
-    expect(visibility(['chat_completions', 'responses', 'generate_content']).clientApi).toBe(true);
-  });
-
-  test('offers the OpenAI extra headers to the OpenAI APIs only', () => {
-    expect(getExtraHeaderNames('standard', ['generate_content'])).not.toContain('openai-beta');
-    expect(getExtraHeaderNames('standard', ['messages', 'generate_content'])).not.toContain(
-      'openai-beta'
-    );
-    expect(getExtraHeaderNames('standard', ['chat_completions', 'generate_content'])).toContain(
-      'openai-beta'
-    );
-    expect(getExtraHeaderNames('standard', ['responses'])).toContain('openai-beta');
   });
 
   test('offers a credentials type choice only where there is one', () => {
@@ -229,29 +150,6 @@ describe('getProviderFieldVisibility', () => {
       'aws_bedrock',
       'api_key',
     ]);
-  });
-
-  test('names the extra headers that mean something to the models', () => {
-    const anthropic = getProviderFieldVisibility(
-      formOf('standard', { api_kinds: ['messages'], client_api: 'messages' })
-    ).extraHeaderNames;
-    const bedrock = getProviderFieldVisibility(
-      formOf('bedrock', {
-        models: [toPrivateModelRow({ ...MODEL, endpoint: 'runtime-anthropic' })],
-      })
-    ).extraHeaderNames;
-    const vertex = getProviderFieldVisibility(
-      formOf('vertex', { models: [toPrivateModelRow({ ...MODEL, family: 'claude' })] })
-    ).extraHeaderNames;
-
-    expect(anthropic).toContain('anthropic-beta');
-    expect(anthropic).not.toContain('openai-beta');
-    // A standard provider may be a Google Cloud API; Bedrock is not.
-    expect(anthropic).toContain('x-goog-user-project');
-    expect(bedrock).toContain('anthropic-beta');
-    expect(bedrock).not.toContain('x-goog-user-project');
-    expect(vertex).toEqual(expect.arrayContaining(['anthropic-beta', 'x-goog-user-project']));
-    expect(vertex).not.toContain('openai-beta');
   });
 });
 
@@ -267,7 +165,6 @@ describe('importing models', () => {
     const azureLike = formOf('standard', {
       base_url: 'https://acme.openai.azure.com/openai/v1?api-version=preview',
       api_kinds: ['responses', 'chat_completions'],
-      client_api: 'responses',
     });
     const forms = [
       ...ByokPrivateProviderTypeSchema.options.map(type => formOf(type)),
@@ -306,23 +203,6 @@ describe('model defaults', () => {
     expect(suggestVertexFamily('mistral-medium-3')).toBe('mistral');
     expect(suggestVertexFamily('codestral-2')).toBe('mistral');
     expect(suggestVertexFamily('zai-org/glm-5-maas')).toBe('other');
-  });
-
-  test('serves a model over the API of its type, endpoint or family', () => {
-    const row = (change: object) => ({ ...toPrivateModelRow(MODEL), ...change });
-
-    expect(
-      getModelApiKinds(row({}), formOf('standard', { api_kinds: ['messages', 'responses'] }))
-    ).toEqual(['messages', 'responses']);
-    expect(getModelApiKinds(row({ endpoint: 'mantle-openai' }), formOf('bedrock'))).toEqual([
-      'responses',
-    ]);
-    expect(getModelApiKinds(row({ internal_id: 'anthropic.claude' }), formOf('bedrock'))).toEqual([
-      'messages',
-    ]);
-    expect(getModelApiKinds(row({ family: 'other-responses' }), formOf('vertex'))).toEqual([
-      'responses',
-    ]);
   });
 
   test('flags Mistral models in the global Vertex AI location', () => {
@@ -371,13 +251,31 @@ describe('getModelFieldVisibility', () => {
 });
 
 describe('counting settings', () => {
+  test('counts only overrides that can be saved for the current provider and APIs', () => {
+    const row = toPrivateModelRow({
+      ...MODEL,
+      api_kinds: ['responses', 'chat_completions'],
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: true,
+      reasoning_format: 'reasoning',
+      extra_headers: {},
+    });
+    expect(
+      countModelOverrides(row, formOf('standard', { api_kinds: ['chat_completions', 'responses'] }))
+    ).toBe(5);
+    expect(countModelOverrides(row, formOf('standard', { api_kinds: ['responses'] }))).toBe(3);
+    expect(
+      countModelOverrides(row, formOf('standard', { api_kinds: ['chat_completions', 'messages'] }))
+    ).toBe(5);
+    expect(countModelOverrides(row, formOf('vertex'))).toBe(1);
+  });
+
   test('counts the advanced provider settings that apply and differ from their defaults', () => {
     expect(countAdvancedProviderSettings(formOf('standard'))).toBe(0);
     expect(
       countAdvancedProviderSettings(
         formOf('standard', {
           api_kinds: ['chat_completions', 'responses'],
-          client_api: 'responses',
           reasoning_format: 'reasoning',
           send_prompt_cache_key: true,
           send_max_completion_tokens: true,
@@ -385,23 +283,20 @@ describe('counting settings', () => {
           extra_body: '{}',
         })
       )
-    ).toBe(6);
+    ).toBe(5);
     expect(
       countAdvancedProviderSettings(
         formOf('standard', {
           api_kinds: ['messages'],
-          client_api: 'messages',
           reasoning_format: 'reasoning',
           send_max_completion_tokens: true,
         })
       )
     ).toBe(0);
-    // The client API is no choice when only one API is one clients call.
     expect(
       countAdvancedProviderSettings(
         formOf('standard', {
           api_kinds: ['messages', 'generate_content'],
-          client_api: 'messages',
         })
       )
     ).toBe(0);

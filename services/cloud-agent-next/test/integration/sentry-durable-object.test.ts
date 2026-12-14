@@ -402,6 +402,17 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
     });
   });
 
+  it('sends a failure while background work from the same call is still running', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_background');
+    await expect(async () => await stub.failWithBackgroundWork()).rejects.toThrow(
+      'private-background-work-failure'
+    );
+    // The SDK flushes only after the waitUntil work settles, unless its flush timeout ends first.
+    await captured(1);
+    expect(events[0]?.exception?.values?.[0]?.type).toBe('TypeError');
+    await stub.releaseBackgroundWork();
+  });
+
   it.each([
     'UNAUTHORIZED',
     'FORBIDDEN',

@@ -226,8 +226,10 @@ async function readCard(request: Request, methods: SignInMethods): Promise<Respo
       appSignInHref(methods.config.environment)
     );
   }
-  if (pending === null)
-    return expiredPageWithCleared(request, id.data, appSignInHref(methods.config.environment));
+  // A read that matched no pending row ends nothing: clearing the binder cookie could kill
+  // an unrelated in-progress sign-up, and a stale binder expires by Max-Age on its own. Only
+  // a matched terminal outcome (the create POST below) ends the cookie.
+  if (pending === null) return expiredPage(appSignInHref(methods.config.environment));
   return cardPage(pending, methods, { notice: null });
 }
 

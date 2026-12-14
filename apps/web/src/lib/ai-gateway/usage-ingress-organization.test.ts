@@ -3,7 +3,23 @@ import type { User } from '@kilocode/db/schema';
 import type { MicrodollarUsageContext } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { LlmUsageQueueMessage } from '@kilocode/usage-contracts';
 
-jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {}, readDb: {} }));
+jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
+  db: {
+    query: {
+      kilocode_users: {
+        findFirst: jest.fn(async () => ({
+          id: 'oauth/synthetic',
+          api_token_pepper: null,
+          blocked_at: null,
+          blocked_reason: null,
+          is_admin: false,
+          is_super_admin: false,
+        })),
+      },
+    },
+  },
+  readDb: {},
+}));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({
   findUserById: jest.fn(),
 }));
@@ -31,6 +47,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   USAGE_INGEST_URL: 'https://synthetic.invalid/usage',
 }));
 
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import jwt from 'jsonwebtoken';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -112,6 +129,7 @@ beforeEach(() => {
   });
   jest.clearAllMocks();
   jest.mocked(findUserById).mockResolvedValue(user);
+  jest.mocked(db.query.kilocode_users.findFirst).mockResolvedValue(user);
   jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
   send.mockClear();
   provider.mockClear();
@@ -257,7 +275,9 @@ test('invalid credentials retain precedence over malformed organization context'
 });
 
 test('blocked accounts retain precedence over malformed organization context', async () => {
-  jest.mocked(findUserById).mockResolvedValue({ ...user, blocked_reason: 'synthetic-block' });
+  const blocked = { ...user, blocked_reason: 'synthetic-block' };
+  jest.mocked(findUserById).mockResolvedValue(blocked);
+  jest.mocked(db.query.kilocode_users.findFirst).mockResolvedValue(blocked);
   const result = await authenticateThenPublish('');
   expect(result.auth.authFailedResponse?.status).toBe(403);
   expect(provider).not.toHaveBeenCalled();
@@ -324,7 +344,9 @@ test('unrelated nonempty malformed organization context retains baseline anonymo
 });
 
 test('a refused request is rejected during admission', async () => {
-  jest.mocked(findUserById).mockResolvedValue({ ...user, blocked_reason: 'synthetic-block' });
+  const blocked = { ...user, blocked_reason: 'synthetic-block' };
+  jest.mocked(findUserById).mockResolvedValue(blocked);
+  jest.mocked(db.query.kilocode_users.findFirst).mockResolvedValue(blocked);
   const result = await authenticateThenPublish('', undefined, true, true);
   expect(result.auth.authFailedResponse?.status).toBe(403);
   expect(result.auth.authorizationRefused).toBe(true);

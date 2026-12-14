@@ -87,12 +87,45 @@ describe('sql-sanitize catalog backing-function denylist', () => {
       'SELECT current_schema()',
       'SELECT inet_server_addr(), inet_server_port()',
       'SELECT inet_client_addr(), inet_client_port()',
+      "SELECT nextval('seq')",
+      "SELECT setval('seq', 1)",
+      "SELECT currval('seq')",
+      'SELECT lastval()',
+      'SELECT system_user',
+      "SELECT has_table_privilege('t', 'select')",
+      "SELECT has_column_privilege('t', 'c', 'select')",
+      "SELECT to_regclass('t')",
+      "SELECT to_regrole('r')",
+      'SELECT obj_description(1)',
+      'SELECT col_description(1, 1)',
+      "SELECT shobj_description(1234, 'pg_database')",
+      'SELECT row_security_active()',
       'SELECT current_user',
       'SELECT session_user',
       'SELECT current_schema',
       'SELECT current_schema()',
       'SELECT user',
       'SELECT user FROM t',
+    ]) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('rejects reg* type casts and format_type catalog routines', () => {
+    for (const sql of [
+      "SELECT 'audit_secrets'::regclass",
+      'SELECT (10::oid::regrole)::text',
+      'SELECT 1::regnamespace',
+      'SELECT 1::regtype',
+      'SELECT 1::regproc',
+      'SELECT 1::regprocedure',
+      'SELECT 1::regoper',
+      'SELECT 1::regoperator',
+      'SELECT 1::regcollation',
+      'SELECT 1::regconfig',
+      'SELECT 1::regdictionary',
+      'SELECT format_type(23, -1)',
+      'SELECT format_type_be(23, -1)',
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
     }

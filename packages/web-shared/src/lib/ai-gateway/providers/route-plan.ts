@@ -342,8 +342,8 @@ export function isKeyPlanStep(step: RoutePlanStep): step is KeyPlanStep {
  *
  * - The keys come in the owner's route order, each with its decision.
  * - A "Sign in with ChatGPT" connection takes precedence over every key for an eligible OpenAI
- *   responses request, matching Claude linked billing. The request's `provider.ignore` does not
- *   move it.
+ *   Responses request. For other gateway APIs the same step checks whether using Kilo credits
+ *   requires fallback permission. The request's `provider.ignore` does not move it.
  * - A key the request ignores serves after every other key.
  * - BYOK requests are never billed to Kilo, so when no key serves a catalog id that a catalog-mode
  *   key serves over another API kind, the request fails with the unsupported-API error.

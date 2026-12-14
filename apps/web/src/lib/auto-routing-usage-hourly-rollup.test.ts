@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { eq, gte, sql, type SQL } from 'drizzle-orm';
 import {
   api_kind,
   auto_model,
@@ -26,7 +26,14 @@ import {
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { demoOrganizationSettings } from '@/lib/organizations/sales-demo-settings';
 import {
+  AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION,
+  AUTO_ROUTING_USAGE_BUILD_VERSION,
+  AUTO_ROUTING_USAGE_CAPTURE_START,
+  MAX_BACKFILL_DAYS,
+  MAX_SCHEDULED_HOURS,
+  SCHEDULED_HISTORY_HOURS,
   buildAutoRoutingUsageHours,
+  buildScheduledAutoRoutingUsageHours,
   rebuildAutoRoutingUsageHour,
 } from '@/lib/auto-routing-usage-hourly-rollup';
 import { getAutoRoutingUsageCoverage } from '@/lib/usage-analytics/coverage';
@@ -824,6 +831,226 @@ test('certifies an empty routing subset without discarding general manual usage'
   ]);
 });
 
+const autoAnswerTotals = async (hour: string) =>
+  (
+    await db.execute(sql`
+      SELECT sum(auto_answer_count)::int AS answers,
+        sum(auto_answer_cost_microdollars)::int AS answer_cost,
+        sum(request_count)::int AS requests, sum(cost_microdollars)::int AS billed
+      FROM auto_routing_usage_hourly WHERE hour = ${hour}
+    `)
+  ).rows[0];
+
+// Written independently of the writer: confirmed built-in or Org Auto, billed to the caller
+// at a positive cost, and with output unless the call succeeded.
+const eligibleSourceTotals = async (hour: string) =>
+  (
+    await db.execute(sql`
+      SELECT count(*)::int AS answers, COALESCE(sum(mu.cost), 0)::int AS answer_cost
+      FROM microdollar_usage mu JOIN microdollar_usage_metadata meta ON meta.id = mu.id
+      JOIN auto_model am ON am.auto_model_id = meta.auto_model_id
+      WHERE mu.created_at >= ${hour}::timestamptz
+        AND mu.created_at < ${hour}::timestamptz + interval '1 hour'
+        AND am.auto_model IN (
+          'kilo-auto/efficient', 'kilo-auto/frontier', 'kilo-auto/balanced', 'kilo-auto/org'
+        )
+        AND mu.cost > 0
+        AND mu.model IS DISTINCT FROM 'auto-routing/classifier'
+        AND meta.routing_outcome = ${ROUTING_OUTCOME_CODES.auto}
+        AND meta.is_user_byok IS NOT TRUE AND meta.is_free IS NOT TRUE
+        AND (NOT mu.has_error OR mu.output_tokens > 0)
+    `)
+  ).rows[0];
+
+const builtVersions = async () =>
+  (
+    await db
+      .select({
+        hour: auto_routing_usage_hourly_hours.hour,
+        rows: auto_routing_usage_hourly_hours.rows,
+        version: auto_routing_usage_hourly_hours.build_version,
+      })
+      .from(auto_routing_usage_hourly_hours)
+      .orderBy(auto_routing_usage_hourly_hours.hour)
+  ).map(marker => ({ ...marker, hour: new Date(marker.hour).toISOString() }));
+
+test('counts billed Auto answers and their cost in a mixed hour', async () => {
+  const org = await createOrganization('Auto answer org');
+  const otherUser = await insertTestUser();
+  const [efficient] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  const confirmed = {
+    auto_model_id: efficient.auto_model_id,
+    task_type: TASK_TYPE_CODES.debugging,
+    routing_outcome: ROUTING_OUTCOME_CODES.auto,
+  };
+  const auto = { organization_id: org.id, routingMetadata: confirmed };
+  // Counted: a successful answer and an error that still produced output, in different slices.
+  await insertUsage({ ...auto, created_at: FIRST, cost: 100 });
+  await insertUsage({
+    ...auto,
+    created_at: '2026-11-10T08:40:00.000Z',
+    kilo_user_id: otherUser.id,
+    cost: 40,
+    has_error: true,
+    output_tokens: 7,
+  });
+  // Billed in general usage, but not Auto answers.
+  await insertUsage({ ...auto, created_at: FIRST, cost: 50, has_error: true, output_tokens: 0 });
+  for (const routing_outcome of [
+    ROUTING_OUTCOME_CODES.fallback,
+    ROUTING_OUTCOME_CODES.unavailable,
+    null,
+  ]) {
+    await insertUsage({
+      ...auto,
+      created_at: FIRST,
+      cost: 23,
+      routingMetadata: { ...confirmed, routing_outcome },
+    });
+  }
+  await insertUsage({ ...auto, created_at: FIRST, cost: 31, is_user_byok: true });
+  await insertUsage({ ...auto, created_at: FIRST, cost: 37, is_free: true });
+  await insertUsage({ ...auto, created_at: FIRST, cost: 3, model: 'auto-routing/classifier' });
+  await insertUsage({ organization_id: org.id, created_at: FIRST, cost: 41 });
+
+  await rebuildUsageHourlyHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  const expected = { answers: 2, answer_cost: 140, requests: 9, billed: 330 };
+  expect(await autoAnswerTotals(FIRST)).toEqual(expected);
+  expect(await eligibleSourceTotals(FIRST)).toEqual({ answers: 2, answer_cost: 140 });
+  // General usage totals and the parity check are unchanged by the new measures.
+  expect(await markers()).toEqual([{ matches: true, current: true }]);
+  const {
+    rows: [general],
+  } = await db.execute(sql`
+    SELECT sum(request_count)::int AS requests, sum(cost_microdollars)::int AS billed
+    FROM usage_hourly WHERE hour = ${FIRST}
+  `);
+  expect(general).toEqual({ requests: 10, billed: 371 });
+  expect(await builtVersions()).toEqual([
+    { hour: FIRST, rows: expect.any(Number), version: AUTO_ROUTING_USAGE_BUILD_VERSION },
+  ]);
+
+  // Rebuilding unchanged inputs, including after an erasure, keeps both measures.
+  await db.transaction(tx => anonymizeCloudUserData(tx, otherUser.id));
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  expect(await autoAnswerTotals(FIRST)).toEqual(expected);
+  expect(await markers()).toEqual([{ matches: true, current: true }]);
+});
+
+test('counts only built-in Auto aliases, including Frontier and Balanced, and routed Org Auto with a positive cost', async () => {
+  const aliases = await db
+    .insert(auto_model)
+    .values([
+      { auto_model: 'kilo-auto/efficient' },
+      { auto_model: 'kilo-auto/org' },
+      { auto_model: 'kilo-auto/custom/my-pool' },
+      { auto_model: 'kilo-auto/balanced' },
+      { auto_model: 'kilo-auto/frontier' },
+    ])
+    .returning();
+  const [efficient, org, customPool, balanced, frontier] = aliases.map(
+    alias => alias.auto_model_id
+  );
+  const confirmed = (auto_model_id: number) => ({
+    routingMetadata: { auto_model_id, routing_outcome: ROUTING_OUTCOME_CODES.auto },
+  });
+  // Two counted Efficient answers and a $0 one share one row across three slices.
+  await insertUsage({ ...confirmed(efficient), created_at: FIRST, cost: 100 });
+  await insertUsage({ ...confirmed(efficient), created_at: '2026-11-10T08:20:00.000Z', cost: 40 });
+  await insertUsage({ ...confirmed(efficient), created_at: '2026-11-10T08:40:00.000Z', cost: 0 });
+  // Org Auto routed through a built-in tier counts; a fixed Org Auto model has no outcome.
+  await insertUsage({ ...confirmed(org), created_at: FIRST, cost: 60 });
+  await insertUsage({
+    created_at: FIRST,
+    cost: 80,
+    routingMetadata: { auto_model_id: org, routing_outcome: null },
+  });
+  await insertUsage({ ...confirmed(customPool), created_at: FIRST, cost: 70 });
+  // Balanced and Frontier count with the other built-in tiers.
+  await insertUsage({ ...confirmed(balanced), created_at: FIRST, cost: 30 });
+  await insertUsage({ ...confirmed(frontier), created_at: FIRST, cost: 50 });
+
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  expect(await autoAnswerTotals(FIRST)).toEqual({
+    answers: 5,
+    answer_cost: 280,
+    requests: 8,
+    billed: 430,
+  });
+  expect(await eligibleSourceTotals(FIRST)).toEqual({ answers: 5, answer_cost: 280 });
+  const rows = await db
+    .select({
+      auto_model_id: auto_routing_usage_hourly.auto_model_id,
+      requests: auto_routing_usage_hourly.request_count,
+      answers: auto_routing_usage_hourly.auto_answer_count,
+      answer_cost: auto_routing_usage_hourly.auto_answer_cost_microdollars,
+    })
+    .from(auto_routing_usage_hourly)
+    .orderBy(auto_routing_usage_hourly.auto_model_id);
+  expect(rows).toEqual([
+    { auto_model_id: efficient, requests: 3, answers: 2, answer_cost: 140 },
+    { auto_model_id: org, requests: 2, answers: 1, answer_cost: 60 },
+    { auto_model_id: customPool, requests: 1, answers: 0, answer_cost: 0 },
+    { auto_model_id: balanced, requests: 1, answers: 1, answer_cost: 30 },
+    { auto_model_id: frontier, requests: 1, answers: 1, answer_cost: 50 },
+  ]);
+});
+
+test('versions every completed hour, including empty ones, for per-report minimums', async () => {
+  const [efficient] = await db
+    .insert(auto_model)
+    .values({ auto_model: 'kilo-auto/efficient' })
+    .returning();
+  await insertUsage({
+    created_at: SECOND,
+    routingMetadata: {
+      auto_model_id: efficient.auto_model_id,
+      routing_outcome: ROUTING_OUTCOME_CODES.auto,
+    },
+  });
+  // Hours from before build versions keep the column default and lack the answer measures.
+  await db.insert(auto_routing_usage_hourly_hours).values({ hour: THIRD, rows: 0 });
+  await rebuildAutoRoutingUsageHour(FIRST, { db });
+  await rebuildAutoRoutingUsageHour(SECOND, { db });
+  expect(await builtVersions()).toEqual([
+    { hour: FIRST, rows: 0, version: AUTO_ROUTING_USAGE_BUILD_VERSION },
+    { hour: SECOND, rows: 1, version: AUTO_ROUTING_USAGE_BUILD_VERSION },
+    { hour: THIRD, rows: 0, version: 1 },
+  ]);
+  expect(await autoAnswerTotals(SECOND)).toMatchObject({ answers: 1, answer_cost: 100 });
+
+  const savingsHours = async () =>
+    (
+      await db
+        .select({ hour: auto_routing_usage_hourly_hours.hour })
+        .from(auto_routing_usage_hourly_hours)
+        .where(
+          gte(auto_routing_usage_hourly_hours.build_version, AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION)
+        )
+        .orderBy(auto_routing_usage_hourly_hours.hour)
+    ).map(({ hour }) => new Date(hour).toISOString());
+  expect(await savingsHours()).toEqual([FIRST, SECOND]);
+  // A later build version for an unrelated change still meets the savings minimum.
+  await db
+    .update(auto_routing_usage_hourly_hours)
+    .set({ build_version: AUTO_ROUTING_USAGE_BUILD_VERSION + 1 })
+    .where(eq(auto_routing_usage_hourly_hours.hour, SECOND));
+  expect(await savingsHours()).toEqual([FIRST, SECOND]);
+  expect(await autoAnswerTotals(SECOND)).toMatchObject({ answers: 1, answer_cost: 100 });
+
+  // Rebuilding an hour built before versioning records the current build version.
+  await rebuildAutoRoutingUsageHour(THIRD, { db });
+  expect(await builtVersions()).toContainEqual({
+    hour: THIRD,
+    rows: 0,
+    version: AUTO_ROUTING_USAGE_BUILD_VERSION,
+  });
+});
+
 test('retains same-hour metadata across slice boundaries and marks an unreconciled hour', async () => {
   const [tier] = await db
     .insert(auto_model)
@@ -1189,4 +1416,190 @@ test('dictionary writes share one deadline and roll back when a later statement 
     await db.execute(sql`DROP FUNCTION delay_routing_lookup()`);
   }
   await expect(rebuildAutoRoutingUsageHour(FIRST, { db })).resolves.toBe(1);
+});
+
+describe('scheduled builds', () => {
+  const HOUR = 60 * 60 * 1000;
+  // Settled through 11:00, so the newest eligible hour is 10:00.
+  const SCHEDULED_NOW = new Date('2026-12-14T14:00:00.000Z');
+  const hourAt = (iso: string, offsetHours = 0) =>
+    new Date(Date.parse(iso) + offsetHours * HOUR).toISOString();
+  const H10 = '2026-12-14T10:00:00.000Z';
+  const H09 = hourAt(H10, -1);
+  const H08 = hourAt(H10, -2);
+  const H07 = hourAt(H10, -3);
+  const H05 = hourAt(H10, -5);
+  const H11 = hourAt(H10, 1);
+  const WINDOW_END = H11;
+
+  const runAt = (now: Date, deadline = Date.now() + 60_000) =>
+    buildScheduledAutoRoutingUsageHours({ db, now, deadline });
+
+  // Marks every hour in [start, end) as an empty, current build without a general build.
+  async function seedCurrentMarkers(start: string, end: string) {
+    await db.execute(sql`
+      INSERT INTO auto_routing_usage_hourly_hours (hour, rows, build_version)
+      SELECT hour, 0, ${AUTO_ROUTING_USAGE_BUILD_VERSION}::integer
+      FROM generate_series(${start}::timestamptz, ${end}::timestamptz - interval '1 hour',
+        interval '1 hour') AS hour
+    `);
+  }
+  const removeMarkers = (...hours: string[]) =>
+    db.execute(sql`DELETE FROM auto_routing_usage_hourly_hours
+      WHERE hour = ANY(${sql.param(hours)}::timestamptz[])`);
+  const markStale = (...hours: string[]) =>
+    db.execute(sql`UPDATE auto_routing_usage_hourly_hours SET build_version = 1
+      WHERE hour = ANY(${sql.param(hours)}::timestamptz[])`);
+
+  test('selects at most four missing or stale hours newest first and marks empty hours built', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    const oldest = AUTO_ROUTING_USAGE_CAPTURE_START;
+    await removeMarkers(H10, H08, H05);
+    await markStale(H07, oldest);
+    // Before routing capture began: never selected.
+    const beforeCapture = hourAt(oldest, -1);
+
+    const first = await runAt(SCHEDULED_NOW);
+    expect(first).toMatchObject({
+      window: { start: oldest, end: WINDOW_END },
+      pending: 5,
+      missing: [H10, H08, H05],
+      stale: [H07, oldest],
+      selected: [H10, H08, H07, H05],
+      built: [H10, H08, H07, H05],
+      failed: [],
+      overBudget: [],
+      remaining: 1,
+    });
+    expect(first.selected).toHaveLength(MAX_SCHEDULED_HOURS);
+    const { rows } = await db.execute<{ hour: string; rows: number; version: number }>(sql`
+      SELECT hour, rows, build_version AS version FROM auto_routing_usage_hourly_hours
+      WHERE hour = ANY(${sql.param([H10, H08, H07, H05, beforeCapture])}::timestamptz[])
+      ORDER BY hour DESC`);
+    expect(rows.map(row => [row.rows, row.version])).toEqual(
+      Array.from({ length: 4 }, () => [0, AUTO_ROUTING_USAGE_BUILD_VERSION])
+    );
+
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({
+      pending: 1,
+      built: [oldest],
+      remaining: 0,
+    });
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({ pending: 0, selected: [], built: [] });
+  });
+
+  test('looks back 90 days but never before routing capture began', async () => {
+    const early = await runAt(SCHEDULED_NOW);
+    expect(early.window).toEqual({ start: '2026-12-03T00:00:00.000Z', end: WINDOW_END });
+    expect(early.pending).toBe((Date.parse(WINDOW_END) - Date.parse(early.window.start)) / HOUR);
+    expect(early.missing.at(-1)).toBe(AUTO_ROUTING_USAGE_CAPTURE_START);
+
+    const late = await runAt(new Date('2027-04-01T14:00:00.000Z'));
+    // 90 days before the settled end.
+    expect(late.window).toEqual({
+      start: '2027-01-01T11:00:00.000Z',
+      end: '2027-04-01T11:00:00.000Z',
+    });
+    expect(late.pending).toBe(SCHEDULED_HISTORY_HOURS);
+    expect(late.built).toEqual([
+      '2027-04-01T10:00:00.000Z',
+      '2027-04-01T09:00:00.000Z',
+      '2027-04-01T08:00:00.000Z',
+      '2027-04-01T07:00:00.000Z',
+    ]);
+
+    const nearFloor = await runAt(new Date('2026-12-03T05:00:00.000Z'));
+    expect(nearFloor).toMatchObject({
+      window: { start: '2026-12-03T00:00:00.000Z', end: '2026-12-03T02:00:00.000Z' },
+      missing: ['2026-12-03T01:00:00.000Z', '2026-12-03T00:00:00.000Z'],
+    });
+
+    const beforeCapture = await runAt(new Date('2026-12-03T02:00:00.000Z'));
+    expect(beforeCapture).toMatchObject({ pending: 0, selected: [], built: [] });
+  });
+
+  test('stops starting hours when the run reaches its time budget', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    await removeMarkers(H10, H09, H08, H07, H05);
+    const startTime = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(startTime);
+    const transaction = db.transaction.bind(db);
+    const transactions = jest.spyOn(db, 'transaction').mockImplementation(async (run, config) => {
+      const result = await transaction(run, config);
+      // The inventory and the newest hour have completed.
+      if (transactions.mock.calls.length === 2) clock.mockReturnValue(startTime + 30_000);
+      return result;
+    });
+    const summary = await runAt(SCHEDULED_NOW, startTime + 60_000).finally(() => {
+      transactions.mockRestore();
+      clock.mockRestore();
+    });
+    expect(summary).toMatchObject({
+      pending: 5,
+      selected: [H10, H09, H08, H07],
+      built: [H10],
+      failed: [],
+      overBudget: [],
+      remaining: 4,
+    });
+  });
+
+  test('does not reselect an hour whose comparison with the current general build disagreed', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    await removeMarkers(H10);
+    await rebuildUsageHourlyHour(H10, { db });
+    // Arrives after the general build, so the routing comparison disagrees.
+    await insertUsage({ created_at: H10, model: 'auto-routing/classifier', cost: 16 });
+
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({
+      built: [H10],
+      withoutTaskCoverage: expect.arrayContaining([H10]),
+    });
+    const [marker] = await db
+      .select()
+      .from(auto_routing_usage_hourly_hours)
+      .where(eq(auto_routing_usage_hourly_hours.hour, H10));
+    expect(marker.general_usage_matches).toBe(false);
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({ pending: 0, selected: [], built: [] });
+  });
+
+  test('the explicit backfill keeps its 30-day guard and leaves stale hours to scheduled builds', async () => {
+    const backfill = (start: string, end: string) =>
+      buildAutoRoutingUsageHours({
+        db,
+        now: SCHEDULED_NOW,
+        deadline: Date.now() + 60_000,
+        window: { start, end },
+      });
+    expect(MAX_BACKFILL_DAYS).toBe(30);
+    await expect(backfill(hourAt(H11, -721), H11)).rejects.toThrow('at most 30 days');
+    await expect(backfill(hourAt(H11, -31 * 24), H11)).rejects.toThrow('at most 30 days');
+    await expect(backfill(H10, hourAt(H11, 1))).rejects.toThrow('at most 30 days');
+
+    await seedCurrentMarkers(hourAt(H11, -720), WINDOW_END);
+    expect(await backfill(hourAt(H11, -720), H11)).toMatchObject({ built: [], remaining: [] });
+    await removeMarkers(H08);
+    await markStale(H09);
+    expect(await backfill(H08, H11)).toMatchObject({ built: [H08], remaining: [] });
+    expect(await backfill(H08, H11)).toMatchObject({ built: [] });
+    expect(await runAt(SCHEDULED_NOW)).toMatchObject({ stale: [H09], built: [H09] });
+  });
+
+  test('overlapping scheduled runs leave one build of each hour', async () => {
+    await seedCurrentMarkers(AUTO_ROUTING_USAGE_CAPTURE_START, WINDOW_END);
+    await removeMarkers(H10, H09);
+    await insertUsage({ created_at: H10, model: 'auto-routing/classifier', cost: 16 });
+    const runs = await Promise.all([runAt(SCHEDULED_NOW), runAt(SCHEDULED_NOW)]);
+    expect(runs.map(run => run.failed)).toEqual([[], []]);
+    expect(
+      (await db.select().from(auto_routing_usage_hourly)).map(row => [
+        new Date(row.hour).toISOString(),
+        row.request_count,
+        row.cost_microdollars,
+      ])
+    ).toEqual([[H10, 1, 16]]);
+    const { rows } = await db.execute<{ n: number }>(sql`SELECT count(*)::int AS n
+      FROM auto_routing_usage_hourly_hours WHERE hour IN (${H10}::timestamptz, ${H09}::timestamptz)`);
+    expect(rows[0].n).toBe(2);
+  });
 });

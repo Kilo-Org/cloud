@@ -32,7 +32,10 @@ const responseDecoder = new TextDecoder();
 
 async function readBoundedJson(response: Response): Promise<unknown> {
   const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) return null;
+  if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
+    void response.body?.cancel().catch(() => undefined);
+    return null;
+  }
   if (response.body === null) return response.json().catch(() => null);
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];

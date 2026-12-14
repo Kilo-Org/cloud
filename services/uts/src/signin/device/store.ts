@@ -1,5 +1,5 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
 import {
@@ -11,7 +11,6 @@ import {
   stepUps,
   thirdPartyClients,
 } from '../../db/schema';
-import { touchLiveSession } from '../../bff/issuer-session';
 import { codeIssuanceAllowed, grantIssuanceAllowed } from '../../grants/limits';
 import { grantAuthority } from '../../grants/refresh-queries';
 import { createThirdPartyFamily } from '../../grants/third-party-family';
@@ -52,25 +51,25 @@ export async function createDeviceCode(
   input: DeviceCodeInput
 ): Promise<DeviceCodeCreated> {
   const { userAgent, clientIp, asn, country, city } = input.network;
-  if (clientIp !== null) {
-    // One writer network's pending-code cap is one decision. The transaction-scoped advisory lock
-    // is keyed by that network, so concurrent starts from it count and insert one at a time
-    // instead of each passing the cap before the other inserted.
-    await tx.execute(
-      sql`select pg_advisory_xact_lock(hashtextextended(${clientNetwork(clientIp, 32)}::text, 0))`
-    );
-    if (
-      (await tx.$count(
-        c,
-        and(
-          eq(c.anonymousWriter, clientNetwork(clientIp, 32)),
-          eq(c.status, 'pending'),
-          gt(c.expiresAt, now)
-        )
-      )) >= 5
-    )
-      return { outcome: 'too_many_pending' };
-  }
+  // One writer network's pending-code cap is one decision. The transaction-scoped advisory lock
+  // is keyed by that network, so concurrent starts from it count and insert one at a time
+  // instead of each passing the cap before the other inserted. A start without a connecting
+  // address shares the unknown-network bucket (its generated writer is null), never no cap.
+  const writer = clientIp === null ? null : clientNetwork(clientIp, 32);
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${writer ?? sql`'0.0.0.0/32'`}::text, 0))`
+  );
+  if (
+    (await tx.$count(
+      c,
+      and(
+        writer === null ? isNull(c.clientIp) : eq(c.anonymousWriter, writer),
+        eq(c.status, 'pending'),
+        gt(c.expiresAt, now)
+      )
+    )) >= 5
+  )
+    return { outcome: 'too_many_pending' };
   const {
     rows: [created],
   } = await tx.execute<{ expires_at: string; poll_interval_seconds: number }>(sql`
@@ -139,9 +138,8 @@ export async function readDeviceEntrySession(
   const live = await liveBrowserSession(tx, sessionTokenHash, sessionSso);
   if (!live) return null;
   if (live.email === null) throw new Error('live browser session has no account email');
-  // The entry page is activity: renew a session the issuer has not seen for 5 minutes, exactly as
-  // the sign-in hand-off does (src/bff/issuer-session.ts), so a device flow keeps it alive.
-  await touchLiveSession(tx, live);
+  // The entry page is a passive GET: it never renews the session's idle deadline, which only
+  // an origin-checked POST statement of the flow that follows may extend.
   const approval = await approvalContext(tx, live, rpId);
   return {
     accountId: live.accountId,

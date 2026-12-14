@@ -13,7 +13,10 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
-import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import {
+  CHAT_API_PATHS,
+  generateContentMethod,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
 import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
@@ -111,8 +114,17 @@ function getByokPrivateModelUpstreamUrls(
         disableUrlSuffix: true,
       };
     }
-    case 'full-url':
-      return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
+    case 'full-url': {
+      // A native Gemini URL fixes the model, but the request still determines the method.
+      const apiUrl =
+        route.apiKinds[0] === 'generate_content'
+          ? baseUrl.replace(
+              /:(?:streamGenerateContent|generateContent)$/,
+              `:${generateContentMethod(stream)}`
+            )
+          : baseUrl;
+      return { apiUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
+    }
     case 'standard':
       if (!baseUrl.includes('?')) {
         return {
@@ -221,7 +233,7 @@ function createProvider(
     private_provider: { name: definition.name },
     models: async () => models,
     upstreamModelId: model => served(model).route.upstreamModelId,
-    getModelChatApi: model => served(model).route.clientApiKind,
+    getModelChatApi: model => served(model).route.apiKinds[0],
     getModelChatApis: model => served(model).route.apiKinds,
     catalogModeOverride: model => servedModels.get(model.id)?.model.serve_catalog_models,
     chatCompletionsHeaders: credentialHeaders,
@@ -239,8 +251,7 @@ function createProvider(
     },
     transformRequest({ model, request, extraHeaders, directByokModel }) {
       const { route } = served(directByokModel);
-      // The provider's send_max_completion_tokens decides this, not the model id. Before the request options, so they can
-      // still remove or set either field.
+      // Rename before applying request options, so they can still remove or set either field.
       if (route.renameMaxTokens && request.kind === 'chat_completions') {
         replaceMaxTokensWithMaxCompletionTokens(request.body);
       }

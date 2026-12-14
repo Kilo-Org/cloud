@@ -166,13 +166,14 @@ export function createBootstrap(
       }
       if (attempt !== null) {
         awaited ??= attempt.id;
-        if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+        const deadlineAt = attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS;
+        if (attempt.owner !== scope.id && !waiters.acquire(scope, deadlineAt, now)) {
           return {
             status: 'unavailable',
             retryAfterSeconds: 1,
           };
         }
-        await sleep(scope, attempt.startedAt + BOOTSTRAP_FETCH_TIMEOUT_MS);
+        await sleep(scope, deadlineAt);
         continue;
       }
       if (failure !== null && (failure.attemptId === awaited || now < failure.retryAt)) {

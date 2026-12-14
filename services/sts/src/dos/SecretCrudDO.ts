@@ -370,6 +370,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Refusal rows one subject may append per minute and action before further refusals are
+   * counted in memory only: a staff principal must not grow this object's audit storage
+   * without bound while the relay is down. State transitions never pass through here.
+   */
+  static maxRefusalRowsPerMinute = 20;
+  readonly #refusalCounts = new Map<string, { minute: number; count: number }>();
+
   async recordAudit(
     record: SecretCrudAuditRecord,
     reportRefusal?: true
@@ -393,6 +401,18 @@ export class SecretCrudDO extends DurableObject<Env> {
         // Old Workers ignore the return value; they must not release data on an audit refusal.
         if (reportRefusal) return { reason };
         throw new Error(`secret-crud audit refused: ${reason}`);
+      }
+    }
+    if (record.outcome !== 'success') {
+      const minute = Math.floor(Date.now() / 60_000);
+      const key = `${record.actorSub}:${record.action}`;
+      const held = this.#refusalCounts.get(key);
+      if (held === undefined || held.minute !== minute) {
+        if (this.#refusalCounts.size >= 512) this.#refusalCounts.clear();
+        this.#refusalCounts.set(key, { minute, count: 1 });
+      } else {
+        held.count += 1;
+        if (held.count > SecretCrudDO.maxRefusalRowsPerMinute) return;
       }
     }
     await this.#commitAudit([record]);

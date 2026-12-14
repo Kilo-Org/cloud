@@ -27,12 +27,25 @@ import type {
  */
 export type MintAnswer = { result: MintResult; httpStatus?: number };
 
+export type MintHooks = {
+  /**
+   * Called when a contract-validated `identity_rejected` for this attempt lands, before any
+   * retry: the client drops every held token at once instead of serving other scopes' tokens
+   * the rejected identity minted while invalidation/retry runs. A transport must fire it only
+   * for a validated STS `identity_rejected` answer, never for a bare HTTP 401/403.
+   */
+  onIdentityRejected?: () => void;
+};
+
 /**
  * Sends one mint request and returns the result; a transport error rejects. A
  * `PendingIdentityDenialError` drops every token the rejected identity minted and backs off,
  * then the client asks again with whatever identity the source answers.
  */
-export type MintTransport = (request: MintRequest) => Promise<MintResult | MintAnswer>;
+export type MintTransport = (
+  request: MintRequest,
+  hooks?: MintHooks
+) => Promise<MintResult | MintAnswer>;
 
 /**
  * How long a read that needs a mint waits for other reads to join its call: reads of one request
@@ -236,6 +249,25 @@ export function createServiceTokens(
   let nextAttemptId = 1;
   /** The attempt reads may still join; null once it is sent. */
   let open: Attempt | null = null;
+  /**
+   * Attempts with an id below this ran under an identity STS has since rejected: an answer
+   * they return late never lands. The rejecting attempt itself stays at the boundary while
+   * its retry runs under a fresh identity, so a token that retry mints still lands.
+   */
+  let rejectedBeforeAttemptId = 0;
+
+  /**
+   * Drops every held token: all of them were minted under the identity STS just rejected,
+   * whichever scope's renewal heard the refusal. Denied state is kept: a scope STS denies on
+   * policy grounds stays denied. `inclusive` also discards the rejecting attempt's own late
+   * answers, for a refusal that is final for that attempt.
+   */
+  function clearHeldForRejectedIdentity(attemptId: number, inclusive: boolean): void {
+    const cutoff = inclusive ? attemptId + 1 : attemptId;
+    if (cutoff > rejectedBeforeAttemptId) rejectedBeforeAttemptId = cutoff;
+    for (const entry of entries.values()) entry.held = null;
+    for (const wake of waiters) wake();
+  }
 
   /**
    * The entry of `target`, or null when STS could never mint it. Only a validated target is ever
@@ -308,6 +340,7 @@ export function createServiceTokens(
       // older attempt's late pending denial never drops a newer answer's token.
       if (attempt.id <= entry.appliedId) return;
       entry.appliedId = attempt.id;
+      clearHeldForRejectedIdentity(attempt.id, true);
       entry.held = null;
       entry.denied = null;
       fail(entry, attempt, at, outcome.retryAfterMs, outcome.cause, 'upstream_unavailable');
@@ -331,10 +364,16 @@ export function createServiceTokens(
       );
       return;
     }
+    if (outcome.kind === 'issued' && attempt.id < rejectedBeforeAttemptId) return;
     if (attempt.id <= entry.appliedId) return;
     entry.appliedId = attempt.id;
     entry.fetch = { state: 'idle' };
     if (outcome.kind === 'denied') {
+      // A whole-call identity refusal rejects the identity behind every held token, not
+      // only this scope's: drop them all, but deny only the scopes of this call.
+      if (outcome.reason === 'identity_rejected') {
+        clearHeldForRejectedIdentity(attempt.id, true);
+      }
       entry.held = null;
       entry.denied = { reason: outcome.reason, recheckAt: at + DENIED_RECHECK_MS };
       return;
@@ -353,7 +392,9 @@ export function createServiceTokens(
     const request: MintRequest = {
       tokens: batch.map(entry => ({ audience: entry.target.audience, scope: entry.target.scope })),
     };
-    const outcomes = await mint(transport, request);
+    const outcomes = await mint(transport, request, () =>
+      clearHeldForRejectedIdentity(attempt.id, false)
+    );
     const at = Date.now();
     batch.forEach((entry, index) => apply(entry, attempt, outcomes[index], at));
     // Every waiting read looks at its entry again, whichever read owns the attempt.
@@ -729,11 +770,15 @@ export function createServiceTokens(
 }
 
 /** Sends one call and maps its answer to one outcome per requested token, in request order. */
-async function mint(transport: MintTransport, request: MintRequest): Promise<CallOutcome[]> {
+async function mint(
+  transport: MintTransport,
+  request: MintRequest,
+  onIdentityRejected: () => void
+): Promise<CallOutcome[]> {
   const all = (outcome: CallOutcome) => request.tokens.map(() => outcome);
   let raw: MintResult | MintAnswer;
   try {
-    raw = await transport(request);
+    raw = await transport(request, { onIdentityRejected });
   } catch (cause) {
     if (cause instanceof PendingIdentityDenialError) {
       return all({

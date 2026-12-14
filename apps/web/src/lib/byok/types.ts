@@ -197,7 +197,6 @@ export const ProposedByokPrivateProviderDefinitionSchema = z.discriminatedUnion(
     .pick({
       type: true,
       api_kinds: true,
-      client_api: true,
       reasoning_format: true,
       send_max_completion_tokens: true,
     })

@@ -20,7 +20,7 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import {
   DEFAULT_REASONING_OPTIONS,
-  PRIVATE_PROVIDER_API_KINDS,
+  PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   PRIVATE_PROVIDER_REASONING_EFFORTS,
   getReasoningOptionEfforts,
   hasReasoningToggleOption,
@@ -78,6 +78,29 @@ const INHERIT = 'inherit';
 const ON = 'on';
 const OFF = 'off';
 
+export function OverrideSelect<T extends string>({
+  id,
+  value,
+  inheritedLabel,
+  options,
+  onChange,
+}: {
+  id: string;
+  value: T | null;
+  inheritedLabel: string;
+  options: readonly SelectOption<T>[];
+  onChange: (value: T | null) => void;
+}) {
+  return (
+    <OptionSelect<T | typeof INHERIT>
+      id={id}
+      value={value ?? INHERIT}
+      options={[{ value: INHERIT, label: `Provider: ${inheritedLabel}` }, ...options]}
+      onChange={next => onChange(next === INHERIT ? null : next)}
+    />
+  );
+}
+
 /** An on/off override of a boolean setting, or the inherited value. */
 export function BooleanOverrideSelect({
   id,
@@ -95,19 +118,16 @@ export function BooleanOverrideSelect({
   onChange: (value: boolean | null) => void;
 }) {
   return (
-    <Select
-      value={value === null ? INHERIT : value ? ON : OFF}
-      onValueChange={next => onChange(next === INHERIT ? null : next === ON)}
-    >
-      <SelectTrigger id={id} className="w-full">
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={INHERIT}>Inherit ({inheritedValue ? onLabel : offLabel})</SelectItem>
-        <SelectItem value={ON}>{onLabel}</SelectItem>
-        <SelectItem value={OFF}>{offLabel}</SelectItem>
-      </SelectContent>
-    </Select>
+    <OverrideSelect
+      id={id}
+      value={value === null ? null : value ? ON : OFF}
+      inheritedLabel={inheritedValue ? onLabel : offLabel}
+      options={[
+        { value: ON, label: onLabel },
+        { value: OFF, label: offLabel },
+      ]}
+      onChange={next => onChange(next === null ? null : next === ON)}
+    />
   );
 }
 
@@ -123,25 +143,31 @@ export function ApiKindCheckboxes({
   onChange: (kinds: CustomLlmApiKind[]) => void;
 }) {
   const toggle = (kind: CustomLlmApiKind, checked: boolean) => {
-    const next = checked ? [...value, kind] : value.filter(k => k !== kind);
-    onChange(PRIVATE_PROVIDER_API_KINDS.filter(k => next.includes(k)));
+    onChange(checked ? [...value, kind] : value.filter(k => k !== kind));
   };
   return (
-    <div className="flex flex-wrap gap-x-4 gap-y-2">
-      {options.map(kind => (
-        <label
-          key={kind}
-          htmlFor={`${idPrefix}-${kind}`}
-          className="flex items-center gap-2 text-sm"
-        >
-          <Checkbox
-            id={`${idPrefix}-${kind}`}
-            checked={value.includes(kind)}
-            onCheckedChange={checked => toggle(kind, checked)}
-          />
-          {API_KIND_LABELS[kind]}
-        </label>
-      ))}
+    <div className="space-y-2">
+      <div className="flex flex-wrap gap-x-4 gap-y-2">
+        {options.map(kind => (
+          <label
+            key={kind}
+            htmlFor={`${idPrefix}-${kind}`}
+            className="flex items-center gap-2 text-sm"
+          >
+            <Checkbox
+              id={`${idPrefix}-${kind}`}
+              checked={value.includes(kind)}
+              onCheckedChange={checked => toggle(kind, checked)}
+            />
+            {API_KIND_LABELS[kind]}
+          </label>
+        ))}
+      </div>
+      {value.length === 0 ? (
+        <FieldWarning>Select at least one API.</FieldWarning>
+      ) : value.length > 1 ? (
+        <FieldHint>The first API selected is the default: {API_KIND_LABELS[value[0]]}.</FieldHint>
+      ) : null}
     </div>
   );
 }
@@ -149,48 +175,42 @@ export function ApiKindCheckboxes({
 export function HeaderRowsEditor({
   idPrefix,
   rows,
-  names,
   onChange,
 }: {
   idPrefix: string;
   rows: HeaderRow[];
-  /** The header names that apply; a row keeps a name outside them. */
-  names: readonly string[];
   onChange: (rows: HeaderRow[]) => void;
 }) {
   const update = (index: number, change: Partial<HeaderRow>) =>
     onChange(rows.map((row, i) => (i === index ? { ...row, ...change } : row)));
   const used = new Set(rows.map(row => row.name.toLowerCase()));
-  const canAdd = rows.length < names.length && names.some(name => !used.has(name.toLowerCase()));
+  const canAdd = rows.length < PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.length;
   return (
     <div className="space-y-2">
       {rows.map((row, index) => {
-        const rowNames = [...names];
-        if (row.name !== '' && !rowNames.includes(row.name)) rowNames.push(row.name);
+        const selected = row.name.toLowerCase();
+        const rowNames = PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.filter(
+          name => name === selected || !used.has(name)
+        );
         return (
-          <div key={index} className="flex items-center gap-2">
-            <Select value={row.name} onValueChange={name => update(index, { name })}>
+          <div
+            key={index}
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 sm:grid-cols-[13rem_minmax(0,1fr)_auto]"
+          >
+            <Select value={selected} onValueChange={name => update(index, { name })}>
               <SelectTrigger
                 id={`${idPrefix}-name-${index}`}
                 aria-label={`Header name ${index + 1}`}
-                className="h-8 w-52 shrink-0 font-mono text-xs"
+                className="h-8 w-full font-mono text-xs"
               >
                 <SelectValue placeholder="Header" />
               </SelectTrigger>
               <SelectContent>
-                {rowNames
-                  .filter(
-                    name =>
-                      name === row.name ||
-                      !rows.some(
-                        (other, i) => i !== index && other.name.toLowerCase() === name.toLowerCase()
-                      )
-                  )
-                  .map(name => (
-                    <SelectItem key={name} value={name} className="font-mono text-xs">
-                      {name}
-                    </SelectItem>
-                  ))}
+                {rowNames.map(name => (
+                  <SelectItem key={name} value={name} className="font-mono text-xs">
+                    {name}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
             <Input
@@ -201,7 +221,7 @@ export function HeaderRowsEditor({
               maxLength={1000}
               autoComplete="off"
               spellCheck={false}
-              className="h-8 font-mono text-xs"
+              className="col-span-2 h-8 font-mono text-xs sm:col-span-1"
             />
             <Button
               type="button"
@@ -209,6 +229,7 @@ export function HeaderRowsEditor({
               size="icon-sm"
               onClick={() => onChange(rows.filter((_, i) => i !== index))}
               aria-label={`Remove header ${index + 1}`}
+              className="col-start-2 row-start-1 sm:col-start-3"
             >
               <Trash2 />
             </Button>
@@ -226,6 +247,7 @@ export function HeaderRowsEditor({
           Add header
         </Button>
       ) : null}
+      <FieldHint>Headers are stored in plain text. Use Credentials for API keys.</FieldHint>
     </div>
   );
 }
@@ -317,12 +339,14 @@ export function EffortMapEditor({
 
 export function CodeTextarea({
   id,
+  label,
   value,
   placeholder,
   rows = 3,
   onChange,
 }: {
   id: string;
+  label?: string;
   value: string;
   placeholder: string;
   rows?: number;
@@ -331,6 +355,7 @@ export function CodeTextarea({
   return (
     <Textarea
       id={id}
+      aria-label={label}
       value={value}
       onChange={e => onChange(e.target.value)}
       rows={rows}

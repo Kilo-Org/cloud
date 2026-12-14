@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveBundle, serveWorkerCall } from '../../src/broker';
 import { TOKEN_KEY_SET_DEADLINE_MS } from '../../src/constants';
-import { getBundleStub, getDenialStub, getRefresherStub } from '../../src/dos/stubs';
+import { getBundleStub, getDenialStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import {
   bundleResponse,
   dbMigrationLeaseResponse,
@@ -54,6 +54,42 @@ describe('manager login key set', () => {
       );
       await vi.advanceTimersByTimeAsync(TOKEN_KEY_SET_DEADLINE_MS);
       expect((await result).status).toBe(503);
+      expect(read).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('coalesces concurrent cold key-set misses into one signer call', async () => {
+    vi.useFakeTimers();
+    try {
+      // The one owner call still answers from the real signer, so the isolate cache it
+      // fills holds the real key set for the tests after this one.
+      const gate = Promise.withResolvers<void>();
+      const real = getSignerStub(env, config);
+      const read = vi.fn(async () => {
+        await gate.promise;
+        return await real.getJwks();
+      });
+      const namespace = new Proxy(env.STS_SIGNER_DO, {
+        get(target, property): unknown {
+          if (property === 'getByName') return () => ({ getJwks: read });
+          return Reflect.get(target, property);
+        },
+      });
+      const pending = Promise.all(
+        Array.from({ length: 10 }, () =>
+          handleRequest(
+            new Request(`${config.issuer}/manager-auth/.well-known/jwks.json`),
+            { ...env, STS_SIGNER_DO: namespace },
+            createExecutionContext()
+          )
+        )
+      );
+      gate.resolve();
+      await vi.advanceTimersByTimeAsync(500);
+      const responses = await pending;
+      expect(responses.map(response => response.status)).toEqual(Array(10).fill(200));
       expect(read).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();
@@ -350,7 +386,7 @@ describe('worker-binding entry', () => {
     ).toEqual({ status: 'denied', reason: 'unknown_workload' });
     await Promise.all(pending);
     expect(await pendingDenials()).toEqual([
-      { key: 'overflow:worker-binding:unknown_workload', count: 1 },
+      { key: 'overflow:worker-binding:unknown_workload:unknown-worker', count: 1 },
     ]);
 
     // Repeats in the same minute are counted in the isolate and cost no denial-object hop.

@@ -49,6 +49,8 @@ import { inArray } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
 import { getUserFromAuth } from './server';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import { KILO_TOKEN_MAX_LIFETIME_SECONDS } from '@kilocode/worker-utils/kilo-token';
 
 describe('web session revocation read from the primary', () => {
   const insertedUserIds: string[] = [];
@@ -93,6 +95,40 @@ describe('web session revocation read from the primary', () => {
 
     expect(result.user).toBeNull();
     expect(result.authFailedResponse?.status).toBe(401);
+  });
+
+  test('refuses a legacy bearer whose pepper the primary rotated but the replica still carries', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'primary-token-pepper' });
+    insertedUserIds.push(user.id);
+    const replicaUser = { ...user, api_token_pepper: 'stale-replica-pepper' };
+    mockReplicaUser = replicaUser;
+    const token = signTestApiToken(replicaUser, undefined, {
+      expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS,
+    });
+    mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}` }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(401);
+  });
+
+  test('refuses a legacy bearer the primary blocked but the replica still admits', async () => {
+    const user = await insertTestUser({
+      api_token_pepper: 'blocked-token-pepper',
+      blocked_reason: 'blocked on the primary',
+    });
+    insertedUserIds.push(user.id);
+    mockReplicaUser = { ...user, blocked_at: null, blocked_reason: null };
+    const token = signTestApiToken(user, undefined, {
+      expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS,
+    });
+    mockHeaders.mockResolvedValue(new Headers({ authorization: `Bearer ${token}` }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.user).toBeNull();
+    expect(result.authFailedResponse?.status).toBe(403);
   });
 
   test('admits a session minted after a revocation while the replica still holds the earlier pepper', async () => {

@@ -20,6 +20,22 @@ const GITHUB_API_VERSION = '2022-11-28';
 /** GitHub's REST API refuses a request without a User-Agent; Workers add no default one. */
 const GITHUB_USER_AGENT = 'kilo-sts';
 
+/** Success bodies (an installation, a created token) are small; a larger one is not parsed. */
+const SUCCESS_BODY_MAX_BYTES = 1024 * 1024;
+
+/** Parses a success JSON body only up to the cap; throws on overflow or invalid JSON. */
+async function readCappedJson(response: Response): Promise<unknown> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > SUCCESS_BODY_MAX_BYTES) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new Error('github response body too large');
+  }
+  if (response.body === null) throw new Error('github response body missing');
+  const read = await readBoundedBody(response.body, SUCCESS_BODY_MAX_BYTES);
+  if (!read.ok) throw new Error('github response body could not be read');
+  return JSON.parse(new TextDecoder().decode(read.bytes)) as unknown;
+}
+
 /** Bounded error-body read used only to classify 403/429 causes; the raw body is discarded. */
 const ERROR_BODY_MAX_BYTES = 4 * 1024;
 
@@ -356,7 +372,7 @@ export class GithubAppTokens {
     }
     let body: unknown;
     try {
-      body = await response.json();
+      body = await readCappedJson(response);
     } catch {
       return {
         status: 'unavailable',
@@ -445,7 +461,7 @@ export class GithubAppTokens {
     }
     let body: unknown;
     try {
-      body = await response.json();
+      body = await readCappedJson(response);
     } catch {
       return { status: 'invalid_response', problem: 'the answer is not JSON', revoked: false };
     }

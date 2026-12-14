@@ -3,6 +3,10 @@ import { sql } from 'drizzle-orm';
 
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  AUTO_ROUTING_SAVINGS_START,
+  autoRoutingSavingsStart,
+} from '@/lib/auto-routing-usage-hourly-rollup';
+import {
   clearUsageCoverageCacheForTest,
   getAutoRoutingUsageCoverage,
   getUsageCoverage,
@@ -186,5 +190,26 @@ describe('getAutoRoutingUsageCoverage', () => {
       'routing_usage_coverage',
       'routing_usage_coverage',
     ]);
+  });
+});
+
+describe('autoRoutingSavingsStart', () => {
+  test('starts savings at the later of the cutoff and routing coverage', async () => {
+    expect(AUTO_ROUTING_SAVINGS_START).toBe('2026-12-04T00:00:00.000Z');
+    await recordAutoRoutingUsageHours('2026-12-06T00:00:00.000Z', '2026-12-10T00:00:00.000Z');
+    await expect(getAutoRoutingUsageCoverage().then(autoRoutingSavingsStart)).resolves.toBe(
+      '2026-12-06T00:00:00.000Z'
+    );
+
+    await recordAutoRoutingUsageHours('2026-11-20T00:00:00.000Z', '2026-12-06T00:00:00.000Z');
+    await expect(getAutoRoutingUsageCoverage().then(autoRoutingSavingsStart)).resolves.toBe(
+      AUTO_ROUTING_SAVINGS_START
+    );
+  });
+
+  test('has no start without routing coverage after the cutoff', async () => {
+    expect(autoRoutingSavingsStart(null)).toBeNull();
+    await recordAutoRoutingUsageHours('2026-11-20T00:00:00.000Z', '2026-12-04T00:00:00.000Z');
+    await expect(getAutoRoutingUsageCoverage().then(autoRoutingSavingsStart)).resolves.toBeNull();
   });
 });

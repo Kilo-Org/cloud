@@ -619,7 +619,11 @@ describe('gateway organization bot payer', () => {
 });
 
 describe('gateway system-one route bearer policy', () => {
-  async function createSignedBotBearer(subject: string, workload: string): Promise<string> {
+  async function createSignedBotBearer(
+    subject: string,
+    workload: string,
+    lifetimeSeconds = 900
+  ): Promise<string> {
     const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') {
@@ -658,7 +662,7 @@ describe('gateway system-one route bearer policy', () => {
       org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
       bot_user: true,
       iat: issuedAt,
-      exp: issuedAt + 900,
+      exp: issuedAt + lifetimeSeconds,
     });
   }
 
@@ -698,10 +702,21 @@ describe('gateway system-one route bearer policy', () => {
 
   test('keeps non-KWF CI bot grants refused on system-one', async () => {
     const ci = GATEWAY_CI_BOTS['ci-kilocode-docs-sync'];
-    const token = await createSignedBotBearer(ci.accountId, 'ci-kilocode-docs-sync');
+    const token = await createSignedBotBearer(
+      ci.accountId,
+      'ci-kilocode-docs-sync',
+      ci.lifetimeSeconds
+    );
     const headers = new Headers({
       authorization: `Bearer ${token}`,
       [ORGANIZATION_ID_HEADER]: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+    });
+
+    const ciChat = await resolveGatewayBearer(headers, 'ci-chat');
+    expect(ciChat).toEqual({
+      kind: 'uts-ci-bot',
+      subject: ci.accountId,
+      organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
     });
 
     const systemOne = await resolveGatewayBearer(headers, 'system-one');

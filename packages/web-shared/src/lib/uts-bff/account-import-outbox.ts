@@ -28,11 +28,11 @@ import type { SourceRefusal } from './account-snapshot';
 import { webAuthorityEnabled } from './web-authority-events';
 
 /**
- * Whether non-retired user authority effects outside membership are pending for `subject`: the
- * outbox half of the pending-effects predicate. Keep each read in its original snapshot with its
- * original parameters; this names only the identical SQL fragment.
+ * The outbox half of the pending-effects predicate: non-retired user effects outside membership
+ * for `subject`. Internal to this module; callers outside it use
+ * {@link hasPendingWebAuthorityEffectsSql}.
  */
-export function pendingWebAuthorityOutboxEffectsSql(subject: SQL): SQL {
+function pendingWebAuthorityOutboxEffectsSql(subject: SQL): SQL {
   return sql`EXISTS (
     SELECT 1 FROM ${uts_web_authority_outbox}
     WHERE ${uts_web_authority_outbox.stream} = 'user'

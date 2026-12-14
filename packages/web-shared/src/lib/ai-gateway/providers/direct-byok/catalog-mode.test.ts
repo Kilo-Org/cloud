@@ -204,14 +204,18 @@ describe('direct BYOK model lists in catalog mode', () => {
     expect([...catalogIds]).toEqual(['moonshotai/kimi-k2.6', '~moonshotai/kimi-latest']);
   });
 
-  test('lists the APIs of each key serving a catalog id, aliases included', async () => {
+  test('lists the policy slug and APIs of each key serving a catalog id, aliases included', async () => {
     mockedKeys.mockResolvedValueOnce(keys({ synthetic: true, 'zai-coding': true }));
     const chatCompletions = { chatApis: ['chat_completions'], clientApi: 'chat_completions' };
 
     const serving = await getDirectByokCatalogServing({ type: 'user', id: 'user-id' });
 
-    expect(serving.get('moonshotai/kimi-k2.6')).toEqual([chatCompletions, chatCompletions]);
-    expect(serving.get('~moonshotai/kimi-latest')).toEqual([chatCompletions, chatCompletions]);
+    const expected = [
+      { ...chatCompletions, providerSlug: 'synthetic' },
+      { ...chatCompletions, providerSlug: 'z-ai' },
+    ];
+    expect(serving.get('moonshotai/kimi-k2.6')).toEqual(expected);
+    expect(serving.get('~moonshotai/kimi-latest')).toEqual(expected);
   });
 
   test('omits latest aliases that left the catalog', async () => {

@@ -23,6 +23,7 @@ import {
   modelsByProvider,
   organization_audit_logs,
   organization_group_memberships,
+  organization_group_policy_settings,
   organization_groups,
   organization_memberships,
   organizations,
@@ -914,6 +915,101 @@ describe('organizations settings trpc router', () => {
       });
 
       expect(result.data.map(model => model.id)).toEqual(['openai/gpt-4o']);
+    });
+
+    describe('member-scoped provider metadata', () => {
+      const modelId = 'anthropic/test-model';
+      let organizationId: string;
+
+      beforeEach(() => {
+        const providers = ['anthropic', 'amazon-bedrock'];
+        mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+          data: [{ ...makeOpenRouterModel(modelId), inference_provider_ids: providers }],
+        });
+        mockedGetProviderSlugsForModel.mockResolvedValue(new Set(providers));
+      });
+
+      afterEach(async () => {
+        await db.delete(organizations).where(eq(organizations.id, organizationId));
+      });
+
+      async function createOrganizationWithProviderGrant(
+        defaultMode: 'none' | 'all',
+        provider: string,
+        settings: Organization['settings'] = {}
+      ) {
+        const organization = await createTestOrganization(
+          'Member Provider Policy',
+          owner.id,
+          0,
+          settings,
+          false
+        );
+        organizationId = organization.id;
+        await addUserToOrganization(organizationId, member.id, 'member');
+        await db
+          .update(organization_group_policy_settings)
+          .set({ default_policies: [{ type: 'model_access', data: { mode: defaultMode } }] })
+          .where(eq(organization_group_policy_settings.organization_id, organizationId));
+        const [group] = await db
+          .insert(organization_groups)
+          .values({
+            organization_id: organizationId,
+            name: 'Provider Grant',
+            policies: [
+              {
+                type: 'model_access',
+                data: { mode: 'selected', model_allow_list: [], provider_allow_list: [provider] },
+              },
+            ],
+          })
+          .returning({ id: organization_groups.id });
+        await db.insert(organization_group_memberships).values({
+          organization_id: organizationId,
+          group_id: group.id,
+          kilo_user_id: member.id,
+        });
+      }
+
+      it('scopes providers to the group grant when default access is none', async () => {
+        await createOrganizationWithProviderGrant('none', 'anthropic');
+        const caller = await createCallerForUser(member.id);
+
+        const scoped = await caller.organizations.settings.listAvailableModels({
+          organizationId,
+          scopeProvidersToMember: true,
+        });
+        const unscoped = await caller.organizations.settings.listAvailableModels({
+          organizationId,
+        });
+
+        expect(scoped.data.find(model => model.id === modelId)?.inference_provider_ids).toEqual([
+          'anthropic',
+        ]);
+        expect(unscoped.data.find(model => model.id === modelId)?.inference_provider_ids).toEqual([
+          'anthropic',
+          'amazon-bedrock',
+        ]);
+      });
+
+      it('adds the group-granted provider to the organization baseline', async () => {
+        await createOrganizationWithProviderGrant('all', 'amazon-bedrock', {
+          provider_allow_list: ['anthropic'],
+        });
+        const memberCaller = await createCallerForUser(member.id);
+        const ownerCaller = await createCallerForUser(owner.id);
+        const input = { organizationId, scopeProvidersToMember: true };
+
+        const scopedMember = await memberCaller.organizations.settings.listAvailableModels(input);
+        const scopedOwner = await ownerCaller.organizations.settings.listAvailableModels(input);
+
+        expect(
+          scopedMember.data.find(model => model.id === modelId)?.inference_provider_ids?.toSorted()
+        ).toEqual(['amazon-bedrock', 'anthropic']);
+        expect(
+          scopedOwner.data.find(model => model.id === modelId)?.inference_provider_ids
+        ).toEqual(['anthropic']);
+      });
     });
 
     it('should include Organization Auto only for enabled enterprise organizations', async () => {

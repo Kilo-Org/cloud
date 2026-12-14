@@ -659,7 +659,10 @@ export function useOrganizationAvailableModels(
 ) {
   const trpc = useTRPC();
   return useQuery(
-    trpc.organizations.settings.listAvailableModels.queryOptions({ organizationId }, options)
+    trpc.organizations.settings.listAvailableModels.queryOptions(
+      { organizationId, scopeProvidersToMember: true },
+      options
+    )
   );
 }
 

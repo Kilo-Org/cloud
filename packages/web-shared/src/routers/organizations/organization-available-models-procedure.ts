@@ -30,6 +30,7 @@ export async function loadAvailableModelsForOrganization(params: {
   userId: string;
   organizationId: string;
   audience: OrganizationModelAudience;
+  scopeProvidersToMember?: boolean;
   allowNonMember?: boolean;
   headersList?: Headers;
   fromDb?: ModelStatsLoadClient;
@@ -50,6 +51,7 @@ export async function loadAvailableModelsForOrganization(params: {
     {
       countryCode: requestCountryCode(headersList),
       fromDb,
+      scopeProvidersToMember: params.scopeProvidersToMember,
     }
   );
   const routers = await listUsableCustomRouters({
@@ -85,6 +87,7 @@ export function createListAvailableModelsProcedure(
     .input(
       OrganizationIdInputSchema.extend({
         audience: z.enum(ORGANIZATION_MODEL_AUDIENCES).default('member'),
+        scopeProvidersToMember: z.boolean().optional(),
       })
     )
     .output(z.custom<OpenRouterModelsResponse>())
@@ -94,6 +97,7 @@ export function createListAvailableModelsProcedure(
         userId: ctx.user.id,
         organizationId: input.organizationId,
         audience: input.audience,
+        scopeProvidersToMember: input.scopeProvidersToMember,
         headersList: ctx.headersList,
         fromDb: ctx.fromDb,
       }).catch((error: unknown) => {

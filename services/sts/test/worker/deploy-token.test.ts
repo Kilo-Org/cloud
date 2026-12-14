@@ -2488,6 +2488,34 @@ describe('reaper', () => {
       // fingerprint recomputes with the row's script and matches.
       await runDurableObjectAlarm(getDeployTokenStub(env, config));
       expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+      const deleteCauses = await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ delete_cause: string | null }>('SELECT delete_cause FROM deploy_token')
+            .toArray()
+            .map(row => row.delete_cause)
+      );
+      expect(deleteCauses).toEqual([null]);
+      // Changing that script's narrowed group list moves the fingerprint: the next alarm
+      // marks the token grant_withdrawn and deletes it.
+      const changed: CloudflareDeployGrant = {
+        ...narrowed,
+        permissionGroupsByScript: { bouncer: [CONTAINERS_GROUP] },
+      };
+      DeployTokenDO.policyIndexOverride = {
+        ...authority.policies,
+        get: (environment, workload) =>
+          workload === 'ci-deploy-scripted' && environment === 'development'
+            ? { ...scripted, dynamic: [changed] }
+            : authority.policies.get(environment, workload),
+      };
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      expect(cloudflare.tokens.has(minted.tokenId)).toBe(false);
+      const revoked = (await tokenEvents()).filter(
+        event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+      );
+      expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
     } finally {
       DeployTokenDO.policyIndexOverride = authority.policies;
     }

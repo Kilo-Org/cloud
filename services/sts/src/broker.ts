@@ -38,6 +38,17 @@ type DeniedReason = BundleDenial['reason'];
 const CallerPropsSchema = z.strictObject({ caller: WorkloadNameSchema });
 
 /**
+ * The challenge lookup's opt-in, the RPC equivalent of the
+ * `STS_SECRET_CRUD_CHALLENGE_CONTEXT_HEADER` HTTP header (`x-sts-challenge-context: 1`):
+ * only an explicit `includeContext: true` asks STS for requester/reason/ticket, so a caller
+ * on an older binary (which ignores this second argument) and an older consumer of the
+ * answer both stay on the legacy six-field view.
+ */
+const SecretCrudChallengeOptionsSchema = z.strictObject({
+  includeContext: z.boolean().optional(),
+});
+
+/**
  * The in-account front door: a Worker binds this entrypoint with
  * `props: { caller: '<its own worker name>' }`, and STS authorizes on that value
  * against its policy files. Deploy-level trust, per design 6.4.
@@ -110,18 +121,24 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
    * fields. Any mismatch (unknown, consumed or expired challenge) answers null, and so does a
    * failed or late ledger call: the answer is a plain copy, so the caller holds no disposer.
    */
-  async secretCrudChallenge(request: unknown): Promise<SecretCrudChallengeLookupResult> {
+  async secretCrudChallenge(
+    request: unknown,
+    options?: unknown
+  ): Promise<SecretCrudChallengeLookupResult> {
     const config = readConfig(this.env);
     const props = CallerPropsSchema.safeParse(this.ctx.props);
     if (!props.success || props.data.caller !== 'uts') return null;
     const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
     if (!parsed.success) return null;
+    const parsedOptions = SecretCrudChallengeOptionsSchema.safeParse(options ?? {});
+    const includeContext = parsedOptions.success && parsedOptions.data.includeContext === true;
     const outcome = await callWithDeadline(
       () =>
         getSecretCrudStub(this.env, config).challengeView({
           requestId: parsed.data.requestId,
           nonceHash: parsed.data.nonceHash,
           now: Date.now(),
+          includeContext,
         }),
       SECRET_CRUD_CHALLENGE_DEADLINE_MS
     );

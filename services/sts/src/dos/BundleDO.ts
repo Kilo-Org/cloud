@@ -59,9 +59,11 @@ import type { Policy } from '../policy/schema';
 import {
   BundleSecretsSchema,
   BundleTargetSchema,
+  RetainedSinceMapSchema,
   VersionedWorkloadBundleSchema,
   type BundleSecrets,
   type PutBundleResult,
+  type RetainedSinceMap,
   type VersionedWorkloadBundle,
 } from '../types';
 import { ensureSchemaVersion, errorName } from './common';
@@ -152,19 +154,33 @@ function deliveredOf(secrets: BundleSecrets): Record<string, BundleSecret> {
  * True when a served secret has been a retained last-good copy past `STALE_AFTER_MS`: its
  * canonical source vanished that long ago, so the (still served, advisory-only) value is
  * marked stale even though its bundle `fetchedAt` keeps advancing on each manager read.
- * A secret with no stamp was never retained, or predates retention tracking.
+ * Stamps live in the `retained_since` KV sidecar beside the sealed bundle, never inside it,
+ * so the sealed secrets stay byte-compatible with a binary that predates retention
+ * tracking when this one rolls back. A secret with no stamp was never retained, or
+ * predates retention tracking.
  */
-function retainedStale(secrets: BundleSecrets): boolean {
+function retainedStale(retainedSince: RetainedSinceMap, names: Iterable<string>): boolean {
   const now = Date.now();
-  return Object.values(secrets).some(
-    secret => secret.retainedSince !== undefined && now - secret.retainedSince > STALE_AFTER_MS
-  );
+  for (const name of names) {
+    const retainedAt = retainedSince[name];
+    if (retainedAt !== undefined && now - retainedAt > STALE_AFTER_MS) return true;
+  }
+  return false;
+}
+
+/** The pusher-supplied retention stamps, or undefined when absent or malformed. */
+function retainedSinceOf(raw: unknown): RetainedSinceMap | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = RetainedSinceMapSchema.safeParse(raw);
+  return parsed.success ? parsed.data : undefined;
 }
 
 /** KV storage key of the seal and ETag keys (see `crypto/key-store.ts`). */
 const BUNDLE_KEYS_NAME = 'bundle-keys';
 const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
+/** KV sidecar of per-secret-name retention stamps, written beside the sealed bundle. */
+const RETAINED_SINCE_KEY = 'retained_since';
 /**
  * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
  * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
@@ -451,13 +467,15 @@ export class BundleDO extends DurableObject<Env> {
       row.stale || !Number.isFinite(fetchedAtMs) || Date.now() - fetchedAtMs > STALE_AFTER_MS;
     if (!stale) {
       // A secret retained as last-good past the stale window marks the response stale too
-      // (advisory only: the value still serves). A stored bundle opens here, cached for the
-      // delivery below; an unopenable one falls through to the existing refusals.
+      // (advisory only: the value still serves), judged from the KV sidecar beside the
+      // sealed bundle. A stored bundle opens here, cached for the delivery below; an
+      // unopenable one falls through to the existing refusals.
+      const retainedSince = retainedSinceOf(this.ctx.storage.kv.get(RETAINED_SINCE_KEY)) ?? {};
       if (served.kind === 'narrowed') {
-        stale = retainedStale(served.secrets);
+        stale = retainedStale(retainedSince, Object.keys(served.secrets));
       } else {
         const opened = await this.#open(row);
-        if (opened !== null) stale = retainedStale(opened.secrets);
+        if (opened !== null) stale = retainedStale(retainedSince, Object.keys(opened.secrets));
       }
     }
     if (ifNoneMatch === etag) {
@@ -580,10 +598,17 @@ export class BundleDO extends DurableObject<Env> {
     };
   }
 
-  /** Called by the refresher with the next generation of the workload's bundle. */
-  async putBundleV2(raw: VersionedWorkloadBundle): Promise<PutBundleResult> {
+  /**
+   * Called by the refresher with the next generation of the workload's bundle. The optional
+   * second argument carries the per-secret-name retention stamps for the KV sidecar; an
+   * older pusher omits it and the existing sidecar stands.
+   */
+  async putBundleV2(
+    raw: VersionedWorkloadBundle,
+    retainedSinceRaw?: unknown
+  ): Promise<PutBundleResult> {
     const bundle = VersionedWorkloadBundleSchema.parse(raw);
-    return await this.#putBundle(bundle);
+    return await this.#putBundle(bundle, retainedSinceOf(retainedSinceRaw));
   }
 
   /**
@@ -594,8 +619,12 @@ export class BundleDO extends DurableObject<Env> {
    * full bundle instead. A hit transfers no secrets, canonicalizes nothing, and
    * recomputes no HMAC: the sealed content and the opened-delivery cache stay as they are.
    */
-  async touchBundleV2(raw: TouchBundleV2Input): Promise<TouchBundleV2Result> {
+  async touchBundleV2(
+    raw: TouchBundleV2Input,
+    retainedSinceRaw?: unknown
+  ): Promise<TouchBundleV2Result> {
     const input = TouchBundleV2InputSchema.parse(raw);
+    const retainedSince = retainedSinceOf(retainedSinceRaw);
     // A touch is proof the refresher's alarm loop is pushing: it stamps the check the
     // same way a full push does, so the periodic `ensureStarted` RPC can stay rare.
     this.#refresherCheckedAt = Date.now();
@@ -620,6 +649,7 @@ export class BundleDO extends DurableObject<Env> {
         .set({ fetchedAt: input.fetchedAt, stale: input.stale })
         .where(eq(schema.bundle.id, 1))
         .run();
+      this.#writeRetainedSince(retainedSince);
       updated = true;
     });
     if (!updated) return { status: 'miss' };
@@ -627,7 +657,18 @@ export class BundleDO extends DurableObject<Env> {
     return { status: 'ok' };
   }
 
-  async #putBundle(bundle: VersionedWorkloadBundle): Promise<PutBundleResult> {
+  /** Replaces the retention sidecar when the pusher supplied stamps; a no-op otherwise. */
+  #writeRetainedSince(retainedSince: RetainedSinceMap | undefined): void {
+    if (retainedSince === undefined) return;
+    const kv = this.ctx.storage.kv;
+    if (Object.keys(retainedSince).length === 0) kv.delete(RETAINED_SINCE_KEY);
+    else kv.put(RETAINED_SINCE_KEY, retainedSince);
+  }
+
+  async #putBundle(
+    bundle: VersionedWorkloadBundle,
+    retainedSince?: RetainedSinceMap
+  ): Promise<PutBundleResult> {
     // A push proves the refresher is alive: stamp the periodic check so reads between
     // pushes do not each pay for an `ensureStarted` RPC.
     this.#refresherCheckedAt = Date.now();
@@ -641,7 +682,7 @@ export class BundleDO extends DurableObject<Env> {
       // rather than store a row an older reader could mistake for its own folder's copy.
       return { status: 'mismatch' };
     }
-    const result = await this.#writeBundle(bundle);
+    const result = await this.#writeBundle(bundle, retainedSince);
     if (result.status === 'superseded') return { status: 'superseded' };
     return { status: 'stored', changed: result.changed, etag: result.row.etag };
   }
@@ -764,17 +805,19 @@ export class BundleDO extends DurableObject<Env> {
             retry: stubRetryForDeadline(deadlineAt),
           }).buildBundleV2(request)
         );
-        return result.status === 'built' ? result.bundle : null;
+        return result.status === 'built'
+          ? { bundle: result.bundle, retainedSince: result.retainedSince }
+          : null;
       });
       if (fill === null) {
         this.#cachedRow = undefined;
         return this.#readBundle();
       }
-      const bundle = VersionedWorkloadBundleSchema.parse(fill);
+      const bundle = VersionedWorkloadBundleSchema.parse(fill.bundle);
       if (this.#groupPayloadInvalid(policy, bundle)) {
         throw new Error('group bundle without its marker');
       }
-      return (await this.#writeBundle(bundle)).row;
+      return (await this.#writeBundle(bundle, fill.retainedSince)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
@@ -938,7 +981,10 @@ export class BundleDO extends DurableObject<Env> {
     return currentHashes.includes(row.policyHash) || !currentHashes.includes(bundle.policyHash);
   }
 
-  async #writeBundle(bundle: VersionedWorkloadBundle): Promise<BundleWrite> {
+  async #writeBundle(
+    bundle: VersionedWorkloadBundle,
+    retainedSince?: RetainedSinceMap
+  ): Promise<BundleWrite> {
     const keys = await this.#bundleKeys();
     const etag = await computeBundleEtagWithKey(
       keys.etagCryptoKey,
@@ -998,6 +1044,7 @@ export class BundleDO extends DurableObject<Env> {
             .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
             .where(eq(schema.bundle.id, 1))
             .run();
+          this.#writeRetainedSince(retainedSince);
           // An etag-identical refresh changes no delivered content, so the opened cache stays.
           const refreshed: BundleRow = {
             ...existing,
@@ -1029,6 +1076,7 @@ export class BundleDO extends DurableObject<Env> {
           .values(row)
           .onConflictDoUpdate({ target: schema.bundle.id, set: row })
           .run();
+        this.#writeRetainedSince(retainedSince);
         // One throttle marker per ETag ever served would accumulate without bound: a new
         // bundle version retires every earlier version's marker in the same commit.
         for (const [oldKey] of this.ctx.storage.kv.list({

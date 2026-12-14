@@ -1325,16 +1325,16 @@ function cloudflareDeployProblems(
     }
   }
   if (entry.permissionGroupsByScript !== undefined) {
-    // A per-script list may only narrow the base set: its key must name an intended (or
-    // script-tagged) Worker, and every id must be both pinned and already in the base groups.
+    // A per-script list may only narrow the base set: its key must name a script-tagged
+    // Worker, and every id must be both pinned and already in the base groups. Mint can
+    // only name a script the grant maps in `scriptTags`, so a narrowing key without a tag
+    // could never be selected at mint; requiring the tag guarantees `selectedTags` is
+    // present for every narrowed row, so the reaper reconstructs its fingerprint exactly.
     const baseGroupIds = new Set(entry.permissionGroups.map(group => group.id));
     for (const [script, groupIds] of Object.entries(entry.permissionGroupsByScript)) {
-      if (
-        !entry.intendedScripts.includes(script) &&
-        !(entry.scriptTags !== undefined && Object.hasOwn(entry.scriptTags, script))
-      ) {
+      if (!(entry.scriptTags !== undefined && Object.hasOwn(entry.scriptTags, script))) {
         problems.push(
-          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permissionGroupsByScript names ${script}, which intendedScripts and scriptTags do not list`
+          `dynamic ${CLOUDFLARE_DEPLOY_GRANT}: permissionGroupsByScript names ${script}, which scriptTags does not list`
         );
       }
       if (hasDuplicates(groupIds)) {

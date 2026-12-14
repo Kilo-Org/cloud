@@ -55,7 +55,8 @@ import type { BrowserSession } from './store';
 /** The broker surface this page needs from the `STS` binding (caller `uts`). */
 export type SecretCrudChallengeBinding = {
   secretCrudChallenge(
-    request: SecretCrudChallengeLookupRequest
+    request: SecretCrudChallengeLookupRequest,
+    options?: { includeContext?: boolean }
   ): Promise<SecretCrudChallengeLookupResult>;
 };
 
@@ -65,7 +66,10 @@ export function secretCrudChallengeLookup(
 ): SignInDeps['secretCrudChallenge'] {
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
-    const raw: unknown = await binding.secretCrudChallenge(request);
+    // Opt in to the requester/reason/ticket context (`x-sts-challenge-context: 1` on the
+    // HTTP form of this pattern): this consumer's schema accepts the extra fields, and an
+    // older STS simply ignores the option and answers the legacy six-field view.
+    const raw: unknown = await binding.secretCrudChallenge(request, { includeContext: true });
     return withRpcResult(raw, () => {
       const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
       if (!parsed.success) throw new Error('Invalid secret challenge broker response');
@@ -105,10 +109,13 @@ async function canonicalOf(
   { status: 'answered'; change: SecretCrudChallengeLookupResult } | { status: 'unavailable' }
 > {
   try {
-    const change = await deps.secretCrudChallenge?.({
-      requestId: ref.requestId,
-      nonceHash: hexOf(await sha256(ref.nonce)),
-    });
+    const change = await deps.secretCrudChallenge?.(
+      {
+        requestId: ref.requestId,
+        nonceHash: hexOf(await sha256(ref.nonce)),
+      },
+      { includeContext: true }
+    );
     return { status: 'answered', change: change ?? null };
   } catch {
     return { status: 'unavailable' };

@@ -14,13 +14,17 @@ const BundleSecretSchema = z.strictObject({
   // The required approval if the raw reference could only offer a retained plain value.
   aliasTarget: SecretNameSchema.optional(),
   source: SecretSourceSchema.optional(),
-  /**
-   * When the served folder row stopped being canonical and started serving as a retained
-   * last-good copy (epoch ms), carried from the served entry so the bundle object can mark
-   * a long-retained value stale. Internal only: the delivered copy never carries it.
-   */
-  retainedSince: z.number().int().nonnegative().optional(),
 });
+
+/**
+ * When a served secret last stopped being canonical and began serving as a retained
+ * last-good copy (epoch ms), keyed by folder entry (`path\nname`) in the refresher and by
+ * secret name in a bundle object. It lives in an additive KV sidecar beside the sealed
+ * snapshot/bundle, never inside a sealed payload, so stored copies stay byte-compatible
+ * with a binary that predates retention tracking when this one rolls back.
+ */
+export const RetainedSinceMapSchema = z.record(z.string(), z.number().int().nonnegative());
+export type RetainedSinceMap = z.infer<typeof RetainedSinceMapSchema>;
 
 /** A bundle's secrets as STS stores them: the manager id rides along for change detection. */
 export type BundleSecrets = z.infer<typeof BundleSecretsSchema>;
@@ -62,7 +66,12 @@ export type PutBundleResult =
 type FillFailure = { status: 'no_policy' } | { status: 'unavailable' };
 
 export type VersionedFillResult =
-  | { status: 'built'; bundle: VersionedWorkloadBundle }
+  | {
+      status: 'built';
+      bundle: VersionedWorkloadBundle;
+      /** Per-secret-name retention stamps for the bundle sidecar; absent on older builders. */
+      retainedSince?: RetainedSinceMap;
+    }
   | FillFailure;
 
 export const BuildBundleRequestSchema = z.strictObject({

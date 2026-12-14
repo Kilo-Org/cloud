@@ -11,6 +11,7 @@ import {
   handleSecretCrudConfirmFinish,
   handleSecretCrudConfirmPage,
   handleSecretCrudConfirmStart,
+  secretCrudChallengeLookup,
 } from '../../src/signin/secret-crud-confirm';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential } from '../../src/token/credentials';
@@ -71,6 +72,23 @@ function session(): BrowserSession {
 }
 
 describe('secret-crud confirmation', () => {
+  it('opts in to the STS challenge context on the broker lookup', async () => {
+    const calls: unknown[] = [];
+    const lookup = secretCrudChallengeLookup({
+      secretCrudChallenge: async (request, options) => {
+        calls.push([request, options]);
+        return CANONICAL;
+      },
+    });
+    expect(lookup).toBeDefined();
+    if (!lookup) throw new Error('expected lookup');
+    await expect(lookup({ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) })).resolves.toEqual(
+      CANONICAL
+    );
+    expect(calls).toEqual([
+      [{ requestId: REQUEST_ID, nonceHash: 'a'.repeat(64) }, { includeContext: true }],
+    ]);
+  });
   it('answers 405 to a POST before any session is read', async () => {
     const { deps, calls } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => CANONICAL;

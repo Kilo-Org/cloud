@@ -5,6 +5,7 @@ import { bundleDeliveredEvent } from '../../src/audit/events';
 import { AuditLog } from '../../src/audit/log';
 import { computeBundleEtag } from '../../src/bundle/etag';
 import {
+  ServedEntrySchema,
   acceptFolderRead,
   resolveWorkloadSecrets,
   type FolderCopy,
@@ -19,8 +20,10 @@ import { getBundleStub, getRefresherStub } from '../../src/dos/stubs';
 import { servedPolicies } from '../fixtures/served-policies';
 import { loadPolicies } from '../../src/policy/load';
 import {
+  BundleSecretsSchema,
   type BuildBundleRequest,
   type PutBundleResult,
+  type RetainedSinceMap,
   type VersionedFillResult,
   type VersionedWorkloadBundle,
   type WorkloadBundle,
@@ -66,7 +69,7 @@ function auditRows(
 }
 
 async function workloadBundle(
-  secrets: Record<string, { value?: string; version: number; id?: string; retainedSince?: number }>,
+  secrets: Record<string, { value?: string; version: number; id?: string }>,
   options?: { stale?: boolean; policyHash?: string; missing?: string[] }
 ): Promise<WorkloadBundle> {
   const sealed: WorkloadBundle['secrets'] = {};
@@ -75,7 +78,6 @@ async function workloadBundle(
       value: entry.value ?? `value-for-${name}`,
       version: entry.version,
       id: entry.id ?? `id-${name}`,
-      ...(entry.retainedSince === undefined ? {} : { retainedSince: entry.retainedSince }),
     };
   }
   return {
@@ -102,11 +104,14 @@ let seedGeneration = 0;
 
 /** Seeds a bundle through the v2 RPC; each seed is a newer generation than the last. */
 async function putBundle(
-  target: { putBundleV2(raw: VersionedWorkloadBundle): Promise<PutBundleResult> },
-  bundle: WorkloadBundle
+  target: {
+    putBundleV2(raw: VersionedWorkloadBundle, retainedSince?: unknown): Promise<PutBundleResult>;
+  },
+  bundle: WorkloadBundle,
+  retainedSince?: RetainedSinceMap
 ): Promise<PutBundleResult> {
   seedGeneration += 1;
-  return await target.putBundleV2({ ...bundle, generation: seedGeneration });
+  return await target.putBundleV2({ ...bundle, generation: seedGeneration }, retainedSince);
 }
 
 describe('bundle delivery', () => {
@@ -1143,29 +1148,53 @@ describe('retained last-good stamping and stale marking', () => {
   };
   const entryOf = (copy: FolderCopy) => copy.entries.find(entry => entry.name === 'FROM_SHARED');
 
-  it('stamps first retention, preserves the stamp, and clears it on a fresh canonical hit', () => {
+  const KEY = `${PATH}\nFROM_SHARED`;
+
+  it('stamps the sidecar on first retention, preserves it, and clears it on a fresh canonical hit', () => {
     // The canonical key is deleted: the last-good value is retained and stamped at once.
+    // The stamp lives only in the returned sidecar map; the sealed entry carries no stamp,
+    // so a snapshot written now still opens under the pre-tracking strict schema.
     const first = acceptFolderRead(READ, PREVIOUS, 'prod', new Map(), ALIASES, 1_000);
-    expect(entryOf(first.copy)).toMatchObject({ value: 'old-value', retainedSince: 1_000 });
+    expect(first.retainedSince).toEqual({ [KEY]: 1_000 });
+    expect(entryOf(first.copy)).toMatchObject({ value: 'old-value' });
+    expect('retainedSince' in entryOf(first.copy)!).toBe(false);
+    expect(() => ServedEntrySchema.parse(entryOf(first.copy))).not.toThrow();
     expect(first.copy.refused).toEqual([{ path: PATH, name: 'FROM_SHARED', version: 7 }]);
 
     // Still absent on a later read: the original retention time stands, never re-stamped.
-    const second = acceptFolderRead(READ, first.copy, 'prod', new Map(), ALIASES, 9_999);
-    expect(entryOf(second.copy)).toMatchObject({ value: 'old-value', retainedSince: 1_000 });
-    // The stamp rides into the resolved bundle secret (BundleDO's stale input).
+    const second = acceptFolderRead(
+      READ,
+      first.copy,
+      'prod',
+      new Map(),
+      ALIASES,
+      9_999,
+      first.retainedSince
+    );
+    expect(second.retainedSince).toEqual({ [KEY]: 1_000 });
+    expect(entryOf(second.copy)).toMatchObject({ value: 'old-value' });
+    // The stamp resolves beside the bundle secret by name (BundleDO's stale input), never on it.
     const resolved = resolveWorkloadSecrets(
       PATH,
       ['FROM_SHARED'],
       second.copy,
       { entries: [], refused: [] },
-      { FROM_SHARED: 'CANONICAL' }
+      { FROM_SHARED: 'CANONICAL' },
+      undefined,
+      undefined,
+      undefined,
+      second.retainedSince
     );
-    expect(resolved.secrets['FROM_SHARED']).toMatchObject({
+    expect(resolved.secrets['FROM_SHARED']).toEqual({
       value: 'old-value',
-      retainedSince: 1_000,
+      version: 3,
+      id: 'id-old',
+      source: 'own',
+      sharedTarget: 'CANONICAL',
     });
+    expect(resolved.retainedSince).toEqual({ FROM_SHARED: 1_000 });
 
-    // Canonical returns with new content: fresh row, no stamp.
+    // Canonical returns with new content: fresh row, sidecar stamp cleared.
     const canonical = {
       path: '/shared',
       name: 'CANONICAL',
@@ -1179,10 +1208,11 @@ describe('retained last-good stamping and stale marking', () => {
       'prod',
       new Map([[canonical.name, canonical]]),
       ALIASES,
-      20_000
+      20_000,
+      second.retainedSince
     );
     expect(entryOf(fresh.copy)).toMatchObject({ value: 'new-value' });
-    expect(entryOf(fresh.copy)?.retainedSince).toBeUndefined();
+    expect(fresh.retainedSince).toEqual({});
 
     // Canonical returns with the retained row's exact content: still a fresh hit, stamp cleared.
     const same = { ...canonical, value: 'old-value', id: 'id-old', version: 3 };
@@ -1192,10 +1222,26 @@ describe('retained last-good stamping and stale marking', () => {
       'prod',
       new Map([[same.name, same]]),
       ALIASES,
-      20_000
+      20_000,
+      second.retainedSince
     );
     expect(entryOf(back.copy)).toMatchObject({ value: 'old-value' });
-    expect(entryOf(back.copy)?.retainedSince).toBeUndefined();
+    expect(back.retainedSince).toEqual({});
+  });
+
+  it('seals bundle secrets with no retention key, so an older binary can open them', async () => {
+    const bundle = await workloadBundle({ O11Y_SLACK_WEBHOOK_PAGE: { version: 1 } });
+    const parsed = BundleSecretsSchema.parse(bundle.secrets);
+    expect(Object.keys(parsed['O11Y_SLACK_WEBHOOK_PAGE']!).sort()).toEqual([
+      'id',
+      'value',
+      'version',
+    ]);
+    expect(() =>
+      BundleSecretsSchema.parse({
+        O11Y_SLACK_WEBHOOK_PAGE: { value: 'v', version: 1, id: 'id-1', retainedSince: 1 },
+      })
+    ).toThrow();
   });
 
   it('serves a freshly retained value unstale', async () => {
@@ -1203,9 +1249,11 @@ describe('retained last-good stamping and stale marking', () => {
     await runInDurableObject(stub, async (_instance, state) => {
       const object = new BundleDO(state, env);
       const bundle = await workloadBundle({
-        O11Y_SLACK_WEBHOOK_PAGE: { version: 1, retainedSince: Date.now() },
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
       });
-      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      expect(
+        await putBundle(object, bundle, { O11Y_SLACK_WEBHOOK_PAGE: Date.now() })
+      ).toMatchObject({ status: 'stored' });
       expect(
         await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
       ).toMatchObject({
@@ -1223,9 +1271,13 @@ describe('retained last-good stamping and stale marking', () => {
     await runInDurableObject(stub, async (_instance, state) => {
       const object = new BundleDO(state, env);
       const bundle = await workloadBundle({
-        O11Y_SLACK_WEBHOOK_PAGE: { version: 1, retainedSince: Date.now() - STALE_AFTER_MS - 1 },
+        O11Y_SLACK_WEBHOOK_PAGE: { version: 1 },
       });
-      expect(await putBundle(object, bundle)).toMatchObject({ status: 'stored' });
+      expect(
+        await putBundle(object, bundle, {
+          O11Y_SLACK_WEBHOOK_PAGE: Date.now() - STALE_AFTER_MS - 1,
+        })
+      ).toMatchObject({ status: 'stored' });
       expect(
         await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
       ).toMatchObject({
@@ -1235,6 +1287,12 @@ describe('retained last-good stamping and stale marking', () => {
           O11Y_SLACK_WEBHOOK_PAGE: { value: 'value-for-O11Y_SLACK_WEBHOOK_PAGE', version: 1 },
         },
       });
+      // The canonical value returns: the next push clears the sidecar stamp and the
+      // same secret serves unstale again.
+      expect(await putBundle(object, bundle, {})).toMatchObject({ status: 'stored' });
+      expect(
+        await object.getBundle('o11y', 'development', {}, null, workerBindingDigest)
+      ).toMatchObject({ status: 'ok', stale: false });
     });
   });
 });

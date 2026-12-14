@@ -6,7 +6,7 @@ const mockUserOrRedirect = jest.fn<
   (auth: { user: { id: string } }, url: string) => Promise<{ id: string }>
 >(async auth => auth.user);
 const mockCardReference = jest.fn<() => Promise<string | null>>();
-const mockOrganizations = jest.fn<() => Promise<{ id: string; name: string }[]>>();
+const mockOrganizations = jest.fn<() => Promise<{ organizationId: string; name: string }[]>>();
 const mockDevices = jest.fn(() => null);
 const mockSessionsPageContent = jest.fn(() => null);
 const mockHeaders = jest.fn();
@@ -21,8 +21,8 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockCardReference,
 }));
-jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  getUserOrganizationNames: mockOrganizations,
+jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
+  loadEffectiveMembershipNames: mockOrganizations,
 }));
 jest.mock('@/components/auth/SignedInDevicesCard', () => ({
   SignedInDevicesCard: mockDevices,
@@ -54,7 +54,10 @@ describe('SessionsPage', () => {
     jest.clearAllMocks();
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' } });
     mockCardReference.mockResolvedValue(null);
-    mockOrganizations.mockResolvedValue([{ id: 'org-1', name: 'Acme Corp' }]);
+    mockOrganizations.mockResolvedValue([
+      { organizationId: 'org-1', name: 'Acme Corp' },
+      { organizationId: 'org-2', name: 'Acme Studio' },
+    ]);
     mockHeaders.mockResolvedValue(new Headers({ 'user-agent': CHROME_MACOS }) as never);
   });
 
@@ -90,7 +93,10 @@ describe('SessionsPage', () => {
     const devices = collectElements(page).find(element => element.type === mockDevices);
     expect(devices?.props).toMatchObject({
       sessionRef: 'browser-ref',
-      organizations: [{ id: 'org-1', name: 'Acme Corp' }],
+      organizations: [
+        { id: 'org-1', name: 'Acme Corp' },
+        { id: 'org-2', name: 'Acme Studio' },
+      ],
     });
   });
 

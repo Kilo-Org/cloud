@@ -1,5 +1,6 @@
 import { headers } from 'next/headers';
-import { getUserOrganizationNames } from '@kilocode/web-shared/lib/organizations/organizations';
+import { utsOrganizationDisplayName } from '@kilocode/uts-contracts';
+import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { getUserFromAuth, userOrRedirect } from '@kilocode/web-shared/lib/user/server';
 import { getCredentialCardReference } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
@@ -11,8 +12,8 @@ export default async function SessionsPage() {
   const auth = await getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true });
   const user = await userOrRedirect(auth, '/users/sign_in');
   const sessionRef = await getCredentialCardReference(user.id, auth);
-  const organizations = sessionRef
-    ? await getUserOrganizationNames(user.id).catch(() => {
+  const memberships = sessionRef
+    ? await loadEffectiveMembershipNames(user.id).catch(() => {
         console.error('Could not load organization names for signed-in devices');
         return [];
       })
@@ -32,7 +33,10 @@ export default async function SessionsPage() {
             key={sessionRef}
             sessionRef={sessionRef}
             canSignIn={false}
-            organizations={organizations}
+            organizations={memberships.map(({ organizationId, name }) => ({
+              id: organizationId,
+              name: utsOrganizationDisplayName(name, organizationId),
+            }))}
           />
         ) : (
           <p role="status" className="text-muted-foreground">

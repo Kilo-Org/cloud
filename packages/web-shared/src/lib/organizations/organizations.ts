@@ -130,14 +130,6 @@ export async function findOrganizationByStripeCustomerId(
   );
 }
 
-export async function getUserOrganizationNames(userId: User['id']) {
-  return db
-    .select({ id: organizations.id, name: organizations.name })
-    .from(organization_memberships)
-    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
-    .where(userMembershipInLiveOrganization(userId));
-}
-
 export async function getUserOrganizationsWithSeats(
   userId: User['id']
 ): Promise<UserOrganizationWithSeats[]> {

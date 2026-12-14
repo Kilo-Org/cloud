@@ -374,7 +374,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
-    scopes: ['web:operator.read'],
+    mint: { audience: 'web', scope: 'web:operator.read' },
     dynamic: [
       {
         grant: 'db-migration-lease',
@@ -395,7 +395,7 @@ const EXPECTED: Expected[] = [
     workflow: 'prod-operator-script.yml',
     events: ['workflow_dispatch'],
     secrets: [],
-    scopes: ['web:operator.write'],
+    mint: { audience: 'web', scope: 'web:operator.write' },
     dynamic: [
       {
         grant: 'db-migration-lease',

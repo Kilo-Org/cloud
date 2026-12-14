@@ -21,6 +21,19 @@ export const CLOUDFLARE_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 export const STS_SCRIPTS = { production: 'sts', staging: 'sts-staging' };
 
 /**
+ * Same-account integrity surface outside STS (watchdog v2). STS reaches `sts.kiloapps.io` by a
+ * Worker Custom Domain, so no Workers route may intercept that hostname: routes run before
+ * Custom Domains. The zone id and the pinned script `tag` (the tag `ci-deploy-sts` may write,
+ * services/sts/src/policy/... scriptTags) are overridable by env: `STS_WATCH_ZONE_ID` and
+ * `STS_WATCH_EXPECTED_SCRIPT_TAG`. A recreated STS script answers with a new tag.
+ */
+export const STS_HOSTNAME = 'sts.kiloapps.io';
+export const KILOAPPS_ZONE_ID = '9f7103cbcadbe93a052c120f231e8507';
+export const PINNED_STS_SCRIPT_TAG = '1c85818c62ee49379f27b2592db9330a';
+/** Minted STS deploy tokens are named `sts-<environment>-<workload>-<run>-<slot>` and always expire. */
+const STS_TOKEN_NAME_PREFIXES = ['sts-production-', 'sts-staging-'];
+
+/**
  * `sts-staging` is retired, so Cloudflare answers 404 for its deployments: the script is absent and
  * has zero deployments, not unreadable. A recreated `sts-staging` answers 200 and its deployments
  * are reported like any other.
@@ -100,7 +113,7 @@ export const HEALTH_MARKER_STEP = 'Keep the page outstanding';
  */
 export const LEDGER_PREFIX = 'sts-watch-ledger: ';
 const LEDGER_OUTCOMES = ['reported', 'acknowledged', 'pending'];
-const LEDGER_KEY = /^(production|staging):[0-9A-Za-z._-]{1,128}$/;
+const LEDGER_KEY = /^(production|staging|integrity):[0-9A-Za-z._-]{1,128}$/;
 
 /**
  * The health receipt: the scheduled-success id a run observed, and what it decided. It is printed
@@ -320,12 +333,122 @@ export function escapeMrkdwn(value) {
     .slice(0, 120);
 }
 
+/** A ledger-safe, stable part of an integrity key, derived from Cloudflare-supplied text. */
+function ledgerKeyPart(value) {
+  const part = String(value ?? 'unknown')
+    .replace(/[^0-9A-Za-z._-]/g, '-')
+    .slice(0, 100);
+  return part === '' ? 'unknown' : part;
+}
+
+/**
+ * Whether a Workers route pattern can intercept `sts.kiloapps.io`. Patterns are globs (`*`
+ * crosses labels and paths), so the pattern is tested against the hostname and against a
+ * hostname-plus-path candidate: `sts.kiloapps.io/*`, `*.kiloapps.io/*` and `*sts.kiloapps.io*`
+ * all match, while `other.kiloapps.io/*` does not.
+ */
+export function routeInterceptsSts(pattern) {
+  if (typeof pattern !== 'string' || pattern === '') return false;
+  const glob = new RegExp(
+    `^${pattern
+      .toLowerCase()
+      .split('*')
+      .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*')}$`
+  );
+  return glob.test(STS_HOSTNAME) || glob.test(`${STS_HOSTNAME}/`);
+}
+
+/**
+ * The same-account integrity findings of one read of the Cloudflare account: a Workers route
+ * that can intercept the STS hostname, a Custom Domain that is missing, duplicated or points
+ * elsewhere, an STS script tag other than the pinned one, and an active account API token that
+ * is neither allowlisted nor an ephemeral STS deploy token. STS never has a Workers route (it
+ * is reached by Custom Domain), so every intercepting route is a finding, whatever it points
+ * at. An ephemeral STS token carries the `sts-<environment>-` name prefix and an expiry (STS
+ * always sets one); a same-named token without an expiry is not one STS handed over.
+ * `tokens` is null when the token check is not configured.
+ */
+export function integrityFindings({
+  routes,
+  domains,
+  scriptTag,
+  expectedTag,
+  tokens,
+  allowedTokenIds,
+  now,
+}) {
+  const findings = [];
+  const seen = new Set();
+  const add = (kind, keyPart, message) => {
+    const key = `integrity:${kind}-${ledgerKeyPart(keyPart)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    findings.push({ kind, key, message });
+  };
+  for (const route of routes) {
+    if (!routeInterceptsSts(route.pattern)) continue;
+    add(
+      'route',
+      route.id ?? route.pattern,
+      `Workers route ${route.pattern} can intercept ${STS_HOSTNAME} and points to ${route.script ?? 'no Worker'} (route id ${route.id ?? 'unknown'}); routes run before Custom Domains`
+    );
+  }
+  const stsDomains = domains.filter(domain => domain.hostname === STS_HOSTNAME);
+  if (stsDomains.length === 0) {
+    add(
+      'custom-domain-missing',
+      STS_HOSTNAME,
+      `Worker Custom Domain ${STS_HOSTNAME} is missing; ${STS_HOSTNAME} does not resolve to the sts Worker`
+    );
+  } else {
+    if (stsDomains.length > 1)
+      add(
+        'custom-domain-duplicate',
+        stsDomains.map(domain => domain.id).join('-'),
+        `${stsDomains.length} Worker Custom Domains claim ${STS_HOSTNAME} (${stsDomains.map(domain => domain.service).join(', ')}); exactly one, to sts, may`
+      );
+    for (const domain of stsDomains)
+      if (domain.service !== STS_SCRIPTS.production)
+        add(
+          'custom-domain',
+          domain.id ?? domain.service,
+          `Worker Custom Domain ${STS_HOSTNAME} points to ${domain.service} (id ${domain.id ?? 'unknown'}), not sts`
+        );
+  }
+  if (scriptTag !== expectedTag)
+    add(
+      'script-tag',
+      scriptTag ?? 'missing',
+      `sts script tag is ${scriptTag ?? 'missing'} != ${expectedTag} (deleted and recreated)`
+    );
+  if (tokens !== null) {
+    const allowed = new Set(allowedTokenIds ?? []);
+    for (const token of tokens) {
+      if (typeof token.status === 'string' && token.status !== 'active') continue;
+      const expires = token.expires_on ? Date.parse(token.expires_on) : null;
+      if (expires !== null && !(expires > now)) continue;
+      if (allowed.has(token.id)) continue;
+      const ephemeral =
+        expires !== null && STS_TOKEN_NAME_PREFIXES.some(prefix => token.name.startsWith(prefix));
+      if (ephemeral) continue;
+      add(
+        'token',
+        token.id,
+        `active account API token ${token.name} (id ${token.id}) is not allowlisted and is not an ephemeral STS deploy token`
+      );
+    }
+  }
+  return findings;
+}
+
 /** The Slack message for the unexpected deployments, and for a clamped window. */
-export function slackPayload({ found, clamped, clampReason, since }, runUrl) {
+export function slackPayload({ found, clamped, clampReason, since, integrity = [] }, runUrl) {
   const lines = found.map(({ script, deployment }) => {
     const by = deployment.annotations?.['workers/triggered_by'];
     return `• ${script} deployment ${escapeMrkdwn(deployment.id)} at ${escapeMrkdwn(deployment.created_on)}, source ${escapeMrkdwn(deployment.source)}, triggered by ${escapeMrkdwn(by)}`;
   });
+  for (const finding of integrity) lines.push(`• ${escapeMrkdwn(finding.message)}`);
   if (clamped) {
     const why =
       clampReason === 'exhausted'
@@ -340,11 +463,15 @@ export function slackPayload({ found, clamped, clampReason, since }, runUrl) {
   const text =
     found.length > 0
       ? `bot: STS Worker deployment that no STS deploy job made (${found.length}). Check it now: a replaced STS Worker can read every bundle and the Cloudflare minting token.`
-      : 'bot: STS deployment watch could not check its whole window.';
+      : integrity.length > 0
+        ? `bot: STS same-account integrity check found tampering (${integrity.length}). Check it now: a route, Custom Domain, script tag or account token outside STS can replace or intercept the STS Worker.`
+        : 'bot: STS deployment watch could not check its whole window.';
   const nextStep =
     found.length > 0
       ? `First action: compare the deployed Worker version and timestamp with the canonical deploy job — ${DEPLOY_OWNER}; contact the STS incident owner immediately if they do not match. Containment is the incident owner's decision. Runbook: <${UNEXPECTED_DEPLOY_RUNBOOK}|unexpected STS deployment>`
-      : `First action: compare the \`sts\` and \`sts-staging\` deployments before ${new Date(since).toISOString()} in the Cloudflare dashboard with the \`Deploy services/sts\` jobs of that window. Only ${DEPLOY_OWNER} may deploy STS. Runbook: <${WATCH_STALE_RUNBOOK}|watch coverage loss>`;
+      : integrity.length > 0
+        ? `First action: compare each finding with the Cloudflare dashboard (Workers routes and Custom Domains of the kiloapps.io zone, the sts script tag, and account API tokens) and contact the STS incident owner immediately if it does not match. Containment is the incident owner's decision. Runbook: <${UNEXPECTED_DEPLOY_RUNBOOK}|unexpected STS deployment>`
+        : `First action: compare the \`sts\` and \`sts-staging\` deployments before ${new Date(since).toISOString()} in the Cloudflare dashboard with the \`Deploy services/sts\` jobs of that window. Only ${DEPLOY_OWNER} may deploy STS. Runbook: <${WATCH_STALE_RUNBOOK}|watch coverage loss>`;
   return {
     text,
     blocks: [
@@ -813,6 +940,84 @@ async function priorHealthReceipt(env, fetchImpl, gh, currentWatermarkId) {
   return null;
 }
 
+/**
+ * Reads the same-account integrity surface and returns its findings. Every read is fail-closed,
+ * like the deployments read: a non-200 (getJson throws), `success !== true`, or a result of the
+ * wrong shape throws, so the run fails and health pages the outage — a read failure is never
+ * quiet. The token check runs only when `STS_WATCH_ALLOWED_TOKEN_IDS` is set (comma-separated
+ * allowlist): until the watch token holds Account API Tokens Read, the other checks still run.
+ * `STS_WATCH_ZONE_ID` and `STS_WATCH_EXPECTED_SCRIPT_TAG` override the pinned defaults when set.
+ */
+async function readIntegrityFindings(env, fetchImpl, now) {
+  const headers = { authorization: `Bearer ${env.CLOUDFLARE_TOKEN}` };
+  const account = `https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}`;
+  const zoneId = env.STS_WATCH_ZONE_ID || KILOAPPS_ZONE_ID;
+  const expectedTag = env.STS_WATCH_EXPECTED_SCRIPT_TAG || PINNED_STS_SCRIPT_TAG;
+  const cfList = async (url, what) => {
+    const body = await getJson(fetchImpl, url, headers);
+    if (body?.success !== true || !Array.isArray(body.result))
+      throw new Error(`Cloudflare ${what} could not be read`);
+    return body.result;
+  };
+  const routes = await cfList(
+    `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(zoneId)}/workers/routes`,
+    'routes of the kiloapps.io zone'
+  );
+  for (const route of routes)
+    if (typeof route?.pattern !== 'string')
+      throw new Error('Cloudflare routes of the kiloapps.io zone could not be read');
+  const domains = await cfList(`${account}/workers/domains`, 'Worker Custom Domains');
+  for (const domain of domains)
+    if (typeof domain?.hostname !== 'string' || typeof domain?.service !== 'string')
+      throw new Error('Cloudflare Worker Custom Domains could not be read');
+  const scriptBody = await getJson(
+    fetchImpl,
+    `${account}/workers/scripts/${STS_SCRIPTS.production}`,
+    headers,
+    { allowNotFound: true }
+  );
+  let scriptTag = null;
+  if (scriptBody !== NOT_FOUND) {
+    if (
+      scriptBody?.success !== true ||
+      typeof scriptBody.result !== 'object' ||
+      scriptBody.result === null
+    )
+      throw new Error('Cloudflare sts script could not be read');
+    scriptTag = typeof scriptBody.result.tag === 'string' ? scriptBody.result.tag : null;
+  }
+  let tokens = null;
+  let allowedTokenIds = [];
+  if (env.STS_WATCH_ALLOWED_TOKEN_IDS) {
+    allowedTokenIds = env.STS_WATCH_ALLOWED_TOKEN_IDS.split(',')
+      .map(id => id.trim())
+      .filter(id => id !== '');
+    tokens = [];
+    for (let page = 1; page <= 20; page += 1) {
+      const url = `${account}/tokens?page=${page}&per_page=100&include_expired=true`;
+      const body = await getJson(fetchImpl, url, headers);
+      if (body?.success !== true || !Array.isArray(body.result))
+        throw new Error('Cloudflare account API tokens could not be read');
+      for (const token of body.result)
+        if (typeof token?.id !== 'string' || typeof token?.name !== 'string')
+          throw new Error('Cloudflare account API tokens could not be read');
+      tokens.push(...body.result);
+      const totalPages = body.result_info?.total_pages;
+      if (typeof totalPages !== 'number' || page >= totalPages) break;
+      if (page === 20) throw new Error('Cloudflare account API tokens could not be read');
+    }
+  }
+  return integrityFindings({
+    routes,
+    domains,
+    scriptTag,
+    expectedTag,
+    tokens,
+    allowedTokenIds,
+    now,
+  });
+}
+
 /** One watch run. Returns the outputs it writes: `found`, `clamped` and, when either, `payload`. */
 export async function watch({ env, fetch: fetchImpl, now }) {
   requireEnv(env, ['CLOUDFLARE_TOKEN', 'GITHUB_TOKEN', 'GITHUB_REPOSITORY', 'GITHUB_RUN_ID']);
@@ -849,6 +1054,10 @@ export async function watch({ env, fetch: fetchImpl, now }) {
       deployments.push({ environment, script, deployment });
   }
 
+  // Same-account integrity (routes, Custom Domains, script tag, optional token inventory):
+  // fail-closed like the deployments read above.
+  const integrity = await readIntegrityFindings(env, fetchImpl, now);
+
   // Deploy runs only attribute in-window deployments: with none, no GitHub run is read.
   const checked = deployments.filter(
     item => Date.parse(item.deployment.created_on) >= since
@@ -883,7 +1092,7 @@ export async function watch({ env, fetch: fetchImpl, now }) {
     : null;
 
   let check = null;
-  if (candidates.length > 0 || base.clamped) {
+  if (candidates.length > 0 || base.clamped || integrity.length > 0) {
     try {
       check = await lastCheck(env, fetchImpl, gh);
     } catch {
@@ -931,10 +1140,17 @@ export async function watch({ env, fetch: fetchImpl, now }) {
     }
     return true;
   });
+  const foundIntegrity = integrity.filter(finding => !handled?.has(finding.key));
   const entries = ledgerEntries(candidates, found, pending);
+  const reportedIntegrity = new Set(foundIntegrity.map(finding => finding.key));
+  for (const finding of integrity)
+    entries.push({
+      key: finding.key,
+      outcome: reportedIntegrity.has(finding.key) ? 'reported' : 'acknowledged',
+    });
   const acknowledged = entries.filter(entry => entry.outcome === 'acknowledged').length;
   console.log(
-    `checked ${checked} deployment(s) since ${new Date(since).toISOString()} against ${runs.length} deploy run(s); unexpected: ${found.length}; acknowledged: ${acknowledged}; awaiting pin receipt: ${pending.size}${clamped ? `; window clamped (${clampReason})` : ''}`
+    `checked ${checked} deployment(s) since ${new Date(since).toISOString()} against ${runs.length} deploy run(s); unexpected: ${found.length}; integrity findings: ${foundIntegrity.length}; acknowledged: ${acknowledged}; awaiting pin receipt: ${pending.size}${clamped ? `; window clamped (${clampReason})` : ''}`
   );
   for (const entry of entries) console.log(`${LEDGER_PREFIX}${JSON.stringify(entry)}`);
   if (clamped)
@@ -942,9 +1158,15 @@ export async function watch({ env, fetch: fetchImpl, now }) {
       `::warning::The window was clamped (${clampReason}); older deployments were not checked.`
     );
   const runUrl = `${env.GITHUB_SERVER_URL ?? 'https://github.com'}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
-  const outputs = { found: String(found.length), clamped: String(clamped) };
-  if (found.length > 0 || clamped)
-    outputs.payload = JSON.stringify(slackPayload({ found, clamped, clampReason, since }, runUrl));
+  const outputs = {
+    found: String(found.length),
+    clamped: String(clamped),
+    integrity: String(foundIntegrity.length),
+  };
+  if (found.length > 0 || clamped || foundIntegrity.length > 0)
+    outputs.payload = JSON.stringify(
+      slackPayload({ found, clamped, clampReason, since, integrity: foundIntegrity }, runUrl)
+    );
   return outputs;
 }
 

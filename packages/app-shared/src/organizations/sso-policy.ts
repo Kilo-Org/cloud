@@ -386,7 +386,8 @@ export function patSsoProof(provenance: {
   return {
     kind: 'pat',
     tokenOrganizationId:
-      typeof provenance.tokenOrganizationId === 'string' && provenance.tokenOrganizationId.length > 0
+      typeof provenance.tokenOrganizationId === 'string' &&
+      provenance.tokenOrganizationId.length > 0
         ? kiloOrganizationId(provenance.tokenOrganizationId)
         : null,
     ...(typeof provenance.workosOrganizationId === 'string' &&

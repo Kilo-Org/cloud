@@ -143,6 +143,8 @@ export function resolveSourcePolicy(
   workosOrganizationId?: string | null
 ): EffectiveOrganizationSsoPolicy {
   const domains: string[] = [];
+  let effectiveWorkosOrganizationId: string | null = workosOrganizationId ?? null;
+  let workosSnapshotDisagreed = false;
 
   for (const rawDomain of rawDomains) {
     const domain = normalizeSsoDomain(rawDomain);
@@ -166,6 +168,18 @@ export function resolveSourcePolicy(
         return { status: 'misconfigured', organizationId, reason: 'ambiguous_domain' };
       case 'authoritative':
         domains.push(domain);
+        // When both the initial organization read and the live domain-authority read carry a
+        // WorkOS binding (or explicit null), a disagreement means the binding rotated or was
+        // removed between queries; fail closed by clearing the WorkOS binding so no stale proof
+        // is admitted on a superseded snapshot.
+        if (
+          workosOrganizationId !== undefined &&
+          match.workosOrganizationId !== undefined &&
+          (workosOrganizationId ?? null) !== match.workosOrganizationId
+        ) {
+          workosSnapshotDisagreed = true;
+          effectiveWorkosOrganizationId = null;
+        }
     }
   }
 
@@ -176,8 +190,10 @@ export function resolveSourcePolicy(
     sourceOrganizationId,
     domains,
     // Only a binding a credential can agree with travels: an organization that binds no WorkOS
-    // organization cannot admit a credential that names one.
-    ...(workosOrganizationId ? { workosOrganizationId } : {}),
+    // organization (or whose binding changed between reads) cannot admit a credential naming one.
+    ...(!workosSnapshotDisagreed && effectiveWorkosOrganizationId
+      ? { workosOrganizationId: effectiveWorkosOrganizationId }
+      : {}),
   };
 }
 

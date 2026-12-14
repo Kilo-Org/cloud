@@ -168,8 +168,13 @@ const EnvelopeSchema = z.strictObject({
   m: z.string(),
 });
 
-/** One request's side of a lookup: its client address, its `waitUntil` and its calls. */
-export type PatRequest = { clientAddress: string; waitUntil: WaitUntil; scope: CallScope };
+/** One request's side of a lookup: its client address, its `waitUntil`, its calls, and an optional per-request lookup override. */
+export type PatRequest<R = PatRecord> = {
+  clientAddress: string;
+  waitUntil: WaitUntil;
+  scope: CallScope;
+  lookup?: (hash: string, signal: AbortSignal) => Promise<CredentialLookupResult<R>>;
+};
 
 export type CredentialResolver<R> = {
   /**
@@ -448,7 +453,7 @@ export function createCredentialResolver<R>(
       let result: CredentialLookupResult<R>;
       try {
         result = await withTimeoutSignal(PAT_LOOKUP_TIMEOUT_MS, signal =>
-          options.lookup(hash, signal)
+          (request.lookup ?? options.lookup)(hash, signal)
         );
         if (result.status === 'found') {
           result = { status: 'found', record: options.parse(result.record) };
@@ -494,7 +499,7 @@ export function createCredentialResolver<R>(
           PAT_POSITIVE_TTL_MS,
           request.waitUntil
         );
-      } else {
+      } else if (result.status === 'not_found') {
         const expiresAt = now + PAT_NEGATIVE_TTL_MS;
         store(hash, { kind: 'not_found', expiresAt, attemptStartedAt: started.startedAt });
         answered();
@@ -504,6 +509,9 @@ export function createCredentialResolver<R>(
           PAT_NEGATIVE_TTL_MS,
           request.waitUntil
         );
+      } else {
+        fail(hash, started, now, 0);
+        answered();
       }
     });
     return started;

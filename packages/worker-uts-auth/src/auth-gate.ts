@@ -1,5 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
 import {
+  THIRD_PARTY_CLIENTS,
   UTS_ENDPOINTS,
   UtsPatLookupResultSchema,
   audienceOfScope,
@@ -297,9 +297,20 @@ export function createUtsAuthGate<
     return resourceOrigins.get(environment) ?? null;
   }
 
-  // Request-local env store so concurrent `decide()` calls never overwrite each other's bindings
-  // across awaits (PAT hashing, feed loading, or upstream lookup).
-  const lookupEnvStore = new AsyncLocalStorage<Env>();
+  function validatedPatLookup(env: Env): PatLookup {
+    const patConfig = config.pat;
+    return async (hash: string, signal: AbortSignal) => {
+      if (patConfig === undefined) return { status: 'unavailable', retryAfterSeconds: 2 };
+      try {
+        const raw = await patConfig.lookup(env, hash, signal);
+        const parsed = UtsPatLookupResultSchema.safeParse(raw);
+        return parsed.success ? parsed.data : { status: 'unavailable', retryAfterSeconds: 2 };
+      } catch {
+        return { status: 'unavailable', retryAfterSeconds: 2 };
+      }
+    };
+  }
+
   const verifiersByFeed = new WeakMap<UtsFeedBinding, Map<UtsEnvironment, Verifier<boolean>>>();
 
   function verifierFor(environment: UtsEnvironment, feed: UtsFeedBinding): Verifier<boolean> {
@@ -314,21 +325,8 @@ export function createUtsAuthGate<
         ? undefined
         : {
             workload: patConfig.workload ?? audience,
-            lookup: async (hash: string, signal: AbortSignal) => {
-              const currentEnv = lookupEnvStore.getStore();
-              if (currentEnv === undefined) {
-                return { status: 'unavailable', retryAfterSeconds: 2 };
-              }
-              try {
-                const raw = await patConfig.lookup(currentEnv, hash, signal);
-                const parsed = UtsPatLookupResultSchema.safeParse(raw);
-                return parsed.success
-                  ? parsed.data
-                  : { status: 'unavailable', retryAfterSeconds: 2 };
-              } catch {
-                return { status: 'unavailable', retryAfterSeconds: 2 };
-              }
-            },
+            // Default fallback; every `decide()` call passes its own request-bound `patLookup`.
+            lookup: async () => ({ status: 'unavailable', retryAfterSeconds: 2 }),
           };
     const verifier = createVerifier({
       audience,
@@ -472,20 +470,19 @@ export function createUtsAuthGate<
         if (address === null || address.trim() === '') {
           return refused(401, 'invalid_token', 'pat_client_address_missing');
         }
+        const patLookup = validatedPatLookup(env);
         let lastFailure: VerifyFailure | null = null;
         for (const [index, candidate] of route.scopes.entries()) {
-          const result = await lookupEnvStore.run(env, () =>
-            verifier.verify(
-              authorization,
-              {
-                issuer: 'uts',
-                scope: candidate,
-                // Refresh the revocation feed at most once per decision; subsequent candidate
-                // checks run against the feed snapshot just fetched.
-                ...(index === 0 && route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
-              },
-              { waitUntil, clientAddress: address }
-            )
+          const result = await verifier.verify(
+            authorization,
+            {
+              issuer: 'uts',
+              scope: candidate,
+              // Refresh the revocation feed at most once per decision; subsequent candidate
+              // checks run against the feed snapshot just fetched.
+              ...(index === 0 && route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
+            },
+            { waitUntil, clientAddress: address, patLookup }
           );
           if (result.ok) {
             if (result.credential !== 'pat' || result.caller.kind !== 'pat') {
@@ -499,6 +496,9 @@ export function createUtsAuthGate<
               ssoOrganizationId: result.caller.ssoOrg,
             });
             if (orgRefusal !== null) return orgRefusal;
+            if (result.pat.expiresAt <= Date.now() / 1000) {
+              return challenged('pat_expired', metadataUrl);
+            }
             return {
               kind: 'admitted',
               credential: 'pat',
@@ -559,7 +559,13 @@ export function createUtsAuthGate<
         return challenged('delegation', metadataUrl, candidate);
       }
       const entry = registry(candidate);
-      if (entry === null || !entry.allowedClients.includes(caller.clientId)) {
+      const clientAllowed =
+        entry !== null &&
+        caller.clientId !== THIRD_PARTY_CLIENTS &&
+        entry.allowedClients.includes(
+          caller.clientId.startsWith('https://') ? THIRD_PARTY_CLIENTS : caller.clientId
+        );
+      if (!clientAllowed) {
         return challenged('client_not_allowed', metadataUrl, candidate);
       }
       if (claims.exp - claims.iat > entry.maxLifetimeSeconds) {
@@ -574,6 +580,9 @@ export function createUtsAuthGate<
         ...(claims.sso_org === undefined ? {} : { ssoOrganizationId: claims.sso_org }),
       });
       if (orgRefusal !== null) return orgRefusal;
+      if (claims.exp <= Math.floor(Date.now() / 1000)) {
+        return challenged('expired', metadataUrl);
+      }
       return {
         kind: 'admitted',
         credential: 'access_token',

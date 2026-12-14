@@ -449,5 +449,49 @@ describe('admitsSsoPolicy', () => {
         patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: 'org_workos_parent' })
       )
     ).toBe(false);
+
+    // Mixed-snapshot disagreement between initial org row and live domain-authority read fails closed.
+    const mixedSnapshot = decideOrganizationSsoPolicy(
+      {
+        organizationsById: new Map([
+          [
+            PARENT_ID,
+            {
+              id: PARENT_ID,
+              deletedAt: null,
+              domains: ['example.com'],
+              parentOrganizationId: null,
+              parentId: null,
+              parentDeletedAt: null,
+              parentDomains: [],
+              parentParentOrganizationId: null,
+              workosOrganizationId: 'org_workos_old',
+              parentWorkosOrganizationId: null,
+            },
+          ],
+        ]),
+        authoritiesByDomain: new Map([
+          [
+            'example.com',
+            [
+              {
+                id: PARENT_ID,
+                domain: 'example.com',
+                parentOrganizationId: null,
+                workosOrganizationId: null,
+              },
+            ],
+          ],
+        ]),
+      },
+      PARENT_ID
+    );
+    expect(mixedSnapshot).toMatchObject({ status: 'required', sourceOrganizationId: PARENT_ID });
+    expect(
+      admitsSsoPolicy(
+        mixedSnapshot,
+        patSsoProof({ tokenOrganizationId: PARENT_ID, workosOrganizationId: 'org_workos_old' })
+      )
+    ).toBe(false);
   });
 });

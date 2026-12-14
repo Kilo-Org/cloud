@@ -48,6 +48,7 @@ import {
   patRecordScopes,
   type CredentialResolver,
   type PatConfig,
+  type PatLookup,
   type PatRecord,
   type PatRequest,
   type PatResolver,
@@ -212,6 +213,8 @@ export type Route = {
 export type VerifyContext<RequireAddress extends boolean = true> = {
   /** The request's own `waitUntil`; background refreshes this request starts run under it. */
   waitUntil: WaitUntil;
+  /** Optional per-request PAT lookup override so a shared isolate verifier never shares mutable request bindings. */
+  patLookup?: PatLookup;
 } & (RequireAddress extends true
   ? { clientAddress: string | null }
   : { clientAddress?: string | null });
@@ -927,7 +930,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('pat_client_address_missing');
     }
-    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
+    const request: PatRequest = {
+      clientAddress,
+      waitUntil: ctx.waitUntil,
+      scope,
+      ...(ctx.patLookup === undefined ? {} : { lookup: ctx.patLookup }),
+    };
     // The hash and the shared-cache read run alongside the key-set and feed reads.
     const prepared = hashPat(parsed.pat).then(hash => ({
       hash,

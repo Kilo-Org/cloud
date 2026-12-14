@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { THIRD_PARTY_CLIENTS } from '@kilocode/uts-contracts';
 import { createPatString, hashPat, type PatRecord } from '@kilocode/verify';
 import {
   createUtsAuthGate,
@@ -487,5 +488,84 @@ describe('createUtsAuthGate', () => {
       principal: { userId: 'user-1', orgId: null, scope: USE },
     });
     expect(fixture.calls.head - headCallsBefore).toBe(1);
+  });
+
+  it('refuses a PAT that expires while authorizeOrg is pending', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const fixture = await createUtsFixture();
+      const token = createPatString();
+      const tokenHash = await hashPat(token);
+      const gate = createUtsAuthGate({
+        resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+        routes: { create: { scopes: [USE], tenant: 'org', allowPat: true } },
+        pat: {
+          lookup: async (_env, hash) =>
+            hash === tokenHash
+              ? {
+                  status: 'found',
+                  record: {
+                    patId: 'pat-expiring',
+                    subject: 'user-1',
+                    audience: AUDIENCE,
+                    scope: USE,
+                    scopes: [USE],
+                    org: ORG_A,
+                    ssoOrg: 'org_workos_a',
+                    expiresAt: nowSec + 5,
+                  },
+                }
+              : { status: 'not_found' },
+        },
+        authorizeOrg: async () => {
+          vi.setSystemTime(Date.now() + 6_000);
+          return 'admitted';
+        },
+        scopeRegistry: fixtureScopeRegistry({
+          [USE]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+        }),
+      });
+      const res = await gate.decide(
+        { authorization: `Bearer ${token}`, clientAddress: '203.0.113.8' },
+        'create',
+        { environment: 'development', feed: fixture.feed },
+        () => {}
+      );
+      expect(res).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_expired' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recognizes THIRD_PARTY_CLIENTS for HTTPS CIMD clients and rejects literal class-marker spoofing', async () => {
+    const fixture = await createUtsFixture();
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: { read: { scopes: [READ], tenant: 'personal' } },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT, THIRD_PARTY_CLIENTS] },
+      }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+    const cimdJwt = await fixture.mint({
+      sub: 'user-1',
+      aud: AUDIENCE,
+      scope: READ,
+      client_id: 'https://partner.example/oauth/client.json',
+    });
+    expect(
+      await gate.decide({ authorization: `Bearer ${cimdJwt}` }, 'read', env, () => {})
+    ).toMatchObject({ kind: 'admitted', credential: 'access_token' });
+
+    const spoofedJwt = await fixture.mint({
+      sub: 'user-1',
+      aud: AUDIENCE,
+      scope: READ,
+      client_id: THIRD_PARTY_CLIENTS,
+    });
+    expect(
+      await gate.decide({ authorization: `Bearer ${spoofedJwt}` }, 'read', env, () => {})
+    ).toMatchObject({ kind: 'refused', status: 403, reason: 'client_not_allowed' });
   });
 });

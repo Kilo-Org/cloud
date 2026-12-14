@@ -1,5 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   UTS_ENDPOINTS,
+  UtsPatLookupResultSchema,
   audienceOfScope,
   feedReaderSources,
   resourceOriginOf,
@@ -76,9 +78,16 @@ export type UtsAuthRoute = {
   feed?: 'refresh';
 };
 
-/** True when at least one route in `Routes` admits an organization context. */
+/**
+ * True when at least one route in `Routes` (distributing over union route maps) admits an
+ * organization context.
+ */
 export type RoutesAllowOrg<Routes extends Readonly<Record<string, UtsAuthRoute>>> =
-  Extract<Routes[keyof Routes]['tenant'], 'org' | 'personal_or_org'> extends never ? false : true;
+  Routes extends Readonly<Record<string, UtsAuthRoute>>
+    ? Extract<Routes[keyof Routes]['tenant'], 'org' | 'personal_or_org'> extends never
+      ? false
+      : true
+    : never;
 
 export type UtsAuthPatConfig<Env extends UserBearerEnv> = {
   /** Resolves a PAT's lowercase-hex SHA-256 through the unified `/internal/pats/lookup` route. */
@@ -109,7 +118,7 @@ export type UtsAuthGateConfig<
   Routes extends Readonly<Record<string, UtsAuthRoute>>,
   Env extends UserBearerEnv = UserBearerEnv,
 > = BaseAuthGateConfig<Routes, Env> &
-  (RoutesAllowOrg<Routes> extends true
+  (true extends RoutesAllowOrg<Routes>
     ? { authorizeOrg: UtsAuthOrgAuthorizer<Env> }
     : { authorizeOrg?: UtsAuthOrgAuthorizer<Env> });
 
@@ -288,9 +297,9 @@ export function createUtsAuthGate<
     return resourceOrigins.get(environment) ?? null;
   }
 
-  // Per-request env slot used only during an active PAT lookup call so one verifier per
-  // (feed binding, environment) reuses its isolate key-set and PAT hash cache safely.
-  let activeLookupEnv: Env | null = null;
+  // Request-local env store so concurrent `decide()` calls never overwrite each other's bindings
+  // across awaits (PAT hashing, feed loading, or upstream lookup).
+  const lookupEnvStore = new AsyncLocalStorage<Env>();
   const verifiersByFeed = new WeakMap<UtsFeedBinding, Map<UtsEnvironment, Verifier<boolean>>>();
 
   function verifierFor(environment: UtsEnvironment, feed: UtsFeedBinding): Verifier<boolean> {
@@ -300,16 +309,26 @@ export function createUtsAuthGate<
     const sources = feedReaderSources(feed);
     const origin = originOf(environment);
     const patConfig = config.pat;
-    const pat =
+    const pat: { workload: string; lookup: PatLookup } | undefined =
       patConfig === undefined
         ? undefined
         : {
             workload: patConfig.workload ?? audience,
-            lookup: (async (hash: string, signal: AbortSignal) => {
-              const currentEnv = activeLookupEnv;
-              if (currentEnv === null) return { status: 'unavailable', retryAfterSeconds: 2 };
-              return await patConfig.lookup(currentEnv, hash, signal);
-            }) as PatLookup,
+            lookup: async (hash: string, signal: AbortSignal) => {
+              const currentEnv = lookupEnvStore.getStore();
+              if (currentEnv === undefined) {
+                return { status: 'unavailable', retryAfterSeconds: 2 };
+              }
+              try {
+                const raw = await patConfig.lookup(currentEnv, hash, signal);
+                const parsed = UtsPatLookupResultSchema.safeParse(raw);
+                return parsed.success
+                  ? parsed.data
+                  : { status: 'unavailable', retryAfterSeconds: 2 };
+              } catch {
+                return { status: 'unavailable', retryAfterSeconds: 2 };
+              }
+            },
           };
     const verifier = createVerifier({
       audience,
@@ -454,23 +473,20 @@ export function createUtsAuthGate<
           return refused(401, 'invalid_token', 'pat_client_address_missing');
         }
         let lastFailure: VerifyFailure | null = null;
-        for (const candidate of route.scopes) {
-          const previousEnv = activeLookupEnv;
-          activeLookupEnv = env;
-          let result;
-          try {
-            result = await verifier.verify(
+        for (const [index, candidate] of route.scopes.entries()) {
+          const result = await lookupEnvStore.run(env, () =>
+            verifier.verify(
               authorization,
               {
                 issuer: 'uts',
                 scope: candidate,
-                ...(route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
+                // Refresh the revocation feed at most once per decision; subsequent candidate
+                // checks run against the feed snapshot just fetched.
+                ...(index === 0 && route.feed === 'refresh' ? { feed: 'refresh' as const } : {}),
               },
               { waitUntil, clientAddress: address }
-            );
-          } finally {
-            activeLookupEnv = previousEnv;
-          }
+            )
+          );
           if (result.ok) {
             if (result.credential !== 'pat' || result.caller.kind !== 'pat') {
               return challenged('caller_kind', metadataUrl);
@@ -497,7 +513,18 @@ export function createUtsAuthGate<
             };
           }
           lastFailure = result;
-          if (!(result.status === 403 && result.reason === 'scope_mismatch')) break;
+          // Continue only for per-candidate scope refusals; credential-wide failures (revoked,
+          // expired, blocked, rate-limited, unavailable, wrong audience) stop immediately.
+          if (
+            !(
+              result.status === 403 &&
+              (result.reason === 'scope_mismatch' ||
+                result.reason === 'pat_not_eligible' ||
+                result.reason === 'scope_unknown')
+            )
+          ) {
+            break;
+          }
         }
         return lastFailure === null
           ? challenged('verification_failed', metadataUrl)

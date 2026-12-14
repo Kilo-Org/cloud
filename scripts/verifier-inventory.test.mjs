@@ -476,6 +476,12 @@ const EXCEPTIONS = {
     signals: { 'verify-library': 1 },
     pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[configured.environment].issuer'],
   },
+  'packages/worker-uts-auth/src/auth-gate.ts': {
+    reason:
+      'Shared Worker unified auth gate over @kilocode/verify for UTS user access tokens and UTS PATs with compile-time-enforced organization + SSO authorization; each adopting Worker is a listed surface',
+    signals: { 'verify-library': 1 },
+    pins: ["'@kilocode/verify'", 'issuer: UTS_ENDPOINTS[environment].issuer'],
+  },
   'services/audit-relay/src/credential-issuance-ingress.ts': {
     reason: 'C4 receipt ingress: STS service tokens only, for the Web workload; no user verifier',
     signals: { 'verify-library': 1 },

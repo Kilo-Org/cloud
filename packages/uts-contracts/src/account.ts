@@ -46,6 +46,8 @@ const PatFieldsSchema = z.strictObject({
   /** All scopes held by this PAT when minted as a multi-scope credential; absent on legacy single-scope answers. */
   scopes: z.array(UtsScopeSchema).min(1).optional(),
   org: z.uuid().nullable(),
+  /** WorkOS organization ID verified when this PAT was minted under SSO; absent on legacy answers. */
+  sso_org: z.string().min(1).nullable().optional(),
   /** The last four characters of the PAT, for display. */
   last_four: z.string().length(4),
   created_at: TimeSchema,

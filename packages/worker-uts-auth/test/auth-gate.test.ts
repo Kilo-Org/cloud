@@ -125,6 +125,17 @@ describe('createUtsAuthGate', () => {
       },
     });
     expect(badGate.audience).toBe(AUDIENCE);
+
+    // Distributive check: a union of a personal-only map and an org-capable map must also require authorizeOrg.
+    const variantRoutes = (Math.random() > 0.5
+      ? { me: { scopes: [READ] as const, tenant: 'personal' as const } }
+      : {
+          me: { scopes: [READ] as const, tenant: 'personal' as const },
+          org: { scopes: [USE] as const, tenant: 'org' as const },
+        });
+    // @ts-expect-error union route map where one variant admits an organization requires authorizeOrg
+    const badUnionGate = createUtsAuthGate({ routes: variantRoutes });
+    expect(badUnionGate.audience).toBe(AUDIENCE);
   });
 
   it('defaults effectiveOrg from an org-bound PAT when header is omitted and enforces live SSO', async () => {
@@ -315,5 +326,159 @@ describe('createUtsAuthGate', () => {
         waitUntil
       )
     ).toMatchObject({ kind: 'refused', status: 401, reason: 'pat_not_accepted' });
+  });
+
+  it('binds each concurrent PAT lookup to its own request env via AsyncLocalStorage', async () => {
+    const fixtureA = await createUtsFixture();
+    const fixtureB = await createUtsFixture();
+    type TaggedEnv = UserBearerEnv & { tag: 'A' | 'B' };
+    const seen: Record<string, 'A' | 'B'> = {};
+    const { promise: gateA, resolve: releaseA } = Promise.withResolvers<void>();
+    const patA = createPatString();
+    const patB = createPatString();
+    const hashA = await hashPat(patA);
+    const hashB = await hashPat(patB);
+
+    const gate = createUtsAuthGate<
+      { readonly read: { readonly scopes: readonly [typeof READ]; readonly tenant: 'personal'; readonly allowPat: true } },
+      TaggedEnv
+    >({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: { read: { scopes: [READ], tenant: 'personal', allowPat: true } },
+      pat: {
+        lookup: async (env, hash) => {
+          seen[hash] = env.tag;
+          if (hash === hashA) await gateA;
+          return {
+            status: 'found',
+            record: {
+              patId: `pat-${env.tag}`,
+              subject: `user-${env.tag}`,
+              audience: AUDIENCE,
+              scope: READ,
+              scopes: [READ],
+              org: null,
+              ssoOrg: null,
+              expiresAt: Math.floor(Date.now() / 1000) + 3600,
+            },
+          };
+        },
+      },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+      }),
+    });
+
+    const pA = gate.decide(
+      { authorization: `Bearer ${patA}`, clientAddress: '203.0.113.1' },
+      'read',
+      { environment: 'development', feed: fixtureA.feed, tag: 'A' },
+      () => {}
+    );
+    const pB = gate.decide(
+      { authorization: `Bearer ${patB}`, clientAddress: '203.0.113.2' },
+      'read',
+      { environment: 'development', feed: fixtureB.feed, tag: 'B' },
+      () => {}
+    );
+    const resB = await pB;
+    releaseA();
+    const resA = await pA;
+
+    expect(seen[hashA]).toBe('A');
+    expect(seen[hashB]).toBe('B');
+    expect(resA).toMatchObject({ kind: 'admitted', principal: { userId: 'user-A' } });
+    expect(resB).toMatchObject({ kind: 'admitted', principal: { userId: 'user-B' } });
+  });
+
+  it('validates malformed lookup responses as 503 unavailable without negative-caching them', async () => {
+    const fixture = await createUtsFixture();
+    let calls = 0;
+    const token = createPatString();
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: { read: { scopes: [READ], tenant: 'personal', allowPat: true } },
+      pat: {
+        lookup: async () => {
+          calls++;
+          return { unexpected: 'garbage' };
+        },
+      },
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+      }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+    const result = await gate.decide(
+      { authorization: `Bearer ${token}`, clientAddress: '203.0.113.9' },
+      'read',
+      env,
+      () => {}
+    );
+    expect(result).toMatchObject({
+      kind: 'refused',
+      status: 503,
+      reason: 'pat_lookup_unavailable',
+    });
+    expect(calls).toBe(1);
+  });
+
+  it('falls through to later eligible scopes on a multi-scope route and refreshes the feed once', async () => {
+    const fixture = await createUtsFixture();
+    const token = createPatString();
+    const record: PatRecord = {
+      patId: 'pat-multi',
+      subject: 'user-1',
+      audience: AUDIENCE,
+      scope: READ,
+      scopes: [READ, USE],
+      org: null,
+      ssoOrg: null,
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    };
+    const tokenHash = await hashPat(token);
+    const gate = createUtsAuthGate({
+      resourceOriginOf: () => 'https://cloud-agent.kilosessions.ai',
+      routes: {
+        list: { scopes: [READ, USE], tenant: 'personal', allowPat: true, feed: 'refresh' },
+      },
+      pat: {
+        lookup: async (_env, hash) =>
+          hash === tokenHash ? { status: 'found', record } : { status: 'not_found' },
+      },
+      // READ is no longer PAT-eligible; USE remains PAT-eligible.
+      scopeRegistry: fixtureScopeRegistry({
+        [READ]: { allowedClients: [FIXTURE_CLIENT], patEligible: false },
+        [USE]: { allowedClients: [FIXTURE_CLIENT], patEligible: true },
+      }),
+    });
+    const env: UserBearerEnv = { environment: 'development', feed: fixture.feed };
+
+    // Warm the isolate feed first so we can verify `feed: 'refresh'` runs only once on the 2-scope check.
+    const first = await gate.decide(
+      { authorization: `Bearer ${token}`, clientAddress: '203.0.113.5' },
+      'list',
+      env,
+      () => {}
+    );
+    expect(first).toMatchObject({
+      kind: 'admitted',
+      credential: 'pat',
+      principal: { userId: 'user-1', orgId: null, scope: USE },
+    });
+
+    const headCallsBefore = fixture.calls.head;
+    const second = await gate.decide(
+      { authorization: `Bearer ${token}`, clientAddress: '203.0.113.5' },
+      'list',
+      env,
+      () => {}
+    );
+    expect(second).toMatchObject({
+      kind: 'admitted',
+      credential: 'pat',
+      principal: { userId: 'user-1', orgId: null, scope: USE },
+    });
+    expect(fixture.calls.head - headCallsBefore).toBe(1);
   });
 });

@@ -2018,12 +2018,16 @@ describe('client vs server UTS access-token claim schemas', () => {
       audience: 'kilo-gateway',
       scope: 'kilo-gateway:inference',
       scopes: ['kilo-gateway:inference', 'cloud-agent-next:sandboxes.v1.use'],
-      org: null,
+      org: '00000000-0000-4000-8000-000000000020',
+      sso_org: 'org_workos_123',
       last_four: 'abcd',
       created_at: '2026-12-14T00:00:00Z',
       expires_at: '2027-03-14T00:00:00Z',
       last_used_at: null,
     };
     expect(PatSummarySchema.safeParse(summary).success).toBe(true);
+    expect(PatSummarySchema.safeParse({ ...summary, sso_org: null }).success).toBe(true);
+    const { sso_org: _omitted, ...legacySummary } = summary;
+    expect(PatSummarySchema.safeParse(legacySummary).success).toBe(true);
   });
 });

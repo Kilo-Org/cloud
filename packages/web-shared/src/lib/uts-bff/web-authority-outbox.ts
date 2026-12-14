@@ -321,6 +321,75 @@ export async function advanceUserAuthorityVersion(
     );
 }
 /**
+ * The canonical organization id the version row is keyed by: Postgres accepts the hyphenated,
+ * hyphenless, and braced spellings of a UUID in any case, so every spelling must normalize to
+ * the lowercase hyphenated form Postgres stores. A caller holding any other spelling must
+ * advance or read that same row, never a second case-variant row a canonical read cannot fence.
+ */
+export function canonicalOrganizationUuid(organizationId: string): string {
+  const trimmed = organizationId.trim();
+  const unbraced =
+    trimmed.startsWith('{') && trimmed.endsWith('}') ? trimmed.slice(1, -1).trim() : trimmed;
+  const lower = unbraced.toLowerCase();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(lower)) return lower;
+  if (/^[0-9a-f]{32}$/.test(lower)) {
+    return `${lower.slice(0, 8)}-${lower.slice(8, 12)}-${lower.slice(12, 16)}-${lower.slice(16, 20)}-${lower.slice(20)}`;
+  }
+  throw new Error('advanceOrganizationAuthorityVersion requires a canonical organization UUID');
+}
+
+/**
+ * Advances one organization's authority version in the writer's transaction, under the same
+ * monotonic rule as the user stream: `greatest(now_ms, previous + 1)`. Every write that can move
+ * an organization's SSO policy answer (its claimed domains, its WorkOS binding, or its parent)
+ * calls this in the same transaction, so a versioned live read can fence the policy snapshot it
+ * returns. The organization stream enqueues nothing and marks no account copy, so the advance is
+ * unconditional: the row must exist before any consumer starts enforcing on it.
+ */
+export async function advanceOrganizationAuthorityVersion(
+  tx: DrizzleTransaction,
+  organizationId: string
+): Promise<number> {
+  const subject = canonicalOrganizationUuid(organizationId);
+  const updated = await tx.execute<{ source_version: number }>(sql`
+    INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
+    VALUES ('organization', ${subject},
+      floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+    ON CONFLICT (stream, subject) DO UPDATE
+      SET source_version = greatest(v.source_version + 1, excluded.source_version)
+    RETURNING source_version::float8 AS source_version
+  `);
+  return updated.rows[0].source_version;
+}
+
+/**
+ * One subject's stored authority version on one stream, read in the caller's transaction: `0`
+ * when the subject has no row. Unlike {@link readUserAuthorityVersions} this read is not gated
+ * on the authority feed, because a versioned live answer must report the row its own snapshot
+ * holds whether or not the outbox drain is enabled.
+ */
+export async function readAuthoritySourceVersion(
+  tx: DrizzleTransaction,
+  stream: 'user' | 'organization',
+  subject: string
+): Promise<number> {
+  // Organization rows are keyed by the canonical lowercase hyphenated id, the
+  // form Postgres stores. An uppercase, padded, braced, or hyphenless organization
+  // id must read that same row, never miss it and report 0.
+  const canonicalSubject = stream === 'organization' ? canonicalOrganizationUuid(subject) : subject;
+  const [row] = await tx
+    .select({ source_version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, stream),
+        eq(uts_web_authority_versions.subject, canonicalSubject)
+      )
+    );
+  return row?.source_version ?? 0;
+}
+
+/**
  * Whether the subject's authority row is enrolled in an operator-held mutation. Such a row belongs
  * to its prepared hold, so an ordinary authority mutation must not advance or enqueue for it.
  */

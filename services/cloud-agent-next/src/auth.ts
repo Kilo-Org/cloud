@@ -23,6 +23,8 @@ const previewCredentialSchema = z.discriminatedUnion('kind', [
       kind: z.literal('pat'),
       patId: z.string().min(1),
       exp: z.number().int().positive(),
+      /** The WorkOS organization verified when this PAT was minted under SSO. */
+      ssoOrg: z.string().min(1).max(255).optional(),
     })
     .strict(),
 ]);

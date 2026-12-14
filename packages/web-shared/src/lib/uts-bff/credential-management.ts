@@ -54,7 +54,10 @@ const CREATE_BODY_BYTES = 4 * 1024;
 const ACCOUNT_RESPONSE_BYTES = 128 * 1024;
 const ACCOUNT_API_TIMEOUT_MS = 8_000;
 const ORG_ROLES = ['owner', 'admin'] as const;
-const ErrorSchema = z.object({ error: z.string() });
+const ErrorSchema = z.object({
+  error: z.string(),
+  error_description: z.string().optional(),
+});
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
@@ -70,16 +73,6 @@ export function sandboxV1Enabled(userId: string): boolean {
 export async function getSandboxCredentialAccess(userId: string): Promise<SandboxCredentialAccess> {
   const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
   const personal = sandboxV1AllowlistAdmits(allowlist, userId, null);
-  if (!personal) {
-    let hasOrganizationId = false;
-    for (const id of allowlist.ids) {
-      if (UUID.safeParse(id).success) {
-        hasOrganizationId = true;
-        break;
-      }
-    }
-    if (!hasOrganizationId) return { personal, organizations: [] };
-  }
   let rows: CallerRoleRowWithOrganization[];
   try {
     rows = await loadEffectiveMembershipRowsForUser(userId);
@@ -87,14 +80,13 @@ export async function getSandboxCredentialAccess(userId: string): Promise<Sandbo
     console.error(JSON.stringify({ event: 'web.uts_bff.sandbox_memberships_unavailable' }));
     return { personal, organizations: [], organizationsUnavailable: true };
   }
-  const organizations = new Map<string, { id: string; name: string }>();
+  const organizations = new Map<string, { id: string; name: string; sandboxEnabled: boolean }>();
   for (const row of rows) {
-    if (sandboxV1AllowlistAdmits(allowlist, userId, row.organizationId)) {
-      organizations.set(row.organizationId, {
-        id: row.organizationId,
-        name: row.organization.name,
-      });
-    }
+    organizations.set(row.organizationId, {
+      id: row.organizationId,
+      name: row.organization.name,
+      sandboxEnabled: sandboxV1AllowlistAdmits(allowlist, userId, row.organizationId),
+    });
   }
   return { personal, organizations: Array.from(organizations.values()) };
 }
@@ -150,12 +142,15 @@ async function boundedJson(
 }
 
 function rowOf(row: CredentialRow): CredentialRow {
-  const { id, name, org, scope, last_four, expires_at, stops_at, last_used_at } = row;
+  const { id, name, org, scope, scopes, sso_org, last_four, expires_at, stops_at, last_used_at } =
+    row;
   return {
     id,
     name,
     org,
     scope,
+    ...(scopes === undefined ? {} : { scopes }),
+    ...(sso_org === undefined ? {} : { sso_org }),
     last_four,
     expires_at,
     last_used_at,
@@ -167,7 +162,7 @@ async function accountAnswer(
   response: Response,
   target: Target,
   operation: Operation,
-  expectedScope: string,
+  expectedScopes: readonly string[],
   expectedOrg: string | null
 ) {
   if (response.status === 204 && (operation.action === 'revoke' || operation.action === 'keep')) {
@@ -183,10 +178,20 @@ async function accountAnswer(
         ? credentialError(401, error)
         : staleSession();
     }
+    if (response.status === 403) {
+      const parsedError = ErrorSchema.safeParse(
+        await boundedJson(response.body, CREATE_BODY_BYTES)
+      ).data;
+      if (
+        parsedError?.error === 'org_sso_required' ||
+        parsedError?.error_description?.toLowerCase().includes('requires sso') === true
+      ) {
+        return credentialError(403, 'org_sso_required');
+      }
+      return credentialError(403, 'credential_access_denied');
+    }
     void response.body?.cancel().catch(() => undefined);
     switch (response.status) {
-      case 403:
-        return credentialError(403, 'credential_access_denied');
       case 404:
         return credentialError(404, 'credential_not_found');
       case 409:
@@ -211,16 +216,33 @@ async function accountAnswer(
       : unavailable();
   }
   if (operation.action === 'create' && response.status === 201) {
-    const parsed = (target.kind === 'pat' ? CreatedPatSchema : CreatedBotKeySchema).safeParse(body);
+    if (target.kind === 'pat') {
+      const parsed = CreatedPatSchema.safeParse(body);
+      const returnedScopes = parsed.success ? (parsed.data.scopes ?? [parsed.data.scope]) : [];
+      const sortedExpected = [...expectedScopes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const sortedReturned = [...returnedScopes].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+      const scopesMatch =
+        sortedExpected.length === sortedReturned.length &&
+        sortedExpected.every((s, i) => s === sortedReturned[i]);
+      if (
+        parsed.success &&
+        scopesMatch &&
+        parsed.data.org === expectedOrg &&
+        parsed.data.token.endsWith(parsed.data.last_four) &&
+        parsePat(parsed.data.token).ok
+      ) {
+        return browserSessionResponse({ status: 201, json: { token: parsed.data.token } });
+      }
+      return unavailable();
+    }
+    const parsed = CreatedBotKeySchema.safeParse(body);
     if (
       parsed.success &&
-      parsed.data.scope === expectedScope &&
+      parsed.data.scope === expectedScopes[0] &&
       parsed.data.org === expectedOrg &&
       parsed.data.token.endsWith(parsed.data.last_four) &&
-      (target.kind === 'pat' ? parsePat(parsed.data.token).ok : parseBotKey(parsed.data.token).ok)
+      parseBotKey(parsed.data.token).ok
     ) {
-      // The only response that deliberately exposes a long-lived credential. No session bearer,
-      // handle or upstream headers/body are ever forwarded to the browser.
       return browserSessionResponse({ status: 201, json: { token: parsed.data.token } });
     }
   }
@@ -331,7 +353,7 @@ export async function manageAccountCredential(
   }
 
   let body: string | undefined;
-  let expectedScope = KILO_GATEWAY_INFERENCE_SCOPE;
+  let expectedScopes: string[] = [KILO_GATEWAY_INFERENCE_SCOPE];
   let expectedOrg: string | null = target.kind === 'bot' ? target.orgId : null;
   if (operation.action === 'create') {
     if (
@@ -343,19 +365,29 @@ export async function manageAccountCredential(
       await boundedJson(request.body, CREATE_BODY_BYTES)
     );
     if (!input.success) return credentialError(400, 'invalid_credential');
-    expectedScope = input.data.scope ?? KILO_GATEWAY_INFERENCE_SCOPE;
+    const rawScopes =
+      input.data.scopes !== undefined
+        ? input.data.scopes
+        : [input.data.scope ?? KILO_GATEWAY_INFERENCE_SCOPE];
+    expectedScopes = [...new Set(rawScopes)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const hasSandboxScope = expectedScopes.some(isSandboxV1Scope);
     // An organization bot key carries inference only. The three sandbox capabilities belong to a
     // person, and the ownership and runtime-admission contracts have no bot principal.
-    if (target.kind === 'bot' && expectedScope !== KILO_GATEWAY_INFERENCE_SCOPE) {
+    if (
+      target.kind === 'bot' &&
+      (expectedScopes.length !== 1 || expectedScopes[0] !== KILO_GATEWAY_INFERENCE_SCOPE)
+    ) {
       return credentialError(403, 'credential_access_denied');
     }
     if (input.data.org !== undefined) {
-      if (target.kind !== 'pat' || !isSandboxV1Scope(expectedScope)) {
+      if (target.kind !== 'pat') {
         return credentialError(403, 'credential_access_denied');
       }
-      const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
-      if (!sandboxV1AllowlistAdmits(allowlist, session.userId, input.data.org)) {
-        return credentialError(403, 'credential_access_denied');
+      if (hasSandboxScope) {
+        const allowlist = readSandboxV1Allowlist(SANDBOX_V1_ENABLED_IDS);
+        if (!sandboxV1AllowlistAdmits(allowlist, session.userId, input.data.org)) {
+          return credentialError(403, 'credential_access_denied');
+        }
       }
       const rows = await loadEffectiveMembershipRowsWithOrganization(
         session.userId,
@@ -363,11 +395,7 @@ export async function manageAccountCredential(
       );
       if (rows.length === 0) return credentialError(403, 'credential_access_denied');
       expectedOrg = input.data.org;
-    } else if (
-      target.kind === 'pat' &&
-      isSandboxV1Scope(expectedScope) &&
-      !sandboxV1Enabled(session.userId)
-    ) {
+    } else if (target.kind === 'pat' && hasSandboxScope && !sandboxV1Enabled(session.userId)) {
       console.error(
         JSON.stringify({
           event: 'web.uts_bff.sandbox_pat_refused',
@@ -376,8 +404,15 @@ export async function manageAccountCredential(
       );
       return credentialError(403, 'credential_access_denied');
     }
+    const { scope: _s, scopes: _ss, ...baseInput } = input.data;
+    const payload =
+      target.kind === 'pat'
+        ? expectedScopes.length === 1
+          ? { ...baseInput, scope: expectedScopes[0] }
+          : { ...baseInput, scopes: expectedScopes }
+        : { ...baseInput, scope: expectedScopes[0] };
     const schema = target.kind === 'pat' ? CreatePatRequestSchema : CreateBotKeyRequestSchema;
-    const parsed = schema.safeParse({ ...input.data, scope: expectedScope });
+    const parsed = schema.safeParse(payload);
     if (!parsed.success) return credentialError(400, 'invalid_credential');
     body = JSON.stringify(parsed.data);
   }
@@ -418,7 +453,7 @@ export async function manageAccountCredential(
       redirect: 'error',
       signal: AbortSignal.timeout(ACCOUNT_API_TIMEOUT_MS),
     });
-    const answer = await accountAnswer(response, target, operation, expectedScope, expectedOrg);
+    const answer = await accountAnswer(response, target, operation, expectedScopes, expectedOrg);
     if (answer.ok && (operation.action === 'create' || operation.action === 'list')) {
       const changed = await stillCurrent(session);
       if (changed !== null) return changed;

@@ -130,22 +130,18 @@ export async function verifyGatewayUtsBearer(
         reason: 'caller_kind',
       } as const;
     }
-    if (result.caller.org !== null) {
-      return {
-        kind: 'refused',
-        status: 403,
-        error: 'org_mismatch',
-        reason: 'org_in_token',
-      } as const;
-    }
     return {
       kind: 'uts',
       subject: result.caller.subject,
-      // A PAT is the person's own inference credential: it binds no organization, so the request
-      // selects its payer, and an organization with a live SSO policy answers for it. A personal
-      // PAT keeps working against a non-SSO organization and a personal payer; an SSO-required
-      // organization refuses it until the person signs in with SSO or uses an org bot key.
-      interactiveSso: { amr: undefined },
+      // Unified PAT context rule: a personal PAT (`org === null`) acts only on personal scope
+      // (refusing any organization header); an org-bound PAT acts only on its bound organization
+      // (defaulting the payer when the header is omitted) and answers to live SSO via `ssoOrg`.
+      boundOrganizationId: result.caller.org,
+      interactiveSso: {
+        kind: 'pat' as const,
+        tokenOrganizationId: result.caller.org,
+        ssoOrganizationId: result.caller.ssoOrg,
+      },
     } as const;
   }
   // Every other credential is the access policy's: one verifier call, one decision.

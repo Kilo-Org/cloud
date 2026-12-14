@@ -100,10 +100,14 @@ the existing Cloud Agent lifecycle, including deletion with the last chat.
 
 ### Credentials and scopes
 
-1. A caller MUST authenticate with a UTS credential, either an access token or a
-   PAT, that carries exactly ONE of three `/v1` scopes:
-   `sandboxes.v1.read`, `sandboxes.v1.use`, or `sandboxes.v1.config`. A
-   credential MUST NOT carry more than one of these scopes.
+1. A caller MUST authenticate with a UTS credential — either an interactive
+   access token carrying one `/v1` scope or an immutable PAT carrying one or
+   more PAT-eligible scopes — that includes at least one of the route's allowed
+   `/v1` scopes: `sandboxes.v1.read`, `sandboxes.v1.use`, or
+   `sandboxes.v1.config`. Every PAT binds one immutable context (`personal` or
+   one organization); an organization-bound PAT defaults its bound organization
+   when `X-KiloCode-OrganizationId` is omitted and carries verified WorkOS SSO
+   provenance when minted for an SSO-required organization.
 2. Every authenticated `/v1` route MUST map through one static, auditable
    route-to-allowed-scopes table (`SANDBOX_V1_ROUTE_SCOPES` in
    `src/v1/scopes.ts`). The table MUST declare the explicit, non-empty set of
@@ -137,9 +141,9 @@ the existing Cloud Agent lifecycle, including deletion with the last chat.
 7. A headless workflow client MUST be able to run the complete sandbox, files,
    exec, chat, and delete workflow with ONE single `sandboxes.v1.use` token,
    which also permits the passive environment and profile reads that workflow
-   needs. A client that combines capabilities no single scope covers MUST use a
-   per-scope credential resolver with separate credentials, for example
-   `sandboxes.v1.use` plus `sandboxes.v1.config`.
+   needs. A headless client that needs additional capabilities (for example
+   `sandboxes.v1.config` or `kilo-gateway:inference`) MAY mint one immutable
+   multi-scope PAT holding those scopes in its chosen context.
 
 ### Sandbox allocation precedence
 

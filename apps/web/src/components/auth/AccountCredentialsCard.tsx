@@ -30,6 +30,7 @@ import {
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
+  CREDENTIAL_SCOPE_OPTIONS,
   CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
   CredentialErrorSchema,
@@ -40,9 +41,10 @@ import {
   type SandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 
+const SANDBOX_SCOPE_SET = new Set<string>(Object.values(SANDBOX_V1_SCOPES));
+
 /**
- * The user-facing name of a token scope. One token carries exactly one scope, so the card shows
- * which capability each row holds rather than a raw scope string.
+ * The user-facing name of a token scope, used for checkboxes and per-row scope badges.
  */
 function scopeLabel(scope: string): string {
   switch (scope) {
@@ -66,7 +68,7 @@ type Load =
   | { status: 'ready'; keys: CredentialRow[] };
 
 type ChangeState =
-  | { status: 'idle' | 'pending' | 'reauth' }
+  | { status: 'idle' | 'pending' | 'reauth' | 'sso_required' }
   | { status: 'failed'; message: string };
 
 const DATE = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
@@ -74,9 +76,9 @@ const DAY_MS = 86_400_000;
 const EXPIRY_SOON_DAYS = 14;
 const EXPIRY_PRESETS = [30, 90, 180, 365] as const;
 
-/** The refusal code of a 401 from a UTS session-bound account route, if it names one. */
+/** The refusal code of a 401/403 from a UTS session-bound account route, if it names one. */
 export async function readCredentialRefusal(response: Response): Promise<string | undefined> {
-  if (response.status !== 401) return undefined;
+  if (response.status !== 401 && response.status !== 403) return undefined;
   return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
 }
 
@@ -146,10 +148,8 @@ export function AccountCredentialsCard({
   sandboxAccess?: SandboxCredentialAccess;
 }) {
   const organization = orgId !== undefined;
-  const showSandboxScopes =
-    !organization &&
-    !!sandboxAccess &&
-    (sandboxAccess.personal || sandboxAccess.organizations.length > 0);
+  const memberOrganizations = sandboxAccess?.organizations ?? [];
+  const showAccountPicker = !organization && memberOrganizations.length > 0;
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
@@ -161,19 +161,28 @@ export function AccountCredentialsCard({
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
   const [days, setDays] = useState('90');
   const [name, setName] = useState('');
-  const [scope, setScope] = useState<CredentialScope>(KILO_GATEWAY_INFERENCE_SCOPE);
-  const [sandboxAccount, setSandboxAccount] = useState(
-    sandboxAccess?.personal
-      ? 'personal'
-      : sandboxAccess?.organizations.length === 1
-        ? sandboxAccess.organizations[0].id
-        : ''
+  const [selectedScopes, setSelectedScopes] = useState<CredentialScope[]>([
+    KILO_GATEWAY_INFERENCE_SCOPE,
+  ]);
+  const [tokenAccount, setTokenAccount] = useState<string>('personal');
+  const selectedOrg =
+    tokenAccount === 'personal'
+      ? undefined
+      : memberOrganizations.find(org => org.id === tokenAccount);
+  const selectedContextSandboxEnabled =
+    !organization &&
+    !!sandboxAccess &&
+    (tokenAccount === 'personal'
+      ? sandboxAccess.personal
+      : selectedOrg !== undefined && selectedOrg.sandboxEnabled !== false);
+  const anySandboxAccess =
+    !organization &&
+    !!sandboxAccess &&
+    (sandboxAccess.personal || memberOrganizations.some(org => org.sandboxEnabled !== false));
+  const effectiveScopes = selectedScopes.filter(
+    s => !SANDBOX_SCOPE_SET.has(s) || selectedContextSandboxEnabled
   );
-  const sandboxScope = scope !== KILO_GATEWAY_INFERENCE_SCOPE;
-  const sandboxAccountAllowed =
-    sandboxAccount === 'personal'
-      ? sandboxAccess?.personal === true
-      : (sandboxAccess?.organizations.some(org => org.id === sandboxAccount) ?? false);
+  const accountValid = tokenAccount === 'personal' || selectedOrg !== undefined;
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
   const restoreDoneFocus = useRef(false);
@@ -274,7 +283,13 @@ export function AccountCredentialsCard({
 
   async function changeKey(
     change:
-      | { action: 'create'; name: string; days: number | undefined; scope: CredentialScope }
+      | {
+          action: 'create';
+          name: string;
+          days: number | undefined;
+          scopes: readonly CredentialScope[];
+          org?: string;
+        }
       | { action: 'revoke' | 'keep'; id: string }
   ) {
     const signal = lifetime.current?.signal;
@@ -287,18 +302,26 @@ export function AccountCredentialsCard({
     try {
       let body: string | undefined;
       if (change.action === 'create') {
-        const result = CreateCredentialSchema.safeParse({
-          name: change.name,
-          ...(change.days === undefined ? {} : { expires_in_days: change.days }),
-          scope: showSandboxScopes ? change.scope : KILO_GATEWAY_INFERENCE_SCOPE,
-          ...(sandboxScope && sandboxAccountAllowed && sandboxAccount !== 'personal'
-            ? { org: sandboxAccount }
-            : {}),
-        });
+        const scopes = organization ? [KILO_GATEWAY_INFERENCE_SCOPE] : [...change.scopes];
+        const payload =
+          !organization && scopes.length > 1
+            ? {
+                name: change.name,
+                ...(change.days === undefined ? {} : { expires_in_days: change.days }),
+                scopes,
+                ...(change.org === undefined ? {} : { org: change.org }),
+              }
+            : {
+                name: change.name,
+                ...(change.days === undefined ? {} : { expires_in_days: change.days }),
+                scope: scopes[0] ?? KILO_GATEWAY_INFERENCE_SCOPE,
+                ...(change.org === undefined ? {} : { org: change.org }),
+              };
+        const result = CreateCredentialSchema.safeParse(payload);
         if (!result.success) {
           setChangeState({
             status: 'failed',
-            message: 'Enter a name and an expiry between 1 and 365 days.',
+            message: 'Enter a name, select at least one scope, and pick an expiry between 1 and 365 days.',
           });
           return;
         }
@@ -322,6 +345,10 @@ export function AccountCredentialsCard({
       }
       if (refusal === 'insufficient_user_authentication') {
         setChangeState({ status: 'reauth' });
+        return;
+      }
+      if (refusal === 'org_sso_required') {
+        setChangeState({ status: 'sso_required' });
         return;
       }
       if (!response.ok) {
@@ -351,14 +378,42 @@ export function AccountCredentialsCard({
     }
   }
 
+  function toggleScope(scopeOption: CredentialScope) {
+    setSelectedScopes(current =>
+      current.includes(scopeOption)
+        ? current.filter(item => item !== scopeOption)
+        : [...current, scopeOption]
+    );
+  }
+
+  function handleAccountChange(nextAccount: string) {
+    setTokenAccount(nextAccount);
+    const nextOrg =
+      nextAccount === 'personal'
+        ? undefined
+        : memberOrganizations.find(org => org.id === nextAccount);
+    const nextSandboxEnabled =
+      !!sandboxAccess &&
+      (nextAccount === 'personal'
+        ? sandboxAccess.personal
+        : nextOrg !== undefined && nextOrg.sandboxEnabled !== false);
+    if (!nextSandboxEnabled) {
+      setSelectedScopes(current => {
+        const kept = current.filter(s => !SANDBOX_SCOPE_SET.has(s));
+        return kept.length > 0 ? kept : [KILO_GATEWAY_INFERENCE_SCOPE];
+      });
+    }
+  }
+
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (sandboxScope && (!showSandboxScopes || !sandboxAccountAllowed)) return;
+    if (!organization && (effectiveScopes.length === 0 || !accountValid)) return;
     void changeKey({
       action: 'create',
       name,
       days: days === '' ? undefined : Number(days),
-      scope,
+      scopes: organization ? [KILO_GATEWAY_INFERENCE_SCOPE] : effectiveScopes,
+      ...(!organization && tokenAccount !== 'personal' ? { org: tokenAccount } : {}),
     });
   }
 
@@ -420,13 +475,16 @@ export function AccountCredentialsCard({
           </div>
         )}
         {(load.status === 'sign_in' ||
-          (load.status === 'ready' && changeState.status === 'reauth')) && (
+          (load.status === 'ready' &&
+            (changeState.status === 'reauth' || changeState.status === 'sso_required'))) && (
           <div className="space-y-2">
             <p role="status">
               {canSignIn
-                ? changeState.status === 'reauth'
-                  ? 'Sign in again before continuing.'
-                  : 'Sign in with Kilo to manage these keys.'
+                ? changeState.status === 'sso_required'
+                  ? `Sign in with SSO for ${selectedOrg?.name ?? 'this organization'} to create an organization token.`
+                  : changeState.status === 'reauth'
+                    ? 'Sign in again before continuing.'
+                    : 'Sign in with Kilo to manage these keys.'
                 : 'A new sign-in is unavailable. Your current session has not ended.'}
             </p>
             {canSignIn && (
@@ -435,7 +493,11 @@ export function AccountCredentialsCard({
                 variant="outline"
                 onClick={() => startSignIn(changeState.status === 'reauth')}
               >
-                {changeState.status === 'reauth' ? 'Sign in again' : 'Sign in with Kilo'}
+                {changeState.status === 'sso_required'
+                  ? 'Sign in with SSO'
+                  : changeState.status === 'reauth'
+                    ? 'Sign in again'
+                    : 'Sign in with Kilo'}
               </Button>
             )}
           </div>
@@ -572,75 +634,90 @@ export function AccountCredentialsCard({
                       />
                     </div>
                     <p className="text-muted-foreground text-xs">
-                      Scope: <code className="font-mono">{scope}</code> · Max 365 days
+                      {organization ? (
+                        <>
+                          Scope: <code className="font-mono">{KILO_GATEWAY_INFERENCE_SCOPE}</code> ·
+                          Max 365 days
+                        </>
+                      ) : (
+                        <>
+                          {effectiveScopes.length}{' '}
+                          {effectiveScopes.length === 1 ? 'scope' : 'scopes'} selected · Max 365
+                          days
+                        </>
+                      )}
                     </p>
                   </div>
                 </div>
-                {(showSandboxScopes || sandboxScope) && (
+                {showAccountPicker && (
                   <div className="space-y-1.5">
-                    <Label id={`${fieldId}-scope-label`}>Scope</Label>
+                    <Label id={`${fieldId}-account-label`}>Context (personal or organization)</Label>
                     <Select
-                      value={scope}
-                      onValueChange={value => setScope(value as CredentialScope)}
+                      value={accountValid ? tokenAccount : 'personal'}
+                      onValueChange={handleAccountChange}
                     >
                       <SelectTrigger
-                        aria-labelledby={`${fieldId}-scope-label`}
+                        aria-labelledby={`${fieldId}-account-label`}
                         className="min-h-11 w-full"
                       >
-                        <SelectValue />
+                        <SelectValue placeholder="Select an account or organization" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value={KILO_GATEWAY_INFERENCE_SCOPE}>Inference</SelectItem>
-                        <SelectItem value={SANDBOX_V1_SCOPES.read} disabled={!showSandboxScopes}>
-                          Sandboxes: read-only
-                        </SelectItem>
-                        <SelectItem value={SANDBOX_V1_SCOPES.use} disabled={!showSandboxScopes}>
-                          Sandboxes: full workflow
-                        </SelectItem>
-                        <SelectItem value={SANDBOX_V1_SCOPES.config} disabled={!showSandboxScopes}>
-                          Sandboxes: environments and profiles
-                        </SelectItem>
+                        <SelectItem value="personal">Personal account</SelectItem>
+                        {memberOrganizations.map(org => (
+                          <SelectItem key={org.id} value={org.id}>
+                            {org.name}
+                          </SelectItem>
+                        ))}
                       </SelectContent>
                     </Select>
                     <p className="text-muted-foreground text-xs">
-                      {showSandboxScopes
-                        ? 'One scope per token. Sandbox scopes are available only for enabled accounts and organizations.'
-                        : 'Sandbox access is unavailable. Choose Inference to create a token.'}
+                      Personal tokens act only on your personal account. Organization tokens act
+                      only on the selected organization.
                     </p>
                   </div>
                 )}
-                {sandboxScope &&
-                  showSandboxScopes &&
-                  sandboxAccess &&
-                  (sandboxAccess.organizations.length > 0 || !sandboxAccountAllowed) && (
-                    <div className="space-y-1.5">
-                      <Label id={`${fieldId}-account-label`}>Account or organization</Label>
-                      <Select
-                        value={sandboxAccountAllowed ? sandboxAccount : ''}
-                        onValueChange={setSandboxAccount}
-                      >
-                        <SelectTrigger
-                          aria-labelledby={`${fieldId}-account-label`}
-                          className="min-h-11 w-full"
-                        >
-                          <SelectValue placeholder="Select an account or organization" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          {sandboxAccess.personal && (
-                            <SelectItem value="personal">Personal account</SelectItem>
-                          )}
-                          {sandboxAccess.organizations.map(org => (
-                            <SelectItem key={org.id} value={org.id}>
-                              {org.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                      <p className="text-muted-foreground text-xs">
-                        The token is bound to the selected account or organization.
-                      </p>
+                {!organization && (anySandboxAccess || showAccountPicker) && (
+                  <fieldset className="space-y-2">
+                    <legend className="text-sm font-medium">Scopes</legend>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {CREDENTIAL_SCOPE_OPTIONS.map(option => {
+                        const isSandbox = SANDBOX_SCOPE_SET.has(option);
+                        const disabled = isSandbox && !selectedContextSandboxEnabled;
+                        const checked = effectiveScopes.includes(option);
+                        return (
+                          <label
+                            key={option}
+                            className={`border-border bg-card flex items-start gap-2.5 rounded-md border p-2.5 text-sm ${
+                              disabled ? 'opacity-50' : 'cursor-pointer'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              name="scopes"
+                              value={option}
+                              checked={checked}
+                              disabled={disabled}
+                              onChange={() => toggleScope(option)}
+                              className="mt-0.5 size-4"
+                            />
+                            <span className="min-w-0">
+                              <span className="block font-medium">{scopeLabel(option)}</span>
+                              <code className="text-muted-foreground block truncate font-mono text-xs">
+                                {option}
+                              </code>
+                            </span>
+                          </label>
+                        );
+                      })}
                     </div>
-                  )}
+                    <p className="text-muted-foreground text-xs">
+                      {selectedContextSandboxEnabled
+                        ? 'Select one or more scopes for this token. Scopes cannot be edited after creation.'
+                        : 'Sandbox scopes are disabled for the selected context.'}
+                    </p>
+                  </fieldset>
+                )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"
@@ -659,7 +736,7 @@ export function AccountCredentialsCard({
                     className="min-h-11"
                     type="submit"
                     disabled={
-                      pending || (sandboxScope && (!showSandboxScopes || !sandboxAccountAllowed))
+                      pending || (!organization && (effectiveScopes.length === 0 || !accountValid))
                     }
                   >
                     Create {credential}
@@ -702,13 +779,16 @@ export function AccountCredentialsCard({
                           <span className="border-border bg-card text-muted-foreground rounded border px-1.5 py-0.5 font-mono text-xs">
                             {organization ? 'kilo_bot_' : 'kilo_pat_'}…{key.last_four}
                           </span>
-                          <Badge
-                            variant="secondary"
-                            className="border-border bg-card text-muted-foreground font-normal"
-                            title={key.scope}
-                          >
-                            {scopeLabel(key.scope)}
-                          </Badge>
+                          {(key.scopes ?? [key.scope]).map(rowScope => (
+                            <Badge
+                              key={rowScope}
+                              variant="secondary"
+                              className="border-border bg-card text-muted-foreground font-normal"
+                              title={rowScope}
+                            >
+                              {scopeLabel(rowScope)}
+                            </Badge>
+                          ))}
                           {(expiresAt <= now || daysLeft <= EXPIRY_SOON_DAYS) && (
                             <Badge variant={expiresAt <= now ? 'destructive' : 'warning'}>
                               <AlertTriangle aria-hidden />
@@ -750,11 +830,14 @@ export function AccountCredentialsCard({
                           {key.stops_at && (
                             <span>Stops {DATE.format(new Date(key.stops_at))} unless kept</span>
                           )}
-                          {!organization && key.org && (
+                          {!organization && (
                             <span>
-                              Organization:{' '}
-                              {sandboxAccess?.organizations.find(org => org.id === key.org)?.name ??
-                                key.org}
+                              {key.org
+                                ? `Organization: ${
+                                    memberOrganizations.find(org => org.id === key.org)?.name ??
+                                    key.org
+                                  }`
+                                : 'Personal account'}
                             </span>
                           )}
                         </div>

@@ -7,8 +7,15 @@
  * Declared in its own module with no imports: a verifier that only decides access reads it, and
  * loading the bearer's whole chain for one type would drag its Next.js runtime in.
  */
-export type GatewayInteractiveSso = {
-  amr: readonly string[] | undefined;
-  tokenOrganizationId?: string | null;
-  ssoOrganizationId?: string;
-};
+export type GatewayInteractiveSso =
+  | {
+      kind?: 'interactive';
+      amr: readonly string[] | undefined;
+      tokenOrganizationId?: string | null;
+      ssoOrganizationId?: string;
+    }
+  | {
+      kind: 'pat';
+      tokenOrganizationId: string | null;
+      ssoOrganizationId: string | null;
+    };

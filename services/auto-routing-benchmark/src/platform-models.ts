@@ -4,7 +4,6 @@ import {
   type BenchmarkConfig,
   type CandidatePricing,
 } from '@kilocode/auto-routing-contracts';
-import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 import { exactPairKey } from './db';
 import type { ProfileFailure } from './profile-failure';
@@ -34,7 +33,7 @@ export const BenchmarkModelCatalogSchema = z.object({
       opencode: z
         .object({
           variants: BenchmarkCatalogVariantsSchema.optional(),
-          // The models.dev reasoning options the variants derive from (see getModelVariants).
+          // The OpenRouter-shaped variants the pinned v1 CLI resolves, as the Gateway serves them.
           reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
           // The CLI's prompt and SDK choices for this model (see probe/family.ts).
           prompt: z.string().nullish(),
@@ -98,7 +97,7 @@ export function catalogSupportsBenchmarkPair(
 ): boolean {
   const model = catalog.data.find(model => model.id === pair.model);
   if (!model || model.id.startsWith('~') || !catalogModelSupportsTools(model)) return false;
-  const variants = getReasoningVariantKeys(getModelVariants(model.opencode));
+  const variants = getReasoningVariantKeys(model.opencode?.variants);
   return variants.length > 0 ? variants.includes(pair.variant ?? '') : pair.variant === null;
 }
 
@@ -154,7 +153,7 @@ export function platformRegistryEntries(
       ? modelsById.get(selectedModel.alias_target ?? '')
       : selectedModel;
     if (!model || model.id.startsWith('~') || !catalogModelSupportsTools(model)) continue;
-    const variants = getReasoningVariantKeys(getModelVariants(model.opencode));
+    const variants = getReasoningVariantKeys(model.opencode?.variants);
     for (const variant of variants.length > 0 ? variants : [null]) {
       const key = exactPairKey(model.id, variant);
       if (seen.has(key)) continue;
@@ -172,7 +171,7 @@ export function catalogModelVariants(
 ): { model: string; variants: (string | null)[] } | null {
   const model = resolveCatalogModel(modelId, new Map(catalog.data.map(m => [m.id, m])));
   if (!model) return null;
-  const variants = getReasoningVariantKeys(getModelVariants(model.opencode));
+  const variants = getReasoningVariantKeys(model.opencode?.variants);
   return { model: model.id, variants: variants.length > 0 ? variants : [null] };
 }
 

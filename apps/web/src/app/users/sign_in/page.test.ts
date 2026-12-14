@@ -218,10 +218,32 @@ describe('SignInPage', () => {
     );
     expect(html).toContain('Finish Creating Your Account');
     expect(html).toContain('continue with Google');
+    expect(html).toContain('The sign-up did not finish.');
     expect(html).toContain(
-      'href="/users/sign_up?signup=true&amp;methods=google&amp;callbackPath=%2Fprofile"'
+      'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3FcallbackPath%3D%252Fprofile%26signup%3Dtrue&amp;mode=signup"'
     );
     expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it('keeps the blocked notice without a retry in a sign-up error bounce', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({ searchParams: Promise.resolve({ signup: 'true', error: 'BLOCKED' }) })
+    );
+    expect(html).toContain('Account Blocked');
+    expect(html).not.toContain('Start the sign-up again');
+    expect(html).not.toContain('>Try again<');
+  });
+
+  it('keeps a non-retryable sign-up error bounce non-retryable', async () => {
+    const html = renderToStaticMarkup(
+      await SignInPage({
+        searchParams: Promise.resolve({ signup: 'true', error: 'EMAIL-ALREADY-USED' }),
+      })
+    );
+    expect(html).toContain('Account Already Exists');
+    expect(html).toContain('cannot continue');
+    expect(html).toContain('Start the sign-up again');
+    expect(html).not.toContain('>Try again<');
   });
 
   it('keeps the NextAuth create form and its inline error on the rollback surface', async () => {

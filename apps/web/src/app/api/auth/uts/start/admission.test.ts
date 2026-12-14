@@ -1,5 +1,8 @@
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(async () => ({ status: 'signed_out' })),
+  getBrowserSessionStateWithAuthority: jest.fn(async () => ({
+    state: { status: 'signed_out' },
+  })),
 }));
 
 import { NextRequest } from 'next/server';

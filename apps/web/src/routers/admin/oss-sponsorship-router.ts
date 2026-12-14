@@ -10,7 +10,7 @@ import {
   cloud_agent_code_reviews,
   kiloclaw_instances,
 } from '@kilocode/db/schema';
-import type { User, Organization } from '@kilocode/db/schema';
+import type { User } from '@kilocode/db/schema';
 import * as z from 'zod';
 import { eq, isNull, and, or, ilike, desc } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
@@ -444,30 +444,32 @@ export const ossSponsorshipRouter = createTRPCRouter({
       const creditsMicrodollars = monthlyTopUpDollars > 0 ? monthlyTopUpDollars * 1_000_000 : null;
       const now = new Date();
 
-      const [existingOrg] = await db
-        .select()
-        .from(organizations)
-        .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)));
+      const existingOrg = await db.transaction(async tx => {
+        const [organization] = await tx
+          .select()
+          .from(organizations)
+          .where(and(eq(organizations.id, organizationId), isNull(organizations.deleted_at)))
+          .for('update');
+        if (!organization) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Organization not found',
+          });
+        }
+        if (organization.settings.oss_sponsorship_tier != null) {
+          throw new TRPCError({
+            code: 'BAD_REQUEST',
+            message: 'Organization is already in the OSS program',
+          });
+        }
 
-      if (!existingOrg) {
-        throw new TRPCError({
-          code: 'NOT_FOUND',
-          message: 'Organization not found',
-        });
-      }
-
-      if (
-        existingOrg.settings.oss_sponsorship_tier !== null &&
-        existingOrg.settings.oss_sponsorship_tier !== undefined
-      ) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message: 'Organization is already in the OSS program',
-        });
-      }
-
-      await db.transaction(async (tx: DrizzleTransaction) => {
         const oneYearFromNow = new Date(now.getTime() + 365 * 24 * 60 * 60 * 1000);
+        const sponsorshipSettings = {
+          suppress_trial_messaging: true,
+          oss_sponsorship_tier: tier,
+          oss_monthly_credit_amount_microdollars: creditsMicrodollars,
+          oss_credits_last_reset_at: creditsMicrodollars ? now.toISOString() : null,
+        } satisfies Partial<typeof organization.settings>;
 
         await tx
           .update(organizations)
@@ -475,19 +477,13 @@ export const ossSponsorshipRouter = createTRPCRouter({
             plan: 'enterprise',
             require_seats: false,
             free_trial_end_at: oneYearFromNow.toISOString(),
-            settings: {
-              ...existingOrg.settings,
-              suppress_trial_messaging: true,
-              oss_sponsorship_tier: tier,
-              oss_monthly_credit_amount_microdollars: creditsMicrodollars,
-              oss_credits_last_reset_at: creditsMicrodollars ? now.toISOString() : null,
-            },
+            settings: sql`${organizations.settings} || ${JSON.stringify(sponsorshipSettings)}::jsonb`,
           })
           .where(eq(organizations.id, organizationId));
 
         if (addInitialGrant && monthlyTopUpDollars > 0) {
           const creditResult = await grantEntityCreditForCategory(
-            { user: ctx.user, organization: existingOrg as Organization },
+            { user: ctx.user, organization },
             {
               credit_category: 'oss-sponsorship',
               counts_as_selfservice: false,
@@ -504,6 +500,7 @@ export const ossSponsorshipRouter = createTRPCRouter({
             });
           }
         }
+        return organization;
       });
 
       await recordAdminAction(ctx, {

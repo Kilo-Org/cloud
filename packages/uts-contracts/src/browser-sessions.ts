@@ -60,13 +60,6 @@ export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembersh
  */
 export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
 export const STS_SECRET_CRUD_APPROVE_SCOPE = 'sts:secret-crud.approve';
-export const BrowserDecisionBindingSchema = z.strictObject({
-  action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
-  request_id: z.uuid(),
-  nonce: z.string().min(32).max(128),
-});
-export type BrowserDecisionBinding = z.infer<typeof BrowserDecisionBindingSchema>;
-
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 
@@ -254,4 +247,3 @@ export type DeviceGrant = z.infer<typeof DeviceGrantSchema>;
 export const DeviceListSchema = z.strictObject({
   devices: z.array(DeviceGrantSchema).max(UTS_DEVICE_LIST_MAX),
 });
-export type DeviceList = z.infer<typeof DeviceListSchema>;

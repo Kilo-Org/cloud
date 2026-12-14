@@ -89,14 +89,12 @@ export function AdvancedPoliciesTab({ organizationId, canEdit, settings }: Props
         </CardContent>
       </Card>
 
-      {settings.available && (
-        <GatewayPoliciesCard
-          id={id}
-          settings={settings}
-          disabled={!canEdit || mutation.isPending}
-          onChange={input => mutation.mutate({ organizationId, ...input })}
-        />
-      )}
+      <GatewayPoliciesCard
+        id={id}
+        settings={settings}
+        disabled={!canEdit || mutation.isPending}
+        onChange={input => mutation.mutate({ organizationId, ...input })}
+      />
 
       {!canEdit && (
         <p className="text-muted-foreground text-sm">
@@ -132,7 +130,8 @@ function GatewayPoliciesCard({
         <CardTitle>Request routing</CardTitle>
         <CardDescription>
           Control where requests paid with Kilo credits are processed. Kilo sends these requests
-          through the Vercel AI Gateway or OpenRouter.
+          through the Vercel AI Gateway or OpenRouter. Members may see fewer models if you turn off
+          OpenRouter or select an inference region.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-8">
@@ -192,26 +191,20 @@ function GatewayPoliciesCard({
         </div>
 
         <div className="space-y-2">
-          <h3 className="text-sm font-medium">What these policies do not cover</h3>
-          <ul className="text-muted-foreground list-disc space-y-1 pl-5 text-sm">
-            <li>
-              Requests that use your organization&apos;s own API keys (BYOK), including OpenRouter
-              and Vercel AI Gateway keys. Your provider contract applies to those.
-            </li>
-            <li>Autocomplete requests go directly to their model providers.</li>
-            <li>
-              Which models members see. Model lists stay the same, so a model may appear in the list
-              and still return an error under these policies.
-            </li>
-          </ul>
+          <h3 className="text-sm font-medium">Your own API keys (BYOK)</h3>
+          <p className="text-muted-foreground text-sm">
+            These routing settings don&apos;t apply to requests that use your organization&apos;s
+            own API keys, including OpenRouter and Vercel AI Gateway keys. Your agreement with the
+            provider applies instead.
+          </p>
         </div>
 
         <div className="space-y-2">
-          <h3 className="text-sm font-medium">Requests that need OpenRouter</h3>
+          <h3 className="text-sm font-medium">Requests that require OpenRouter</h3>
           <p className="text-muted-foreground text-sm">
-            Voice transcription and requests with a per-request spending limit run only through
-            OpenRouter. While OpenRouter is off or an inference region is selected, they return an
-            error unless they use your organization&apos;s own OpenRouter key.
+            If you turn off OpenRouter or select an inference region, voice transcription and
+            requests with a per-request spending limit fail unless they use your organization&apos;s
+            own OpenRouter key.
           </p>
         </div>
       </CardContent>

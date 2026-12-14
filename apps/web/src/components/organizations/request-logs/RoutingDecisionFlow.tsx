@@ -6,7 +6,6 @@ import {
   type RequestLogByokCandidate,
   type RequestLogByokFailoverAttempt,
   type RequestLogRoutingDetails,
-  type RequestLogRoutingStep,
 } from '@/lib/request-logs/routing-details';
 import { TONE_CLASSNAMES, ToneBadge } from './detail-primitives';
 import { getByokProviderDisplayName } from '@/lib/byok/provider-names';
@@ -16,7 +15,6 @@ import {
   describeResult,
   describeStep,
   describeUnsentResult,
-  inferenceProviderNames,
   rejectedResultLabel,
   type StepTone,
   isKiloCreditsFallbackAttempt,
@@ -127,27 +125,6 @@ function ByokCandidates({ candidates }: { candidates: RequestLogByokCandidate[] 
         </li>
       ))}
     </ol>
-  );
-}
-
-function KiloStepDetails({ step }: { step: RequestLogRoutingStep }) {
-  const notes = [step.bounded_spending ? 'Bounded spending' : null].filter(note => note !== null);
-  const ignored = step.kilo_ignored_providers ?? [];
-  if (notes.length === 0 && ignored.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {notes.map(note => (
-        <ToneBadge key={note} tone="info">
-          {note}
-        </ToneBadge>
-      ))}
-      {ignored.length > 0 && (
-        <span className="text-muted-foreground text-xs">
-          Providers ignored by Kilo:{' '}
-          <span className="text-foreground">{inferenceProviderNames(ignored)}</span>
-        </span>
-      )}
-    </div>
   );
 }
 
@@ -347,7 +324,9 @@ export function RoutingDecisionFlow({ routing }: { routing: RequestLogRoutingDet
             {index === byokStepIndex && candidates.length > 0 && (
               <ByokCandidates candidates={candidates} />
             )}
-            {step.step === 'kilo' && <KiloStepDetails step={step} />}
+            {step.step === 'kilo' && step.bounded_spending && (
+              <ToneBadge tone="info">Bounded spending</ToneBadge>
+            )}
           </FlowNode>
         );
       })}

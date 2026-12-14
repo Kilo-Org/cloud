@@ -27,7 +27,6 @@ import {
   findUnlistedRows,
   removalLeavesNoModel,
   type PrivateProviderForm,
-  PRIVATE_PROVIDER_API_KINDS,
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
 } from '@/lib/byok/private-provider-form';
 import { PRIVATE_PROVIDER_TYPE_SPECS } from '@/lib/byok/private-provider-kind';
@@ -185,17 +184,7 @@ function SettingsPreview({
       {'api_kinds' in definition ? (
         <>
           <dt className="text-muted-foreground">Supported APIs</dt>
-          <dd>
-            {PRIVATE_PROVIDER_API_KINDS.filter(kind => definition.api_kinds.includes(kind))
-              .map(kind => API_KIND_LABELS[kind])
-              .join(', ')}
-          </dd>
-          {definition.api_kinds.length > 1 ? (
-            <>
-              <dt className="text-muted-foreground">Preferred client API</dt>
-              <dd>{API_KIND_LABELS[definition.client_api]}</dd>
-            </>
-          ) : null}
+          <dd>{definition.api_kinds.map(kind => API_KIND_LABELS[kind]).join(', ')}</dd>
           {definition.api_kinds.includes('chat_completions') ? (
             <>
               <dt className="text-muted-foreground">Reasoning format</dt>

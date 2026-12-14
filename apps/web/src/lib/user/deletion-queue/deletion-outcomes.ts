@@ -18,8 +18,10 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockGitHubIdentityWrites } from '@kilocode/db/github-identity';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { anonymizeCloudUserData } from '@/lib/user';
-import { lockAccountErasure } from '@/lib/usage-analytics/routing-usage-lock';
+import { lockAccountErasure } from '@/lib/user/account-erasure-lock';
 import { disableUserAccessForDeletion } from '@/lib/user/deletion-queue/deletion-access';
 import { catalogEntryFor, teardownStepKeys } from '@/lib/user/deletion-queue/deletion-catalog';
 import { deletionRequestAuditHmac } from '@/lib/user/deletion-queue/deletion-hmac';
@@ -113,7 +115,7 @@ async function persistAnonymizeSuccessTx(params: {
   const persist = async (
     tx: DrizzleTransaction,
     fenceWaitExpired = false
-  ): Promise<PersistTaskOutcomeResult> => {
+  ): Promise<PersistTaskOutcomeResult & { deletedDeviceSessionIds?: readonly string[] }> => {
     const locked = await lockClaimedStep(tx, params);
     if (locked.kind !== 'running') return locked;
 
@@ -190,7 +192,8 @@ async function persistAnonymizeSuccessTx(params: {
       return { kind: 'applied', effectiveOutcome: outcome };
     }
 
-    await anonymizeCloudUserData(tx, userId);
+    const anonymized = await anonymizeCloudUserData(tx, userId);
+    const deletedDeviceSessionIds = anonymized?.deletedDeviceSessionIds ?? [];
     await tx
       .update(user_deletion_requests)
       .set({
@@ -213,18 +216,33 @@ async function persistAnonymizeSuccessTx(params: {
       kind: 'applied',
       effectiveOutcome: params.outcome,
       anonymizedUserId: userId,
+      deletedDeviceSessionIds,
     };
+  };
+  const closeAfterCommit = (
+    result: PersistTaskOutcomeResult & { deletedDeviceSessionIds?: readonly string[] }
+  ): PersistTaskOutcomeResult => {
+    const { deletedDeviceSessionIds, ...rest } = result;
+    if (rest.kind === 'applied' && rest.anonymizedUserId) {
+      for (const sessionId of deletedDeviceSessionIds ?? []) {
+        invalidateDeviceSession(sessionId);
+      }
+      void scheduleDeviceSessionRealtimeClose({ kiloUserId: rest.anonymizedUserId });
+    }
+    return rest;
   };
   const abortWaitAfterMs =
     (params.handlerDeadlineAt ?? Date.now()) -
     Date.now() -
     USER_DELETION_ANONYMIZE_TIMEOUT_BUFFER_MS -
     USER_DELETION_ANONYMIZE_MIN_STATEMENT_TIMEOUT_MS;
-  if (abortWaitAfterMs <= 0) return db.transaction(tx => persist(tx, true));
+  if (abortWaitAfterMs <= 0) {
+    return closeAfterCommit(await db.transaction(tx => persist(tx, true)));
+  }
 
   const signal = AbortSignal.timeout(abortWaitAfterMs);
   try {
-    return await withWebAuthorityWriter(persist, { signal });
+    return closeAfterCommit(await withWebAuthorityWriter(persist, { signal }));
   } catch (error) {
     if (
       !signal.aborted ||
@@ -232,7 +250,7 @@ async function persistAnonymizeSuccessTx(params: {
     ) {
       throw error;
     }
-    return db.transaction(tx => persist(tx, true));
+    return closeAfterCommit(await db.transaction(tx => persist(tx, true)));
   }
 }
 

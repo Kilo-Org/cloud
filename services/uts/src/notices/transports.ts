@@ -1,5 +1,6 @@
 import type { UtsNoticeKind } from '@kilocode/uts-contracts';
-import type { NOTICE_ATTEMPT_OUTCOMES } from '../db/enums';
+import { fetchWithTimeout } from '@kilocode/worker-utils';
+import type { noticeAttemptOutcome } from '../db/tables';
 import { isMailAddress } from '../signin/email/address';
 
 /**
@@ -16,7 +17,7 @@ import { isMailAddress } from '../signin/email/address';
  * | `permanent_failure` | The provider refused the message; a retry would fail the same way |
  */
 
-export type ChannelOutcome = (typeof NOTICE_ATTEMPT_OUTCOMES)[number];
+export type ChannelOutcome = (typeof noticeAttemptOutcome.enumValues)[number];
 
 export type PushMessage = {
   accountId: string;
@@ -90,16 +91,20 @@ export function mailgunEmail(config: MailgunConfig, fetcher: typeof fetch): Emai
     form.set('h:Auto-Submitted', 'auto-generated');
     let response: Response;
     try {
-      response = await fetcher(url, {
-        method: 'POST',
-        headers: { Authorization: authorization },
-        body: form,
-        signal: AbortSignal.timeout(PROVIDER_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        fetcher,
+        url,
+        {
+          method: 'POST',
+          headers: { Authorization: authorization },
+          body: form,
+        },
+        PROVIDER_TIMEOUT_MS
+      );
     } catch {
       return 'retryable_failure';
     }
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     if (response.ok) return 'sent';
     return response.status === 429 || response.status >= 500
       ? 'retryable_failure'

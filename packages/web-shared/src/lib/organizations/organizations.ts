@@ -5,9 +5,20 @@ import type {
   OrganizationSeatsPurchase,
 } from '@kilocode/db/schema';
 import {
+  advanceOrganizationAuthorityVersion,
+  enqueueMembershipRemoved,
+  membershipRemovedEvent,
+  userAuthorityActor,
   webAuthorityEnabled,
   withWebAuthorityWriter,
+  type MembershipRemoval,
+  type UserAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
@@ -461,6 +472,91 @@ export async function addUserToOrganization(
   );
 }
 
+export async function clearOrganizationMembershipRemoval(
+  tx: DrizzleTransaction,
+  organizationId: Organization['id'],
+  userId: User['id']
+): Promise<void> {
+  await tx
+    .delete(organization_membership_removals)
+    .where(
+      and(
+        eq(organization_membership_removals.organization_id, organizationId),
+        eq(organization_membership_removals.kilo_user_id, userId)
+      )
+    );
+}
+
+/**
+ * Whether `user` holds a live, unexpired, unaccepted WorkOS-required invitation to `organizationId`
+ * that is strictly newer than any removal tombstone for that organization. Allows WorkOS sign-in to
+ * complete so the browser can reach `/users/accept-invite/[token]` and accept the restoration
+ * invitation, without granting membership or clearing the tombstone early.
+ */
+export async function hasPendingWorkosRestorationInvite(
+  organizationId: Organization['id'],
+  user: { id: User['id']; email: string; normalizedEmail: string | null },
+  tx?: DrizzleTransaction
+): Promise<boolean> {
+  const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organizationId, tx);
+  if (ssoPolicy.status !== 'required' || ssoPolicy.sourceOrganizationId !== organizationId) {
+    return false;
+  }
+  const userDomain = getLowerDomainFromEmail(user.email);
+  if (userDomain === null || !ssoPolicy.domains.includes(userDomain)) {
+    return false;
+  }
+
+  const executor = tx ?? db;
+  const [removal] = await executor
+    .select({ removedAt: organization_membership_removals.removed_at })
+    .from(organization_membership_removals)
+    .where(
+      and(
+        eq(organization_membership_removals.organization_id, organizationId),
+        eq(organization_membership_removals.kilo_user_id, user.id)
+      )
+    )
+    .limit(1);
+
+  const targetNormalized = [
+    ...new Set([
+      normalizeEmail(user.email),
+      ...(user.normalizedEmail ? [user.normalizedEmail] : []),
+    ]),
+  ];
+  const isGmail = userDomain === 'gmail.com' || userDomain === 'googlemail.com';
+  const query = executor
+    .select({ email: organization_invitations.email })
+    .from(organization_invitations)
+    .where(
+      and(
+        eq(organization_invitations.organization_id, organizationId),
+        eq(organization_invitations.authentication_requirement, 'workos'),
+        eq(organization_invitations.sso_source_organization_id, organizationId),
+        isNull(organization_invitations.accepted_at),
+        gt(organization_invitations.expires_at, sql`NOW()`),
+        ...(removal ? [gt(organization_invitations.created_at, removal.removedAt)] : []),
+        ...(isGmail
+          ? []
+          : [
+              inArray(
+                sql`regexp_replace(btrim(lower(${organization_invitations.email})), '\\+[^@]*(@[^@]+)$', '\\1')`,
+                targetNormalized
+              ),
+            ])
+      )
+    );
+  const candidates = isGmail ? await query : await query.limit(1);
+
+  return candidates.some(candidate =>
+    invitationAddressesAccount(candidate.email, {
+      email: user.email,
+      normalizedEmail: user.normalizedEmail,
+    })
+  );
+}
+
 export async function lockOrganizationMembershipMutation(
   tx: DrizzleTransaction,
   organizationId: Organization['id'],
@@ -611,6 +707,58 @@ export async function updateUserRoleInOrganization(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)
   );
+  const actor = userAuthorityActor(options?.authorization?.actorId, 'organization-membership');
+  /** Losing the owner or admin role, read from the locked previous role, never a promotion. */
+  const demotion = (
+    member: { role: OrganizationRole; orgId: string } | undefined
+  ): MembershipRemoval | undefined =>
+    member && canManageOrganization(member.role) && !canManageOrganization(role)
+      ? { subject: userId, organizationId: member.orgId, change: 'demoted', actor }
+      : undefined;
+  /**
+   * Child organizations whose effective authority fell with this demotion: a
+   * parent owner/admin role grants child-tenant credential management, so
+   * losing it must emit a removal for every live child where the user holds
+   * no direct managing role of their own. Direct roles are preserved.
+   */
+  const childDemotions = async (
+    tx: DrizzleTransaction,
+    parentRemoval: MembershipRemoval
+  ): Promise<MembershipRemoval[]> => {
+    const children = await tx
+      .select({ id: organizations.id, directRole: organization_memberships.role })
+      .from(organizations)
+      .leftJoin(
+        organization_memberships,
+        and(
+          eq(organization_memberships.organization_id, organizations.id),
+          eq(organization_memberships.kilo_user_id, userId)
+        )
+      )
+      .where(
+        and(
+          eq(organizations.parent_organization_id, parentRemoval.organizationId),
+          isNull(organizations.deleted_at)
+        )
+      );
+    return children
+      .filter(child => !(child.directRole && canManageOrganization(child.directRole)))
+      .map(child => ({
+        subject: userId,
+        organizationId: child.id,
+        change: 'demoted' as const,
+        actor,
+      }));
+  };
+  const demotionEvents = async (
+    tx: DrizzleTransaction,
+    removal: MembershipRemoval
+  ): Promise<UserAuthorityEvent[]> => [
+    await membershipRemovedEvent(tx, removal),
+    ...(await Promise.all(
+      (await childDemotions(tx, removal)).map(child => membershipRemovedEvent(tx, child))
+    )),
+  ];
   const readLockedMember = async (tx: DrizzleTransaction) => {
     const authorization = options?.authorization;
     if (authorization) {
@@ -660,19 +808,28 @@ export async function updateUserRoleInOrganization(
     }
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
     const [member] = await tx
-      .select({ role: organization_memberships.role })
+      .select({
+        role: organization_memberships.role,
+        orgId: organization_memberships.organization_id,
+      })
       .from(organization_memberships)
       .where(memberWhere)
       .for('update');
     return member;
   };
+  /**
+   * `held` collects the demotion event for a prepared hold to commit; without it the event is
+   * enqueued, which an enrolled subject refuses.
+   */
   const run = async (
-    tx: DrizzleTransaction
+    tx: DrizzleTransaction,
+    held?: UserAuthorityEvent[]
   ): Promise<{
     success: boolean;
     updated: 'membership' | 'invitation' | 'none';
   }> => {
-    if (options?.authorization && !(await readLockedMember(tx))) {
+    const member = await readLockedMember(tx);
+    if (options?.authorization && !member) {
       return { success: false, updated: 'none' };
     }
     const membershipUpdateResult = await tx
@@ -681,6 +838,14 @@ export async function updateUserRoleInOrganization(
       .where(memberWhere);
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
+      const removal = demotion(member);
+      if (removal && held) held.push(...(await demotionEvents(tx, removal)));
+      else if (removal) {
+        await enqueueMembershipRemoved(tx, removal);
+        for (const child of await childDemotions(tx, removal)) {
+          await enqueueMembershipRemoved(tx, child);
+        }
+      }
       await options?.afterUpdate?.(tx);
       return successResult({ updated: 'membership' as const });
     }
@@ -732,7 +897,36 @@ export async function updateUserRoleInOrganization(
   };
 
   if (options?.tx) return run(options.tx);
-  return withWebAuthorityWriter(run);
+  if (await requiresWebAuthorityHold(userId)) {
+    // Only a demotion owes the enrolled subject an event; a plan without one falls through to the
+    // ordinary writer, whose enqueue still refuses a demotion that appears after this read.
+    const demoted = await runHeldWebAuthorityMutation({
+      subject: userId,
+      async plan(tx) {
+        const member = await readLockedMember(tx);
+        const removal = demotion(member);
+        if (!member || !removal) return null;
+        const childRemovals = await childDemotions(tx, removal);
+        return {
+          mutation: [
+            'membership-demoted',
+            member.orgId,
+            member.role,
+            role,
+            ...childRemovals.map(child => child.organizationId),
+          ],
+          effects: await demotionEvents(tx, removal),
+        };
+      },
+      async apply(tx) {
+        const effects: UserAuthorityEvent[] = [];
+        const value = await run(tx, effects);
+        return { value, effects };
+      },
+    });
+    if (demoted) return demoted;
+  }
+  return withWebAuthorityWriter(tx => run(tx));
 }
 
 /**
@@ -1378,14 +1572,7 @@ export async function acceptOrganizationInvite(
 
       // Clear any previous removal record so the user isn't treated as "removed"
       // by subsequent webhook events (Subscription Lifecycle 2)
-      await tx
-        .delete(organization_membership_removals)
-        .where(
-          and(
-            eq(organization_membership_removals.organization_id, invitation.organization_id),
-            eq(organization_membership_removals.kilo_user_id, userId)
-          )
-        );
+      await clearOrganizationMembershipRemoval(tx, invitation.organization_id, userId);
 
       const [updatedInvitation] = await tx
         .update(organization_invitations)
@@ -1513,6 +1700,7 @@ export async function markOrganizationAsDeleted(
     await tx
       .delete(organization_sso_domains)
       .where(eq(organization_sso_domains.organization_id, organizationId));
+    await advanceOrganizationAuthorityVersion(tx, organizationId);
 
     const members = await tx
       .select({ id: organization_memberships.kilo_user_id })

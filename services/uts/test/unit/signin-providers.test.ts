@@ -413,6 +413,23 @@ describe('OpenID Connect identity', () => {
     }
   });
 
+  it('answers retryable when the token endpoint sends an oversized body', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'user-1', nonce: 'n-1', email: 'person@gmail.com' });
+    standIn({
+      [spec.endpoints.token]: () =>
+        new Response(
+          JSON.stringify({ id_token: token, access_token: 'at', pad: 'x'.repeat(70_000) }),
+          { status: 200 }
+        ),
+      [spec.endpoints.jwks]: () => Response.json({ keys: [publicJwk] }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'failed',
+      failure: { kind: 'retryable' },
+    });
+  });
+
   it('keeps a valid name when the picture is unusable', async () => {
     const spec = testSpec();
     oidcStandIn(
@@ -1013,6 +1030,77 @@ describe('WorkOS profile', () => {
       client_secret: 'sk_test',
       grant_type: 'authorization_code',
       code: 'c',
+    });
+  });
+
+  it('extracts first_name, last_name, and picture fail-soft without leaking email names', async () => {
+    standIn({
+      'https://workos.test/sso/token': () =>
+        Response.json({
+          access_token: 'w',
+          profile: {
+            id: 'prof_2',
+            connection_id: 'conn_1',
+            organization_id: 'org_1',
+            email: 'wcoyote@example.com',
+            first_name: 'Wile E.',
+            last_name: 'Coyote',
+            raw_attributes: {
+              name: 'wcoyote@example.com',
+              picture: '  https://cdn.example.com/coyote.png  ',
+            },
+          },
+        }),
+    });
+    expect(
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+    ).toEqual({
+      status: 'ok',
+      identity: {
+        subject: 'prof_2',
+        email: 'wcoyote@example.com',
+        emailProven: false,
+        workosConnectionId: 'conn_1',
+        workosOrganizationId: 'org_1',
+        profile: {
+          clientId: 'client_1',
+          name: 'Wile E. Coyote',
+          imageUrl: 'https://cdn.example.com/coyote.png',
+        },
+      },
+    });
+  });
+
+  it('drops email-shaped names, whitespace pictures, and malformed display fields without refusing sign-in', async () => {
+    standIn({
+      'https://workos.test/sso/token': () =>
+        Response.json({
+          access_token: 'w',
+          profile: {
+            id: 'prof_3',
+            connection_id: 'conn_1',
+            organization_id: 'org_1',
+            email: 'wcoyote@example.com',
+            first_name: 42,
+            last_name: null,
+            raw_attributes: {
+              name: 'wcoyote@example.com',
+              picture: '   ',
+            },
+          },
+        }),
+    });
+    expect(
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+    ).toEqual({
+      status: 'ok',
+      identity: {
+        subject: 'prof_3',
+        email: 'wcoyote@example.com',
+        emailProven: false,
+        workosConnectionId: 'conn_1',
+        workosOrganizationId: 'org_1',
+      },
     });
   });
 });

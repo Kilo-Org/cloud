@@ -2,7 +2,7 @@ import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as KiloPassPriceIds from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { describe, expect, it, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   cloud_billing_sku,
   compute_usage_charge,
@@ -22,7 +22,6 @@ import {
   kiloclaw_subscriptions,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   user_affiliate_attributions,
 } from '@kilocode/db/schema';
 import {
@@ -57,7 +56,10 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/constants';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { insertMicrodollarUsageWithDailyRollup as insertMicrodollarUsageWithDailyRollupType } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
+import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
+import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
+import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 import type { BillingHistoryEntry } from '@/lib/subscriptions/subscription-center';
 import type Stripe from 'stripe';
 import type dayjsType from 'dayjs';
@@ -2650,89 +2652,85 @@ describe('kiloPassRouter', () => {
   });
 
   describe('getAverageMonthlyUsageLast3Months', () => {
-    let insertMicrodollarUsageWithDailyRollup: typeof insertMicrodollarUsageWithDailyRollupType;
-
-    beforeAll(async () => {
-      ({ insertMicrodollarUsageWithDailyRollup } =
-        await import('@kilocode/web-shared/tests/helpers/microdollar-usage.helper'));
-    });
+    const cutoff = '2026-02-28T00:00:00Z';
+    const builtEnd = '2026-05-31T11:00:00Z';
 
     beforeEach(async () => {
-      // eslint-disable-next-line drizzle/enforce-delete-with-where
-      await db.delete(microdollar_usage_daily);
-      // eslint-disable-next-line drizzle/enforce-delete-with-where
-      await db.delete(microdollar_usage);
+      await cleanupDbForTest();
+      clearUsageCoverageCacheForTest();
+      freezeKiloPassClock('2026-05-31T15:30:00Z');
     });
 
-    it('returns 0 when there is no usage in the last 3 months', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-avg-usage-empty@example.com',
-      });
+    it('keeps the zero-usage recommendation when the whole window is covered', async () => {
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
 
       const caller = await createCallerForUser(user.id);
       const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
 
       expect(result).toEqual({ averageMonthlyUsageUsd: 0 });
+      expect(recommendKiloPassTierFromAverageMonthlyUsageUsd(result)).toBe(KiloPassTier.Tier49);
     });
 
-    it('returns average monthly usage based on personal usage only (excluding org)', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-avg-usage-personal-only@example.com',
-      });
+    it('includes the month-end cutoff day and recent built hours, then rounds the average', async () => {
+      const user = await insertTestUser();
+      const userNumericId = user.user_numeric_id;
+      const previousHour = '2026-02-27T23:00:00Z';
+      await recordUsageHours(previousHour, builtEnd);
+      await recordUsageDays('2026-02-28', '2026-03-01');
+      await insertUsageHourly({ userNumericId, hour: previousHour, cost: 90_000_000 });
+      await insertUsageDaily({ userNumericId, day: '2026-02-28', cost: 147_000_000 });
+      await insertUsageHourly({ userNumericId, hour: '2026-05-31T10:00:00Z', cost: 20_000 });
 
-      // personal-only total in last 3 months: $30 (org $60 is excluded) => average $10/month
-      const now = new Date().toISOString();
-      await insertMicrodollarUsageWithDailyRollup([
-        {
-          kilo_user_id: user.id,
-          organization_id: null,
-          cost: 30_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: now,
-        },
-        {
-          kilo_user_id: user.id,
-          organization_id: crypto.randomUUID(),
-          cost: 60_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: now,
-        },
-      ]);
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
+
+      expect(result).toEqual({ averageMonthlyUsageUsd: 49.01 });
+      expect(recommendKiloPassTierFromAverageMonthlyUsageUsd(result)).toBe(KiloPassTier.Tier199);
+    });
+
+    it("counts only the caller's charged personal cost", async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const userNumericId = user.user_numeric_id;
+      await recordUsageHours(cutoff, builtEnd);
+      await insertUsageHourly({
+        userNumericId,
+        hour: cutoff,
+        cost: 30_000_000,
+        marketCost: 150_000_000,
+      });
+      await insertUsageHourly({
+        userNumericId,
+        hour: cutoff,
+        organizationNumericId: 1,
+        cost: 60_000_000,
+      });
+      await insertUsageHourly({
+        userNumericId: other.user_numeric_id,
+        hour: cutoff,
+        cost: 90_000_000,
+      });
 
       const caller = await createCallerForUser(user.id);
       const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
 
       expect(result).toEqual({ averageMonthlyUsageUsd: 10 });
+      expect(recommendKiloPassTierFromAverageMonthlyUsageUsd(result)).toBe(KiloPassTier.Tier19);
     });
 
-    it('excludes usage older than 3 months', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-avg-usage-excludes-old@example.com',
-      });
-
-      await insertMicrodollarUsageWithDailyRollup([
-        {
-          kilo_user_id: user.id,
-          organization_id: null,
-          cost: 99_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: new Date(Date.now() - 1000 * 60 * 60 * 24 * 120).toISOString(),
-        },
-      ]);
+    it.each([
+      { history: 'missing', start: null, end: builtEnd },
+      { history: 'incomplete', start: '2026-02-28T01:00:00Z', end: builtEnd },
+      { history: 'stale', start: cutoff, end: '2026-05-30T00:00:00Z' },
+    ])('does not report zero spend for $history history', async ({ start, end }) => {
+      const user = await insertTestUser();
+      if (start) await recordUsageHours(start, end);
 
       const caller = await createCallerForUser(user.id);
-      const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
-
-      expect(result).toEqual({ averageMonthlyUsageUsd: 0 });
+      await expect(caller.kiloPass.getAverageMonthlyUsageLast3Months()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
     });
   });
 

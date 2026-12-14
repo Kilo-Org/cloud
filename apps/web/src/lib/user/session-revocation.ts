@@ -7,7 +7,9 @@ import {
   native_attested_keys,
   passkey_challenges,
   passkey_credentials,
+  passkey_management_authorizations,
   passkey_sign_in_tickets,
+  web_browser_continuations,
 } from '@kilocode/db/schema';
 import type { db, DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
@@ -78,6 +80,32 @@ export async function revokeUserSessions(
       )
     );
 
+  // Scoped passkey reauth continuations bound to this account die with its
+  // sessions: a pre-revocation continuation must not publish authority after.
+  await tx
+    .delete(web_browser_continuations)
+    .where(inArray(web_browser_continuations.user_id, userIds));
+
+  // Derived passkey proofs die with the sessions too: an unconsumed sign-in
+  // ticket or management authorization minted before this revocation must
+  // not redeem after it.
+  await tx
+    .delete(passkey_sign_in_tickets)
+    .where(
+      and(
+        inArray(passkey_sign_in_tickets.kilo_user_id, userIds),
+        isNull(passkey_sign_in_tickets.consumed_at)
+      )
+    );
+  await tx
+    .delete(passkey_management_authorizations)
+    .where(
+      and(
+        inArray(passkey_management_authorizations.kilo_user_id, userIds),
+        isNull(passkey_management_authorizations.consumed_at)
+      )
+    );
+
   return revokedSessions.map(row => row.id);
 }
 
@@ -107,6 +135,12 @@ export async function deleteUserPasskeys(
   await tx
     .delete(passkey_sign_in_tickets)
     .where(eq(passkey_sign_in_tickets.kilo_user_id, kiloUserId));
+  await tx
+    .delete(passkey_management_authorizations)
+    .where(eq(passkey_management_authorizations.kilo_user_id, kiloUserId));
+  await tx
+    .delete(web_browser_continuations)
+    .where(eq(web_browser_continuations.user_id, kiloUserId));
   if (authorityActor && webAuthorityEnabled()) {
     await enqueueUserAuthority(
       tx,

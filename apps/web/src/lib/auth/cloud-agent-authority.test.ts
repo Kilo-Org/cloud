@@ -31,6 +31,7 @@ const mockMembership = jest.fn();
 const mockDirectMembership = jest.fn();
 const mockGetServerSession = jest.fn();
 const mockResolver = jest.fn();
+const mockSsoPolicy = jest.fn();
 let resourceMigrationEnabled = true;
 
 jest.mock('next/headers', () => ({ headers: () => mockHeaders(), cookies: jest.fn() }));
@@ -54,6 +55,10 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
     }),
   },
   readDb: {},
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/organizations/organization-sso-policy'),
+  resolveEffectiveOrganizationSsoPolicy: (...args: unknown[]) => mockSsoPolicy(...args),
 }));
 jest.mock('@kilocode/worker-utils/organization-membership', () => ({
   ...jest.requireActual<object>('@kilocode/worker-utils/organization-membership'),
@@ -182,6 +187,7 @@ beforeEach(() => {
   mockFindUser.mockResolvedValue(user);
   mockMembership.mockResolvedValue(true);
   mockDirectMembership.mockResolvedValue([{ id: 'fixture-membership' }]);
+  mockSsoPolicy.mockResolvedValue({ status: 'not_required', organizationId });
   mockGetServerSession.mockResolvedValue({ kiloUserId: user.id });
   mockResolver.mockResolvedValue('launched');
   jest.spyOn(console, 'warn').mockImplementation(() => {});
@@ -452,6 +458,21 @@ describe('scope-preserving control token exchange', () => {
       createControlTokenForRequest(user, 'cloud-agent-next', { headers, organizationId })
     ).rejects.toMatchObject({ status: 401 });
   });
+  it('admits a delegated cloudAgentAuthority control token for an SSO-required organization based on live membership', async () => {
+    const orgScope = { ...scope, organizationId };
+    const headers = bearer(scopedClaims({ organizationId, cloudAgentAuthority: orgScope }));
+    mockSsoPolicy.mockResolvedValue({ status: 'required', organizationId });
+    const issued = await createControlTokenForRequest(user, 'cloud-agent-next', {
+      headers,
+      organizationId,
+    });
+    expect(jwt.verify(issued.token, secret)).toMatchObject({
+      organizationId,
+      cloudAgentAuthority: orgScope,
+    });
+    expect(mockSsoPolicy).not.toHaveBeenCalled();
+  });
+
   it('keeps ordinary human control exchange and rejects non-spawn delegated credentials', async () => {
     const claims = scopedClaims();
     delete claims.cloudAgentAuthority;

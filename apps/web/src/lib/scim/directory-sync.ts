@@ -14,10 +14,14 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import {
+  advanceOrganizationAuthorityVersion,
   enqueueUserAuthority,
+  membershipRemovedEvent,
   primaryEmailAuthorityEvent,
   withWebAuthorityWriter,
+  type UserAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import { AUTHORITY_HOLD_CHUNK_SIZE } from '@kilocode/uts-contracts';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
@@ -52,6 +56,7 @@ import { disconnectLeavingFamilyReviewLinks } from '@/lib/integrations/github/re
 import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 import {
   invalidateMemberSessionAccess,
+  organizationMembershipRemoval,
   removeUserFromOrganization,
 } from '@/lib/organizations/organization-member-removal';
 import { runAfterResponse } from '@/lib/after-response';
@@ -285,6 +290,7 @@ async function adoptUnboundRoot(
         directory_adopted_at: new Date().toISOString(),
       })
       .where(eq(organizations.id, candidate.id));
+    await advanceOrganizationAuthorityVersion(tx, candidate.id);
     return { id: candidate.id };
   });
 }
@@ -453,18 +459,22 @@ export async function upsertDirectoryOrganization(
   // before binding so a failure in the binding transaction leaves a live row
   // that a replay can adopt.
   const created = await createOrganization(input.name, null, false);
-  const { rowCount } = await db
-    .update(organizations)
-    .set({ external_org_id: input.workOSOrganizationId })
-    .where(
-      and(
-        eq(organizations.id, created.id),
-        liveOrganization,
-        isNull(organizations.parent_organization_id),
-        isNull(organizations.external_org_id),
-        isNull(organizations.directory_id)
-      )
-    );
+  const { rowCount } = await db.transaction(async tx => {
+    const updated = await tx
+      .update(organizations)
+      .set({ external_org_id: input.workOSOrganizationId })
+      .where(
+        and(
+          eq(organizations.id, created.id),
+          liveOrganization,
+          isNull(organizations.parent_organization_id),
+          isNull(organizations.external_org_id),
+          isNull(organizations.directory_id)
+        )
+      );
+    if (updated.rowCount === 1) await advanceOrganizationAuthorityVersion(tx, created.id);
+    return updated;
+  });
   if (rowCount !== 1) throw directoryNotFound(directoryId);
 
   await captureDirectoryDomain(
@@ -610,6 +620,7 @@ async function captureDirectoryDomain(
       organization_id: organizationId,
       domain: capturedDomain,
     });
+    await advanceOrganizationAuthorityVersion(tx, organizationId);
 
     // The same action a human capture writes, with a null actor, which is how
     // this repo records a system-initiated organization change.
@@ -774,6 +785,20 @@ export async function bindDirectorySubOrganization(
       .where(eq(organizations.id, input.organizationId));
     let leftFamily: BindDirectorySubOrganizationResult['leftFamily'] = null;
     if (rowCount === 1 && child.parent_organization_id !== newParent.id) {
+      // Bump the locked hierarchy, not just the pre-lock candidates: the locked
+      // child's parent and the locked directory root are re-read under the locks,
+      // so a parent or root that moved after the pre-lock read must still advance.
+      const lockedOrganizationIds = [
+        ...new Set(
+          [
+            child.id,
+            child.parent_organization_id,
+            newParent.id,
+            ...lockedRows.map(row => row.id),
+          ].filter((id): id is string => Boolean(id))
+        ),
+      ].sort();
+      for (const id of lockedOrganizationIds) await advanceOrganizationAuthorityVersion(tx, id);
       await deleteGitHubReviewRepositoryAssignmentsForLeavingOrganization(input.organizationId, tx);
       leftFamily = {
         organizationId: input.organizationId,
@@ -1665,7 +1690,7 @@ export async function removeDirectoryMembership(
     kiloUserId: user.id,
     // A replayed removal finds no membership and reports no change, which is
     // what makes the route idempotent.
-    removed: (rowCount ?? 0) > 0,
+    removed: rowCount > 0,
     revokedParentMembership,
   };
 }
@@ -1705,7 +1730,7 @@ async function revokeParentWhenLastGroupLeft(
   if (remaining.length > 0) return false;
 
   const { rowCount } = await removeUserFromOrganization(parentOrganizationId, kiloUserId);
-  return (rowCount ?? 0) > 0;
+  return rowCount > 0;
 }
 
 /**
@@ -1860,25 +1885,68 @@ export async function revokeAllDirectoryMemberships(
   // of the loop; it runs once per organization after commit.
   const revoke = async (
     txn: DrizzleTransaction,
-    { groups, parents }: { groups: readonly string[]; parents: readonly string[] }
+    { groups, parents }: { groups: readonly string[]; parents: readonly string[] },
+    held = false
   ) => {
     const revoked: string[] = [];
+    const effects: UserAuthorityEvent[] = [];
 
     for (const organizationId of [...groups, ...parents]) {
-      const { rowCount } = await removeUserFromOrganization(
+      const removal = await removeUserFromOrganization(
         organizationId,
         user.id,
         undefined,
-        txn
+        txn,
+        held
       );
-      if ((rowCount ?? 0) > 0) revoked.push(organizationId);
+      if (removal.rowCount > 0) revoked.push(organizationId);
+      effects.push(...removal.effects);
     }
 
-    return revoked;
+    return { revoked, effects };
   };
-  const revokedOrganizationIds = await withWebAuthorityWriter(async tx =>
-    revoke(tx, await lockAndRead(tx))
-  );
+  // An enrolled account's removals commit under one prepared hold: one `membership-removed`
+  // effect per membership the plan names, in the order `revoke` deletes them.
+  let heldPlan: { groups: readonly string[]; parents: readonly string[] } | undefined;
+  const revokedOrganizationIds = (await requiresWebAuthorityHold(user.id))
+    ? ((await runHeldWebAuthorityMutation({
+        subject: user.id,
+        async plan(tx) {
+          const plan = await lockAndRead(tx);
+          const ids = [...plan.groups, ...plan.parents];
+          if (ids.length === 0) return null;
+          if (ids.length > AUTHORITY_HOLD_CHUNK_SIZE) {
+            throw new DirectorySyncConflictError(
+              'held_membership_removal_limit_exceeded',
+              'Directory membership removal exceeds the supported hold size; an operator must resolve the memberships'
+            );
+          }
+          heldPlan = plan;
+          const effects: UserAuthorityEvent[] = [];
+          for (const id of ids) {
+            effects.push(
+              await membershipRemovedEvent(tx, organizationMembershipRemoval(id, user.id))
+            );
+          }
+          return {
+            mutation: [
+              'scim-revoke-all',
+              externalId,
+              input.directoryId,
+              ...plan.current
+                .toSorted((a, b) => a.id.localeCompare(b.id))
+                .flatMap(row => [row.id, row.parent, row.directoryGroupId]),
+            ],
+            effects,
+          };
+        },
+        async apply(tx) {
+          if (!heldPlan) throw new WebAuthorityHoldUnavailable();
+          const { revoked, effects } = await revoke(tx, heldPlan, true);
+          return { value: revoked, effects };
+        },
+      })) ?? [])
+    : (await withWebAuthorityWriter(async tx => revoke(tx, await lockAndRead(tx)))).revoked;
 
   // Best-effort, after commit: a network call must not run inside the
   // transaction, and `removeUserFromOrganization` skipped it for every removal
@@ -2037,6 +2105,7 @@ async function retireDirectoryOrganization(
           ...(isRoot ? { external_org_id: null } : {}),
         })
         .where(eq(organizations.id, organizationId));
+      if (isRoot) await advanceOrganizationAuthorityVersion(tx, organizationId);
     };
 
     // Children first, root last: soft-deleting the root while a group is still

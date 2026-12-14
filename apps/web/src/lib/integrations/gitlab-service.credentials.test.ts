@@ -3725,6 +3725,119 @@ describe('GitLab encrypted credential persistence', () => {
     });
   });
 
+  it('reports a credential rejected by the create-path access-level check as a reconnect error', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    const grantId = randomUUID();
+    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId });
+    mockFetchGitLabProjectAccessLevel.mockRejectedValueOnce(
+      new GitLabAuthenticationError(
+        42,
+        401,
+        'GitLab rejected the credential while reading the access level of project 42 (HTTP 401).'
+      )
+    );
+
+    await expect(
+      enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)
+    ).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+      message:
+        'GitLab rejected the connected credential. Reconnect the GitLab integration and try again.',
+    });
+
+    expect(mockFetchGitLabProjectAccessLevel).toHaveBeenCalledTimes(1);
+    expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+    expect(
+      await db
+        .select()
+        .from(platform_access_token_credentials)
+        .where(
+          and(
+            eq(platform_access_token_credentials.platform_integration_id, connected.integration.id),
+            isNotNull(platform_access_token_credentials.provider_resource_id)
+          )
+        )
+    ).toEqual([]);
+    const [after] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    expect(readGitLabForgeGrantBinding(after?.metadata)).toBeNull();
+  });
+
+  it('keeps an access-level 403 during enrollment un-mapped', async () => {
+    const user = await insertTestUser();
+    await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    await db.insert(agent_configs).values({
+      owned_by_user_id: user.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      created_by: user.id,
+      is_enabled: true,
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [42] },
+    });
+    mockCreateGitForgeGrant.mockResolvedValueOnce({ kind: 'created', grantId: randomUUID() });
+    const refusal = new GitLabAuthenticationError(
+      42,
+      403,
+      'GitLab rejected the credential while reading the access level of project 42 (HTTP 403).'
+    );
+    mockFetchGitLabProjectAccessLevel.mockRejectedValueOnce(refusal);
+
+    await expect(enrollSelectedGitLabProjects({ type: 'user', id: user.id }, user.id)).rejects.toBe(
+      refusal
+    );
+
+    expect(mockFetchGitLabProjectAccessLevel).toHaveBeenCalledTimes(1);
+    expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps an access-level 401 outside enrollment un-mapped', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    const refusal = new GitLabAuthenticationError(
+      42,
+      401,
+      'GitLab rejected the credential while reading the access level of project 42 (HTTP 401).'
+    );
+    mockFetchGitLabProjectAccessLevel.mockRejectedValueOnce(refusal);
+
+    await expect(getOrCreateProjectAccessToken(integration, 42, { userId: user.id })).rejects.toBe(
+      refusal
+    );
+
+    expect(mockFetchGitLabProjectAccessLevel).toHaveBeenCalledTimes(1);
+    expect(mockCreateProjectAccessToken).not.toHaveBeenCalled();
+  });
+
   it('reports a refused project token role as a permission error', async () => {
     const user = await insertTestUser();
     const connected = await connectWithPAT(
@@ -3750,6 +3863,35 @@ describe('GitLab encrypted credential persistence', () => {
     ).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: expect.stringContaining('You need Maintainer role or higher'),
+    });
+  });
+
+  it('reports a create refusal after the role check as a group plan or setting problem', async () => {
+    const user = await insertTestUser();
+    const connected = await connectWithPAT(
+      { type: 'user', id: user.id },
+      'glpat-primary-token',
+      'https://gitlab.com',
+      user.id
+    );
+    const [integration] = await db
+      .select()
+      .from(platform_integrations)
+      .where(eq(platform_integrations.id, connected.integration.id));
+    mockCreateProjectAccessToken.mockRejectedValueOnce(
+      new GitLabProjectAccessTokenPermissionError(
+        42,
+        400,
+        'Insufficient permissions to create Project Access Token for project 42. Check that the group plan and settings allow project access tokens.'
+      )
+    );
+
+    await expect(
+      getOrCreateProjectAccessToken(integration, 42, { userId: user.id })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message:
+        'Cannot create bot token for project 42. Check that the group plan and settings allow project access tokens.',
     });
   });
 

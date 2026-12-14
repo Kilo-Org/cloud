@@ -1,6 +1,7 @@
 import 'server-only';
 
 import type { CodeReviewPayload } from '../triggers/prepare-review-payload';
+import type { CancelReviewTerminalReason } from '@kilocode/app-shared/code-review';
 import {
   resolveServiceSenderAuth,
   serviceSenderHeaders,
@@ -260,16 +261,21 @@ class CodeReviewWorkerClient {
   /**
    * Cancel a running or queued code review
    * Signals the orchestrator to stop processing and marks the review as cancelled
+   *
+   * `terminalReason` is the caller's structured cancellation outcome. The
+   * orchestrator stores it with the cancellation, so a user cancel is not left
+   * without a reason for the health aggregate.
    */
   async cancelReview(
     reviewId: string,
     reason?: string,
-    attemptId?: string
+    attemptId?: string,
+    terminalReason?: CancelReviewTerminalReason
   ): Promise<CancelReviewResponse> {
     return await this.fetchWorker(
       this.buildReviewUrl(reviewId, 'cancel', attemptId),
       'cancel',
-      { method: 'POST', body: JSON.stringify({ reason, attemptId }) },
+      { method: 'POST', body: JSON.stringify({ reason, attemptId, terminalReason }) },
       async response => {
         if (!response.ok) {
           void response.body?.cancel().catch(() => {});
@@ -287,6 +293,8 @@ class CodeReviewWorkerClient {
       reason: string;
       failedAttemptId?: string;
       retryAttemptId?: string;
+      /** Freshly minted workflow token; the original dispatch token has expired. */
+      authToken: string;
     }
   ): Promise<RetryReviewFreshResponse> {
     return await this.fetchWorker(

@@ -4017,6 +4017,1352 @@
     ],
     "searchBlob": "appReportedMessages.createReport Report a problematic app or extension message for review, such as an unparsed or unstyled message from a CLI session. Submit the message content, mode, model, and report type to store it for investigation. appreportedmessages createreport message cli_session_id mode model report_type message cli_session_id mode model report_type"
   },
+  "autoRoutingAnalytics.getBreakdown": {
+    "path": "autoRoutingAnalytics.getBreakdown",
+    "kind": "query",
+    "summary": "Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "granularity": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "costSource": {
+          "default": "cost",
+          "type": "string",
+          "enum": [
+            "cost",
+            "market"
+          ]
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "personalScope": {
+          "default": "personal-only",
+          "type": "string",
+          "enum": [
+            "personal-only",
+            "include-orgs"
+          ]
+        },
+        "viewAs": {
+          "default": "self",
+          "type": "string",
+          "enum": [
+            "self",
+            "org-wide"
+          ]
+        },
+        "features": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "models": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "autoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "modes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "userIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "providers": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "inferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "projects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "benchmarkProjects": {
+          "type": "boolean"
+        },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
+        "excludedFeatures": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedAutoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedUserIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedInferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProjects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "taskTypes": {
+          "description": "Only usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "subtaskTypes": {
+          "description": "Only usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedTaskTypes": {
+          "description": "Leave out usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedSubtaskTypes": {
+          "description": "Leave out usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "dimension": {
+          "type": "string",
+          "enum": [
+            "taskType",
+            "subtaskType",
+            "feature",
+            "model",
+            "mode",
+            "user",
+            "provider",
+            "project",
+            "autoModel",
+            "inferenceProvider",
+            "organization"
+          ],
+          "description": "The task, subtask or usage dimension to rank. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
+        },
+        "metric": {
+          "type": "string",
+          "enum": [
+            "cost",
+            "requests",
+            "tokens"
+          ]
+        },
+        "limit": {
+          "default": 100,
+          "description": "Rows to return, largest first. The default includes every subtask label and `unknown`. At most 100, except for the organization dimension.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000
+        }
+      },
+      "required": [
+        "startDate",
+        "endDate",
+        "granularity",
+        "dimension",
+        "metric"
+      ]
+    },
+    "tags": [
+      "autoroutinganalytics",
+      "getbreakdown",
+      "startdate",
+      "enddate",
+      "granularity",
+      "costsource",
+      "organizationid",
+      "organizationids",
+      "personalscope",
+      "viewas",
+      "features",
+      "models",
+      "automodels",
+      "modes",
+      "userids",
+      "providers",
+      "inferenceproviders",
+      "projects",
+      "benchmarkprojects",
+      "allowpartialhistory",
+      "excludedfeatures",
+      "excludedmodels",
+      "excludedautomodels",
+      "excludedmodes",
+      "excludeduserids",
+      "excludedproviders",
+      "excludedinferenceproviders",
+      "excludedprojects",
+      "tasktypes",
+      "subtasktypes",
+      "excludedtasktypes",
+      "excludedsubtasktypes",
+      "dimension",
+      "metric",
+      "limit"
+    ],
+    "searchBlob": "autoRoutingAnalytics.getBreakdown Rank usage by Auto routing task type, subtask type or another usage dimension (model, autoModel, user, project, feature, mode, provider, inferenceProvider, organization) by cost, requests or tokens. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics getbreakdown startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes dimension metric limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes dimension metric limit"
+  },
+  "autoRoutingAnalytics.getSummary": {
+    "path": "autoRoutingAnalytics.getSummary",
+    "kind": "query",
+    "summary": "Get usage totals (cost, requests, errors, tokens, latency, distinct users), with cost, requests and errors (and figures derived from them) also split into Auto, manual, unknown and classifier usage, and distinct users for Auto, manual and unknown usage, to compare Auto routing with usage that recorded no Auto alias. Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "granularity": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "costSource": {
+          "default": "cost",
+          "type": "string",
+          "enum": [
+            "cost",
+            "market"
+          ]
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "personalScope": {
+          "default": "personal-only",
+          "type": "string",
+          "enum": [
+            "personal-only",
+            "include-orgs"
+          ]
+        },
+        "viewAs": {
+          "default": "self",
+          "type": "string",
+          "enum": [
+            "self",
+            "org-wide"
+          ]
+        },
+        "features": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "models": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "autoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "modes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "userIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "providers": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "inferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "projects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "benchmarkProjects": {
+          "type": "boolean"
+        },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
+        "excludedFeatures": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedAutoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedUserIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedInferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProjects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        }
+      },
+      "required": [
+        "startDate",
+        "endDate",
+        "granularity"
+      ]
+    },
+    "tags": [
+      "autoroutinganalytics",
+      "getsummary",
+      "startdate",
+      "enddate",
+      "granularity",
+      "costsource",
+      "organizationid",
+      "organizationids",
+      "personalscope",
+      "viewas",
+      "features",
+      "models",
+      "automodels",
+      "modes",
+      "userids",
+      "providers",
+      "inferenceproviders",
+      "projects",
+      "benchmarkprojects",
+      "allowpartialhistory",
+      "excludedfeatures",
+      "excludedmodels",
+      "excludedautomodels",
+      "excludedmodes",
+      "excludeduserids",
+      "excludedproviders",
+      "excludedinferenceproviders",
+      "excludedprojects"
+    ],
+    "searchBlob": "autoRoutingAnalytics.getSummary Get usage totals (cost, requests, errors, tokens, latency, distinct users), with cost, requests and errors (and figures derived from them) also split into Auto, manual, unknown and classifier usage, and distinct users for Auto, manual and unknown usage, to compare Auto routing with usage that recorded no Auto alias. Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads. autoroutinganalytics getsummary startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects"
+  },
+  "autoRoutingAnalytics.getTable": {
+    "path": "autoRoutingAnalytics.getTable",
+    "kind": "query",
+    "summary": "Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "granularity": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "costSource": {
+          "default": "cost",
+          "type": "string",
+          "enum": [
+            "cost",
+            "market"
+          ]
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "personalScope": {
+          "default": "personal-only",
+          "type": "string",
+          "enum": [
+            "personal-only",
+            "include-orgs"
+          ]
+        },
+        "viewAs": {
+          "default": "self",
+          "type": "string",
+          "enum": [
+            "self",
+            "org-wide"
+          ]
+        },
+        "features": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "models": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "autoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "modes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "userIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "providers": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "inferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "projects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "benchmarkProjects": {
+          "type": "boolean"
+        },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
+        "excludedFeatures": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedAutoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedUserIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedInferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProjects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "taskTypes": {
+          "description": "Only usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "subtaskTypes": {
+          "description": "Only usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedTaskTypes": {
+          "description": "Leave out usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedSubtaskTypes": {
+          "description": "Leave out usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "groupBy": {
+          "maxItems": 3,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "taskType",
+              "subtaskType",
+              "feature",
+              "model",
+              "mode",
+              "user",
+              "provider",
+              "project",
+              "autoModel",
+              "inferenceProvider"
+            ]
+          },
+          "description": "Up to three task, subtask or usage dimensions. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied."
+        },
+        "limit": {
+          "default": 1000,
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000
+        }
+      },
+      "required": [
+        "startDate",
+        "endDate",
+        "granularity",
+        "groupBy"
+      ]
+    },
+    "tags": [
+      "autoroutinganalytics",
+      "gettable",
+      "startdate",
+      "enddate",
+      "granularity",
+      "costsource",
+      "organizationid",
+      "organizationids",
+      "personalscope",
+      "viewas",
+      "features",
+      "models",
+      "automodels",
+      "modes",
+      "userids",
+      "providers",
+      "inferenceproviders",
+      "projects",
+      "benchmarkprojects",
+      "allowpartialhistory",
+      "excludedfeatures",
+      "excludedmodels",
+      "excludedautomodels",
+      "excludedmodes",
+      "excludeduserids",
+      "excludedproviders",
+      "excludedinferenceproviders",
+      "excludedprojects",
+      "tasktypes",
+      "subtasktypes",
+      "excludedtasktypes",
+      "excludedsubtasktypes",
+      "groupby",
+      "limit"
+    ],
+    "searchBlob": "autoRoutingAnalytics.getTable Return a tabular grid of usage rows (cost, tokens, errors) over time grouped by up to three dimensions, including Auto routing task type and subtask type. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettable startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes groupby limit startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes groupBy limit"
+  },
+  "autoRoutingAnalytics.getTimeseries": {
+    "path": "autoRoutingAnalytics.getTimeseries",
+    "kind": "query",
+    "summary": "Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "startDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z))$"
+        },
+        "granularity": {
+          "type": "string",
+          "enum": [
+            "hour",
+            "day",
+            "week",
+            "month"
+          ]
+        },
+        "costSource": {
+          "default": "cost",
+          "type": "string",
+          "enum": [
+            "cost",
+            "market"
+          ]
+        },
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        },
+        "organizationIds": {
+          "maxItems": 1000,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
+        "personalScope": {
+          "default": "personal-only",
+          "type": "string",
+          "enum": [
+            "personal-only",
+            "include-orgs"
+          ]
+        },
+        "viewAs": {
+          "default": "self",
+          "type": "string",
+          "enum": [
+            "self",
+            "org-wide"
+          ]
+        },
+        "features": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "models": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "autoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "modes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "userIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "providers": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "inferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "projects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "benchmarkProjects": {
+          "type": "boolean"
+        },
+        "allowPartialHistory": {
+          "description": "Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.",
+          "type": "boolean"
+        },
+        "excludedFeatures": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedAutoModels": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedModes": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedUserIds": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedInferenceProviders": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "excludedProjects": {
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "taskTypes": {
+          "description": "Only usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "subtaskTypes": {
+          "description": "Only usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedTaskTypes": {
+          "description": "Leave out usage whose task label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "implementation",
+              "debugging",
+              "refactoring",
+              "planning_design",
+              "investigation",
+              "agentic_execution",
+              "unknown"
+            ]
+          }
+        },
+        "excludedSubtaskTypes": {
+          "description": "Leave out usage whose subtask label is one of these. Filters match the task and subtask labels the read reports, so filtered totals do not reconcile with usageAnalytics. Usage reported under `unknown`, which includes all usage of hours that are unchecked, stale or read live, is left out by include filters unless `unknown` is listed, and kept by exclude filters unless `unknown` is listed. Because labels of a past hour can change, filtered totals can change between reads. Filters on different fields all apply, and any task and subtask combination is accepted. A read with a task filter also returns `taskLabelsAvailableSince`.",
+          "maxItems": 500,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "feature_development",
+              "code_generation",
+              "test_creation",
+              "bug_fixing",
+              "test_repair",
+              "root_cause_analysis",
+              "code_cleanup",
+              "architecture_improvement",
+              "migration",
+              "architecture_design",
+              "technical_planning",
+              "system_design",
+              "repo_exploration",
+              "codebase_understanding",
+              "external_research",
+              "tool_usage",
+              "terminal_operations",
+              "multi_step_execution",
+              "unknown"
+            ]
+          }
+        },
+        "metric": {
+          "type": "string",
+          "enum": [
+            "cost",
+            "requests",
+            "tokens",
+            "inputTokens",
+            "outputTokens",
+            "errorRate",
+            "avgLatencyMs",
+            "avgGenerationTimeMs",
+            "costPerRequest",
+            "tokensPerRequest",
+            "cacheHitRatio",
+            "outputInputRatio"
+          ]
+        },
+        "splitBy": {
+          "description": "Splits the series by a task, subtask or usage dimension. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied.",
+          "type": "string",
+          "enum": [
+            "taskType",
+            "subtaskType",
+            "feature",
+            "model",
+            "mode",
+            "user",
+            "provider",
+            "project",
+            "autoModel",
+            "inferenceProvider"
+          ]
+        }
+      },
+      "required": [
+        "startDate",
+        "endDate",
+        "granularity",
+        "metric"
+      ]
+    },
+    "tags": [
+      "autoroutinganalytics",
+      "gettimeseries",
+      "startdate",
+      "enddate",
+      "granularity",
+      "costsource",
+      "organizationid",
+      "organizationids",
+      "personalscope",
+      "viewas",
+      "features",
+      "models",
+      "automodels",
+      "modes",
+      "userids",
+      "providers",
+      "inferenceproviders",
+      "projects",
+      "benchmarkprojects",
+      "allowpartialhistory",
+      "excludedfeatures",
+      "excludedmodels",
+      "excludedautomodels",
+      "excludedmodes",
+      "excludeduserids",
+      "excludedproviders",
+      "excludedinferenceproviders",
+      "excludedprojects",
+      "tasktypes",
+      "subtasktypes",
+      "excludedtasktypes",
+      "excludedsubtasktypes",
+      "metric",
+      "splitby"
+    ],
+    "searchBlob": "autoRoutingAnalytics.getTimeseries Get a usage metric (requests, cost, tokens, latency, etc.) bucketed over time, optionally split by Auto routing task type, subtask type or another usage dimension. Filter by task or subtask label with taskTypes, subtaskTypes, excludedTaskTypes and excludedSubtaskTypes; their input descriptions say how filtered totals behave. Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged unless a task filter is applied. Reads that use a task or subtask dimension or filter also return `taskLabelsAvailableSince`, with one of three outcomes. It is the earliest hour, from the start of usage history that reads accept, whose task labels are verified against the current general usage build. It is null when there is no such hour. It is left out when it could not be looked up, and the rest of the response is unaffected. Usage before it is reported under `unknown`, except for an hour that is checked or goes stale while the read runs, since the value is read separately. It concerns task labels only and is global, the same for every scope, window and filter. It can move later between reads when that hour goes stale, or earlier when older hours are backfilled. A window after it can still be all `unknown`, because later hours that are not verified, and hours read live, are `unknown` too. Sales demo scopes read live usage only, so their usage stays `unknown`. autoroutinganalytics gettimeseries startdate enddate granularity costsource organizationid organizationids personalscope viewas features models automodels modes userids providers inferenceproviders projects benchmarkprojects allowpartialhistory excludedfeatures excludedmodels excludedautomodels excludedmodes excludeduserids excludedproviders excludedinferenceproviders excludedprojects tasktypes subtasktypes excludedtasktypes excludedsubtasktypes metric splitby startDate endDate granularity costSource organizationId organizationIds personalScope viewAs features models autoModels modes userIds providers inferenceProviders projects benchmarkProjects allowPartialHistory excludedFeatures excludedModels excludedAutoModels excludedModes excludedUserIds excludedProviders excludedInferenceProviders excludedProjects taskTypes subtaskTypes excludedTaskTypes excludedSubtaskTypes metric splitBy"
+  },
   "awsCompute.getEnrollment": {
     "path": "awsCompute.getEnrollment",
     "kind": "query",
@@ -4074,7 +5420,6 @@
                         "moonshotai",
                         "nebius",
                         "novita",
-                        "perplexity",
                         "vertex",
                         "xai",
                         "xiaomi",
@@ -4178,17 +5523,10 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
-                },
-                "client_api": {
-                  "type": "string",
-                  "enum": [
-                    "chat_completions",
-                    "messages",
-                    "responses"
-                  ]
                 },
                 "disable_url_suffix": {
                   "type": "boolean"
@@ -4429,6 +5767,35 @@
                             "max"
                           ]
                         }
+                      },
+                      "api_kinds": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "chat_completions",
+                            "messages",
+                            "responses",
+                            "generate_content"
+                          ]
+                        }
+                      },
+                      "reasoning_format": {
+                        "type": "string",
+                        "enum": [
+                          "reasoning-details",
+                          "reasoning-content",
+                          "reasoning",
+                          "gemini-thought",
+                          "mistral-thinking"
+                        ]
+                      },
+                      "send_prompt_cache_key": {
+                        "type": "boolean"
+                      },
+                      "send_max_completion_tokens": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -4445,7 +5812,6 @@
                 "credentials_type",
                 "base_url",
                 "api_kinds",
-                "client_api",
                 "disable_url_suffix",
                 "reasoning_format",
                 "send_prompt_cache_key",
@@ -4696,10 +6062,10 @@
                       "endpoint": {
                         "type": "string",
                         "enum": [
-                          "runtime-anthropic",
+                          "runtime-messages",
                           "mantle-chat",
-                          "mantle-openai",
-                          "runtime-openai",
+                          "mantle-responses",
+                          "runtime-chat",
                           "runtime-responses"
                         ]
                       }
@@ -4964,14 +6330,14 @@
                           ]
                         }
                       },
-                      "family": {
+                      "endpoint": {
                         "type": "string",
                         "enum": [
-                          "gemini",
-                          "claude",
-                          "mistral",
-                          "other",
-                          "other-responses"
+                          "openapi-chat-and-generate-content",
+                          "raw-predict-messages",
+                          "raw-predict-chat",
+                          "openapi-chat",
+                          "openapi-responses"
                         ]
                       }
                     },
@@ -4980,7 +6346,7 @@
                       "internal_id",
                       "context_length",
                       "max_completion_tokens",
-                      "family"
+                      "endpoint"
                     ]
                   }
                 }
@@ -5287,17 +6653,10 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
-                },
-                "client_api": {
-                  "type": "string",
-                  "enum": [
-                    "chat_completions",
-                    "messages",
-                    "responses"
-                  ]
                 },
                 "disable_url_suffix": {
                   "type": "boolean"
@@ -5324,7 +6683,6 @@
                 "credentials_type",
                 "base_url",
                 "api_kinds",
-                "client_api",
                 "disable_url_suffix",
                 "reasoning_format",
                 "send_prompt_cache_key",
@@ -5619,8 +6977,8 @@
           "type": "string",
           "enum": [
             "chat_completions",
-            "responses",
             "messages",
+            "responses",
             "generate_content"
           ]
         }
@@ -5921,17 +7279,10 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
-                },
-                "client_api": {
-                  "type": "string",
-                  "enum": [
-                    "chat_completions",
-                    "messages",
-                    "responses"
-                  ]
                 },
                 "disable_url_suffix": {
                   "type": "boolean"
@@ -6172,6 +7523,35 @@
                             "max"
                           ]
                         }
+                      },
+                      "api_kinds": {
+                        "minItems": 1,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": [
+                            "chat_completions",
+                            "messages",
+                            "responses",
+                            "generate_content"
+                          ]
+                        }
+                      },
+                      "reasoning_format": {
+                        "type": "string",
+                        "enum": [
+                          "reasoning-details",
+                          "reasoning-content",
+                          "reasoning",
+                          "gemini-thought",
+                          "mistral-thinking"
+                        ]
+                      },
+                      "send_prompt_cache_key": {
+                        "type": "boolean"
+                      },
+                      "send_max_completion_tokens": {
+                        "type": "boolean"
                       }
                     },
                     "required": [
@@ -6188,7 +7568,6 @@
                 "credentials_type",
                 "base_url",
                 "api_kinds",
-                "client_api",
                 "disable_url_suffix",
                 "reasoning_format",
                 "send_prompt_cache_key",
@@ -6439,10 +7818,10 @@
                       "endpoint": {
                         "type": "string",
                         "enum": [
-                          "runtime-anthropic",
+                          "runtime-messages",
                           "mantle-chat",
-                          "mantle-openai",
-                          "runtime-openai",
+                          "mantle-responses",
+                          "runtime-chat",
                           "runtime-responses"
                         ]
                       }
@@ -6707,14 +8086,14 @@
                           ]
                         }
                       },
-                      "family": {
+                      "endpoint": {
                         "type": "string",
                         "enum": [
-                          "gemini",
-                          "claude",
-                          "mistral",
-                          "other",
-                          "other-responses"
+                          "openapi-chat-and-generate-content",
+                          "raw-predict-messages",
+                          "raw-predict-chat",
+                          "openapi-chat",
+                          "openapi-responses"
                         ]
                       }
                     },
@@ -6723,7 +8102,7 @@
                       "internal_id",
                       "context_length",
                       "max_completion_tokens",
-                      "family"
+                      "endpoint"
                     ]
                   }
                 }
@@ -10131,8 +11510,7 @@
           "minLength": 1
         },
         "relativePath": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         }
       },
       "required": [
@@ -24134,8 +25512,7 @@
               "minLength": 1
             },
             "relativePath": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "organizationId": {
               "type": "string",
@@ -28672,6 +30049,32 @@
       "organizationid"
     ],
     "searchBlob": "organizations.kiloPass.detail Get detailed information about the organization's Kilo Pass agreement. organizations kilopass detail organizationid organizationId"
+  },
+  "organizations.kiloPass.eligibleSeatPurchase": {
+    "path": "organizations.kiloPass.eligibleSeatPurchase",
+    "kind": "query",
+    "summary": "Check whether an organization has an active seat subscription for Kilo Pass and return its paid seat count if eligible.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "type": "string",
+          "format": "uuid",
+          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "organizations",
+      "kilopass",
+      "eligibleseatpurchase",
+      "organizationid"
+    ],
+    "searchBlob": "organizations.kiloPass.eligibleSeatPurchase Check whether an organization has an active seat subscription for Kilo Pass and return its paid seat count if eligible. organizations kilopass eligibleseatpurchase organizationid organizationId"
   },
   "organizations.kiloPass.reconcilePayment": {
     "path": "organizations.kiloPass.reconcilePayment",
@@ -35461,6 +36864,9 @@
             "member",
             "shared_services"
           ]
+        },
+        "scopeProvidersToMember": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -35472,9 +36878,10 @@
       "settings",
       "listavailablemodels",
       "organizationid",
-      "audience"
+      "audience",
+      "scopeproviderstomember"
     ],
-    "searchBlob": "organizations.settings.listAvailableModels List the AI models available to an organization's members according to its model access policy. organizations settings listavailablemodels organizationid audience organizationId audience"
+    "searchBlob": "organizations.settings.listAvailableModels List the AI models available to an organization's members according to its model access policy. organizations settings listavailablemodels organizationid audience scopeproviderstomember organizationId audience scopeProvidersToMember"
   },
   "organizations.settings.setOrganizationAutoRoute": {
     "path": "organizations.settings.setOrganizationAutoRoute",
@@ -43907,52 +45314,6 @@
     ],
     "searchBlob": "user.getAutoTopUpPaymentMethod Get the user's auto top-up settings, including whether it's enabled, the top-up amount, and the saved payment method details. user getautotopuppaymentmethod"
   },
-  "user.getAutocompleteMetrics": {
-    "path": "user.getAutocompleteMetrics",
-    "kind": "query",
-    "summary": "Get aggregated usage metrics (cost, request count, tokens) for the autocomplete model over a time period, scoped to personal or organization view.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "viewType": {
-          "default": "personal",
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "personal"
-            },
-            {
-              "type": "string",
-              "const": "all"
-            },
-            {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            }
-          ]
-        },
-        "period": {
-          "default": "week",
-          "type": "string",
-          "enum": [
-            "week",
-            "month",
-            "year",
-            "all"
-          ]
-        }
-      }
-    },
-    "tags": [
-      "user",
-      "getautocompletemetrics",
-      "viewtype",
-      "period"
-    ],
-    "searchBlob": "user.getAutocompleteMetrics Get aggregated usage metrics (cost, request count, tokens) for the autocomplete model over a time period, scoped to personal or organization view. user getautocompletemetrics viewtype period viewType period"
-  },
   "user.getBalance": {
     "path": "user.getBalance",
     "kind": "query",
@@ -44329,12 +45690,23 @@
     "path": "user.listDeviceSessions",
     "kind": "query",
     "summary": "List the current user's active device sessions with the client kind and activity timestamps, marking which one is the current device.",
-    "inputSchema": {},
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "expectedUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      }
+    },
     "tags": [
       "user",
-      "listdevicesessions"
+      "listdevicesessions",
+      "expecteduserid"
     ],
-    "searchBlob": "user.listDeviceSessions List the current user's active device sessions with the client kind and activity timestamps, marking which one is the current device. user listdevicesessions"
+    "searchBlob": "user.listDeviceSessions List the current user's active device sessions with the client kind and activity timestamps, marking which one is the current device. user listdevicesessions expecteduserid expectedUserId"
   },
   "user.markWelcomeFormCompleted": {
     "path": "user.markWelcomeFormCompleted",
@@ -44626,6 +45998,11 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "expectedUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
         }
       },
       "required": [
@@ -44635,9 +46012,10 @@
     "tags": [
       "user",
       "revokedevicesessionbyid",
-      "sessionid"
+      "sessionid",
+      "expecteduserid"
     ],
-    "searchBlob": "user.revokeDeviceSessionById Sign out one specific signed-in device or app session by its session ID. user revokedevicesessionbyid sessionid sessionId"
+    "searchBlob": "user.revokeDeviceSessionById Sign out one specific signed-in device or app session by its session ID. user revokedevicesessionbyid sessionid expecteduserid sessionId expectedUserId"
   },
   "user.setNotificationPreferences": {
     "path": "user.setNotificationPreferences",
@@ -46033,6 +47411,38 @@
       "folderid"
     ],
     "searchBlob": "workspaceFolders.delete Delete a workspace folder. workspacefolders delete organizationid folderid organizationId folderId"
+  },
+  "workspaceFolders.grantStatus": {
+    "path": "workspaceFolders.grantStatus",
+    "kind": "query",
+    "summary": "Report whether the current workspace still holds a live Cloud Agent sidebar grant, which decides whether the folder tools are available.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "organizationId": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "organizationId"
+      ]
+    },
+    "tags": [
+      "workspacefolders",
+      "grantstatus",
+      "organizationid"
+    ],
+    "searchBlob": "workspaceFolders.grantStatus Report whether the current workspace still holds a live Cloud Agent sidebar grant, which decides whether the folder tools are available. workspacefolders grantstatus organizationid organizationId"
   },
   "workspaceFolders.list": {
     "path": "workspaceFolders.list",

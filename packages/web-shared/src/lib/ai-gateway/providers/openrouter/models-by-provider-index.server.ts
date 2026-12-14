@@ -120,9 +120,8 @@ export function buildModelIdToProviderSlugsIndex(
  * no prompt training. Models present in the snapshot with no non-training providers
  * have an empty set, distinguishing them from unindexed models.
  *
- * Note: `models_by_provider` merges standard and ZDR endpoints under worst-case
- * `retainsPrompts` semantics (see `withWorstProviderDataPolicy`), so snapshot
- * `retainsPrompts` cannot be used to exclude ZDR-capable providers.
+ * Snapshot retention describes all routes together. A retaining offering may still have a
+ * ZDR-capable route, so enforce ZDR at the gateway rather than filtering on `retainsPrompts`.
  */
 export function buildModelNonTrainingProviderSlugsIndex(
   snapshot: NormalizedOpenRouterResponse

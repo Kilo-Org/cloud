@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import type { NextAuthOptions } from 'next-auth';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUser,
+  insertTestUserAndGoogleAuth,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { OPENAI_ISSUER } from '@kilocode/web-shared/lib/auth/openai/config';
 import type {
   BrowserAuthority,
   BrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { POST } from './route';
-import { createOrUpdateUser, findUserIdByAuthProvider } from '@/lib/user';
+import { createOrUpdateUser, findUserByEmail, findUserIdByAuthProvider } from '@/lib/user';
+import type * as UserModule from '@/lib/user';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { getBrowserSessionState, getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import {
@@ -19,20 +23,24 @@ import {
 import { recordAuthEvent } from '@/lib/auth/auth-audit';
 import type * as AuthAuditModule from '@/lib/auth/auth-audit';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { auth_audit_logs } from '@kilocode/db/schema';
+import { auth_audit_logs, kilocode_users, pending_auth_links } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
+import { verifyTurnstileJwtValue } from '@/lib/auth/verify-turnstile-jwt';
 import { getImpactTrackingContextFromAuthFlow } from '@/lib/user/next-auth-options';
+import type * as NextAuthOptionsModule from '@/lib/user/next-auth-options';
 import {
   discardUtsAuthHandoff,
   recordAcceptedUtsAccountImport,
 } from '@/lib/auth/uts-account-import';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { processSSOUserLogin } from '@/lib/user/sso';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   readBrowserAuthority,
   readBrowserContinuation,
   consumeBrowserContinuation,
+  deleteBrowserContinuation,
   ownsBrowserReservation,
   releaseBrowserAuthority,
   reserveBrowserAuthority,
@@ -43,12 +51,25 @@ import {
 import {
   legacyOAuthAttemptOptions,
   parkLegacyBrowserVerification,
+  recoveryBindingProofHash,
   withLegacyBrowserAttempt,
+  workosProvenanceProofHash,
 } from '@/lib/auth/legacy-browser-attempt';
+import { browserSessionPepperBinding } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 jest.mock('@/lib/auth/uts-account-import', () => ({
   discardUtsAuthHandoff: jest.fn(),
+  noteUtsAuthMethodReceipt: jest.fn(),
   recordAcceptedUtsAccountImport: jest.fn(),
+  utsAuthMethodReceipt: jest.fn(),
+}));
+jest.mock('next/headers', () => ({
+  cookies: async () => ({ get: () => undefined, set: jest.fn() }),
+  headers: async () => new Headers(),
+}));
+jest.mock('@/lib/auth/verify-turnstile-jwt', () => ({
+  ...jest.requireActual('@/lib/auth/verify-turnstile-jwt'),
+  verifyTurnstileJwtValue: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
   resolveSsoAuthorityForDomain: jest.fn(),
@@ -77,6 +98,7 @@ jest.mock('@/lib/auth/new-sign-in-check', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/user/server'),
   getBrowserSessionState: jest.fn(),
   getUserFromAuth: jest.fn(),
 }));
@@ -108,6 +130,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ownsBrowserReservation: jest.fn(),
   reserveBrowserAuthority: jest.fn(),
   consumeBrowserContinuation: jest.fn(),
+  deleteBrowserContinuation: jest.fn(),
   publishBrowserAuthority: jest.fn(),
   releaseBrowserAuthority: jest.fn(),
   replaceOAuthStartWithVerification: jest.fn(),
@@ -204,6 +227,21 @@ beforeEach(() => {
   jest.mocked(scheduleNewSignInCheck).mockResolvedValue(undefined);
   jest.mocked(readBrowserAuthority).mockResolvedValue({ kind: 'initial', authority });
   jest.mocked(readBrowserContinuation).mockResolvedValue(proof);
+  // A park that named the account captured its pepper binding on a sibling receipt;
+  // the default fixture settles against the account's live pepper.
+  jest.mocked(deleteBrowserContinuation).mockImplementation(async (key, bindingHash, generation) =>
+    key === recoveryBindingProofHash(proof.proof_hash)
+      ? {
+          ...proof,
+          proof_hash: key,
+          binding_hash: bindingHash,
+          generation,
+          facts: {
+            pepperBinding: browserSessionPepperBinding(account.web_session_pepper ?? null),
+          },
+        }
+      : undefined
+  );
   jest.mocked(consumeBrowserContinuation).mockResolvedValue(proof);
   jest.mocked(reserveBrowserAuthority).mockResolvedValue(true);
   jest.mocked(releaseBrowserAuthority).mockResolvedValue(undefined);
@@ -270,6 +308,76 @@ test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(
   }
 );
 
+test('a refusal once the provider is known writes a durable failed sign-in row', async () => {
+  const blocked = {
+    ...account,
+    id: `legacy-blocked-${crypto.randomUUID()}`,
+    blocked_reason: 'Fixture access block',
+  };
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({ ...proof, user_id: blocked.id });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(blocked.id);
+  jest.mocked(findUserById).mockResolvedValue(blocked);
+  jest
+    .mocked(recordAuthEvent)
+    .mockImplementation(
+      jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent
+    );
+
+  const response = await complete();
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'BLOCKED' });
+  const rows = await db
+    .select()
+    .from(auth_audit_logs)
+    .where(eq(auth_audit_logs.user_id, blocked.id));
+  expect(rows).toEqual([
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'apple',
+      failure_reason: 'blocked',
+      user_id: blocked.id,
+    }),
+  ]);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
+
+test('attributes a provider collision to the target account in the sign-in audit', async () => {
+  const targetUserId = `legacy-collision-${crypto.randomUUID()}`;
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({ ...proof, user_id: null });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  jest.mocked(createOrUpdateUser).mockResolvedValueOnce({
+    success: false,
+    error: 'DIFFERENT-OAUTH',
+    targetUserId,
+    accountHasVerifiedPrimaryAddress: false,
+    providerAlreadyPresent: true,
+  });
+  jest
+    .mocked(recordAuthEvent)
+    .mockImplementationOnce(
+      jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent
+    );
+
+  const response = await complete();
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'DIFFERENT-OAUTH' });
+  const rows = await db
+    .select()
+    .from(auth_audit_logs)
+    .where(eq(auth_audit_logs.user_id, targetUserId));
+  expect(rows).toContainEqual(
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'apple',
+      failure_reason: 'different_oauth',
+    })
+  );
+});
+
 test('the handler reserves the original stored generation before account effects or publication', async () => {
   const response = await complete();
   expect(response.status).toBe(200);
@@ -321,9 +429,443 @@ test.each([false, true])(
       `${OPENAI_ISSUER}#chatgpt-fixture`
     );
     expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
-    expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toEqual(chatGptProof.facts.account);
+    expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toEqual({
+      ...chatGptProof.facts.account,
+      email_verified: true,
+    });
   }
 );
+
+function workosMainProof(ids: Record<string, string> = {}) {
+  return {
+    ...proof,
+    facts: {
+      ...proof.facts,
+      account: {
+        ...proof.facts.account,
+        provider: 'workos',
+        provider_account_id: 'workos-fixture',
+        google_user_email: 'fixture@example.test',
+        ...ids,
+      },
+    },
+  };
+}
+
+function mockWorkosSettlement(workosProof: BrowserContinuation) {
+  jest.mocked(readBrowserContinuation).mockResolvedValue(workosProof);
+  jest.mocked(processSSOUserLogin).mockResolvedValue(true);
+  jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValue({
+    status: 'required',
+    domain: 'gmail.com',
+    sourceOrganizationId: authority.generation,
+    workosOrganizationId: null,
+  });
+}
+
+test('WorkOS completion with ids on the account settles strictly with those ids', async () => {
+  const workosProof = workosMainProof({
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+  mockWorkosSettlement(workosProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+
+  const response = await complete();
+
+  expect(response.status).toBe(200);
+  expect(processSSOUserLogin).toHaveBeenCalledTimes(1);
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]).toHaveLength(5);
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]?.[0]).toMatchObject({
+    provider: 'workos',
+    provider_account_id: 'workos-fixture',
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
+
+test('WorkOS completion restores ids from the sibling provenance receipt and survives a retryable retirement 503', async () => {
+  const workosProof = workosMainProof();
+  mockWorkosSettlement(workosProof);
+  const provenanceProof = workosProvenanceProofHash(workosProof.proof_hash);
+  const sibling = {
+    ...workosProof,
+    proof_hash: provenanceProof,
+    facts: { organizationId: 'workos-org', connectionId: 'conn-123' },
+  };
+  let siblingPresent = true;
+  jest
+    .mocked(readBrowserContinuation)
+    .mockImplementation(async (key: string) =>
+      key === provenanceProof ? (siblingPresent ? sibling : undefined) : workosProof
+    );
+  jest.mocked(deleteBrowserContinuation).mockImplementation(async (key: string) => {
+    if (key === recoveryBindingProofHash(workosProof.proof_hash)) {
+      return {
+        ...workosProof,
+        proof_hash: key,
+        facts: {
+          pepperBinding: browserSessionPepperBinding(account.web_session_pepper ?? null),
+        },
+      };
+    }
+    if (key !== provenanceProof || !siblingPresent) return undefined;
+    siblingPresent = false;
+    return sibling;
+  });
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+
+  // First attempt hits a retryable retirement failure: sibling receipt must NOT be deleted.
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({
+    kind: 'current',
+    authority: { ...authority, family: 'uts', state: 'live', user_id: account.id },
+    credential: 'prior-uts-session',
+  });
+  jest.mocked(getBrowserSessionState).mockResolvedValueOnce({
+    status: 'signed_out',
+    retirement: 'pending',
+  } as never);
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'unavailable', retryAfterSeconds: 5 } as never);
+  const first = await complete();
+  expect(first.status).toBe(503);
+  expect(siblingPresent).toBe(true);
+  expect(deleteBrowserContinuation).not.toHaveBeenCalled();
+
+  // Retry succeeds after retirement recovers, consuming the sibling receipt exactly once.
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({
+    kind: 'current',
+    authority: { ...authority, family: 'uts', state: 'live', user_id: account.id },
+    credential: 'prior-uts-session',
+  });
+  jest.mocked(getBrowserSessionState).mockResolvedValueOnce({
+    status: 'signed_out',
+    retirement: 'pending',
+  } as never);
+  jest.mocked(endBrowserSession).mockResolvedValueOnce({ kind: 'ended' } as never);
+  const second = await complete();
+
+  expect(second.status).toBe(200);
+  expect(siblingPresent).toBe(false);
+  expect(deleteBrowserContinuation).toHaveBeenCalledWith(
+    provenanceProof,
+    authority.binding_hash,
+    authority.generation,
+    'legacy_sign_in'
+  );
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]).toHaveLength(5);
+  expect(jest.mocked(processSSOUserLogin).mock.calls[0]?.[0]).toMatchObject({
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+});
+
+test('a parked proof whose pepper rotated before completion is refused without publishing', async () => {
+  // The sibling receipt carries the binding captured at park time; the account's
+  // pepper has since rotated, so settlement must refuse and publish nothing.
+  jest.mocked(deleteBrowserContinuation).mockImplementation(async (key, bindingHash, generation) =>
+    key === recoveryBindingProofHash(proof.proof_hash)
+      ? {
+          ...proof,
+          proof_hash: key,
+          binding_hash: bindingHash,
+          generation,
+          facts: { pepperBinding: browserSessionPepperBinding('parked-pepper') },
+        }
+      : undefined
+  );
+  jest.mocked(findUserById).mockResolvedValue({ ...account, web_session_pepper: 'rotated-pepper' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a parked proof with no sibling recovery receipt is refused without publishing', async () => {
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue(undefined);
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a no-account parked proof whose pepper rotates during settlement is refused before publishing', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValue({ ...proof, user_id: null });
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce({ ...account, web_session_pepper: 'at-proof-read' })
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a named-account parked proof whose pepper rotates during settlement is refused before publishing', async () => {
+  // The park named `account`, so the sibling receipt binding passes the
+  // pre-settlement fresh read (first two reads carry the parked pepper).
+  // Settlement then rotates the pepper: the post-settlement re-read must
+  // refuse and publish nothing, even though settlement itself ran.
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a named-account WorkOS proof whose pepper rotates during settlement is refused before publishing', async () => {
+  const workosProof = workosMainProof({
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+  mockWorkosSettlement(workosProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+  // Existing-account read and the pre-settlement sibling-binding read pass
+  // with the parked pepper; the primary re-read after `processSSOUserLogin`
+  // (the exact row handed to publication) carries the rotated pepper.
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(processSSOUserLogin).toHaveBeenCalledTimes(1);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('an unmarked pre-cutover WorkOS continuation is refused fresh_sign_in_required', async () => {
+  const workosProof = workosMainProof();
+  mockWorkosSettlement(workosProof);
+  const provenanceProof = workosProvenanceProofHash(workosProof.proof_hash);
+  jest
+    .mocked(readBrowserContinuation)
+    .mockImplementation(async (key: string) => (key === provenanceProof ? undefined : workosProof));
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(processSSOUserLogin).not.toHaveBeenCalled();
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
+
+test.each([true, false])(
+  'parks only the existing mailbox facts for a new GitHub account (verified: %s)',
+  async verified => {
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    const { readAuthOptions } = jest.requireActual<typeof NextAuthOptionsModule>(
+      '@/lib/user/next-auth-options'
+    );
+    const options = await readAuthOptions();
+    const signIn = options.callbacks?.signIn;
+    if (!signIn) throw new Error('Expected the NextAuth sign-in callback');
+
+    const email = `github-${crypto.randomUUID()}@gmail.com`;
+    const oauth = {
+      id: attempt,
+      provider: 'github',
+      mode: 'issue',
+      returnPath: '/profile',
+    } as const;
+    jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+      ...proof,
+      kind: 'oauth_start',
+      facts: oauth,
+    });
+    jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValueOnce({
+      status: 'not_required',
+      domain: 'gmail.com',
+    });
+    jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+    jest.mocked(findUserByEmail).mockResolvedValueOnce(undefined);
+    jest.mocked(replaceOAuthStartWithVerification).mockResolvedValueOnce(true);
+    jest.mocked(verifyTurnstileJwtValue).mockResolvedValueOnce({
+      ok: true,
+      payload: { guid: captchaGuid, ip: '203.0.113.7', iat: 0, exp: 1 },
+    });
+
+    const stateCookie = legacyOAuthAttemptOptions(options, oauth, true).cookies?.state?.name;
+    const fetchEmails = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+      Response.json([
+        { email, verified },
+        { email: 'different-mailbox@gmail.com', verified: true },
+      ])
+    );
+    try {
+      const response = await withLegacyBrowserAttempt(
+        new NextRequest(
+          `${origin}/api/auth/callback/github?state=fixture-github-state-1234&code=fixture-code`,
+          {
+            headers: { origin, cookie: `binding-marker=fixture; ${stateCookie}=sealed-state` },
+          }
+        ),
+        ['callback', 'github'],
+        async () => {
+          const location = await signIn({
+            user: { id: 'fixture', email, name: 'GitHub Fixture' },
+            account: {
+              type: 'oauth',
+              provider: 'github',
+              providerAccountId: 'github-fixture',
+              access_token: 'fixture-access-token',
+            },
+          });
+          return new Response(null, {
+            status: 302,
+            headers: typeof location === 'string' ? { location } : {},
+          });
+        }
+      );
+      expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+      expect(fetchEmails).toHaveBeenCalledWith(
+        'https://api.github.com/user/emails',
+        expect.anything()
+      );
+      expect(replaceOAuthStartWithVerification).toHaveBeenCalledTimes(1);
+      const [, , , storedFacts] = jest.mocked(replaceOAuthStartWithVerification).mock.calls[0];
+      expect(JSON.parse(JSON.stringify(storedFacts))).toEqual({
+        account: {
+          provider: 'github',
+          provider_account_id: 'github-fixture',
+          google_user_email: email,
+          google_user_name: 'GitHub Fixture',
+          google_user_image_url: '',
+          hosted_domain: '@@github@@',
+          display_name: null,
+        },
+        verifiedEmail: verified,
+        githubMailboxProof: null,
+        returnPath: '/profile',
+      });
+    } finally {
+      fetchEmails.mockRestore();
+    }
+  }
+);
+
+function settleUnverifiedParkedAppleCallback(email: string) {
+  const { createOrUpdateUser: settle } = jest.requireActual<typeof UserModule>('@/lib/user');
+  jest.mocked(createOrUpdateUser).mockImplementationOnce(settle);
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    user_id: null,
+    facts: {
+      ...proof.facts,
+      account: {
+        ...proof.facts.account,
+        google_user_email: email,
+        provider_account_id: `apple-${crypto.randomUUID()}`,
+      },
+      verifiedEmail: false,
+    },
+  });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+  return complete();
+}
+
+test('refuses a new parked signup whose mailbox was never verified', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const email = `unverified-${crypto.randomUUID()}@gmail.com`;
+
+  const response = await settleUnverifiedParkedAppleCallback(email);
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'EMAIL-REQUIRED' });
+  expect(jest.mocked(createOrUpdateUser).mock.calls[0]?.[0]).toMatchObject({
+    email_verified: false,
+  });
+  const users = await db
+    .select({ id: kilocode_users.id })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.google_user_email, email));
+  expect(users).toEqual([]);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('parks a pending link when an unverified callback names a mailbox with another provider', async () => {
+  process.env.UTS_BROWSER_SESSIONS = 'on';
+  const owner = await insertTestUserAndGoogleAuth({
+    google_user_email: `existing-${crypto.randomUUID()}@gmail.com`,
+  });
+
+  const response = await settleUnverifiedParkedAppleCallback(owner.google_user_email);
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    error: 'DIFFERENT-OAUTH',
+    location: '/users/pending-link',
+  });
+  const links = await db
+    .select()
+    .from(pending_auth_links)
+    .where(eq(pending_auth_links.kilo_user_id, owner.id));
+  expect(links).toEqual([
+    expect.objectContaining({
+      kind: 'existing_account',
+      provider: 'apple',
+      email: owner.google_user_email,
+      consumed_at: null,
+    }),
+  ]);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('passes the stored verifiedEmail fact to settlement without an account attestation', async () => {
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({
+    ...proof,
+    user_id: null,
+    facts: { ...proof.facts, verifiedEmail: true, githubMailboxProof: null },
+  });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValueOnce(null);
+
+  const response = await complete();
+
+  expect(response.status).toBe(200);
+  expect(jest.mocked(createOrUpdateUser).mock.calls[0][0]).toMatchObject({
+    provider: 'apple',
+    email_verified: true,
+  });
+});
 
 test('a refused ChatGPT publication never offers a connection', async () => {
   jest.mocked(readBrowserContinuation).mockResolvedValue(chatGptProof);
@@ -441,7 +983,13 @@ test('post-publication audit and posture errors cannot discard the committed coo
   expect(response.headers.getSetCookie()).toEqual(publishedCookies);
   expect(recordAuthEvent).toHaveBeenCalledWith(
     { route: '/api/auth/uts/legacy-complete', ip: null },
-    { action: 'auth.sign_in', method: 'apple', outcome: 'success', userId: account.id }
+    {
+      action: 'auth.sign_in',
+      method: 'apple',
+      outcome: 'success',
+      userId: account.id,
+      email: account.google_user_email,
+    }
   );
 });
 
@@ -486,7 +1034,7 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
 
   jest
     .mocked(getBrowserSessionState)
-    .mockResolvedValueOnce({ status: 'ended', retirement: 'pending' });
+    .mockResolvedValueOnce({ status: 'signed_out', retirement: 'pending' });
   jest
     .mocked(endBrowserSession)
     .mockResolvedValueOnce({ kind: 'retry', reason: 'unavailable', retryAfterSeconds: 11 });
@@ -499,7 +1047,9 @@ test('an issuer outage or an unconfirmed prior retirement gives a cookie-free 50
   expect(consumeBrowserContinuation).not.toHaveBeenCalled();
   expect(releaseBrowserAuthority).not.toHaveBeenCalled();
 
-  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'pending' });
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValue({ status: 'signed_out', retirement: 'pending' });
   jest.mocked(ownsBrowserReservation).mockReturnValue(true);
   jest.mocked(endBrowserSession).mockResolvedValueOnce({
     kind: 'ended',
@@ -633,7 +1183,7 @@ test.each([
       .mocked(storeBrowserContinuation)
       .mockImplementation(async (key, original, init, lifetime = 120) => {
         store.set(key, {
-          proof_hash: key,
+          proof_hash: createHash('sha256').update(key).digest('hex'),
           binding_hash: original.binding_hash,
           generation: original.generation,
           user_id: null,
@@ -642,6 +1192,16 @@ test.each([
           expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
           ...init,
         });
+        return true;
+      });
+    jest
+      .mocked(deleteBrowserContinuation)
+      .mockImplementation(async (key, bindingHash, generation, kind) => {
+        const row = store.get(key);
+        if (row?.binding_hash !== bindingHash || row.generation !== generation || row.kind !== kind)
+          return undefined;
+        store.delete(key);
+        return row;
       });
     jest
       .mocked(readBrowserContinuation)
@@ -657,7 +1217,7 @@ test.each([
         store.delete(key);
         store.set(next, {
           ...row,
-          proof_hash: next,
+          proof_hash: createHash('sha256').update(next).digest('hex'),
           kind: 'legacy_sign_in',
           facts,
           captcha_guid: captcha,

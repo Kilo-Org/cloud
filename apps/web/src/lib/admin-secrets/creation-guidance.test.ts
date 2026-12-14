@@ -265,6 +265,15 @@ describe('formatSecretCrudRefusal', () => {
     expect(deleteMessage).toContain('released the delete claim');
     expect(deleteMessage).toContain('stays active');
     expect(deleteMessage).not.toContain('submit a new production change request');
+
+    const exportMessage = formatSecretCrudRefusal(
+      'incomplete_visibility',
+      '/workloads/web',
+      'export'
+    );
+    expect(exportMessage).toContain('refused this dev export');
+    expect(exportMessage).toContain('download again');
+    expect(exportMessage).not.toContain('submit a new production change request');
   });
 
   it('fits the not_requester wording to writes and deletes', () => {
@@ -316,5 +325,16 @@ describe('formatSecretCrudRefusal', () => {
     expect(formatSecretCrudRefusal('STS: undeclared_in_production_policy', '')).toContain(
       'services/sts/policy/<workload>.yaml'
     );
+  });
+
+  it('explains not_in_production and the dev-read vs staff split on not_staff', () => {
+    const missingProd = formatSecretCrudRefusal('not_in_production', '/workloads/web');
+    expect(missingProd).toContain('Dev secrets mirror production');
+    expect(missingProd).toContain('Production tab');
+    expect(missingProd).toContain('Folder: /workloads/web.');
+
+    const notStaff = formatSecretCrudRefusal('not_staff', '/shared');
+    expect(notStaff).toContain('Every Kilo admin can list, reveal, and export dev secrets');
+    expect(notStaff).toContain('secret-CRUD staff allowlist');
   });
 });

@@ -9,6 +9,7 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
 import { getBundleStub, getRefresherStub, getSecretCrudStub } from '../dos/stubs';
@@ -17,6 +18,7 @@ import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
 import type { TokenJwk } from '../tokens/key-ring';
+import type { BodyReadResult } from '../types';
 import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
 import { verifyUtsStaffToken } from './staff-token';
 
@@ -29,20 +31,28 @@ import { verifyUtsStaffToken } from './staff-token';
  * Answers are `Cache-Control: no-store`; no secret value is ever logged.
  */
 
-let crudClient: { identityId: string; client: InfisicalClient } | null = null;
+type CrudPrincipal = 'crud' | 'dev-crud';
 
-function clientFor(env: Env, config: StsConfig): InfisicalClient | null {
-  if (config.crud === null) return null;
-  if (crudClient === null || crudClient.identityId !== config.crud.identityId) {
-    crudClient = {
-      identityId: config.crud.identityId,
-      // A Worker-scope client serves unrelated requests: never share one caller's login.
-      client: new InfisicalClient(config.crud, () => signManagerAssertion(env, config, 'crud'), {
-        sharePendingLogin: false,
-      }),
-    };
-  }
-  return crudClient.client;
+const crudClients: Record<CrudPrincipal, { identityId: string; client: InfisicalClient } | null> = {
+  crud: null,
+  'dev-crud': null,
+};
+
+function crudClientFor(
+  env: Env,
+  config: StsConfig,
+  principal: CrudPrincipal
+): InfisicalClient | null {
+  const manager = principal === 'crud' ? config.crud : config.devCrud;
+  if (manager === null) return null;
+  const cached = crudClients[principal];
+  if (cached !== null && cached.identityId === manager.identityId) return cached.client;
+  // A Worker-scope client serves unrelated requests: never share one caller's login.
+  const client = new InfisicalClient(manager, () => signManagerAssertion(env, config, principal), {
+    sharePendingLogin: false,
+  });
+  crudClients[principal] = { identityId: manager.identityId, client };
+  return client;
 }
 
 function bearer(request: Request, header: string): string | null {
@@ -90,12 +100,6 @@ function json(result: SecretCrudResult, statusOverride?: number): Response {
   });
 }
 
-/** The capped body read the HTTP layer defers until both credentials verify. */
-export type SecretCrudBodyRead =
-  | { status: 'ok'; text: string }
-  | { status: 'too_large' }
-  | { status: 'timed_out' };
-
 export function isSecretCrudPath(pathname: string): pathname is SecretCrudPath {
   return (SECRET_CRUD_PATHS as readonly string[]).includes(pathname);
 }
@@ -108,7 +112,7 @@ export async function handleSecretCrudRequest(params: {
   /** Loads STS's token key set; called only once both credential headers are present. */
   loadTokenJwks: () => Promise<readonly TokenJwk[] | null>;
   /** Reads the capped request body; called only after both credentials verify. */
-  readBody: () => Promise<SecretCrudBodyRead>;
+  readBody: () => Promise<BodyReadResult>;
   waitUntil: WaitUntil;
 }): Promise<Response> {
   const { request, env, config } = params;
@@ -116,7 +120,12 @@ export async function handleSecretCrudRequest(params: {
 
   // No body buffering and no key-set RPC before this gate and the credential checks below:
   // an unauthenticated caller costs this route nothing but header reads.
-  if (config.crud === null) return json({ status: 'not_configured' });
+  if (
+    config.crud === null ||
+    (secretCrudTargetEnvironment(pathname) === 'dev' && config.devCrud === null)
+  ) {
+    return json({ status: 'not_configured' });
+  }
 
   const workloadToken = bearer(request, 'authorization');
   const staffToken = bearer(request, UTS_STAFF_AUTHORIZATION_HEADER);
@@ -167,15 +176,14 @@ export async function handleSecretCrudRequest(params: {
 
   const result = await serveSecretCrud(pathname, body, staffResult.staff, {
     crud: config.crud,
-    client: clientFor(env, config),
+    client: crudClientFor(env, config, 'crud'),
+    devClient: crudClientFor(env, config, 'dev-crud'),
     ledger: getSecretCrudStub(env, config),
     freshLedger: () => getSecretCrudStub(env, config),
     deliveryTail: async (workload, key, sinceMs, ownFolderOnly) => {
       try {
-        return await getBundleStub(env, config, workload).secretCrudDeliveryTail(
-          key,
-          sinceMs,
-          ownFolderOnly
+        return await plainRpcResult(
+          getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs, ownFolderOnly)
         );
       } catch {
         return null;
@@ -183,7 +191,7 @@ export async function handleSecretCrudRequest(params: {
     },
     knownWorkloads: async () => {
       try {
-        return await getRefresherStub(env, config).knownWorkloads();
+        return await plainRpcResult(getRefresherStub(env, config).knownWorkloads());
       } catch {
         return null;
       }

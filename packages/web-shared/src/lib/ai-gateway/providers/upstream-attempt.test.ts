@@ -1,3 +1,4 @@
+jest.mock('next/server', () => ({ ...jest.requireActual('next/server'), after: jest.fn() }));
 jest.mock('./upstream-request', () => ({
   upstreamRequest: jest.fn(),
 }));
@@ -28,12 +29,14 @@ jest.mock('./preferred-provider-order-config', () => ({
 }));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
+import { after } from 'next/server';
 import { randomUUID } from 'crypto';
 import { eq } from 'drizzle-orm';
 import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -43,6 +46,7 @@ import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/au
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import {
   getOpenAiChatGptStoredConnection,
+  readOpenAiChatGptStoredConnection,
   readOpenAiChatGptUsageLimit,
   saveOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
@@ -478,11 +482,12 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   });
 
-  async function send(response: Response) {
+  async function send(response: Response, stream = false, hasFailoverRoute = stream) {
     jest.mocked(upstreamRequest).mockResolvedValue({ type: 'success', response } as never);
     return sendUpstreamAttempt({
       dataRegion: null,
       upstreamDurationBudgetMs,
+      hasFailoverRoute,
       providerContext: {
         provider: {
           type: 'openai-chatgpt',
@@ -492,7 +497,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
         userByok: null,
       } as never,
       requestedModel: 'openai/gpt-6.1-sol',
-      request: { kind: 'responses', body: { model: 'gpt-6.1-sol' } } as never,
+      request: { kind: 'responses', body: { model: 'gpt-6.1-sol', stream } } as never,
       fraudHeaders: {} as never,
       userId: owner.kiloUserId as string,
       organizationId: null,
@@ -504,7 +509,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   }
 
-  it('disables the connection when OpenAI refuses the account, and passes the 403 on', async () => {
+  it('marks the connection errored when OpenAI refuses the account, and passes the 403 on', async () => {
     const result = await send(
       jsonResponse(403, {
         error: {
@@ -516,14 +521,14 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
 
     expect(result.type === 'success' && result.response.status).toBe(403);
     const stored = await getOpenAiChatGptStoredConnection(owner);
-    expect(stored?.isEnabled).toBe(false);
+    expect(stored?.isEnabled).toBe(true);
     expect(stored?.connection).toMatchObject({
       status: 'error',
       error_message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
     });
   });
 
-  it('passes the 403 on and still disables the connection when the KMS service cannot create a data key', async () => {
+  it('passes the 403 on and still clears the refused credential when the KMS service cannot create a data key', async () => {
     kms.fail('/data-key');
 
     const result = await send(
@@ -536,17 +541,21 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     );
 
     expect(result.type === 'success' && result.response.status).toBe(403);
-    // The refusal cannot be sealed, so the refused credential is deleted: it reads as no
-    // connection.
+    // The refusal cannot be sealed, so the refused credential is cleared. The row stays enabled,
+    // so routing refuses it as not connected instead of reading no connection at all.
     const rows = await db
-      .select({ id: openai_chatgpt_connections.id })
+      .select({
+        isEnabled: openai_chatgpt_connections.is_enabled,
+        envelope: openai_chatgpt_connections.encrypted_connection_envelope,
+      })
       .from(openai_chatgpt_connections)
       .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
-    expect(rows).toEqual([]);
+    expect(rows).toEqual([{ isEnabled: true, envelope: null }]);
     await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toBeNull();
+    await expect(readOpenAiChatGptStoredConnection(owner)).resolves.toEqual({ kind: 'invalid' });
   });
 
-  it('deletes the refused credential by its key id when the KMS service cannot open it', async () => {
+  it('clears the refused credential by its key id when the KMS service cannot open it', async () => {
     kms.fail('/decrypt');
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -561,10 +570,13 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
 
     expect(result.type === 'success' && result.response.status).toBe(403);
     const rows = await db
-      .select({ id: openai_chatgpt_connections.id })
+      .select({
+        isEnabled: openai_chatgpt_connections.is_enabled,
+        envelope: openai_chatgpt_connections.encrypted_connection_envelope,
+      })
       .from(openai_chatgpt_connections)
       .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
-    expect(rows).toEqual([]);
+    expect(rows).toEqual([{ isEnabled: true, envelope: null }]);
   });
 
   it('keeps the connection on another 403', async () => {
@@ -593,6 +605,41 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     await expect(readOpenAiChatGptUsageLimit(owner)).resolves.toMatchObject({
       code: 'subscription_sharing_usage_limit_exceeded',
     });
+  });
+
+  it('updates the notice without holding back a final stream or authorizing a retry', async () => {
+    jest.mocked(after).mockClear();
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const response = new Response(readable, { headers: { 'content-type': 'text/event-stream' } });
+    const result = await send(response, true, false);
+    expect(result).not.toHaveProperty('streamErrorCode');
+    const original = response.text();
+    const body =
+      'event: error\ndata: {"type":"error","sequence_number":0,"code":"usage_limit_reached","message":"Rejected"}\n\n';
+    const writer = writable.getWriter();
+    await writer.write(new TextEncoder().encode(body));
+    await writer.close();
+    expect(await original).toBe(body);
+    const task = jest.mocked(after).mock.calls[0]?.[0];
+    if (typeof task !== 'function') throw new Error('Missing deferred connection update');
+    await task();
+    expect(await readOpenAiChatGptUsageLimit(owner)).toMatchObject({ code: 'usage_limit_reached' });
+  });
+
+  it('records the plan limit and reset time before failing over from HTTP 200', async () => {
+    const body =
+      'event: error\ndata: {"type":"error","sequence_number":0,"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"Rejected","resets_in_seconds":3600}}\n\n';
+    const result = await send(
+      new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+      true
+    );
+    expect(result).toMatchObject({
+      type: 'success',
+      streamErrorCode: 'subscription_sharing_usage_limit_exceeded',
+    });
+    const limit = await readOpenAiChatGptUsageLimit(owner);
+    expect(limit?.code).toBe('subscription_sharing_usage_limit_exceeded');
+    expect(limit?.resetsAt).toBeTruthy();
   });
 
   it('leaves a reconnected row without a limit that the replaced credential reported', async () => {
@@ -707,5 +754,44 @@ describe('Anthropic user profile header', () => {
         'anthropic-user-profile-id'
       ]
     ).toBeUndefined();
+  });
+
+  it('returns retryable 503 with notInvoked when routing config is unavailable on cold start', async () => {
+    jest
+      .mocked(applyProviderSpecificLogic)
+      .mockRejectedValueOnce(
+        new GatewayRoutingConfigUnavailableError('preferredProviderOrderConfig')
+      );
+    jest.mocked(upstreamRequest).mockClear();
+
+    const result = await sendUpstreamAttempt({
+      upstreamDurationBudgetMs,
+      providerContext: { provider: { type: 'openrouter' }, userByok: null } as never,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'Hi' }],
+          stream: false,
+        },
+      } as never,
+      fraudHeaders: {} as never,
+      userId: 'test-user',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      search: '',
+      method: 'POST',
+      dataRegion: null,
+    });
+
+    expect(result.type).toBe('error');
+    if (result.type === 'error') {
+      expect(result.response.status).toBe(503);
+      expect(result.notInvoked).toBe(true);
+    }
+    expect(upstreamRequest).not.toHaveBeenCalled();
   });
 });

@@ -6,6 +6,7 @@ import {
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
+import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -25,6 +26,7 @@ import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { isOwnerByokModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/owner-byok-model-id';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
+import { legacyModelResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   allowsAnonymousCustomLlm,
   findCustomLlm,
@@ -243,6 +245,9 @@ export async function handleLlmProxyRequest(
       if (botAccountRateLimited) return botAccountRateLimited;
     }
   }
+
+  const legacyResponse = await legacyModelResponse(requestedModelLowerCased, 'direct');
+  if (legacyResponse) return legacyResponse;
 
   const feature = validateFeatureHeader(
     request.headers.get(FEATURE_HEADER) ||
@@ -524,10 +529,18 @@ export async function handleLlmProxyRequest(
       autoRoutingFailureResponse(modelResolution.failure, requestedModelLowerCased)
     );
   }
+  if (effectiveModelIdLowerCased !== requestedModelLowerCased) {
+    const routedResponse = await legacyModelResponse(effectiveModelIdLowerCased, 'routed');
+    if (routedResponse) return routedResponse;
+  }
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
 
   const requestCostLimit = request.headers.get('x-kilo-max-cost-microdollars');
-  const providerMetadataCapture = createAiProviderMetadataCapture(usageId, headers.vercelRequestId);
+  const providerMetadataCapture = createAiProviderMetadataCapture(
+    usageId,
+    headers.vercelRequestId,
+    getMaxTokens(requestBodyParsed)
+  );
   providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
   const providerPolicy = await resolveProviderAndPolicy({
     request: requestBodyParsed,
@@ -593,7 +606,6 @@ export async function handleLlmProxyRequest(
     is_free: route.isFree,
     custom_llm_pricing: route.customLlmPricing ?? customLlm?.definition.pricing ?? null,
     promptInfo,
-    max_tokens: getMaxTokens(requestBodyParsed),
     reasoning_setting: extractReasoningSetting(requestBodyParsed.body),
     isStreaming: requestBodyParsed.body.stream === true,
     user_byok: !!route.userByok,
@@ -729,6 +741,13 @@ export async function handleLlmProxyRequest(
     return unknownModelResponse(effectiveModelIdLowerCased);
   }
   if (attempt.type === 'error') return attempt.response;
+  if (
+    attempt.response.ok &&
+    modelResolution.kind === 'routed' &&
+    modelResolution.autoFreeStickiness
+  ) {
+    rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
+  }
   usageContext.provider = providerContext.provider.type;
   // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
   // free class matches the BYOK route's, since catalog-mode keys never serve free models.

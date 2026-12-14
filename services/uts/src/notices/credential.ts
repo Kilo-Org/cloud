@@ -1,6 +1,5 @@
 import { type NoticeDeps, deliverClaimed } from './dispatch';
 
-// mirrors uts-pat src/account/routes.ts; one copy after merge
 /** What a created credential's owner hears about it by push and email (design 5.13). */
 export type CredentialNotice = {
   kind: 'pat_created' | 'bot_key_created';
@@ -8,7 +7,6 @@ export type CredentialNotice = {
   credentialId: string;
 };
 
-// mirrors uts-pat src/account/routes.ts; one copy after merge
 /**
  * Sends the push and email notice of a created credential. The create statement already wrote the
  * in-app notice row, which the security page always shows; null where no notice provider is wired.

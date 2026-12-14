@@ -2,7 +2,15 @@ import { z } from 'zod';
 import type { AuditEvent } from './audit';
 import {
   InternalReadProxyR2AllowedBucketsSchema,
+  InternalReadProxyR2AllowedGrantsSchema,
+  InternalReadProxyR2BucketSchema,
+  InternalReadProxyR2PrefixSchema,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
+  containsForbiddenSecretValue,
+  internalReadProxyR2GrantSpecsJsonBytes,
   requireInternalReadProxyR2BucketBinding,
+  requireInternalReadProxyR2TokenBinding,
 } from './internal-read-proxy-r2-buckets';
 
 /**
@@ -22,6 +30,11 @@ export const STS_INTERNAL_READ_PROXY_TOKENS_MANAGE = {
 export const STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE = {
   audience: INTERNAL_READ_PROXY_AUDIENCE,
   scope: 'internal-read-proxy:subjects.revoke',
+} as const;
+
+export const STS_INTERNAL_READ_PROXY_SENTRY_READ = {
+  audience: INTERNAL_READ_PROXY_AUDIENCE,
+  scope: 'internal-read-proxy:sentry.read',
 } as const;
 
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = {
@@ -76,7 +89,7 @@ export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
 export const INTERNAL_READ_PROXY_OPERATIONS = {
   db: ['query', 'explain'],
   axiom: ['apl'],
-  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get'],
+  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get', 'release.get'],
   r2: ['list', 'head', 'get'],
   'analytics-engine': ['sql'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
@@ -87,7 +100,6 @@ export type InternalReadProxyOperation<
 export const INTERNAL_READ_PROXY_TTL_DAYS = [1, 7, 30] as const;
 export type InternalReadProxyTtlDays = (typeof INTERNAL_READ_PROXY_TTL_DAYS)[number];
 export const INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS: InternalReadProxyTtlDays = 7;
-export const INTERNAL_READ_PROXY_MAX_TTL_DAYS: InternalReadProxyTtlDays = 30;
 export const InternalReadProxyTtlDaysSchema = z.union([z.literal(1), z.literal(7), z.literal(30)]);
 
 export const INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE = 2;
@@ -114,7 +126,6 @@ export const INTERNAL_READ_PROXY_PATHS = {
   tokensMint: '/v1/internal/tokens/mint',
   tokensList: '/v1/internal/tokens/list',
   tokensRevoke: '/v1/internal/tokens/revoke',
-  tokensRevokeAll: '/v1/internal/tokens/revoke-all',
   subjectsRevoke: '/v1/internal/revoke-subject',
   dbQuery: '/v1/db/query',
   dbExplain: '/v1/db/explain',
@@ -124,6 +135,7 @@ export const INTERNAL_READ_PROXY_PATHS = {
   sentryIssuesGet: '/v1/sentry/issues/get',
   sentryIssuesEvents: '/v1/sentry/issues/events',
   sentryEventsGet: '/v1/sentry/events/get',
+  sentryReleasesGet: '/v1/sentry/releases/get',
   r2List: '/v1/r2/list',
   r2Head: '/v1/r2/head',
   r2Get: '/v1/r2/get',
@@ -132,7 +144,7 @@ export const INTERNAL_READ_PROXY_PATHS = {
 
 export const WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH = '/api/internal/read-access/eligibility';
 
-const TokenNameSchema = z
+export const InternalReadProxyTokenNameSchema = z
   .string()
   .trim()
   .min(1)
@@ -147,17 +159,21 @@ export const InternalReadProxyGenerationSchema = z.number().int().nonnegative();
 export const InternalReadProxyMintRequestSchema = z
   .strictObject({
     service: InternalReadProxyKnownServiceSchema,
-    name: TokenNameSchema,
+    name: InternalReadProxyTokenNameSchema,
     ttlDays: InternalReadProxyTtlDaysSchema.default(INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS),
     permissionGeneration: InternalReadProxyGenerationSchema,
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+    allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
   })
   .superRefine(requireInternalReadProxyR2BucketBinding);
 export type InternalReadProxyMintRequest = z.infer<typeof InternalReadProxyMintRequestSchema>;
 
 /** Omitting `service` lists the caller's tokens across every known service. */
+export const INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY = 200;
 export const InternalReadProxyListRequestSchema = z.strictObject({
   service: InternalReadProxyKnownServiceSchema.optional(),
+  // Bounded history page: token churn must not expand management materialization without limit.
+  limit: z.number().int().min(1).max(INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY).optional(),
 });
 export type InternalReadProxyListRequest = z.infer<typeof InternalReadProxyListRequestSchema>;
 
@@ -167,14 +183,6 @@ export const InternalReadProxyRevokeRequestSchema = z.strictObject({
   service: InternalReadProxyKnownServiceSchema.optional(),
 });
 export type InternalReadProxyRevokeRequest = z.infer<typeof InternalReadProxyRevokeRequestSchema>;
-
-/** Omitting `service` revokes the caller's tokens across every known service. */
-export const InternalReadProxyRevokeAllRequestSchema = z.strictObject({
-  service: InternalReadProxyKnownServiceSchema.optional(),
-});
-export type InternalReadProxyRevokeAllRequest = z.infer<
-  typeof InternalReadProxyRevokeAllRequestSchema
->;
 
 export const InternalReadProxyRevokeSubjectRequestSchema = z.strictObject({
   operationId: z.uuid(),
@@ -190,15 +198,16 @@ export const InternalReadProxyTokenSummarySchema = z
   .strictObject({
     tokenId: InternalReadProxyTokenIdSchema,
     service: InternalReadProxyKnownServiceSchema,
-    name: TokenNameSchema,
+    name: InternalReadProxyTokenNameSchema,
     lastFour: z.string().length(4),
     createdAt: z.iso.datetime(),
     expiresAt: z.iso.datetime(),
     lastUsedAt: z.iso.datetime().nullable(),
     revokedAt: z.iso.datetime().nullable(),
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+    allowedGrants: InternalReadProxyR2AllowedGrantsSchema.optional(),
   })
-  .superRefine(requireInternalReadProxyR2BucketBinding);
+  .superRefine(requireInternalReadProxyR2TokenBinding);
 export type InternalReadProxyTokenSummary = z.infer<typeof InternalReadProxyTokenSummarySchema>;
 
 const RetryAfterSchema = z.number().int().positive().max(3600);
@@ -231,9 +240,6 @@ export type InternalReadProxyManageResult = z.infer<typeof InternalReadProxyMana
 export const InternalReadProxyEligibilityRequestSchema = z.strictObject({
   subject: z.string().min(1).max(256),
 });
-export type InternalReadProxyEligibilityRequest = z.infer<
-  typeof InternalReadProxyEligibilityRequestSchema
->;
 
 export const InternalReadProxyEligibilityResponseSchema = z.discriminatedUnion('status', [
   z.strictObject({
@@ -408,24 +414,6 @@ export function isValidInternalReadProxyStreamRest(rest: string): boolean {
   return LEDGER_STREAM_RE.test(rest) || QUERY_STREAM_RE.test(rest);
 }
 
-/**
- * Strict per-event allowlist validator run by `services/audit-relay` before archiving a batch from
- * `kilo-audit-internal-read-proxy*`. Rejects unknown event types, any `outcomeDetail`, any
- * undeclared attribute key, missing/invalid `service`, and any string attribute containing raw
- * token prefixes, upstream credentials (Axiom, Sentry, OpenAI-style, GitHub, JWTs, HTTP
- * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs.
- */
-const SAFE_ATTR_VALUE_FORBIDDEN =
-  /kilo_irp_|postgresql:\/\/|postgres:\/\/|xaat-|xapt-|sntry[su]_|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/i;
-// Case-sensitive: avoids false positives on lowercase `task-…` or `surveyj.users.id` identifiers
-// in SQL previews while keeping provider key prefixes and `eyJ` JWT headers strict.
-const SAFE_ATTR_VALUE_FORBIDDEN_EXACT =
-  /(?<![A-Za-z])sk-[A-Za-z0-9_-]{16,}|(?<![A-Za-z])ghp_[A-Za-z0-9]{20,}|(?<![A-Za-z])github_pat_[A-Za-z0-9_]{20,}|(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\./;
-// Header-context auth check applied across all attributes (including `sqlPreview`). Requires a
-// non-operator 6+ char credential token and excludes SQL keywords so valid SQL array slices such
-// as `arr[t$authorization:basic + 1]` pass while pasted `Authorization: Bearer/Basic` headers fail.
-const SAFE_ATTR_HEADER_FORBIDDEN =
-  /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 const Sha256HexSchema = z.string().regex(/^[0-9a-f]{64}$/);
 
 const TokenIssuedAttrsSchema = z
@@ -436,8 +424,88 @@ const TokenIssuedAttrsSchema = z
     permissionGeneration: InternalReadProxyGenerationSchema,
     expiresAt: z.iso.datetime(),
     allowedBuckets: InternalReadProxyR2AllowedBucketsSchema.optional(),
+    /**
+     * Flat `<bucket>:<prefix>` specs for v2 prefix-scoped R2 grants (`AuditEvent` string[]
+     * attributes cap each entry at 256 chars; the entry count is capped well below
+     * `AuditEventSchema`'s 256 so a worst-case event stays under the audit outbox's
+     * 50,000-byte synchronous limit).
+     */
+    allowedGrantSpecs: z
+      .array(z.string().min(1).max(256))
+      .min(1)
+      .max(MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS)
+      // Char caps miss multibyte UTF-8 and JSON escaping; bound the serialized bytes
+      // so every valid event also clears the outbox's 50,000-byte synchronous limit.
+      .refine(
+        specs =>
+          internalReadProxyR2GrantSpecsJsonBytes(specs) <=
+          MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
+        `serialized grant specs must be at most ${MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES} UTF-8 JSON bytes`
+      )
+      .optional(),
   })
-  .superRefine(requireInternalReadProxyR2BucketBinding);
+  .superRefine((value, ctx) => {
+    if (value.service !== 'r2') {
+      if (value.allowedBuckets !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['allowedBuckets'],
+          message: 'allowedBuckets is only valid for R2 tokens',
+        });
+      }
+      if (value.allowedGrantSpecs !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['allowedGrantSpecs'],
+          message: 'allowedGrantSpecs is only valid for R2 tokens',
+        });
+      }
+      return;
+    }
+    if (value.allowedBuckets === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['allowedBuckets'],
+        message: 'Select at least one R2 bucket',
+      });
+      return;
+    }
+    if (value.allowedGrantSpecs !== undefined) {
+      const allowedBuckets = new Set<string>(value.allowedBuckets);
+      const specBuckets = new Set<string>();
+      value.allowedGrantSpecs.forEach((spec, index) => {
+        const separator = spec.indexOf(':');
+        const bucket = separator === -1 ? spec : spec.slice(0, separator);
+        specBuckets.add(bucket);
+        const prefix = separator === -1 ? undefined : spec.slice(separator + 1);
+        if (
+          prefix === undefined ||
+          !InternalReadProxyR2BucketSchema.safeParse(bucket).success ||
+          !allowedBuckets.has(bucket) ||
+          !InternalReadProxyR2PrefixSchema.safeParse(prefix).success
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['allowedGrantSpecs', index],
+            message: 'allowedGrantSpecs entries must be `<allowedBucket>:<prefix>` specs',
+          });
+        }
+      });
+      // Exact bucket-set equality: specs are already checked as a subset above, so
+      // every allowed bucket must also be named by at least one spec — an audit
+      // event must never omit a bucket the token was allowed to read.
+      if (
+        specBuckets.size !== allowedBuckets.size ||
+        [...allowedBuckets].some(bucket => !specBuckets.has(bucket))
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['allowedGrantSpecs'],
+          message: 'allowedGrantSpecs must name exactly the allowedBuckets',
+        });
+      }
+    }
+  });
 
 const TokenRevokedAttrsSchema = z.strictObject({
   service: InternalReadProxyKnownServiceSchema,
@@ -591,18 +659,15 @@ const AUDIT_ATTRS_BY_TYPE: Readonly<Record<InternalReadProxyAuditEventType, z.Zo
   'ai.kilo.internal_read_proxy.query.failed': QueryFailedAttrsSchema,
 };
 
-function containsForbiddenSecretValue(value: unknown): boolean {
-  if (typeof value === 'string') {
-    return (
-      SAFE_ATTR_VALUE_FORBIDDEN.test(value) ||
-      SAFE_ATTR_VALUE_FORBIDDEN_EXACT.test(value) ||
-      SAFE_ATTR_HEADER_FORBIDDEN.test(value)
-    );
-  }
-  if (Array.isArray(value)) return value.some(containsForbiddenSecretValue);
-  return false;
-}
-
+/**
+ * Strict per-event allowlist validator run by `services/audit-relay` before archiving a batch from
+ * `kilo-audit-internal-read-proxy*`. Rejects unknown event types, any `outcomeDetail`, any
+ * undeclared attribute key, missing/invalid `service`, and any string attribute containing raw
+ * token prefixes, upstream credentials (Axiom, Sentry, OpenAI-style, GitHub, JWTs, HTTP
+ * `Bearer`/`Basic` credentials, Sentry DSNs), or Postgres connection URLs. The patterns live in
+ * `internal-read-proxy-r2-buckets.ts` (see `containsForbiddenSecretValue` there) so the mint
+ * schemas can refuse the same values at the boundary without a circular import.
+ */
 export function isInternalReadProxyAuditEvent(event: AuditEvent): boolean {
   if (!Object.hasOwn(INTERNAL_READ_PROXY_AUDIT_TYPES, event.type)) return false;
   if (event.data.outcomeDetail !== undefined) return false;

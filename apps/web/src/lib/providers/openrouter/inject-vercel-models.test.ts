@@ -1,9 +1,12 @@
 import { describe, expect, test } from '@jest/globals';
-import { injectVercelModels } from '@/lib/providers/openrouter/inject-vercel-models';
+import {
+  injectVercelModels,
+  type ProviderModelData,
+} from '@/lib/providers/openrouter/inject-vercel-models';
 import {
   modelRetainsPrompts,
   modelTrains,
-  withWorstProviderDataPolicy,
+  withSnapshotDataPolicy,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/model-data-policy';
 import { buildDataCollectionRequiredModelIds } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/models-by-provider-index.server';
 import type {
@@ -16,7 +19,21 @@ import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gate
 
 const MODEL_SLUG = 'nvidia/nemotron-3-super-120b-a12b';
 
-type ProviderModelData = Parameters<typeof injectVercelModels>[0]['providerModelData'];
+/** Normalizes the providers the way `syncProviders` stores them. */
+function toSnapshot(data: ProviderModelData): NormalizedOpenRouterResponse {
+  const providers = data.map(({ provider, models, trainingPolicySource }) => ({
+    ...provider,
+    models: models.map(model =>
+      withSnapshotDataPolicy(model, provider.dataPolicy, trainingPolicySource)
+    ),
+  }));
+  return {
+    providers,
+    total_providers: providers.length,
+    total_models: providers.reduce((total, { models }) => total + models.length, 0),
+    generated_at: '2026-11-02T00:00:00.000Z',
+  };
+}
 
 /** Injects Vercel endpoints of snapshot models; the fixtures have no Vercel-only models. */
 async function injectSnapshotModels(
@@ -595,6 +612,42 @@ describe('injectVercelModels with models only Vercel serves', () => {
     });
   });
 
+  test('keeps paid Beam eligible for no-training requests alongside Beam Contributor', async () => {
+    const data: ProviderModelData = [];
+    const paid = 'reflection/beam-1.0-501b-a23b';
+    const contributor = 'reflection/beam-contributor';
+    await injectVercelModels({
+      vercelModels: {
+        'reflection/beam': {
+          ...described,
+          id: 'reflection/beam',
+          name: 'Beam 1.0',
+          endpoints: [{ provider_name: 'reflection', has_no_training: true, has_zdr: true }],
+        },
+        [contributor]: {
+          ...freeDescribed,
+          id: contributor,
+          name: 'Beam 1.0 Contributor',
+          endpoints: [{ provider_name: 'reflection', has_no_training: false, has_zdr: false }],
+        },
+      },
+      openRouterCatalogModels: [],
+      openRouterModelIds: [],
+      providerModelData: data,
+      vercelModelIdOverrides: new Map([[paid, 'reflection/beam']]),
+      updatedAt: '2026-11-02T00:00:00.000Z',
+    });
+
+    const snapshot = toSnapshot(data);
+    const reflection = snapshot.providers.find(provider => provider.slug === 'reflection');
+    expect(reflection?.dataPolicy).toMatchObject({ training: true, retainsPrompts: true });
+    expect(reflection?.models.find(model => model.slug === paid)?.endpoint?.data_policy).toEqual({
+      training: false,
+      retainsPrompts: false,
+    });
+    expect(buildDataCollectionRequiredModelIds(snapshot)).toEqual(new Set([contributor]));
+  });
+
   test('assumes a free Vercel-only model trains on prompts under an OpenRouter provider too', async () => {
     const data = providerModelData();
     await injectVercelModels({
@@ -667,6 +720,37 @@ describe('injectVercelModels with models only Vercel serves', () => {
 });
 
 describe('injectVercelModels data policy of paid Vercel-only models under OpenRouter providers', () => {
+  test.each([
+    [true, { training: false, retainsPrompts: false, safetyRetention: true }],
+    [false, { training: false, retainsPrompts: true }],
+  ])('merges a safety-only route with Vercel has_zdr=%s', async (has_zdr, expected) => {
+    const model = nvidiaModel();
+    if (!model.endpoint) throw new Error('expected endpoint');
+    model.endpoint.is_free = false;
+    model.endpoint.data_policy = { training: false, retainsPrompts: false, safetyRetention: true };
+    const data = [
+      {
+        provider: provider('nvidia', 'NVIDIA', {
+          training: false,
+          retainsPrompts: true,
+          canPublish: false,
+        }),
+        models: [model],
+      },
+    ];
+    await injectSnapshotModels(
+      {
+        [MODEL_SLUG]: {
+          id: MODEL_SLUG,
+          name: model.name,
+          endpoints: [{ provider_name: 'nvidia', has_zdr, has_no_training: true }],
+        },
+      },
+      data
+    );
+    expect(toSnapshot(data).providers[0]?.models[0]?.endpoint?.data_policy).toEqual(expected);
+  });
+
   const VERCEL_ONLY_MODEL = 'tencent/hy-mt2-lite';
 
   /** Tencent's OpenRouter-wide policy neither trains on nor retains prompts. */
@@ -700,20 +784,6 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
       vercelModelIdOverrides: new Map(),
       updatedAt: '2026-11-02T00:00:00.000Z',
     });
-  }
-
-  /** Normalizes the providers the way `syncProviders` stores them. */
-  function toSnapshot(data: ProviderModelData): NormalizedOpenRouterResponse {
-    const providers = data.map(({ provider, models }) => ({
-      ...provider,
-      models: models.map(model => withWorstProviderDataPolicy(model, provider.dataPolicy)),
-    }));
-    return {
-      providers,
-      total_providers: providers.length,
-      total_models: providers.reduce((total, { models }) => total + models.length, 0),
-      generated_at: '2026-11-02T00:00:00.000Z',
-    };
   }
 
   test.each([
@@ -801,7 +871,7 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
     }
   );
 
-  test('applies the guarantees under every OpenRouter provider alias', async () => {
+  test('uses Vercel-only retention under every alias regardless of OpenRouter defaults', async () => {
     const data = [
       {
         provider: provider('amazon-bedrock', 'Amazon Bedrock', {
@@ -824,9 +894,11 @@ describe('injectVercelModels data policy of paid Vercel-only models under OpenRo
       { provider_name: 'bedrock', has_no_training: true, has_zdr: true },
     ]);
 
-    expect(data.map(({ models }) => models[0]?.endpoint?.data_policy)).toEqual([
+    expect(
+      toSnapshot(data).providers.map(({ models }) => models[0]?.endpoint?.data_policy)
+    ).toEqual([
       { training: false, retainsPrompts: false },
-      { training: false, retainsPrompts: true },
+      { training: false, retainsPrompts: false },
     ]);
     expect(buildDataCollectionRequiredModelIds(toSnapshot(data))).toEqual(new Set());
   });

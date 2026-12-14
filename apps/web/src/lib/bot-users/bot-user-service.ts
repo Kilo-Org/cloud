@@ -162,9 +162,10 @@ async function findOrCreateBotUser(
 async function ensureBotIsOrgMember(
   botUserId: string,
   organizationId: string,
-  requireMemberRole = false
+  requireMemberRole = false,
+  executor: Pick<typeof db, 'select' | 'insert'> = db
 ): Promise<void> {
-  const membershipQuery = db
+  const membershipQuery = executor
     .select({ role: organization_memberships.role })
     .from(organization_memberships)
     .where(
@@ -188,7 +189,7 @@ async function ensureBotIsOrgMember(
   }
 
   // Add bot as organization member; a concurrent insert of the same pair is a no-op.
-  const [inserted] = await db
+  const [inserted] = await executor
     .insert(organization_memberships)
     .values({
       organization_id: organizationId,
@@ -276,28 +277,40 @@ export async function ensureInternalBotUser(input: {
     throw new Error('Invalid internal bot slug');
   }
   const id = internalBotUserId(input.slug);
-  const { user, created } = await findOrCreateBotUser(
+  const { created } = await findOrCreateBotUser(
     { id, email: internalBotUserEmail(input.slug), displayName: input.displayName },
     selectUserById
   );
 
-  if (!user.is_bot) {
-    throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
-  }
-  if (isBlockedBotUser(user)) {
-    throw new InternalBotUnusableError(`Bot user ${id} is blocked`);
-  }
-  if (!user.api_token_pepper?.trim()) {
-    throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
-  }
-  if (user.is_admin || user.is_super_admin) {
-    throw new InternalBotUnusableError(`Bot user ${id} is staff`);
-  }
-  if (user.google_user_email !== internalBotUserEmail(input.slug)) {
-    throw new InternalBotUnusableError(`Bot user ${id} has a different email`);
-  }
+  // Lock the bot row and write the membership in one transaction so a concurrent
+  // removal cannot retire the bot between the eligibility check and the insert.
+  const user = await db.transaction(async tx => {
+    const [user] = await tx
+      .select()
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, id))
+      .for('update')
+      .limit(1);
+    if (!user || !user.is_bot) {
+      throw new InternalBotUnusableError(`User ${id} exists but is not a bot`);
+    }
+    if (isBlockedBotUser(user)) {
+      throw new InternalBotUnusableError(`Bot user ${id} is blocked`);
+    }
+    if (!user.api_token_pepper?.trim()) {
+      throw new InternalBotUnusableError(`Bot user ${id} has no API token pepper`);
+    }
+    if (user.is_admin || user.is_super_admin) {
+      throw new InternalBotUnusableError(`Bot user ${id} is staff`);
+    }
+    if (user.google_user_email !== internalBotUserEmail(input.slug)) {
+      throw new InternalBotUnusableError(`Bot user ${id} has a different email`);
+    }
 
-  await ensureBotIsOrgMember(user.id, input.organizationId, true);
+    await ensureBotIsOrgMember(user.id, input.organizationId, true, tx);
+    return user;
+  });
+
   return { user, created };
 }
 

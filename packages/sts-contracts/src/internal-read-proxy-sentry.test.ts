@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   InternalReadProxySentryResultSchema,
+  isAllowedSentryQuery,
   SentryEventsGetRequestSchema,
   SentryIssuesEventsRequestSchema,
   SentryIssuesGetRequestSchema,
   SentryIssuesListRequestSchema,
   SentryProjectsListRequestSchema,
+  SentryReleasesGetRequestSchema,
 } from './internal-read-proxy-sentry';
 
 const eventId = 'a0'.repeat(16);
@@ -15,7 +17,7 @@ describe('Sentry request contracts', () => {
     expect(SentryProjectsListRequestSchema.parse({ cursor: '0:100:0' })).toEqual({
       cursor: '0:100:0',
     });
-    const issues = { project: 'my-app_v2', query: '', statsPeriod: '90d', limit: 100 };
+    const issues = { project: 'web_app', query: '', statsPeriod: '90d', limit: 100 };
     expect(SentryIssuesListRequestSchema.parse(issues)).toEqual(issues);
     expect(SentryIssuesGetRequestSchema.parse({ issueId: '00000000000000000042' })).toEqual({
       issueId: '00000000000000000042',
@@ -30,15 +32,40 @@ describe('Sentry request contracts', () => {
       issueId: '42',
       limit: 1,
     });
-    expect(SentryEventsGetRequestSchema.parse({ project: 'my-app', eventId })).toEqual({
-      project: 'my-app',
+    expect(SentryEventsGetRequestSchema.parse({ project: 'web', eventId })).toEqual({
+      project: 'web',
       eventId,
     });
-    for (const project of ['_web', '-web', 'a'.repeat(100)]) {
-      expect(SentryEventsGetRequestSchema.parse({ project, eventId })).toEqual({
-        project,
-        eventId,
-      });
+    // Only server-allowlisted slugs parse; any other caller-chosen slug is refused.
+    for (const project of ['_web', '-web', 'a'.repeat(100), 'my-app', 'other']) {
+      expect(SentryEventsGetRequestSchema.safeParse({ project, eventId }).success).toBe(false);
+    }
+  });
+
+  it('preserves quoted-term opening, closing adjacency, and unclosed-quote rules', () => {
+    for (const query of [
+      '"hello world"',
+      'level:"error level"',
+      '(level:"error")',
+      'level:"error" is:unhandled',
+      'level:[error,warning]',
+      '(level:[error])',
+    ]) {
+      expect(isAllowedSentryQuery(query)).toBe(true);
+    }
+    for (const query of [
+      'level:"error',
+      '"hello world',
+      'level:"error"extra',
+      '"hello"extra',
+      'level:er"ror"',
+      'level:"er\\ror"',
+      'level:[error]user.email:foo',
+      'level:[error,user.email:foo]',
+      'level:[error]extra',
+      'level:]error[',
+    ]) {
+      expect(isAllowedSentryQuery(query)).toBe(false);
     }
   });
 
@@ -76,6 +103,56 @@ describe('Sentry request contracts', () => {
   ] as const)('rejects inputs outside the operation allowlist: %j %j', (schema, input) => {
     expect(schema.safeParse(input).success).toBe(false);
   });
+
+  it('validates the environment/start/end window on issues.list and issue.events', () => {
+    const start = '2026-01-01T00:00:00.000Z';
+    const end = '2026-04-01T00:00:00.000Z';
+    expect(
+      SentryIssuesListRequestSchema.safeParse({ environment: 'production', start, end }).success
+    ).toBe(true);
+    expect(
+      SentryIssuesEventsRequestSchema.safeParse({
+        issueId: '42',
+        environment: 'production',
+        start,
+        end,
+        full: true,
+      }).success
+    ).toBe(true);
+    for (const bad of [
+      { environment: 'production', start },
+      { environment: 'production', end },
+      { start: end, end: start },
+      { start, end: start },
+      { start: '2026-01-01T00:00:00.000Z', end: '2026-05-01T00:00:00.000Z' },
+      { statsPeriod: '24h', start, end },
+      { environment: 'prod eu', start, end },
+    ]) {
+      expect(SentryIssuesListRequestSchema.safeParse(bad).success).toBe(false);
+    }
+    expect(SentryIssuesEventsRequestSchema.safeParse({ issueId: '42', start }).success).toBe(false);
+    expect(
+      SentryIssuesEventsRequestSchema.safeParse({ issueId: '42', start, end: start }).success
+    ).toBe(false);
+    expect(
+      SentryIssuesEventsRequestSchema.safeParse({
+        issueId: '42',
+        start: '2026-01-01T00:00:00.000Z',
+        end: '2026-05-01T00:00:00.000Z',
+      }).success
+    ).toBe(false);
+    expect(
+      SentryIssuesEventsRequestSchema.safeParse({ issueId: '42', environment: 'prod eu' }).success
+    ).toBe(false);
+  });
+
+  it('accepts a slash-free release version and rejects one containing a slash', () => {
+    expect(SentryReleasesGetRequestSchema.parse({ version: 'app@1.2.3+build-4' })).toEqual({
+      version: 'app@1.2.3+build-4',
+    });
+    expect(SentryReleasesGetRequestSchema.safeParse({ version: 'v1/2' }).success).toBe(false);
+    expect(SentryReleasesGetRequestSchema.safeParse({ version: '/v1' }).success).toBe(false);
+  });
 });
 
 describe('Sentry response contracts', () => {
@@ -92,6 +169,59 @@ describe('Sentry response contracts', () => {
     expect(InternalReadProxySentryResultSchema.parse({ status: 'not_found' })).toEqual({
       status: 'not_found',
     });
+  });
+
+  it('accepts groupID/projectID, standalone stacktrace, threads, and a release result', () => {
+    const frame = { filename: 'a.ts', function: 'run', lineNo: 3, inApp: true };
+    expect(
+      InternalReadProxySentryResultSchema.safeParse({
+        status: 'ok',
+        durationMs: 1,
+        event: {
+          eventID: eventId,
+          groupID: '42',
+          projectID: '7',
+          stacktrace: { frames: [frame] },
+          threads: [{ crashed: true, current: false, stacktrace: { frames: [frame] } }],
+        },
+      }).success
+    ).toBe(true);
+    expect(
+      InternalReadProxySentryResultSchema.safeParse({
+        status: 'ok',
+        durationMs: 1,
+        release: {
+          version: 'v1',
+          dateCreated: '2026-01-01T00:00:00.000Z',
+          lastCommit: { id: 'abc' },
+        },
+      }).success
+    ).toBe(true);
+    expect(
+      InternalReadProxySentryResultSchema.safeParse({
+        status: 'ok',
+        durationMs: 1,
+        release: { version: 'v1', lastCommit: null },
+      }).success
+    ).toBe(true);
+    for (const bad of [
+      {
+        event: {
+          eventID: eventId,
+          threads: [{ crashed: true, stacktrace: { frames: [{ filename: 'a.ts', vars: {} }] } }],
+        },
+      },
+      {
+        event: { eventID: eventId, stacktrace: { frames: [{ absPath: '/home/private/a.ts' }] } },
+      },
+      { release: { version: 'v1', lastCommit: { id: 'abc', author: { email: 'a@b.c' } } } },
+      { release: { version: 'v1', lastCommit: { id: 'abc', message: 'private' } } },
+    ]) {
+      expect(
+        InternalReadProxySentryResultSchema.safeParse({ status: 'ok', durationMs: 1, ...bad })
+          .success
+      ).toBe(false);
+    }
   });
 
   it.each([

@@ -274,12 +274,15 @@ describe('STS scope registry', () => {
           'web:pages-auth.exchange',
           'web:pages-auth.organization-members.read',
           'web:internal-read-proxy.eligibility.read',
+          'web:kiloclaw.billing-side-effects.write',
         ],
       },
       'usage-ingest': { scopes: ['usage-ingest:sts.canary', 'usage-ingest:usage.publish'] },
       'audit-relay': { scopes: ['audit-relay:credential-issuance.publish'] },
       canary: { scopes: ['canary:denied-probe'] },
-      'uts-feed': { scopes: ['uts-feed:revocation.read'] },
+      'uts-feed': {
+        scopes: ['uts-feed:revocation.read', 'uts-feed:widget-revocations.read'],
+      },
       uts: {
         scopes: [
           'uts:authority.sync',
@@ -440,7 +443,21 @@ describe('STS scope registry', () => {
       },
       sts: { scopes: ['sts:secret-crud'] },
       'internal-read-proxy': {
-        scopes: ['internal-read-proxy:tokens.manage', 'internal-read-proxy:subjects.revoke'],
+        scopes: [
+          'internal-read-proxy:tokens.manage',
+          'internal-read-proxy:subjects.revoke',
+          'internal-read-proxy:sentry.read',
+        ],
+      },
+      kiloclaw: {
+        scopes: [
+          'kiloclaw:platform.status.read',
+          'kiloclaw:platform.gateway-token.read',
+          'kiloclaw:platform.gmail-history.write',
+          'kiloclaw:platform.gmail-oidc.read',
+          'kiloclaw:platform.inbound-email.deliver',
+          'kiloclaw:platform.lifecycle.write',
+        ],
       },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);

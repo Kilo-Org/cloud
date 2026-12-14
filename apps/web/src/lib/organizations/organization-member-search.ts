@@ -43,12 +43,20 @@ const hasSearchableName = and(
   notLike(kilocode_users.google_user_name, '%＠%')
 );
 
-/** Case-insensitive prefix on any space-separated word of the name. */
+/**
+ * Case-insensitive prefix on any word of the name (start of string or after
+ * space, dot, hyphen, or underscore). Emails are excluded by
+ * `hasSearchableName`, so matching after `.`, `-`, or `_` only helps dotted or
+ * hyphenated names/handles without exposing email addresses.
+ */
 function nameHasWordStartingWith(query: string): SQL | undefined {
   const prefix = escapeLikePattern(query);
   return or(
     ilike(kilocode_users.google_user_name, `${prefix}%`),
-    ilike(kilocode_users.google_user_name, `% ${prefix}%`)
+    ilike(kilocode_users.google_user_name, `% ${prefix}%`),
+    ilike(kilocode_users.google_user_name, `%.${prefix}%`),
+    ilike(kilocode_users.google_user_name, `%-${prefix}%`),
+    ilike(kilocode_users.google_user_name, `%\\_${prefix}%`)
   );
 }
 

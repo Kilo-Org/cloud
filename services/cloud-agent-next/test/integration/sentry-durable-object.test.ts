@@ -14,7 +14,6 @@ import {
   SandboxControlV2,
   type StoredProviderPin,
 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import { SNAPSHOT_VALIDATOR_REF_KEY } from '../../src/control-plane/sandbox/snapshot-validator.js';
 import { allocation } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { SandboxContainers } from '../../src/sandbox-containers/SandboxContainers.js';
@@ -257,7 +256,7 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       // The transport runs after beforeSend, so the reader's read has finished here.
       await waitFor(() => expect(events.length).toBeGreaterThan(0));
       expect(reads.failures.map(failure => failure.key)).toEqual([
-        SNAPSHOT_VALIDATOR_REF_KEY,
+        'byoc_snapshot_validator_ref',
         'control_plane_owner',
       ]);
       await captured(1);
@@ -401,6 +400,17 @@ describe('Cloud Agent Durable Object real SDK boundaries', () => {
       errorClass: 'RangeError',
       rpcMethod: 'rpcSyncFailure',
     });
+  });
+
+  it('sends a failure while background work from the same call is still running', async () => {
+    const stub = probes.SENTRY_SESSION_PROBE.getByName('private-owner:workspace_background');
+    await expect(async () => await stub.failWithBackgroundWork()).rejects.toThrow(
+      'private-background-work-failure'
+    );
+    // The SDK flushes only after the waitUntil work settles, unless its flush timeout ends first.
+    await captured(1);
+    expect(events[0]?.exception?.values?.[0]?.type).toBe('TypeError');
+    await stub.releaseBackgroundWork();
   });
 
   it.each([

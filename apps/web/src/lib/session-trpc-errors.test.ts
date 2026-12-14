@@ -249,4 +249,31 @@ describe('sessionReadNotRegisteredError', () => {
     ).toBeUndefined();
     expect(logLines).toHaveLength(0);
   });
+
+  it('maps only the named worker session-absence message when a caller narrows it', () => {
+    const options = { workerMessage: 'Session not found' };
+
+    expect(
+      sessionReadNotRegisteredError(
+        workerClientError('Workspace artifact not found', {
+          code: 'NOT_FOUND',
+          httpStatus: 404,
+        }),
+        WORKER_COPY,
+        record(),
+        options
+      )
+    ).toBeUndefined();
+    expect(logLines).toHaveLength(0);
+
+    expect(
+      sessionReadNotRegisteredError(
+        workerClientError('Session not found', { code: 'NOT_FOUND', httpStatus: 404 }),
+        WORKER_COPY,
+        record(),
+        options
+      )
+    ).toBeInstanceOf(SessionReadUnavailableError);
+    expect(logLines).toHaveLength(1);
+  });
 });

@@ -32,6 +32,12 @@ jest.mock('next/navigation', () => ({
   redirect: (url: string) => mockRedirect(url),
 }));
 
+// Wrapped so one test can present a stale replica row for the token admission read.
+jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/user/find-user-by-id');
+  return { ...actual, findUserById: jest.fn(actual.findUserById) };
+});
+
 import { afterEach, beforeEach, describe, test, expect } from '@jest/globals';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
 import {
@@ -64,12 +70,14 @@ import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organ
 import { markOrganizationAsDeleted } from '@kilocode/web-shared/lib/organizations/organizations';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { scopedWebSessionCookie } from '@kilocode/web-shared/tests/helpers/scoped-web-session.helper';
+import { revokeWebSessionById } from '@kilocode/web-shared/lib/web-session-revocation';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import {
   signTestApiToken,
   signTestInternalServiceToken,
 } from '@kilocode/web-shared/tests/helpers/api-token.helper';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { eq } from 'drizzle-orm';
 import { v5 as uuidv5 } from 'uuid';
 import jwt from 'jsonwebtoken';
@@ -873,6 +881,69 @@ describe('getUserFromAuth', () => {
     }
   });
 
+  test('refuses an admin-only token request whose stale replica role flags the primary revoked', async () => {
+    const user = await insertTestUser({
+      is_admin: false,
+      is_super_admin: false,
+      api_token_pepper: 'primary-admin-overlay-pepper',
+    });
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        Authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
+      })
+    );
+    // The replica still shows the role flags; the primary row (the same row
+    // this fixture inserted) says both are false.
+    jest
+      .mocked(findUserById)
+      .mockImplementationOnce(async () => ({ ...user, is_admin: true, is_super_admin: true }));
+
+    const result = await getUserFromAuth({ adminOnly: true });
+
+    expect(result.authFailedResponse).not.toBeNull();
+    expect(result.authFailedResponse?.status).toBe(403);
+    await expect(result.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'Access denied (nonadmin)',
+    });
+    expect(result.user).toBeNull();
+  });
+
+  test('overrides stale replica privilege flags with the primary values', async () => {
+    const user = await insertTestUser({
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+      api_token_pepper: 'primary-privilege-overlay-pepper',
+    });
+    mockHeaders.mockResolvedValue(
+      new Headers({
+        Authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
+      })
+    );
+    // The replica still shows every privilege flag; the primary row (the same
+    // row this fixture inserted) says all four are false.
+    jest.mocked(findUserById).mockImplementationOnce(async () => ({
+      ...user,
+      can_view_sessions: true,
+      can_manage_credits: true,
+      can_export_api_request_logs: true,
+      can_use_internal_read_proxy: true,
+    }));
+
+    const result = await getUserFromAuth({ adminOnly: false });
+
+    expect(result.authFailedResponse).toBeNull();
+    expect(result.user).toMatchObject({
+      id: user.id,
+      can_view_sessions: false,
+      can_manage_credits: false,
+      can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
+    });
+  });
+
   test('admits a blocked account whose block timestamp is set for its own session cleanup', async () => {
     const user = await insertTestUser({
       blocked_reason: null,
@@ -1475,6 +1546,46 @@ describe('credential issuance authentication guards', () => {
     expect(result.authFailedResponse?.status).toBe(401);
   });
 
+  test('a locally revoked scoped session no longer resolves, another session still does', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    const revokedSessionId = crypto.randomUUID();
+    const liveSessionId = crypto.randomUUID();
+    await revokeWebSessionById(
+      user.id,
+      revokedSessionId,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    );
+
+    await mockBrowserSession(user, { webSessionId: revokedSessionId });
+    const replayed = await getUserFromSessionForCredentialIssuance();
+    expect(replayed.user).toBeNull();
+    expect(replayed.authFailedResponse?.status).toBe(401);
+
+    await mockBrowserSession(user, { webSessionId: liveSessionId });
+    const live = await getUserFromSessionForCredentialIssuance();
+    expect(live.user?.id).toBe(user.id);
+    expect(live.webSessionId).toBe(liveSessionId);
+  });
+
+  test('a locally revoked unscoped session no longer resolves, another session still does', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'current-web-session-pepper' });
+    const revokedSessionId = crypto.randomUUID();
+    const liveSessionId = crypto.randomUUID();
+    await revokeWebSessionById(
+      user.id,
+      revokedSessionId,
+      new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)
+    );
+    await mockBrowserSession(user, { webSessionId: revokedSessionId });
+    const replayed = await getUserFromAuth({ adminOnly: false });
+    expect(replayed.user).toBeNull();
+    expect(replayed.authFailedResponse?.status).toBe(401);
+
+    await mockBrowserSession(user, { webSessionId: liveSessionId });
+    const live = await getUserFromAuth({ adminOnly: false });
+    expect(live.user?.id).toBe(user.id);
+  });
+
   test('does not authorize blocked users for credential issuance', async () => {
     const user = await insertTestUser({ blocked_reason: 'blocked for test' });
     await mockBrowserSession(user);
@@ -1903,6 +2014,47 @@ describe('credential exchange bearer authentication guard', () => {
     expect(result.deviceSessionId).toBe(session!.id);
   });
 
+  test('refuses to exchange after a revocation another instance wrote, without waiting out the cache', async () => {
+    const user = await insertTestUser({ api_token_pepper: 'cache-window-exchange-pepper' });
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id })
+      .returning({ id: device_sessions.id });
+    const now = Math.floor(Date.now() / 1000);
+    const token = signPolicyClaims({
+      version: 3,
+      kiloUserId: user.id,
+      apiTokenPepper: user.api_token_pepper,
+      env: process.env.NODE_ENV,
+      iat: now,
+      exp: now + 157_680_000,
+      deviceSessionId: session!.id,
+    });
+    const headers = new Headers({ authorization: `Bearer ${token}` });
+
+    // The first exchange admits the live session (and would populate the
+    // per-instance device-session cache on the cached read path).
+    const first = await getUserFromBearerForCredentialExchange(headers, {
+      legacy: 'five-year-api',
+    });
+    expect(first.user?.id).toBe(user.id);
+
+    // Revoke as another instance would: a primary write with no local
+    // cache invalidation on this instance.
+    await db
+      .update(device_sessions)
+      .set({ revoked_at: new Date().toISOString(), revoked_reason: 'logout' })
+      .where(eq(device_sessions.id, session!.id));
+
+    const second = await getUserFromBearerForCredentialExchange(headers, {
+      legacy: 'five-year-api',
+    });
+
+    expect(second.authFailedResponse?.status).toBe(401);
+    expect(second.user).toBeNull();
+    expect(second.credentialsRejected).toBe(true);
+  });
+
   test('refuses to exchange a five-year bearer token whose device session is revoked', async () => {
     const user = await insertTestUser({ api_token_pepper: 'revoked-exchange-pepper' });
     const [session] = await db
@@ -2087,7 +2239,7 @@ describe('binary step-up enforcement (REST)', () => {
       admin,
       { webSessionId },
       {
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
         ...headers,
       }
     );
@@ -2168,7 +2320,7 @@ describe('binary step-up enforcement (REST)', () => {
     mockHeaders.mockResolvedValue(
       new Headers({
         Authorization: `Bearer ${signTestApiToken(admin, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
       })
     );
 
@@ -2238,7 +2390,7 @@ describe('binary step-up enforcement (REST)', () => {
     mockHeaders.mockResolvedValue(
       new Headers({
         Authorization: `Bearer ${signTestApiToken(admin, undefined, { expiresIn: KILO_TOKEN_MAX_LIFETIME_SECONDS })}`,
-        'x-pathname': '/admin/api/private-users',
+        'x-pathname': '/admin/api/enrichment-data',
       })
     );
 

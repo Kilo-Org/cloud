@@ -7,6 +7,7 @@
 
 export const SOFT_DELETED_BLOCK_REASON_PREFIX = 'soft-deleted at ';
 export const DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX = 'deletion-in-progress at ';
+export const RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX = 'retired-internal-bot at ';
 
 /**
  * The ordered set of reasons that mean a user is gone or being deleted. Both the
@@ -32,6 +33,17 @@ export function createDeletionInProgressBlockedReason(at = new Date()): string {
 
 export function isDeletionInProgressBlockedReason(reason: string | null): boolean {
   return reason?.startsWith(DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX) ?? false;
+}
+
+export function createRetiredInternalBotBlockedReason(reason?: string, at = new Date()): string {
+  const trimmed = reason?.trim();
+  return trimmed
+    ? `${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX}${at.toISOString()}: ${trimmed}`
+    : `${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX}${at.toISOString()}`;
+}
+
+export function isRetiredInternalBotBlockedReason(reason: string | null): boolean {
+  return reason?.startsWith(RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX) ?? false;
 }
 
 export function isGoneOrDeletingBlockedReason(reason: string | null): boolean {

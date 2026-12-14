@@ -2,14 +2,12 @@ import 'server-only';
 
 import { TRPCError } from '@trpc/server';
 import {
-  KILO_WEB_CLIENT_ID,
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_DELETE_SCOPE,
-  UtsAccessTokenClaimsSchema,
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { SESSION_INGEST_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { NEXTAUTH_URL, SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   SESSION_INGEST_CREDENTIAL_UNAVAILABLE_MESSAGE,
@@ -18,11 +16,8 @@ import {
 } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
 import {
   existingBrowserSessionSetup,
-  decodeBrowserSessionCookie,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { decodeJwt } from 'jose';
 
 const OPERATIONS = {
   read: { scope: 'session-ingest:sessions.read' },
@@ -40,14 +35,6 @@ function staleSession() {
     code: 'UNAUTHORIZED',
     message: 'Session Ingest requires a current browser session',
   });
-}
-
-function claimsOf(token: string) {
-  try {
-    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
-  } catch {
-    return undefined;
-  }
 }
 
 /**
@@ -77,8 +64,8 @@ function countCredentialFailure(
 }
 
 /**
- * A credential failure a retry may resolve: the authority read failed at this moment, or
- * the issuer did not mint the token. The answer is the typed retryable class, which keeps
+ * A credential failure a retry may resolve: the issuer or its key did not answer this
+ * moment. The answer is the typed retryable class, which keeps
  * the issuer's `Retry-After`. Only the confirmed rate limit is then left out of the
  * error tracker; every other reason keeps reporting (see the shared predicate).
  */
@@ -118,37 +105,8 @@ function refusedCredential(operation: Operation): TRPCError {
   });
 }
 
-/** The first claim the minted token did not carry as expected, or `undefined` when it carries all. */
-function firstRejectedClaim(
-  claims: ReturnType<typeof claimsOf>,
-  expected: {
-    issuer: string;
-    environment: string;
-    scope: string;
-    sessionId: string;
-    userId: string;
-  }
-): string | undefined {
-  if (claims === undefined) return 'unreadable';
-  if (claims.iss !== expected.issuer) return 'iss';
-  if (claims.env !== expected.environment) return 'env';
-  if (claims.client_id !== KILO_WEB_CLIENT_ID) return 'client_id';
-  if (claims.aud !== SESSION_INGEST_AUDIENCE) return 'aud';
-  if (claims.scope !== expected.scope) return 'scope';
-  if (claims.sid !== expected.sessionId) return 'sid';
-  if (claims.sub !== expected.userId) return 'sub';
-  if (claims.org !== undefined) return 'org';
-  if (claims.act !== undefined) return 'act';
-  if (claims.req !== undefined) return 'req';
-  if (claims.bot_user !== undefined) return 'bot_user';
-  return undefined;
-}
-
 export async function sessionIngestUserCredential(
-  ctx: Pick<
-    TRPCContext,
-    'user' | 'interactiveUtsBrowser' | 'headersList' | 'webSessionId' | 'webSessionPepper'
-  >,
+  ctx: Pick<TRPCContext, 'user' | 'interactiveUtsBrowser' | 'webSessionId' | 'utsBrowserSession'>,
   organizationId: string | null,
   operation: Operation
 ): Promise<SessionIngestUserCredential> {
@@ -158,10 +116,9 @@ export async function sessionIngestUserCredential(
     return ctx.user.id;
   }
 
-  const cookieHeader = ctx.headersList?.get('cookie');
   const webSessionId = ctx.webSessionId;
-  const webSessionPepper = ctx.webSessionPepper;
-  if (!cookieHeader || webSessionId === undefined || webSessionPepper === undefined) {
+  const session = ctx.utsBrowserSession;
+  if (webSessionId === undefined || session === undefined) {
     throw staleSession();
   }
 
@@ -174,48 +131,32 @@ export async function sessionIngestUserCredential(
     throw failedCredential(operation, 'configuration', 'worker_url_mismatch');
   }
 
-  const authority = await readBrowserAuthority(cookieHeader, NEXTAUTH_URL.startsWith('https://'));
-  if (authority.kind === 'unavailable') {
-    throw retryableCredential(operation, 'browser_authority', 'authority_unavailable');
-  }
-  if (
-    authority.kind !== 'current' ||
-    authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== ctx.user.id
-  ) {
-    throw staleSession();
-  }
-
-  const credential = decodeBrowserSessionCookie(authority.credential);
-  if (
-    credential === null ||
-    !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)
-  ) {
-    throw staleSession();
-  }
-
-  const mint = await setup.client.mintAccountToken(credential.handle, { scope });
-  if (mint.kind === 'invalid_session') throw staleSession();
-  if (mint.kind !== 'ok') {
-    if (mint.kind === 'failed' && mint.httpStatus === 403) {
-      throw refusedCredential(operation);
-    }
-    if (mint.kind === 'retryable') {
-      throw retryableCredential(operation, 'mint', mint.reason, mint.retryAfterSeconds);
-    }
-    throw failedCredential(operation, 'mint', mint.reason);
-  }
-
-  // UTS returned the bearer over the pinned transport. The worker verifies its signature and liveness.
-  const rejectedClaim = firstRejectedClaim(claimsOf(mint.value), {
-    issuer: setup.issuer,
-    environment: setup.environment,
-    scope,
-    sessionId: webSessionId,
+  // The context creation already resolved the scoped authority, its family, its account and
+  // the pepper binding, and the session carries the handle and hard expiry, so the mint
+  // re-reads neither the authority nor the issuer session.
+  const mint = await mintFromRequestSession({
+    session,
     userId: ctx.user.id,
+    webSessionId,
+    target: { scope },
+    setup,
   });
-  if (rejectedClaim !== undefined) {
-    throw failedCredential(operation, 'claims', rejectedClaim);
+  if (mint.kind === 'invalid_session') throw staleSession();
+  if (mint.kind === 'retryable') {
+    throw retryableCredential(
+      operation,
+      'mint',
+      mint.reason ?? 'unavailable',
+      mint.retryAfterSeconds
+    );
   }
-  return { token: mint.value };
+  if (mint.kind === 'refused') {
+    if (mint.reason === 'denied') throw refusedCredential(operation);
+    if (mint.rejectedClaim !== undefined) {
+      throw failedCredential(operation, 'claims', mint.rejectedClaim);
+    }
+    throw failedCredential(operation, 'mint', mint.error ?? mint.detail ?? 'unavailable');
+  }
+  // UTS returned the bearer over the pinned transport. The worker verifies its signature and liveness.
+  return { token: mint.token };
 }

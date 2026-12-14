@@ -8,7 +8,7 @@ import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../
 import { backoffDelayMs } from '../../src/dos/RefresherDO';
 import { BundleDO, RefresherDO } from '../fixtures/worker';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
-import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
+import { loadPolicies, policyIdentityDigest, type PolicyIndex } from '../../src/policy/load';
 import type {
   BuildBundleRequest,
   PutBundleResult,
@@ -21,7 +21,7 @@ import {
 } from '../fixtures/pre-alias-folder-reader';
 import { installManager, secret, stubOfflineNetwork, type MockSecret } from './manager';
 import { resetBundleObject, resetRefresherObject } from './reset';
-import { config, env } from './test-env';
+import { config, env, workerBindingDigest } from './test-env';
 
 beforeEach(async () => {
   stubOfflineNetwork();
@@ -72,7 +72,13 @@ function refresherEvents(): Promise<string[]> {
 }
 
 async function o11yBundle() {
-  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {});
+  const result = await getBundleStub(env, config, 'o11y').getBundle(
+    'o11y',
+    'development',
+    {},
+    null,
+    workerBindingDigest
+  );
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
 }
@@ -100,13 +106,34 @@ function withPolicy<R>(
   );
 }
 
-function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: string) {
+async function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: string) {
   class PolicyBundleDO extends BundleDO {
     static override readonly policies = policies;
   }
+  const policy = policies.get('development', workload);
+  const digest = policy === null ? workerBindingDigest : await policyIdentityDigest(policy);
   return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) =>
-    new PolicyBundleDO(state, env).getBundle(workload, 'development', { ifNoneMatch })
+    new PolicyBundleDO(state, env).getBundle(workload, 'development', { ifNoneMatch }, null, digest)
   );
+}
+
+function kwfJanitorPolicy(sharedFolder = true): string {
+  return `
+workload: kwf-janitor
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [OWN_SECRET, GROUP_SECRET, SHARED_SECRET, MISSING_SECRET]
+${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
+}
+
+function latestBundleAudit(workload: string): Promise<Record<string, unknown> | null> {
+  return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+      .toArray()[0];
+    return row === undefined ? null : (JSON.parse(row.event) as Record<string, unknown>);
+  });
 }
 
 function o11yAliasPolicy(target?: string): string {
@@ -197,6 +224,25 @@ describe('manager login', () => {
 });
 
 describe('manager reads', () => {
+  it('serves bundles with omitted and matching policy identity digests but refuses a mismatch', async () => {
+    installManager({ secrets: MANAGER });
+    await getRefresherStub(env, config).refreshAll();
+    const bundle = getBundleStub(env, config, 'o11y');
+
+    expect(await bundle.getBundle('o11y', 'development', {}, null, 'A'.repeat(43))).toMatchObject({
+      status: 'unavailable',
+      reason: 'internal',
+    });
+    const legacy = await bundle.getBundle('o11y', 'development', {});
+    expect(legacy).toMatchObject({
+      status: 'ok',
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 1 } },
+    });
+    expect(await bundle.getBundle('o11y', 'development', {}, null, workerBindingDigest)).toEqual(
+      legacy
+    );
+  });
+
   it('reads /workloads and /shared recursively with references and imports off', async () => {
     const manager = installManager({ secrets: MANAGER });
     await getRefresherStub(env, config).refreshAll();
@@ -232,7 +278,9 @@ describe('manager reads', () => {
     const auditRelay = await getBundleStub(env, config, 'audit-relay').getBundle(
       'audit-relay',
       'development',
-      {}
+      {},
+      null,
+      workerBindingDigest
     );
     if (auditRelay.status !== 'ok') throw new Error('expected ok');
     expect(auditRelay.secrets).toEqual({
@@ -278,6 +326,190 @@ describe('manager reads', () => {
       value: 'ordinary-shared-fixture',
       source: 'shared',
     });
+  });
+
+  it('shared folder: resolves own, group, then /shared from the one /workloads read and tags the hash', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/kwf-janitor', 'OWN_SECRET', 'own-value'),
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+        secret('/shared', 'SHARED_SECRET', 'shared-value'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    // The group folder rides the recursive /workloads read: no request names it.
+    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
+
+    const built = await withPolicy(policies, refresher => buildBundle(refresher, 'kwf-janitor'));
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.policyHash).toMatch(/^group:\/workloads\/kwf:\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'group-value',
+      source: 'group',
+    });
+    expect(built.bundle.missing).toEqual(['MISSING_SECRET']);
+
+    const served = await policyBundle(policies, 'kwf-janitor');
+    if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
+    expect(served.secrets.OWN_SECRET?.value).toBe('own-value');
+    expect(served.secrets.GROUP_SECRET?.value).toBe('group-value');
+    expect(served.secrets.SHARED_SECRET?.value).toBe('shared-value');
+    const audit = await latestBundleAudit('kwf-janitor');
+    expect(audit).toMatchObject({
+      data: { attributes: { sources: ['own', 'group', 'shared'] } },
+    });
+
+    // A manager 304 reuses the stored copy, and the grouped bundle still answers 304.
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    expect(
+      manager.reads
+        .slice(2)
+        .map(read => read.ifNoneMatch)
+        .sort()
+    ).toEqual(['"shared-1"', '"workloads-1"']);
+    expect(await policyBundle(policies, 'kwf-janitor', served.etag)).toMatchObject({
+      status: 'not_modified',
+      etag: served.etag,
+    });
+
+    // A failed manager read still serves the grouped copy, marked stale.
+    manager.setReadStatus(503);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const stale = await policyBundle(policies, 'kwf-janitor');
+    if (stale.status !== 'ok') throw new Error(`expected ok, got ${stale.status}`);
+    expect(stale.stale).toBe(true);
+    expect(stale.secrets.GROUP_SECRET?.value).toBe('group-value');
+  });
+
+  it('shared folder: an opted-out policy never resolves from /workloads/kwf', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-only-value'),
+        secret('/workloads/kwf', 'SHARED_SECRET', 'group-only-shared'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy(false) });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    // No opt-in: the group copy serves nothing, so /shared wins and a group-only name is missing.
+    expect(built.bundle.policyHash).toMatch(/^\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(built.bundle.secrets).not.toHaveProperty('SHARED_SECRET');
+    expect(built.bundle.missing).toContain('SHARED_SECRET');
+    expect(JSON.stringify(built.bundle.secrets)).not.toContain('group-only-value');
+    expect(JSON.stringify(built.bundle.secrets)).not.toContain('group-only-shared');
+  });
+
+  it('shared folder: an absent or empty group leaves /shared eligible and the hash untagged', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'UNGRANTED_SECRET', 'never-ships'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+        secret('/shared', 'SHARED_SECRET', 'shared-value'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.policyHash).toMatch(/^\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(built.bundle.secrets).not.toHaveProperty('UNGRANTED_SECRET');
+  });
+
+  it('shared folder: a group reference row is refused there and leaves /shared eligible', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', '${development.shared.CANONICAL}'),
+        secret('/shared', 'CANONICAL', 'canonical-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(errors).toHaveBeenCalled();
+  });
+
+  it('shared folder: a refused group interpolation retains no prior literal on fresh read or 304', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-literal-value'),
+        secret('/shared', 'CANONICAL', 'canonical-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const before = await readPinnedManagerSnapshots();
+    expect(
+      before
+        .get('/workloads')
+        ?.entries.some(
+          entry =>
+            entry.path === '/workloads/kwf' &&
+            entry.name === 'GROUP_SECRET' &&
+            entry.value === 'group-literal-value'
+        )
+    ).toBe(true);
+
+    // The plain group row becomes a refused interpolation: no last-good literal may be
+    // retained in the snapshot, on this fresh read or on the 304 re-resolution after it.
+    manager.setFolderSecrets('/workloads', [
+      secret('/workloads/kwf', 'GROUP_SECRET', '${development.shared.CANONICAL}'),
+    ]);
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    const after = await readPinnedManagerSnapshots();
+    const workloads = after.get('/workloads');
+    expect(workloads?.refused).toContainEqual({
+      path: '/workloads/kwf',
+      name: 'GROUP_SECRET',
+      version: 1,
+    });
+    expect(
+      workloads?.entries.some(
+        entry => entry.path === '/workloads/kwf' && entry.name === 'GROUP_SECRET'
+      )
+    ).toBe(false);
+    expect(JSON.stringify(workloads)).not.toContain('group-literal-value');
   });
 
   it('revalidates each folder with its ETag and builds from the stored copy on 304', async () => {
@@ -339,8 +571,13 @@ describe('manager reads', () => {
     const manager = installManager({ secrets: MANAGER });
     const refresher = getRefresherStub(env, config);
     await refresher.refreshAll();
+    // Restart the DO so the in-memory decrypted folder cache is cold and `buildBundleV2`
+    // genuinely enters snapshot decryption while a concurrent refresh commits.
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.abort('restart')
+    ).catch(() => undefined);
 
-    await runInDurableObject(refresher, async (instance, state) => {
+    await runInDurableObject(getRefresherStub(env, config), async (instance, state) => {
       const before = state.storage.kv.get<number>('manager-generation');
       const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
       vi.spyOn(crypto.subtle, 'decrypt').mockImplementationOnce(async (...args) => {
@@ -431,6 +668,111 @@ describe('manager reads', () => {
       });
       expect(manager.loginBodies).toHaveLength(1);
       expect(manager.reads.map(entry => entry.folder).sort()).toEqual(['/shared', '/workloads']);
+    }
+  );
+
+  it('touches unchanged pushes and pushes changed content in full', async () => {
+    const manager = installManager({ secrets: MANAGER });
+    const counts = { put: 0, touch: 0 };
+    await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+      const namespace = new Proxy(env.STS_BUNDLE_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return (name: string) => {
+            const stub = target.getByName(name);
+            if (name !== 'development:o11y') return stub;
+            return new Proxy(stub, {
+              get(inner, method) {
+                if (method === 'putBundleV2') {
+                  return async (bundle: VersionedWorkloadBundle) => {
+                    counts.put += 1;
+                    return await inner.putBundleV2(bundle);
+                  };
+                }
+                if (method === 'touchBundleV2') {
+                  return async (input: Parameters<(typeof inner)['touchBundleV2']>[0]) => {
+                    counts.touch += 1;
+                    return await inner.touchBundleV2(input);
+                  };
+                }
+                return Reflect.get(inner, method);
+              },
+            });
+          };
+        },
+      });
+      const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      manager.setSecrets(
+        MANAGER.map(entry =>
+          entry.name === 'O11Y_CF_AE_API_TOKEN' && entry.path === '/workloads/o11y'
+            ? secret(entry.path, entry.name, 'rotated-token', { version: 2 })
+            : entry
+        )
+      );
+      await refresher.refreshAll();
+    });
+    expect(counts).toEqual({ put: 2, touch: 1 });
+    expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+      value: 'rotated-token',
+      version: 2,
+    });
+  });
+
+  it.each(['miss', 'missing method'] as const)(
+    'falls back to a full push when touchBundleV2 answers %s',
+    async failure => {
+      installManager({ secrets: MANAGER });
+      const counts = { put: 0, touch: 0, getByName: 0 };
+      await runInDurableObject(getRefresherStub(env, config), async (_instance, state) => {
+        const namespace = new Proxy(env.STS_BUNDLE_DO, {
+          get(target, property) {
+            if (property !== 'getByName') return Reflect.get(target, property);
+            return (name: string) => {
+              const stub = target.getByName(name);
+              if (name !== 'development:o11y') return stub;
+              counts.getByName += 1;
+              let broken = false;
+              return new Proxy(stub, {
+                get(inner, method) {
+                  if (method === 'putBundleV2') {
+                    return async (bundle: VersionedWorkloadBundle) => {
+                      if (broken) throw new Error('reused broken DO stub');
+                      counts.put += 1;
+                      return await inner.putBundleV2(bundle);
+                    };
+                  }
+                  if (method === 'touchBundleV2') {
+                    return async () => {
+                      counts.touch += 1;
+                      if (failure === 'missing method') {
+                        broken = true;
+                        throw new TypeError('The RPC receiver does not implement "touchBundleV2".');
+                      }
+                      return { status: 'miss' as const };
+                    };
+                  }
+                  return Reflect.get(inner, method);
+                },
+              });
+            };
+          },
+        });
+        const refresher = new RefresherDO(state, { ...env, STS_BUNDLE_DO: namespace });
+        await refresher.refreshAll();
+        await refresher.refreshAll();
+      });
+      expect(counts).toEqual({
+        put: 2,
+        touch: 1,
+        // A throwing touch must recreate the DO stub before calling putBundleV2.
+        getByName: failure === 'missing method' ? 3 : 2,
+      });
+      expect((await o11yBundle()).secrets.O11Y_CF_AE_API_TOKEN).toEqual({
+        value: 'ae-token',
+        version: 1,
+      });
     }
   );
 
@@ -749,9 +1091,15 @@ describe('manager reads', () => {
       const built = await buildBundle(base, 'o11y');
       if (built.status !== 'built') throw new Error('expected a fill from stored folders');
       expect(built.bundle.missing).toContain(name);
-      const reply = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {
-        ifNoneMatch: approved.etag,
-      });
+      const reply = await getBundleStub(env, config, 'o11y').getBundle(
+        'o11y',
+        'development',
+        {
+          ifNoneMatch: approved.etag,
+        },
+        null,
+        workerBindingDigest
+      );
       expect(manager.reads).toHaveLength(priorReads);
       if (reply.status !== 'ok') throw new Error('expected an updated bundle, not 304');
       expect(reply.secrets).not.toHaveProperty(name);
@@ -1239,6 +1587,8 @@ environmentGrants:
         resolvedReferencesTruncated: false,
       },
     ]);
+    // Every complete refresh (including the all-304 second refresh) still logs the duplicate
+    // count for the 15-minute Axiom alert, reusing the cached count without rescanning.
     expect(logs.mock.calls.filter(call => call[0] === 'sts: manager duplicate values')).toEqual([
       ['sts: manager duplicate values', { environment: 'development', count: 2 }],
       ['sts: manager duplicate values', { environment: 'development', count: 2 }],

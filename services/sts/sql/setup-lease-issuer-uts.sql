@@ -41,6 +41,10 @@
 -- Supabase SQL editor cannot carry these transaction-local protections between sessions.
 BEGIN;
 
+-- Pin name resolution to the system catalog: this script runs as `postgres` on a database
+-- whose schemas migration leases can write, so no call may resolve through them. App
+-- objects are named with an explicit schema; temp tables resolve through `pg_temp`.
+SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
@@ -218,6 +222,13 @@ BEGIN
   IF pg_catalog.to_regrole('uts_owner') IS NULL THEN
     RAISE EXCEPTION 'uts_owner role does not exist; apply services/uts/migrations/0000_roles.sql first';
   END IF;
+  IF EXISTS (
+    SELECT 1 FROM pg_catalog.pg_roles
+    WHERE rolname = 'uts_owner'
+      AND (rolcanlogin OR rolsuper OR rolbypassrls OR rolreplication OR rolcreaterole OR rolcreatedb)
+  ) THEN
+    RAISE EXCEPTION 'uts_owner must be NOLOGIN, NOSUPERUSER, NOBYPASSRLS, NOREPLICATION, NOCREATEROLE, NOCREATEDB';
+  END IF;
   SELECT rolsuper, rolcreaterole INTO STRICT admin
   FROM pg_catalog.pg_roles WHERE rolname = current_user;
   IF NOT (admin.rolsuper OR admin.rolcreaterole) THEN
@@ -300,9 +311,105 @@ BEGIN
   THEN
     RAISE EXCEPTION 'kilo_lease_issuer must not hold TEMP on the UTS database';
   END IF;
+  IF pg_catalog.current_setting('max_prepared_transactions')::int <> 0 THEN
+    RAISE EXCEPTION 'max_prepared_transactions must be 0 so revocation cannot be bypassed by prepared transactions';
+  END IF;
+  IF pg_catalog.has_database_privilege('public', pg_catalog.current_database(), 'CREATE') THEN
+    RAISE EXCEPTION 'PUBLIC holds CREATE on UTS database %', pg_catalog.current_database();
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_default_acl d
+    CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) acl
+    WHERE acl.grantee = 0
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC appears in pg_default_acl on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_namespace n
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
+    ) acl
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND acl.grantee = 0
+      AND NOT (n.nspname IN ('public', 'pgsodium') AND acl.privilege_type = 'USAGE')
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds unexpected schema privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))
+    ) acl
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND acl.grantee = 0
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds relation privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_attribute a
+    JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
+    WHERE n.nspname = 'public'
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+      AND a.attnum > 0
+      AND NOT a.attisdropped
+      AND acl.grantee = 0
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds column privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(c.relacl) acl
+    WHERE n.nspname = 'public'
+      AND c.relkind = 'S'
+      AND acl.grantee = 0
+      AND acl.privilege_type IN ('USAGE', 'SELECT', 'UPDATE')
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC holds sequence privilege on UTS database';
+  END IF;
+  IF EXISTS (
+    SELECT 1
+    FROM pg_catalog.pg_proc p
+    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(
+      coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
+    ) acl
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND p.prosecdef
+      AND acl.grantee = 0
+      AND NOT (
+        n.nspname = 'pgsodium'
+        AND p.oid::regprocedure::text IN (
+          'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
+          'pgsodium.disable_security_label_trigger()',
+          'pgsodium.enable_security_label_trigger()',
+          'pgsodium.get_key_by_id(uuid)',
+          'pgsodium.get_key_by_name(text)',
+          'pgsodium.get_named_keys(text)',
+          'pgsodium.mask_role(regrole,text,text)',
+          'pgsodium.update_mask(oid,boolean)'
+        )
+      )
+  ) THEN
+    RAISE EXCEPTION 'PUBLIC can execute SECURITY DEFINER function on UTS database';
+  END IF;
 END
 $$;
-
 -- Keep issuer statements out of server logs when permitted.
 DO $$
 BEGIN
@@ -359,7 +466,7 @@ DROP FUNCTION IF EXISTS kilo_mig_lease.track_and_grant_uts_ledger(text);
 DROP FUNCTION IF EXISTS kilo_mig_lease.cleanup_owned(text);
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.check_username(username text) RETURNS void
-LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog AS $$
 BEGIN
   IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
     RAISE EXCEPTION 'unauthorized caller for UTS migration lease helpers';
@@ -371,7 +478,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.end_sessions(username text) RETURNS integer
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   ended int := 0;
   pid int;
@@ -388,10 +495,11 @@ BEGIN
         AND (r.rolname = username OR NOT r.rolcanlogin OR r.rolvaliduntil < pg_catalog.now())))
       AND a.pid <> pg_catalog.pg_backend_pid()
   LOOP
-    IF pg_catalog.pg_terminate_backend(pid) THEN
+    IF pg_catalog.pg_terminate_backend(pid, 5000) THEN
       ended := ended + 1;
     END IF;
   END LOOP;
+  PERFORM pg_catalog.pg_stat_clear_snapshot();
   DELETE FROM kilo_mig_lease.lease_role l
   WHERE l.target = 'uts'
     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles r WHERE r.oid = l.role)
@@ -408,7 +516,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.create_lease(
   password_verifier text,
   valid_until timestamptz
 ) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   lease_oid oid;
@@ -458,7 +566,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.block_lease(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   can_login boolean;
 BEGIN
@@ -470,6 +578,7 @@ BEGIN
   IF NOT FOUND AND pg_catalog.to_regrole(username) IS NOT NULL THEN
     RAISE EXCEPTION 'role % is not a tracked UTS migration lease', username;
   END IF;
+  PERFORM kilo_mig_lease.end_sessions(username);
   IF can_login THEN
     EXECUTE pg_catalog.format('ALTER ROLE %I NOLOGIN VALID UNTIL %L', username, '-infinity');
   END IF;
@@ -478,10 +587,11 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.drop_lease(username text) RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   can_login boolean;
+  lease_oid oid;
   had_self_grant boolean;
 BEGIN
   PERFORM kilo_mig_lease.check_username(username);
@@ -489,7 +599,7 @@ BEGIN
     PERFORM kilo_mig_lease.end_sessions(username);
     RETURN 'gone';
   END IF;
-  SELECT r.rolcanlogin INTO can_login
+  SELECT r.rolcanlogin, l.role INTO can_login, lease_oid
   FROM kilo_mig_lease.lease_role l
   JOIN pg_catalog.pg_roles r ON r.oid = l.role
   WHERE l.target = 'uts' AND r.rolname = username AND NOT r.rolsuper;
@@ -499,8 +609,11 @@ BEGIN
   IF can_login THEN
     RAISE EXCEPTION 'lease role % still has LOGIN: commit block_lease first', username;
   END IF;
-  PERFORM kilo_mig_lease.end_sessions(username);
   BEGIN
+    PERFORM kilo_mig_lease.end_sessions(username);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = lease_oid) THEN
+      RETURN 'kept';
+    END IF;
     EXECUTE pg_catalog.format('REVOKE uts_owner FROM %I', username);
     IF pg_ver >= 160000 THEN
       EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', username);
@@ -528,13 +641,15 @@ BEGIN
       REVOKE uts_owner FROM postgres GRANTED BY postgres;
     END IF;
     EXECUTE pg_catalog.format('DROP OWNED BY %I', username);
-    PERFORM kilo_mig_lease.end_sessions(username);
     EXECUTE pg_catalog.format('DROP ROLE %I', username);
+    PERFORM kilo_mig_lease.end_sessions(username);
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a WHERE a.usesysid = lease_oid) THEN
+      RAISE EXCEPTION 'UTS migration lease role % still has a backend', username;
+    END IF;
   EXCEPTION WHEN OTHERS THEN
     RAISE WARNING 'UTS migration lease role % kept without login: %', username, SQLERRM;
     RETURN 'kept';
   END;
-  PERFORM kilo_mig_lease.end_sessions(username);
   RETURN 'dropped';
 END
 $$;

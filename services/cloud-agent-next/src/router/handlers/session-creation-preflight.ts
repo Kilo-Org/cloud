@@ -1,6 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
-import { recordEnvironmentSecretRead } from '../../environment-secret-reads.js';
+import {
+  awsNetworkSecretReferences,
+  recordEnvironmentSecretRead,
+} from '../../environment-secret-reads.js';
 import {
   ENVIRONMENT_SETUP_LIMITS,
   getBuiltinAgentSettings,
@@ -133,16 +136,6 @@ function environmentOwnerForSession(
  */
 type EnvironmentLookup = Parameters<typeof loadEnvironmentForSession>[1];
 
-/** A stable form of the environment's pinned AWS secret references. */
-function awsSecretRefs(layer: EnvironmentForSession['layer']): string {
-  const refs = Object.entries(layer.networkSecrets ?? {})
-    .flatMap(([key, secret]) =>
-      'aws' in secret ? [[key, secret.aws.parameter, secret.aws.version] as const] : []
-    )
-    .sort((left, right) => left[0].localeCompare(right[0]));
-  return JSON.stringify(refs);
-}
-
 /**
  * Prove the AWS secret references a start just read survive cleanup. The marker must commit
  * before the reference is accepted; if it cannot be recorded the start fails rather than run
@@ -156,7 +149,7 @@ async function protectAwsSecretReferences(
   environment: EnvironmentForSession,
   lookup: EnvironmentLookup
 ): Promise<void> {
-  const before = awsSecretRefs(environment.layer);
+  const before = awsNetworkSecretReferences(environment.layer);
   if (before === '[]') return;
   try {
     await recordEnvironmentSecretRead(
@@ -174,7 +167,10 @@ async function protectAwsSecretReferences(
     ...lookup,
     environmentId: environment.reference.environmentId,
   });
-  if (refreshed.status !== 'match' || awsSecretRefs(refreshed.environment.layer) !== before) {
+  if (
+    refreshed.status !== 'match' ||
+    awsNetworkSecretReferences(refreshed.environment.layer) !== before
+  ) {
     throw new TRPCError({
       code: 'CONFLICT',
       message: 'The environment changed while the session was being prepared; retry',

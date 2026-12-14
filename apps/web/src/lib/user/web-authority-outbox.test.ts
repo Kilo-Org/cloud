@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq, inArray, sql } from 'drizzle-orm';
 import {
+  internal_read_proxy_revocations,
   kilocode_users,
   uts_account_import_outbox,
   uts_web_authority_outbox,
@@ -16,6 +17,7 @@ import {
   primaryEmailAuthorityEvent,
   enqueueUserAuthority,
   lockWebAuthoritySenderFence,
+  revokeInternalReadProxyForSubjects,
   UnfencedWebAuthorityWriterError,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -540,5 +542,81 @@ describe('Web lifecycle authority outbox', () => {
       })
     );
     await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
+  });
+
+  it('revokes read-proxy access for a mailbox move while authority capture is off', async () => {
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    const user = await insertTestUser();
+    await db
+      .update(kilocode_users)
+      .set({ can_use_internal_read_proxy: true })
+      .where(eq(kilocode_users.id, user.id));
+    try {
+      await withWebAuthorityWriter(tx =>
+        enqueueUserAuthority(tx, user.id, primaryEmailAuthorityEvent('moved@example.test', actor))
+      );
+      const [row] = await db
+        .select({ generation: kilocode_users.internal_read_proxy_generation })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(row?.generation).toBe(user.internal_read_proxy_generation + 1);
+      await expect(db.select().from(uts_web_authority_outbox)).resolves.toEqual([]);
+    } finally {
+      await db
+        .delete(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, user.id));
+    }
+  });
+
+  it('requires the writer fence for copy-mode writers while holds may prepare', async () => {
+    delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
+    process.env.UTS_WEB_ACCOUNT_COPY = 'on';
+    process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+    try {
+      const user = await insertTestUser();
+      await expect(
+        db.transaction(tx =>
+          enqueueUserAuthority(tx, user.id, {
+            kind: 'revoke',
+            body: { actor, reason: 'access_block' },
+          })
+        )
+      ).rejects.toThrow(UnfencedWebAuthorityWriterError);
+    } finally {
+      delete process.env.UTS_WEB_AUTHORITY_HOLD;
+    }
+  });
+
+  it('does not skip an unconditional read-proxy revocation after a conditional no-op in the same transaction', async () => {
+    const user = await insertTestUser();
+    try {
+      const outcome = await db.transaction(async tx => {
+        const skipped = await revokeInternalReadProxyForSubjects(
+          tx,
+          [user.id],
+          'permission_revoked'
+        );
+        const forced = await revokeInternalReadProxyForSubjects(tx, [user.id], 'admin_demoted', {
+          unconditional: true,
+        });
+        const dedupedAfterBump = await revokeInternalReadProxyForSubjects(
+          tx,
+          [user.id],
+          'permission_revoked'
+        );
+        return { skipped, forced, dedupedAfterBump };
+      });
+      expect(outcome.skipped).toEqual([]);
+      expect(outcome.forced).toHaveLength(1);
+      expect(outcome.forced[0]).toMatchObject({
+        userId: user.id,
+        generation: user.internal_read_proxy_generation + 1,
+      });
+      expect(outcome.dedupedAfterBump).toEqual([]);
+    } finally {
+      await db
+        .delete(internal_read_proxy_revocations)
+        .where(eq(internal_read_proxy_revocations.user_id, user.id));
+    }
   });
 });

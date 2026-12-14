@@ -69,9 +69,7 @@ const identityTokenDigest = (idToken: string) => createHash('sha256').update(idT
  * Install a transaction mock that records every command it stages and answers
  * `exec` with the supplied results.
  */
-function mockAcceptanceTransaction(
-  exec: () => Promise<[string | null, string | null]>
-): RedisSetCommand[] {
+function mockAcceptanceTransaction(exec: () => Promise<Array<string | null>>): RedisSetCommand[] {
   const commands: RedisSetCommand[] = [];
   const chain = {
     set: (key: string, value: string, options: { nx: boolean; ex: number }) => {
@@ -196,8 +194,8 @@ describe('verifyNativeAppleIdToken', () => {
     const result = await verifyNativeAppleIdToken('a-token', rawNonce);
     expect(result).toEqual({ sub: 'apple-sub-1', email: 'user@example.com' });
     expect(commands).toEqual([
-      [`auth:apple-signin-nonce:${expectedDigest}`, '1', { nx: true, ex: 600 }],
-      [`auth:apple-signin-token:${identityTokenDigest('a-token')}`, '1', { nx: true, ex: 600 }],
+      [`auth:apple-signin-nonce:${expectedDigest}`, '1', { nx: true, ex: 900 }],
+      [`auth:apple-signin-token:${identityTokenDigest('a-token')}`, '1', { nx: true, ex: 900 }],
     ]);
   });
 
@@ -293,12 +291,13 @@ describe('verifyNativeAppleIdToken', () => {
     await verifyNativeAppleIdToken('a-token', rawNonce);
     const options = commands[0][2];
     expect(options.nx).toBe(true);
-    expect(options.ex).toBeLessThanOrEqual(300);
-    expect(options.ex).toBeGreaterThan(290);
+    // The record outlives the token by the 300-second acceptance skew.
+    expect(options.ex).toBeLessThanOrEqual(600);
+    expect(options.ex).toBeGreaterThan(590);
     expect(commands[1][2].ex).toBe(options.ex);
   });
 
-  it('caps the record TTL at ten minutes for a long-lived token', async () => {
+  it('caps the record TTL at ten minutes plus skew for a long-lived token', async () => {
     const rawNonce = 'ttl-cap-nonce';
     const expectedDigest = createHash('sha256').update(rawNonce).digest('hex');
     mockVerifyAppleJwtWithJwks.mockResolvedValue(
@@ -313,8 +312,8 @@ describe('verifyNativeAppleIdToken', () => {
 
     const commands = mockAcceptanceTransaction(async () => ['OK', 'OK']);
     await verifyNativeAppleIdToken('a-token', rawNonce);
-    expect(commands[0][2]).toEqual({ nx: true, ex: 600 });
-    expect(commands[1][2]).toEqual({ nx: true, ex: 600 });
+    expect(commands[0][2]).toEqual({ nx: true, ex: 900 });
+    expect(commands[1][2]).toEqual({ nx: true, ex: 900 });
   });
 
   it('uses the ten-minute cap when the token carries no exp claim', async () => {
@@ -331,8 +330,48 @@ describe('verifyNativeAppleIdToken', () => {
 
     const commands = mockAcceptanceTransaction(async () => ['OK', 'OK']);
     await verifyNativeAppleIdToken('a-token', rawNonce);
-    expect(commands[0][2]).toEqual({ nx: true, ex: 600 });
-    expect(commands[1][2]).toEqual({ nx: true, ex: 600 });
+    expect(commands[0][2]).toEqual({ nx: true, ex: 900 });
+    expect(commands[1][2]).toEqual({ nx: true, ex: 900 });
+  });
+
+  it('keys the token record on the signing input so a re-encoded signature cannot replay', async () => {
+    const rawNonce = 'signing-input-nonce';
+    const expectedDigest = createHash('sha256').update(rawNonce).digest('hex');
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        sub: 'apple-sub-1',
+        email: 'user@example.com',
+        email_verified: true,
+        nonce: expectedDigest,
+        exp: Math.floor(Date.now() / 1000) + 300,
+      })
+    );
+    const commands = mockAcceptanceTransaction(async () => ['OK', 'OK', 'OK']);
+
+    await verifyNativeAppleIdToken('header.payload.signature-a', rawNonce);
+
+    const keys = commands.map(command => command[0]);
+    expect(keys).toContain(`auth:apple-signin-token:${identityTokenDigest('header.payload')}`);
+    expect(keys).toContain(
+      `auth:apple-signin-token:${identityTokenDigest('header.payload.signature-a')}`
+    );
+  });
+
+  it('refuses a token whose lifetime outruns the single-use record bound', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        sub: 'apple-sub-1',
+        email: 'user@example.com',
+        email_verified: true,
+        iat: now,
+        exp: now + 86_400,
+      })
+    );
+
+    await expect(verifyNativeAppleIdToken('a-token', 'any-nonce')).rejects.toThrow(
+      'Apple ID token lifetime exceeds the accepted bound'
+    );
   });
 
   it('requires the nonce field after the transition closes', async () => {
@@ -342,6 +381,22 @@ describe('verifyNativeAppleIdToken', () => {
 
     await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
     expect(mockCaptureMessage).not.toHaveBeenCalled();
+  });
+
+  it('refuses a nonce-bearing assertion presented without the nonce even during the transition', async () => {
+    process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        sub: 'apple-sub-1',
+        email: 'user@example.com',
+        email_verified: true,
+        nonce: 'digest-the-client-never-sent',
+      })
+    );
+
+    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(NativeIdTokenError);
+    expect(mockCaptureMessage).not.toHaveBeenCalled();
+    expect(redisClient.set).not.toHaveBeenCalled();
   });
 
   it('allows requests before the transition closes', async () => {
@@ -520,7 +575,7 @@ describe('verifyNativeAppleIdToken', () => {
     expect(redisClient.set).toHaveBeenCalledWith(
       `auth:apple-signin-token:${identityTokenDigest('a-token')}`,
       '1',
-      { nx: true, ex: 600 }
+      { nx: true, ex: 900 }
     );
   });
 
@@ -538,8 +593,8 @@ describe('verifyNativeAppleIdToken', () => {
     await verifyNativeAppleIdToken('a-token');
     const options = jest.mocked(redisClient.set).mock.calls[0][2] as { nx: boolean; ex: number };
     expect(options.nx).toBe(true);
-    expect(options.ex).toBeLessThanOrEqual(300);
-    expect(options.ex).toBeGreaterThan(290);
+    expect(options.ex).toBeLessThanOrEqual(600);
+    expect(options.ex).toBeGreaterThan(590);
   });
 
   it('refuses a second acceptance of the same identity token', async () => {
@@ -590,9 +645,9 @@ describe('verifyNativeAppleIdToken', () => {
     await verifyNativeAppleIdToken('a-token', rawNonce);
 
     process.env.NATIVE_APPLE_NONCE_REQUIRED_SINCE = new Date(Date.now() + 60_000).toISOString();
-    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow(
-      'Apple ID token already used'
-    );
+    // Every nonce-bearing Apple assertion now requires the caller's raw nonce even before the
+    // rollout deadline, so replaying it without a nonce fails closed immediately.
+    await expect(verifyNativeAppleIdToken('a-token')).rejects.toThrow('Apple nonce missing');
   });
 });
 
@@ -712,8 +767,8 @@ describe('verifyNativeGoogleIdToken', () => {
     );
     expect(value).toBe('1');
     expect(options.nx).toBe(true);
-    expect(options.ex).toBeGreaterThan(290);
-    expect(options.ex).toBeLessThanOrEqual(300);
+    expect(options.ex).toBeGreaterThan(590);
+    expect(options.ex).toBeLessThanOrEqual(600);
   });
 
   it('refuses a token that was already spent', async () => {
@@ -763,7 +818,7 @@ describe('verifyNativeGoogleIdToken', () => {
     await verifyNativeGoogleIdToken('g-token');
 
     const options = jest.mocked(redisClient.set).mock.calls[0][2] as { ex: number };
-    expect(options.ex).toBe(3600);
+    expect(options.ex).toBe(3900);
   });
 
   it('uses the lifetime cap when the token carries no exp claim', async () => {
@@ -778,7 +833,7 @@ describe('verifyNativeGoogleIdToken', () => {
     await verifyNativeGoogleIdToken('g-token');
 
     const options = jest.mocked(redisClient.set).mock.calls[0][2] as { ex: number };
-    expect(options.ex).toBe(3600);
+    expect(options.ex).toBe(3900);
   });
 
   it('refuses the sign-in when the single-use record cannot be written', async () => {

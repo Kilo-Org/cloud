@@ -59,25 +59,25 @@ export async function GET(request: NextRequest): Promise<NextResponse<GdprRemova
 export const POST = auditedAdminRoute(
   { kind: 'declarative', action: 'user.gdpr_removal.enqueue' },
   async (request: NextRequest): Promise<NextResponse<GdprRemovalPostResponse>> => {
-    const { user: admin, authFailedResponse } = await getUserFromAuth({ adminOnly: true });
+    // One body read per request, shared by the proof binding and the handler, so the proof
+    // names the account this request deletes and no other.
+    let bodyRead: Promise<TargetUserRead> | null = null;
+    const readTarget = () => (bodyRead ??= readTargetUserId(request));
+    const { user: admin, authFailedResponse } = await getUserFromAuth({
+      adminOnly: true,
+      requestTarget: async () => {
+        const target = await readTarget();
+        return { kind: 'user', id: target.ok ? target.userId : null };
+      },
+    });
     if (authFailedResponse) return authFailedResponse;
     setAdminAuditActor(admin);
 
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
+    const target = await readTarget();
+    if (!target.ok) {
       return NextResponse.json({ error: 'Invalid JSON in request body' }, { status: 400 });
     }
-
-    const userId =
-      typeof body === 'object' &&
-      body !== null &&
-      'userId' in body &&
-      typeof body.userId === 'string'
-        ? body.userId
-        : undefined;
-
+    const { userId } = target;
     if (!userId) {
       return NextResponse.json({ error: 'User ID is required' }, { status: 400 });
     }
@@ -122,6 +122,26 @@ export const POST = auditedAdminRoute(
     }
   }
 );
+
+type TargetUserRead = { ok: false } | { ok: true; userId: string | null };
+
+async function readTargetUserId(request: NextRequest): Promise<TargetUserRead> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return { ok: false };
+  }
+  const userId =
+    typeof body === 'object' &&
+    body !== null &&
+    'userId' in body &&
+    typeof body.userId === 'string' &&
+    body.userId !== ''
+      ? body.userId
+      : null;
+  return { ok: true, userId };
+}
 
 function enqueueFailureMessage(code: DeletionRefusalCode): string {
   if (

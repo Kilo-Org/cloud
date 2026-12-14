@@ -7,8 +7,9 @@ import {
   organization_memberships,
   user_activity_tokens,
   user_notification_preferences,
+  user_push_tokens,
 } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { cors } from 'hono/cors';
@@ -78,32 +79,26 @@ import {
   type GuardRoute,
 } from './secrets';
 
-import type { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
+import type { NotificationChannelDO } from './dos/NotificationChannelDO';
 
 export { NotificationChannelDO, NotificationChannelSqlDO } from './dos/NotificationChannelDO';
 
 /**
- * The channel namespace a request routes to. Stage 1 keeps every call on the KV
- * class (`NOTIFICATION_CHANNEL_BACKEND` unset or `legacy`): a gradual rollout
- * leaves old isolates serving that name, and they do not implement the SQLite
- * class. Stage 2 flips the var to `sqlite`; both classes are bound in both
- * stages, so the flip is one variable change.
+ * The channel namespace a request routes to. Stage 3a binds
+ * `NOTIFICATION_CHANNEL_DO` to the SQLite class, so every call lands on it with
+ * no rollout variable. `NOTIFICATION_CHANNEL_SQL_DO` stays bound as a zero-cost
+ * alias until Stage 3b, so a Stage 2 isolate waking during the deferred cutover
+ * window still resolves its SQLite forwarding destination.
  */
 type ChannelRouteEnv = {
-  NOTIFICATION_CHANNEL_BACKEND?: string;
   NOTIFICATION_CHANNEL_DO: DurableObjectNamespace<NotificationChannelDO>;
-  NOTIFICATION_CHANNEL_SQL_DO?: DurableObjectNamespace<NotificationChannelSqlDO>;
 };
 
 function getNotificationChannelStub(
   env: ChannelRouteEnv,
   userId: string
 ): DurableObjectStub<NotificationChannelDO> {
-  const namespace: DurableObjectNamespace<NotificationChannelDO> =
-    env.NOTIFICATION_CHANNEL_BACKEND === 'sqlite' && env.NOTIFICATION_CHANNEL_SQL_DO !== undefined
-      ? env.NOTIFICATION_CHANNEL_SQL_DO
-      : env.NOTIFICATION_CHANNEL_DO;
-  return namespace.get(namespace.idFromName(userId));
+  return env.NOTIFICATION_CHANNEL_DO.get(env.NOTIFICATION_CHANNEL_DO.idFromName(userId));
 }
 
 const ALLOWED_ORIGINS = ['https://kilo.ai', 'https://app.kilo.ai', 'http://localhost:3000'];
@@ -512,16 +507,67 @@ export class NotificationsService extends WorkerEntrypoint<Env> {
       if (followed.length === 0) return;
     }
     // Read ownership too: an absent row is personal, but a foreign row is not authorized.
-    const rows = await withDiagnosticStage('session_ownership_lookup', () =>
-      db
-        .select({
-          sessionId: cli_sessions_v2.session_id,
-          userId: cli_sessions_v2.kilo_user_id,
-          organizationId: cli_sessions_v2.organization_id,
-        })
-        .from(cli_sessions_v2)
-        .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
-    );
+    // In parallel, check for any glanceable destination row: a refresh with
+    // none can neither deliver nor clean up a superseded row, so building a
+    // snapshot (an STS mint plus the web route) and waking the DO is wasted.
+    // The activity check is a user-wide superset of every destination query in
+    // `glanceable-delivery-deps.ts`: all glanceable kinds, with no
+    // superseded/retired/grant-expiry/org filter, because superseded
+    // `ios_activity` rows still receive their `end`, expired session rows are
+    // deleted by the pass, and revoked widget grants are retired by it. The
+    // push check mirrors the Expo reads exactly: iOS rows always wake, Android
+    // rows only with an app version. Both use the `user_id` indexes and share
+    // the ownership stage's diagnostic label.
+    const [rows, activityDestination, pushDestination] = await Promise.all([
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({
+            sessionId: cli_sessions_v2.session_id,
+            userId: cli_sessions_v2.kilo_user_id,
+            organizationId: cli_sessions_v2.organization_id,
+          })
+          .from(cli_sessions_v2)
+          .where(inArray(cli_sessions_v2.session_id, cliSessionIds))
+      ),
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({ id: user_activity_tokens.id })
+          .from(user_activity_tokens)
+          .where(
+            and(
+              eq(user_activity_tokens.user_id, userId),
+              inArray(user_activity_tokens.kind, [
+                'ios_activity',
+                'ios_push_to_start',
+                'ios_session_activity',
+                'ios_widget',
+                'android_ongoing',
+                'android_session_ongoing',
+              ])
+            )
+          )
+          .limit(1)
+      ),
+      withDiagnosticStage('session_ownership_lookup', () =>
+        db
+          .select({ id: user_push_tokens.id })
+          .from(user_push_tokens)
+          .where(
+            and(
+              eq(user_push_tokens.user_id, userId),
+              or(
+                eq(user_push_tokens.platform, 'ios'),
+                and(
+                  eq(user_push_tokens.platform, 'android'),
+                  isNotNull(user_push_tokens.app_version)
+                )
+              )
+            )
+          )
+          .limit(1)
+      ),
+    ]);
+    if (activityDestination.length === 0 && pushDestination.length === 0) return;
     const byId = new Map(rows.map(row => [row.sessionId, row]));
     const scopesOf = (sessionIds: readonly string[]): Set<string | null> => {
       const scopes = new Set<string | null>();

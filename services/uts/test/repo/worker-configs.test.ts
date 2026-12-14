@@ -8,7 +8,6 @@ import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KWF_BOT_POLICIES,
   UTS_MINT_DEPLOYMENTS,
   type UtsEnvironment,
   utsScopeEntry,
@@ -549,7 +548,12 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        observability: { enabled: true, traces: { enabled: true }, redact_query_string: true },
+        observability: {
+          enabled: true,
+          logs: { enabled: true, invocation_logs: true, destinations: ['axiom-uts-logs'] },
+          traces: { enabled: true },
+          redact_query_string: true,
+        },
       }))
     );
     expect(problems).toEqual([expect.stringContaining('traces.enabled resolves to true')]);
@@ -559,7 +563,11 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        observability: { enabled: true, traces: { enabled: false } },
+        observability: {
+          enabled: true,
+          logs: { enabled: true, invocation_logs: true, destinations: ['axiom-uts-logs'] },
+          traces: { enabled: false },
+        },
       }))
     );
     expect(problems).toEqual([
@@ -567,6 +575,38 @@ describe('the UTS configs themselves', () => {
     ]);
   });
 
+  it('fail a mint block that enables or omits logpush, which exports unredacted callback query strings', () => {
+    expect(utsConfigProblems(mintWith(raw => ({ ...raw, logpush: true })))).toEqual([
+      `${MINT_CONFIG} (top level): logpush resolves to true; it must be false`,
+    ]);
+    expect(
+      utsConfigProblems(
+        mintWith(raw => {
+          const copy = { ...raw };
+          delete copy.logpush;
+          return copy;
+        })
+      )
+    ).toEqual([`${MINT_CONFIG} (top level): logpush resolves to undefined; it must be false`]);
+  });
+
+  it('pin the mint Worker production OTel log destination to axiom-uts-logs', () => {
+    expect(
+      utsConfigProblems(
+        mintWith(raw => ({
+          ...raw,
+          observability: {
+            enabled: true,
+            logs: { enabled: true, invocation_logs: true, destinations: ['other-dest'] },
+            traces: { enabled: false },
+            redact_query_string: true,
+          },
+        }))
+      )
+    ).toEqual([
+      `${MINT_CONFIG} (top level): observability.logs.destinations resolves to ["other-dest"]; expected ["axiom-uts-logs"]`,
+    ]);
+  });
   it('fail a deployed mint block without the eu jurisdiction or the Frankfurt placement', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
@@ -889,7 +929,7 @@ describe('the UTS configs themselves', () => {
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
     const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
-    expect(production.policies).toHaveLength(2 + ciBotWorkloads.length + KWF_BOT_POLICIES.length);
+    expect(production.policies).toHaveLength(5 + ciBotWorkloads.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
         {
@@ -911,19 +951,19 @@ describe('the UTS configs themselves', () => {
           scopes: ['kilo-gateway:inference', 'kilo-api:bouncer-watch-catalog.read'],
           lifetimeSeconds: 600,
         },
+        ...['kwf-scanner', 'kwf-fixer', 'kwf-publisher'].map(workload => ({
+          workload,
+          account: `bot-internal-${workload}`,
+          org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+          scopes: ['kilo-gateway:inference'],
+          lifetimeSeconds: 900,
+        })),
         ...ciBotWorkloads.map(workload => ({
           workload,
           account: GATEWAY_CI_BOTS[workload].accountId,
           org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
           scopes: ['kilo-gateway:inference'],
           lifetimeSeconds: GATEWAY_CI_BOTS[workload].lifetimeSeconds,
-        })),
-        ...KWF_BOT_POLICIES.map(policy => ({
-          workload: policy.workload,
-          account: policy.account,
-          org: policy.org,
-          scopes: [...policy.scopes],
-          lifetimeSeconds: policy.lifetimeSeconds,
         })),
       ])
     );

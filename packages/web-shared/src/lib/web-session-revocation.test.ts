@@ -1,8 +1,11 @@
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cleanupExpiredWebSessionRevocations,
   hasWebSessionSignOutAttempt,
   isWebSessionCurrent,
+  isWebSessionRevoked,
   readWebSessionPepper,
+  revokeWebSessionById,
   revokeWebSessions,
 } from '@kilocode/web-shared/lib/web-session-revocation';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
@@ -12,6 +15,7 @@ import {
   passkey_credentials,
   session_step_up_proofs,
   uts_web_authority_versions,
+  web_session_revoked_sessions,
   web_session_signout_attempts,
 } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
@@ -22,7 +26,82 @@ describe('web session revocation', () => {
     await db
       .delete(web_session_signout_attempts)
       .where(sql`${web_session_signout_attempts.kilo_user_id} LIKE 'test-user-%'`);
+    await db
+      .delete(web_session_revoked_sessions)
+      .where(sql`${web_session_revoked_sessions.kilo_user_id} LIKE 'test-user-%'`);
     await db.delete(kilocode_users).where(sql`${kilocode_users.id} LIKE 'test-user-%'`);
+  });
+
+  it('revokes one session by id without rotating the pepper or touching other sessions', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'kept-pepper' });
+    const expiresAt = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+    await expect(isWebSessionRevoked('local-session-a')).resolves.toBe(false);
+    await revokeWebSessionById(user.id, 'local-session-a', expiresAt);
+    // Idempotent: a retry revoking the same session keeps one row.
+    await revokeWebSessionById(user.id, 'local-session-a', expiresAt);
+
+    await expect(isWebSessionRevoked('local-session-a')).resolves.toBe(true);
+    await expect(isWebSessionRevoked('local-session-b')).resolves.toBe(false);
+    expect(await readWebSessionPepper(user.id)).toBe('kept-pepper');
+    const rows = await db
+      .select()
+      .from(web_session_revoked_sessions)
+      .where(eq(web_session_revoked_sessions.kilo_user_id, user.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.session_id_hash).toBe(hashWebSessionId('local-session-a'));
+  });
+
+  it('re-revoking only extends the expiry and holds the account-row lock in its transaction', async () => {
+    const user = await insertTestUser();
+    const earlier = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const later = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000);
+
+    await db.transaction(async tx => {
+      await revokeWebSessionById(user.id, 'extendable-session', earlier, tx);
+      // The account row stays locked for the caller's transaction, the same
+      // lock anonymization takes, so erasure cannot interleave before commit.
+      await expect(
+        db.execute(sql`SELECT id FROM kilocode_users WHERE id = ${user.id} FOR UPDATE NOWAIT`)
+      ).rejects.toThrow();
+    });
+
+    await revokeWebSessionById(user.id, 'extendable-session', later);
+    await revokeWebSessionById(user.id, 'extendable-session', earlier);
+
+    const rows = await db
+      .select()
+      .from(web_session_revoked_sessions)
+      .where(eq(web_session_revoked_sessions.kilo_user_id, user.id));
+    expect(rows).toHaveLength(1);
+    expect(new Date(rows[0]!.expires_at).getTime()).toBe(later.getTime());
+  });
+
+  it('records no revocation for a soft-deleted account', async () => {
+    const user = await insertTestUser({
+      blocked_reason: createSoftDeletedBlockedReason(),
+    });
+
+    await revokeWebSessionById(
+      user.id,
+      'erased-session',
+      new Date(Date.now() + 24 * 60 * 60 * 1000)
+    );
+
+    await expect(isWebSessionRevoked('erased-session')).resolves.toBe(false);
+  });
+
+  it('an expired revocation row refuses nothing and is cleaned up', async () => {
+    const user = await insertTestUser();
+    await revokeWebSessionById(user.id, 'expired-session', new Date(Date.now() - 1000));
+
+    await expect(isWebSessionRevoked('expired-session')).resolves.toBe(false);
+    await expect(cleanupExpiredWebSessionRevocations()).resolves.toBeGreaterThanOrEqual(1);
+    const rows = await db
+      .select()
+      .from(web_session_revoked_sessions)
+      .where(eq(web_session_revoked_sessions.kilo_user_id, user.id));
+    expect(rows).toEqual([]);
   });
 
   async function insertProof(userId: string) {

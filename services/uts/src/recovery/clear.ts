@@ -4,9 +4,10 @@ import {
   ClearCredentialRecoveryRequestSchema,
   UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_SCOPE,
-  UTS_RECOVERY_STAFF_TOKEN_HEADER,
+  UTS_STAFF_AUTHORIZATION_HEADER,
 } from '@kilocode/uts-contracts';
 import { staffFailure, type StaffCheck } from '../operator/staff';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -23,6 +24,12 @@ import type { ClearCredentialRecoveryOutcome } from './store';
  *   browser session after the Web guard's target-bound passkey step-up, which proves a named staff
  *   account approved. The route checks the account against the staff list and re-reads that
  *   session: live, active, and unrevoked, but not a second passkey ceremony.
+ *
+ * A staff token can also carry a signed `decision_binding` for one exact clear (`recovery_clear`,
+ * its subject and its operation id). A token that carries one clears only that exact request: any
+ * other action, subject or operation id refuses 403 before any write. A token with no binding
+ * still clears while the Web confirmation UI migrates (dual-accept), but the route logs
+ * `uts.recovery_clear.unbound_staff_token` for every such call so the migration stays visible.
  *
  * The identity store writes the receipt, the audit row, the account's `unblocked_account` feed
  * entry and the account update in one transaction; the feed then publishes the entry. A store that
@@ -61,6 +68,10 @@ function logFailure(event: string, fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ event, ...fields }));
 }
 
+function logWarning(event: string, fields: Record<string, unknown>): void {
+  console.warn(JSON.stringify({ event, ...fields }));
+}
+
 export async function handleClearCredentialRecovery(
   request: Request,
   deps: ClearRecoveryDeps
@@ -68,16 +79,37 @@ export async function handleClearCredentialRecovery(
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
+  // The body is read, bounded and under a deadline, before either credential is checked: nothing
+  // the caller controls then waits between the staff check and the clear it admits.
+  const raw = await readBoundedJson(request, 1024);
   const caller = await deps.callers(request.headers.get('Authorization'), UTS_RECOVERY_CLEAR_SCOPE);
   if (caller.status !== 'verified') return callerFailure(caller);
-  const staff = await deps.staff(request.headers.get(UTS_RECOVERY_STAFF_TOKEN_HEADER));
+  const staff = await deps.staff(request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER));
   if (staff.status !== 'ok') return staffFailure(staff);
 
-  const body = ClearCredentialRecoveryRequestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
+  const body = ClearCredentialRecoveryRequestSchema.safeParse(raw);
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const { subject, source_version: sourceVersion, operation_id: operationId } = body.data;
+  // A bound staff token clears only the exact request its approval named; refuse before any
+  // write. An unbound token proceeds (dual-accept) and leaves the warning that tracks the
+  // remaining unbound callers.
+  const binding = staff.decisionBinding;
+  if (
+    binding !== undefined &&
+    (binding.action !== 'recovery_clear' ||
+      binding.subject !== subject ||
+      binding.operation_id !== operationId)
+  ) {
+    logFailure('uts.recovery.clear.decision_binding_mismatch', { operationId, subject });
+    return jsonResponse({ error: 'decision_binding_mismatch' }, 403);
+  }
+  if (binding === undefined) {
+    logWarning('uts.recovery_clear.unbound_staff_token', {
+      operationId,
+      subject,
+      staffSessionId: staff.sessionId,
+    });
+  }
   if (deps.record === null) {
     logFailure('uts.recovery.clear.store_unavailable', { workload: caller.workload });
     return retryLater(5);

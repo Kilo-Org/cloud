@@ -1,9 +1,3 @@
-import { timingSafeEqual } from '@kilocode/encryption';
-import {
-  INTERNAL_CALLER_HEADER,
-  callerLabel,
-  observeInternalAuth,
-} from '@kilocode/worker-utils/internal-auth-observation';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -13,7 +7,7 @@ import {
   type BillingCorrelationContext,
 } from '@kilocode/worker-utils/kiloclaw-billing-observability';
 
-import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
 import { send as sendEmail } from '@kilocode/web-shared/lib/email';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import { ensureAutoIntroSchedule } from '@/lib/kiloclaw/stripe-handlers';
@@ -396,25 +390,25 @@ function getActionLogFields(body: z.infer<typeof BodySchema>): {
 
 export async function POST(request: NextRequest) {
   const correlation = readBillingCorrelationHeaders(request.headers) ?? undefined;
-  const secret = request.headers.get('x-internal-api-key');
-  const expected = secret ? await readInternalApiSecret() : '';
-  if (!expected || !secret || !timingSafeEqual(secret, expected)) {
+  // Dual-accept (expand phase): a scoped STS token from `kiloclaw-billing`
+  // (`web:kiloclaw.billing-side-effects.write`, wrong workload 403, bad token 401, verifier
+  // unavailable 503) or the legacy shared secret. `authorizeInternalRouteRequest` logs
+  // `observeInternalAuth` on both arms.
+  const admitted = await authorizeInternalRouteRequest(
+    request,
+    'kiloclaw_billing_side_effects',
+    'kiloclaw_billing_side_effects'
+  );
+  if (admitted instanceof NextResponse) {
     logBillingSideEffect('error', 'Rejected billing side effect request', {
       ...correlation,
       event: 'request_rejected',
       outcome: 'failed',
-      statusCode: 401,
+      statusCode: admitted.status,
       error: 'Unauthorized',
     });
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    return admitted;
   }
-
-  observeInternalAuth(
-    'web',
-    'kiloclaw_billing_side_effects',
-    'legacy_shared_secret',
-    callerLabel(request.headers.get(INTERNAL_CALLER_HEADER))
-  );
 
   const rawBody: unknown = await request.json().catch(() => null);
   const parsed = BodySchema.safeParse(rawBody);

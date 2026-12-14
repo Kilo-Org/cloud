@@ -12,11 +12,12 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { IdentityStoreError, type WaitUntil, withIdentityStore } from '../db/client';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
+  admitServiceCaller,
+  refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import {
@@ -25,6 +26,9 @@ import {
   accountCanaryRefused,
   logAccountCanaryRefused,
 } from './canary';
+
+/** An account check names one subject or one email: no caller needs more. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 /**
  * `POST /internal/accounts/check`, scope `uts:accounts.read`: whether UTS holds an account with
@@ -52,23 +56,10 @@ export function replicaAccountCheck(
   connectionString: string,
   context: WaitUntil
 ): AccountCheckRead {
-  return appUserId =>
-    withIdentityStore(connectionString, context, async store => {
-      const row = await store.maybeOne(
-        { text: ACCOUNT_EXISTS_STATEMENT, values: [appUserId] },
-        ExistsRowSchema
-      );
-      if (row === null) throw new Error('the account check returned no row');
-      return row.exists;
-    });
+  return appUserId => readExists(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
 }
 
-function readPrimaryBoolean(
-  connectionString: string,
-  context: WaitUntil,
-  text: string,
-  values: string[]
-) {
+function readExists(connectionString: string, context: WaitUntil, text: string, values: string[]) {
   return withIdentityStore(connectionString, context, async store => {
     const row = await store.maybeOne({ text, values }, ExistsRowSchema);
     if (row === null) throw new Error('the account check returned no row');
@@ -81,7 +72,7 @@ export function primaryAccountEmailCheck(
   context: WaitUntil
 ): AccountCheckRead {
   return email =>
-    readPrimaryBoolean(
+    readExists(
       connectionString,
       context,
       `SELECT EXISTS (SELECT 1 FROM uts.accounts
@@ -97,7 +88,7 @@ export function primaryMailboxReservationCheck(
   context: WaitUntil
 ): MailboxReservationRead {
   return (subject, email) =>
-    readPrimaryBoolean(
+    readExists(
       connectionString,
       context,
       `SELECT EXISTS (
@@ -123,6 +114,15 @@ function unavailable(retryAfterSeconds: number): Response {
   });
 }
 
+/** Whether `pathname` names one of this module's three check routes. */
+export function isAccountCheckPath(pathname: string): boolean {
+  return (
+    pathname === UTS_ACCOUNT_CHECK_PATH ||
+    pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH ||
+    pathname === UTS_ACCOUNT_EMAIL_RESERVED_PATH
+  );
+}
+
 /** Answers `POST /internal/accounts/check`, or null when `pathname` is another route. */
 export async function handleAccountCheckRequest(
   request: Request,
@@ -131,31 +131,24 @@ export async function handleAccountCheckRequest(
 ): Promise<Response | null> {
   const byEmail = pathname === UTS_ACCOUNT_EMAIL_EXISTS_PATH;
   const reservation = pathname === UTS_ACCOUNT_EMAIL_RESERVED_PATH;
-  if (!byEmail && !reservation && pathname !== UTS_ACCOUNT_CHECK_PATH) return null;
+  if (!isAccountCheckPath(pathname)) return null;
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await deps.serviceTokens(
-    request.headers.get('Authorization'),
-    UTS_ACCOUNT_CHECK_SCOPE
+  const caller = await admitServiceCaller(
+    request,
+    deps.serviceTokens,
+    UTS_ACCOUNT_CHECK_SCOPE,
+    workload => UTS_INTERNAL_WORKLOADS.some(allowed => allowed === workload),
+    (scope, workload) =>
+      refuseServiceWorkload(scope, workload, 'uts.account_check.workload_refused')
   );
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, UTS_ACCOUNT_CHECK_SCOPE);
-  }
-  if (
-    check.status !== 'verified' ||
-    !UTS_INTERNAL_WORKLOADS.some(workload => workload === check.workload)
-  ) {
-    console.warn(
-      JSON.stringify({ event: 'uts.account_check.workload_refused', workload: check.workload })
-    );
-    return callerFailure(check);
-  }
+  if (caller instanceof Response) return caller;
   if (reservation) {
     const readReservation = deps.emailReserved;
     if (!readReservation) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     const parsed = AccountEmailReservedRequestSchema.safeParse(
-      await request.json().catch(() => undefined)
+      await readBoundedJson(request, MAX_BODY_BYTES)
     );
     if (!parsed.success) return jsonResponse({ error: 'invalid_request' }, 400);
     const { app_user_id: subject, email } = parsed.data;
@@ -163,7 +156,7 @@ export async function handleAccountCheckRequest(
   }
   const read = byEmail ? deps.emailExists : deps.check;
   if (!read) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  const body: unknown = await request.json().catch(() => undefined);
+  const body = await readBoundedJson(request, MAX_BODY_BYTES);
   let key: string;
   if (byEmail) {
     const parsed = AccountEmailExistsRequestSchema.safeParse(body);

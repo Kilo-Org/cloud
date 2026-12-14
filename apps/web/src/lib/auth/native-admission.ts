@@ -3,9 +3,13 @@ import { randomBytes } from 'node:crypto';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { native_admission_challenges, native_attested_keys } from '@kilocode/db/schema';
-import { eq, and, lt, isNull, gt } from 'drizzle-orm';
-import type { NextRequest } from 'next/server';
+import {
+  native_admission_challenges,
+  native_attested_keys,
+  play_integrity_decode_budget,
+} from '@kilocode/db/schema';
+import { eq, and, lt, isNull, gt, inArray, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import {
   appAttestClientDataHash,
   verifyAppleAttestation,
@@ -82,7 +86,7 @@ const CHALLENGE_RATE_LIMIT_ID = 'native-admission-challenge';
  * evaluated through one throttled reporter.
  */
 export async function issueAdmissionChallenge(
-  request: NextRequest,
+  request: Request,
   ipAddress: string
 ): Promise<{ challenge: string; expiresIn: number }> {
   const limit = await checkFirewallRateLimit(CHALLENGE_RATE_LIMIT_ID, {
@@ -138,18 +142,71 @@ export type AdmissionMissingReason =
   | 'platform_invalid'
   | 'kind_invalid'
   | 'challenge_missing'
+  | 'challenge_invalid'
   | 'payload_missing'
   | 'payload_oversized'
-  | 'key_id_missing';
+  | 'payload_invalid'
+  | 'key_id_missing'
+  | 'key_id_invalid';
+
+/** Server challenges are 32 random bytes in base64url; the bound leaves headroom. */
+const MAX_ADMISSION_CHALLENGE_CHARS = 128;
+/** Apple credential IDs are 32 bytes; both base64 alphabets stay well under this. */
+const MAX_ADMISSION_KEY_ID_CHARS = 256;
+const ADMISSION_CHALLENGE_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
+const ADMISSION_KEY_ID_PATTERN = /^[A-Za-z0-9+/=_-]{1,256}$/;
+/** A compact JWE has five base64url segments; a real verdict is far longer than this floor. */
+const PLAY_INTEGRITY_PAYLOAD_PATTERN = /^(?:[A-Za-z0-9_-]+\.){4}[A-Za-z0-9_-]+$/;
+const MIN_PLAY_INTEGRITY_PAYLOAD_CHARS = 100;
 
 export type AdmissionClassification =
   | { ok: true; payload: AdmissionPayload }
   | { ok: false; reason: AdmissionMissingReason };
 
+/** Apple credential IDs are 32 bytes: 43 base64url chars unpadded, 44 standard chars padded. */
+const APPLE_KEY_ID_BYTES = 32;
+
+/**
+ * The one spelling every stored attested key id takes: unpadded base64url.
+ * Accepts either base64 alphabet, padded or not, and returns null unless the
+ * value decodes to exactly 32 bytes in a canonical spelling. Two spellings
+ * of the same 32 bytes must never again store as two rows.
+ */
+export function canonicalAttestedKeyId(keyId: string): string | null {
+  if (keyId.length === 0 || keyId.length > MAX_ADMISSION_KEY_ID_CHARS) return null;
+  if (!/^[A-Za-z0-9+/_-]+={0,2}$/.test(keyId)) return null;
+  const bytes = Buffer.from(keyId, 'base64');
+  if (bytes.length !== APPLE_KEY_ID_BYTES) return null;
+  const canonical = bytes.toString('base64url');
+  const unpadded = keyId.replace(/=+$/, '');
+  if (unpadded !== canonical && unpadded !== bytes.toString('base64').replace(/=+$/, '')) {
+    return null;
+  }
+  return canonical.length === 43 ? canonical : null;
+}
+
+/**
+ * Every stored spelling a key id may still be found under, deduplicated:
+ * canonical unpadded base64url first, then padded base64url, padded standard
+ * base64, and unpadded standard base64. Rows written before canonicalization
+ * may carry any of the four, so a lookup must ask for all of them — asking
+ * for only two would let the same key bytes settle under a second account
+ * through a spelling nobody queried.
+ */
+export function attestedKeyIdAliases(keyId: string): string[] {
+  const canonical = canonicalAttestedKeyId(keyId);
+  if (canonical === null) return [keyId];
+  const bytes = Buffer.from(canonical, 'base64url');
+  const paddedStandard = bytes.toString('base64');
+  return [
+    ...new Set([canonical, `${canonical}=`, paddedStandard, paddedStandard.replace(/=+$/, '')]),
+  ];
+}
+
 /**
  * Classify the admission payload received from the client against the wire
- * contract. This is the single shape rule `validateAdmissionPayload` and
- * `requireAdmissionPayload` apply; it additionally names the rule that failed.
+ * contract. This is the single shape rule `requireAdmissionPayload` applies;
+ * it additionally names the rule that failed.
  */
 export function classifyAdmissionPayload(raw: unknown): AdmissionClassification {
   if (raw === undefined) return { ok: false, reason: 'absent' };
@@ -178,15 +235,52 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
   if (typeof challenge !== 'string' || !challenge) {
     return { ok: false, reason: 'challenge_missing' };
   }
+  // Bounds before any indexed DB work: an out-of-contract challenge never
+  // reaches a lookup.
+  if (
+    challenge.length > MAX_ADMISSION_CHALLENGE_CHARS ||
+    !ADMISSION_CHALLENGE_PATTERN.test(challenge)
+  ) {
+    return { ok: false, reason: 'challenge_invalid' };
+  }
 
   const payload = obj['payload'];
   if (typeof payload !== 'string' || !payload) {
     return { ok: false, reason: 'payload_missing' };
   }
 
+  // An Android proof is a Play Integrity verdict: a five-segment base64url
+  // compact JWE. Anything else cannot decode, so it is refused here instead
+  // of spending a Play Integrity decode (a quota'd provider call) on it. The
+  // non-production sentinel keeps its exact spelling; the gate below still
+  // only honors it outside production.
+  if (
+    platform === 'android' &&
+    payload !== DEV_SENTINEL_PAYLOAD &&
+    (payload.length < MIN_PLAY_INTEGRITY_PAYLOAD_CHARS ||
+      !PLAY_INTEGRITY_PAYLOAD_PATTERN.test(payload))
+  ) {
+    return { ok: false, reason: 'payload_invalid' };
+  }
+
   const keyId = obj['keyId'];
   if (platform === 'ios' && (typeof keyId !== 'string' || !keyId)) {
     return { ok: false, reason: 'key_id_missing' };
+  }
+  if (
+    typeof keyId === 'string' &&
+    keyId &&
+    (keyId.length > MAX_ADMISSION_KEY_ID_CHARS || !ADMISSION_KEY_ID_PATTERN.test(keyId))
+  ) {
+    return { ok: false, reason: 'key_id_invalid' };
+  }
+  // An iOS key id must canonicalize to its one stored spelling (unpadded
+  // base64url of exactly 32 bytes); every other shape is refused here, before
+  // any lookup or insert could store a second spelling of the same key.
+  const canonicalKeyId =
+    platform === 'ios' && typeof keyId === 'string' ? canonicalAttestedKeyId(keyId) : undefined;
+  if (platform === 'ios' && canonicalKeyId === null) {
+    return { ok: false, reason: 'key_id_invalid' };
   }
 
   return {
@@ -196,18 +290,14 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
       kind,
       challenge,
       payload,
-      keyId: typeof keyId === 'string' ? keyId : undefined,
+      keyId:
+        platform === 'ios'
+          ? (canonicalKeyId ?? undefined)
+          : typeof keyId === 'string'
+            ? keyId
+            : undefined,
     },
   };
-}
-
-/**
- * Validate the shape of the admission payload received from the client.
- * Returns a sanitized AdmissionPayload on success, undefined on failure.
- */
-export function validateAdmissionPayload(raw: unknown): AdmissionPayload | undefined {
-  const result = classifyAdmissionPayload(raw);
-  return result.ok ? result.payload : undefined;
 }
 
 // ── Admission gate ─────────────────────────────────────────────────────────
@@ -219,17 +309,22 @@ export function validateAdmissionPayload(raw: unknown): AdmissionPayload | undef
  * non-production sentinel below, which no production request can reach.
  */
 export function requireAdmissionPayload(
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  onMissing?: (reason: AdmissionMissingReason) => void
 ): AdmissionPayload | undefined {
   rollAdmissionWindowIfNeeded(Date.now());
 
   const result = classifyAdmissionPayload(body['admission']);
-  // A payload longer than the contract accepts is aggregated as
-  // native_admission_oversized.
-  if (!result.ok && result.reason === 'payload_oversized') {
-    countAdmissionCondition('native_admission_oversized');
+  if (!result.ok) {
+    // A payload longer than the contract accepts is aggregated as
+    // native_admission_oversized.
+    if (result.reason === 'payload_oversized') {
+      countAdmissionCondition('native_admission_oversized');
+    }
+    onMissing?.(result.reason);
+    return undefined;
   }
-  return result.ok ? result.payload : undefined;
+  return result.payload;
 }
 
 /**
@@ -410,21 +505,140 @@ export async function verifyAdmissionAsync(
 
 type AttestedKeyExecutor = typeof db | DrizzleTransaction;
 
+type AttestedKeyRow = typeof native_attested_keys.$inferSelect;
+
 /**
- * The attested-key row for one key id on one platform, read through the
- * supplied executor so a caller inside a transaction sees its own writes.
+ * Every row stored under any spelling of one key id, resolved to a single
+ * deterministic owner row. Rows are read with `findMany` over every alias
+ * spelling because `findFirst` would silently pick an arbitrary spelling:
  *
- * Ownership is not implied: the row may belong to another account, and each
- * caller applies its own ownership predicate.
+ * - rows owned by different accounts are a cross-user collision and throw
+ *   `KeyCollisionError` immediately, whichever spelling a caller presented;
+ * - rows owned by one account resolve to the canonical-spelling row when
+ *   present, else the first row sorted by `key_id`, and `maxSignCount` is
+ *   the watermark across all of them, so no spelling can replay a count a
+ *   sibling row already spent.
+ *
+ * `row` carries `sign_count` overwritten with that watermark. Callers that
+ * advance the counter or persist the key migrate the duplicate spellings
+ * onto the picked row (see the assertion path and `persistAttestedKey`).
  */
-function findAttestedKey(
+async function findAttestedKeyResolution(
   executor: AttestedKeyExecutor,
   keyId: string,
   platform: AdmissionPlatform
-) {
-  return executor.query.native_attested_keys.findFirst({
-    where: and(eq(native_attested_keys.key_id, keyId), eq(native_attested_keys.platform, platform)),
+): Promise<
+  | {
+      row: AttestedKeyRow;
+      rows: AttestedKeyRow[];
+      maxSignCount: number;
+      canonicalKeyId: string;
+    }
+  | undefined
+> {
+  // Look up by every stored spelling so a row written before
+  // canonicalization still resolves its key.
+  // Materialize a single native Promise: Drizzle's QueryPromise invokes execute() on every
+  // .then()/.catch(), so returning it directly would run the query twice when overlapped.
+  const rows = await executor.query.native_attested_keys.findMany({
+    where: and(
+      inArray(native_attested_keys.key_id, attestedKeyIdAliases(keyId)),
+      eq(native_attested_keys.platform, platform)
+    ),
   });
+  if (rows.length === 0) return undefined;
+  if (new Set(rows.map(row => row.kilo_user_id)).size > 1) {
+    throw new KeyCollisionError();
+  }
+  const sorted = [...rows].sort((a, b) => (a.key_id < b.key_id ? -1 : a.key_id > b.key_id ? 1 : 0));
+  const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
+  const picked =
+    sorted.find(row => row.key_id === canonicalKeyId) ??
+    sorted.reduce((a, b) => (a.key_id <= b.key_id ? a : b));
+  const maxSignCount = Math.max(...sorted.map(row => row.sign_count));
+  return {
+    row: { ...picked, sign_count: maxSignCount },
+    rows: sorted,
+    maxSignCount,
+    canonicalKeyId,
+  };
+}
+
+/**
+ * Delete every resolved row except `keepKeyId`. Runs only after the kept
+ * row's conditional sign-count update (or consolidation update) has landed,
+ * so the watermark sits on the surviving row before its duplicates go.
+ */
+async function deleteAttestedKeyDuplicates(
+  executor: AttestedKeyExecutor,
+  rows: AttestedKeyRow[],
+  keepKeyId: string,
+  platform: AdmissionPlatform
+): Promise<void> {
+  for (const row of rows) {
+    if (row.key_id === keepKeyId) continue;
+    await executor
+      .delete(native_attested_keys)
+      .where(
+        and(
+          eq(native_attested_keys.key_id, row.key_id),
+          eq(native_attested_keys.platform, platform),
+          eq(native_attested_keys.kilo_user_id, row.kilo_user_id)
+        )
+      );
+  }
+}
+
+/**
+ * Consolidate every resolved row onto one canonical row: the canonical
+ * row when present, else the deterministically picked row renamed to the
+ * canonical spelling in the same update. The kept row takes
+ * `maxSignCount` across all of them, then the duplicate spellings are
+ * deleted. Returns the surviving row's `key_id` (the canonical spelling
+ * whenever one exists). A single canonical row needs no writes.
+ */
+async function consolidateAttestedKeyRows(
+  executor: AttestedKeyExecutor,
+  resolution: {
+    rows: AttestedKeyRow[];
+    maxSignCount: number;
+    canonicalKeyId: string;
+  },
+  platform: AdmissionPlatform
+): Promise<string> {
+  const { rows, maxSignCount, canonicalKeyId } = resolution;
+  const target =
+    rows.find(row => row.key_id === canonicalKeyId) ??
+    rows.reduce((a, b) => (a.key_id <= b.key_id ? a : b));
+  if (rows.length === 1 && target.key_id === canonicalKeyId) return target.key_id;
+  const monotonicSignCount = sql`GREATEST(${native_attested_keys.sign_count}, ${maxSignCount})`;
+  await executor
+    .update(native_attested_keys)
+    .set(
+      target.key_id === canonicalKeyId
+        ? { sign_count: monotonicSignCount }
+        : { key_id: canonicalKeyId, sign_count: monotonicSignCount }
+    )
+    .where(
+      and(
+        eq(native_attested_keys.key_id, target.key_id),
+        eq(native_attested_keys.platform, platform),
+        eq(native_attested_keys.kilo_user_id, target.kilo_user_id)
+      )
+    );
+  await deleteAttestedKeyDuplicates(executor, rows, target.key_id, platform);
+  return canonicalKeyId;
+}
+
+/** Whether `error` (or a cause it wraps) is a Postgres unique violation. */
+function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  while (current !== null && typeof current === 'object') {
+    if ('code' in current && current.code === '23505') return true;
+    if (!('cause' in current)) return false;
+    current = current.cause;
+  }
+  return false;
 }
 
 /**
@@ -458,9 +672,18 @@ async function verifyAppleAdmission(
     };
   }
 
+  // Every key id from here on is the canonical spelling; a direct caller that
+  // bypassed classification keeps its raw spelling (no canonical form exists).
+  const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
+
   if (kind === 'attestation') {
-    // First-time attestation: verify and extract public key
-    const result = await verifyAppleAttestation(payload, challenge, keyId);
+    // Start the lazy query before crypto. An invalid attestation still answers
+    // before an ownership lookup failure, and never needs the lookup result.
+    const existingKey = findAttestedKeyResolution(db, canonicalKeyId, 'ios').then(
+      resolution => resolution?.row
+    );
+    void existingKey.catch(() => undefined);
+    const result = await verifyAppleAttestation(payload, challenge, canonicalKeyId);
 
     if (!result.ok) {
       // The error is a fixed server-side enum, so the per-cause metric stays
@@ -478,22 +701,22 @@ async function verifyAppleAdmission(
       };
     }
 
-    // Check whether this keyId already exists — the caller uses this for
-    // preflight ownership checks before committing a sign-in code.
-    const existingKey = await findAttestedKey(db, keyId, 'ios');
-
     return {
       ok: true,
       platform: 'ios',
-      keyId,
+      keyId: canonicalKeyId,
       publicKey: result.publicKeySpkiBase64,
-      existingKeyUserId: existingKey?.kilo_user_id,
+      existingKeyUserId: (await existingKey)?.kilo_user_id,
     };
   }
 
   // kind === 'assertion': verify against existing key
-  // Must have an existing attested key
-  const existingKey = await findAttestedKey(db, keyId, 'ios');
+  // Must have an existing attested key (under any spelling). The resolution
+  // throws `KeyCollisionError` when spellings of these bytes are owned by
+  // different accounts, and otherwise picks one deterministic row plus the
+  // `max(sign_count)` watermark across every spelling.
+  const resolution = await findAttestedKeyResolution(db, canonicalKeyId, 'ios');
+  const existingKey = resolution?.row;
 
   if (!existingKey) {
     // The device holds a key id this database has never seen — the usual shape
@@ -515,8 +738,8 @@ async function verifyAppleAdmission(
     };
   }
 
-  // Cross-user key collision: the caller must check ownership after settlement
-  // (we return the existing user id for that check)
+  // Cross-user key collision already threw above; the caller still checks
+  // ownership after settlement (we return the existing user id for that check).
 
   const assertionResult = await verifyAppleAssertion(
     appAttestClientDataHash(challenge),
@@ -538,23 +761,62 @@ async function verifyAppleAdmission(
     };
   }
 
+  // Watermark first, when duplicates exist: an asserted count at or below
+  // the highest count any spelling already spent is stale or replayed,
+  // whatever the surviving row's own count is. Refuse before any migration
+  // or delete runs. A single row needs no pre-check — the conditional
+  // UPDATE below is its atomic gate.
+  if (resolution.rows.length > 1 && assertionResult.signCount <= resolution.maxSignCount) {
+    countAdmissionCondition('apple_assertion_stale_or_replayed');
+    return {
+      ok: false,
+      errorCode: ADMISSION_REQUIRED,
+      detail: {
+        reason: 'assertion_stale_or_replayed',
+        source: 'apple',
+        proofPlatform: admission.platform,
+        proofKind: kind,
+      },
+    };
+  }
+
+  // The surviving row is the canonical row when one spelling already holds
+  // it, else the deterministically picked row, which this same conditional
+  // update renames to the canonical spelling. Duplicate spellings are
+  // deleted only after that update lands (below), so the asserted count is
+  // on the surviving row before any duplicate goes.
+  const targetRow = resolution.rows.find(row => row.key_id === canonicalKeyId) ?? existingKey;
+  const storedKeyId = targetRow.key_id;
+
   // Atomic monotonic sign-count gate. The check and the update are a single
   // conditional UPDATE requiring sign_count < assertion count, so two
   // concurrent assertions cannot both accept the same count and a lower or
   // equal count can never overwrite a higher stored count. Zero updated rows
-  // means the assertion is stale or replayed — refuse admission.
-  const [updatedKey] = await db
-    .update(native_attested_keys)
-    .set({ sign_count: assertionResult.signCount })
-    .where(
-      and(
-        eq(native_attested_keys.key_id, keyId),
-        eq(native_attested_keys.platform, 'ios'),
-        eq(native_attested_keys.kilo_user_id, existingKey.kilo_user_id),
-        lt(native_attested_keys.sign_count, assertionResult.signCount)
+  // means the assertion is stale or replayed — refuse admission. A legacy
+  // row is rewritten to the canonical spelling in this same update.
+  let updatedKey: { key_id: string } | undefined;
+  try {
+    [updatedKey] = await db
+      .update(native_attested_keys)
+      .set(
+        storedKeyId === canonicalKeyId
+          ? { sign_count: assertionResult.signCount }
+          : { key_id: canonicalKeyId, sign_count: assertionResult.signCount }
       )
-    )
-    .returning({ key_id: native_attested_keys.key_id });
+      .where(
+        and(
+          eq(native_attested_keys.key_id, storedKeyId),
+          eq(native_attested_keys.platform, 'ios'),
+          eq(native_attested_keys.kilo_user_id, existingKey.kilo_user_id),
+          lt(native_attested_keys.sign_count, assertionResult.signCount)
+        )
+      )
+      .returning({ key_id: native_attested_keys.key_id });
+  } catch (error) {
+    // A canonical row appeared concurrently: the rewrite collides on the PK.
+    if (isUniqueViolation(error)) throw new KeyCollisionError();
+    throw error;
+  }
 
   if (!updatedKey) {
     countAdmissionCondition('apple_assertion_stale_or_replayed');
@@ -570,10 +832,15 @@ async function verifyAppleAdmission(
     };
   }
 
+  // The asserted count now sits on the surviving row (renamed to the
+  // canonical spelling in that same update when it was legacy); every
+  // other spelling of these bytes for this account goes.
+  await deleteAttestedKeyDuplicates(db, resolution.rows, targetRow.key_id, 'ios');
+
   return {
     ok: true,
     platform: 'ios',
-    keyId,
+    keyId: canonicalKeyId,
     signCount: assertionResult.signCount,
     existingKeyUserId: existingKey.kilo_user_id,
   };
@@ -594,6 +861,58 @@ const INTEGRITY_REFUSAL_REASONS: Record<PlayIntegrityError, AdmissionRefusalReas
   DEVICE_NOT_RECOGNIZED: 'integrity_device_not_recognized',
 };
 
+/**
+ * The project-wide daily cap on web Play Integrity decodes, one budget day
+ * being the Pacific day Google resets its quota on. A decode is charged
+ * before Google is called and never refunded, whatever the verdict: the cap
+ * bounds how much unauthenticated traffic can spend of Google's quota.
+ */
+export const PLAY_INTEGRITY_DECODE_BUDGET_CAP = 2000;
+
+/** The web budget day: the database's Pacific date, shared by every isolate. */
+const PACIFIC_BUDGET_DAY = sql`(now() at time zone 'America/Los_Angeles')::date`;
+
+/**
+ * The day's decode budget is spent. A typed, retryable fault — never an
+ * `ADMISSION_REQUIRED` refusal of the device: the caller answers 503 with the
+ * seconds until the Pacific day rolls over.
+ */
+export class PlayIntegrityDecodeBudgetExhaustedError extends Error {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds: number) {
+    super('Play Integrity decode budget spent for today');
+    this.name = 'PlayIntegrityDecodeBudgetExhaustedError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** Seconds from now until the next Pacific midnight, asked of the database that owns the budget day. */
+async function secondsUntilPacificMidnight(): Promise<number> {
+  const result = await db.execute(
+    sql`select floor(extract(epoch from ((date_trunc('day', now() at time zone 'America/Los_Angeles') + interval '1 day') at time zone 'America/Los_Angeles' - now())))::int as seconds`
+  );
+  const [row] = z.array(z.object({ seconds: z.coerce.number() })).parse(result.rows);
+  return Math.max(1, row?.seconds ?? 1);
+}
+
+/**
+ * Atomically charge one decode against today's Pacific-day budget. True when
+ * the charge landed; false once the day's cap is spent, charged by no one.
+ */
+async function reservePlayIntegrityDecode(): Promise<boolean> {
+  const budget = play_integrity_decode_budget;
+  const rows = await db
+    .insert(budget)
+    .values({ budget_day: PACIFIC_BUDGET_DAY, decodes: 1 })
+    .onConflictDoUpdate({
+      target: budget.budget_day,
+      set: { decodes: sql`${budget.decodes} + 1` },
+      setWhere: sql`${budget.decodes} < ${PLAY_INTEGRITY_DECODE_BUDGET_CAP}`,
+    })
+    .returning({ decodes: budget.decodes });
+  return rows.length !== 0;
+}
+
 async function verifyAndroidAdmission(
   admission: AdmissionPayload
 ): Promise<VerifyAdmissionOk | AdmissionRefusal> {
@@ -611,6 +930,14 @@ async function verifyAndroidAdmission(
         proofKind: kind,
       },
     };
+  }
+
+  // Charge the decode budget before Google decodes anything. An exhausted
+  // budget is a retryable 503 (typed, with the Pacific-midnight Retry-After),
+  // never a refusal of this device, and the charge is kept on any verdict.
+  if (!(await reservePlayIntegrityDecode())) {
+    countAdmissionCondition('play_integrity_decode_budget_spent');
+    throw new PlayIntegrityDecodeBudgetExhaustedError(await secondsUntilPacificMidnight());
   }
 
   // verifyPlayIntegrity throws on infrastructure faults — caller must
@@ -661,39 +988,116 @@ export async function persistAttestedKey(
   if (verification.platform === 'android') return;
 
   // A result without a key id has nothing to persist. Every verifier that
-  // reaches here carries one.
+  // reaches here carries one. Only the canonical spelling is ever inserted;
+  // a direct caller with no canonical form keeps its raw spelling.
   const { keyId } = verification;
   if (keyId === undefined) return;
+  const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
 
   if (verification.publicKey !== undefined) {
-    // Attestation: insert new key
-    await executor
+    // A row under any spelling already holds these key bytes: this sign-in
+    // proceeds only when every such row belongs to this user, and inserts
+    // nothing. The resolution throws on a cross-user collision; same-user
+    // duplicate spellings consolidate onto the canonical row here.
+    const existing = await findAttestedKeyResolution(
+      executor,
+      canonicalKeyId,
+      verification.platform
+    );
+    if (existing) {
+      if (existing.row.kilo_user_id !== userId) {
+        // The caller is the single reporting point: the route that catches this
+        // error counts the refusal and sends one throttled per-event report
+        // through reportAttestedKeyCollision, so reporting here would duplicate it.
+        throw new KeyCollisionError();
+      }
+      try {
+        await consolidateAttestedKeyRows(executor, existing, verification.platform);
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KeyCollisionError();
+        throw error;
+      }
+      return;
+    }
+    // Attestation: insert the new key. `RETURNING` says whether this call
+    // inserted it; the ownership read runs only on conflict, when an existing
+    // row decided the outcome.
+    const [inserted] = await executor
       .insert(native_attested_keys)
       .values({
-        key_id: keyId,
+        key_id: canonicalKeyId,
         kilo_user_id: userId,
         platform: verification.platform,
         public_key: verification.publicKey,
         sign_count: 0,
         attested_at: new Date().toISOString(),
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ kilo_user_id: native_attested_keys.kilo_user_id });
 
-    // Verify the inserted key belongs to this user (cross-user collision check)
-    const inserted = await findAttestedKey(executor, keyId, verification.platform);
+    if (inserted === undefined) {
+      // The key id already exists: this sign-in proceeds only when the
+      // existing rows belong to this user (cross-user collision check in the
+      // resolution throws first).
+      const raced = await findAttestedKeyResolution(
+        executor,
+        canonicalKeyId,
+        verification.platform
+      );
 
-    if (!inserted || inserted.kilo_user_id !== userId) {
-      // The caller is the single reporting point: the route that catches this
-      // error counts the refusal and sends one throttled per-event report
-      // through reportAttestedKeyCollision, so reporting here would duplicate it.
-      throw new KeyCollisionError();
+      if (!raced || raced.row.kilo_user_id !== userId) {
+        throw new KeyCollisionError();
+      }
+      try {
+        await consolidateAttestedKeyRows(executor, raced, verification.platform);
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KeyCollisionError();
+        throw error;
+      }
     }
   } else if (verification.signCount !== undefined) {
     // Assertion: refresh last_used_at only. The sign count was already bumped
     // atomically during verification; never rewrite it here so a stale
-    // assertion cannot regress a newer count. The ownership predicate is
-    // preserved.
+    // assertion cannot regress a newer count beyond the consolidation max
+    // below. The ownership predicate is preserved.
     const now = new Date().toISOString();
+    const resolution = await findAttestedKeyResolution(
+      executor,
+      canonicalKeyId,
+      verification.platform
+    );
+    if (resolution) {
+      if (resolution.row.kilo_user_id !== userId) {
+        throw new KeyCollisionError();
+      }
+      // Verification already consolidated in the normal flow; this makes a
+      // direct caller consolidate duplicate spellings onto the canonical
+      // row at the cross-spelling max before refreshing it.
+      let survivingKeyId: string;
+      try {
+        survivingKeyId = await consolidateAttestedKeyRows(
+          executor,
+          resolution,
+          verification.platform
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KeyCollisionError();
+        throw error;
+      }
+      await executor
+        .update(native_attested_keys)
+        .set({ last_used_at: now })
+        .where(
+          and(
+            eq(native_attested_keys.key_id, survivingKeyId),
+            eq(native_attested_keys.platform, verification.platform),
+            eq(native_attested_keys.kilo_user_id, userId)
+          )
+        );
+      return;
+    }
+    // No row resolved (verification ran elsewhere): fall back to refreshing
+    // every spelling for this user, as before.
     await executor
       .update(native_attested_keys)
       .set({
@@ -701,7 +1105,7 @@ export async function persistAttestedKey(
       })
       .where(
         and(
-          eq(native_attested_keys.key_id, keyId),
+          inArray(native_attested_keys.key_id, attestedKeyIdAliases(canonicalKeyId)),
           eq(native_attested_keys.platform, verification.platform),
           eq(native_attested_keys.kilo_user_id, userId)
         )

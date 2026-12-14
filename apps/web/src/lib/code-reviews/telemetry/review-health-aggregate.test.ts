@@ -189,6 +189,31 @@ describe('review outcome assembly', () => {
     expect(classifyReviewReason('assistant_invalid_request_byok')).toBe('benign');
     expect(classifyReviewReason('assistant_invalid_request')).toBe('system');
   });
+
+  it('counts a confirmed account quota outside the system failures', () => {
+    expect(classifyReviewReason('assistant_account_quota_exceeded')).toBe('benign');
+    // An unattributed limit stays a system failure, and so does a managed one:
+    // ownership alone is not proof of a quota.
+    expect(classifyReviewReason('assistant_rate_limited')).toBe('system');
+    expect(classifyReviewReason('assistant_rate_limited_managed')).toBe('system');
+  });
+
+  it('reports a confirmed account quota as a benign failed-review reason', () => {
+    const { headline, reasons } = assembleReviewOutcome([
+      outcomeRow({
+        status: 'failed',
+        terminalReason: 'assistant_account_quota_exceeded',
+        rowCount: 2,
+      }),
+      outcomeRow({ status: 'failed', terminalReason: 'assistant_rate_limited', rowCount: 1 }),
+    ]);
+
+    expect(headline).toEqual({ completed: 0, failed: 3, cancelled: 0, interrupted: 0 });
+    expect(reasons).toEqual([
+      { reason: 'assistant_account_quota_exceeded', reasonClass: 'benign', count: 2 },
+      { reason: 'assistant_rate_limited', reasonClass: 'system', count: 1 },
+    ]);
+  });
 });
 
 describe('review window', () => {

@@ -15,6 +15,7 @@ import {
   actionClassForAdminProcedure,
   actionClassForRoute,
   actionClassForEntry,
+  derivedTargetForAdminProcedure,
   findPrivilegedInventoryEntry,
   internalElevationSites,
   organizationElevationWriteSites,
@@ -1159,9 +1160,14 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
 
   test('every declared target field is a validated input the resolver receives unchanged', () => {
     const sample = '00000000-0000-4000-8000-000000000000';
-    // A `kid` target is no UUID: `UtsTokenKidSchema` requires the `uts-token-<signer>-<thumbprint>` form.
-    const sampleFor = (field: string) =>
-      field === 'kid' ? `uts-token-00-${'A'.repeat(43)}` : sample;
+    // Non-UUID target fields: `kid` uses `uts-token-...`, and `admin.internalBotUsers.remove` uses `bot-internal-<slug>`.
+    const sampleFor = (route: string, field: string) => {
+      if (field === 'kid') return `uts-token-00-${'A'.repeat(43)}`;
+      if (route === 'admin.internalBotUsers.remove' && field === 'userId') {
+        return 'bot-internal-sample';
+      }
+      return sample;
+    };
     type FieldSchema = { safeParse: (value: unknown) => { success: boolean; data?: unknown } };
     const problems: string[] = [];
 
@@ -1178,7 +1184,9 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         continue;
       }
       for (const schema of schemas) {
-        for (const candidate of schema instanceof ZodEnum ? schema.options : [sampleFor(field)]) {
+        for (const candidate of schema instanceof ZodEnum
+          ? schema.options
+          : [sampleFor(route, field)]) {
           const parsed = schema.safeParse(candidate);
           if (!parsed.success || parsed.data !== candidate) {
             problems.push(`${route}: ${field} transforms its value`);
@@ -2309,6 +2317,21 @@ describe('targetIdFromInput', () => {
     expect(targetIdFromInput(field, { kilo_user_id: 'user-2', userId: 'user-9' })).toBe('user-2');
   });
 
+  test('derives the emergency-issue target from organization and effective duration', () => {
+    const derived = derivedTargetForAdminProcedure('admin.supportAccess.emergencyIssue');
+    expect(derived?.kind).toBe('organization');
+    // Omitted duration binds the write maximum, matching the resolver.
+    expect(derived?.id({ organizationId: 'org-1' })).toBe('org-1/duration/900s');
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 300 })).toBe(
+      'org-1/duration/300s'
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 99999 })).toBe(
+      'org-1/duration/900s'
+    );
+    expect(derived?.id({ organizationId: 'org-1', durationSeconds: 0 })).toBeNull();
+    expect(targetIdFieldForAdminProcedure('admin.supportAccess.emergencyIssue')).toBeNull();
+  });
+
   test('names no target for a body that carries an extra organizationId', () => {
     const field = targetIdFieldForAdminProcedure('admin.supportAccess.deny');
     expect(targetIdFromInput(field, { grantId: 'grant-1', organizationId: 'org-1' })).toBeNull();
@@ -2390,9 +2413,16 @@ describe('admin.secrets step-up classes', () => {
     expect(actionClassForAdminProcedure('admin.secrets.reject', 'mutation').actionClass).toBe(
       'platform_write'
     );
+    expect(actionClassForAdminProcedure('admin.secrets.devRead', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    expect(actionClassForAdminProcedure('admin.secrets.devExport', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
     for (const path of [
+      'admin.secrets.devWrite',
+      'admin.secrets.devDelete',
       'admin.secrets.submitRequest',
-      'admin.secrets.openSlot',
       'admin.secrets.executeWrite',
       'admin.secrets.executeDelete',
     ]) {

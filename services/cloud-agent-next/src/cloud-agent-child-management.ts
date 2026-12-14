@@ -9,6 +9,7 @@ import {
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 import { getWorkspaceStub } from './control-plane/workspace/workspace-stub.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
@@ -213,6 +214,18 @@ export async function assertCloudAgentManagementRequest(input: {
     );
   } catch {
     throw forbidden('Cloud Agent management exceeds its authority');
+  }
+  // The credential and scope binding above already ran. Refuse a malformed
+  // artifact path here, before the parent-authority lookup and the child
+  // metadata read; every other procedure keeps its input parsing order.
+  if (input.path === 'getWorkspaceArtifactDownloadUrl') {
+    const reason = workspaceArtifactDownloadPathError(input.rawInput);
+    if (reason !== undefined) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Invalid workspace artifact path (${reason})`,
+      });
+    }
   }
   await assertParentAuthority(input.env, input.authority);
   if (input.path === 'getSession') {

@@ -966,6 +966,41 @@ describe('prepareReviewPayload', () => {
     expect(captureException).toHaveBeenCalledTimes(1);
   });
 
+  it('preserves the wrapped service guidance for a create refusal', async () => {
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        defineReview(testUser.id, gitlabIntegration.id, {
+          platform: 'gitlab',
+          platform_project_id: 456,
+          pr_url: `https://gitlab.example.com/${REPO}/-/merge_requests/123`,
+        })
+      )
+      .returning();
+    // The service wraps the adapter refusal in a TRPCError before the trigger sees it.
+    mockGetOrCreateProjectAccessToken.mockRejectedValueOnce(
+      new TRPCError({
+        code: 'FORBIDDEN',
+        message:
+          'Cannot create bot token for project 456. Check that the group plan and settings allow project access tokens.',
+      })
+    );
+
+    const request = prepareReviewPayload({
+      reviewId: review.id,
+      owner: { type: 'user', id: testUser.id, userId: testUser.id },
+      agentConfig: { config: baseAgentConfig },
+      platform: 'gitlab',
+    });
+
+    await expect(request).rejects.toThrow(
+      'Check that the group plan and settings allow project access tokens.'
+    );
+    await expect(request).rejects.not.toThrow('You need Maintainer role or higher');
+    // A permission refusal is not the reconnect case, so it stays reported.
+    expect(captureException).toHaveBeenCalledTimes(1);
+  });
+
   it('prepares a fresh tokenless Bitbucket review from exact organization integration identity', async () => {
     const [review] = await db
       .insert(cloud_agent_code_reviews)

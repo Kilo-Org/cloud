@@ -8,7 +8,10 @@ import {
   providerListing,
   type DirectByokProvider,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok/types';
-import { removeChatCompletionsMessageNames } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
+import {
+  removeChatCompletionsMessageNames,
+  removeUnsupportedFields,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { isMinimaxModel } from '@kilocode/web-shared/lib/ai-gateway/providers/minimax';
 import { isQwenModel } from '@kilocode/web-shared/lib/ai-gateway/providers/qwen';
 import { isGeminiModel } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
@@ -47,9 +50,11 @@ export default {
       context.extraHeaders['x-api-key'] = context.provider.apiKey;
     }
     if (context.request.kind === 'chat_completions') {
-      delete context.request.body.prompt_cache_key;
-      delete context.request.body.safety_identifier;
-      delete context.request.body.user;
+      removeUnsupportedFields(
+        context.request.body,
+        ['prompt_cache_key', 'safety_identifier', 'user'],
+        'opencode-go'
+      );
       removeChatCompletionsMessageNames(context.request.body);
     }
   },

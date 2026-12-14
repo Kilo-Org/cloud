@@ -1,7 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
-import { getModelVariants, type ModelVariantSource } from '@kilocode/app-shared/model-variants';
+import type { ModelVariantSource } from '@kilocode/app-shared/model-variants';
 
 import {
   BENCHMARK_CONTAINER_BUDGET,
@@ -185,7 +185,7 @@ export function toBenchmarkModelOptions(models: BenchmarkCatalogModel[]): Benchm
     return {
       ...option,
       measuredModelId: measured.id,
-      reasoningVariants: getReasoningVariantKeys(getModelVariants(measured.opencode)),
+      reasoningVariants: getReasoningVariantKeys(measured.opencode?.variants ?? undefined),
     };
   });
 }

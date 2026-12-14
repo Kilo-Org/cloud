@@ -15,6 +15,10 @@ import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { validateAuthorizationHeader } from '@kilocode/web-shared/lib/tokens';
 import { POST as exchangeNativeCredentials } from '@/app/api/auth/native/exchange/route';
 
+// A five-segment base64url JWE spelling at least 100 chars long: the shape
+// `classifyAdmissionPayload` requires for an Android Play Integrity payload.
+const androidPlayIntegrityPayload = `${'a'.repeat(30)}.${'b'.repeat(30)}.${'c'.repeat(30)}.${'d'.repeat(30)}.${'e'.repeat(30)}`;
+
 export async function expectNonExchangeableSystemToken(
   token: string,
   user: User,
@@ -74,7 +78,7 @@ export async function expectNonExchangeableSystemToken(
           platform: 'android',
           kind: 'assertion',
           challenge: 'challenge',
-          payload: 'integrity-token',
+          payload: androidPlayIntegrityPayload,
         },
       }),
     })

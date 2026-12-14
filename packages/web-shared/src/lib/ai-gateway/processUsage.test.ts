@@ -51,8 +51,6 @@ import {
   bouncer_usage_event_outbox,
   finish_reason,
   microdollar_usage,
-  microdollar_usage_daily,
-  microdollar_usage_daily_repairs,
   inference_region,
   microdollar_usage_metadata,
   routing_model,
@@ -1043,10 +1041,7 @@ describe('usage accounting error reports', () => {
       kiloUserId: 'report-user',
       provider: 'openrouter',
       requested_model: 'anthropic/claude-3.7-sonnet',
-      promptInfo: {
-        system_prompt_length: 17,
-        system_prompt_kind: null,
-      },
+      promptInfo: { system_prompt_kind: null },
       fraudHeaders: getFraudDetectionHeaders(
         new Headers({ 'user-agent': 'zzq-agent', 'x-forwarded-for': '203.0.113.7' })
       ),
@@ -1055,7 +1050,6 @@ describe('usage accounting error reports', () => {
       session_id: contextSentinel.session_id,
       clientRequestId: contextSentinel.client_request_id,
       project_id: null,
-      max_tokens: 200,
       isStreaming: true,
       prior_microdollar_usage: 0,
       status_code: 200,
@@ -1269,11 +1263,7 @@ describe('logMicrodollarUsage', () => {
       requested_model: 'anthropic/claude-3.7-sonnet',
       is_free: false,
       custom_llm_pricing: null,
-      promptInfo: {
-        system_prompt_length: 'You are a helpful assistant'.length,
-        system_prompt_kind: null,
-      },
-      max_tokens: 200,
+      promptInfo: { system_prompt_kind: null },
       status_code: 200,
       editor_name: null,
       machine_id: null,
@@ -1713,8 +1703,6 @@ describe('logMicrodollarUsage', () => {
       expect(usageRecord?.cache_hit_tokens).toBe(5);
       expect(usageRecord?.provider).toBe('openrouter');
       expect(usageRecord?.model).toBe('anthropic/claude-3.7-sonnet');
-      expect(metadataRecord?.system_prompt_length).toBe(27);
-      expect(metadataRecord?.max_tokens).toBe(200);
       if (expected === null) {
         expect(metadataRecord?.reasoning_setting_id).toBeNull();
       } else {
@@ -1742,7 +1730,7 @@ describe('logMicrodollarUsage', () => {
     const baseContext = createBaseUsageContext(user);
     const usageContext = {
       ...baseContext,
-      promptInfo: { ...baseContext.promptInfo, system_prompt_kind: 'codex' as const },
+      promptInfo: { system_prompt_kind: 'codex' as const },
     };
 
     await logMicrodollarUsage(usageStats, usageContext);
@@ -2098,7 +2086,6 @@ describe('logMicrodollarUsage', () => {
       ...createBaseUsageContext(user),
       requested_model: 'openai/gpt-4.1',
       isStreaming: false,
-      promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
     };
 
     const usageIdentity = await logMicrodollarUsage(usageStats, usageContext);
@@ -2165,7 +2152,6 @@ describe('logMicrodollarUsage', () => {
     const usageContext1: MicrodollarUsageContext = {
       ...baseContext1,
       fraudHeaders: getFraudDetectionHeaders(new Headers(req1headers)),
-      promptInfo: { system_prompt_length: 'You are helpful'.length, system_prompt_kind: null },
     };
 
     // Record 2: overlapping IP, country, and ja4 with record 1
@@ -2180,7 +2166,6 @@ describe('logMicrodollarUsage', () => {
           'x-vercel-ip-city': 'LA',
         })
       ),
-      promptInfo: { system_prompt_length: 'You are helpful'.length, system_prompt_kind: null },
     };
 
     // Record 3: overlapping user-agent and city with record 1, different others
@@ -2196,7 +2181,6 @@ describe('logMicrodollarUsage', () => {
           'x-vercel-ja4-digest': 'digest2',
         })
       ),
-      promptInfo: { system_prompt_length: 'You are an assistant'.length, system_prompt_kind: null },
     };
 
     const id1 = (await logMicrodollarUsage(usageStats1, usageContext1))?.usageId;
@@ -2245,11 +2229,6 @@ describe('logMicrodollarUsage', () => {
     // Records 1 and 2 should share the same ja4 ID (both use 'digest1')
     expect(metadata1.ja4_digest_id).toBe(metadata2.ja4_digest_id);
     expect(metadata1.ja4_digest_id).not.toBe(metadata3.ja4_digest_id);
-
-    // All records should have their expected non-shared metadata
-    expect(metadata1.max_tokens).toBe(200);
-    expect(metadata2.max_tokens).toBe(200);
-    expect(metadata3.max_tokens).toBe(200);
   });
 
   test('records organization usage against the organization', async () => {
@@ -2375,43 +2354,9 @@ describe('logMicrodollarUsage', () => {
     expect(updatedUser?.microdollars_used).toBe(4000); // unchanged
   });
 
-  test('insertUsageRecord enqueues durable daily-rollup work without mutating the daily table', async () => {
-    const user = await insertTestUser({
-      id: 'test-daily-personal-user',
-      microdollars_used: 0,
-      google_user_email: 'daily-personal@example.com',
-    });
-
-    await insertUsageWithOverrides({
-      kilo_user_id: user.id,
-      cost: 1500,
-    });
-
-    const [repair] = await db
-      .select()
-      .from(microdollar_usage_daily_repairs)
-      .where(eq(microdollar_usage_daily_repairs.kilo_user_id, user.id));
-    expect(repair).toMatchObject({
-      kilo_user_id: user.id,
-      organization_id: null,
-      usage_date: '2025-08-15',
-      attempt_count: 0,
-    });
-    expect((await findUserById(user.id))?.microdollars_used).toBe(1500);
-    const dailyRows = await db
-      .select()
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.kilo_user_id, user.id));
-    expect(dailyRows).toHaveLength(0);
-  });
-
-  test('does not enqueue or apply a daily repair when the authoritative usage insert fails', async () => {
+  test('leaves the balance unchanged when the usage insert fails', async () => {
     const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
-    const user = await insertTestUser({
-      id: 'test-daily-authoritative-failure-user',
-      microdollars_used: 1000,
-      google_user_email: 'daily-authoritative-failure@example.com',
-    });
+    const user = await insertTestUser({ microdollars_used: 1000 });
     const { core, metadata } = await defineMicrodollarUsage();
     const invalidUsageId = 'not-a-usage-uuid';
 
@@ -2429,59 +2374,21 @@ describe('logMicrodollarUsage', () => {
         .where(eq(microdollar_usage.kilo_user_id, user.id));
       expect(sourceRows).toHaveLength(0);
       expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
-
-      const repairRows = await db
-        .select()
-        .from(microdollar_usage_daily_repairs)
-        .where(eq(microdollar_usage_daily_repairs.kilo_user_id, user.id));
-      expect(repairRows).toHaveLength(0);
-      const dailyRows = await db
-        .select()
-        .from(microdollar_usage_daily)
-        .where(eq(microdollar_usage_daily.kilo_user_id, user.id));
-      expect(dailyRows).toHaveLength(0);
     } finally {
       consoleErrorSpy.mockRestore();
     }
   });
 
-  test('rolls negative usage into its UTC day without changing the personal balance', async () => {
-    const user = await insertTestUser({
-      id: 'test-daily-negative-utc-user',
-      microdollars_used: 1000,
-      google_user_email: 'daily-negative-utc@example.com',
-    });
-    const { core: beforeMidnightCore, metadata: beforeMidnightMetadata } =
-      await defineMicrodollarUsage();
-    const { core: afterMidnightCore, metadata: afterMidnightMetadata } =
-      await defineMicrodollarUsage();
+  test('records negative personal usage without changing the balance', async () => {
+    const user = await insertTestUser({ microdollars_used: 1000 });
+    await insertUsageWithOverrides({ kilo_user_id: user.id, cost: -250 });
 
-    await insertUsageRecord(
-      {
-        ...beforeMidnightCore,
-        kilo_user_id: user.id,
-        cost: -250,
-        created_at: '2025-08-15T23:59:59.999Z',
-      },
-      beforeMidnightMetadata
-    );
-    await insertUsageRecord(
-      {
-        ...afterMidnightCore,
-        kilo_user_id: user.id,
-        cost: 400,
-        created_at: '2025-08-16T00:00:00.000Z',
-      },
-      afterMidnightMetadata
-    );
-
-    expect((await findUserById(user.id))?.microdollars_used).toBe(1400);
-    const repairRows = await db
-      .select({ usage_date: microdollar_usage_daily_repairs.usage_date })
-      .from(microdollar_usage_daily_repairs)
-      .where(eq(microdollar_usage_daily_repairs.kilo_user_id, user.id))
-      .orderBy(microdollar_usage_daily_repairs.usage_date);
-    expect(repairRows).toEqual([{ usage_date: '2025-08-15' }, { usage_date: '2025-08-16' }]);
+    const rows = await db
+      .select({ cost: microdollar_usage.cost })
+      .from(microdollar_usage)
+      .where(eq(microdollar_usage.kilo_user_id, user.id));
+    expect(rows).toEqual([{ cost: -250 }]);
+    expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
   });
 
   test('applies negative organization corrections to balance and member daily usage', async () => {
@@ -2826,11 +2733,7 @@ describe('logMicrodollarUsage', () => {
       `);
       // No earlier statement writes `organizations`, so its lock comes from the waiting statement.
       expect(held.map(row => row.relation)).toEqual(
-        expect.arrayContaining([
-          'microdollar_usage_daily_repairs',
-          'bouncer_usage_event_outbox',
-          'organizations',
-        ])
+        expect.arrayContaining(['microdollar_usage', 'bouncer_usage_event_outbox', 'organizations'])
       );
       expect(waiting.query).toContain('INSERT INTO "organization_user_usage"');
       // The organization row stays unlocked until the member row is acquired.
@@ -2850,7 +2753,7 @@ describe('logMicrodollarUsage', () => {
     const { rows: versions } = await db.execute<{ source: string; xmin: string }>(sql`
       SELECT 'usage' AS source, xmin::text FROM microdollar_usage WHERE id = ${usage.id}
       UNION ALL
-      SELECT 'repair', xmin::text FROM microdollar_usage_daily_repairs WHERE usage_id = ${usage.id}
+      SELECT 'metadata', xmin::text FROM microdollar_usage_metadata WHERE id = ${usage.id}
       UNION ALL
       SELECT 'member', xmin::text FROM organization_user_usage
         WHERE organization_id = ${organization.id} AND kilo_user_id = ${user.id}
@@ -2859,8 +2762,8 @@ describe('logMicrodollarUsage', () => {
     `);
     expect(versions.map(row => row.source).sort()).toEqual([
       'member',
+      'metadata',
       'organization',
-      'repair',
       'usage',
     ]);
     expect(new Set(versions.map(row => row.xmin)).size).toBe(1);
@@ -2949,22 +2852,6 @@ describe('logMicrodollarUsage', () => {
     } finally {
       consoleErrorSpy.mockRestore();
     }
-  });
-
-  test('insertUsageRecord skips microdollar_usage_daily for zero-cost rows', async () => {
-    const user = await insertTestUser({
-      id: 'test-daily-zero-cost-user',
-      microdollars_used: 0,
-      google_user_email: 'daily-zero@example.com',
-    });
-
-    await insertUsageWithOverrides({ kilo_user_id: user.id, cost: 0 });
-
-    const dailyRows = await db
-      .select()
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.kilo_user_id, user.id));
-    expect(dailyRows).toHaveLength(0);
   });
 
   describe('OpenRouter usage without a BYOK status', () => {
@@ -3928,8 +3815,7 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
       requested_model: 'provider/requested-model',
       is_free: false,
       custom_llm_pricing: null,
-      promptInfo: { system_prompt_length: 10, system_prompt_kind: null },
-      max_tokens: null,
+      promptInfo: { system_prompt_kind: null },
       status_code: null,
       editor_name: 'vscode',
       machine_id: 'machine',
@@ -3987,7 +3873,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     };
     const usageContext = makeUsageContext({
       requested_model: 'req\u0000model',
-      promptInfo: { system_prompt_length: 10, system_prompt_kind: null },
     });
 
     const { core, metadata } = await toInsertableDbUsageRecord(
@@ -4136,8 +4021,7 @@ describe('toInsertableDbUsageRecord header-derived metadata bounds', () => {
     requested_model: 'provider/requested-model',
     is_free: false,
     custom_llm_pricing: null,
-    promptInfo: { system_prompt_length: 3, system_prompt_kind: null },
-    max_tokens: null,
+    promptInfo: { system_prompt_kind: null },
     status_code: 200,
     editor_name: null,
     machine_id: null,

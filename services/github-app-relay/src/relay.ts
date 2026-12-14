@@ -13,13 +13,15 @@ import {
   isStsAppAssertion,
   matchStsGithubAppTarget,
   parseStsAccessTokensBody,
+  stsAppAssertionInstallation,
   type ParsedAccessTokensRequest,
 } from './sts-github-app';
 
 /**
- * Single-purpose relay forwarding Kilo STS's pinned Kilo Maintainer GitHub App token calls
- * (installation lookup, token creation, and token revocation) through an IP on the Kilo-Org
- * GitHub IP allow list. Holds no GitHub key and stores no token.
+ * Single-purpose relay forwarding Kilo STS's pinned GitHub App token calls for the Kilo
+ * Maintainer and read-only KWF Apps (installation lookup, token creation, and token
+ * revocation) through an IP on the Kilo-Org GitHub IP allow list. Holds no GitHub key and
+ * stores no token.
  */
 
 export const GITHUB_ORIGIN = 'https://api.github.com';
@@ -171,7 +173,9 @@ export function createRelay(deps: RelayDeps): (request: RelayRequest) => Promise
     const validGithubAuth =
       route.name === 'sts-revoke'
         ? isGithubInstallationAuthorization(githubAuthorization)
-        : isStsAppAssertion(githubAuthorization, now());
+        : isStsAppAssertion(githubAuthorization, now()) &&
+          (route.installationName === null ||
+            stsAppAssertionInstallation(githubAuthorization) === route.installationName);
     if (!validGithubAuth || githubAuthorization === null) {
       return finish(
         stsRefusal(400, 'invalid_request', 'github_authorization_invalid'),

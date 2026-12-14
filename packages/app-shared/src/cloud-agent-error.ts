@@ -76,6 +76,13 @@ export function isUnconfirmedInitialAdmission(code: string | undefined, message:
   return code === 'SERVICE_UNAVAILABLE' && message === UNCONFIRMED_INITIAL_ADMISSION_MESSAGE;
 }
 
+/**
+ * The Worker's refusal for a session it keeps no runtime state for. A caller
+ * that has already proved access from the database reads this as "not
+ * registered yet", not as a permanent absence.
+ */
+export const WORKER_SESSION_NOT_FOUND_MESSAGE = 'Session not found';
+
 export const SESSION_READ_UNAVAILABLE_MESSAGES = {
   getMetadata: 'Session metadata is temporarily unavailable',
   getSessionMetadataSummary: 'Session summary is temporarily unavailable',
@@ -85,12 +92,12 @@ export const SESSION_READ_UNAVAILABLE_MESSAGES = {
   getPreparationAttempts: 'Preparation attempts are temporarily unavailable',
   getLatestPreparationAttempt: 'Latest preparation attempt is temporarily unavailable',
   /**
-   * The artifacts list is a procedure, not a Session DO read: it reads session
-   * metadata but answers its own retryable copy. A session that exists in the
-   * database and is not registered in its DO yet is not missing, so the read
-   * answers this copy and the panel retries it.
+   * The artifacts reads are procedures, not Session DO reads: they read session
+   * metadata but answer their own retryable copy. A session that exists in the
+   * database and is not registered in its DO yet is not missing, so both the
+   * list and the download answer this copy and the panel retries it.
    */
-  listWorkspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
+  workspaceArtifacts: 'Workspace artifacts are temporarily unavailable',
 } as const;
 
 export function sessionReadUnavailableMessage(error: unknown): string | undefined {

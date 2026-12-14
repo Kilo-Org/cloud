@@ -27,6 +27,8 @@ import {
   type GithubAppTokenResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
+import { readBoundedBody } from '@kilocode/worker-utils';
+import { z } from 'zod';
 import { recordDenial } from './audit/denials';
 import { serveBundle } from './broker';
 import { serveStsFavicon } from './favicon';
@@ -35,7 +37,7 @@ import {
   DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
   DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
   GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
-  JWKS_SNAPSHOT_CACHE_MS,
+  JWKS_SNAPSHOT_HTTP_CACHE_MS,
   TOKEN_JWKS_CACHE_MS,
   TOKEN_KEY_SET_DEADLINE_MS,
   TOKEN_REQUEST_MAX_BODY_BYTES,
@@ -68,10 +70,13 @@ import {
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
 import type { PolicyIndex } from './policy/load';
-import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
+import { callWithDeadline, deadlineFailureReason } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
+import type { BodyReadResult } from './types';
+
+const decoder = new TextDecoder();
 
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
@@ -135,7 +140,7 @@ function identityVerifier(config: StsConfig, policies: PolicyIndex): IdentityVer
     return cached.instance;
   }
   const instance = new IdentityVerifier({
-    policies: policies.all(),
+    policiesForIssuer: issuer => policies.byIssuer(issuer),
     environment: config.environment,
     audience: config.issuer,
     fetch: (input, init) => fetch(input, init),
@@ -153,31 +158,17 @@ function bearerToken(request: Request): string {
 
 /** Maps a mint result to its HTTP response; exported for the response-shape tests. */
 export function mintResponse(result: MintResult): Response {
-  const status = mintResultHttpStatus(result);
-  const headers = new Headers({ 'cache-control': 'no-store', 'content-type': 'application/json' });
-  if (status === 401) headers.set('www-authenticate', 'Bearer');
-  if (result.status === 'unavailable') {
-    headers.set('retry-after', String(result.retryAfterSeconds));
-  }
-  return new Response(JSON.stringify(result), { status, headers });
+  return noStoreJson(result, mintResultHttpStatus(result));
 }
 
 /** A route's body read deadline: a stalled upload is refused instead of holding the request. */
 const BODY_READ_TIMEOUT_MS = 5_000;
 
-/** Why a body read did not produce a document, or the document's text. */
-type BodyReadResult =
-  | { status: 'ok'; text: string }
-  | { status: 'too_large' }
-  | { status: 'timed_out' };
-
-const BODY_TIMED_OUT = Symbol('body read timed out');
-
 /**
  * Reads a request body up to `limit` bytes and stops reading past it, so a chunked body with no
  * Content-Length cannot make the isolate buffer it. Bounded by `timeoutMs`: a body that has not
- * finished arriving by then has its reader cancelled and is reported as `timed_out`. The deadline
- * is raced against each `read()`, so a stream that never settles cannot hold the request open.
+ * finished arriving by then is cancelled and reported as `timed_out`, so a stream that never
+ * settles cannot hold the request open.
  */
 export async function readCappedText(
   request: Request,
@@ -190,72 +181,99 @@ export async function readCappedText(
     return { status: 'too_large' };
   }
   if (request.body === null) return { status: 'ok', text: '' };
-  const reader = request.body.getReader();
-  const decoder = new TextDecoder();
-  let total = 0;
-  let text = '';
-  const deadline = Promise.withResolvers<typeof BODY_TIMED_OUT>();
-  const timer = setTimeout(() => {
-    deadline.resolve(BODY_TIMED_OUT);
-    // Abandon the upload; a cancel that never settles must not keep the route waiting.
-    void reader.cancel().catch(() => undefined);
-  }, timeoutMs);
-  try {
-    for (;;) {
-      const next = await Promise.race([reader.read(), deadline.promise]);
-      if (next === BODY_TIMED_OUT) return { status: 'timed_out' };
-      if (next.done) break;
-      const chunk: unknown = next.value;
-      if (!(chunk instanceof Uint8Array)) throw new TypeError('request body is not bytes');
-      total += chunk.byteLength;
-      if (total > limit) {
-        void reader.cancel().catch(() => undefined);
-        return { status: 'too_large' };
-      }
-      text += decoder.decode(chunk, { stream: true });
-    }
-  } finally {
-    clearTimeout(timer);
-  }
-  return { status: 'ok', text: text + decoder.decode() };
+  const read = await readBoundedBody(request.body, limit, { deadlineMs: timeoutMs });
+  if (read.ok) return { status: 'ok', text: decoder.decode(read.bytes) };
+  if (read.reason === 'too_large') return { status: 'too_large' };
+  if (read.reason === 'timeout') return { status: 'timed_out' };
+  throw new TypeError('request body read failed');
 }
 
-/**
- * The body a route hands its serve: a parsed document of the route's own type, or why it is not
- * one. A route with its own schema supplies its reader; the default reads JSON and, when allowed,
- * an empty body as `{}`.
- */
-type BodyRead<Body> = { status: 'ok'; body: Body } | { status: 'invalid_request' };
+/** A route body read as JSON and left unchecked: the route's serve validates it itself. */
+const ANY_JSON = z.unknown();
 
-function jsonBody(text: string, emptyBodyIsObject: boolean): BodyRead<unknown> {
-  const source = text === '' ? (emptyBodyIsObject ? '{}' : null) : text;
+/**
+ * The body a route hands its serve: a JSON document its schema accepts, or `invalid_request`. A
+ * blank body reads as `{}` where the route allows it, and is refused elsewhere.
+ */
+function parseBody<Body>(
+  text: string,
+  emptyBody: 'blank' | 'empty' | false,
+  schema: z.ZodType<Body>
+): { status: 'ok'; body: Body } | { status: 'invalid_request' } {
+  const isEmpty = emptyBody === 'blank' ? text.trim() === '' : text === '';
+  const source = isEmpty ? (emptyBody === false ? null : '{}') : text;
   if (source === null) return { status: 'invalid_request' };
+  let document: unknown;
   try {
-    return { status: 'ok', body: JSON.parse(source) as unknown };
+    document = JSON.parse(source);
   } catch {
     return { status: 'invalid_request' };
   }
+  const parsed = schema.safeParse(document);
+  return parsed.success ? { status: 'ok', body: parsed.data } : { status: 'invalid_request' };
+}
+
+/** Plain-data in-flight markers for public key-set fills (never a promise; see `jwksSnapshot`). */
+let keySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
+let tokenKeySetInFlight: { key: string; startedAt: number; takeover: boolean } | null = null;
+
+/** Follower poll delays between cache checks while an owner fills a key set (465 ms max). */
+const KEY_SET_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+
+async function pollForFill(filled: () => boolean): Promise<boolean> {
+  for (const pollMs of KEY_SET_FOLLOWER_DELAYS_MS) {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    setTimeout(resolve, pollMs);
+    await promise;
+    if (filled()) return true;
+  }
+  return filled();
 }
 
 /**
  * A request that finds no fresh copy makes its own SignerDO call and stores the key set when it
- * lands; concurrent misses each make one call. A failed call is not cached.
+ * lands. Concurrent misses coalesce on the plain-data marker: followers poll briefly for the
+ * owner's fill and answer retryable 503 past the poll window instead of each making a call.
+ * A failed call is not cached.
  */
 async function keySet(env: Env, config: StsConfig): Promise<Response> {
-  const cached = jwksCache;
-  if (
-    cached !== null &&
-    cached.environment === config.environment &&
-    cached.expiresAt > Date.now()
-  ) {
-    return jsonResponse(cached.jwks, 200, 'public, max-age=300');
+  const fresh = (): Response | null => {
+    const cached = jwksCache;
+    return cached !== null &&
+      cached.environment === config.environment &&
+      cached.expiresAt > Date.now()
+      ? jsonResponse(cached.jwks, 200, 'public, max-age=300')
+      : null;
+  };
+  const hit = fresh();
+  if (hit !== null) return hit;
+  const markerKey = config.environment;
+  const inFlight = keySetInFlight;
+  if (inFlight?.key === markerKey && Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS) {
+    if (await pollForFill(() => fresh() !== null)) return fresh() ?? unavailableResponse();
+    const filled = fresh();
+    if (filled !== null) return filled;
+    // Allow at most one follower to take over when an earlier request was cancelled mid-fill
+    // (Workers tear down a cancelled request without running its `finally`); every other
+    // follower in the polling cohort (including those waking after the takeover replaced
+    // `keySetInFlight`) answers retryable 503 instead of fanning out.
+    if (keySetInFlight !== inFlight || inFlight.takeover) return unavailableResponse();
+    inFlight.takeover = true;
   }
-  // Partial: only a workerd RPC result carries a disposer (see serveBundle in broker.ts).
-  const fetched: ManagerJwks & Partial<Disposable> = await getSignerStub(env, config).getJwks();
-  // A plain copy (nested values are plain data after structured clone), then the result's disposer.
-  const jwks: ManagerJwks = plainCopy(fetched);
-  jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
-  return jsonResponse(jwks, 200, 'public, max-age=300');
+  const marker = { key: markerKey, startedAt: Date.now(), takeover: false };
+  keySetInFlight = marker;
+  try {
+    const outcome = await callWithDeadline(
+      async () => await getSignerStub(env, config).getJwks(),
+      TOKEN_KEY_SET_DEADLINE_MS
+    );
+    if (outcome.status !== 'answered') return unavailableResponse();
+    const jwks = outcome.value;
+    jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
+    return jsonResponse(jwks, 200, 'public, max-age=300');
+  } finally {
+    if (keySetInFlight === marker) keySetInFlight = null;
+  }
 }
 
 /**
@@ -265,8 +283,8 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  * until `TOKEN_JWKS_CACHE_MS` after the shard reads that built that document, not after this
  * call, so the object's document and this copy together are never older than one period. A set
  * the object marks stale (a shard changed after the build read it, or a rebuild failed) answers
- * this request only and is not kept. Requests that find the copy stale at the same moment each
- * make the call (no promise is shared across requests). A kid listed in
+ * this request only and is not kept. Requests that find the copy stale at the same moment
+ * coalesce on one owner's call through a plain-data marker (no promise crosses requests). A kid listed in
  * `TOKEN_SIGNING_KIDS_REVOKED` is left out here as well as in the signer, so an emergency removal
  * never waits on an object, and a change of that list rebuilds the copy and the object's
  * document. The route answers `no-store`: a key-set removal is the only recall of an STS token
@@ -278,48 +296,81 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
  * verifier's 5 minutes.
  */
 async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] | null> {
-  const cached = tokenJwksCache;
   const revokedKids = config.revokedTokenKids.join(',');
-  let keys: TokenJwk[];
-  if (
-    cached !== null &&
-    cached.environment === config.environment &&
-    cached.revokedKids === revokedKids &&
-    cached.expiresAt > Date.now()
-  ) {
-    keys = cached.keys;
-  } else {
-    const outcome = await callWithDeadline(
-      async (): Promise<TokenKeySetRead> =>
-        await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
-      TOKEN_KEY_SET_DEADLINE_MS
-    );
-    if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
-      console.warn('sts: token key set could not be loaded', {
-        outcome: outcome.status === 'answered' ? outcome.value.status : outcome.status,
-        reason: deadlineFailureReason(outcome),
-      });
-      return null;
+  const cachedKeys = (): TokenJwk[] | null => {
+    const cached = tokenJwksCache;
+    return cached !== null &&
+      cached.environment === config.environment &&
+      cached.revokedKids === revokedKids &&
+      cached.expiresAt > Date.now()
+      ? cached.keys
+      : null;
+  };
+  let keys = cachedKeys();
+  if (keys === null) {
+    const markerKey = `${config.environment}\0${revokedKids}`;
+    const inFlight = tokenKeySetInFlight;
+    if (
+      inFlight?.key === markerKey &&
+      Date.now() - inFlight.startedAt < TOKEN_KEY_SET_DEADLINE_MS
+    ) {
+      // Followers share the owner's fill; past the poll window they answer retryable
+      // unavailable rather than each fanning out to the key-set object.
+      if (await pollForFill(() => cachedKeys() !== null)) {
+        keys = cachedKeys();
+      } else {
+        const filled = cachedKeys();
+        if (filled !== null) {
+          keys = filled;
+        } else {
+          if (tokenKeySetInFlight !== inFlight || inFlight.takeover) return null;
+          inFlight.takeover = true;
+        }
+      }
     }
-    const { builtAt, stale } = outcome.value;
-    // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
-    if (builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
-      console.warn('sts: token key set could not be loaded', {
-        outcome: 'expired_on_arrival',
-        reason: 'none',
-      });
-      return null;
-    }
-    keys = outcome.value.keys.map(key => ({ ...key }));
-    // A stale set answers this request only; whatever copy the isolate holds stays as it is.
-    if (!stale) {
-      tokenJwksCache = {
-        environment: config.environment,
-        revokedKids,
-        keys,
-        // On a clock behind the object's, the copy still expires one period after this call.
-        expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
-      };
+  }
+  if (keys === null) {
+    const marker = {
+      key: `${config.environment}\0${revokedKids}`,
+      startedAt: Date.now(),
+      takeover: false,
+    };
+    tokenKeySetInFlight = marker;
+    try {
+      const outcome = await callWithDeadline(
+        async (): Promise<TokenKeySetRead> =>
+          await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
+        TOKEN_KEY_SET_DEADLINE_MS
+      );
+      if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
+        console.warn('sts: token key set could not be loaded', {
+          outcome: outcome.status === 'answered' ? outcome.value.status : outcome.status,
+          reason: deadlineFailureReason(outcome),
+        });
+        return null;
+      }
+      const { builtAt, stale } = outcome.value;
+      // A set past its period on arrival (it aged in transit) is no set: answer as if none came.
+      if (builtAt + TOKEN_JWKS_CACHE_MS <= Date.now()) {
+        console.warn('sts: token key set could not be loaded', {
+          outcome: 'expired_on_arrival',
+          reason: 'none',
+        });
+        return null;
+      }
+      keys = outcome.value.keys.map(key => ({ ...key }));
+      // A stale set answers this request only; whatever copy the isolate holds stays as it is.
+      if (!stale) {
+        tokenJwksCache = {
+          environment: config.environment,
+          revokedKids,
+          keys,
+          // On a clock behind the object's, the copy still expires one period after this call.
+          expiresAt: Math.min(builtAt, Date.now()) + TOKEN_JWKS_CACHE_MS,
+        };
+      }
+    } finally {
+      if (tokenKeySetInFlight === marker) tokenKeySetInFlight = null;
     }
   }
   return keys.filter(key => !config.revokedTokenKids.includes(key.kid));
@@ -339,6 +390,18 @@ let signedSnapshotCache:
   | undefined;
 
 /**
+ * Plain-data in-flight marker for a cache-miss `signSnapshot` call, never a promise:
+ * workerd ties a promise to the request that created it, so a follower awaiting the
+ * owner's promise stalls when the owner ends first. The first miss for a key stamps the
+ * marker and makes the DO call; concurrent followers for the same key poll briefly for
+ * the cache the owner fills, then make their own call rather than strand.
+ */
+let signedSnapshotInFlight: { key: string; startedAt: number; ownerDone: boolean } | null = null;
+
+/** Follower poll delays between cache checks while an owner builds the snapshot (465 ms max). */
+const JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS = [15, 30, 60, 120, 240] as const;
+
+/**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
  * by the key-set object's dedicated Ed25519 key as a compact JWS (`application/jose`), with
  * `issued_at` fixed before any key read and `expires_at` exactly the contract's maximum lifetime
@@ -352,35 +415,76 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   }
 
   const revokedKids = config.revokedTokenKids.join(',');
-  const cached = signedSnapshotCache;
+  const cacheKey = `${config.issuer}\0${keyVersion}\0${revokedKids}`;
+  const readCache = (): string | null => {
+    const cached = signedSnapshotCache;
+    return cached?.issuer === config.issuer &&
+      cached.version === keyVersion &&
+      cached.revokedKids === revokedKids &&
+      cached.expiresAt > Date.now()
+      ? cached.jws
+      : null;
+  };
+  const hit = readCache();
+  if (hit !== null) return snapshotResponse(hit);
+
+  // Follower path: an owner for this key is already building. Poll the plain-data marker
+  // on a short bounded timer; the cache the owner fills is the only thing a follower
+  // waits on, never the owner's promise. Owner failure, a cleared marker, or the wait
+  // cap ends the poll and this request makes its own call below.
+  const inFlightAtArrival = signedSnapshotInFlight;
   if (
-    cached?.issuer === config.issuer &&
-    cached.version === keyVersion &&
-    cached.revokedKids === revokedKids &&
-    cached.expiresAt > Date.now()
+    inFlightAtArrival?.key === cacheKey &&
+    !inFlightAtArrival.ownerDone &&
+    Date.now() - inFlightAtArrival.startedAt < TOKEN_KEY_SET_DEADLINE_MS
   ) {
-    return snapshotResponse(cached.jws);
+    for (const pollMs of JWKS_SNAPSHOT_FOLLOWER_DELAYS_MS) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, pollMs);
+      await promise;
+      const filled = readCache();
+      if (filled !== null) return snapshotResponse(filled);
+      const marker = signedSnapshotInFlight;
+      if (
+        marker?.key !== cacheKey ||
+        marker.ownerDone ||
+        Date.now() - marker.startedAt >= TOKEN_KEY_SET_DEADLINE_MS
+      ) {
+        break;
+      }
+    }
+    const filled = readCache();
+    if (filled !== null) return snapshotResponse(filled);
   }
 
-  const result = await callWithDeadline(
-    () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
-    TOKEN_KEY_SET_DEADLINE_MS
-  );
-  if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
-    console.warn('sts: jwks snapshot is unavailable');
-    return unavailableResponse();
+  // Owner path: stamp the marker before the first await so concurrent followers see it.
+  // A stalled predecessor's marker is replaced; its `finally` clears only its own stamp.
+  const marker = { key: cacheKey, startedAt: Date.now(), ownerDone: false };
+  signedSnapshotInFlight = marker;
+  try {
+    const result = await callWithDeadline(
+      () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
+      TOKEN_KEY_SET_DEADLINE_MS
+    );
+    if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
+      console.warn('sts: jwks snapshot is unavailable');
+      return unavailableResponse();
+    }
+    const { jws, cacheUntil } = result.value;
+    if (cacheUntil !== undefined && cacheUntil > Date.now()) {
+      signedSnapshotCache = {
+        issuer: config.issuer,
+        version: keyVersion,
+        revokedKids,
+        jws,
+        expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_HTTP_CACHE_MS),
+      };
+    }
+    return snapshotResponse(jws);
+  } finally {
+    marker.ownerDone = true;
+    if (signedSnapshotInFlight === marker) signedSnapshotInFlight = null;
   }
-  const { jws, cacheUntil } = result.value;
-  if (cacheUntil !== undefined && cacheUntil > Date.now()) {
-    signedSnapshotCache = {
-      issuer: config.issuer,
-      version: keyVersion,
-      revokedKids,
-      jws,
-      expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_CACHE_MS),
-    };
-  }
-  return snapshotResponse(jws);
 }
 
 function snapshotResponse(jws: string): Response {
@@ -438,22 +542,21 @@ async function tokenRequest(
   return await oidcRoute<unknown, MintResult>(request, ctx, config, authority.policies, {
     route: 'token',
     maxBodyBytes: TOKEN_REQUEST_MAX_BODY_BYTES,
-    denyIdentity: (subject, reason, waitUntil) => {
-      const hop = recordDenial(env, config, {
+    schema: ANY_JSON,
+    denyIdentity: (subject, reason, waitUntil) =>
+      recordDenial(env, config, waitUntil, {
         kind: 'token',
         channel: 'http',
         reason,
         actor: subject.workload,
         claims: subject.claims,
-      });
-      if (hop !== null) waitUntil(hop);
-    },
+      }),
     serve: (caller, body, waitUntil) =>
       serveMint(env, config, {
         caller: {
           channel: 'http',
           workload: caller.workload,
-          identity: caller.provider,
+          identity: caller.identity,
           attestationExp: caller.attestationExp,
           claims: caller.claims,
         },
@@ -480,29 +583,22 @@ async function bundleRequest(
     route: 'bundle',
     maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
     tooLargeResponse: () => jsonResponse({ error: 'too_large' }, 413, 'no-store'),
-    readBody: text => {
-      if (text.trim() === '') return { status: 'ok', body: {} };
-      let document: unknown;
-      try {
-        document = JSON.parse(text);
-      } catch {
-        return { status: 'invalid_request' };
-      }
-      const parsed = BundleRequestSchema.safeParse(document);
-      return parsed.success ? { status: 'ok', body: parsed.data } : { status: 'invalid_request' };
-    },
-    denyIdentity: (subject, reason, waitUntil) => {
-      const hop = recordDenial(env, config, {
+    emptyBody: 'blank',
+    schema: BundleRequestSchema,
+    denyIdentity: (subject, reason, waitUntil) =>
+      recordDenial(env, config, waitUntil, {
         kind: 'bundle',
         channel: 'http',
         reason,
         actor: subject.workload,
         claims: subject.claims,
-      });
-      if (hop !== null) waitUntil(hop);
-    },
-    serve: (caller: VerifiedHttpCaller, body: BundleRequest) =>
-      serveBundle(env, config, caller.workload, body, { channel: 'http', run: caller.run }),
+      }),
+    serve: (caller, body) =>
+      serveBundle(env, config, caller.workload, body, {
+        channel: 'http',
+        run: caller.run,
+        policies: authority.policies,
+      }),
     respond: bundleRouteResponse,
   });
 }
@@ -548,35 +644,11 @@ type RouteRefusal =
 /** A caller whose provider token verified and named a policy. */
 type VerifiedHttpCaller = {
   workload: string;
-  provider: IdentityProvider;
+  identity: IdentityProvider;
   run: GithubRun | null;
   attestationExp: number;
   claims: Record<string, string>;
 };
-
-/**
- * How a route reads its body: its own reader, typed to the body its `serve` takes, or the default
- * JSON reader. A route picks one; the two never combine.
- */
-type RouteBodyHandler<Body, Result> =
-  | {
-      readBody: (text: string) => BodyRead<Body>;
-      emptyBodyIsObject?: never;
-      serve: (
-        caller: VerifiedHttpCaller,
-        body: Body,
-        waitUntil: (promise: Promise<unknown>) => void
-      ) => Promise<Result>;
-    }
-  | {
-      readBody?: never;
-      emptyBodyIsObject?: boolean;
-      serve: (
-        caller: VerifiedHttpCaller,
-        body: unknown,
-        waitUntil: (promise: Promise<unknown>) => void
-      ) => Promise<Result>;
-    };
 
 /**
  * Every route that authenticates a provider OIDC token in `Authorization` and then reads a JSON
@@ -584,8 +656,7 @@ type RouteBodyHandler<Body, Result> =
  * token, and the DB migration lease mint and revoke. A token that did not verify is refused and
  * only logged; a verified identity the verifier refused is audited as a denial of the route's
  * kind with the verifier's reason; and the body (at most `maxBodyBytes`) is read only after the
- * token verified. `Body` is the route's parsed body: its own reader produces it, or the default
- * JSON reader yields `unknown`.
+ * token verified. `schema` checks the parsed body (`ANY_JSON` leaves it to the route's serve).
  */
 async function oidcRoute<Body, Result>(
   request: Request,
@@ -597,13 +668,21 @@ async function oidcRoute<Body, Result>(
     maxBodyBytes: number;
     /** A body above `maxBodyBytes`; the default is the CI routes' 413 shape. */
     tooLargeResponse?: () => Response;
+    /** `'blank'` treats whitespace-only as `{}`, `'empty'` treats only `''` as `{}`; default rejects empty. */
+    emptyBody?: 'blank' | 'empty';
+    schema: z.ZodType<Body>;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
       reason: DeniedReason,
       waitUntil: (promise: Promise<unknown>) => void
     ) => void;
+    serve: (
+      caller: VerifiedHttpCaller,
+      body: Body,
+      waitUntil: (promise: Promise<unknown>) => void
+    ) => Promise<Result>;
     respond: (result: Result | RouteRefusal) => Response;
-  } & RouteBodyHandler<Body, Result>
+  }
 ): Promise<Response> {
   const waitUntil = (promise: Promise<unknown>) => ctx.waitUntil(promise);
   const { respond } = route;
@@ -648,7 +727,7 @@ async function oidcRoute<Body, Result>(
   }
   const caller: VerifiedHttpCaller = {
     workload: outcome.workload,
-    provider: outcome.provider,
+    identity: outcome.provider,
     run: outcome.run,
     attestationExp: outcome.attestationExp,
     claims: { provider: outcome.provider },
@@ -669,7 +748,7 @@ async function oidcRoute<Body, Result>(
       : route.tooLargeResponse();
   }
   // The attestation can age out during the upload. Apply its provider's expiry rule again.
-  if (attestationExpired(caller.provider, caller.attestationExp, Math.floor(Date.now() / 1000))) {
+  if (attestationExpired(caller.identity, caller.attestationExp, Math.floor(Date.now() / 1000))) {
     console.warn(`sts: ${route.route} request refused: attestation expired during the read`, {
       stage: 'attestation',
       outcome: 'expired',
@@ -682,12 +761,7 @@ async function oidcRoute<Body, Result>(
     );
     return respond({ status: 'denied', reason: 'identity_rejected' });
   }
-  if (route.readBody !== undefined) {
-    const parsed = route.readBody(body.text);
-    if (parsed.status !== 'ok') return respond(parsed);
-    return respond(await route.serve(caller, parsed.body, waitUntil));
-  }
-  const parsed = jsonBody(body.text, route.emptyBodyIsObject ?? false);
+  const parsed = parseBody(body.text, route.emptyBody ?? false, route.schema);
   if (parsed.status !== 'ok') return respond(parsed);
   return respond(await route.serve(caller, parsed.body, waitUntil));
 }
@@ -792,12 +866,13 @@ export async function handleRequest(
     return await oidcRoute<unknown, CloudflareDeployTokenResult>(request, ctx, config, policies, {
       route: 'deploy token',
       maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: true,
+      emptyBody: 'empty',
+      schema: ANY_JSON,
       denyIdentity: (subject, reason, waitUntil) =>
         recordDeployTokenDenial(env, config, subject, waitUntil, reason, 'create'),
       serve: (caller, body, waitUntil) =>
         serveDeployToken(env, config, {
-          caller: { ...caller, identity: caller.provider },
+          caller,
           request: body,
           policies,
           waitUntil,
@@ -814,14 +889,11 @@ export async function handleRequest(
       {
         route: 'deploy token revoke',
         maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
+        schema: ANY_JSON,
         denyIdentity: (subject, reason, waitUntil) =>
           recordDeployTokenDenial(env, config, subject, waitUntil, reason, 'revoke'),
         serve: (caller, body, waitUntil) =>
-          serveDeployTokenRevoke(env, config, {
-            caller: { ...caller, identity: caller.provider },
-            request: body,
-            waitUntil,
-          }),
+          serveDeployTokenRevoke(env, config, { caller, request: body, waitUntil }),
         respond: deployTokenRevokeResponse,
       }
     );
@@ -831,12 +903,13 @@ export async function handleRequest(
     return await oidcRoute<unknown, GithubAppTokenResult>(request, ctx, config, policies, {
       route: 'github app token',
       maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: true,
+      emptyBody: 'empty',
+      schema: ANY_JSON,
       denyIdentity: (subject, reason, waitUntil) =>
         recordGithubAppTokenDenial(env, config, subject, waitUntil, reason),
       serve: (caller, body, waitUntil) =>
         serveGithubAppToken(env, config, {
-          caller: { ...caller, identity: caller.provider },
+          caller,
           request: body,
           policies,
           waitUntil,
@@ -849,12 +922,13 @@ export async function handleRequest(
     return await oidcRoute<unknown, DbMigrationLeaseResult>(request, ctx, config, policies, {
       route: 'db migration lease',
       maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: true,
+      emptyBody: 'empty',
+      schema: ANY_JSON,
       denyIdentity: (subject, reason, waitUntil) =>
         recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason, 'create'),
       serve: (caller, body, waitUntil) =>
         serveDbMigrationLease(env, config, {
-          caller: { ...caller, identity: caller.provider },
+          caller,
           request: body,
           policies,
           waitUntil,
@@ -871,14 +945,11 @@ export async function handleRequest(
       {
         route: 'db migration lease revoke',
         maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
+        schema: ANY_JSON,
         denyIdentity: (subject, reason, waitUntil) =>
           recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason, 'revoke'),
         serve: (caller, body, waitUntil) =>
-          serveDbMigrationLeaseRevoke(env, config, {
-            caller: { ...caller, identity: caller.provider },
-            request: body,
-            waitUntil,
-          }),
+          serveDbMigrationLeaseRevoke(env, config, { caller, request: body, waitUntil }),
         respond: dbMigrationLeaseRevokeResponse,
       }
     );

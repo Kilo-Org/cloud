@@ -1,4 +1,8 @@
 import type {
+  HeldServiceToken,
+  ServiceTokensExecutionContext,
+} from '@kilocode/service-token-client';
+import type {
   STS_BOUNCER_DECIDE,
   STS_BOUNCER_SIGNUP_DECIDE,
   STS_BOUNCER_USAGE_WRITE,
@@ -6,8 +10,8 @@ import type {
 
 /**
  * The types, the error and the per-app scope table shared by the Bouncer STS auth (`sts-auth.ts`)
- * and its lazily loaded transport (`sts-token-transport.ts`). A leaf: its one import is type-only,
- * so neither module imports the other statically and the import graph has no cycle.
+ * and its lazily loaded transport (`sts-token-transport.ts`). A leaf: its imports are type-only, so
+ * neither module imports the other statically and the import graph has no cycle.
  */
 
 /**
@@ -60,6 +64,10 @@ export type BouncerTokenRead = (
  */
 export type BouncerTransport = {
   read: BouncerTokenRead;
+  getHeld(
+    target: { audience: 'bouncer'; scope: BouncerScope },
+    ctx?: ServiceTokensExecutionContext
+  ): HeldServiceToken;
   exchangeReady(): Promise<boolean>;
   skipJitter(): void;
 };

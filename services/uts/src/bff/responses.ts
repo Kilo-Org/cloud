@@ -1,4 +1,5 @@
 import { oauthError } from '../oauth/errors';
+import { jsonResponse } from '../responses';
 import type { WebSession } from './store';
 
 /**
@@ -15,6 +16,10 @@ export function webClientUnavailable(): Response {
   return oauthError('temporarily_unavailable', 503, 'the web client is not available here', {
     'Retry-After': String(UNCONFIGURED_RETRY_AFTER_SECONDS),
   });
+}
+
+export function accountHeld(): Response {
+  return jsonResponse({ error: 'account_held' }, 503, { 'Retry-After': '2' });
 }
 
 /** A missing, bad, expired, replayed or wrong-audience assertion, or an unknown `kid`. */

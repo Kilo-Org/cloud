@@ -105,12 +105,14 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
 
   const { data: organizationData } = useOrganizationWithMembers(organizationId);
   const trpc = useTRPC();
-  const { data: gatewaySettings } = useQuery(
+  const isEnterprise = organizationData?.plan === 'enterprise';
+  const { data: settings } = useQuery(
     trpc.organizations.settings.getGatewaySettings.queryOptions(
       { organizationId },
-      { enabled: organizationData?.plan === 'enterprise' }
+      { enabled: isEnterprise }
     )
   );
+  const gatewaySettings = settings?.available ? settings : undefined;
   const { data: kiloByokOnlyProviderRules } = useQuery(
     trpc.organizations.settings.getKiloByokOnlyProviderRules.queryOptions({ organizationId })
   );
@@ -121,9 +123,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         : NO_KILO_BYOK_ONLY_OFFERINGS,
     [kiloByokOnlyProviderRules]
   );
-  // The tab holds policies for every enterprise organization; `available` only adds the
-  // gateway routing policies to it.
-  const showGatewayAvailability = gatewaySettings?.available === true;
+  const showGatewayAvailability = gatewaySettings !== undefined;
   const {
     models: openRouterModels,
     providers: openRouterProviders,
@@ -313,9 +313,10 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         providerIconUrl: normalizeProviderIconUrl(provider.icon?.url),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
+        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
         byokOnly: provider.byokOnly || kiloByokOnly,
         ...(kiloByokOnly && { byokOnlyDescription: KILO_BYOK_ONLY_OFFERING_DESCRIPTION }),
-        vercelInferenceRegions: model.endpoint.vercel_inference_regions ?? [],
+        inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
       });
     }
@@ -470,9 +471,11 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         modelName: model.name,
         preferredIndex: preferredIndexByModelId.get(normalizedModelId),
         sourceIndex,
+        inferenceRegions: model.endpoint.vercel_inference_regions ?? [],
         ...getOfferingPricing(model.endpoint.pricing),
         trains: modelTrains(model, provider.dataPolicy.training),
         retainsPrompts: modelRetainsPrompts(model, provider.dataPolicy.retainsPrompts),
+        safetyRetention: model.endpoint.data_policy?.safetyRetention === true,
       });
     }
 
@@ -487,7 +490,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
     return null;
   }
 
-  if (organizationData.plan !== 'enterprise') {
+  if (!isEnterprise) {
     return (
       <OrganizationContextProvider value={{ userRole: currentRole, isKiloAdmin }}>
         <div className="flex w-full flex-col gap-y-8">
@@ -618,6 +621,7 @@ export function OrganizationProvidersAndModelsPage({ organizationId, role }: Pro
         />
 
         <ProviderDetailsDialog
+          showGatewayAvailability={showGatewayAvailability}
           open={state.infoProviderSlug !== null}
           canEdit={canEdit}
           infoProvider={infoProvider}

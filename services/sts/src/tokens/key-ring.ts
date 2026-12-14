@@ -86,7 +86,41 @@ export type KeyRingAdvance = {
   ring: KeyRing;
   changes: KeyRingChange[];
   revocations: KeyRevocation[];
+  tombstones: KeyTombstone[];
 };
+
+/**
+ * A non-secret record of a pruned key's lifetime, kept (under its own storage key, never inside
+ * the ring value a rollback build must still parse) until no live key overlaps it. Emergency-
+ * listing a pruned kid then still same_ring-revokes the live keys that shared storage with it.
+ */
+export type KeyTombstone = { kid: string; createdAt: number; retiredAt: number };
+
+const KeyTombstonesSchema = z
+  .array(
+    z.strictObject({
+      kid: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+      createdAt: z.number().int().nonnegative(),
+      retiredAt: z.number().int().nonnegative(),
+    })
+  )
+  .max(64);
+
+/** Reads stored tombstones; a missing or unreadable value is none (the pre-tombstone behavior). */
+export function readStoredTombstones(stored: unknown): KeyTombstone[] {
+  if (stored === undefined) return [];
+  const parsed = KeyTombstonesSchema.safeParse(stored);
+  return parsed.success ? parsed.data : [];
+}
+
+function overlaps(
+  left: { createdAt: number; retiredAt: number | null },
+  right: { createdAt: number; retiredAt: number | null }
+): boolean {
+  return (
+    left.createdAt < (right.retiredAt ?? Infinity) && right.createdAt < (left.retiredAt ?? Infinity)
+  );
+}
 
 function newKey(generated: GeneratedKey, state: TokenKeyState, now: number, activatesAt: number) {
   return { ...generated, state, createdAt: now, activatesAt, retiredAt: null, maxExp: 0 };
@@ -110,11 +144,11 @@ function nextActivation(current: TokenKey, now: number): number {
 }
 
 /**
- * Applies every change due at `now`, in order: emergency removals (a removed current key is
- * replaced by a freshly generated one at once, and takes the shard's `next` key with it, which a
- * leak of the same storage exposes too; a removed next key is replaced by a fresh next key), a
- * first key for an empty ring, the next key's publication, its activation, and the removal of
- * retired keys past their grace period. Running it again at the same time changes nothing.
+ * Applies every change due at `now`, in order: emergency removals, a first key for an empty ring,
+ * the next key's publication, its activation, and the removal of retired keys past their grace
+ * period. A listed key takes keys whose lifetimes overlap its own (`cause: 'same_ring'`), since
+ * a leak of the same storage exposes them. A ring left without a current key gets a
+ * freshly generated one at once. Running it again at the same time changes nothing.
  */
 export async function advanceKeyRing(
   ring: KeyRing,
@@ -122,18 +156,25 @@ export async function advanceKeyRing(
     now: number;
     revokedKids: readonly string[];
     generate: () => Promise<GeneratedKey>;
+    tombstones?: readonly KeyTombstone[];
   }
 ): Promise<KeyRingAdvance> {
   const { now, revokedKids, generate } = options;
   const changes: KeyRingChange[] = [];
   const revocations: KeyRevocation[] = [];
+  let tombstones = (options.tombstones ?? []).map(tombstone => ({ ...tombstone }));
   let keys = ring.keys.map(key => ({ ...key }));
 
-  const currentListed = keys.some(key => key.state === 'current' && revokedKids.includes(key.kid));
+  const listed = keys.filter(key => revokedKids.includes(key.kid));
+  // A listed kid already pruned from the ring still condemns the keys that overlapped it.
+  const listedWindows: { createdAt: number; retiredAt: number | null }[] = [
+    ...listed,
+    ...tombstones.filter(tombstone => revokedKids.includes(tombstone.kid)),
+  ];
   for (const key of keys) {
     if (revokedKids.includes(key.kid)) {
       revocations.push({ kid: key.kid, state: key.state, cause: 'listed', replacementKid: null });
-    } else if (currentListed && key.state === 'next') {
+    } else if (listedWindows.some(other => overlaps(key, other))) {
       revocations.push({
         kid: key.kid,
         state: key.state,
@@ -184,16 +225,42 @@ export async function advanceKeyRing(
   for (const key of keys.filter(candidate => candidate.state === 'retired')) {
     if (now < removalAt(key)) continue;
     changes.push({ change: 'removed', kid: key.kid, lastTokenExp: key.maxExp });
+    tombstones.push({
+      kid: key.kid,
+      createdAt: key.createdAt,
+      retiredAt: key.retiredAt ?? key.activatesAt,
+    });
   }
   keys = keys.filter(key => key.state !== 'retired' || now < removalAt(key));
+  // A tombstone matters only while a live key overlaps it; the rest can be forgotten.
+  tombstones = tombstones
+    .filter(
+      (tombstone, index) =>
+        tombstones.findIndex(other => other.kid === tombstone.kid) === index &&
+        keys.some(key => overlaps(key, tombstone))
+    )
+    .slice(-64);
 
-  return { ring: { keys }, changes, revocations };
+  return { ring: { keys }, changes, revocations, tombstones };
 }
 
 /** When `advanceKeyRing` next has work, or now when a listed key is still in the ring. */
-export function keyRingDueAt(ring: KeyRing, revokedKids: readonly string[], now: number): number {
+export function keyRingDueAt(
+  ring: KeyRing,
+  revokedKids: readonly string[],
+  now: number,
+  tombstones: readonly KeyTombstone[] = []
+): number {
   const current = ring.keys.find(key => key.state === 'current');
   if (current === undefined || ring.keys.some(key => revokedKids.includes(key.kid))) return now;
+  if (
+    tombstones.some(
+      tombstone =>
+        revokedKids.includes(tombstone.kid) && ring.keys.some(key => overlaps(key, tombstone))
+    )
+  ) {
+    return now;
+  }
   const next = ring.keys.find(key => key.state === 'next');
   let due =
     next === undefined

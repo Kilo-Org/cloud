@@ -7,7 +7,6 @@ import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
-  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
@@ -19,16 +18,20 @@ import {
   thirdPartyClients,
   thirdPartyConsents,
 } from '../db/schema';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { FeedEntry } from '../revocation/entries';
-import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
+import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
 import {
+  type OrgAuthority,
   type OrgAuthorityAnswer,
+  browserSessionProofMatches,
   orgsListOf,
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
 } from '../sso-authority/ports';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
-import { consentOrgAllowed, grantConsent, withdrawConsent } from './consent-store';
+import { orgAuthorityUnavailable, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import { grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
@@ -268,27 +271,25 @@ function cachedClient(
   };
 }
 
-/** The live proof a session carries, read before the grant's transaction. */
-async function sessionProofOf(db: UtsDb, tokenHash: Uint8Array) {
-  const [session] = await db
-    .select({
-      accountId: browserSessions.accountId,
-      ssoConnectionId: browserSessions.ssoConnectionId,
-      ssoOrganizationId: browserSessions.ssoOrganizationId,
-    })
-    .from(browserSessions)
-    .where(
-      and(sql`${browserSessions.tokenHash} = ${tokenHash}`, eq(browserSessions.status, 'active'))
-    );
-  return session;
-}
-
 /** Every third-party statement over one identity-store connection. */
 export function identityStoreThirdParty(
   store: IdentityStore,
   orgs: OrgsDirectory | null,
   sso: SsoAuthority | null
 ): ThirdPartyStore {
+  /**
+   * The live authority of a session's stored WorkOS connection, resolved before the statement
+   * (the `/signin/apps` reads included): a session through a disabled or rotated connection
+   * is not live. Undefined without an SSO port.
+   */
+  const sessionSsoFor = async (
+    sessionTokenHash: Uint8Array
+  ): Promise<OrgAuthority | null | undefined> => {
+    if (sso === null) return undefined;
+    const target = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const connection = target?.connection ?? null;
+    return connection === null ? null : await ssoAuthorityForConnection(sso, connection);
+  };
   return {
     async readClient(clientId) {
       return store.drizzle(async db => {
@@ -512,15 +513,7 @@ export function identityStoreThirdParty(
     },
 
     grantConsent: async input => {
-      const session = await store.drizzle(db => sessionProofOf(db, input.sessionTokenHash));
-      const orgAllowed = await consentOrgAllowed(orgs, sso, {
-        orgId: input.orgId,
-        accountId: session?.accountId ?? null,
-        proof: {
-          ssoConnectionId: session?.ssoConnectionId ?? null,
-          ssoOrganizationId: session?.ssoOrganizationId ?? null,
-        },
-      });
+      const session = await store.drizzle(db => sessionAuthorityTarget(db, input.sessionTokenHash));
       const authority = await consentAuthority(
         orgs,
         sso,
@@ -528,10 +521,12 @@ export function identityStoreThirdParty(
         input.orgId,
         requiresSelectedOrgProof(input.scopes)
       );
-      return await store.transaction(tx => grantConsent(tx, input, orgAllowed, authority));
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return await store.transaction(tx => grantConsent(tx, input, authority, sessionSso));
     },
 
     async listConsents(sessionTokenHash, cursor) {
+      const sessionSso = await sessionSsoFor(sessionTokenHash);
       return store.drizzle(async db => {
         const consents = db
           .select({
@@ -551,6 +546,8 @@ export function identityStoreThirdParty(
           .select({
             accountId: accounts.id,
             primaryEmail: accounts.primaryEmail,
+            ssoConnectionId: browserSessions.ssoConnectionId,
+            ssoOrganizationId: browserSessions.ssoOrganizationId,
             consent: {
               consentId: consents.consentId,
               clientId: consents.clientId,
@@ -579,12 +576,19 @@ export function identityStoreThirdParty(
               eq(browserSessions.status, 'active'),
               gt(browserSessions.idleExpiresAt, sql`now()`),
               gt(browserSessions.expiresAt, sql`now()`),
-              eq(accounts.status, 'active')
+              eq(accounts.status, 'active'),
+              subjectNotRevoked(db, browserSessions.accountId, browserSessions.createdAt)
             )
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
           .limit(201);
         if (rows.length === 0) return null;
+        // The `/signin/apps` listing reads only a session whose stored SSO proof still names
+        // its live authority; a missing or unavailable authority fails closed.
+        if (rows[0].ssoConnectionId !== null && sessionSso !== undefined) {
+          if (sessionSso === null || sessionSso.kind === 'unavailable') orgAuthorityUnavailable();
+          if (!browserSessionProofMatches(sessionSso, rows[0])) return null;
+        }
         const listings: ConsentListing[] = [];
         const grantedAtTexts: string[] = [];
         for (const { consent } of rows) {
@@ -606,7 +610,10 @@ export function identityStoreThirdParty(
       });
     },
 
-    withdrawConsent: input => store.transaction(tx => withdrawConsent(tx, input)),
+    withdrawConsent: async input => {
+      const sessionSso = await sessionSsoFor(input.sessionTokenHash);
+      return store.transaction(tx => withdrawConsent(tx, input, sessionSso));
+    },
   };
 }
 

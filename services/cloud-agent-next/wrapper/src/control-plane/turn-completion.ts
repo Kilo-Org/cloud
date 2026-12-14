@@ -1,6 +1,14 @@
 import { DEFAULT_CONDENSE_TIMEOUT_MS } from '../condense-on-complete.js';
 import { DrainSessionError } from '../kilo-api.js';
+import {
+  BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
+  type BackgroundActivityInventory,
+} from '../../../src/shared/background-activity.js';
 import type { Harness } from './harness.js';
+import {
+  emitControlDiagnostic,
+  type ControlDiagnosticReporter,
+} from '../../../src/shared/control-diagnostics.js';
 import { createDrainWaiter, type DrainWaiter, type DrainWaitResult } from '../drain-wait.js';
 import { isAssistantInterrupt } from '../../../src/shared/assistant-failure.js';
 import type { KiloFeedEvent } from './kilo-event-feed.js';
@@ -28,6 +36,47 @@ type OptionalOperation = {
   request: CompletionRequest;
   abort: AbortController;
 };
+
+/**
+ * Longest the quiet-drain background diagnostic may run after settlement. It is
+ * read-only observability and never changes the outcome.
+ */
+export const QUIET_DRAIN_INVENTORY_TIMEOUT_MS = 2_000;
+
+/**
+ * Observations from one possibly partial inventory. The shared reader drops
+ * shell jobs when shell verification fails, so these counts are best-effort:
+ * zero observed jobs does not prove that no work was running. `sessionsInTree`
+ * includes the root session, so it is never zero. `atLimit` is true when a
+ * collection reached the reader's cap and may have more entries.
+ */
+function summarizeBackgroundInventory(inventory: BackgroundActivityInventory) {
+  let shellJobs = 0;
+  let subagentJobs = 0;
+  for (const job of inventory.jobs) {
+    if (job.kind === 'shell') shellJobs += 1;
+    else subagentJobs += 1;
+  }
+  return {
+    observation: 'best_effort' as const,
+    runningJobs: inventory.jobs.length,
+    shellJobs,
+    subagentJobs,
+    sessionsInTree: inventory.sessions.length,
+    waits: inventory.waits.length,
+    atLimit:
+      inventory.jobs.length >= BACKGROUND_ACTIVITY_INVENTORY_LIMIT ||
+      inventory.sessions.length >= BACKGROUND_ACTIVITY_INVENTORY_LIMIT ||
+      inventory.waits.length >= BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
+  };
+}
+
+/** The bounded observation that becomes the quiet-drain inventory record. */
+type QuietDrainInventoryObservation =
+  | ({ status: 'ok' } & ReturnType<typeof summarizeBackgroundInventory>)
+  | { status: 'timeout' }
+  | { status: 'error'; errorKind: 'rejected' }
+  | { status: 'unavailable' };
 
 /** What the supervisor showed for the route's tree when an established feed ended. */
 type FeedGap = {
@@ -72,6 +121,11 @@ type CompletionInput = {
   scheduler: TurnScheduler;
   /** Longest a drain may stay unanswered while the tree has no foreground execution. */
   quietDrainMs: number;
+  /**
+   * The preparation attempt that owns the route now, read when the quiet-drain
+   * diagnostic is written so a same-binding re-registration is reflected.
+   */
+  attemptId: () => string | undefined;
   reserveDelivery(barrier: Promise<void>): void;
   submitPublication(client: Harness, signal: AbortSignal): Promise<void>;
   interruptAndFinalize(client: Harness, nativeRuntimeId: string): void;
@@ -79,6 +133,8 @@ type CompletionInput = {
   condense: (client: Harness, signal: AbortSignal) => Promise<void>;
   finalizing(): void;
   log(message: string): void;
+  /** The control-log batch reporter; the inventory also becomes one uploaded record. */
+  diagnostic?: ControlDiagnosticReporter;
   warn(message: string): void;
   outcome(status: 'completed' | 'failed', reason?: string): void;
   nativeFailure(error: unknown): void;
@@ -350,6 +406,75 @@ export function createTurnCompletion(input: CompletionInput) {
     }
   }
 
+  /**
+   * Starts a best-effort background observation when a quiet drain expires. The
+   * shared reader can return a partial inventory, so the counts describe what was
+   * observed, not proof of the tree's work. The observation runs during
+   * settlement: the interrupt and the failure outcome do not wait for it, and an
+   * unavailable, failed or timed-out read changes only the diagnostic. The file
+   * line and the uploaded control-log record carry the same bounded fields.
+   */
+  function reportQuietDrainInventory(
+    turn: CompletionState,
+    request: CompletionRequest
+  ): Promise<void> {
+    const reads = request.client.reads;
+    const read = reads?.getBackgroundActivity;
+    const identity = {
+      sessionId: turn.route.sessionId,
+      kiloSessionId: turn.route.kiloSessionId,
+      messageId: request.tail.payload.messageId,
+    };
+    const logObservation = (diagnostic: QuietDrainInventoryObservation): void => {
+      const attemptId = input.attemptId();
+      const fields = {
+        ...identity,
+        ...(attemptId === undefined ? {} : { attemptId }),
+        ...diagnostic,
+      };
+      input.log(`turn: quiet drain background inventory ${JSON.stringify(fields)}`);
+      // The control-log record adds only the phase that identifies it; the Worker
+      // projects the bounded fields to the Axiom log push. Emission is fail-open.
+      emitControlDiagnostic(input.diagnostic, 'session.execution', {
+        ...fields,
+        phase: 'background_inventory',
+      });
+    };
+    if (read === undefined) {
+      logObservation({ status: 'unavailable' });
+      return Promise.resolve();
+    }
+    const abort = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<'timeout'>(resolve => {
+      timer = scheduler.setTimeout(() => {
+        abort.abort();
+        resolve('timeout');
+      }, QUIET_DRAIN_INVENTORY_TIMEOUT_MS);
+    });
+    return (async () => {
+      let diagnostic: QuietDrainInventoryObservation;
+      try {
+        const result = await Promise.race([
+          read.call(reads, turn.route.kiloSessionId, turn.route.directory, abort.signal),
+          timeout,
+        ]);
+        diagnostic =
+          result === 'timeout'
+            ? { status: 'timeout' }
+            : { status: 'ok', ...summarizeBackgroundInventory(result) };
+      } catch {
+        // Never copy exception text into the archive: it can quote native
+        // responses. The fixed category is all a reader needs to count failures.
+        diagnostic = { status: 'error', errorKind: 'rejected' };
+      } finally {
+        if (timer !== undefined) scheduler.clearTimeout(timer);
+        abort.abort();
+      }
+      logObservation(diagnostic);
+    })();
+  }
+
   async function runCompletion(turn: CompletionState): Promise<void> {
     while (turn.completion && input.isActive()) {
       const request = turn.completion;
@@ -366,8 +491,13 @@ export function createTurnCompletion(input: CompletionInput) {
           if (drained.state === 'failed') {
             input.warn(`Session completion was not confirmed: ${drained.reason}`);
             if (drained.kind === 'quiet_drain') {
+              // Start a best-effort observation during settlement. The interrupt
+              // and the outcome do not wait for it, and the shared reader can
+              // return a partial inventory.
+              const report = reportQuietDrainInventory(turn, request);
               input.interruptAndFinalize(request.client, request.nativeRuntimeId);
               input.outcome('failed', 'completion_quiet_drain');
+              await report;
             } else input.outcome('failed', 'completion_unconfirmed');
             return;
           }

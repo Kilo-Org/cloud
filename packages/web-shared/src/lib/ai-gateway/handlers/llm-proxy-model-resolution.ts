@@ -25,6 +25,8 @@ import {
   applyResolvedModel,
   type BuiltInRoutingOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import type { AutoFreeStickiness } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { gatewaySessionId } from '@kilocode/web-shared/lib/ai-gateway/session-cache';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { decideCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
@@ -78,7 +80,7 @@ import {
   paidModelAuthRequiredResponse,
   temporarilyUnavailableResponse,
 } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { getOrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import {
   autoRoutingUnavailableResponse,
   customRouterErrorResponse,
@@ -92,10 +94,9 @@ import type {
   MicrodollarUsageContext,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
-import {
-  resolveOrganizationGatewaySettings,
-  type GatewayCaller,
-  type gatewayUsageContextBase,
+import type {
+  GatewayCaller,
+  gatewayUsageContextBase,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import type { BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import {
@@ -138,6 +139,8 @@ type ModelResolution =
       classifierCostUsd: number;
       /** Reporting fields for an Auto Efficient or Frontier answer; null for every other route. */
       routingUsage: AnswerRoutingUsage | null;
+      /** The kilo-auto/free session's sticky model, remembered once the upstream answers. */
+      autoFreeStickiness?: AutoFreeStickiness;
     }
   | {
       kind: 'rejected';
@@ -211,8 +214,8 @@ async function resolveGatewaySettingsRouting(
   if (caller.kind !== 'signed-in' || !caller.organizationId) return null;
   const organizationId = caller.organizationId;
   const { plan, settings } = await ctx.balanceAndSettingsPromise;
-  const { openRouterDisabled, dataRegion } = await resolveOrganizationGatewaySettings({
-    organizationId,
+  const { openRouterDisabled, dataRegion } = getOrganizationGatewaySettings({
+    id: organizationId,
     plan,
     settings,
   });
@@ -486,7 +489,7 @@ async function resolveAutoModelId(
     {
       model: autoModel,
       modeHeader: ctx.headers.mode,
-      sessionId: ctx.headers.taskId,
+      sessionId: gatewaySessionId(ctx.request, ctx.headers.taskId),
       apiKind: ctx.request.kind,
       clientIp: ctx.ipAddress,
       efficientDecision:
@@ -552,6 +555,7 @@ async function resolveAutoModelId(
           isCustomRouterModelId(autoModel),
         classifierCostUsd,
         routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
+        ...(result.autoFreeStickiness ? { autoFreeStickiness: result.autoFreeStickiness } : {}),
       };
     case 'no_free_models_available':
       return rejected({ kind: 'no_free_models_available' }, autoModel, classifierCostUsd);
@@ -641,20 +645,10 @@ async function catalogModeModelForRoutedModel(
 export async function resolveModel(ctx: ModelResolutionContext): Promise<ModelResolution> {
   const requestedModelLowerCased = ctx.request.body.model.toLowerCase();
   let resolution: ModelResolution = { kind: 'direct' };
-  try {
-    if (ctx.autoDecisionToken !== null) {
-      resolution = await resolveSignedDecision(ctx, ctx.autoDecisionToken);
-    } else if (isKiloAutoModel(requestedModelLowerCased)) {
-      resolution = await resolveAutoModelId(ctx, requestedModelLowerCased);
-    }
-  } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError) {
-      return rejected(
-        { kind: 'caller_rejected', response: temporarilyUnavailableResponse() },
-        isKiloAutoModel(requestedModelLowerCased) ? requestedModelLowerCased : null
-      );
-    }
-    throw error;
+  if (ctx.autoDecisionToken !== null) {
+    resolution = await resolveSignedDecision(ctx, ctx.autoDecisionToken);
+  } else if (isKiloAutoModel(requestedModelLowerCased)) {
+    resolution = await resolveAutoModelId(ctx, requestedModelLowerCased);
   }
   if (resolution.kind === 'routed') {
     const catalogModelId = await catalogModeModelForRoutedModel(ctx.request.body.model, ctx);
@@ -722,7 +716,6 @@ export function billLegacyClassifierCost(
             ...usage,
             provider: 'openrouter',
             is_free: false,
-            promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
             isStreaming: false,
             // No posthog_distinct_id: this internal overhead row must not emit
             // the generic first_usage / first_microdollar_usage lifecycle

@@ -94,11 +94,9 @@ import { assertNoTrpcError, successResult } from '@kilocode/web-shared/lib/maybe
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   db,
-  readDb,
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { timedUsageQuery } from '@/lib/usage-query';
 import {
   listNotificationHistory,
   NOTIFICATION_HISTORY_MAX_PAGE_SIZE,
@@ -120,13 +118,12 @@ import {
   cli_sessions_v2,
   coding_plan_subscriptions,
 } from '@kilocode/db/schema';
-import { eq, and, isNull, inArray, or, sql, gte, gt, desc, isNotNull, ne } from 'drizzle-orm';
+import { eq, and, isNull, inArray, or, sql, gt, desc, isNotNull, ne } from 'drizzle-orm';
 import crypto from 'crypto';
 import { checkDiscordGuildMembership } from '@/lib/integrations/discord-guild-membership';
 import { AuthProviderIdSchema, isAccountLinkingProvider } from '@/lib/auth/provider-metadata';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
-import { AUTOCOMPLETE_MODEL } from '@kilocode/web-shared/lib/constants';
 import {
   assertOrganizationSso,
   assertSignedOrganizationScope,
@@ -137,8 +134,8 @@ import {
 import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
-  utsSignOutEnvironment,
 } from '@/lib/auth/uts-sign-out-everywhere';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -273,10 +270,7 @@ async function revokeOwnedDeviceSession(
 }
 
 /**
- * Revokes a device session as one audited attempt. The caller is answered
- * the same whether or not a session changed, but the audit row records a
- * session that was missing, foreign, or already revoked as a failure. Returns
- * what {@link revokeOwnedDeviceSession} returns.
+ * Audit missing, foreign, and already revoked sessions as the same failure.
  */
 async function auditedRevokeOwnedDeviceSession(
   ctx: TRPCContext & { user: { id: string } },
@@ -296,7 +290,13 @@ async function auditedRevokeOwnedDeviceSession(
   });
 }
 
-const ViewTypeSchema = z.union([z.literal('personal'), z.literal('all'), z.uuid()]);
+const ExpectedDeviceSessionAccountSchema = z.string().min(1).max(255).optional();
+
+function assertDeviceSessionAccount(ctx: TRPCContext, expectedUserId?: string) {
+  if (expectedUserId !== undefined && expectedUserId !== ctx.user.id) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'The signed-in account changed' });
+  }
+}
 
 export const PeriodSchema = z.enum(['week', 'month', 'year', 'all']);
 export type Period = z.infer<typeof PeriodSchema>;
@@ -318,17 +318,6 @@ export function getDateThreshold(period: Period): string | null {
       return null;
   }
 }
-
-const AutocompleteMetricsInputSchema = z.object({
-  viewType: ViewTypeSchema.default('personal'),
-  period: PeriodSchema.default('week'),
-});
-
-const AutocompleteMetricsOutputSchema = z.object({
-  cost: z.number(),
-  requests: z.number(),
-  tokens: z.number(),
-});
 
 /**
  * The emailed code that authorizes one link or unlink. Optional in the schema
@@ -1565,7 +1554,7 @@ export const userRouter = createTRPCRouter({
           if (requiresUtsSignOutConfirmation()) {
             const endedSession =
               attemptKey ?? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`;
-            const environment = utsSignOutEnvironment();
+            const environment = utsBrowserSessionServingEnvironment();
             if (
               environment === null ||
               !(await endUtsBrowserSessionsOf(environment, ctx.user.id, endedSession))
@@ -1598,8 +1587,10 @@ export const userRouter = createTRPCRouter({
 
   listDeviceSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
-    .query(async ({ ctx }) => {
+    .input(z.object({ expectedUserId: ExpectedDeviceSessionAccountSchema }).optional())
+    .query(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, undefined);
+      assertDeviceSessionAccount(ctx, input?.expectedUserId);
       const rows = await db
         .select({
           id: device_sessions.id,
@@ -1652,9 +1643,15 @@ export const userRouter = createTRPCRouter({
 
   revokeDeviceSessionById: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(z.object({ sessionId: DeviceSessionIdSchema }))
+    .input(
+      z.object({
+        sessionId: DeviceSessionIdSchema,
+        expectedUserId: ExpectedDeviceSessionAccountSchema,
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, undefined);
+      assertDeviceSessionAccount(ctx, input.expectedUserId);
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
       // Only the call that revoked a live session reports it.
       if (revoked) {
@@ -1668,7 +1665,7 @@ export const userRouter = createTRPCRouter({
           await currentSecurityNoticeRequest()
         );
       }
-      return successResult();
+      return successResult({ revoked: revoked !== null });
     }),
 
   revokeCurrentDeviceSession: baseProcedure
@@ -1926,72 +1923,6 @@ export const userRouter = createTRPCRouter({
       }
       const { balance } = await getBalanceAndOrgSettings(input.organizationId, ctx.user);
       return { balance, isDepleted: balance <= 0 };
-    }),
-
-  getAutocompleteMetrics: baseProcedure
-    .input(AutocompleteMetricsInputSchema)
-    .output(AutocompleteMetricsOutputSchema)
-    .query(async ({ ctx, input }) => {
-      const { period } = input;
-      const userId = ctx.user.id;
-      let viewType = input.viewType;
-      if (viewType === 'personal') {
-        assertSignedOrganizationScope(ctx, undefined);
-      } else if (viewType === 'all') {
-        if (ctx.utsPersonalScopeOnly === true) {
-          viewType = 'personal';
-        } else if (ctx.signedOrganizationId !== undefined) {
-          viewType = ctx.signedOrganizationId;
-          await ensureOrganizationAccess(ctx, viewType);
-        }
-      } else {
-        await ensureOrganizationAccess(ctx, viewType);
-      }
-      const dateThreshold = getDateThreshold(period);
-      const conditions = [
-        eq(microdollar_usage.kilo_user_id, userId),
-        eq(microdollar_usage.model, AUTOCOMPLETE_MODEL),
-      ];
-      if (viewType === 'personal') {
-        conditions.push(isNull(microdollar_usage.organization_id));
-      } else if (viewType !== 'all') {
-        conditions.push(eq(microdollar_usage.organization_id, viewType));
-      }
-
-      if (dateThreshold) {
-        conditions.push(gte(microdollar_usage.created_at, dateThreshold));
-      }
-
-      const result = await timedUsageQuery(
-        {
-          db: readDb,
-          route: 'user.getAutocompleteMetrics',
-          queryLabel: 'user_autocomplete_aggregate',
-          scope: 'user',
-          period,
-        },
-        tx =>
-          tx
-            .select({
-              total_cost: sql<number>`COALESCE(SUM(${microdollar_usage.cost}), 0)::float`,
-              request_count: sql<number>`COUNT(*)::float`,
-              total_tokens: sql<number>`COALESCE(SUM(${microdollar_usage.input_tokens}) + SUM(${microdollar_usage.output_tokens}), 0)::float`,
-            })
-            .from(microdollar_usage)
-            .where(and(...conditions))
-      );
-
-      const metrics = result[0] || {
-        total_cost: 0,
-        request_count: 0,
-        total_tokens: 0,
-      };
-
-      return {
-        cost: metrics.total_cost,
-        requests: metrics.request_count,
-        tokens: metrics.total_tokens,
-      };
     }),
 
   toggleAutoTopUp: baseProcedure

@@ -1,7 +1,7 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Provider as JotaiProvider, createStore } from 'jotai';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import {
@@ -41,6 +41,11 @@ import {
   cachedWorkspaceCloudSessionId,
   type WorkspaceSessionCache,
 } from './workspace-session-cache';
+import {
+  createStreamTicketAuthTracker,
+  requestChatStreamTicket,
+  streamTicketAuthRequiredAtom,
+} from './chat-stream-ticket';
 
 const ManagerContext = createContext<SessionManager | null>(null);
 const UserWebConnectionContext = createContext<UserWebConnection | null>(null);
@@ -110,9 +115,24 @@ function normalizeTransportPayload(payload: TransportSendPayload): SendMessagePa
 
 export function CloudAgentProvider({ children, userId, organizationId }: CloudAgentProviderProps) {
   const storeRef = useRef(createStore());
+  // The notice belongs to the session and request that produced it, so a late
+  // response for another chat cannot replace or clear the current one.
+  const streamTicketAuthTracker = useRef(
+    createStreamTicketAuthTracker(
+      () => storeRef.current.get(streamTicketAuthRequiredAtom),
+      cloudAgentSessionId => storeRef.current.set(streamTicketAuthRequiredAtom, cloudAgentSessionId)
+    )
+  );
   const trpcClient = useRawTRPCClient();
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  // Only a ticket request that never reached the server needs this report: the
+  // route logs its own refusals.
+  const reportChatStreamTicketFailure = useMutation(
+    trpc.cloudAgentNext.reportChatStreamTicketFailure.mutationOptions({ retry: false })
+  );
+  const reportChatStreamTicketFailureRef = useRef(reportChatStreamTicketFailure.mutate);
+  reportChatStreamTicketFailureRef.current = reportChatStreamTicketFailure.mutate;
   const browserFamily = useActiveSessionsBrowserFamily();
   const rosterTenant = useRef<string | undefined>(undefined);
   rosterTenant.current = browserFamily === null ? undefined : organizationId;
@@ -256,18 +276,15 @@ export function CloudAgentProvider({ children, userId, organizationId }: CloudAg
       }),
 
       getTicket: async (sessionId: CloudAgentSessionId) => {
-        const body: Record<string, string> = { cloudAgentSessionId: sessionId };
-        if (organizationId) body.organizationId = organizationId;
-        const response = await fetch('/api/cloud-agent-next/sessions/stream-ticket', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+        const settleAuth = streamTicketAuthTracker.current.begin(sessionId);
+        return requestChatStreamTicket({
+          cloudAgentSessionId: sessionId,
+          ...(organizationId === undefined ? {} : { organizationId }),
+          onAuthenticationRequired: settleAuth,
+          onRequestFailed: () => {
+            reportChatStreamTicketFailureRef.current({ code: 'request_failed' });
+          },
         });
-        if (!response.ok) {
-          const errorData = (await response.json()) as { error?: string };
-          throw new Error(errorData.error ?? 'Failed to get stream ticket');
-        }
-        return (await response.json()) as { ticket: string; expiresAt: number };
       },
 
       fetchSnapshot: async (id: KiloSessionId) => {

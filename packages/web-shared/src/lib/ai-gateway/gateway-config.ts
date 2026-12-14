@@ -59,13 +59,11 @@ const storedOrganizationIds = z.array(z.string().transform(id => id.toLowerCase(
 /**
  * Per-feature lists of the organizations a feature is enabled for, stored under
  * `organization_features` in the gateway configuration. A feature missing from
- * a saved configuration is enabled for no organization, and a removed feature a
- * saved configuration still lists, such as `experimental_byok` or
- * `enkrypt_output_guardrail`, is stripped.
+ * a saved configuration is enabled for no organization. Removed features such as
+ * `gateway_settings` are stripped from saved configurations.
  */
 export const OrganizationFeaturesSchema = z.object({
   byok_private_providers: storedOrganizationIds,
-  gateway_settings: storedOrganizationIds,
   org_permission_policy: storedOrganizationIds,
 });
 
@@ -79,11 +77,6 @@ export const ORGANIZATION_FEATURE_DESCRIPTIONS = {
     label: 'BYOK private providers',
     description:
       'Lets the organization add its own OpenAI- or Anthropic-compatible providers as private BYOK providers.',
-  },
-  gateway_settings: {
-    label: 'Advanced policies',
-    description:
-      'Lets an enterprise organization turn off OpenRouter and pin requests paid with Kilo credits to a Vercel AI Gateway inference region, on the Advanced policies tab of its Providers & Models page. The policies stop applying if the organization leaves the enterprise plan.',
   },
   org_permission_policy: {
     label: 'Organization permission policy',
@@ -120,7 +113,6 @@ const organizationIdsInput = organizationIdsListInput(ORGANIZATION_FEATURE_ORGAN
 /** Schema for the admin organization-features mutation input. */
 export const OrganizationFeaturesInputSchema = z.object({
   byok_private_providers: organizationIdsInput,
-  gateway_settings: organizationIdsInput,
   org_permission_policy: organizationIdsInput,
 }) satisfies z.ZodType<OrganizationFeatures, unknown>;
 

@@ -27,7 +27,9 @@ import {
 } from '@/lib/auth/pending-link';
 import {
   commitSignInCode,
+  consumeSignInCode,
   createMagicLinkToken,
+  releaseSignInCode,
   reserveSignInCode,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -46,7 +48,9 @@ const mockGetPending = jest.mocked(getPendingLinkBySecret);
 const mockComplete = jest.mocked(completePendingLink);
 const mockReserve = jest.mocked(reserveSignInCode);
 const mockCommit = jest.mocked(commitSignInCode);
+const mockConsume = jest.mocked(consumeSignInCode);
 const mockMagic = jest.mocked(createMagicLinkToken);
+const mockRelease = jest.mocked(releaseSignInCode);
 const mockFindUser = jest.mocked(findUserById);
 const mockEligibility = jest.mocked(checkDomainSignInEligibility);
 
@@ -109,6 +113,35 @@ describe('POST /api/auth/pending-link/verify', () => {
     expect(response.status).toBe(200);
     expect(mockReserve).toHaveBeenCalledWith('user@example.com', '123456', 'challenge-1');
     expect(await response.json()).toMatchObject({ token: 'magic-1' });
+  });
+
+  it('does not attach the provider link or mint a token when the code can no longer be settled', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('00000000-0000-4000-8000-000000000001'));
+    mockReserve.mockResolvedValue('ok');
+    mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+    mockCommit.mockResolvedValue(false);
+    mockConsume.mockResolvedValue(false);
+
+    const response = await POST(verifyRequest());
+
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: 'INVALID_CODE' });
+    expect(mockComplete).not.toHaveBeenCalled();
+    expect(mockMagic).not.toHaveBeenCalled();
+  });
+
+  it('releases the reservation and propagates when code settlement throws', async () => {
+    mockGetPending.mockResolvedValue(pendingRow('challenge-1'));
+    mockReserve.mockResolvedValue('ok');
+    mockCommit.mockRejectedValue(new Error('settlement db down'));
+    mockRelease.mockResolvedValue(undefined);
+    mockComplete.mockResolvedValue({ status: 'linked', provider: 'github' });
+
+    await expect(POST(verifyRequest())).rejects.toThrow('settlement db down');
+
+    expect(mockRelease).toHaveBeenCalledWith('user@example.com', '123456', 'challenge-1');
+    expect(mockConsume).not.toHaveBeenCalled();
+    expect(mockComplete).not.toHaveBeenCalled();
   });
 
   it('refuses an account whose block timestamp is set', async () => {

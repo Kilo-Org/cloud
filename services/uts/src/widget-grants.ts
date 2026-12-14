@@ -1,13 +1,13 @@
-import { WidgetGrantRevocationsSchema } from '@kilocode/uts-contracts';
+import {
+  WidgetGrantRevocationsSchema,
+  WidgetGrantStatusOptionsSchema,
+  WidgetGrantStatusSidsSchema,
+} from '@kilocode/uts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
-import { z } from 'zod';
 import { callerOf } from './callers';
 import { withIdentityStore } from './db/client';
 import { FEED_DEPLOYMENTS, readConfig, type Env } from './env';
 import { widgetGrantStates } from './widget-grant-status';
-
-const SidsSchema = z.array(z.uuid()).min(1).max(200);
-const StatusOptionsSchema = z.object({ held: z.boolean().optional() });
 
 /**
  * The feed Worker's read of widget-grant state (bound as `UTS_WIDGET_GRANTS`). A widget grant
@@ -18,16 +18,30 @@ const StatusOptionsSchema = z.object({ held: z.boolean().optional() });
  * grant on its own, so a chunk that holds one answers `unavailable` instead of a revocation list
  * it would act on.
  */
+/** Isolate bulkhead: concurrent status reads past this answer retryable `unavailable`. */
+const MAX_IN_FLIGHT_STATUS_READS = 4;
+let inFlightStatusReads = 0;
+
 export class WidgetGrantReads extends WorkerEntrypoint<Env> {
   async status(sids: unknown, options?: unknown): Promise<unknown> {
+    if (inFlightStatusReads >= MAX_IN_FLIGHT_STATUS_READS) return { status: 'unavailable' };
+    inFlightStatusReads++;
+    try {
+      return await this.#status(sids, options);
+    } finally {
+      inFlightStatusReads--;
+    }
+  }
+
+  async #status(sids: unknown, options?: unknown): Promise<unknown> {
     const caller = callerOf(this.ctx.props);
     if (caller !== FEED_DEPLOYMENTS[readConfig(this.env).environment]) {
       console.warn(JSON.stringify({ event: 'uts.widget_grant_reads.refused' }));
       return { status: 'refused' };
     }
-    const parsed = SidsSchema.safeParse(sids);
+    const parsed = WidgetGrantStatusSidsSchema.safeParse(sids);
     if (!parsed.success) return { status: 'misconfigured' };
-    const withHeld = StatusOptionsSchema.safeParse(options).data?.held === true;
+    const withHeld = WidgetGrantStatusOptionsSchema.safeParse(options).data?.held === true;
     const binding = this.env.IDENTITY_STORE;
     if (binding === undefined) return { status: 'unavailable' };
     try {

@@ -127,6 +127,8 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
       expoAccessToken?: () => Promise<string>;
       /** A matching query rejects, as a lost database connection would. */
       failQuery?: (sql: string) => boolean;
+      /** False makes every `user_push_tokens` read find no row. Default true. */
+      expoPushToken?: boolean;
     } = {}
   ) {
     const messages: ExpoPushMessage[] = [];
@@ -205,6 +207,9 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
         };
       }
       if (sql.includes('from "user_push_tokens"')) {
+        if (options.expoPushToken === false) return { rows: [] };
+        // The destination gate selects one id column with a limit.
+        if (sql.includes('limit')) return { rows: [['push-row']] };
         return {
           rows: [
             [
@@ -233,6 +238,17 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
           }
         }
         return { rows: [] };
+      }
+      if (
+        sql.includes('from "user_activity_tokens"') &&
+        params.includes('ios_widget') &&
+        params.includes('ios_activity')
+      ) {
+        // The destination gate: one id for any glanceable kind of this user.
+        const anyRow = [...activityRows.values()].find(row =>
+          matches('user_id', row.userId ?? 'usr_1')
+        );
+        return { rows: anyRow === undefined ? [] : [[anyRow.id]] };
       }
       if (sql.includes('from "user_activity_tokens"') && params.includes('ios_widget')) {
         // These suites seed no widget tokens; keep the widget-hint read out of the Live Activity read.
@@ -1946,8 +1962,9 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
         { userId: 'usr_1', organizationId: 'org-1' },
       ])
     );
-    expect(queries[0].sql).toContain('select "session_id", "kilo_user_id", "organization_id"');
-    expect(queries[0].sql).toContain('"cli_sessions_v2"."session_id" in');
+    const ownershipQuery = queries.find(query => query.sql.includes('from "cli_sessions_v2"'));
+    expect(ownershipQuery?.sql).toContain('select "session_id", "kilo_user_id", "organization_id"');
+    expect(ownershipQuery?.sql).toContain('"cli_sessions_v2"."session_id" in');
     expect(messages).toHaveLength(4);
     expect(
       messages
@@ -2150,6 +2167,43 @@ describe('NotificationsService.refreshGlanceableSessions', () => {
     expect(JSON.stringify(queries.at(-1)?.params)).toContain('secret');
     expect(requestedScopes).toEqual([]);
     expect(messages).toEqual([]);
+  });
+
+  it('skips the DO refresh entirely when the user has no glanceable destination row', async () => {
+    const { service, messages, requestedScopes, apns } = setupService({
+      expoPushToken: false,
+    });
+
+    await service.refreshGlanceableSessions(personalRefresh);
+
+    // No activity row and no push token: no DO call, so no snapshot build
+    // (and no STS mint behind it) and no device wake.
+    expect(requestedScopes).toEqual([]);
+    expect(messages).toEqual([]);
+    expect(apns).toEqual([]);
+  });
+
+  it('still refreshes to end a superseded activity row when it is the only destination', async () => {
+    const pem = await generateTestPrivateKeyPem();
+    const { service, apns, requestedScopes } = setupService({
+      expoPushToken: false,
+      privateKey: async () => pem,
+      iosTokens: [
+        {
+          token: 'superseded-activity',
+          kind: 'ios_activity',
+          superseded_at: '2026-08-27 10:00:01+00',
+        },
+      ],
+      response: () => Response.json(freshSnapshot({ running: 0, needsInput: 0 })),
+    });
+
+    await service.refreshGlanceableSessions(personalRefresh);
+
+    expect(requestedScopes).toEqual([{ userId: 'usr_1', organizationId: null }]);
+    expect(apns.map(({ token, aps }) => `${token}:${aps.event}`)).toEqual([
+      'superseded-activity:end',
+    ]);
   });
 
   it('never updates two activity rows: the newest is updated and the older is ended and retired', async () => {

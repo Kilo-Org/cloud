@@ -3,27 +3,17 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { inArray } from 'drizzle-orm';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import * as readProxyClient from '@/lib/internal-read-proxy/client';
 
 const mockList = jest.fn();
 const mockMint = jest.fn();
 const mockRevoke = jest.fn();
-const mockDrain = jest.fn();
+const mockDeliver = jest.fn();
 
 jest.mock('@/lib/internal-read-proxy/client', () => {
-  class InternalReadProxyStepUpRequiredError extends Error {
-    constructor() {
-      super('uts_step_up_required');
-    }
-  }
-  class InternalReadProxyClientError extends Error {
-    readonly status: number;
-    readonly code: string;
-    constructor(status: number, code: string) {
-      super(code);
-      this.status = status;
-      this.code = code;
-    }
-  }
+  const { InternalReadProxyClientError, InternalReadProxyStepUpRequiredError } = jest.requireActual<
+    typeof readProxyClient
+  >('@/lib/internal-read-proxy/client');
   return {
     InternalReadProxyStepUpRequiredError,
     InternalReadProxyClientError,
@@ -34,10 +24,10 @@ jest.mock('@/lib/internal-read-proxy/client', () => {
 });
 
 jest.mock('@/lib/internal-read-proxy/revocation-outbox', () => ({
-  drainPendingReadProxyRevocations: (...args: unknown[]) => mockDrain(...args),
+  deliverReadProxyRevocationRow: (...args: unknown[]) => mockDeliver(...args),
 }));
 
-import { InternalReadProxyStepUpRequiredError } from '@/lib/internal-read-proxy/client';
+const { InternalReadProxyClientError, InternalReadProxyStepUpRequiredError } = readProxyClient;
 
 describe('admin.readProxy router', () => {
   const createdUserIds: string[] = [];
@@ -97,18 +87,66 @@ describe('admin.readProxy router', () => {
     });
     expect(res.token).toBe(rawToken);
     expect(res.summary.lastFour).toBe('AAAA');
-    expect(mockMint).toHaveBeenCalledWith({
-      service: 'db',
-      name: 'CLI debug',
-      ttlDays: 7,
-      permissionGeneration: 4,
-    });
+    expect(mockMint).toHaveBeenCalledWith(
+      expect.objectContaining({ user: expect.objectContaining({ id: user.id }) }),
+      { service: 'db', name: 'CLI debug', ttlDays: 7, permissionGeneration: 4 }
+    );
 
     mockList.mockRejectedValueOnce(new InternalReadProxyStepUpRequiredError());
     await expect(caller.admin.readProxy.listTokens({ service: 'db' })).rejects.toMatchObject({
       code: 'FORBIDDEN',
       message: 'uts_step_up_required',
     });
+
+    mockMint.mockResolvedValueOnce({ status: 'forbidden', reason: 'permission_missing' });
+    await expect(
+      caller.admin.readProxy.mintToken({ service: 'db', name: 'Denied', ttlDays: 7 })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'permission_missing',
+    });
+  });
+
+  it('reports an unavailable list or revoke as safe to retry', async () => {
+    const user = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
+    const caller = await createSessionCallerForUser(user.id);
+    const cause = new InternalReadProxyClientError(503, 'unavailable', 'upstream');
+    mockList.mockRejectedValueOnce(cause);
+    mockRevoke.mockRejectedValueOnce(cause);
+    const expected = {
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'internal-read-proxy is temporarily unavailable; retrying is safe.',
+      cause,
+    };
+
+    await expect(caller.admin.readProxy.listTokens()).rejects.toMatchObject(expected);
+    await expect(
+      caller.admin.readProxy.revokeToken({ tokenId: '22222222-2222-4222-8222-222222222222' })
+    ).rejects.toMatchObject(expected);
+  });
+
+  it.each([
+    {
+      cause: new InternalReadProxyClientError(503, 'not_configured', 'not_configured'),
+      message: 'internal-read-proxy is not configured.',
+    },
+    {
+      cause: new InternalReadProxyClientError(503, 'unavailable', 'preflight'),
+      message: 'Could not authenticate the mint request; no token was minted. Retrying is safe.',
+    },
+    {
+      cause: new InternalReadProxyClientError(503, 'unavailable', 'upstream'),
+      message:
+        'internal-read-proxy did not confirm whether the token was minted. Refresh the token list and revoke any unclaimed token before retrying.',
+    },
+  ])('reports mint failures as: $message', async ({ cause, message }) => {
+    const user = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
+    const caller = await createSessionCallerForUser(user.id);
+    mockMint.mockRejectedValueOnce(cause);
+
+    await expect(
+      caller.admin.readProxy.mintToken({ service: 'db', name: 'CLI debug', ttlDays: 7 })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message, cause });
   });
 
   it('lists every service by default, refuses unknown services, and revokes in any service', async () => {
@@ -119,11 +157,12 @@ describe('admin.readProxy router', () => {
     });
     const caller = await createSessionCallerForUser(user.id);
 
+    const context = expect.objectContaining({ user: expect.objectContaining({ id: user.id }) });
     mockList.mockResolvedValue({ status: 'listed', tokens: [] });
     await caller.admin.readProxy.listTokens();
-    expect(mockList).toHaveBeenLastCalledWith({});
+    expect(mockList).toHaveBeenLastCalledWith(context, {});
     await caller.admin.readProxy.listTokens({ service: 'axiom' });
-    expect(mockList).toHaveBeenLastCalledWith({ service: 'axiom' });
+    expect(mockList).toHaveBeenLastCalledWith(context, { service: 'axiom' });
 
     await expect(
       caller.admin.readProxy.mintToken({ service: 'posthog' as 'db', name: 'Unknown', ttlDays: 7 })
@@ -133,8 +172,8 @@ describe('admin.readProxy router', () => {
     mockRevoke.mockResolvedValue({ status: 'revoked', revokedCount: 1 });
     const tokenId = '22222222-2222-4222-8222-222222222222';
     await caller.admin.readProxy.revokeToken({ tokenId, service: 'r2' });
-    expect(mockRevoke).toHaveBeenLastCalledWith({ tokenId, service: 'r2' });
+    expect(mockRevoke).toHaveBeenLastCalledWith(context, { tokenId, service: 'r2' });
     await caller.admin.readProxy.revokeToken({ tokenId });
-    expect(mockRevoke).toHaveBeenLastCalledWith({ tokenId });
+    expect(mockRevoke).toHaveBeenLastCalledWith(context, { tokenId });
   });
 });

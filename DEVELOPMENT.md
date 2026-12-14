@@ -137,7 +137,7 @@ Use [fake login](#fake-login-local-authentication) without provider credentials.
 Start `pnpm dev:start fake-llm` when you also need a local model.
 For an integration such as GitHub OAuth, OpenAI, Stripe, or
 Mailgun, add only that integration's sandbox credentials to your `.env.local`. Obtain them
-from the provider or an approved Infisical or 1Password entry. Never use production credentials
+from the provider or an approved Infisical entry. Never use production credentials
 in the local stack. After editing the file, run `pnpm dev:env -y` for the services that need the
 changes and restart them. For a custom web origin, set `NEXTAUTH_URL` and `APP_URL_OVERRIDE`
 to the same origin in `.env.local`.
@@ -169,7 +169,7 @@ Neon integration to the app or change `POSTGRES_URL`.
 
 1. In the dedicated Neon project, create a database named `factory` and a login
    role `factory_app` with no owner or administrative role membership. Keep the
-   direct owner connection for this database in 1Password. Supply it to the
+   direct owner connection for this database in Infisical. Supply it to the
    operator shell as `FACTORY_MIGRATION_DATABASE_URL` and run:
 
    ```bash

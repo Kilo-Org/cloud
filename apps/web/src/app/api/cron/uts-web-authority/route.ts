@@ -1,10 +1,8 @@
 import { NextResponse } from 'next/server';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { drainWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-authority-drain';
-import {
-  drainWebAuthorityHold,
-  webAuthorityHoldEnabled,
-} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { drainWebAuthorityHold } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { webAuthorityHoldEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import { renewWebAuthorityReadiness } from '@kilocode/web-shared/lib/uts-bff/web-authority-readiness';
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { webAuthorityEnvironment } from '@kilocode/web-shared/lib/uts-bff/web-authority-transport';

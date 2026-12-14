@@ -1,5 +1,6 @@
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { createStsSecretRead } from '@kilocode/web-shared/lib/sts-secret-reader';
+import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { resetInternalAuthObservation } from '@kilocode/worker-utils/internal-auth-observation';
 import { authorizeInternalApiRequest, authorizeInternalServiceRequest } from './internal-api-auth';
 
@@ -10,7 +11,9 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 const DELIVERED = 'sts-delivered-secret';
-const readSts = jest.fn<Promise<string>, [string]>();
+const readSts = Object.assign(jest.fn<Promise<string>, [string]>(), {
+  readMany: jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>(),
+});
 let observed: jest.SpyInstance;
 
 function request(headers: Record<string, string>): Request {

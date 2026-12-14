@@ -5,6 +5,7 @@ import { desc, eq } from 'drizzle-orm';
 import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizationKiloPassService } from '@/lib/kilo-pass-org/service';
+import { getActiveKiloPassSeatSubscription } from '@/lib/kilo-pass-org/seat-subscription';
 import { listKiloPassOrganizationInvoices } from '@/lib/kilo-pass-org/billing-history';
 import {
   createOrganizationKiloPassCheckout,
@@ -233,6 +234,13 @@ export const organizationKiloPassRouter = createTRPCRouter({
     .query(async ({ input }) =>
       organizationKiloPassService.getSummary({ organizationId: input.organizationId })
     ),
+
+  eligibleSeatPurchase: organizationParentBillingProcedure
+    .output(z.object({ paidSeatCount: z.number().int().nonnegative() }).nullable())
+    .query(async ({ input }) => {
+      const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId);
+      return activeSeats ? { paidSeatCount: activeSeats.purchase.paidSeatCount } : null;
+    }),
 
   setup: organizationParentBillingProcedure
     .output(SetupOutputSchema)

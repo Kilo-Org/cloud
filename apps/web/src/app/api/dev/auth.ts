@@ -1,23 +1,12 @@
 import { NextResponse } from 'next/server';
-import { decodeJwt } from 'jose';
-import {
-  KILO_API_AUDIENCE,
-  KILO_API_DEV_FIXTURES_WRITE_SCOPE as scope,
-  KILO_WEB_CLIENT_ID,
-  UtsAccessTokenClaimsSchema,
-} from '@kilocode/uts-contracts';
+import { KILO_API_DEV_FIXTURES_WRITE_SCOPE as scope } from '@kilocode/uts-contracts';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import {
-  decodeBrowserSessionCookie,
   existingBrowserSessionSetup,
   isAppOriginSubmission,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { primaryDatabaseWriteHost } from '@kilocode/web-shared/lib/drizzle';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import {
-  browserReservationIsLive,
-  readBrowserAuthority,
-} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { z } from 'zod';
 
 const loopbackHosts = ['localhost', '127.0.0.1', '[::1]'];
@@ -58,57 +47,22 @@ export async function authorizeDevFixture(request: Request) {
     return unavailable();
   }
 
-  const selected = await readBrowserAuthority(request.headers.get('cookie'), false);
-  if (selected.kind === 'unavailable') return unavailable();
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    browserReservationIsLive(selected.authority)
-  ) {
-    return stale();
-  }
-
-  const auth = await getUserFromSessionForCredentialIssuance();
+  const auth = await getUserFromSessionForCredentialIssuance({ requestHeaders: request.headers });
   if (!auth.user) {
     if (auth.sessionCheckUnavailable)
       return unavailable(auth.sessionCheckUnavailable.retryAfterSeconds);
     return auth.authFailedResponse.status === 403 ? forbidden() : stale();
   }
-  if (
-    auth.browserSessionFamily !== 'uts' ||
-    auth.webSessionId === undefined ||
-    auth.webSessionPepper === undefined ||
-    auth.user.id !== selected.authority.user_id
-  )
-    return stale();
-
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, auth.webSessionPepper))
-    return stale();
-
-  const mint = await setup.client.mintAccountToken(credential.handle, { scope });
+  if (!auth.webSessionId) return stale();
+  const mint = await mintFromRequestSession({
+    session: auth.utsBrowserSession,
+    userId: auth.user.id,
+    webSessionId: auth.webSessionId,
+    target: { scope },
+    setup,
+  });
   if (mint.kind === 'invalid_session') return stale();
   if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
-  if (mint.kind !== 'ok') return mint.httpStatus === 403 ? forbidden() : unavailable();
-
-  try {
-    const claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(mint.value)).data;
-    if (
-      claims?.iss !== setup.issuer ||
-      claims.env !== setup.environment ||
-      claims.aud !== KILO_API_AUDIENCE ||
-      claims.client_id !== KILO_WEB_CLIENT_ID ||
-      claims.scope !== scope ||
-      claims.sid !== auth.webSessionId ||
-      claims.sub !== auth.user.id ||
-      claims.org !== undefined ||
-      claims.act !== undefined ||
-      claims.req !== undefined ||
-      claims.bot_user !== undefined
-    )
-      return unavailable();
-  } catch {
-    return unavailable();
-  }
+  if (mint.kind === 'refused') return mint.reason === 'denied' ? forbidden() : unavailable();
   return auth.user;
 }

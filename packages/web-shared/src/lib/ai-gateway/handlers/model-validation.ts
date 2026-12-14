@@ -12,8 +12,6 @@ import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-l
 import { customRouterModelId, isCustomRouterModelId } from '@kilocode/auto-routing-contracts';
 import { listUsableCustomRouters } from '@kilocode/web-shared/lib/ai-gateway/custom-routers';
 import { isUnreadableOrganizationError, organizationMemberCatalog } from './organization-catalog';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 
 type ValidationResult = { valid: true } | { valid: false; reason: 'unavailable' };
 
@@ -138,9 +136,6 @@ export async function handleModelValidationRequest(request: NextRequest) {
     });
     return validationResult(available);
   } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError) {
-      return temporarilyUnavailableResponse();
-    }
     captureException(error, {
       tags: { endpoint: 'openrouter/models/validate' },
       extra: {

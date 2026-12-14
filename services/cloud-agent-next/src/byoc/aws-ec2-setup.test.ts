@@ -106,7 +106,7 @@ it('derives the controller role ARN that the template creates', () => {
 it('builds a v2 Change Set command that preserves every customer-chosen parameter', () => {
   const cmd = buildAwsEc2ChangeSetCommand({
     region: 'us-east-1',
-    stackName: 'kilo-77bf6226b2b44513bc34b72d160563da',
+    stackName: 'kilo-test-stack',
     templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
   });
   expect(cmd).toContain('aws cloudformation create-change-set');
@@ -117,7 +117,16 @@ it('builds a v2 Change Set command that preserves every customer-chosen paramete
   // A routine update must not revert a signed proxy release or resize the customer's proxy.
   expect(cmd).toContain('ParameterKey=ProxyRelease,UsePreviousValue=true');
   expect(cmd).toContain('ParameterKey=ProxyInstanceType,UsePreviousValue=true');
+  expect(cmd).not.toContain('PermissionsBoundaryArn');
   expect(cmd).not.toContain('****');
+
+  const boundedCmd = buildAwsEc2ChangeSetCommand({
+    region: 'us-east-1',
+    stackName: 'kilo-test-stack',
+    templateUrl: 'https://kilo-releases.s3.us-east-1.amazonaws.com/v2/template.ec2.json',
+    preservePermissionsBoundary: true,
+  });
+  expect(boundedCmd).toContain('ParameterKey=PermissionsBoundaryArn,UsePreviousValue=true');
 });
 
 describe('awsEc2StackVerificationFailure', () => {
@@ -410,6 +419,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       releaseTemplateVersion?: 1 | 2;
       releaseCustomers?: string[];
       liveEgressAllocationId?: string;
+      permissionsBoundaryArn?: string;
     } = {}
   ) {
     const { publicKey, privateKey } = generateKeyPairSync('rsa', {
@@ -437,6 +447,10 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
       proxyAmiId === undefined
         ? ''
         : `<member><ParameterKey>ProxyAmiId</ParameterKey><ParameterValue>${proxyAmiParameter}</ParameterValue></member>`;
+    const permissionsBoundaryParameter =
+      options.permissionsBoundaryArn === undefined
+        ? ''
+        : `<member><ParameterKey>PermissionsBoundaryArn</ParameterKey><ParameterValue>${options.permissionsBoundaryArn}</ParameterValue></member>`;
     const proxyOutput =
       proxyAmiId === undefined
         ? ''
@@ -531,7 +545,7 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
         }
         if (url.includes('cloudformation.us-east-1.amazonaws.com')) {
           return new Response(
-            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>arn:aws:iam::999999999999:role/kilo</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${config.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${hostAmiParameter}</ParameterValue></member>${proxyParameter}<member><ParameterKey>ProxyRelease</ParameterKey><ParameterValue>signed-release</ParameterValue></member><member><ParameterKey>ProxyInstanceType</ParameterKey><ParameterValue>t3.large</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue>${liveEgressAllocationId}</ParameterValue></member></Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>${templateVersion}</OutputValue></member><member><OutputKey>SandboxTierSupport</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${currentAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>${liveEgressAllocationId}</OutputValue></member>${proxyOutput}</Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
+            `<DescribeStacksResponse xmlns="http://cloudformation.amazonaws.com/doc/2010-05-15/"><DescribeStacksResult><Stacks><member><StackId>${stackId}</StackId><StackName>${stackName}</StackName><StackStatus>CREATE_COMPLETE</StackStatus><Parameters><member><ParameterKey>KiloRoleArn</ParameterKey><ParameterValue>arn:aws:iam::999999999999:role/kilo</ParameterValue></member><member><ParameterKey>ExternalId</ParameterKey><ParameterValue>${config.externalId}</ParameterValue></member><member><ParameterKey>InstallationId</ParameterKey><ParameterValue>${generation}</ParameterValue></member><member><ParameterKey>KiloOrigin</ParameterKey><ParameterValue>https://worker.example.com</ParameterValue></member><member><ParameterKey>HostAmiId</ParameterKey><ParameterValue>${hostAmiParameter}</ParameterValue></member>${proxyParameter}<member><ParameterKey>ProxyRelease</ParameterKey><ParameterValue>signed-release</ParameterValue></member><member><ParameterKey>ProxyInstanceType</ParameterKey><ParameterValue>t3.large</ParameterValue></member><member><ParameterKey>EgressAllocationId</ParameterKey><ParameterValue>${liveEgressAllocationId}</ParameterValue></member>${permissionsBoundaryParameter}</Parameters><Outputs><member><OutputKey>Provider</OutputKey><OutputValue>aws-ec2</OutputValue></member><member><OutputKey>ControllerRoleArn</OutputKey><OutputValue>${roleArn}</OutputValue></member><member><OutputKey>ArtifactBucket</OutputKey><OutputValue>${config.bucket}</OutputValue></member><member><OutputKey>TemplateVersion</OutputKey><OutputValue>${templateVersion}</OutputValue></member><member><OutputKey>SandboxTierSupport</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>PrivateSubnetId</OutputKey><OutputValue>${config.subnetId}</OutputValue></member><member><OutputKey>HostSecurityGroupId</OutputKey><OutputValue>${config.securityGroupId}</OutputValue></member><member><OutputKey>HostAmiId</OutputKey><OutputValue>${currentAmi}</OutputValue></member><member><OutputKey>LaunchTemplateId</OutputKey><OutputValue>${config.launchTemplateId}</OutputValue></member><member><OutputKey>LaunchTemplateVersion</OutputKey><OutputValue>1</OutputValue></member><member><OutputKey>InstallationId</OutputKey><OutputValue>${generation}</OutputValue></member><member><OutputKey>EgressAllocationId</OutputKey><OutputValue>${liveEgressAllocationId}</OutputValue></member>${proxyOutput}</Outputs></member></Stacks></DescribeStacksResult></DescribeStacksResponse>`,
             { status: 200 }
           );
         }
@@ -639,6 +653,28 @@ describe('updateInstructions staged v1->v2 migration gate', () => {
     expect(result.changeSetCommand).toContain(
       'ParameterKey=ProxyInstanceType,UsePreviousValue=true'
     );
+  });
+
+  it('preserves PermissionsBoundaryArn in the Change Set command only when set on the live stack', async () => {
+    const bounded = sealedConnectedFixture(2, {
+      permissionsBoundaryArn: 'arn:aws:iam::123456789012:policy/kilo-workload-boundary',
+    });
+    const boundedResult = await createAwsEc2SetupService(bounded.env).updateInstructions(
+      bounded.binding,
+      bounded.envelope,
+      bounded.roleArn
+    );
+    expect(boundedResult.changeSetCommand).toContain(
+      'ParameterKey=PermissionsBoundaryArn,UsePreviousValue=true'
+    );
+
+    const unbounded = sealedConnectedFixture(2, { permissionsBoundaryArn: '' });
+    const unboundedResult = await createAwsEc2SetupService(unbounded.env).updateInstructions(
+      unbounded.binding,
+      unbounded.envelope,
+      unbounded.roleArn
+    );
+    expect(unboundedResult.changeSetCommand).not.toContain('PermissionsBoundaryArn');
   });
 
   it('does not advertise an AMI update that the Change Set preserves as a customer override', async () => {

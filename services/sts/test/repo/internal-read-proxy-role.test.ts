@@ -130,6 +130,15 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     // so deleting any of them from `kilo_irp_excluded_columns` fails CI.
     for (const pinned of [
       'kilocode_users.api_token_pepper',
+      'kilocode_users.google_user_email',
+      'kilocode_users.google_user_name',
+      'kilocode_users.google_user_image_url',
+      'kilocode_users.hosted_domain',
+      'kilocode_users.normalized_email',
+      'kilocode_users.email_domain',
+      'kilocode_users.stripe_customer_id',
+      'credit_transactions.stripe_payment_id',
+      'security_analysis_queue.claim_token',
       'kilocode_users.web_session_pepper',
       'kilocode_users.app_store_account_token',
       'kilocode_users.anthropic_user_profile_id',
@@ -142,13 +151,25 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'auto_top_up_configs.stripe_payment_method_id',
       'cli_sessions_v2.public_id',
       'anthropic_user_profile_deletions.user_profile_id',
+      'security_advisor_scans.public_ip',
+      'security_remediation_attempts.claim_token',
+      'security_remediation_attempts.callback_attempt_token_hash',
+      'security_remediation_attempts.final_assistant_message',
+      'security_remediation_attempts.structured_result',
+      'security_remediation_attempts.validation_evidence',
+      'security_remediation_attempts.risk_notes',
+      'agent_briefing_snapshots.facts',
+      'agent_briefing_snapshots.summary',
     ]) {
       expect(excludedColumns.has(pinned)).toBe(true);
     }
     // Pin customer-content, deletion-intake, and revocation-operation tables so removing any
     // from `kilo_irp_excluded_tables` fails CI (grant-by-default would expose them).
     for (const pinnedTable of [
+      'cloud_agent_environment_setup_runs',
+      'work_grant_root_retirements',
       'kiloclaw_cli_runs',
+      'cloud_agent_code_reviews',
       'slack_bot_requests',
       'bot_requests',
       'bot_request_cloud_agent_sessions',
@@ -233,6 +254,8 @@ function suiteFor(label: string, superUrl: string | undefined) {
               anthropic_user_profile_id text,
               signup_ip text
             );
+            CREATE TABLE public.security_analysis_queue (id uuid PRIMARY KEY, claim_token text);
+            CREATE TABLE public.cloud_agent_code_reviews (id uuid PRIMARY KEY, pr_title text);
             CREATE TABLE public.organizations (
               id uuid PRIMARY KEY,
               name text NOT NULL,
@@ -359,8 +382,8 @@ function suiteFor(label: string, superUrl: string | undefined) {
           const usage = await proxy.query('SELECT request_count FROM public.usage_daily');
           expect(usage.rows).toEqual([{ request_count: 42 }]);
 
-          const user = await proxy.query('SELECT id, google_user_email FROM public.kilocode_users');
-          expect(user.rows[0]?.google_user_email).toBe('dev@example.com');
+          const user = await proxy.query('SELECT id FROM public.kilocode_users');
+          expect(user.rows).toEqual([{ id: '11111111-1111-4111-8111-111111111111' }]);
 
           const org = await proxy.query('SELECT id, name, plan FROM public.organizations');
           expect(org.rows[0]?.name).toBe('Acme');
@@ -374,6 +397,8 @@ function suiteFor(label: string, superUrl: string | undefined) {
           // Excluded columns are denied.
           for (const q of [
             'SELECT api_token_pepper FROM public.kilocode_users',
+            'SELECT google_user_email FROM public.kilocode_users',
+            'SELECT claim_token FROM public.security_analysis_queue',
             'SELECT web_session_pepper FROM public.kilocode_users',
             'SELECT anthropic_user_profile_id FROM public.kilocode_users',
             'SELECT signup_ip FROM public.kilocode_users',
@@ -388,6 +413,7 @@ function suiteFor(label: string, superUrl: string | undefined) {
           // Excluded tables AND child partitions of excluded partitioned tables are denied.
           for (const tbl of [
             'web_browser_authorities',
+            'cloud_agent_code_reviews',
             'shared_cloud_agent_sessions',
             'shared_cli_sessions',
             'http_ip',

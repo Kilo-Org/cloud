@@ -8,8 +8,7 @@ import { TypeSafeClient, choice, noul, score } from '@typesafe-ai/sdk';
 import type { User } from '@kilocode/db/schema';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { KWF_FACTORY_CONTROL_ACCOUNT_ID, KWF_INFERENCE_GRANTS } from '@kilocode/uts-contracts';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { BOUNCER_WATCH_BOT } from '@kilocode/uts-contracts';
 import { after, NextRequest, NextResponse } from 'next/server';
 import type * as NextServer from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -28,8 +27,6 @@ import {
   isGatewayAccountRateLimited,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit';
 import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { creditsBlockedResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
 import { modelNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
@@ -155,12 +152,6 @@ jest.mock(
 jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-account-rate-limit', () => ({
   gatewayRateLimitKey: jest.fn(),
   isGatewayAccountRateLimited: jest.fn(),
-}));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<Record<string, unknown>>(
-    '@kilocode/web-shared/lib/ai-gateway/organization-features'
-  ),
-  getRuntimeOrganizationFeatures: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/free-model-rate-limit', () => ({
   ...jest.requireActual<Record<string, unknown>>(
@@ -465,7 +456,6 @@ describe('handleSystemOneRequest', () => {
     jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({ balance: 1_000_000 });
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(false);
     jest.mocked(gatewayRateLimitKey).mockResolvedValue('test-rate-limit-key');
-    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     jest.mocked(resolveOrganizationMemberModelDecision).mockResolvedValue(memberDecision);
     jest
       .mocked(getOpenRouterSystemOneModelIdsFromDatabase)
@@ -986,38 +976,24 @@ describe('handleSystemOneRequest', () => {
     expect(uts.status).toBe(200);
     expect(await uts.json()).toEqual(billedBody);
 
-    const drainGrant = KWF_INFERENCE_GRANTS.find(grant => grant.workload === 'kwf-drain');
-    if (!drainGrant) throw new Error('expected kwf-drain inference grant');
-    const payer = drainGrant.organizationId;
-    const subject = KWF_FACTORY_CONTROL_ACCOUNT_ID;
-    const bot = await fixture.token({
-      sub: subject,
-      org: payer,
+    // Retired legacy KWF bot grants are refused on System One without calling upstream.
+    const retiredKwfBot = await fixture.token({
+      sub: 'bot-internal-kwf-factory-control',
+      org: BOUNCER_WATCH_BOT.organizationId,
       aud: KILO_GATEWAY_AUDIENCE,
       scope: 'kilo-gateway:inference',
       env: 'development',
-      client_id: drainGrant.workload,
-      req: drainGrant.workload,
+      client_id: 'kwf-drain',
+      req: 'kwf-drain',
       bot_user: true,
     });
-    jest.mocked(findUserById).mockResolvedValue({ ...user, id: subject, is_bot: true });
-    jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
-    const botRequest = makeRequest(requestBody, { Authorization: `Bearer ${bot}` });
-    const botResponse = await handleSystemOneRequest(botRequest);
-    expect(botResponse.status).toBe(200);
-    expect(jest.mocked(isGatewayAccountRateLimited).mock.lastCall?.[1]).toBe(subject);
-    const [billedOrg, billedUser, , source, useOrgPayer] =
-      jest.mocked(getBalanceAndOrgSettings).mock.lastCall ?? [];
-    expect(billedOrg).toBe(payer);
-    expect(billedUser?.id).toBe(subject);
-    expect(source).toBe('usage');
-    expect(useOrgPayer).toBe(false);
-
-    jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(false);
     mockedFetch.mockClear();
     expect(
-      (await handleSystemOneRequest(makeRequest(requestBody, { Authorization: `Bearer ${bot}` })))
-        .status
+      (
+        await handleSystemOneRequest(
+          makeRequest(requestBody, { Authorization: `Bearer ${retiredKwfBot}` })
+        )
+      ).status
     ).toBe(403);
     expect(mockedFetch).not.toHaveBeenCalled();
   });
@@ -1108,35 +1084,24 @@ describe('handleSystemOneRequest', () => {
     );
   });
 
-  it.each([
-    { features: ['org-123'], status: 404 },
-    { features: [], status: 200 },
-  ])(
-    'rejects a request when the organization disabled OpenRouter, with feature organizations $features',
-    async ({ features, status }) => {
-      setAuth('org-123');
-      jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({
-        balance: 1_000_000,
-        plan: 'enterprise',
-        settings: { disable_openrouter: true },
-      });
-      jest
-        .mocked(getRuntimeOrganizationFeatures)
-        .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: features });
+  it('rejects a request when the enterprise organization disabled OpenRouter without a feature flag', async () => {
+    setAuth('org-123');
+    jest.mocked(getBalanceAndOrgSettings).mockResolvedValue({
+      balance: 1_000_000,
+      plan: 'enterprise',
+      settings: { disable_openrouter: true },
+    });
 
-      const response = await handleSystemOneRequest(makeRequest());
+    const response = await handleSystemOneRequest(makeRequest());
 
-      expect(response.status).toBe(status);
-      if (status === 404) {
-        await expect(response.json()).resolves.toMatchObject({
-          error:
-            'This request would be routed through OpenRouter, which your organization has disabled.',
-          error_type: 'provider_not_allowed',
-        });
-      }
-      expect(mockedFetch).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
-    }
-  );
+    expect(response.status).toBe(404);
+    await expect(response.json()).resolves.toMatchObject({
+      error:
+        'This request would be routed through OpenRouter, which your organization has disabled.',
+      error_type: 'provider_not_allowed',
+    });
+    expect(mockedFetch).not.toHaveBeenCalled();
+  });
 
   it('does not count a paid System One model against the free-model limit', async () => {
     jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
@@ -2200,9 +2165,6 @@ describe('handleSystemOneRequest', () => {
         plan: 'enterprise',
         settings: dataRegion ? { data_region: dataRegion } : { disable_openrouter: true },
       });
-      jest
-        .mocked(getRuntimeOrganizationFeatures)
-        .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-123'] });
     }
 
     it('passes the member decision provider routes to the route selection', async () => {

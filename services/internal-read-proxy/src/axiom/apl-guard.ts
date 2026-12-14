@@ -52,17 +52,26 @@ const NUMBER = /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
 
 function lex(apl: string): { tokens: Token[]; source: string; preview: string } | null {
   const lexer =
-    /([ \t\r\n]+)|(\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)|([hH]?@(?:'(?:[^']|'')*'|"(?:[^"]|"")*")|[hH]?(?:'(?:[^'\\\r\n]|\\[^\r\n])*'|"(?:[^"\\\r\n]|\\[^\r\n])*"))|([a-zA-Z_$][a-zA-Z0-9_$-]*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[-+*/%<>=!~:.,|(){}]|\[|\])/y;
+    /([ \t\r\n]+)|(\/\/[^\r\n]*)|([hH]?@(?:'(?:[^']|'')*'|"(?:[^"]|"")*")|[hH]?(?:'(?:[^'\\\r\n]|\\[^\r\n])*'|"(?:[^"\\\r\n]|\\[^\r\n])*"))|([a-zA-Z_$][a-zA-Z0-9_$-]*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[-+*/%<>=!~:.,|(){}]|\[|\])/y;
   const tokens: Token[] = [];
   const source: string[] = [];
   const preview: string[] = [];
   while (lexer.lastIndex < apl.length) {
     const offset = lexer.lastIndex;
+    if (apl.startsWith('/*', offset)) {
+      // One-pass block-comment scan: a lazy regex rescans to end-of-input per opener.
+      const close = apl.indexOf('*/', offset + 2);
+      if (close === -1) return null;
+      if (apl.slice(offset + 2, close).includes('/*')) return null;
+      source.push(' ');
+      preview.push(' ');
+      lexer.lastIndex = close + 2;
+      continue;
+    }
     const match = lexer.exec(apl);
     if (!match) return null;
     const [text, whitespace, comment, string] = match;
     if (comment !== undefined) {
-      if (comment.startsWith('/*') && comment.includes('/*', 2)) return null;
       source.push(' ');
       preview.push(' ');
       continue;

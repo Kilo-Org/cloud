@@ -6,7 +6,7 @@ import {
   SUBTASK_TYPE_CODES,
   TASK_TYPE_CODES,
 } from '@kilocode/usage-contracts';
-import { ROUTING_CLASSIFIER_MODEL } from './routing-usage-cohort';
+import { ROUTING_CLASSIFIER_MODEL } from './auto-routing-usage-cohort';
 
 // Matches the cap in the usage_hourly dictionaries.
 export const DIMENSION_MAX_LENGTH = 256;
@@ -58,7 +58,7 @@ export function usageHourlyRequestSource(
       COALESCE(meta.is_free, false) AS is_free,
       nullif(meta.session_id, '') AS session_id,
       nullif(meta.parent_session_id, '') AS parent_session_id,
-      -- T12 supplies the client request ID used to match closed turns.
+      -- Not recorded yet; a later change supplies the client request ID used to match closed turns.
       NULL::text AS client_request_id,
       ${knownCode(sql`meta.task_type`, TASK_TYPE_CODES)} AS task_type,
       ${knownCode(sql`meta.subtask_type`, SUBTASK_TYPE_CODES)} AS subtask_type,

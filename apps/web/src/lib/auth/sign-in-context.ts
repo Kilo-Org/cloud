@@ -112,11 +112,54 @@ function ipv6Hextets(address: string): string[] {
  * /32. No ASN source exists, and these prefixes approximate a provider's
  * allocation. Null for a missing or unparseable address.
  */
+/**
+ * The IPv4 address inside an IPv4-mapped IPv6 spelling, in any valid form:
+ * `::ffff:a.b.c.d`, the fully expanded `0:0:0:0:0:ffff:a.b.c.d`, or the hex
+ * form `::ffff:102:304`. Canonicalizing every spelling to the same IPv4
+ * network keeps alternate mapped spellings from collapsing into a shared
+ * IPv6 prefix unrelated to the real network.
+ */
+function mappedIpv4Address(address: string): string | null {
+  if (!address.includes(':')) return null;
+  const [head = '', tail] = address.split('::');
+  const leading = tail === undefined ? address.split(':') : head === '' ? [] : head.split(':');
+  const trailing = tail === undefined || tail === '' ? [] : tail.split(':');
+  // A dotted quad at the end is consumed as the last two hextets.
+  const end = tail === undefined ? leading : trailing;
+  const last = end[end.length - 1] ?? '';
+  let endHextets = end;
+  if (last.includes('.')) {
+    if (isIP(last) !== 4) return null;
+    const [a = 0, b = 0, c = 0, d = 0] = last.split('.').map(Number);
+    endHextets = [...end.slice(0, -1), ((a << 8) | b).toString(16), ((c << 8) | d).toString(16)];
+  }
+  if (tail === undefined) {
+    if (endHextets.length !== 8) return null;
+  } else if (leading.length + endHextets.length > 8) {
+    return null;
+  }
+  const hextets = (
+    tail === undefined
+      ? endHextets
+      : [
+          ...leading,
+          ...Array.from({ length: 8 - leading.length - endHextets.length }, () => '0'),
+          ...endHextets,
+        ]
+  ).map(part => part.toLowerCase());
+  if (hextets.length !== 8) return null;
+  const values = hextets.map(part => (/^[0-9a-f]{1,4}$/.test(part) ? parseInt(part, 16) : -1));
+  if (values.some(value => value < 0)) return null;
+  if (!values.slice(0, 5).every(value => value === 0) || values[5] !== 0xffff) return null;
+  const hi = values[6] ?? 0;
+  const lo = values[7] ?? 0;
+  return `${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`;
+}
+
 export function networkPrefix(address: string | null): string | null {
   if (!address) return null;
   const withoutZone = address.split('%')[0] ?? '';
-  const mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(withoutZone)?.[1];
-  const candidate = mapped ?? withoutZone;
+  const candidate = mappedIpv4Address(withoutZone) ?? withoutZone;
   const version = isIP(candidate);
   if (version === 4) {
     const [a, b] = candidate.split('.');

@@ -67,7 +67,6 @@ jest.mock('@kilocode/web-shared/lib/kilo-pass/threshold', () => ({
   getEffectiveKiloPassThreshold: () => null,
 }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/issuance', () => ({}));
-jest.mock('./usage-daily-rollup-repairs', () => ({ enqueueDailyUsageRollupRepair: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass-org/consumption', () => ({}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: () => () => {},
@@ -169,8 +168,7 @@ const context: MicrodollarUsageContext = {
     http_x_vercel_ja4_digest: null,
     http_user_agent: null,
   },
-  promptInfo: { system_prompt_length: 16, system_prompt_kind: null },
-  max_tokens: null,
+  promptInfo: { system_prompt_kind: null },
   isStreaming: false,
   prior_microdollar_usage: 100,
   posthog_distinct_id: 'synthetic-distinct',

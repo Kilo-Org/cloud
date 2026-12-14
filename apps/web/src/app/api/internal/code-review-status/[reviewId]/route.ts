@@ -153,6 +153,7 @@ import {
 } from '@/lib/code-reviews/manual-config';
 import { resolveConfirmedReviewThreads } from '@/lib/code-reviews/thread-resolution/completion';
 import { AUTOMATIC_RETRY_ATTEMPT_LIMIT } from '@/lib/code-reviews/retry-review';
+import { mintRetryWorkflowToken } from '@/lib/code-reviews/workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CodeReviewAgentConfig } from '@kilocode/db/schema-types';
 
@@ -789,6 +790,39 @@ async function resolveTerminalOwner(
       },
       canDispatch: true,
     };
+  }
+
+  return undefined;
+}
+
+/**
+ * The owner a retry mints its workflow token for. Dispatch attributes an organization
+ * review to the code-review bot user, or to the integration's requester when the
+ * organization has no bot user. The terminal resolver answers canDispatch=false in that
+ * second case because the other callers must not dispatch, so the retry resolves the
+ * dispatch rule here without changing that resolver.
+ */
+async function resolveRetryWorkflowOwner(review: CloudAgentCodeReview): Promise<Owner | undefined> {
+  if (review.owned_by_organization_id) {
+    const organizationId = review.owned_by_organization_id;
+    const botUserId = await getBotUserId(organizationId, 'code-review');
+    if (botUserId) {
+      return { type: 'org', id: organizationId, userId: botUserId };
+    }
+
+    // Only the review owner's own integration may name the requester.
+    const integration = await resolveReviewProviderIntegration(review, {
+      type: 'org',
+      id: organizationId,
+    });
+    const requesterUserId = integration?.kilo_requester_user_id;
+    if (!requesterUserId) return undefined;
+
+    return { type: 'org', id: organizationId, userId: requesterUserId };
+  }
+
+  if (review.owned_by_user_id) {
+    return { type: 'user', id: review.owned_by_user_id, userId: review.owned_by_user_id };
   }
 
   return undefined;
@@ -1979,8 +2013,25 @@ export async function POST(
     );
 
     let terminalOwnerResolution: TerminalOwnerResolution | undefined;
+    // Any owner lookup that fails for this callback makes every later lookup in
+    // the same callback answer undefined instead of retrying the failing
+    // dependency. The callers already handle a missing resolution, and the
+    // callback must still reach the gate and check publication rather than throw
+    // and be treated as a stale redelivery.
+    let terminalOwnerResolutionUnavailable = false;
     const getTerminalOwnerResolution = async () => {
-      terminalOwnerResolution ??= await resolveTerminalOwner(review, reviewId);
+      if (terminalOwnerResolutionUnavailable) return undefined;
+      try {
+        terminalOwnerResolution ??= await resolveTerminalOwner(review, reviewId);
+      } catch (error) {
+        terminalOwnerResolutionUnavailable = true;
+        warnExceptInTest('[code-review-status] Terminal owner lookup failed', {
+          event: 'code_review.terminal_owner_lookup_failed',
+          reviewId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      }
       return terminalOwnerResolution;
     };
 
@@ -2067,32 +2118,87 @@ export async function POST(
                 return NextResponse.json({ success: true, retried: false, skipped: 'superseded' });
               }
 
-              const retryResult = await codeReviewWorkerClient.retryReviewFresh(reviewId, {
-                sessionId,
-                reason: errorMessage ?? terminalReason ?? 'retryable infra failure',
-                failedAttemptId: attempt.id,
-                retryAttemptId: retryAttempt.id,
-              });
+              // A thrown owner lookup must take the same no-token path as a missing
+              // owner or a failed mint: no dispatch, and a known reason on the review.
+              // The failure also stops later lookups for this callback, so the gate and
+              // check publication still run.
+              let retryOwner: Owner | undefined;
+              try {
+                retryOwner = await resolveRetryWorkflowOwner(review);
+              } catch (error) {
+                terminalOwnerResolutionUnavailable = true;
+                warnExceptInTest(
+                  '[code-review-status] Retry owner lookup failed; retry not dispatched',
+                  {
+                    event: 'code_review.retry_owner_lookup_failed',
+                    reviewId,
+                    error: error instanceof Error ? error.message : String(error),
+                  }
+                );
+                retryOwner = undefined;
+              }
+              const retryAuthToken = retryOwner
+                ? await mintRetryWorkflowToken(reviewId, retryOwner)
+                : null;
 
-              if (retryResult.success) {
-                logExceptInTest('[code-review-status] Scheduled fresh retry after infra failure', {
+              if (!retryAuthToken) {
+                // A retry started with the original dispatch token fails at
+                // prepareSession once that token is older than its one-hour
+                // lifetime. Skip the dispatch and record a known reason instead
+                // of leaving the review with no terminal reason.
+                terminalReason ??= 'sandbox_error';
+                await updateCodeReviewAttemptForCallback({
+                  codeReviewId: reviewId,
+                  attemptId: retryAttempt.id,
+                  status: 'failed',
+                  errorMessage: 'Fresh retry workflow token unavailable',
+                  terminalReason: 'sandbox_error',
+                  completedAt: new Date(),
+                });
+                logExceptInTest('[code-review-status] Fresh retry skipped: no workflow token', {
                   reviewId,
                   failedAttemptId: attempt.id,
                   retryAttemptId: retryAttempt.id,
-                  sessionId,
+                  ownerResolved: retryOwner !== undefined,
                 });
-                return NextResponse.json({ success: true, retried: true });
-              }
+              } else {
+                const retryResult = await codeReviewWorkerClient.retryReviewFresh(reviewId, {
+                  sessionId,
+                  reason: errorMessage ?? terminalReason ?? 'retryable infra failure',
+                  failedAttemptId: attempt.id,
+                  retryAttemptId: retryAttempt.id,
+                  authToken: retryAuthToken,
+                });
 
-              await updateCodeReviewAttemptForCallback({
-                codeReviewId: reviewId,
-                attemptId: retryAttempt.id,
-                status: 'failed',
-                errorMessage: 'Worker declined fresh retry after infra failure',
-                terminalReason: 'sandbox_error',
-                completedAt: new Date(),
-              });
+                if (retryResult.success) {
+                  logExceptInTest(
+                    '[code-review-status] Scheduled fresh retry after infra failure',
+                    {
+                      reviewId,
+                      failedAttemptId: attempt.id,
+                      retryAttemptId: retryAttempt.id,
+                      sessionId,
+                    }
+                  );
+                  return NextResponse.json({ success: true, retried: true });
+                }
+
+                // The retry did not start, so the review falls through to its own
+                // terminal update. Record a known reason when the callback had none.
+                terminalReason ??= 'sandbox_error';
+                await updateCodeReviewAttemptForCallback({
+                  codeReviewId: reviewId,
+                  attemptId: retryAttempt.id,
+                  status: 'failed',
+                  errorMessage: 'Worker declined fresh retry after infra failure',
+                  terminalReason: 'sandbox_error',
+                  completedAt: new Date(),
+                });
+              }
             } catch (retryError) {
+              // Same non-dispatch outcome as a declined retry: the review must not
+              // fall through with no terminal reason.
+              terminalReason ??= 'sandbox_error';
               await updateCodeReviewAttemptForCallback({
                 codeReviewId: reviewId,
                 attemptId: retryAttempt.id,

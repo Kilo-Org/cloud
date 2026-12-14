@@ -13,7 +13,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
 import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
 import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
-import { extractEmbeddingPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import {
   getEffectiveProviderPrivacy,
   providerPreferencesSchema,
@@ -76,7 +75,6 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       body,
       model: body.model.trim(),
       requestProvider: requestPrivacy.data,
-      promptInfo: extractEmbeddingPromptInfo(),
     };
   },
 

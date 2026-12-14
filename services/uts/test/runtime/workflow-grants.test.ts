@@ -311,6 +311,14 @@ describe('POST /account/workflow-grants', () => {
     });
   });
 
+  it('returns account_held with a two-second retry for a held authorizer', async () => {
+    const store = recordingGrants(async () => ({ outcome: 'account_held' }));
+    const response = await call({}, grantDeps({ grants: store.access }));
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await response.json()).toEqual({ error: 'account_held' });
+  });
+
   it('requires a configuration or installation root instead of direct enrollment of an automated job', async () => {
     await expect(
       call({
@@ -796,6 +804,7 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
       { outcome: 'org_denied' },
       { outcome: 'sso_required' },
       { outcome: 'subject_not_found' },
+      { outcome: 'subject_not_found', absent: true },
       { outcome: 'subject_revoked' },
       { outcome: 'invalid_scopes' },
       { outcome: 'invalid_request' },
@@ -813,6 +822,9 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
             ? 400
             : 403;
       expect(response.status, refusal.outcome).toBe(expected);
+      expect(response.headers.get('X-Kilo-Subject-Absent')).toBe(
+        refusal.outcome === 'subject_not_found' && refusal.absent === true ? '1' : null
+      );
     }
     const off = await handleWorkflowGrantMigrateGitForgeRequest(
       migrationRequest(body, token),

@@ -364,13 +364,43 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
   const wirePathname = withoutQuery(rawPathname);
   const canonical = canonicalAdminPath(wirePathname);
   if (canonical.kind === 'malformed') return { kind: 'malformed' };
-  if (isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname))
-    return { kind: 'plain-admin' };
-  if (isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname))
-    return canonical.pathname === wirePathname
-      ? { kind: 'plain-admin' }
-      : { kind: 'encoded-admin' };
-  return { kind: 'other' };
+  const wireIsAdmin = isAdminPagePath(wirePathname) || isAdminTrpcPath(wirePathname);
+  const canonicalIsAdmin =
+    isAdminPagePath(canonical.pathname) || isAdminTrpcPath(canonical.pathname);
+  if (!wireIsAdmin && !canonicalIsAdmin) return { kind: 'other' };
+  if (canonical.pathname === wirePathname) return { kind: 'plain-admin' };
+  // A spelling whose canonical form differs only in the separators it names
+  // (`/admin//api/…`, `/admin/api/%2e%2e/…`, a backslash or an encoded `/`)
+  // would miss the privileged inventory's exact route match and fall back
+  // to a weaker step-up class, so the edge refuses it even though its plain
+  // `/admin` prefix already matched the firewall rule. A spelling the
+  // firewall pattern matched as sent whose decoding changes no separator
+  // (a tRPC batch member carrying `%3F`, an encoded letter in a segment) is
+  // no evasion: it stays plain, and the proxy stamps its canonical form
+  // for the inventory match downstream.
+  const altersSeparators = /\/{2,}|\\|%(?:2f|5c|2e)/i.test(wirePathname);
+  return !wireIsAdmin || altersSeparators ? { kind: 'encoded-admin' } : { kind: 'plain-admin' };
+}
+
+/**
+ * A malformed path with only its valid `%XX` escapes decoded, repeatedly, and its separators
+ * normalized, so one bad `%` elsewhere cannot hide an encoded admin prefix.
+ */
+function decodeValidEscapes(pathname: string): string {
+  let decoded = pathname;
+  for (let round = 0; round < MAX_PERCENT_DECODE_ROUNDS; round++) {
+    const next = decoded.replace(/%([0-9a-fA-F]{2})/g, (_escape, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16))
+    );
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+}
+
+function startsWithAdminPrefix(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  return lower === '/admin' || lower.startsWith('/admin/') || lower.startsWith('/api/trpc');
 }
 
 /**
@@ -380,16 +410,14 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
  */
 export function isAdminEdgePrefix(rawPathname: string): boolean {
   const wirePathname = withoutQuery(rawPathname);
-  const lower = wirePathname.toLowerCase();
-  if (
-    lower === '/admin' ||
-    lower.startsWith('/admin/') ||
-    lower.startsWith('/admin%') ||
-    lower.startsWith('/api/trpc')
-  )
+  if (startsWithAdminPrefix(wirePathname) || wirePathname.toLowerCase().startsWith('/admin%')) {
     return true;
+  }
   const canonical = canonicalAdminPath(wirePathname);
-  if (canonical.kind === 'malformed' || canonical.pathname === wirePathname) return false;
+  if (canonical.kind === 'malformed') {
+    return startsWithAdminPrefix(decodeValidEscapes(wirePathname));
+  }
+  if (canonical.pathname === wirePathname) return false;
   return (
     isAdminPagePath(canonical.pathname) || canonical.pathname.toLowerCase().startsWith('/api/trpc')
   );

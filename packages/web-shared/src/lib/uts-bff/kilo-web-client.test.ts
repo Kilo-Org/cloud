@@ -120,6 +120,60 @@ it('returns the session deadline next to a minted account token', async () => {
   expect(sent?.get('include_session_deadline')).toBe('true');
 });
 
+it('clears its own call budget after the issuer answers', async () => {
+  const key = await signingKey();
+  jest.useFakeTimers();
+  try {
+    let signal: AbortSignal | null | undefined;
+    const client = createKiloWebClient({
+      environment: 'production',
+      issuer: PRODUCTION_ISSUER,
+      signingKey: async () => key,
+      fetch: async (_url, init) => {
+        signal = init?.signal;
+        return answer(KILO_CHAT_USE_SCOPE);
+      },
+    });
+    const mint = client.mintAccountTokenWithDeadline(HANDLE, { scope: KILO_CHAT_USE_SCOPE });
+    expect(jest.getTimerCount()).toBe(1);
+    await expect(mint).resolves.toMatchObject({ kind: 'ok' });
+    expect(jest.getTimerCount()).toBe(0);
+    jest.advanceTimersByTime(8_000);
+    expect(signal?.aborted).toBe(false);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
+it('cancels a stalled transport at the internal budget even without a caller signal', async () => {
+  const key = await signingKey();
+  jest.useFakeTimers();
+  try {
+    const reached = Promise.withResolvers<AbortSignal | null | undefined>();
+    const client = createKiloWebClient({
+      environment: 'production',
+      issuer: PRODUCTION_ISSUER,
+      signingKey: async () => key,
+      fetch: (_url, init) => {
+        reached.resolve(init?.signal);
+        return new Promise<Response>(() => undefined);
+      },
+    });
+    const mint = client.mintAccountTokenWithDeadline(HANDLE, { scope: KILO_CHAT_USE_SCOPE });
+    const signal = await reached.promise;
+    await jest.advanceTimersByTimeAsync(8_000);
+    await expect(mint).resolves.toEqual({
+      kind: 'retryable',
+      reason: 'timeout',
+      retryAfterSeconds: null,
+    });
+    expect(signal?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+  } finally {
+    jest.useRealTimers();
+  }
+});
+
 it('rejects a pre-aborted caller signal before key work', async () => {
   const fetchImpl = jest.fn();
   const outcome = await clientWith('production', fetchImpl).mintAccountTokenWithDeadline(
@@ -156,6 +210,7 @@ it('stops a stalled signing step at the caller deadline without sending a reques
 });
 
 it('opts in when touching a session and accepts a response from the previous issuer', async () => {
+  let includeDeadline = false;
   const fetchImpl = jest.fn(async (_url: string, { body }: RequestInit) => {
     expect(body).toBeInstanceOf(URLSearchParams);
     if (body instanceof URLSearchParams) {
@@ -167,14 +222,19 @@ it('opts in when touching a session and accepts a response from the previous iss
         token_type: 'Bearer',
         expires_in: 600,
         scope: 'uts:browser-session.read',
-        session_deadline: 2_000_000_000,
+        ...(includeDeadline ? { session_deadline: 2_000_000_000 } : {}),
       },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   });
   await expect(clientWith('development', fetchImpl).touchSession(HANDLE)).resolves.toEqual({
     kind: 'ok',
-    value: null,
+    value: { sessionDeadline: null },
+  });
+  includeDeadline = true;
+  await expect(clientWith('development', fetchImpl).touchSession(HANDLE)).resolves.toEqual({
+    kind: 'ok',
+    value: { sessionDeadline: 2_000_000_000 },
   });
 });
 

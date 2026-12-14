@@ -45,6 +45,10 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+export const autoFreeStickyModelRedisKey = (digest: string) =>
+  redisKey(`auto-free:sticky-model:v1:${digest}`);
+
 export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
   redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
 
@@ -84,6 +88,13 @@ export const watchPrCiInboxRedisKey = (input: {
 
 /** Held while a run of the cron `name` is in progress; see `withCronRunLock`. */
 export const cronRunLockRedisKey = (name: string) => redisKey(`cron-run-lock:v1:${name}`);
+
+/**
+ * Retry state of one Auto routing usage hour that a scheduled build failed to write; `hour` is
+ * its canonical ISO start. Expiring; see `buildScheduledAutoRoutingUsageHours`.
+ */
+export const autoRoutingUsageHourRetryRedisKey = (hour: string) =>
+  redisKey(`auto-routing-usage-rollup:retry:v1:${hour}`);
 
 /**
  * One admin's rapid repeated content view of one stored session; see

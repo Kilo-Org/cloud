@@ -1,7 +1,10 @@
 import { z } from 'zod';
 import { UTS_ENDPOINTS, type UtsEnvironment } from './environment';
 import { resourceOriginOf } from './oauth';
-import { UTS_SCOPE_REGISTRY } from './scopes';
+import { KILO_GATEWAY_AUDIENCE, UTS_SCOPE_REGISTRY } from './scopes';
+
+/** Canonical public guide for external OAuth 2.1 clients (RFC 8414 / RFC 9728). */
+export const UTS_THIRD_PARTY_OAUTH_DOCS_URL = 'https://kilo.ai/docs/gateway/oauth';
 
 /**
  * RFC 8414 authorization-server metadata as UTS publishes it. Members are added as the endpoints
@@ -30,6 +33,8 @@ export const AuthorizationServerMetadataSchema = z.looseObject({
   authorization_response_iss_parameter_supported: z.boolean().optional(),
   /** OAuth Client ID Metadata Document: a client id may be the HTTPS URL of its metadata. */
   client_id_metadata_document_supported: z.boolean().optional(),
+  /** RFC 8414, section 2: human-readable developer documentation URL. */
+  service_documentation: z.url().optional(),
 });
 export type AuthorizationServerMetadata = z.infer<typeof AuthorizationServerMetadataSchema>;
 
@@ -40,6 +45,8 @@ export const ProtectedResourceMetadataSchema = z.looseObject({
   scopes_supported: z.array(z.string().min(1)),
   bearer_methods_supported: z.array(z.literal('header')),
   resource_name: z.string().min(1),
+  /** RFC 9728, section 2: human-readable developer documentation URL. */
+  resource_documentation: z.url().optional(),
 });
 export type ProtectedResourceMetadata = z.infer<typeof ProtectedResourceMetadataSchema>;
 
@@ -67,5 +74,8 @@ export function protectedResourceMetadataFor(
       .map(([scope]) => scope),
     bearer_methods_supported: ['header'],
     resource_name: resourceName,
+    ...(audience === KILO_GATEWAY_AUDIENCE
+      ? { resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL }
+      : {}),
   };
 }

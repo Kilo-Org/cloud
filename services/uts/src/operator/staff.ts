@@ -1,9 +1,15 @@
-import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { bearerTokenKid, checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
+import { utsScopeEntry, type UtsDecisionBinding } from '@kilocode/uts-contracts';
+import { checkAccountBearer, type AccessTokenKeys } from '../account/bearer';
 import { withIdentityStore, type WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { readStaffSession, type StaffSession } from '../keys/revoke-store';
 import { jsonResponse } from '../responses';
+import { browserSessionConnectionById } from '../sso-authority/prefetch';
+import {
+  ssoAuthorityForConnection,
+  type OrgAuthority,
+  type SsoAuthority,
+} from '../sso-authority/ports';
 
 /**
  * The approving operator's credential, as the two staff routes read it: the route's own scope, the
@@ -11,7 +17,13 @@ import { jsonResponse } from '../responses';
  * scope's registry entry requires one.
  */
 export type StaffCheck =
-  | { status: 'ok'; accountId: string; sessionId: string }
+  | {
+      status: 'ok';
+      accountId: string;
+      sessionId: string;
+      /** The staff token's signed approval-decision binding, when it carries one. */
+      decisionBinding?: UtsDecisionBinding;
+    }
   | { status: 'missing' | 'invalid' | 'not_staff' | 'step_up_required' | 'unavailable' };
 
 /**
@@ -39,6 +51,9 @@ export function staffAdmission(params: {
   keys: AccessTokenKeys;
   /** The route's one scope, which the operator's own token must carry. */
   scope: string;
+  /** Live WorkOS connection authority, where the route holds one; without it the session's
+   * original connection is not rechecked (legacy callers). */
+  sso?: SsoAuthority;
 }): (authorization: string | null) => Promise<StaffCheck> {
   const requireStepUp = staffStepUpRequired(params.scope);
   return async authorization => {
@@ -53,14 +68,27 @@ export function staffAdmission(params: {
     if (check.status === 'unavailable') return { status: 'unavailable' };
     if (check.status !== 'ok') return { status: 'invalid' };
     if (!params.config.staffAccountIds?.has(check.caller.accountId)) return { status: 'not_staff' };
-    const kid = bearerTokenKid(authorization);
-    if (kid === null) return { status: 'invalid' };
+
     let session: StaffSession | null;
     try {
       session = await withIdentityStore(
         params.connectionString,
         params.context,
-        store => readStaffSession(store, check.caller.grantId, kid, { requireStepUp }),
+        async store => {
+          const target =
+            params.sso === undefined
+              ? null
+              : await store.drizzle(db => browserSessionConnectionById(db, check.caller.grantId));
+          const sessionSso: OrgAuthority | null | undefined =
+            params.sso === undefined
+              ? undefined
+              : target === null
+                ? undefined
+                : target.connection === null
+                  ? null
+                  : await ssoAuthorityForConnection(params.sso, target.connection);
+          return readStaffSession(store, check.caller.grantId, check.caller.kid, sessionSso);
+        },
         { connectionTimeoutMillis: 5_000 }
       );
     } catch {
@@ -69,10 +97,14 @@ export function staffAdmission(params: {
     if (session === null || session.accountId !== check.caller.accountId) {
       return { status: 'invalid' };
     }
+    if (requireStepUp && !session.stepUpSatisfied) return { status: 'step_up_required' };
     return {
       status: 'ok',
       accountId: check.caller.accountId,
       sessionId: check.caller.grantId,
+      ...(check.caller.decisionBinding === undefined
+        ? {}
+        : { decisionBinding: check.caller.decisionBinding }),
     };
   };
 }

@@ -166,6 +166,27 @@ describe('the /v1 route-scope map', () => {
       ].sort()
     );
   });
+  it('advertises the environment and profile references on the sandbox create', () => {
+    const document = v1OpenApiDocument() as unknown as {
+      paths: Record<
+        string,
+        {
+          post?: {
+            requestBody?: {
+              content: Record<string, { schema: { properties?: Record<string, unknown> } }>;
+            };
+          };
+        }
+      >;
+    };
+    const properties =
+      document.paths['/v1/sandboxes']?.post?.requestBody?.content['application/json']?.schema
+        .properties;
+    expect(properties).toBeDefined();
+    expect(properties).toHaveProperty('environmentId');
+    expect(properties).toHaveProperty('profileId');
+    expect(properties).toHaveProperty('repositories');
+  });
   it('documents the actual sandbox page and workspace chat shapes', () => {
     const document = v1OpenApiDocument();
     expect(document).toMatchObject({

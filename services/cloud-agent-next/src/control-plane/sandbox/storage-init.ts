@@ -1,0 +1,184 @@
+import type { drizzle } from 'drizzle-orm/durable-sqlite';
+import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
+import { parseSandboxBillingInput } from '../../container-usage-context.js';
+import { isRecord } from '../../shared/kilo-event.js';
+import {
+  sandboxProviderConfigurationSchema,
+  type ProviderAdapter,
+  type SandboxProviderConfiguration,
+} from '../../sandbox-control/provider.js';
+import { vercelProviderLocatorSchema } from '../../sandbox-control/vercel-provider.js';
+import { agentSandboxProviderSchema, type AgentSandboxProvider } from '../../types.js';
+import migrations from './drizzle/migrations';
+import { initialAllocationState, reduceAllocation, type AllocationState } from './allocation.js';
+import { readStoredRoutes, failStoredRoutesOnRestart, storedRouteGrantLost } from './routes.js';
+import { readAllocationRow, rowToState, updateAllocationState } from './allocation-store.js';
+import { cutoverPin, type LegacyCutover } from './provider-pin.js';
+import type { Platform } from './platform.js';
+import { listScopeGrants, retireScopeGrants } from './scope-grants.js';
+import { type SessionPeers } from './session-peers.js';
+import { armSandboxAlarmOnColdStart, type SandboxAlarmOwners } from './sandbox-alarm.js';
+import { type StoredProviderPin } from './provider-adapters.js';
+
+const GENERATION_KEY = 'control_plane_generation';
+const GENERATION = 2;
+
+type StorageInitDatabase = ReturnType<typeof drizzle>;
+
+/** The owners storage initialization restores. Each answer is read when it is used. */
+export type StorageInitOwners = SandboxAlarmOwners & {
+  allocation: { adopt(state: AllocationState): Promise<void> };
+  provider: {
+    /** Builds the adapter for `pin` without adopting it, so a failure leaves storage untouched. */
+    build(pin: StoredProviderPin): ProviderAdapter;
+    /** Adopts `pin` and its adapter, built from the pin when none is given. */
+    use(pin: StoredProviderPin, adapter?: ProviderAdapter): void;
+    /** Writes the pin column, which exists once the allocation row does. */
+    store(pin: StoredProviderPin): Promise<void>;
+    /** Adopts the stored pin and returns it. */
+    restore(): Promise<StoredProviderPin>;
+  };
+  sessions: Pick<SessionPeers, 'notify'>;
+};
+
+/**
+ * Brings storage to the current generation before anything else reads it, and arms the alarm for
+ * what the stored allocation owes. A store from an older generation is erased, keeping only its
+ * billing records, and a provider ref it left running is handed to the alarm to stop.
+ */
+export async function initializeStorage(
+  platform: Platform,
+  storage: DurableObjectStorage,
+  db: StorageInitDatabase,
+  owners: StorageInitOwners
+): Promise<void> {
+  const generation = await storage.get<unknown>(GENERATION_KEY);
+  if (generation === undefined) {
+    const cutover = await readLegacyCutover(storage);
+    const retainedBilling = new Map<string, unknown>();
+    for (const prefix of ['container-usage:', 'vercel-billing:']) {
+      for (const [key, value] of await storage.list({ prefix })) {
+        retainedBilling.set(key, value);
+      }
+    }
+    // Build the adapter before erasing anything. A construction failure must
+    // leave the persisted IDs, provider ref and pin available for a retry.
+    const pin = cutoverPin(platform.sandboxId, cutover);
+    const provider = owners.provider.build(pin);
+    await storage.deleteAll();
+    await storage.put(GENERATION_KEY, GENERATION);
+    await migrate(db, migrations);
+    for (const [key, value] of retainedBilling) await storage.put(key, value);
+    owners.provider.use(pin, provider);
+    const state: AllocationState = {
+      ...initialAllocationState(),
+      ...(cutover.providerRef === null
+        ? {}
+        : {
+            kind: 'stopping' as const,
+            providerRef: cutover.providerRef,
+            // The backstop is the first ladder attempt: init must not run the
+            // stop inline, so the alarm resumes it.
+            stopAt: Date.now() + platform.timers().providerStopAttemptMs,
+          }),
+    };
+    await owners.allocation.adopt(state);
+    await owners.provider.store(pin);
+    await armSandboxAlarmOnColdStart(platform, storage, db, owners, state);
+    return;
+  }
+  await migrate(db, migrations);
+  storage.kv.delete('session_disk_snapshot:v1');
+  storage.kv.delete('session_disk_allocation:v1');
+  const row = await readAllocationRow(db);
+  if (row === null) return;
+  const pin = await owners.provider.restore();
+  let state = rowToState(row);
+  const routes = readStoredRoutes(db);
+  if (
+    (pin.containment && (!pin.containment.kilocode || !pin.containment.github)) ||
+    listScopeGrants(db).some(grant => grant.containmentEnabled === false) ||
+    routes.some(route => storedRouteGrantLost(db, route))
+  ) {
+    // Per-route snapshots do not identify which sibling's aliases the runtime installed.
+    const now = Date.now();
+    const stopped = reduceAllocation(
+      state,
+      { type: 'stop-requested', at: now, reason: 'agent_restarted' },
+      platform.timers()
+    ).state;
+    state =
+      state.kind !== 'stopping' && stopped.kind === 'stopping'
+        ? { ...stopped, stopPending: true, stopAt: now }
+        : stopped;
+    db.transaction(tx => {
+      retireScopeGrants(tx, storage.kv);
+      failStoredRoutesOnRestart(tx, routes, now);
+      updateAllocationState(tx, state);
+    });
+    for (const route of routes) {
+      if (route.state === 'failed') continue;
+      owners.sessions.notify(route.session_id, {
+        kind: 'route',
+        payload: {
+          state: route.state === 'ready' ? 'lost' : 'failed',
+          attemptId: route.attempt_id,
+          reason: 'agent_restarted',
+        },
+      });
+    }
+  }
+  await armSandboxAlarmOnColdStart(platform, storage, db, owners, state);
+}
+
+async function readLegacyCutover(storage: DurableObjectStorage): Promise<LegacyCutover> {
+  const [kindRaw, configRaw, locatorRaw, allocationRaw, billingRaw] = await Promise.all([
+    storage.get<unknown>('provider_kind'),
+    storage.get<unknown>('provider_configuration'),
+    storage.get<unknown>('provider_locator'),
+    storage.get<unknown>('sandbox_allocation_state'),
+    storage.get<unknown>('billing_input'),
+  ]);
+  // A fresh DO has no legacy state and starts on the current native runtime.
+  // Any legacy storage keeps its historical default (cloudflare) so the
+  // factory can refuse it instead of silently migrating the allocation.
+  const hasLegacyStorage = [kindRaw, configRaw, locatorRaw, allocationRaw, billingRaw].some(
+    value => value !== undefined
+  );
+  let provider: AgentSandboxProvider = hasLegacyStorage ? 'cloudflare' : 'cloudflare-containers';
+  let configuration: SandboxProviderConfiguration | null = null;
+  const parsedConfiguration = sandboxProviderConfigurationSchema.safeParse(configRaw);
+  if (parsedConfiguration.success) {
+    provider = parsedConfiguration.data.provider;
+    configuration = parsedConfiguration.data;
+  } else if (typeof kindRaw === 'string') {
+    const kind = agentSandboxProviderSchema.safeParse(kindRaw);
+    if (kind.success) provider = kind.data;
+  }
+  const locator = vercelProviderLocatorSchema.safeParse(locatorRaw);
+  let providerRef: string | null = null;
+  let allocationName: string | null = null;
+  if (isRecord(allocationRaw)) {
+    const state = allocationRaw.state;
+    const target = isRecord(state) ? state.target : undefined;
+    if (isRecord(target)) {
+      if (typeof target.providerRef === 'string') providerRef = target.providerRef;
+      if (typeof target.allocationName === 'string') allocationName = target.allocationName;
+    }
+  }
+  return {
+    provider,
+    providerRef,
+    allocationName,
+    configuration,
+    vercelLocator: locator.success ? locator.data : null,
+    billing: (() => {
+      if (billingRaw === undefined) return null;
+      try {
+        return parseSandboxBillingInput(billingRaw);
+      } catch {
+        return null;
+      }
+    })(),
+  };
+}

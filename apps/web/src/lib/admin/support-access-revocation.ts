@@ -4,6 +4,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm';
 import {
   support_access_grant_events,
   support_access_grants,
+  type SupportAccessGrantKind,
   type SupportAccessGrantStatus,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -18,8 +19,9 @@ export type RevokedSupportGrant = {
 
 /**
  * Revokes every open grant held by `actorKiloUserId` in the caller's
- * transaction, so a permission removal and the grant revocation commit
- * together. Events are written in the same transaction as the status change.
+ * transaction, or only those of `grantKind` when it is given, so a permission
+ * removal and the grant revocation commit together. Events are written in the
+ * same transaction as the status change.
  */
 export async function revokeOpenSupportGrants(
   tx: DrizzleTransaction,
@@ -27,6 +29,7 @@ export async function revokeOpenSupportGrants(
     actorKiloUserId: string;
     reason: string;
     performedByKiloUserId?: string | null;
+    grantKind?: SupportAccessGrantKind;
   }
 ): Promise<RevokedSupportGrant[]> {
   const revoked = await tx
@@ -40,7 +43,10 @@ export async function revokeOpenSupportGrants(
     .where(
       and(
         eq(support_access_grants.actor_kilo_user_id, params.actorKiloUserId),
-        inArray(support_access_grants.status, OPEN_STATUSES)
+        inArray(support_access_grants.status, OPEN_STATUSES),
+        params.grantKind === undefined
+          ? undefined
+          : eq(support_access_grants.grant_kind, params.grantKind)
       )
     )
     .returning({

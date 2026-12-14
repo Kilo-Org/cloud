@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback, useId, useMemo, useRef, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Laptop, LogOut } from 'lucide-react';
 import { DeviceListSchema, firstPartyClient, type DeviceGrant } from '@kilocode/uts-contracts';
@@ -18,12 +18,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { credentialSignInPath } from '@/components/auth/AccountCredentialsCard';
-import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
 import {
-  CREDENTIAL_SESSION_HEADER,
-  CredentialErrorSchema,
-} from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+  credentialSignInPath,
+  readCredentialRefusal,
+  useUtsCardLifecycle,
+} from '@/components/auth/AccountCredentialsCard';
+import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 
 type DevicesLoad =
   | { status: 'sign_in' }
@@ -56,30 +56,20 @@ function formatLastUsed(epochSeconds: number): string {
     : formatDistanceToNow(date, { addSuffix: true });
 }
 
-async function sessionRefusal(response: Response): Promise<string | undefined> {
-  if (response.status !== 401) return undefined;
-  return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
-}
-
 function clientDisplayName(clientId: string): string {
   return firstPartyClient(clientId)?.name ?? clientId;
 }
 export function SignedInDevicesCard({
   sessionRef,
   canSignIn,
-  freshSetupPath = '/api/auth/uts/start',
   organizations = [],
 }: {
   sessionRef: string | null;
   canSignIn: boolean;
-  freshSetupPath?: string;
   organizations?: readonly OrganizationName[];
 }) {
   const instanceId = useId();
-  const queryClient = useQueryClient();
-  const [retired, setRetired] = useState(false);
   const [disconnect, setDisconnect] = useState<DisconnectState>({ status: 'idle' });
-  const lifetime = useRef<AbortController | null>(null);
   const busy = useRef(false);
 
   const orgNames = useMemo(
@@ -92,13 +82,11 @@ export function SignedInDevicesCard({
     [sessionRef, instanceId]
   );
 
-  const retire = useCallback(() => {
-    lifetime.current?.abort();
-    queryClient.removeQueries({ queryKey, exact: true });
+  const reset = useCallback(() => {
     busy.current = false;
     setDisconnect({ status: 'idle' });
-    setRetired(true);
-  }, [queryClient, queryKey]);
+  }, []);
+  const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
 
   const query = useQuery({
     queryKey,
@@ -118,7 +106,7 @@ export function SignedInDevicesCard({
         if (signal.aborted) throw error;
         return { status: 'retryable', message: 'Couldn’t load signed-in apps. Try again.' };
       }
-      if ((await sessionRefusal(response)) === 'uts_session_stale') {
+      if ((await readCredentialRefusal(response)) === 'uts_session_stale') {
         signal.throwIfAborted();
         retire();
         return { status: 'stale' };
@@ -159,24 +147,6 @@ export function SignedInDevicesCard({
         ? { status: 'retryable', message: 'Couldn’t load signed-in apps. Try again.' }
         : (query.data ?? { status: 'loading' });
 
-  useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    const peerSignOut = (event: StorageEvent) => {
-      if (isPeerSignOutNotice(event.key, event.newValue)) retire();
-    };
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) retire();
-    };
-    window.addEventListener('storage', peerSignOut);
-    window.addEventListener('pageshow', restore);
-    return () => {
-      controller.abort();
-      window.removeEventListener('storage', peerSignOut);
-      window.removeEventListener('pageshow', restore);
-    };
-  }, [retire]);
-
   async function runDisconnect(sid: string) {
     if (busy.current || sessionRef === null) return;
     busy.current = true;
@@ -190,7 +160,7 @@ export function SignedInDevicesCard({
         signal,
       });
       if (signal?.aborted) return;
-      if ((await sessionRefusal(response)) === 'uts_session_stale') {
+      if ((await readCredentialRefusal(response)) === 'uts_session_stale') {
         if (signal?.aborted) return;
         retire();
         return;
@@ -230,7 +200,7 @@ export function SignedInDevicesCard({
 
   const pathname =
     typeof window === 'undefined' ? '/profile' : (window.location?.pathname ?? '/profile');
-  const signInHref = credentialSignInPath(false, sessionRef, pathname, freshSetupPath);
+  const signInHref = credentialSignInPath(false, sessionRef, pathname);
   const pending = disconnect.status === 'pending';
   const orphanDisconnectFailure =
     disconnect.status === 'failed' &&

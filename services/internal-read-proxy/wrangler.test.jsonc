@@ -17,6 +17,7 @@
     "STS_ISSUER": "http://localhost:8825",
     "WEB_ORIGIN": "http://localhost:3000",
   },
+
   "queues": {
     "producers": [{ "binding": "AUDIT_QUEUE", "queue": "kilo-audit-internal-read-proxy-local" }],
   },

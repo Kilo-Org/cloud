@@ -2,7 +2,6 @@ import {
   BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
   BITBUCKET_CODE_REVIEW_SCOPES,
   BitbucketCodeReviewGrantRevokeRequestSchema,
-  SessionHandleSchema,
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
@@ -23,23 +22,18 @@ import {
   bitbucketCodeReviewerSubject,
   isCanonicalGitForgeGrantScopeSet,
 } from '@kilocode/uts-contracts';
-import { Buffer } from 'node:buffer';
+
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
-import { type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
-import {
-  invalidClient,
-  invalidSession,
-  orgDenied,
-  slowDown,
-  webClientUnavailable,
-} from '../bff/responses';
-import { handleRetryAfter, type HandleWindows } from '../bff/limits';
+import { type WebClientKeys, authenticateBrowserSessionCall } from '../bff/client-auth';
+import { accountHeld, invalidClient, invalidSession, orgDenied } from '../bff/responses';
+import type { HandleWindows } from '../bff/limits';
 import {
   accountOnlyRefusal,
   workflowGrantScopeRefusal,
@@ -47,12 +41,13 @@ import {
 } from '../scopes/policy';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
+  admitServiceCaller,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
+import { slowDown } from '../exchange/endpoint';
 import type { SignerAccess } from '../token/mint';
-import { sha256 } from '../token/credentials';
+
 import type { WorkflowGrantAccess, WorkflowGrantStore } from './store';
 import { isWorkGrantScope, workSourceEnrollment } from './work-source';
 import type { WorkSources } from './work-source-store';
@@ -61,6 +56,9 @@ import {
   workflowTokenLifetimeSeconds,
   workflowTokenPoliciesFor,
 } from './policy';
+
+/** Every internal workflow-grant body names a grant, a scope or an organization: 8 KiB is ample. */
+const MAX_BODY_BYTES = 8 * 1024;
 
 /**
  * The durable workflow grant API (`workflow-grants.ts`, design 5.3).
@@ -97,7 +95,12 @@ export type WorkflowTokenDeps = {
   grants: WorkflowGrantAccess | null;
   policies: WorkflowTokenPolicies;
   nowSeconds: () => number;
+  /** Per-isolate caller + per-grant attempt budgets, charged before the store. */
+  windows?: ExchangeWindows;
 };
+
+/** This isolate's workflow-token budgets when the caller wires none. */
+const WORKFLOW_TOKEN_WINDOWS = newExchangeWindows();
 
 /** The audited migration route's dependency: the STS check and the workflow-grant store. */
 export type WorkflowGrantMigrationDeps = {
@@ -112,13 +115,13 @@ const OrgSchema = z.uuid();
 const BITBUCKET_SCOPES = new Set<string>(Object.values(BITBUCKET_CODE_REVIEW_SCOPES));
 const BITBUCKET_WORKLOAD = UTS_WORKFLOW_PURPOSES['git-forge'];
 
-function policiesOff(policies: WorkflowTokenPolicies): Response | null {
+function policiesOff(policies: Exclude<WorkflowTokenPolicies, { status: 'on' }>): Response {
   if (policies.status === 'misconfigured') {
     console.error(
       JSON.stringify({ event: 'uts.workflow.misconfigured', problems: policies.problems })
     );
   }
-  return policies.status === 'on' ? null : jsonResponse({ error: 'not_found' }, 404);
+  return jsonResponse({ error: 'not_found' }, 404);
 }
 
 async function createGrant(
@@ -220,6 +223,8 @@ async function createGrant(
       return jsonResponse(WorkflowGrantResponseSchema.parse({ grant_id: result.grantId }), 200, {
         Pragma: 'no-cache',
       });
+    case 'account_held':
+      return accountHeld();
     case 'invalid_session':
       return invalidSession();
     case 'org_denied':
@@ -235,7 +240,7 @@ export async function handleWorkflowGrantRequest(
   pathname: string,
   deps: WorkflowGrantDeps
 ): Promise<Response> {
-  const off = policiesOff(deps.policies);
+  const off = deps.policies.status === 'on' ? null : policiesOff(deps.policies);
   if (off !== null && deps.workSources === undefined) return off;
   if (request.method !== 'POST') {
     return oauthError('invalid_request', 405, 'use POST', { Allow: 'POST' });
@@ -245,29 +250,15 @@ export async function handleWorkflowGrantRequest(
     if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
     if (off !== null && form.params.one('target').status === 'absent') return off;
     const nowMs = deps.now();
-    const keys = await deps.keys();
-    const auth = await authenticateWebClient(
+    const caller = await authenticateBrowserSessionCall(
       form.params,
-      keys,
+      await deps.keys(),
       `${deps.config.endpoints.issuer}${pathname}`,
-      Math.floor(nowMs / 1000)
+      nowMs,
+      deps.windows
     );
-    if (auth.status === 'unavailable') return webClientUnavailable();
-    if (auth.status !== 'authenticated') return invalidClient();
-    const handleParam = form.params.one('session_handle');
-    const handle =
-      handleParam.status === 'present' ? SessionHandleSchema.safeParse(handleParam.value) : null;
-    if (handle === null || !handle.success) {
-      return oauthError('invalid_request', 400, 'session_handle is required once');
-    }
-    const handleHash = await sha256(handle.data);
-    const retryAfter = handleRetryAfter(
-      deps.windows,
-      Buffer.from(handleHash).toString('base64url'),
-      nowMs
-    );
-    if (retryAfter !== null) return slowDown(retryAfter);
-    return await createGrant(form.params, deps, handleHash, auth.assertion);
+    if (caller instanceof Response) return caller;
+    return await createGrant(form.params, deps, caller.handleHash, caller.assertion);
   } catch (error) {
     return failureResponse(error, 'workflow_grants');
   }
@@ -278,34 +269,28 @@ export async function handleWorkflowTokenRequest(
   request: Request,
   deps: WorkflowTokenDeps
 ): Promise<Response> {
-  const off = policiesOff(deps.policies);
-  if (off !== null) return off;
+  if (deps.policies.status !== 'on') return policiesOff(deps.policies);
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
-  const check = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_TOKEN_MINT_SCOPE
-  );
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, UTS_WORKFLOW_TOKEN_MINT_SCOPE);
-  }
-  const workload = check.workload;
-  if (check.status !== 'verified' || workload === null || deps.policies.status !== 'on') {
-    console.warn(
-      JSON.stringify({
-        event: 'uts.internal.workload_refused',
-        scope: UTS_WORKFLOW_TOKEN_MINT_SCOPE,
-        workload,
-      })
-    );
-    return callerFailure(check);
-  }
-  const body = WorkflowTokenRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const caller = await admitServiceCaller(request, deps.callers, UTS_WORKFLOW_TOKEN_MINT_SCOPE);
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
+  const windows = deps.windows ?? WORKFLOW_TOKEN_WINDOWS;
+  const callerWait = exchangeRetryAfter(windows, 'caller', workload, Date.now());
+  if (callerWait !== null) return slowDown('caller', callerWait);
+  const body = WorkflowTokenRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError('invalid_request', 400, 'the body names a grant and a scope');
   }
   const { grant_id: grantId, scope } = body.data;
+  const grantWait = exchangeRetryAfter(
+    windows,
+    'subject',
+    `${workload}:${grantId.toLowerCase()}`,
+    Date.now()
+  );
+  if (grantWait !== null) return slowDown('subject', grantWait);
   const entry = deps.scopes(scope);
   if (entry === null) {
     return oauthError('invalid_scope', 400, 'the scope is not registered');
@@ -397,6 +382,28 @@ export async function handleWorkflowTokenRequest(
 /** The one workload that consents to and mints from a `git-forge` grant: the web app. */
 const FORGE_WORKLOAD = 'web';
 
+function forgeMigrationCaller(
+  request: Request,
+  deps: Pick<WorkflowGrantMigrationDeps, 'config' | 'callers'>
+) {
+  if (deps.config.environment !== 'production') {
+    return jsonResponse({ error: 'access_denied' }, 403);
+  }
+  if (request.method !== 'POST') {
+    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
+  }
+  return admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+    workload => workload === FORGE_WORKLOAD,
+    (scope, workload) => {
+      console.warn(JSON.stringify({ event: 'uts.internal.workload_refused', scope, workload }));
+      return jsonResponse({ error: 'access_denied' }, 403);
+    }
+  );
+}
+
 /**
  * Answers `POST /internal/workflow-grants/migrate-git-forge`: the audited mint the flag-gated
  * Web backfill calls for a connection that predates the cutover. The caller presents the one
@@ -416,34 +423,12 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
     }
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '60' });
   }
-  // The backfill exists only for production Web's live connections. A development stand-in
-  // verifier must not mint a migration grant.
-  if (deps.config.environment !== 'production') {
-    return jsonResponse({ error: 'access_denied' }, 403);
-  }
-  if (request.method !== 'POST') {
-    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-  }
-  const check = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE
-  );
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE);
-  }
-  if (check.status !== 'verified' || check.workload !== FORGE_WORKLOAD) {
-    console.warn(
-      JSON.stringify({
-        event: 'uts.internal.workload_refused',
-        scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
-        workload: check.workload,
-      })
-    );
-    return jsonResponse({ error: 'access_denied' }, 403);
-  }
-  const workload = check.workload;
+
+  const caller = await forgeMigrationCaller(request, deps);
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
   const body = WorkflowGrantMigrateGitForgeRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
   if (!body.success) {
     return oauthError(
@@ -488,7 +473,14 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
     case 'invalid_request':
       return oauthError('invalid_request', 400, 'authorized_at must be a past instant');
     case 'subject_not_found':
-      return jsonResponse({ error: 'subject_not_found' }, 404);
+      // Signals a hold-fenced genuine absence (no account row): blocked accounts and older UTS
+      // releases omit this header so Web never records a long cooldown for them, while keeping
+      // the 404 `{ error: 'subject_not_found' }` wire body unchanged.
+      return jsonResponse(
+        { error: 'subject_not_found' },
+        404,
+        result.absent === true ? { 'X-Kilo-Subject-Absent': '1' } : {}
+      );
     case 'subject_revoked':
       return jsonResponse({ error: 'subject_revoked' }, 403);
     case 'org_denied':
@@ -511,33 +503,11 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
     publish: FeedPublish;
   }
 ): Promise<Response> {
-  // Only production Web runs the backfill, so only production may abandon one of its grants.
-  if (deps.config.environment !== 'production') {
-    return jsonResponse({ error: 'access_denied' }, 403);
-  }
-  if (request.method !== 'POST') {
-    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-  }
-  const check = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE
-  );
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE);
-  }
-  if (check.status !== 'verified' || check.workload !== FORGE_WORKLOAD) {
-    console.warn(
-      JSON.stringify({
-        event: 'uts.internal.workload_refused',
-        scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
-        workload: check.workload,
-      })
-    );
-    return jsonResponse({ error: 'access_denied' }, 403);
-  }
-  const workload = check.workload;
+  const caller = await forgeMigrationCaller(request, deps);
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
   const body = WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
   if (!body.success)
     return oauthError(
@@ -573,6 +543,9 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   }
   try {
     const entries = await deps.grants(store => store.revokeMigratedGitForgeGrant(revocation));
+    // A grant whose provenance no longer shows is neither retired nor refused: the backfill must
+    // not record it as done.
+    if (!Array.isArray(entries)) return jsonResponse({ error: 'unproven_migration' }, 409);
     if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
     return jsonResponse(
       WorkflowGrantMigrateGitForgeRevokeResponseSchema.parse({ revoked: entries.length > 0 }),
@@ -640,7 +613,7 @@ export async function handleBitbucketGrantRevoke(
   if (caller.status !== 'verified' || caller.workload !== target.workload) {
     return jsonResponse({ error: 'insufficient_scope' }, 403);
   }
-  const body = target.schema.safeParse(await request.json().catch(() => null));
+  const body = target.schema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
   if (deps.grants === null) return temporarilyUnavailable();
   try {

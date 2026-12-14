@@ -8,6 +8,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { HTTPException } from 'hono/http-exception';
 import type { DurableObject } from 'cloudflare:workers';
+import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 import type { Env } from './types.js';
 import { logger, sentryLogIdentity, withSentryLogTagCapture } from './logger.js';
 import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
@@ -35,6 +36,11 @@ export function shouldCaptureCloudAgentException(error: unknown, component = 'wo
     return error.code === 'INTERNAL_SERVER_ERROR';
   }
   if (error instanceof HTTPException) return error.status >= 500;
+  // A Cloud Agent authority refusal is a deliberate 403 that the tRPC route
+  // reports as a client refusal, not an internal fault.
+  if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
+    return false;
+  }
   // A closed client or Durable Object connection is a transport event, not a
   // server fault; the exact platform message is the evidence of the closure.
   if (isNetworkConnectionLost(error)) return false;

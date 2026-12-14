@@ -8,7 +8,7 @@ import {
   UTS_AUTHORIZE_PATH,
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
-  UtsAccessTokenClaimsSchema,
+  UtsClientAccessTokenClaimsSchema,
   audienceOfScope,
   decodeBase64Url,
   encodeBase64Url,
@@ -231,7 +231,7 @@ function claimsOf(
     throw new UtsAuthError('issuer');
   }
   const payload: unknown = JSON.parse(new TextDecoder().decode(decodeBase64Url(encoded)));
-  const claims = UtsAccessTokenClaimsSchema.safeParse(payload);
+  const claims = UtsClientAccessTokenClaimsSchema.safeParse(payload);
   if (
     !claims.success ||
     claims.data.iss !== target.issuer ||

@@ -314,9 +314,11 @@ it('separates an unverified mailbox from unavailable sign-up and masks a collisi
 });
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
+type ProviderFixture = Partial<ProviderSignInStore> &
+  Pick<SignInMethods, 'ssoDispatchOf' | 'ssoConnectionCard' | 'ssoAuthorityOf'>;
 
 function methodsWith(
-  implementation: Partial<ProviderSignInStore>,
+  implementation: ProviderFixture,
   mail: SignInEmail[] = [],
   email: EmailSignIn = {
     status: 'on',
@@ -340,23 +342,19 @@ function methodsWith(
     };
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
-    // Not recorded: every email start asks it while SSO is on; a test that checks it passes one.
-    ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
-    ssoConnectionCard:
-      implementation.ssoConnectionCard ??
-      (async () => {
-        throw new Error('unexpected ssoConnectionCard call');
-      }),
-    // Not recorded: every WorkOS callback that names a connection reads it; a test that checks the
-    // read passes one, and the rest answer that the connection has no SSO policy.
-    ssoAuthorityOf:
-      implementation.ssoAuthorityOf ??
-      (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
     readFlow:
       implementation.readFlow ??
       (async () => {
         throw new Error('unexpected readFlow call');
       }),
+    // Not recorded: every callback that reaches the provider counts its exchange; a test that
+    // checks the count passes one, and the rest find the flow's attempt available.
+    reserveExchangeAttempt: implementation.reserveExchangeAttempt ?? (async () => true),
+    consumeFlow: async (stateHash, binderHash, provider) => {
+      calls.push({ method: 'consumeFlow', input: { stateHash, binderHash, provider } });
+      if (implementation.consumeFlow === undefined) throw new Error('unexpected consumeFlow call');
+      await implementation.consumeFlow(stateHash, binderHash, provider);
+    },
     // A callback compares a renewal's bound session with this read; the default finds none.
     readRenewalSession: implementation.readRenewalSession ?? (async () => null),
     completeFlow: record('completeFlow', implementation.completeFlow),
@@ -366,6 +364,7 @@ function methodsWith(
         throw new Error('unexpected localSignInOwner call');
       }),
     startEmail: record('startEmail', implementation.startEmail),
+    settleEmailStart: implementation.settleEmailStart ?? (async () => undefined),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
@@ -375,6 +374,9 @@ function methodsWith(
       calls.push({ method: 'readSignUp', input: { id, cookieHash } });
       if (implementation.readSignUp === undefined) throw new Error('unexpected readSignUp call');
       return await implementation.readSignUp(id, cookieHash);
+    },
+    consumeSignUp: async (id, cookieHash) => {
+      calls.push({ method: 'consumeSignUp', input: { id, cookieHash } });
     },
     completeSignUp: record('completeSignUp', implementation.completeSignUp),
   };
@@ -395,6 +397,13 @@ function methodsWith(
     ),
     store: work => work(store),
     email,
+    ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
+    ...(implementation.ssoConnectionCard === undefined
+      ? {}
+      : { ssoConnectionCard: implementation.ssoConnectionCard }),
+    ssoAuthorityOf:
+      implementation.ssoAuthorityOf ??
+      (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
   };
   return { methods, calls };
 }
@@ -712,13 +721,81 @@ describe('provider routes', () => {
     const { methods, calls } = methodsWith({});
     const response = await handleProviderRequest(
       new Request(
-        `${ISSUER}/signin/oauth/google/start?intent=link&gate_pass=${crypto.randomUUID()}`
+        `${ISSUER}/signin/oauth/google/start?intent=link&gate_pass=${crypto.randomUUID()}`,
+        { headers: { 'CF-Connecting-IP': '198.51.100.140' } }
       ),
       '/signin/oauth/google/start',
       methods
     );
     expect(response?.status).toBe(401);
     expect(calls).toEqual([]);
+  });
+
+  it('counts link starts in the start window too (B3-15)', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'gate_required' }),
+    });
+    const statuses: number[] = [];
+    for (let attempt = 0; attempt < 11; attempt += 1) {
+      const response = await handleProviderRequest(
+        new Request(
+          `${ISSUER}/signin/oauth/google/start?intent=link&gate_pass=${crypto.randomUUID()}`,
+          {
+            headers: {
+              Cookie: `__Host-uts_session=${'S'.repeat(43)}`,
+              'CF-Connecting-IP': '198.51.100.141',
+            },
+          }
+        ),
+        '/signin/oauth/google/start',
+        methods
+      );
+      statuses.push(response?.status ?? 0);
+    }
+    expect(statuses.slice(0, 10).every(status => status !== 429)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(calls.filter(call => call.method === 'startFlow')).toHaveLength(10);
+  });
+
+  it.each([
+    ['an image load', { 'Sec-Fetch-Mode': 'no-cors', 'Sec-Fetch-Dest': 'image' }],
+    ['a frame', { 'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'iframe' }],
+    ['a fetch', { 'Sec-Fetch-Mode': 'cors', 'Sec-Fetch-Dest': 'empty' }],
+    ['a speculative prefetch', { 'Sec-Purpose': 'prefetch;prerender' }],
+    ['a legacy prefetch', { Purpose: 'prefetch' }],
+  ])('refuses a provider start from %s without storing a flow (B3-14)', async (_name, headers) => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+    });
+    const response = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/start?return_to=%2Fsignin%2Fdone`, {
+        headers: { ...headers, 'CF-Connecting-IP': '198.51.100.142' },
+      }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(response?.status).toBe(403);
+    expect(calls).toEqual([]);
+  });
+
+  it('still starts a cross-site top-level navigation (B3-14)', async () => {
+    const { methods, calls } = methodsWith({
+      startFlow: async () => ({ outcome: 'started', workosConnectionId: null }),
+    });
+    const response = await handleProviderRequest(
+      new Request(`${ISSUER}/signin/oauth/google/start?return_to=%2Fsignin%2Fdone`, {
+        headers: {
+          'Sec-Fetch-Mode': 'navigate',
+          'Sec-Fetch-Dest': 'document',
+          'Sec-Fetch-Site': 'cross-site',
+          'CF-Connecting-IP': '198.51.100.143',
+        },
+      }),
+      '/signin/oauth/google/start',
+      methods
+    );
+    expect(response?.status).toBe(303);
+    expect(calls.map(call => call.method)).toEqual(['startFlow']);
   });
 
   it.each(['google', 'workos'] as const)(
@@ -930,6 +1007,38 @@ describe('provider routes', () => {
     }
   });
 
+  it('keeps the binder cookie when the callback matches no live flow', async () => {
+    const state = 'S'.repeat(43);
+    const flowCookie = flowCookieName(await sha256(state));
+    const callback = () =>
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`, {
+        headers: { Cookie: `${flowCookie}=${'B'.repeat(43)}` },
+      });
+    const { methods } = methodsWith({ readFlow: async () => null });
+    // With an identity: an unmatched callback must not clear another flow's binder.
+    const refused = await finishFlow(callback(), methods, 'google', state, async () => {
+      throw new Error('the provider code must not be exchanged');
+    });
+    expect(refused.status).toBe(400);
+    expect(refused.headers.get('Set-Cookie')).toBeNull();
+    // Cancelled (no identity) and unmatched: the cancellation page clears nothing either.
+    const cancelled = await finishFlow(callback(), methods, 'google', state, null);
+    expect(cancelled.status).toBe(400);
+    expect(cancelled.headers.get('Set-Cookie')).toBeNull();
+    // No binder at all: still nothing to end, and nothing is cleared.
+    const binderless = await finishFlow(
+      new Request(`${ISSUER}/signin/oauth/google/callback?code=c&state=${state}`),
+      methods,
+      'google',
+      state,
+      async () => {
+        throw new Error('the provider code must not be exchanged');
+      }
+    );
+    expect(binderless.status).toBe(400);
+    expect(binderless.headers.get('Set-Cookie')).toBeNull();
+  });
+
   it('checks a named WorkOS connection before spending the provider code, and keeps the binder', async () => {
     const state = 'S'.repeat(43);
     const flowCookie = flowCookieName(await sha256(state));
@@ -958,6 +1067,169 @@ describe('provider routes', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Set-Cookie')).toBeNull();
     expect(exchange).not.toHaveBeenCalled();
+  });
+
+  describe('the exchange attempts of a flow (B3-31)', () => {
+    const state = 'S'.repeat(43);
+    const binder = 'B'.repeat(43);
+    const flowRow = async () => ({
+      intent: 'sign_in' as const,
+      returnTo: '/signin/done',
+      connection: null,
+      organization: null,
+      appOrganizationId: null,
+    });
+    const callback = async (provider: 'google' | 'apple', method: 'GET' | 'POST' = 'GET') =>
+      new Request(`${ISSUER}/signin/oauth/${provider}/callback?code=c&state=${state}`, {
+        method,
+        headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
+      });
+
+    it('B3-31: counts the exchange after the flow checks and before the provider is asked', async () => {
+      const order: string[] = [];
+      const counted: { state: Buffer; binder: Buffer; provider: string }[] = [];
+      const { methods } = methodsWith({
+        readFlow: async () => {
+          order.push('readFlow');
+          return await flowRow();
+        },
+        reserveExchangeAttempt: async (stateHash, binderHash, provider) => {
+          order.push('reserveExchangeAttempt');
+          counted.push({
+            state: Buffer.from(stateHash),
+            binder: Buffer.from(binderHash),
+            provider,
+          });
+          return true;
+        },
+        completeFlow: async () => ({
+          outcome: 'signed_in',
+          returnTo: '/signin/done',
+          signedIn: {
+            sessionId: crypto.randomUUID(),
+            accountId: 'a',
+            accountCreated: false,
+            methodLinked: false,
+            authTime: new Date(),
+            amr: ['oauth'] as const,
+          },
+        }),
+      });
+      const request = await callback('google');
+      const response = await finishFlow(request, methods, 'google', state, async () => {
+        order.push('identityOf');
+        return {
+          status: 'ok',
+          identity: {
+            subject: 'g-1',
+            email: null,
+            emailProven: false,
+            workosConnectionId: null,
+            workosOrganizationId: null,
+          },
+        };
+      });
+      expect(response.status).toBe(303);
+      expect(order).toEqual(['readFlow', 'reserveExchangeAttempt', 'identityOf']);
+      expect(counted).toEqual([
+        {
+          state: Buffer.from(await sha256(state)),
+          binder: Buffer.from(await sha256(binder)),
+          provider: 'google',
+        },
+      ]);
+    });
+
+    it('B3-31: answers invalid_state once the flow counted two exchanges, and never asks the provider', async () => {
+      const identityOf = vi.fn(async () => {
+        throw new Error('the provider code must not be exchanged');
+      });
+      const { methods } = methodsWith({
+        readFlow: flowRow,
+        reserveExchangeAttempt: async () => false,
+      });
+      const request = await callback('google');
+      const response = await finishFlow(request, methods, 'google', state, identityOf);
+      expect(response.status).toBe(400);
+      expect(setCookies(response).join()).toContain(
+        `${flowCookieName(await sha256(state))}=; Path=/; Max-Age=0`
+      );
+      expect(identityOf).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a GET callback retries itself', 'google', 'GET', true],
+      ['an Apple form_post callback restarts the sign-in', 'apple', 'POST', false],
+    ] as const)(
+      'B3-31: keeps the binder on a retryable count failure: %s',
+      async (_name, provider, method, retriesCallback) => {
+        const identityOf = vi.fn(async () => {
+          throw new Error('the provider code must not be exchanged');
+        });
+        const { methods } = methodsWith({
+          readFlow: flowRow,
+          reserveExchangeAttempt: async () => {
+            throw storeFailure('retryable');
+          },
+        });
+        const response = await finishFlow(
+          await callback(provider, method),
+          methods,
+          provider,
+          state,
+          identityOf
+        );
+        expect(response.status).toBe(503);
+        expect(response.headers.get('Set-Cookie')).toBeNull();
+        expect((await response.text()).includes(`/signin/oauth/${provider}/callback`)).toBe(
+          retriesCallback
+        );
+        expect(identityOf).not.toHaveBeenCalled();
+      }
+    );
+
+    it('B3-31: ends the binder on a permanent count failure', async () => {
+      const { methods } = methodsWith({
+        readFlow: flowRow,
+        reserveExchangeAttempt: async () => {
+          throw storeFailure('permanent');
+        },
+      });
+      const request = await callback('google');
+      const response = await finishFlow(request, methods, 'google', state, async () => {
+        throw new Error('the provider code must not be exchanged');
+      });
+      expect(response.status).toBe(500);
+      expect(response.headers.get('Set-Cookie')).toContain('Max-Age=0');
+    });
+
+    it('B3-31: spends no attempt when the WorkOS preflight cannot read the connection', async () => {
+      const reserveExchangeAttempt = vi.fn(async () => true);
+      const { methods } = methodsWith({
+        readFlow: async () => ({
+          intent: 'sign_in',
+          returnTo: webReturnTo(),
+          connection: 'conn_test',
+          organization: 'org_test',
+          appOrganizationId: crypto.randomUUID(),
+        }),
+        ssoAuthorityOf: async () => ({ kind: 'unavailable' }),
+        reserveExchangeAttempt,
+      });
+      const response = await finishFlow(
+        new Request(`${ISSUER}/signin/oauth/workos/callback?code=c&state=${state}`, {
+          headers: { Cookie: `${flowCookieName(await sha256(state))}=${binder}` },
+        }),
+        methods,
+        'workos',
+        state,
+        async () => {
+          throw new Error('the provider code must not be exchanged');
+        }
+      );
+      expect(response.status).toBe(503);
+      expect(reserveExchangeAttempt).not.toHaveBeenCalled();
+    });
   });
 
   it('ends the binder when the authority read fails after the provider code was spent', async () => {
@@ -1771,7 +2043,7 @@ describe('IdP-initiated SSO', () => {
   }
 
   function handoffWith(
-    implementation: Partial<ProviderSignInStore>,
+    implementation: ProviderFixture,
     session: BrowserSession | null | (() => BrowserSession | null) = null
   ) {
     const { methods, calls } = methodsWith(implementation);
@@ -2890,8 +3162,17 @@ describe('one address field', () => {
 });
 
 describe('email routes', () => {
-  /** A form post; `clientIp` gives a test its own anonymous write window (src/signin/limits.ts). */
-  function post(path: string, body: string, origin = ISSUER, clientIp: string | null = null) {
+  let posted = 0;
+  /**
+   * A form post. Each post comes from its own client address, so its own anonymous write windows
+   * (src/signin/limits.ts), unless `clientIp` names a shared one.
+   */
+  function post(
+    path: string,
+    body: string,
+    origin = ISSUER,
+    clientIp: string | null = `198.18.${Math.floor(++posted / 256)}.${posted % 256}`
+  ) {
     const headers: Record<string, string> = {
       Origin: origin,
       'Content-Type': 'application/x-www-form-urlencoded',
@@ -3921,6 +4202,7 @@ describe('email routes', () => {
         outcome: 'invalid_code',
         entriesLeft: 2,
         returnTo: '/signin/done',
+        bound: true,
       }),
     });
     const wrong = await handleEmailRequest(
@@ -3938,12 +4220,85 @@ describe('email routes', () => {
     expect(foreign?.status).toBe(403);
   });
 
+  it('answers a miss and another browser wrong guess alike, without a try count (B3-03)', async () => {
+    const answers = [
+      { outcome: 'invalid_code', entriesLeft: 0, returnTo: null, bound: false },
+      { outcome: 'invalid_code', entriesLeft: 3, returnTo: '/signin/done', bound: false },
+    ] as const;
+    const bodies: string[] = [];
+    for (const answer of answers) {
+      const { methods } = methodsWith({ verifyEmailCode: async () => answer });
+      const response = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=000000'),
+        '/signin/email/code',
+        methods
+      );
+      expect(response?.status).toBe(400);
+      bodies.push((await response?.text()) ?? '');
+    }
+    expect(bodies[0]).toBe(bodies[1]);
+    expect(bodies[0]).toContain('If no code is waiting, request a new email.');
+    expect(bodies[0]).not.toContain('tries left');
+    expect(bodies[0]).not.toContain('No code is waiting for this address');
+  });
+
+  it('limits code entries per writer before the store reads anything (B3-03)', async () => {
+    const { methods, calls } = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'invalid_code',
+        entriesLeft: 0,
+        returnTo: null,
+        bound: false,
+      }),
+    });
+    const statuses: number[] = [];
+    for (let entry = 0; entry < 11; entry += 1) {
+      const response = await handleEmailRequest(
+        post('/signin/email/code', 'email=a%40example.com&code=000000', ISSUER, '203.0.113.231'),
+        '/signin/email/code',
+        methods
+      );
+      statuses.push(response?.status ?? 0);
+    }
+    expect(statuses.slice(0, 10).every(status => status === 400)).toBe(true);
+    expect(statuses[10]).toBe(429);
+    expect(calls.filter(call => call.method === 'verifyEmailCode')).toHaveLength(10);
+  });
+
+  it('passes the browser email binders and the form return as the unbound return (B3-01)', async () => {
+    const { methods, calls } = methodsWith({
+      verifyEmailCode: async () => ({
+        outcome: 'invalid_code',
+        entriesLeft: 0,
+        returnTo: null,
+        bound: false,
+      }),
+    });
+    const binder = 'B'.repeat(43);
+    const request = new Request(`${ISSUER}/signin/email/code`, {
+      method: 'POST',
+      headers: {
+        Origin: ISSUER,
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'CF-Connecting-IP': '203.0.113.232',
+        Cookie: `__Host-uts_email_0011223344556677=${binder}; other=1`,
+      },
+      body: 'email=a%40example.com&code=000000&return_to=%2Fdevice',
+    });
+    await handleEmailRequest(request, '/signin/email/code', methods);
+    const input = calls.find(call => call.method === 'verifyEmailCode')?.input;
+    expect(input).toMatchObject({
+      binderHashes: [await sha256(binder)],
+      unboundReturnTo: '/device',
+    });
+  });
+
   it('re-renders the code entry inline for a malformed code, and strips spaces and hyphens', async () => {
     const seen: string[] = [];
     const { methods } = methodsWith({
       verifyEmailCode: async input => {
         seen.push(Buffer.from(input.codeHash).toString('hex'));
-        return { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done' };
+        return { outcome: 'invalid_code', entriesLeft: 2, returnTo: '/signin/done', bound: true };
       },
     });
     const returnTo = webReturnTo();
@@ -4012,8 +4367,7 @@ describe('email routes', () => {
           email: `form-action-${returnTo.length}-${formAction.length}@example.com`,
           return_to: returnTo,
         }).toString(),
-        ISSUER,
-        `198.51.100.${10 + returnTo.length}`
+        ISSUER
       ),
       '/signin/email/start',
       methods
@@ -4040,6 +4394,7 @@ describe('email routes', () => {
           outcome: 'invalid_code',
           entriesLeft: 2,
           returnTo: '/authorize?client_id=other-browser&state=leaked-state',
+          bound: true,
         }),
       });
       const body = new URLSearchParams({

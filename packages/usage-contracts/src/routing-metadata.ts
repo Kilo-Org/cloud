@@ -31,6 +31,19 @@ export const SUBTASK_TYPE_CODES = {
   multi_step_execution: 18,
 } as const;
 
+export type TaskTypeLabel = keyof typeof TASK_TYPE_CODES;
+export type SubtaskTypeLabel = keyof typeof SUBTASK_TYPE_CODES;
+
+/** The labels of a code map in code order, typed for `z.enum`. */
+function codeLabels<Label extends string>(codes: Readonly<Record<Label, number>>): Label[] {
+  return Object.entries<number>(codes)
+    .sort(([, a], [, b]) => a - b)
+    .map(([label]) => label as Label);
+}
+
+export const TASK_TYPE_LABELS: readonly TaskTypeLabel[] = codeLabels(TASK_TYPE_CODES);
+export const SUBTASK_TYPE_LABELS: readonly SubtaskTypeLabel[] = codeLabels(SUBTASK_TYPE_CODES);
+
 export const CONTEXT_COMPLEXITY_CODES = { small: 1, medium: 2, large: 3 } as const;
 
 export const REASONING_COMPLEXITY_CODES = { low: 1, medium: 2, high: 3 } as const;
@@ -180,3 +193,10 @@ export const RoutingUsageMetadataSchema = z.object({
 });
 
 export type RoutingUsageMetadata = z.infer<typeof RoutingUsageMetadataSchema>;
+
+export const AnswerRoutingUsageSchema = RoutingUsageMetadataSchema.omit({
+  parent_session_id: true,
+});
+export type AnswerRoutingUsage = z.infer<typeof AnswerRoutingUsageSchema>;
+export const DecisionRoutingUsageSchema = AnswerRoutingUsageSchema.omit({ routing_outcome: true });
+export type DecisionRoutingUsage = z.infer<typeof DecisionRoutingUsageSchema>;

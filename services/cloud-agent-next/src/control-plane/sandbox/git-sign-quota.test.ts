@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   GIT_SIGN_ATTEMPTS_PER_UTC_DAY,
-  GIT_SIGN_QUOTA_KEY,
   admitGitSigningAttempt,
   utcDayOf,
   type GitSignQuota,
@@ -10,13 +9,13 @@ import {
 
 function memoryStorage(initial?: unknown): GitSignQuotaStorage & { value: unknown } {
   const store = new Map<string, unknown>();
-  if (initial !== undefined) store.set(GIT_SIGN_QUOTA_KEY, initial);
+  if (initial !== undefined) store.set('git_sign_quota', initial);
   return {
     get value() {
-      return store.get(GIT_SIGN_QUOTA_KEY);
+      return store.get('git_sign_quota');
     },
     set value(next: unknown) {
-      store.set(GIT_SIGN_QUOTA_KEY, next);
+      store.set('git_sign_quota', next);
     },
     get<T>(key: string): T | undefined {
       return store.get(key) as T | undefined;

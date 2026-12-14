@@ -78,7 +78,16 @@ export function accountFreeModelLimitResponse() {
   const message =
     'Free model usage limit reached. Please try again later, or switch to a paid model or your own API key.';
   return NextResponse.json(
-    { error: 'Rate limit exceeded', error_type: ProxyErrorType.rate_limit_exceeded, message },
+    {
+      error: 'Rate limit exceeded',
+      error_type: ProxyErrorType.rate_limit_exceeded,
+      message,
+      // A machine-readable marker that this 429 is the account's free-model
+      // allowance, not a transient per-minute rate limit. The agent runtime
+      // reads it to classify a confirmed account quota; every other 429 stays
+      // unattributed. Additive field: clients ignore what they do not know.
+      account_quota: true,
+    },
     { status: 429, headers: DO_NOT_RETRY_HEADERS }
   );
 }

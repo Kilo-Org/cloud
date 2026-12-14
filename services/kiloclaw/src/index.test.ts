@@ -37,6 +37,10 @@ vi.mock('./auth', () => ({
     await next();
   },
   internalApiMiddleware: async (_c: unknown, next: () => Promise<void>) => next(),
+  kiloclawServiceReceiver: {
+    metadataPath: '/.well-known/oauth-protected-resource/api/platform',
+    protectedResourceMetadata: () => null,
+  },
 }));
 
 vi.mock('./middleware/analytics', () => ({

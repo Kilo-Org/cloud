@@ -1,3 +1,4 @@
+import { UTS_SIGNER_KEYS_HOLD_MS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { generateSigningKey } from '../../src/keys/ed25519';
 import {
@@ -93,7 +94,18 @@ describe('advance', () => {
     const dropped = await advance(rotated, T0 + 30 * DAY + RETIRED, generate);
     expect(kids(dropped.state)).toEqual([secondKid, rotated.next.kid]);
     expect(dropped.events).toEqual([]);
-    expect(nextChangeAt(dropped.state)).toBe(T0 + 60 * DAY);
+    // The dropped key stays removable while a verifier can still hold the key set it read.
+    expect(dropped.state.forgotten).toEqual([
+      { kid: firstKid, until: T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS },
+    ]);
+    expect(nextChangeAt(dropped.state)).toBe(T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS);
+    const forgotten = await advance(
+      dropped.state,
+      T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS,
+      generate
+    );
+    expect(forgotten.state.forgotten).toEqual([]);
+    expect(nextChangeAt(forgotten.state)).toBe(T0 + 60 * DAY);
   });
 
   it('counts the next 30 days from a late rotation', async () => {
@@ -198,6 +210,35 @@ describe('removeKey', () => {
     const result = await removed(rotated, retiredKid, T0 + 30 * DAY + 1);
     expect(kids(result.state)).toEqual([rotated.current.kid, rotated.next.kid]);
     expect(result.event).toMatchObject({ role: 'retired', kid: retiredKid });
+  });
+
+  it('removes a retired key that already left the published set while a verifier can hold it', async () => {
+    const start = await bootstrapState(SIGNER, T0, generate);
+    const { state: rotated } = await advance(start, T0 + 30 * DAY, generate);
+    const retiredKid = start.current.kid;
+    // Two hours after the rotation: no longer published, still in a verifier's held key set.
+    const now = T0 + 30 * DAY + 2 * 60 * 60 * 1000;
+    const { state: dropped } = await advance(rotated, now, generate);
+    expect(kids(dropped)).not.toContain(retiredKid);
+    const result = await removed(dropped, retiredKid, now);
+    expect(result.removal).toEqual({
+      kid: retiredKid,
+      signer: SIGNER,
+      removedAt: now,
+      revokeUntil: now + RETIRED,
+    });
+    expect(result.event).toMatchObject({ role: 'retired', kid: retiredKid });
+    expect(result.state.forgotten).toEqual([]);
+    expect(kids(result.state)).toEqual(kids(dropped));
+    // Once no verifier can hold it, the kid is unknown again.
+    const { state: expired } = await advance(
+      dropped,
+      T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS,
+      generate
+    );
+    expect(await removeKey(expired, retiredKid, T0 + 31 * DAY + RETIRED, generate)).toEqual({
+      status: 'unknown_kid',
+    });
   });
 
   it('reports an unknown kid without a change', async () => {

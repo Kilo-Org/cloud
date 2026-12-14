@@ -5,6 +5,7 @@ import type { User } from '@kilocode/db/schema';
 import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { and, eq, gt, isNull } from 'drizzle-orm';
@@ -13,6 +14,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getResourceDelegationAuthority } from './resource-delegation';
 import { authenticateUtsHomeWidget, type HomeWidgetPrincipal } from './home-widget-uts-receiver';
+import { checkDomainSignInEligibility } from './email-signin-eligibility';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
 export const HOME_WIDGET_CREDENTIAL_SECONDS = 30 * 24 * 60 * 60;
@@ -81,6 +83,19 @@ async function assertCurrentPrincipal(
     // a live parent organization reads here exactly as it read when the credential was minted.
     const memberships = await loadEffectiveMembershipRows(user.id, claims.organizationId);
     if (memberships.length === 0) unauthorized();
+    // Widget receipt answers to the live organization SSO policy, not only
+    // the SSO method the credential was minted under.
+    const policy = await resolveEffectiveOrganizationSsoPolicy(claims.organizationId);
+    if (policy.status !== 'not_required') unauthorized();
+  } else {
+    // A personal legacy credential carries no SSO provenance, so it answers
+    // to the account domain's live sign-in eligibility exactly as a device
+    // session renewal does: a domain that became SSO-required (or blocked)
+    // after minting refuses it.
+    const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
+      knownExistingUser: { google_user_email: user.google_user_email },
+    });
+    if (!eligibility.ok) unauthorized();
   }
 }
 
@@ -104,6 +119,13 @@ export async function issueHomeWidgetCredential(
   }
   const now = Math.floor(Date.now() / 1000);
   if (authority.expiresAt !== undefined && authority.expiresAt <= now) unauthorized();
+  // The widget never outlives the shorter source authority: a copied
+  // short-lived access credential cannot extend read authority to 30 days.
+  const widgetExpiresAt =
+    authority.expiresAt !== undefined
+      ? Math.min(now + HOME_WIDGET_CREDENTIAL_SECONDS, authority.expiresAt)
+      : now + HOME_WIDGET_CREDENTIAL_SECONDS;
+  if (widgetExpiresAt <= now) unauthorized();
   const claims = {
     widgetUserId: authority.user.id,
     apiTokenPepper: authority.user.api_token_pepper,
@@ -113,7 +135,7 @@ export async function issueHomeWidgetCredential(
     tokenPurpose: 'home-widget' as const,
     aud: HOME_WIDGET_AUDIENCE,
     iat: now,
-    exp: now + HOME_WIDGET_CREDENTIAL_SECONDS,
+    exp: widgetExpiresAt,
   };
   const validated = claimsSchema.parse(claims);
   await assertCurrentPrincipal(validated);

@@ -35,6 +35,7 @@ import {
   applyReject,
   applyReleaseDeleteClaim,
   applyReleaseExecution,
+  approversStillAllowed,
   EXECUTING_GRACE_MS,
   expireIfStale,
   toView,
@@ -135,7 +136,14 @@ const WORKER_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
   dev_delete_failed: true,
   dev_list: true,
   metadata_listed: true,
+  requests_listed: true,
   denied: true,
+};
+
+const DEV_READ_AUDIT_ACTIONS: Partial<Record<SecretCrudAuditAction, true>> = {
+  dev_list: true,
+  dev_read: true,
+  dev_export: true,
 };
 
 function parseCursor(cursor: string | undefined): { createdAt: number; id: string } | null {
@@ -147,18 +155,8 @@ function parseCursor(cursor: string | undefined): { createdAt: number; id: strin
   return Number.isFinite(createdAt) && id.length > 0 ? { createdAt, id } : null;
 }
 
-export class SecretCrudDO extends DurableObject<Env> {
-  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
-  static policyIndexOverride: PolicyIndex | null = null;
-  readonly #config: StsConfig;
-  readonly #audit: AuditLog;
-
-  constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, env);
-    this.#config = readConfig(env);
-    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
-    void ctx.blockConcurrencyWhile(async () => {
-      ctx.storage.sql.exec(`
+/** Tables and indexes created on cold start, before any column alteration below. */
+const SECRET_CRUD_SCHEMA_DDL = `
         CREATE TABLE IF NOT EXISTS secret_change_requests (
           id TEXT PRIMARY KEY,
           operation TEXT NOT NULL,
@@ -212,34 +210,53 @@ export class SecretCrudDO extends DurableObject<Env> {
           id INTEGER PRIMARY KEY NOT NULL,
           pruned_at INTEGER NOT NULL
         );
+      `;
 
-      `);
-      // Any object created before the decision was recorded with the challenge gains it
-      // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
-      try {
-        ctx.storage.sql.exec(
-          `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`
-        );
-      } catch {
-        // The column already exists.
-      }
-      try {
-        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT`);
-      } catch {
-        // The column already exists.
-      }
-      try {
-        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT`);
-      } catch {
-        // The column already exists.
-      }
-      const columns = ctx.storage.sql.exec<{ name: string }>(
-        'PRAGMA table_info(secret_change_requests)'
-      );
-      if (![...columns].some(column => column.name === 'settlement_auth_attempt_id')) {
-        ctx.storage.sql.exec(
-          'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT'
-        );
+/**
+ * Columns added to tables created before they were recorded inline. SQLite has no
+ * `ADD COLUMN IF NOT EXISTS`, so each is added only when `PRAGMA table_info` lacks it and a
+ * real migration error propagates instead of reading as "already exists".
+ */
+const SECRET_CRUD_ALTER_COLUMNS = [
+  {
+    table: 'approval_challenges',
+    column: 'decision',
+    ddl: `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`,
+  },
+  {
+    table: 'secret_change_requests',
+    column: 'claim_attempt_id',
+    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT',
+  },
+  {
+    table: 'secret_change_requests',
+    column: 'rejected_by_sub',
+    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT',
+  },
+  {
+    table: 'secret_change_requests',
+    column: 'settlement_auth_attempt_id',
+    ddl: 'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT',
+  },
+] as const;
+
+export class SecretCrudDO extends DurableObject<Env> {
+  /** Test-only policy index for synthetic workloads; production reads the compiled index. */
+  static policyIndexOverride: PolicyIndex | null = null;
+  readonly #config: StsConfig;
+  readonly #audit: AuditLog;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.#config = readConfig(env);
+    this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
+    void ctx.blockConcurrencyWhile(async () => {
+      ctx.storage.sql.exec(SECRET_CRUD_SCHEMA_DDL);
+      for (const { table, column, ddl } of SECRET_CRUD_ALTER_COLUMNS) {
+        const columns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`);
+        if (![...columns].some(existing => existing.name === column)) {
+          ctx.storage.sql.exec(ddl);
+        }
       }
     });
   }
@@ -353,6 +370,14 @@ export class SecretCrudDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * Refusal rows one subject may append per minute and action before further refusals are
+   * counted in memory only: a staff principal must not grow this object's audit storage
+   * without bound while the relay is down. State transitions never pass through here.
+   */
+  static maxRefusalRowsPerMinute = 20;
+  readonly #refusalCounts = new Map<string, { minute: number; count: number }>();
+
   async recordAudit(
     record: SecretCrudAuditRecord,
     reportRefusal?: true
@@ -365,11 +390,29 @@ export class SecretCrudDO extends DurableObject<Env> {
       throw new Error('invalid Worker secret-crud audit record');
     }
     if (record.outcome === 'success') {
-      const reason = this.#staffRefusal(record.actorSub);
+      const reason = Object.hasOwn(DEV_READ_AUDIT_ACTIONS, record.action)
+        ? this.#devCrudDisabled()
+          ? 'not_configured'
+          : null
+        : record.action.startsWith('dev_') && this.#devCrudDisabled()
+          ? 'not_configured'
+          : this.#staffRefusal(record.actorSub);
       if (reason !== null) {
         // Old Workers ignore the return value; they must not release data on an audit refusal.
         if (reportRefusal) return { reason };
         throw new Error(`secret-crud audit refused: ${reason}`);
+      }
+    }
+    if (record.outcome !== 'success') {
+      const minute = Math.floor(Date.now() / 60_000);
+      const key = `${record.actorSub}:${record.action}`;
+      const held = this.#refusalCounts.get(key);
+      if (held === undefined || held.minute !== minute) {
+        if (this.#refusalCounts.size >= 512) this.#refusalCounts.clear();
+        this.#refusalCounts.set(key, { minute, count: 1 });
+      } else {
+        held.count += 1;
+        if (held.count > SecretCrudDO.maxRefusalRowsPerMinute) return;
       }
     }
     await this.#commitAudit([record]);
@@ -413,16 +456,34 @@ export class SecretCrudDO extends DurableObject<Env> {
     return this.#config.crud === null;
   }
 
+  /** Disables dev secret CRUD when either the global or dev-only CRUD identity is absent. */
+  #devCrudDisabled(): boolean {
+    return this.#config.crud === null || this.#config.devCrud === null;
+  }
+
   /** This object's own compiled production policies, for the claim-time target gate. */
   #policies() {
     const index = (this.constructor as typeof SecretCrudDO).policyIndexOverride ?? policyIndex;
     return index.forEnvironment('production');
   }
 
-  /** Authorizes staff-only dev, metadata, and validation calls that read outside the ledger. */
+  /**
+   * Authorizes dev, metadata, and validation calls that read outside the ledger.
+   * `dev_read` (list/read/export) requires both `crud` and `devCrud` identities configured
+   * (`#devCrudDisabled()`), admitting any BFF-minted `sts:secret-crud` session (admin eligibility
+   * is enforced by the web BFF's `adminProcedure`). `dev_write` additionally enforces STS's own
+   * staff/super-admin allowlist.
+   */
   async authorizeDev(params: {
     staffSub: string;
+    access?: 'dev_read' | 'dev_write';
   }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+    if (params.access === 'dev_read') {
+      return this.#devCrudDisabled() ? { ok: false, reason: 'not_configured' } : { ok: true };
+    }
+    if (params.access === 'dev_write' && this.#devCrudDisabled()) {
+      return { ok: false, reason: 'not_configured' };
+    }
     const reason = this.#staffRefusal(params.staffSub);
     return reason === null ? { ok: true } : { ok: false, reason };
   }
@@ -693,6 +754,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     requestId: string;
     nonceHash: string;
     now: number;
+    /** Opt-in: include requester/reason/ticket. Absent keeps the legacy six-field view. */
+    includeContext?: boolean;
   }): Promise<SecretCrudChallengeLookupResult> {
     if (this.#crudDisabled()) return null;
     const challenges = this.ctx.storage.sql
@@ -727,6 +790,15 @@ export class SecretCrudDO extends DurableObject<Env> {
       folder: row.folder,
       key: row.key,
       approverSub: challenge.approver_sub,
+      // Opt-in only, mirroring `rejectedBySub`: without it the view stays byte-identical to
+      // the legacy shape an older UTS strict-object schema accepts.
+      ...(params.includeContext === true
+        ? {
+            requesterSub: row.requesterSub,
+            reasonCode: row.reasonCode,
+            ticketRef: row.ticketRef,
+          }
+        : {}),
     };
   }
 
@@ -949,6 +1021,53 @@ export class SecretCrudDO extends DurableObject<Env> {
   }
 
   /**
+   * Re-checks a claimed execution immediately before the Worker dispatches its irreversible
+   * Infisical write or delete, closing the window the Infisical and Axiom reads left open since
+   * the claim: the claim must still be live (inside `EXECUTING_GRACE_MS`), the requester still
+   * staff, every approver still a super-admin, and this object's own compiled policies must still
+   * allow the target. A refusal of a live claim fails the row in the same call, so the key is not
+   * locked until the executing grace runs out. The CRUD freeze refuses without a write: no
+   * ledger mutation lands while it holds.
+   */
+  async stillEntitled(params: {
+    requestId: string;
+    requesterSub: string;
+    now: number;
+  }): Promise<{ ok: true } | { ok: false; reason: SecretCrudRefusalReason }> {
+    if (this.#crudDisabled()) return { ok: false, reason: 'not_configured' };
+    // The later of the caller's clock and this object's own, as at the claim.
+    const now = Math.max(params.now, Date.now());
+    const row = await this.#load(params.requestId, now);
+    if (row === null) return { ok: false, reason: 'not_found' };
+    if (row.requesterSub !== params.requesterSub) return { ok: false, reason: 'not_requester' };
+    if (row.status !== 'executing') return { ok: false, reason: 'request_not_awaiting_write' };
+    const reason = this.#entitlementRefusal(row);
+    if (reason === null) return { ok: true };
+    const next = applyFailed(row, reason, now);
+    await this.#commitAudit(
+      [this.#rowRecord('failed', row.requesterSub, next, 'failure', { refusalReason: reason })],
+      () => this.#save(next)
+    );
+    return { ok: false, reason };
+  }
+
+  /** Why a live claim may no longer run: access or policy changed since it was claimed. */
+  #entitlementRefusal(row: SecretChangeRow): SecretCrudRefusalReason | null {
+    const staff = this.#staffRefusal(row.requesterSub);
+    if (staff !== null) return staff;
+    if (!approversStillAllowed(row, this.#superAdmins())) return 'approver_revoked';
+    const policies = this.#policies();
+    if (row.operation === 'delete') {
+      const refs = checkZeroPolicyRefs(policies, row.folder, row.key);
+      return refs.ok ? null : refs.reason;
+    }
+    const write = checkProductionWriteTarget(policies, row.folder, row.key);
+    if (!write.ok) return write.reason;
+    const literal = checkLiteralWriteTarget(policies, row.folder, row.key);
+    return literal.ok ? null : literal.reason;
+  }
+
+  /**
    * Releases a delete claim whose execution never started (its claim call timed out
    * after this object committed `executing`): only the owning attempt may release it.
    */
@@ -985,7 +1104,17 @@ export class SecretCrudDO extends DurableObject<Env> {
     if ('reason' in row) return { ok: false, reason: row.reason };
     const result = applyReleaseExecution(row, params.now);
     if (!result.ok) return result;
-    this.#save(result.row, null);
+    await this.#commitAudit(
+      [
+        this.#rowRecord(
+          'production_delete_claim_released',
+          result.row.requesterSub,
+          result.row,
+          'success'
+        ),
+      ],
+      () => this.#save(result.row, null)
+    );
     return { ok: true, request: toView(result.row) };
   }
 

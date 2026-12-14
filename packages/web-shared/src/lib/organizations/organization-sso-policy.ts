@@ -5,6 +5,8 @@ import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import {
+  admitsSsoPolicy,
+  browserSsoProof,
   decideDomainAuthority,
   decideOrganizationSsoPolicy,
   type EffectiveOrganizationSsoPolicy,
@@ -21,6 +23,33 @@ import {
 } from '@kilocode/web-shared/lib/drizzle';
 
 export * from '@kilocode/app-shared/organizations/sso-policy';
+
+/** ASCII-only normalized domains whose PostgreSQL `lower()` matches JavaScript `toLowerCase()`. */
+export const ASCII_SSO_DOMAIN = /^[a-z0-9.-]+$/;
+
+/** Maps live organization claim rows for `normalizedDomain` into one `SsoDomainAuthority`. */
+export function domainAuthorityFromClaims(
+  normalizedDomain: string,
+  claims: readonly SsoAuthorityRow[]
+): SsoDomainAuthority {
+  const match = decideDomainAuthority(claims);
+  return match.status === 'unmatched'
+    ? { status: 'not_required', domain: normalizedDomain }
+    : match.status === 'ambiguous'
+      ? { status: 'misconfigured', domain: normalizedDomain, reason: 'ambiguous_domain' }
+      : match.status === 'conflicting_child_policy'
+        ? {
+            status: 'misconfigured',
+            domain: normalizedDomain,
+            reason: 'conflicting_child_policy',
+          }
+        : {
+            status: 'required',
+            domain: normalizedDomain,
+            sourceOrganizationId: match.sourceOrganizationId,
+            workosOrganizationId: match.workosOrganizationId,
+          };
+}
 
 const parentOrganizations = alias(organizations, 'sso_policy_parent_organizations');
 
@@ -117,20 +146,7 @@ export async function resolveSsoAuthoritiesForDomains(
     matchesByDomain.set(row.matchedDomain, matches);
   }
   for (const [normalized, raws] of rawByNormalized) {
-    const match = decideDomainAuthority(matchesByDomain.get(normalized) ?? []);
-    const authority: SsoDomainAuthority =
-      match.status === 'unmatched'
-        ? { status: 'not_required', domain: normalized }
-        : match.status === 'ambiguous'
-          ? { status: 'misconfigured', domain: normalized, reason: 'ambiguous_domain' }
-          : match.status === 'conflicting_child_policy'
-            ? { status: 'misconfigured', domain: normalized, reason: 'conflicting_child_policy' }
-            : {
-                status: 'required',
-                domain: normalized,
-                sourceOrganizationId: match.sourceOrganizationId,
-                workosOrganizationId: match.workosOrganizationId,
-              };
+    const authority = domainAuthorityFromClaims(normalized, matchesByDomain.get(normalized) ?? []);
     for (const raw of raws) authorities.set(raw, authority);
   }
   return authorities;
@@ -223,6 +239,14 @@ export type InteractiveOrganizationSsoContext = {
     ssoOrganizationId?: string;
   };
   signedOrganizationId?: string | null;
+  /**
+   * Verified browser-session SSO provenance (legacy NextAuth or UTS browser):
+   * present for every interactive browser credential, with whichever
+   * provenance the session carries. `ssoOrganizationId` is the Kilo source
+   * organization the session signed through; `workosOrganizationId` is the
+   * WorkOS organization a UTS browser session attests.
+   */
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
 };
 
 /**
@@ -237,7 +261,36 @@ export async function assertOrganizationSso(
   organizationId: string
 ): Promise<void> {
   const sso = ctx.utsInteractiveSso;
-  if (ctx.userBearerFamily !== 'uts' || sso === undefined) return;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined) {
+    // Browser credentials carry verified SSO provenance instead of a bearer
+    // `amr`: enforce the target organization's live policy against it. A
+    // non-SSO organization admits every browser credential.
+    if (ctx.browserSso === undefined) return;
+    let policy: EffectiveOrganizationSsoPolicy;
+    try {
+      policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
+    } catch {
+      throw new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Organization SSO policy is unavailable',
+      });
+    }
+    if (
+      !admitsSsoPolicy(
+        policy,
+        browserSsoProof({
+          kiloSourceOrganizationId: ctx.browserSso.ssoOrganizationId,
+          workosOrganizationId: ctx.browserSso.workosOrganizationId,
+        })
+      )
+    ) {
+      throw new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'This organization requires SSO sign-in',
+      });
+    }
+    return;
+  }
   let admitted: boolean;
   try {
     admitted = await admitsInteractiveOrganizationCredential(db, {

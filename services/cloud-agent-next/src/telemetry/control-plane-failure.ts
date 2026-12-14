@@ -95,6 +95,7 @@ export function classifyControlPlaneFailure(
     case 'runtime_artifact_invalid':
     case 'runtime_cli_probe_failed':
     case 'runtime_supervisor_missing':
+    case 'runtime_startup_failed':
     case 'environment_restore_failed':
     case 'environment_restore_unavailable':
     case 'preparation_timeout':
@@ -187,6 +188,24 @@ export function classifyControlPlaneFailure(
   }
 }
 
+/**
+ * A reason that already names a confirmed workspace cause but carries no subtype
+ * fact. The route records an organization's IP allow-list denial as a reason
+ * only, so the message keeps its existing copy and callback payload; the
+ * classifier still needs the subtype the wrapper path produces for the same
+ * provider refusal, or a confirmed organization limit counts as unknown.
+ */
+function classifierWorkspaceSubtype(
+  reason: string | undefined
+): WorkspaceFailureSubtype | undefined {
+  switch (reason) {
+    case 'github_ip_allow_list':
+      return 'git_ip_allow_list_blocked';
+    default:
+      return undefined;
+  }
+}
+
 export type ControlPlaneRunFailure = {
   stage: CloudAgentFailureStage;
   code: CloudAgentFailureCode;
@@ -232,11 +251,12 @@ export function classifyControlPlaneRunFailure(input: {
   );
   if (input.status !== 'failed') return { ...base, reportStatus: reportStatusFor(base) };
   if (input.assistantReason === undefined) {
+    const workspaceSubtype = input.workspaceSubtype ?? classifierWorkspaceSubtype(input.reason);
     const mapped = classifyCloudAgentFailure({
       source: 'run',
       stage: base.stage,
       code: base.code,
-      ...(input.workspaceSubtype === undefined ? {} : { workspaceSubtype: input.workspaceSubtype }),
+      ...(workspaceSubtype === undefined ? {} : { workspaceSubtype }),
     });
     return {
       ...base,

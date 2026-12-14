@@ -1,0 +1,7 @@
+workload: factory
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - FACTORY_CSRF_KEY

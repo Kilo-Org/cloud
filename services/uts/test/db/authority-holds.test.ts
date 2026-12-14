@@ -1,8 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type {
-  AccountImportRequest,
-  AuthorityHoldPrepare,
-  AuthorityHoldReference,
+import {
+  type AccountImportRequest,
+  AuthorityHoldCancelAnswerSchema,
+  type AuthorityHoldPrepare,
+  type AuthorityHoldReference,
+  AuthorityHoldRefusalSchema,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
@@ -104,6 +106,10 @@ async function workingPat(hash: Uint8Array) {
 }
 
 type EmailEffect = Extract<AuthorityHoldPrepare['effects'][number], { kind: 'email' }>;
+type MembershipEffect = Extract<
+  AuthorityHoldPrepare['effects'][number],
+  { kind: 'membership-removed' }
+>;
 
 function changeEmail(subject: string, primary_email: string, source_version: number): EmailEffect {
   return {
@@ -294,6 +300,91 @@ it('only permits a durable abort before effects, and a replay cannot reopen or r
   });
 });
 
+it('answers every refusal in the strict contract shape Web parses, intent id left out', async () => {
+  const { subject } = await subjectFixture();
+  const batch = {
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [changeEmail(subject, `${randomUUID()}@example.test`, 9)],
+  };
+  const ref = await heldReference(batch);
+  const unknown = await act('status', { ...ref, batch_digest: '0'.repeat(64) });
+  expect(AuthorityHoldRefusalSchema.safeParse(unknown).success).toBe(true);
+  expect(unknown).toEqual({ outcome: 'refused', error: 'intent_unknown' });
+  expect(await act('abort', ref)).toMatchObject({ outcome: 'aborted' });
+
+  // A store that needs a fresh Web heartbeat and finds none refuses a new intent as stale.
+  const fresh = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_app_a')),
+    undefined,
+    undefined,
+    true,
+    { sso: authorityFixture.sso }
+  );
+  await owner.query('DELETE FROM uts.web_authority_readiness');
+  const stale = await fresh.authorityHold({
+    ...caller,
+    action: 'prepare',
+    request: { ...batch, intent_id: randomUUID() },
+  });
+  expect(AuthorityHoldRefusalSchema.safeParse(stale).success).toBe(true);
+  expect(stale).toEqual({ outcome: 'refused', error: 'heartbeat_stale' });
+});
+
+it('cancels an intent with no hold, aborts an untouched prepared one, and refuses the rest', async () => {
+  const { subject, hash } = await subjectFixture();
+  const cancel = (intent_id: string, forSubject = subject) =>
+    subjects.cancelHold({ ...caller, request: { intent_id, subject: forSubject } });
+
+  const never = randomUUID();
+  const canceled = await cancel(never.toUpperCase());
+  expect(AuthorityHoldCancelAnswerSchema.safeParse(canceled).success).toBe(true);
+  expect(canceled).toEqual({ outcome: 'canceled', intent_id: never, subject });
+
+  const email = changeEmail(subject, `${randomUUID()}@example.test`, 9);
+  const batch = {
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [email],
+  };
+  const ref = await heldReference(batch);
+  expect(await workingPat(hash)).toBe(false);
+  // Another subject cannot cancel this subject's hold by naming its intent.
+  const { subject: other } = await subjectFixture();
+  expect(await cancel(ref.intent_id, other)).toEqual({
+    outcome: 'refused',
+    error: 'intent_conflict',
+  });
+  const aborted = await cancel(ref.intent_id);
+  expect(AuthorityHoldCancelAnswerSchema.safeParse(aborted).success).toBe(true);
+  expect(aborted).toEqual({
+    outcome: 'aborted',
+    intent_id: ref.intent_id,
+    batch_digest: ref.batch_digest,
+    applied_count: 0,
+    subject,
+  });
+  expect(await workingPat(hash)).toBe(true);
+  expect(await cancel(ref.intent_id)).toEqual(aborted);
+
+  const started = changeEmail(subject, `${randomUUID()}@example.test`, 9);
+  const startedRef = await heldReference({ ...batch, intent_id: randomUUID(), effects: [started] });
+  expect(await deliverEmail(started.body)).toMatchObject({ outcome: 'applied' });
+  expect(await cancel(startedRef.intent_id)).toEqual({
+    outcome: 'refused',
+    error: 'effects_started',
+  });
+  expect(await act('commit', startedRef)).toMatchObject({ outcome: 'committed' });
+  expect(await cancel(startedRef.intent_id)).toEqual({
+    outcome: 'refused',
+    error: 'already_resolved',
+  });
+});
+
 it('keeps an email-only import closed when the applied batch removes its last credential', async () => {
   const request = snapshot();
   const subject = request.app_user_id;
@@ -382,4 +473,64 @@ it('applies a held mailbox move after the address lock it waits on is released',
     await signin.query('ROLLBACK');
     await pending?.catch(() => undefined);
   }
+});
+
+it('settles a held membership removal and replays it after the hold commits', async () => {
+  const { subject, hash } = await subjectFixture();
+  const orgId = randomUUID();
+  const {
+    rows: [orgPat],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
+      scope, gate_pass_id, expires_at, org_id)
+     VALUES ($1, 'org', $2, 'abcd', 'uts', 'uts:probe.read', $3, now() + interval '1 day', $4)
+     RETURNING id`,
+    [subject, randomBytes(32), await insertGatePass(owner, subject, 'pat_create'), orgId]
+  );
+  const removal: MembershipEffect = {
+    kind: 'membership-removed',
+    body: {
+      operation_id: randomUUID(),
+      subject,
+      actor,
+      source_version: 9,
+      org_id: orgId,
+      change: 'removed',
+      notify: [],
+    },
+  };
+  const ref = await heldReference({
+    intent_id: randomUUID(),
+    subject,
+    predecessor_version: 8,
+    mutation_digest,
+    effects: [removal],
+  });
+  const deliver = (body: MembershipEffect['body']) =>
+    subjects.syncMembershipRemoval({ ...caller, request: body });
+  // The held effect is bound to its exact body: another organization under its id is refused.
+  await expect(deliver({ ...removal.body, org_id: randomUUID() })).rejects.toMatchObject({
+    sqlState: '22023',
+  });
+  expect(await deliver(removal.body)).toEqual({
+    outcome: 'applied',
+    feedEntries: [expect.objectContaining({ kind: 'pat', id: orgPat.id })],
+  });
+  expect(await act('status', ref)).toMatchObject({ outcome: 'prepared', applied_count: 1 });
+  // The account stays held until the hold commits.
+  expect(await workingPat(hash)).toBe(false);
+  expect(await act('commit', ref)).toMatchObject({ outcome: 'committed', applied_count: 1 });
+  expect(await workingPat(hash)).toBe(true);
+  // A committed hold keeps the settled outcome but no longer republishes its entries.
+  expect(await deliver(removal.body)).toEqual({ outcome: 'already_applied', feedEntries: [] });
+  const { rows } = await owner.query(
+    'SELECT org_id::text, status::text FROM uts.personal_access_tokens WHERE account_id = $1',
+    [subject]
+  );
+  expect(rows).toEqual(
+    expect.arrayContaining([
+      { org_id: orgId, status: 'revoked' },
+      { org_id: null, status: 'active' },
+    ])
+  );
 });

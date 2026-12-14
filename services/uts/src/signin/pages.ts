@@ -11,6 +11,7 @@ import {
   UTS_EMAIL_START_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
+  isPreregisteredThirdPartyClientId,
   resourceOriginOf,
   type UtsOAuthProvider,
   utsProviderStartPath,
@@ -34,6 +35,10 @@ import { SIGNIN_STYLE_URL } from './style';
  * that offers the email sign-in through Mailgun (design 5.3).
  * Every value a page shows is escaped.
  */
+
+/** Shared Web admin secrets destination and re-auth fallback path. */
+export const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
+export const PRODUCTION_SECRETS_REAUTH_PATH = `${PRODUCTION_SECRETS_PATH}&reauth_required=1`;
 
 /** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
 const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
@@ -1091,7 +1096,7 @@ ${
       approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
     }>${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
-${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(device.clientId)}</code></dd>`}
+${thirdParty === undefined ? '' : thirdPartyClientDetails(device.clientId)}
 ${organizationDetails}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
@@ -1199,22 +1204,29 @@ function redirectTargetSummary(redirectUri: string): string {
  * the page falls back to the raw organization id. `allowDenial` shows the Deny button on flows
  * whose POST handles a denial.
  */
-export function confirmAppPage(
-  appName: string,
-  redirectUri: string,
-  scopes: readonly string[] = [],
-  selected?: {
-    organizationId: string;
-    binding: string;
-    allowDenial?: boolean;
-    organizationName?: string | null;
-  },
-  confirmation?: string,
-  organizationId?: string,
-  signedInAs?: string | null,
-  organizationName?: string | null,
-  allowDenial?: boolean
-): Response {
+type ConfirmAppView = {
+  appName: string;
+  redirectUri: string;
+  scopes?: readonly string[];
+  selected?: { organizationId: string; binding: string } | undefined;
+  confirmation?: string;
+  organizationId?: string | undefined;
+  signedInAs?: string | null;
+  organizationName?: string | null;
+  allowDenial?: boolean;
+};
+
+export function confirmAppPage({
+  appName,
+  redirectUri,
+  scopes = [],
+  selected,
+  confirmation,
+  organizationId,
+  signedInAs,
+  organizationName,
+  allowDenial,
+}: ConfirmAppView): Response {
   const accessLines = [...new Set(scopes.map(scopeLabel))];
   const access =
     accessLines.length === 0
@@ -1222,7 +1234,7 @@ export function confirmAppPage(
       : `<dl class="details"><dt>Access requested</dt><dd><ul>${accessLines
           .map(line => `<li>${line}</li>`)
           .join('')}</ul></dd></dl>\n`;
-  const name = organizationName ?? selected?.organizationName ?? null;
+  const name = organizationName ?? null;
   const orgId = selected?.organizationId ?? organizationId;
   const organization =
     orgId === undefined
@@ -1242,7 +1254,7 @@ export function confirmAppPage(
 ${organization}${access}<form method="post" id="confirm-app-form">
 ${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>
-${selected?.allowDenial === true || allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
+${allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
 </form>`
   );
   response.headers.set(
@@ -1348,7 +1360,11 @@ function formActionFor(redirectUri: string): string {
   return `'self' ${target}`;
 }
 
-/** What the consent screen shows (design 5.9): the client, its metadata URL, the access, the org. */
+function thirdPartyClientDetails(clientId: string): string {
+  const label = isPreregisteredThirdPartyClientId(clientId) ? 'Client ID' : 'Registered at';
+  return `<dt>${label}</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;
+}
+
 export type OrganizationPicker = {
   /** The account's organizations, each with the name the picker shows. */
   organizations: readonly { id: string; name: string }[];
@@ -1409,7 +1425,7 @@ function organizationPicker(
 
 export type ConsentView = {
   clientName: string;
-  /** The client id: the URL of its Client ID Metadata Document. */
+  /** A pre-registered client ID or the URL of its Client ID Metadata Document. */
   clientId: string;
   /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
   lines: readonly { scope: string; text: string }[];
@@ -1431,7 +1447,7 @@ export type ConsentView = {
    * a fresh sign-in (`signInAgainHref`) instead of the doomed passkey Allow.
    */
   stepUpBlocked?: boolean;
-  /** The same authorization request with the sign-in choice forced, for `stepUpBlocked`. */
+  /** The same authorization request with the sign-in choice forced, if step-up cannot run. */
   signInAgainHref?: string;
   /** The signed-in account's primary email, shown so the user knows whose consent this is. */
   signedInAs?: string | null;
@@ -1530,10 +1546,12 @@ export function consentPage(view: ConsentView): Response {
           .map(line => `<li>${escapeHtml(line.text)}</li>`)
           .join('')}</ul></dd>`
       : '';
-  const allowAction = bothActions
-    ? `<button type="submit" name="decision" value="allow" id="consent-allow"${initialNeedsStepUp ? ' hidden' : ''}>Allow</button>
-<a class="button" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref ?? '')}"${initialNeedsStepUp ? '' : ' hidden'}>Sign in again to allow</a>`
-    : `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${initialNeedsStepUp ? 'Allow with passkey' : 'Allow'}</button>`;
+  const allowAction = `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUpBlocked ? ' hidden' : stepUp}>${initialNeedsStepUp && !stepUpBlocked ? 'Allow with passkey' : 'Allow'}</button>${
+    requiresStepUp && view.signInAgainHref !== undefined
+      ? `
+<a class="button" data-step-up-blocked="${bothActions}" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref)}"${stepUpBlocked ? '' : ' hidden'}>Sign in again to allow</a>`
+      : ''
+  }`;
   const formBody = noEligibleOrganization
     ? `${confirmationField(view.confirmation)}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>
@@ -1549,7 +1567,7 @@ ${allowAction}
     `${warning}${noEligibleOrganization ? '' : notices[view.state]}${signedInAs}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
-<dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}
+${thirdPartyClientDetails(view.clientId)}${org}
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}
 </dl>
 <form method="post" id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">

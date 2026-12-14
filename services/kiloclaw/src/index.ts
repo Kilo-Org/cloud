@@ -25,7 +25,7 @@ import { accessGatewayRoutes, publicRoutes, api, kiloclaw, platform, controller 
 import { handleSnapshotRestoreQueue } from './queue/snapshot-restore';
 import { runScheduledActionNoticesSweep } from './scheduled/scheduled-action-notices';
 import { redactSensitiveParams } from './utils/logging';
-import { authMiddleware, internalApiMiddleware } from './auth';
+import { authMiddleware, internalApiMiddleware, kiloclawServiceReceiver } from './auth';
 import { deriveGatewayToken } from './auth/gateway-token';
 import { sandboxIdFromUserId, userIdFromSandboxId } from './auth/sandbox-id';
 import { InstanceIdParam } from './schemas/instance-config';
@@ -406,6 +406,12 @@ app.use('*', logRequest);
 // Public routes (no auth)
 app.route('/', publicRoutes);
 app.route('/', accessGatewayRoutes);
+
+// RFC 9728 protected-resource metadata for the STS challenge; the ordinary 404 unless STS is admitted.
+app.get(
+  kiloclawServiceReceiver.metadataPath,
+  c => kiloclawServiceReceiver.protectedResourceMetadata(c.env) ?? c.notFound()
+);
 
 // Google OAuth broker controller routes must have full broker config.
 app.use('/api/controller/google', requireControllerGoogleEnvVars);

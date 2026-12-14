@@ -29,15 +29,27 @@ async function resetObject(
 export async function resetBundleObject(stub: DurableObjectStub): Promise<void> {
   await resetObject(
     stub,
-    ['bundle', 'delivery_counter'],
-    ['bundle-keys', 'bundle-fill-id', 'bundle-generation', 'producer_last_event_at']
+    ['bundle', 'delivery_counter', 'bundle_delivered_key'],
+    [
+      'bundle-keys',
+      'bundle-fill-id',
+      'bundle-generation',
+      'producer_last_event_at',
+      'bundle-delivered-key-index-v1-through-seq',
+      'audit-relay-next-at',
+      'delivered-key-backfill-pending',
+    ]
   );
 }
 
 /** The webhook secret is kept: tests read it from storage when they sign a webhook. */
 export async function resetRefresherObject(stub: DurableObjectStub): Promise<void> {
   await runInDurableObject(stub, (_instance, state) => {
-    for (const prefix of ['manager-fill:', 'manager-folder-sidecar-v1:']) {
+    for (const prefix of [
+      'manager-fill:',
+      'manager-folder-sidecar-v1:',
+      'manager-empty-bundle-pushed:',
+    ]) {
       for (const [key] of state.storage.kv.list({ prefix })) {
         state.storage.kv.delete(key);
       }
@@ -80,6 +92,16 @@ export async function resetTokenKeySetObject(stub: DurableObjectStub): Promise<v
 
 /** The aborted instance also forgets its app key and installation, and its manager access token. */
 export async function resetGithubAppTokenObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, (_instance, state) => {
+    for (const [key] of state.storage.kv.list({ prefix: 'github-app-installation-v1:' })) {
+      state.storage.kv.delete(key);
+    }
+    for (const [key] of state.storage.kv.list({ prefix: 'github-token-revoke:' })) {
+      state.storage.kv.delete(key);
+    }
+    state.storage.kv.delete('github-token-seal-key');
+    state.storage.kv.delete('github-token-revoke-cursor');
+  });
   await resetObject(stub, ['github_app_token']);
 }
 
@@ -90,6 +112,14 @@ export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Prom
 
 /** The aborted instance also forgets its minting credential and manager access token. */
 export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, (_instance, state) => {
+    for (const [key] of state.storage.kv.list({ prefix: 'slot_routes_by_script:' })) {
+      state.storage.kv.delete(key);
+    }
+    state.storage.kv.delete('window_check_script_baseline');
+    state.storage.kv.delete('window_check_custom_domains');
+    state.storage.kv.delete('window_check_route_evidence_cursor');
+  });
   await resetObject(stub, [
     'deploy_token',
     'deploy_token_sweep',

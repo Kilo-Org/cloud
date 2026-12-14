@@ -1,10 +1,11 @@
 import {
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
+  type UtsDecisionBinding,
   type UtsEnvironment,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import type { IdentityStore } from '../db/client';
-import type { CLIENT_KINDS } from '../db/enums';
+import type { clientKind } from '../db/tables';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
 import {
@@ -18,6 +19,7 @@ import {
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
@@ -140,12 +142,8 @@ export type Minted = {
   /** The widget grant's issuer revision and deadline, for a statement that returns them. */
   grantRevision?: number;
   grantExpiresAt?: Date;
-  /** The signed secret-CRUD approval binding, from the consumed confirmation record only. */
-  decisionBinding?: {
-    action: 'secret_crud_approve' | 'secret_crud_reject';
-    request_id: string;
-    nonce: string;
-  };
+  /** The signed approval-decision binding, from the consumed confirmation record only. */
+  decisionBinding?: UtsDecisionBinding;
 };
 
 type SelectionFailure = 'invalid_grant' | 'invalid_scope' | 'invalid_target';
@@ -181,7 +179,9 @@ export type FirstPartyRefreshResult =
 /** A failed third-party refresh carries the feed entries of a family that reuse revoked. */
 export type ThirdPartyRefreshResult =
   | ({ outcome: 'issued'; familyId: string; refreshExpiresAt: Date } & Minted)
-  | { outcome: SelectionFailure | 'reuse_detected'; feedEntries: FeedEntry[] };
+  | { outcome: SelectionFailure | 'reuse_detected'; feedEntries: FeedEntry[] }
+  /** The token rotated under 30 seconds ago: the client retries later with the same token. */
+  | { outcome: 'slow_down'; retryAfterSeconds: number };
 
 export type RevokeInput = { environment: UtsEnvironment; tokenHash: Uint8Array; clientId: string };
 /** The outcome and the feed entries the statement wrote, which the caller publishes. */
@@ -197,7 +197,7 @@ export type IntrospectInput = {
   proof: DpopProof | null;
 };
 export type ActiveRefreshToken = {
-  kind: (typeof CLIENT_KINDS)[number];
+  kind: (typeof clientKind.enumValues)[number];
   grantId: string;
   subjectId: string;
   scopes: string[];
@@ -217,7 +217,7 @@ export type IntrospectResult =
  */
 export type DelegatedExchangeInput = {
   environment: UtsEnvironment;
-  clientKind: (typeof CLIENT_KINDS)[number];
+  clientKind: (typeof clientKind.enumValues)[number];
   accountId: string;
   clientId: string;
   grantId: string;
@@ -353,14 +353,18 @@ export function identityStoreGrants(store: IdentityStore, ports: AuthorityPorts)
     async exchangeDelegated(input) {
       // `grantId` names a consent family for a third-party client and a refresh grant for a
       // first-party one, so the live authority is read from the table that holds it.
-      const authority = await authorityOf(
-        await store.drizzle(db =>
-          input.clientKind === 'third_party'
-            ? thirdPartyFamilyBinding(db, input.grantId)
-            : grantBinding(db, input.grantId)
-        )
+      const binding = await store.drizzle(db =>
+        input.clientKind === 'third_party'
+          ? thirdPartyFamilyBinding(db, input.grantId)
+          : grantBinding(db, input.grantId)
       );
-      return store.transaction(tx => exchangeDelegated(tx, input, authority));
+      const [authority, sessionSso] = await Promise.all([
+        authorityOf(binding),
+        binding?.ssoConnectionId == null
+          ? Promise.resolve(null)
+          : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+      ]);
+      return store.transaction(tx => exchangeDelegated(tx, input, authority, sessionSso));
     },
 
     async exchangeHomeWidget(input) {

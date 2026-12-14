@@ -43,6 +43,21 @@ const deferredRedisFor = memoizeLatest(
     })
 );
 
+// Read Your Writes makes a replica wait until it has applied every earlier write of the same
+// client. Writes from the shared client go to the fra1 primary, so in sfo1 a later read on it can
+// wait for transatlantic replication. Reads that tolerate a stale answer use this client instead.
+const replicaReadRedisFor = memoizeLatest(
+  (url, token) =>
+    new Redis({
+      url,
+      token,
+      automaticDeserialization: false,
+      retry: false,
+      readYourWrites: false,
+      signal: () => AbortSignal.timeout(COMMAND_TIMEOUT_MS),
+    })
+);
+
 /**
  * The REST URL (not a secret) and the token, read per call. Redis is required wherever it is
  * used, so either one missing rejects. Call this inside the `try` that already handles a failed
@@ -70,6 +85,14 @@ export type RedisClient = Redis;
 /** The client for commands a request waits on. */
 export async function getRedisClient(): Promise<RedisClient> {
   return redisFor(...(await restConnection()));
+}
+
+/**
+ * The client for reads a request waits on that may miss recent writes; it never waits for the
+ * replica to catch up. Do not write through it.
+ */
+export async function getReplicaReadRedisClient(): Promise<RedisClient> {
+  return replicaReadRedisFor(...(await restConnection()));
 }
 
 /** The client for commands that no request waits for. */

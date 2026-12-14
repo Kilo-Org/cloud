@@ -69,12 +69,31 @@ function inFlightCodeReviewStatusSql(status: NonTerminalCodeReviewStatus): SQL {
 
 export const STALE_QUEUED_CODE_REVIEW_MINUTES = 5;
 export const STALE_RUNNING_CODE_REVIEW_MINUTES = 90;
+/** Pending work younger than this is left to its inline dispatch. */
 export const CRON_PENDING_CODE_REVIEW_MIN_AGE_MINUTES = 60;
-export const CRON_PENDING_CODE_REVIEW_MAX_AGE_MINUTES = 75;
+/**
+ * Pending work older than this leaves the cron drain for the reaper.
+ *
+ * A row that cannot finish (for example a deterministic pre-state worker
+ * rejection that releases the claim every run) would otherwise retry forever,
+ * and every reserve/release refreshes `updated_at`, so the reaper's staleness
+ * check never selects it. Once the cron stops touching the row, `updated_at`
+ * ages past the reaper threshold and the reaper closes it. The reaper uses the
+ * same value as its threshold.
+ */
+export const CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS = 48;
 
+/**
+ * Age bounds for pending work a scheduled drain may reconsider.
+ *
+ * `createdAtBefore` is the minimum age: a review created after that time is
+ * still covered by its inline dispatch, so the drain leaves it alone.
+ * `createdAtAfter` is the maximum age: past it the reaper owns the row.
+ * Direct dispatch paths pass no window at all.
+ */
 export type PendingCodeReviewCreatedAtWindow = {
-  createdAtAfter: SQL;
   createdAtBefore: SQL;
+  createdAtAfter?: SQL;
 };
 
 export function staleQueuedCodeReviewCutoffSql() {
@@ -87,7 +106,7 @@ export function staleRunningCodeReviewCutoffSql() {
 
 export function cronPendingCodeReviewCreatedAtWindowSql(): PendingCodeReviewCreatedAtWindow {
   return {
-    createdAtAfter: sql`now() - interval '${sql.raw(String(CRON_PENDING_CODE_REVIEW_MAX_AGE_MINUTES))} minutes'`,
+    createdAtAfter: sql`now() - interval '${sql.raw(String(CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS))} hours'`,
     createdAtBefore: sql`now() - interval '${sql.raw(String(CRON_PENDING_CODE_REVIEW_MIN_AGE_MINUTES))} minutes'`,
   };
 }
@@ -99,8 +118,12 @@ export function reconsiderableCodeReviewWorkCondition(
   const pendingClause = pendingCreatedAtWindow
     ? sql`(
         ${inFlightCodeReviewStatusSql(PENDING_CODE_REVIEW_STATUS)}
-        AND ${cloud_agent_code_reviews.created_at} >= ${pendingCreatedAtWindow.createdAtAfter}
         AND ${cloud_agent_code_reviews.created_at} <= ${pendingCreatedAtWindow.createdAtBefore}
+        ${
+          pendingCreatedAtWindow.createdAtAfter
+            ? sql`AND ${cloud_agent_code_reviews.created_at} >= ${pendingCreatedAtWindow.createdAtAfter}`
+            : sql``
+        }
       )`
     : inFlightCodeReviewStatusSql(PENDING_CODE_REVIEW_STATUS);
 

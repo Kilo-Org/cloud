@@ -6,11 +6,17 @@ import type { ModelOption } from '@/components/shared/ModelCombobox';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 
 const AVAILABLE_MODEL = 'example/available-model';
+const DATED_CLAUDE_MODEL = 'example/claude-sonnet-4-29991231';
 const RETIRED_EXPLORE_MODEL = 'example/retired-explore-model';
 const RETIRED_COMPACTION_MODEL = 'example/retired-compaction-model';
 
 type AgentSettings = CloudAgentSettingsData['builtinAgents'];
-type CatalogResponse = { data: Array<{ id: string; name: string }> } | undefined;
+type CatalogModel = {
+  id: string;
+  name: string;
+  opencode?: { ai_sdk_provider?: string; reasoning_options?: unknown[] };
+};
+type CatalogResponse = { data: CatalogModel[] } | undefined;
 
 let mockCatalog: CatalogResponse;
 let mockCatalogLoading: boolean;
@@ -213,6 +219,69 @@ describe('BuiltinAgentsSection background model availability', () => {
       },
     });
     expect(unavailableBadge('Explore')?.textContent).toBe('Unavailable');
+  });
+
+  it('migrates a stored v1 instant variant to none when the model offers it', async () => {
+    mockCatalog = {
+      data: [
+        {
+          id: AVAILABLE_MODEL,
+          name: 'Available model',
+          opencode: { ai_sdk_provider: 'openrouter', reasoning_options: [{ type: 'toggle' }] },
+        },
+      ],
+    };
+    await render({ explore: { model: AVAILABLE_MODEL, variant: 'instant' } });
+
+    clickMode('Plan');
+
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+    expect(mockMutate.mock.calls[0]?.[0]).toEqual({
+      agents: { explore: { model: AVAILABLE_MODEL, variant: 'none' }, plan: { disable: true } },
+    });
+  });
+
+  it('drops a stored variant the model does not list', async () => {
+    mockCatalog = {
+      data: [
+        {
+          id: AVAILABLE_MODEL,
+          name: 'Available model',
+          opencode: { ai_sdk_provider: 'anthropic', reasoning_options: [] },
+        },
+      ],
+    };
+    await render({ explore: { model: AVAILABLE_MODEL, variant: 'thinking' } });
+
+    clickMode('Plan');
+
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+    expect(mockMutate.mock.calls[0]?.[0]).toEqual({
+      agents: { explore: { model: AVAILABLE_MODEL }, plan: { disable: true } },
+    });
+  });
+
+  it('keeps a stored variant the model lists for a dated Claude id', async () => {
+    mockCatalog = {
+      data: [
+        {
+          id: DATED_CLAUDE_MODEL,
+          name: 'Dated Claude model',
+          opencode: {
+            ai_sdk_provider: 'anthropic',
+            reasoning_options: [{ type: 'effort', values: ['none', 'low', 'medium', 'high'] }],
+          },
+        },
+      ],
+    };
+    await render({ explore: { model: DATED_CLAUDE_MODEL, variant: 'low' } });
+
+    clickMode('Plan');
+
+    expect(mockMutate).toHaveBeenCalledTimes(1);
+    expect(mockMutate.mock.calls[0]?.[0]).toEqual({
+      agents: { explore: { model: DATED_CLAUDE_MODEL, variant: 'low' }, plan: { disable: true } },
+    });
   });
 
   it('leaves rows unchanged for a saved model the catalog still lists', async () => {

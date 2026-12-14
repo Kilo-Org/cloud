@@ -1,9 +1,10 @@
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { RevocationListWire } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { REVOCATION_KINDS } from '../db/enums';
+import { revocationKind } from '../db/tables';
 
-type RevocationKind = (typeof REVOCATION_KINDS)[number];
+type RevocationKind = (typeof revocationKind.enumValues)[number];
 type IdKind = Exclude<RevocationKind, 'subject'>;
 
 /**
@@ -15,15 +16,21 @@ export const FEED_MAX_ENTRIES = 50_000;
 
 const EpochMs = z.number().int().positive();
 
-const ID_KINDS = REVOCATION_KINDS.filter((kind): kind is IdKind => kind !== 'subject');
+const ID_KINDS = revocationKind.enumValues.filter((kind): kind is IdKind => kind !== 'subject');
 const EntryShape = {
   // PostgreSQL `varchar(255)` counts Unicode code points, so a non-BMP id can take 510 UTF-16
   // code units; counting code units only would refuse SQL-valid rows and stop every backfill.
+  // The count short-circuits at 255 UTF-16 code units: code-point count never exceeds the
+  // code-unit count, so an id of at most 255 code units has at most 255 code points and needs
+  // no `[...value]` scan at all.
   id: z
     .string()
     .min(1)
     .max(510)
-    .refine(value => Array.from(value).length <= 255, 'id exceeds 255 code points'),
+    .refine(
+      value => value.length <= 255 || Array.from(value).length <= 255,
+      'id exceeds 255 code points'
+    ),
   revokedAt: EpochMs,
   expiresAt: EpochMs,
 };
@@ -50,7 +57,7 @@ export const FeedEntriesSchema = z.array(FeedEntrySchema).max(FEED_MAX_ENTRIES);
 /** `uts.feed_entries_of_statement()` and the backfill read name the columns this way. */
 export const StoredFeedEntrySchema = z
   .strictObject({
-    kind: z.enum(REVOCATION_KINDS),
+    kind: z.enum(revocationKind.enumValues),
     id: z.string().min(1),
     revoked_before: EpochMs.nullable(),
     revoked_at: EpochMs,
@@ -110,23 +117,27 @@ function mergeSame(entries: FeedEntries, entry: FeedEntry): boolean {
     entries.set(key, entry);
     return true;
   }
-  const times = {
-    revokedAt: Math.max(held.revokedAt, entry.revokedAt),
-    expiresAt: Math.max(held.expiresAt, entry.expiresAt),
-  };
-  // The key includes the kind, so both are subject entries or neither is.
-  const merged: FeedEntry =
-    held.kind === 'subject' && entry.kind === 'subject'
-      ? { ...held, ...times, revokedBefore: Math.max(held.revokedBefore, entry.revokedBefore) }
-      : { ...held, ...times };
-  if (
-    merged.revokedBefore === held.revokedBefore &&
-    merged.revokedAt === held.revokedAt &&
-    merged.expiresAt === held.expiresAt
-  ) {
+  // Compare before allocating: when neither copy raises a held time, the held entry already
+  // is the merge, so return it directly and leave the map untouched. The key includes the
+  // kind, so both are subject entries or neither is.
+  const revokedAt = Math.max(held.revokedAt, entry.revokedAt);
+  const expiresAt = Math.max(held.expiresAt, entry.expiresAt);
+  if (held.kind === 'subject' && entry.kind === 'subject') {
+    const revokedBefore = Math.max(held.revokedBefore, entry.revokedBefore);
+    if (
+      revokedBefore === held.revokedBefore &&
+      revokedAt === held.revokedAt &&
+      expiresAt === held.expiresAt
+    ) {
+      return false;
+    }
+    entries.set(key, { ...held, revokedAt, expiresAt, revokedBefore });
+    return true;
+  }
+  if (revokedAt === held.revokedAt && expiresAt === held.expiresAt) {
     return false;
   }
-  entries.set(key, merged);
+  entries.set(key, { ...held, revokedAt, expiresAt });
   return true;
 }
 
@@ -161,8 +172,8 @@ const LIST_FIELD: Readonly<
   blocked_account: 'blocked_accounts',
 };
 
-/** The serialized list a head covers: its exact bytes and their base64url SHA-256. */
-export type SerializedList = { text: string; hash: string };
+/** The serialized list a head covers: its exact text, UTF-8 byte length, and base64url SHA-256. */
+export type SerializedList = { text: string; hash: string; bytes: number };
 
 /**
  * The list of `entries` in one canonical form: every id array sorted and free of repeats, the
@@ -197,5 +208,9 @@ export function serializeList(entries: Iterable<FeedEntry>): SerializedList {
     `,"revoked_kids":${JSON.stringify(sorted(ids.revoked_kids))}` +
     `,"revoked_pat_ids":${JSON.stringify(sorted(ids.revoked_pat_ids))}` +
     `,"blocked_accounts":${JSON.stringify(sorted(ids.blocked_accounts))}}`;
-  return { text, hash: createHash('sha256').update(text, 'utf8').digest('base64url') };
+  return {
+    text,
+    hash: createHash('sha256').update(text, 'utf8').digest('base64url'),
+    bytes: Buffer.byteLength(text, 'utf8'),
+  };
 }

@@ -53,6 +53,7 @@ const EXPECTED: Expected[] = [
     workflow: 'cloud-agent-sentry-sourcemaps.yml',
     events: CARVE_OUT_EVENTS,
     secrets: ['SENTRY_AUTH_TOKEN'],
+    callers: ['deploy-production.yml', 'worker-version-deploy.yml', 'deploy-workers.yml'],
     carveOut: true,
   },
   {
@@ -215,7 +216,7 @@ const EXPECTED: Expected[] = [
         intendedRoutes: [],
         ttlSeconds: 3600,
         maxActive: 1,
-        maxPerHour: 6,
+        maxPerHour: 12,
         maxPerRun: 2,
       },
     ],
@@ -252,7 +253,7 @@ const EXPECTED: Expected[] = [
         intendedRoutes: [],
         ttlSeconds: 3600,
         maxActive: 1,
-        maxPerHour: 6,
+        maxPerHour: 12,
         maxPerRun: 2,
       },
     ],
@@ -353,6 +354,7 @@ const EXPECTED: Expected[] = [
     environment: 'uts-production-migrations',
     workflow: 'uts-production-migrations.yml',
     events: ['push', 'workflow_dispatch'],
+    callers: ['ci.yml', 'uts-production-migrations.yml'],
     secrets: [],
     dynamic: [
       {
@@ -636,11 +638,26 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
     }
   });
 
+  it.each([
+    ['uts-production-migrations.yml', 'workflow_dispatch', 'uts-production-migrations'],
+    ['deploy-workers.yml', 'workflow_dispatch', 'production'],
+    ['worker-version-deploy.yml', 'workflow_dispatch', 'production'],
+  ])('accepts additional top-level caller %s', async (caller, event, environment) => {
+    const file = environment === 'production' ? 'cloud-agent-sentry-sourcemaps.yml' : caller;
+    const { verify } = await fixture('production');
+    expect(await verify(claims(environment, file, event, MAIN, caller))).toMatchObject({
+      status: 'verified',
+      workload: environment === 'production' ? 'ci-cloud-agent-sentry' : 'ci-uts-migrate',
+    });
+  });
+
   it('refuses a caller the policy does not pin, and a missing caller', async () => {
     const { verify } = await fixture('production');
     for (const [workload, file, event, environment] of [
       ['ci-vercel-promote', 'promote-vercel-deployment.yml', 'workflow_run', 'production'],
       ['ci-kilo-mcp-release', 'kilo-mcp-release.yml', 'workflow_run', 'release-kilo-mcp'],
+      ['ci-cloud-agent-sentry', 'cloud-agent-sentry-sourcemaps.yml', 'workflow_run', 'production'],
+      ['ci-uts-migrate', 'uts-production-migrations.yml', 'push', 'uts-production-migrations'],
     ] as const) {
       const base = claims(environment, file, event);
       expect(base.workflow_ref).not.toBe(pinned(file));

@@ -31,7 +31,8 @@ export type AiProviderMetadataCapture = UpstreamIdCapture & {
 
 export function createAiProviderMetadataCapture(
   usageId: string,
-  vercelRequestId: string | null
+  vercelRequestId: string | null,
+  maxTokens?: unknown
 ): AiProviderMetadataCapture | undefined {
   const bucket = aiProviderMetadataBucketName(LOG_SOURCE);
   if (!bucket) return undefined;
@@ -73,7 +74,7 @@ export function createAiProviderMetadataCapture(
             const fallbackId = await upstreamIdFallback.read();
             upstreamId ??= fallbackId;
           }
-          const kilo = kiloRequestFacts(upstreamId, vercelRequestId);
+          const kilo = kiloRequestFacts(upstreamId, vercelRequestId, maxTokens);
           const metadata = vercel.snapshot();
           const [enkrypt, failoverAttempts] = await Promise.all([
             readReport('Enkrypt report', enkryptReport),

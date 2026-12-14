@@ -9,13 +9,14 @@ import {
   audienceOfScope,
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ScopeRegistry } from '../scopes/policy';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
+  admitServiceCaller,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
@@ -54,7 +55,15 @@ export type BotTokenDeps = {
   sign: SignerAccess;
   mint: BotTokenService;
   nowSeconds: () => number;
+  /** The per-workload mint budget; this isolate's own unless a caller passes one. */
+  windows?: ExchangeWindows;
 };
+
+/** This isolate's mint budget per calling workload. */
+const MINT_WINDOWS = newExchangeWindows();
+
+/** A bot-token request names an account, an audience and a scope: nothing needs more. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 /** Logs a refusal of a known caller; the denials of the statement also write their audit row. */
 function refused(reason: 'scope_not_granted' | BotTokenDenial, workload: string, account: string) {
@@ -80,34 +89,31 @@ export async function handleBotTokenRequest(
   if (mint.status !== 'on') return jsonResponse({ error: 'not_found' }, 404);
 
   // 2. The caller.
-  const check = await deps.callers(request.headers.get('Authorization'), UTS_BOT_TOKEN_MINT_SCOPE);
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, UTS_BOT_TOKEN_MINT_SCOPE);
-  }
-  const workload = check.workload;
-  const policies =
-    check.status === 'verified' && workload !== null
-      ? mint.policies.filter(policy => policy.workload === workload)
-      : [];
-  if (check.status !== 'verified' || workload === null || policies.length === 0) {
-    console.warn(
-      JSON.stringify({
-        event: 'uts.internal.workload_refused',
-        scope: UTS_BOT_TOKEN_MINT_SCOPE,
-        workload,
-      })
-    );
-    return callerFailure(check);
-  }
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_BOT_TOKEN_MINT_SCOPE,
+    workload => mint.policies.some(policy => policy.workload === workload)
+  );
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
+  const policies = mint.policies.filter(policy => policy.workload === workload);
   if (mint.store === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
       'Retry-After': String(NO_VERIFIER_RETRY_SECONDS),
     });
   }
+  // The workload's budget is charged before the body is read or the store is reached.
+  const wait = exchangeRetryAfter(deps.windows ?? MINT_WINDOWS, 'caller', workload, Date.now());
+  if (wait !== null) {
+    return jsonResponse({ error: 'slow_down', limit: 'caller' }, 429, {
+      'Retry-After': String(wait),
+    });
+  }
 
   // 3. The request.
   const ci = isGatewayCiBotWorkload(workload);
-  const raw = await request.json().catch(() => undefined);
+  const raw = await readBoundedJson(request, MAX_BODY_BYTES);
   const body = ci ? CiBotTokenRequestSchema.safeParse(raw) : BotTokenRequestSchema.safeParse(raw);
   if (!body.success) {
     return oauthError(

@@ -1,5 +1,6 @@
 import {
   STS_GITHUB_APP_RELAY,
+  STS_GITHUB_APP_RELAY_INSTALLATIONS,
   TOKEN_CLOCK_SKEW_SECONDS,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -68,8 +69,13 @@ export const GCP_OIDC_MAX_LIFETIME_SECONDS = 3600;
 /** A policy change after a deploy refreshes this soon, so new grants arrive without waiting. */
 export const POLICY_CHANGE_REFRESH_DELAY_MS = 5_000;
 
-/** A bundle object asks the refresher to confirm its alarm at most this often. */
-export const REFRESHER_CHECK_INTERVAL_MS = 60 * 1000;
+/**
+ * A bundle object asks the refresher to confirm its alarm at most this often. One refresh
+ * interval plus a minute: a push from the refresher itself (which stamps the check in
+ * `BundleDO.#putBundle`/`touchBundleV2`) proves the alarm loop alive between the checks, so
+ * the periodic RPC only covers a refresher that stopped pushing altogether.
+ */
+export const REFRESHER_CHECK_INTERVAL_MS = REFRESH_INTERVAL_MS + 60 * 1000;
 
 /**
  * An audit row is relayed this long after the append, and an object with unsent rows relays
@@ -129,6 +135,12 @@ export const TOKEN_SIGNER_DEADLINE_MS = 5_000;
 export const TOKEN_SIGNER_RETRY_AFTER_SECONDS = 10;
 
 /**
+ * STS stops waiting for the secret-CRUD ledger's challenge lookup after this long and answers null.
+ * The lookup reads two rows with no call out of the object, like a mint's signer hop.
+ */
+export const SECRET_CRUD_CHALLENGE_DEADLINE_MS = 5_000;
+
+/**
  * A signer hop that takes at least this long is logged with its workload, shard, elapsed and
  * outcome. The signer's p99.9 was 442 ms over 2026-11-30 to 2026-12-04, so 1 s sits above ordinary
  * calls and the record holds only the rare slow one.
@@ -158,10 +170,20 @@ export const TOKEN_KEY_RETIRED_GRACE_MS = TOKEN_CLOCK_SKEW_SECONDS * 1000;
 export const TOKEN_JWKS_CACHE_MS = 5 * 60 * 1000;
 
 /**
- * An isolate serves its last signed JWKS snapshot this long while the key-set object keeps its
- * own copy: short enough that an emergency kid removal reaches verifiers quickly.
+ * The key-set object reuses its last signed JWKS snapshot this long. 60 s leaves at least 220 s
+ * of the snapshot JWS's 280 s lifetime valid, and `TokenKeySetDO.invalidate` clears the object's
+ * copy synchronously on ring rotation while `revokedTokenKids` keys the cache for emergency kid
+ * removal.
  */
-export const JWKS_SNAPSHOT_CACHE_MS = 5_000;
+export const JWKS_SNAPSHOT_CACHE_MS = 60_000;
+
+/**
+ * Each HTTP isolate reuses a signed JWKS snapshot at most this long before consulting the
+ * key-set object again. Keeping this at 5 s preserves the pre-existing mixed-rollout revocation
+ * bound even when an isolate still carries an older `TOKEN_SIGNING_KIDS_REVOKED` config and
+ * cannot observe `TokenKeySetDO.invalidate` directly.
+ */
+export const JWKS_SNAPSHOT_HTTP_CACHE_MS = 5_000;
 
 /** While reads arrive, the key-set object rebuilds its document this long before it expires. */
 export const TOKEN_KEY_SET_REFRESH_AHEAD_MS = 60 * 1000;
@@ -192,6 +214,12 @@ export const TOKEN_KEY_SET_NOTIFY_DEADLINE_MS = 2_000;
  * a fifth of the limit, whatever the split between workloads.
  */
 export const TOKEN_SIGNER_SHARDS = 4;
+
+/**
+ * Signer identity of STS's own relay service token. Only STS objects call the signer with it, and
+ * the signer lets it mint the GitHub App relay scope alone.
+ */
+export const STS_INTERNAL_IDENTITY = 'sts-internal';
 
 /**
  * A token signer deletes a relayed audit row after this long. The audit queue is the record once
@@ -225,6 +253,12 @@ export const CLOUDFLARE_MINTING_TOKEN_SECRET = 'CLOUDFLARE_MINTING_TOKEN';
 export const GITHUB_APP_PRIVATE_KEY_SECRET = 'KILOCODE_MAINTAINER_APP_PRIVATE_KEY';
 
 /**
+ * The read-only KWF App's private key, PEM-encoded, in `MINTING_FOLDER`. PKCS#1 RSA PEM as
+ * provisioned; the App JWT signer accepts PKCS#1 and PKCS#8. Never grantable in any bundle.
+ */
+export const KWF_READONLY_APP_PRIVATE_KEY_SECRET = 'KWF_READONLY_APP_PRIVATE_KEY';
+
+/**
  * Passwords of the dedicated `kilo_lease_issuer` database logins for direct-mode targets, stored
  * in `MINTING_FOLDER` and never grantable in any bundle policy.
  */
@@ -234,6 +268,7 @@ export const DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET = 'DB_MIGRATION_ISSUER_UTS_
 export const MINTING_SECRET_NAMES: readonly string[] = [
   CLOUDFLARE_MINTING_TOKEN_SECRET,
   GITHUB_APP_PRIVATE_KEY_SECRET,
+  KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
 ];
@@ -248,6 +283,13 @@ export const GITHUB_APP_INSTALLATIONS = {
     clientId: STS_GITHUB_APP_RELAY.clientId,
     owner: STS_GITHUB_APP_RELAY.owner,
     slug: STS_GITHUB_APP_RELAY.appSlug,
+    privateKeySecret: GITHUB_APP_PRIVATE_KEY_SECRET,
+  },
+  'kwf-readonly': {
+    clientId: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].clientId,
+    owner: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].owner,
+    slug: STS_GITHUB_APP_RELAY_INSTALLATIONS['kwf-readonly'].appSlug,
+    privateKeySecret: KWF_READONLY_APP_PRIVATE_KEY_SECRET,
   },
 } as const;
 
@@ -397,8 +439,10 @@ export const DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES = 1024;
 export const DEPLOY_TOKEN_MINT_BUDGET_MS = 30_000;
 
 /**
- * At most one server-side retry inside `DeployTokenDO.mint` when Cloudflare answers 5xx to token
- * creation: the failed slot stays recorded as `outcomeUnknown` (counted against limits and swept),
+ * At most one server-side retry inside `DeployTokenDO.mint` when Cloudflare answers 5xx or a
+ * timeout/transport error to token creation: the failed slot stays recorded as `outcomeUnknown`
+ * (counted against limits and swept),
+
  * and the retry runs in a fresh slot only if limits and remaining mint budget reserve enough time
  * for one Cloudflare create call (assuming a warm credential cache; `#create` re-checks `deadline`
  * after `#credential.get()` and releases the slot without calling Cloudflare if an uncached
@@ -478,6 +522,9 @@ export const DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_CAP_MS = 60 * 60 * 1000;
 
 /** A deploy-token row stays this long after its token was deleted, for revoke answers and limits. */
 export const DEPLOY_TOKEN_ROW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+/** Row-expiry pruning coalesces onto this cadence, so a wave of same-age rows fires one alarm. */
+export const DEPLOY_TOKEN_PRUNE_INTERVAL_MS = 15 * 60 * 1000;
 
 /** Request body limit for DB migration lease issue/revoke endpoints. */
 export const DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES = 1024;

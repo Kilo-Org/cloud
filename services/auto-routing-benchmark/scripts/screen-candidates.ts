@@ -3,7 +3,6 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 import {
   BenchmarkCatalogVariantsSchema,
@@ -260,7 +259,7 @@ export function selectScreenCandidates(
 }
 
 export function screenVariants(model: ScreeningModel): (string | null)[] {
-  const variants = getModelVariants(model.opencode);
+  const variants = model.opencode?.variants;
   const effortOrder: Record<string, number> = {
     none: 0,
     minimal: 1,
@@ -699,7 +698,7 @@ async function main() {
       const model = candidates.find(candidate => candidate.id === pair.model);
       if (!model || !apiKey) throw new Error('Candidate request prerequisites missing');
       const variantFragment =
-        pair.variant === null ? {} : (getModelVariants(model.opencode)?.[pair.variant] ?? {});
+        pair.variant === null ? {} : (model.opencode?.variants?.[pair.variant] ?? {});
       const tokens = screenRequestTokenBudget({
         systemPrompt: prompts.systemPrompt,
         userPrompt: prompts.userPrompt,

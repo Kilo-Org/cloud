@@ -9,24 +9,35 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readSync,
   renameSync,
   unlinkSync,
   writeSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
+import {
+  formatOption,
+  integerOption,
+  parseCommandArgs,
+  parseQueryArgs,
+  stringifyForDisplay,
+} from './kilo-read/args.mjs';
 import { ANALYTICS_ENGINE_COMMANDS } from './kilo-read/analytics-engine.mjs';
 import { AXIOM_COMMANDS } from './kilo-read/axiom.mjs';
 import { R2_COMMANDS } from './kilo-read/r2.mjs';
-import { sentryCommands } from './kilo-read/sentry.mjs';
+import { SENTRY_COMMANDS } from './kilo-read/sentry.mjs';
 
 const DEFAULT_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const ALLOWED_HTTPS_ORIGINS = new Set([DEFAULT_ORIGIN]);
 const LOCAL_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 // Mirrors `INTERNAL_READ_PROXY_KNOWN_SERVICES` in `packages/sts-contracts`.
-const SUPPORTED_SERVICES = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'];
-const TOKEN_PATTERN = new RegExp(`^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`);
+export const SUPPORTED_SERVICES = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'];
+export const TOKEN_PATTERN = new RegExp(
+  `^kilo_irp_(${SUPPORTED_SERVICES.join('|')})_[A-Za-z0-9_-]{43}$`
+);
 
 export function validateService(service) {
   if (!SUPPORTED_SERVICES.includes(service)) {
@@ -56,7 +67,7 @@ function assertTokenForService(token, service, source) {
   const other = SUPPORTED_SERVICES.find(candidate => token.startsWith(`kilo_irp_${candidate}_`));
   if (other !== undefined && other !== service) {
     throw new Error(
-      `${source} holds a "${other}" token, but this command needs a "${service}" token. Run "kilo-read login --service ${service}".`
+      `${source} holds a "${other}" token, but this command needs a "${service}" token. Run "node scripts/kilo-read.mjs login --service ${service}".`
     );
   }
   throw new Error(`${source} does not hold a valid kilo_irp_${service}_<token> token.`);
@@ -84,10 +95,19 @@ export function validateOrigin(rawOrigin) {
   );
 }
 
-function configPath(service, scope = 'prod') {
+/** Filesystem-safe label for one canonical loopback origin (`127.0.0.1:8828`, `localhost:3000`). */
+function localOriginLabel(canonicalOrigin) {
+  const url = new URL(canonicalOrigin);
+  return `${url.hostname.replace(/[^A-Za-z0-9.-]+/g, '-')}${url.port ? `-${url.port}` : ''}`;
+}
+
+function configPath(service, scope = 'prod', canonicalOrigin = DEFAULT_ORIGIN) {
   const safeService = validateService(service);
   const base = process.env.XDG_CONFIG_HOME || join(homedir(), '.config');
-  const suffix = scope === 'local' ? `${safeService}.local` : safeService;
+  // Saved loopback credentials are keyed by canonical origin: two listeners on different ports
+  // never share a credential slot, so a key saved for one listener is not forwarded to another.
+  const suffix =
+    scope === 'local' ? `${safeService}.local-${localOriginLabel(canonicalOrigin)}` : safeService;
   return join(base, 'kilo-read', `token-${suffix}`);
 }
 
@@ -135,14 +155,14 @@ function assertPrivatePath(targetPath, { isDir }) {
 
 export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = process.env } = {}) {
   const safeService = validateService(service);
-  const { scope } = validateOrigin(origin);
+  const { scope, origin: canonicalOrigin } = validateOrigin(origin);
   // Keep production and local loopback environment overrides strictly isolated so an exported
   // production KILO_READ_TOKEN is never sent to a loopback listener.
   for (const envVar of tokenEnvVars(safeService, scope)) {
     const fromEnv = (env[envVar] || '').trim();
     if (fromEnv) return assertTokenForService(fromEnv, safeService, envVar);
   }
-  const file = configPath(safeService, scope);
+  const file = configPath(safeService, scope, canonicalOrigin);
   if (existsSync(file)) {
     const dir = dirname(file);
     assertTrustedParentDir(dirname(dir));
@@ -163,11 +183,23 @@ export function resolveToken({ service = 'db', origin = DEFAULT_ORIGIN, env = pr
   return '';
 }
 
-export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {}) {
-  const safeService = validateService(service);
-  const { scope } = validateOrigin(origin);
-  const trimmed = assertTokenForService(token.trim(), safeService, 'The pasted token');
-  const file = configPath(safeService, scope);
+export function saveToken(token, { service, origin = DEFAULT_ORIGIN } = {}) {
+  const trimmedToken = token.trim();
+  let safeService = service;
+  if (safeService === undefined) {
+    const matched = TOKEN_PATTERN.exec(trimmedToken);
+    if (!matched) {
+      throw new Error(
+        'The pasted token does not match the expected kilo_irp_<service>_... format.'
+      );
+    }
+    safeService = matched[1];
+  } else {
+    safeService = validateService(safeService);
+  }
+  const { scope, origin: canonicalOrigin } = validateOrigin(origin);
+  const trimmed = assertTokenForService(trimmedToken, safeService, 'The pasted token');
+  const file = configPath(safeService, scope, canonicalOrigin);
   const dir = dirname(file);
   const parent = dirname(dir);
   if (!existsSync(parent)) {
@@ -199,8 +231,27 @@ export function saveToken(token, { service = 'db', origin = DEFAULT_ORIGIN } = {
   }
   closeSync(fd);
   renameSync(tmpFile, file);
-  return file;
+  return { file, service: safeService };
 }
+/**
+ * Warns that a set environment variable currently overrides the saved token file.
+ * Names only the variable, never its value.
+ */
+export function warnTokenEnvShadow(
+  service,
+  scope = 'prod',
+  env = process.env,
+  stderr = process.stderr
+) {
+  for (const envVar of tokenEnvVars(service, scope)) {
+    if ((env[envVar] || '').trim()) {
+      stderr.write(
+        `Note: ${envVar} is set and currently overrides the saved token file until unset.\n`
+      );
+    }
+  }
+}
+
 const ESC = String.fromCharCode(0x1b);
 const BEL = String.fromCharCode(0x07);
 const C0_RANGE = `${String.fromCharCode(0x00)}-${String.fromCharCode(0x1f)}`;
@@ -214,26 +265,28 @@ const CONTROL_CHARS_RE = new RegExp(
   'g'
 );
 const FORMULA_TRIGGER_RE = new RegExp(`^[\\s${C0_RANGE}]*[=+\\-@]`);
-export function formatCsvCell(value) {
+export function formatCsvCell(value, { sanitize = false } = {}) {
   if (value === null || value === undefined) return '';
   // Preserve real numeric values (including negative numbers like -42) without formula prefixing.
   if (typeof value === 'number') {
     return Number.isFinite(value) ? String(value) : '';
   }
   let text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  if (sanitize) {
+    text = sanitizeTerminalText(text);
+  }
   // Neutralize spreadsheet formula injection (`=`, `+`, `-`, `@`, or leading tab/CR) on text cells.
   if (FORMULA_TRIGGER_RE.test(text) || text.startsWith('\t') || text.startsWith('\r')) {
     text = `'${text}`;
   }
-  if (/[",\n\r]/.test(text)) {
-    return `"${text.replaceAll('"', '""')}"`;
-  }
-  return text;
+  // Quote every text field (headers included): alternate-delimiter spreadsheet imports must
+  // not split an unquoted formula-looking cell into a new column/cell.
+  return `"${text.replaceAll('"', '""')}"`;
 }
 
-export function formatCsv(columns, rows) {
-  const header = columns.map(c => formatCsvCell(c.name)).join(',');
-  const body = rows.map(row => row.map(formatCsvCell).join(','));
+export function formatCsv(columns, rows, { sanitize = false } = {}) {
+  const header = columns.map(c => formatCsvCell(c.name, { sanitize })).join(',');
+  const body = rows.map(row => row.map(cell => formatCsvCell(cell, { sanitize })).join(','));
   return [header, ...body].join('\n');
 }
 
@@ -250,9 +303,13 @@ export function formatTable(columns, rows) {
         : sanitizeTerminalText(typeof v === 'object' ? JSON.stringify(v) : String(v))
     )
   );
-  const widths = names.map((name, i) =>
-    Math.min(64, Math.max(name.length, ...strRows.map(r => (r[i] ?? '').length)))
-  );
+  const widths = names.map(name => Math.min(64, name.length));
+  for (const row of strRows) {
+    for (let i = 0; i < widths.length; i++) {
+      const length = (row[i] ?? '').length;
+      if (length > widths[i]) widths[i] = Math.min(64, length);
+    }
+  }
   const pad = (val, w) => (val.length > w ? `${val.slice(0, Math.max(1, w - 1))}…` : val.padEnd(w));
   const sep = widths.map(w => '-'.repeat(w)).join('-+-');
   const lines = [
@@ -263,17 +320,33 @@ export function formatTable(columns, rows) {
   return lines.join('\n');
 }
 
-export function parseCliArgs(argv) {
-  const args = [...argv];
-  const command = args.shift();
-  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
-  const parse = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].parseArgs : undefined;
-  if (parse !== undefined) return { command, opts: parse(args, origin) };
-  const valueFlags = Object.hasOwn(COMMANDS, command) ? COMMANDS[command].valueFlags : undefined;
-  const acceptsQueryFlags = !valueFlags;
-  const opts = {
-    // Unset unless `--service` is given: `login` defaults to `db`, data commands use their own.
-    service: undefined,
+/**
+ * Writes a tabular query body as JSON, CSV, or a table and reports a result truncated at a
+ * validated row count on stderr. CSV cells are sanitized only for a TTY, where terminal escapes
+ * can act; piped output stays exact.
+ */
+export function writeTabularResult(body, opts, stdout) {
+  if (opts.format === 'json') {
+    stdout.write(`${stringifyForDisplay(body, stdout)}\n`);
+  } else if (opts.format === 'csv') {
+    stdout.write(`${formatCsv(body.columns, body.rows, { sanitize: Boolean(stdout.isTTY) })}\n`);
+  } else {
+    stdout.write(`${formatTable(body.columns, body.rows)}\n`);
+  }
+  if (
+    body.truncated === true &&
+    Number.isSafeInteger(body.rowCount) &&
+    Number.isSafeInteger(body.durationMs)
+  ) {
+    process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
+  }
+}
+
+function baseOpts(origin, values) {
+  return {
+    // Unset unless `--service` is given: `login` infers from the token, data commands use
+    // their own service, and `main` rejects a mismatched `--service`.
+    service: values.service,
     format: 'table',
     origin,
     params: [],
@@ -282,38 +355,182 @@ export function parseCliArgs(argv) {
     file: undefined,
     positional: [],
   };
-  while (args.length > 0) {
-    const arg = args.shift();
-    if (valueFlags && arg === '--') {
-      opts.positional.push(arg, ...args);
-      break;
-    }
-    if (valueFlags?.has(arg)) {
-      opts.positional.push(arg);
-      if (args.length > 0) opts.positional.push(args.shift());
-    } else if (arg === '--service') opts.service = args.shift();
-    else if (arg === '--json') opts.format = 'json';
-    else if (arg === '--csv') opts.format = 'csv';
-    else if (arg === '--table') opts.format = 'table';
-    else if (arg === '--origin') opts.origin = (args.shift() ?? DEFAULT_ORIGIN).replace(/\/+$/, '');
-    else if (acceptsQueryFlags && (arg === '--param' || arg === '-p'))
-      opts.params.push(args.shift() ?? '');
-    else if (acceptsQueryFlags && arg === '--max-rows') opts.maxRows = Number(args.shift());
-    else if (acceptsQueryFlags && arg === '--timeout-ms') opts.timeoutMs = Number(args.shift());
-    else if (command === 'apl' && (arg === '--since' || arg === '--start' || arg === '--end')) {
-      const value = args.shift();
-      if (!value || value.startsWith('--')) throw new Error(`${arg} requires a value.`);
-      opts[arg.slice(2)] = value;
-    } else if (acceptsQueryFlags && (arg === '-f' || arg === '--file')) opts.file = args.shift();
-    else opts.positional.push(arg);
+}
+
+function parseLoginArgs(args, defaultOrigin) {
+  const { values, positionals, origin } = parseCommandArgs(args, defaultOrigin, {
+    options: { service: { type: 'string' }, origin: { type: 'string' } },
+  });
+  if (positionals.length > 0) throw new Error('login takes no positional arguments.');
+  return baseOpts(origin, values);
+}
+
+const PARAM_OPTION = { param: { type: 'string', short: 'p', multiple: true } };
+
+function parseSqlArgs(args, defaultOrigin) {
+  const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
+    options: PARAM_OPTION,
+  });
+  return {
+    ...baseOpts(origin, values),
+    format: formatOption(values),
+    params: values.param ?? [],
+    maxRows:
+      values['max-rows'] === undefined
+        ? undefined
+        : integerOption(values['max-rows'], 'max-rows', { min: 1, max: 1000 }),
+    timeoutMs:
+      values['timeout-ms'] === undefined
+        ? undefined
+        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+    file: values.file,
+    positional: positionals,
+  };
+}
+
+function parseExplainArgs(args, defaultOrigin) {
+  const { values, positionals, origin } = parseQueryArgs(args, defaultOrigin, {
+    options: PARAM_OPTION,
+    omit: ['csv', 'table', 'max-rows'],
+  });
+  return {
+    ...baseOpts(origin, values),
+    format: formatOption(values),
+    params: values.param ?? [],
+    timeoutMs:
+      values['timeout-ms'] === undefined
+        ? undefined
+        : integerOption(values['timeout-ms'], 'timeout-ms', { min: 1000, max: 30_000 }),
+    file: values.file,
+    positional: positionals,
+  };
+}
+
+export function parseCliArgs(argv) {
+  const args = [...argv];
+  const command = args.shift();
+  const origin = (process.env.KILO_READ_ORIGIN || DEFAULT_ORIGIN).replace(/\/+$/, '');
+  const parse =
+    command === 'login'
+      ? parseLoginArgs
+      : command !== undefined && Object.hasOwn(COMMANDS, command)
+        ? COMMANDS[command].parseArgs
+        : undefined;
+  if (parse !== undefined) {
+    return { command, opts: parse(args, origin) };
   }
-  return { command, opts };
+  return { command, opts: baseOpts(origin, {}) };
+}
+
+// Local CLI memory bound on trimmed stdin/`--file` query text, matching the Worker's 64 KiB
+// request-body cap (`INTERNAL_READ_PROXY_MAX_REQUEST_BODY_BYTES`). Queries near this bound can
+// still exceed 64 KiB after JSON wrapping/escaping and be refused with 413 by the Worker.
+const MAX_INPUT_BYTES = 64 * 1024;
+
+/**
+ * Streaming whitespace-trimming byte limiter: discards leading/trailing whitespace without
+ * counting it against `maxBytes` and caps retained memory at O(`maxBytes`) even for arbitrarily
+ * large whitespace-padded inputs.
+ */
+function createTrimmedInputLimiter(maxBytes, errorMessage) {
+  const decoder = new StringDecoder('utf8');
+  const parts = [];
+  let started = false;
+  let committedBytes = 0;
+  let trailingWs = '';
+  let trailingWsBytes = 0;
+  let trailingOverflow = false;
+
+  const pushText = text => {
+    if (text.length === 0) return;
+    let slice = text;
+    if (!started) {
+      slice = slice.trimStart();
+      if (slice.length === 0) return;
+      started = true;
+    }
+    const trimmedEndLen = slice.trimEnd().length;
+    if (trimmedEndLen === 0) {
+      if (!trailingOverflow) {
+        const len = Buffer.byteLength(slice, 'utf8');
+        if (committedBytes + trailingWsBytes + len > maxBytes) {
+          trailingOverflow = true;
+          trailingWs = '';
+          trailingWsBytes = 0;
+        } else {
+          trailingWs += slice;
+          trailingWsBytes += len;
+        }
+      }
+      return;
+    }
+    if (trailingOverflow) {
+      throw new Error(errorMessage);
+    }
+    const core = trimmedEndLen === slice.length ? slice : slice.slice(0, trimmedEndLen);
+    const nextWs = trimmedEndLen === slice.length ? '' : slice.slice(trimmedEndLen);
+    const addedBytes = trailingWsBytes + Buffer.byteLength(core, 'utf8');
+    if (committedBytes + addedBytes > maxBytes) {
+      throw new Error(errorMessage);
+    }
+    if (trailingWs.length > 0) {
+      parts.push(trailingWs);
+      trailingWs = '';
+      trailingWsBytes = 0;
+    }
+    parts.push(core);
+    committedBytes += addedBytes;
+    if (nextWs.length > 0) {
+      const nextWsBytes = Buffer.byteLength(nextWs, 'utf8');
+      if (committedBytes + nextWsBytes > maxBytes) {
+        trailingOverflow = true;
+      } else {
+        trailingWs = nextWs;
+        trailingWsBytes = nextWsBytes;
+      }
+    }
+  };
+
+  return {
+    push(chunk) {
+      pushText(typeof chunk === 'string' ? chunk : decoder.write(chunk));
+    },
+    finish() {
+      pushText(decoder.end());
+      return parts.join('');
+    },
+  };
 }
 
 async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
-  return Buffer.concat(chunks).toString('utf8');
+  const limiter = createTrimmedInputLimiter(
+    MAX_INPUT_BYTES,
+    `Input exceeds the ${MAX_INPUT_BYTES}-byte limit.`
+  );
+  for await (const chunk of process.stdin) {
+    limiter.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+  return limiter.finish();
+}
+
+/** Reads a query file, enforcing `MAX_INPUT_BYTES` on the trimmed content without loading it whole. */
+function readBoundedFileText(filePath) {
+  const fd = openSync(filePath, constants.O_RDONLY);
+  const limiter = createTrimmedInputLimiter(
+    MAX_INPUT_BYTES,
+    `Input file exceeds the ${MAX_INPUT_BYTES}-byte limit: ${filePath}`
+  );
+  try {
+    const chunk = Buffer.alloc(16 * 1024);
+    while (true) {
+      const bytesRead = readSync(fd, chunk, 0, chunk.length, null);
+      if (bytesRead === 0) break;
+      limiter.push(bytesRead === chunk.length ? chunk : chunk.subarray(0, bytesRead));
+    }
+    return limiter.finish();
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function readHiddenTty(promptText) {
@@ -366,28 +583,79 @@ async function readHiddenTty(promptText) {
 }
 
 async function runLogin(opts) {
-  const { origin } = validateOrigin(opts.origin);
-  const service = validateService(opts.service ?? 'db');
+  const { origin, scope } = validateOrigin(opts.origin);
+  if (opts.service !== undefined) validateService(opts.service);
   let token = '';
   if (!process.stdin.isTTY) {
     token = (await readStdin()).trim();
   } else {
-    token = await readHiddenTty(`Paste internal-read-proxy token (${service}, hidden): `);
+    token = await readHiddenTty(
+      opts.service === undefined
+        ? 'Paste internal-read-proxy token (hidden): '
+        : `Paste internal-read-proxy token (${opts.service}, hidden): `
+    );
   }
-  const saved = saveToken(token, { service, origin });
-  process.stderr.write(`Saved ${service} token for ${origin} to ${saved} (mode 0600).\n`);
+  const { file, service } = saveToken(token, { service: opts.service, origin });
+  process.stderr.write(`Saved ${service} token for ${origin} to ${file} (mode 0600).\n`);
+  warnTokenEnvShadow(service, scope);
 }
 
 /** The query text from positional arguments, `--file`, or piped stdin. */
 export async function readQueryText(opts, usage) {
   let text = opts.positional.join(' ').trim();
   if (opts.file) {
-    text = readFileSync(opts.file, 'utf8').trim();
+    text = readBoundedFileText(opts.file).trim();
   } else if (!text && !process.stdin.isTTY) {
     text = (await readStdin()).trim();
   }
   if (!text) throw new Error(`A query is required. Usage: ${usage}`);
   return text;
+}
+
+function nonemptyText(value) {
+  return typeof value === 'string' && value !== '' ? value : null;
+}
+
+function positiveRetrySeconds(value) {
+  const seconds = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
+}
+
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const responseDecoder = new TextDecoder();
+
+async function readBoundedJson(res) {
+  if (res.body === null || typeof res.body.getReader !== 'function') {
+    return res.json().catch(() => ({ status: 'invalid_response' }));
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return { status: 'invalid_response' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { status: 'invalid_response' };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(responseDecoder.decode(bytes));
+  } catch {
+    return { status: 'invalid_response' };
+  }
 }
 
 /**
@@ -408,11 +676,22 @@ function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      const body = await res.json().catch(() => ({ status: 'invalid_response' }));
-      if (!res.ok || body.status !== 'ok') {
-        const detail = body.message || body.reason || body.status || `HTTP ${res.status}`;
+      const json = await readBoundedJson(res);
+      const body = json !== null && typeof json === 'object' && !Array.isArray(json) ? json : null;
+      if (!res.ok || body?.status !== 'ok') {
+        const detail =
+          nonemptyText(body?.message) ??
+          nonemptyText(body?.reason) ??
+          nonemptyText(body?.status) ??
+          `HTTP ${res.status}`;
+        const retryAfterSeconds =
+          res.status === 429 || res.status === 503
+            ? (positiveRetrySeconds(body?.retryAfterSeconds) ??
+              positiveRetrySeconds(res.headers.get('retry-after')))
+            : null;
+        const retry = retryAfterSeconds === null ? '' : ` (retry after ${retryAfterSeconds}s)`;
         // The detail is server-controlled: strip escapes so it cannot drive the terminal.
-        throw new Error(`Request failed (${res.status}): ${sanitizeTerminalText(String(detail))}`);
+        throw new Error(`Request failed (${res.status}): ${sanitizeTerminalText(detail)}${retry}`);
       }
       return body;
     },
@@ -442,29 +721,22 @@ const DB_COMMANDS = {
       'kilo-read sql -f query.sql [--json|--csv]',
     ],
     clientTimeoutMs: dbClientTimeoutMs,
-    async run(opts, client, stdout) {
+    parseArgs: parseSqlArgs,
+    async run(opts, client, stdout, { writeTabularResult: writeResult }) {
       const sql = await readQueryText(opts, 'kilo-read sql "SELECT 1"');
       const body = await client.post('/v1/db/query', dbPayload('sql', sql, opts));
-      if (opts.format === 'json') {
-        stdout.write(`${JSON.stringify(body, null, 2)}\n`);
-      } else if (opts.format === 'csv') {
-        stdout.write(`${formatCsv(body.columns, body.rows)}\n`);
-      } else {
-        stdout.write(`${formatTable(body.columns, body.rows)}\n`);
-      }
-      if (body.truncated) {
-        process.stderr.write(`(truncated at ${body.rowCount} rows; ${body.durationMs}ms)\n`);
-      }
+      writeResult(body, opts, stdout);
     },
   },
   explain: {
     service: 'db',
-    usage: ['kilo-read explain "SELECT ..." [--param v ...]'],
+    usage: ['kilo-read explain "SELECT ..." [--param v ...] [--json]'],
     clientTimeoutMs: dbClientTimeoutMs,
+    parseArgs: parseExplainArgs,
     async run(opts, client, stdout) {
       const sql = await readQueryText(opts, 'kilo-read explain "SELECT 1"');
       const body = await client.post('/v1/db/explain', dbPayload('explain', sql, opts));
-      stdout.write(`${JSON.stringify(body.plan, null, 2)}\n`);
+      stdout.write(`${stringifyForDisplay(body.plan, stdout)}\n`);
     },
   },
 };
@@ -479,7 +751,7 @@ export const COMMANDS = {
   ...DB_COMMANDS,
   ...AXIOM_COMMANDS,
   ...R2_COMMANDS,
-  ...sentryCommands(formatTable),
+  ...SENTRY_COMMANDS,
 };
 
 export async function main(
@@ -515,7 +787,7 @@ export async function main(
   const token = resolveToken({ service: entry.service, origin });
   if (!token) {
     throw new Error(
-      `No token found for service "${entry.service}" at ${origin}. Run "kilo-read login --service ${entry.service}" or set ${tokenEnvVars(entry.service, scope)[0]}.`
+      `No token found for service "${entry.service}" at ${origin}. Run "node scripts/kilo-read.mjs login --service ${entry.service}" or set ${tokenEnvVars(entry.service, scope)[0]}.`
     );
   }
   const client = createProxyClient({
@@ -524,7 +796,11 @@ export async function main(
     timeoutMs: entry.clientTimeoutMs(opts),
     fetchImpl,
   });
-  await entry.run(opts, client, stdout, { formatCsv, formatTable, readQueryText });
+  await entry.run(opts, client, stdout, {
+    formatTable,
+    readQueryText,
+    writeTabularResult,
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

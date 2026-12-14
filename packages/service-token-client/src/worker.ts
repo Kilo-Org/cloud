@@ -1,7 +1,12 @@
-import { MintResultSchema, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import {
+  MintResultSchema,
+  StsTransportError,
+  parseRpcResult,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { createServiceTokens } from './client';
-import { ServiceTokenTransportError } from './errors';
-import type { ServiceTokens } from './types';
+import type { HeldServiceTokens, ServiceTokens } from './types';
 
 /**
  * STS answers a mint over the binding within its 5 s signer deadline; the rest is transit and a
@@ -18,25 +23,24 @@ export type MintBinding = {
 };
 
 /** Mints service tokens over the account-internal service binding (identity `worker-binding`). */
-export function createWorkerServiceTokens(binding: MintBinding): ServiceTokens {
+export function createWorkerServiceTokens(binding: MintBinding): HeldServiceTokens {
   return createServiceTokens(
     async request => {
       const raw = await binding.mintTokens(request);
-      // workerd gives every object an RPC call returns a disposer. Until it runs, the call stays
-      // open: the request that made it does not finish, and STS's side ends as canceled when that
-      // request finally does. The result is plain data, so it stays readable after disposal.
+      // The binding answers raw data, so this boundary validates it once and disposes the RPC
+      // result in the same step; the client then consumes the validated result without parsing
+      // it a second time. A malformed answer (null included) is a contract breach here, never a
+      // raw TypeError from reading its disposer.
       // https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
-      const dispose: unknown = Reflect.get(raw, Symbol.dispose);
-      if (typeof dispose === 'function') Reflect.apply(dispose, raw, []);
-      // The binding answers raw data, so this boundary validates it once; the client then
-      // consumes the validated result without parsing it a second time.
-      const parsed = MintResultSchema.safeParse(raw);
-      if (!parsed.success) {
-        throw new ServiceTokenTransportError(
-          'malformed_response',
-          'STS answered a mint result that does not match the contract',
-          { cause: parsed.error }
-        );
+      const parsed = parseRpcResult(
+        raw,
+        MintResultSchema,
+        'STS answered a mint result that does not match the contract'
+      );
+      if (!parsed.ok) {
+        throw new StsTransportError('malformed_response', parsed.message, {
+          cause: parsed.error,
+        });
       }
       return { result: parsed.data };
     },

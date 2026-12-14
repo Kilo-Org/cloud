@@ -56,7 +56,7 @@ test('ae uses its saved token and the shared safe CSV and table formatters', asy
   setEnv(t, TOKEN_ENV, undefined);
   setEnv(t, 'XDG_CONFIG_HOME', configDir);
   assert.equal(
-    basename(saveToken(TOKEN, { service: 'analytics-engine' })),
+    basename(saveToken(TOKEN, { service: 'analytics-engine' }).file),
     'token-analytics-engine'
   );
   const fetchImpl = async (_url, init) => {
@@ -87,5 +87,13 @@ test('ae refuses an out-of-range limit and another service token before requesti
   await assert.rejects(
     main(['ae', 'SHOW TABLES', '--origin', ORIGIN], noFetch),
     /holds a "db" token, but this command needs a "analytics-engine" token/
+  );
+  await assert.rejects(
+    main(['ae', 'SHOW TABLES', '--origin', ORIGIN, '--param', '1'], noFetch),
+    /Unknown option: --param/
+  );
+  await assert.rejects(
+    main(['ae', 'SHOW TABLES', '--origin', ORIGIN, '--max-rows', '1', '--max-rows', '2'], noFetch),
+    /Duplicate option: --max-rows/
   );
 });

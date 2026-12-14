@@ -2,11 +2,12 @@ import {
   RevokeKidAnswerSchema,
   RevokeKidRequestSchema,
   UTS_KEYS_REVOKE_KID_SCOPE,
-  UTS_KEYS_STAFF_TOKEN_HEADER,
+  UTS_STAFF_AUTHORIZATION_HEADER,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import type { RemoveKidResult } from '../dos/UtsSignerDO';
 import { staffFailure, type StaffCheck } from '../operator/staff';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
@@ -59,15 +60,18 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
+  // The body is read, bounded and under a deadline, before either credential is checked: nothing
+  // the caller controls then waits between the staff check and the removal it admits.
+  const raw = await readBoundedJson(request, 1024);
   const caller = await deps.callers(
     request.headers.get('Authorization'),
     UTS_KEYS_REVOKE_KID_SCOPE
   );
   if (caller.status !== 'verified') return callerFailure(caller);
-  const staff = await deps.staff(request.headers.get(UTS_KEYS_STAFF_TOKEN_HEADER));
+  const staff = await deps.staff(request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER));
   if (staff.status !== 'ok') return staffFailure(staff);
 
-  const body = RevokeKidRequestSchema.safeParse(await request.json().catch(() => null));
+  const body = RevokeKidRequestSchema.safeParse(raw);
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const { kid } = body.data;
   const signer = signerOfTokenKid(kid);

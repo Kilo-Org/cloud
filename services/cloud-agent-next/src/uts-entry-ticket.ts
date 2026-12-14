@@ -39,7 +39,7 @@ export async function redeemUtsEntryTicket(
   if (result.kind === 'unavailable') {
     return new Response('Ticket redemption is unavailable', {
       status: 503,
-      headers: { 'Retry-After': '2' },
+      headers: result.retryable ? { 'Retry-After': '2' } : undefined,
     });
   }
   return {

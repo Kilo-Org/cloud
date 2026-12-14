@@ -25,8 +25,7 @@ function standard(overrides: Partial<DefinitionOf<'standard'>> = {}) {
     credentials_type: 'api_key',
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
-    api_kinds: ['chat_completions', 'responses'],
-    client_api: 'responses',
+    api_kinds: ['responses', 'chat_completions'],
     disable_url_suffix: false,
     reasoning_format: 'reasoning-content',
     send_prompt_cache_key: true,
@@ -73,8 +72,7 @@ describe('getByokPrivateModelRoute', () => {
       expect(routeOf(standard())).toMatchObject({
         baseUrl: 'https://llm.acme.example/v1',
         requestFormat: 'standard',
-        apiKinds: ['chat_completions', 'responses'],
-        clientApiKind: 'responses',
+        apiKinds: ['responses', 'chat_completions'],
         upstreamModelId: 'upstream/m',
         responseTransforms: 'reasoning-content',
         sendPromptCacheKey: true,
@@ -108,13 +106,50 @@ describe('getByokPrivateModelRoute', () => {
     });
 
     it('serves Messages and Chat Completions from one provider', () => {
-      expect(
-        routeOf(standard({ api_kinds: ['messages', 'chat_completions'], client_api: 'messages' }))
-      ).toMatchObject({
+      expect(routeOf(standard({ api_kinds: ['messages', 'chat_completions'] }))).toMatchObject({
         requestFormat: 'standard',
         apiKinds: ['messages', 'chat_completions'],
-        clientApiKind: 'messages',
       });
+    });
+
+    it('sends Gemini generateContent to the base URL with the upstream model id', () => {
+      const definition = standard({
+        api_kinds: ['generate_content', 'chat_completions'],
+        models: [
+          { id: 'a', internal_id: 'gemini-2.5-flash', ...SIZE },
+          {
+            id: 'b',
+            internal_id: 'publishers/google/models/gemini-2.5-pro',
+            ...SIZE,
+          },
+        ],
+      });
+
+      expect(routeOf(definition, 0)).toMatchObject({
+        baseUrl: 'https://llm.acme.example/v1',
+        requestFormat: 'standard',
+        apiKinds: ['generate_content', 'chat_completions'],
+        generateContent: {
+          baseUrl: 'https://llm.acme.example/v1',
+          model: 'gemini-2.5-flash',
+        },
+      });
+      expect(routeOf(definition, 1).generateContent).toEqual({
+        baseUrl: 'https://llm.acme.example/v1',
+        model: 'publishers/google/models/gemini-2.5-pro',
+      });
+      expect(getByokPrivateModelBaseUrls(definition)).toEqual(['https://llm.acme.example/v1']);
+    });
+
+    it.each([
+      [['chat_completions']],
+      [['chat_completions', 'responses']],
+      [['messages', 'chat_completions']],
+    ] as const)('does not serve generateContent over %j', api_kinds => {
+      const route = routeOf(standard({ api_kinds: [...api_kinds] }));
+
+      expect(route.apiKinds).not.toContain('generate_content');
+      expect(route.generateContent).toBeNull();
     });
 
     it('sends a provider that turns the API path off to its full request URL', () => {
@@ -168,13 +203,23 @@ describe('getByokPrivateModelRoute', () => {
 
         expect(route).toMatchObject({ renameMaxTokens: true, dropsReasoning: true });
       });
+
+      it('uses the effective reasoning format to decide whether to drop reasoning', () => {
+        const model = { id: 'plain', internal_id: 'mistral-small-latest', ...SIZE };
+        expect(
+          routeOf(standard({ models: [{ ...model, reasoning_format: 'mistral-thinking' }] }))
+        ).toMatchObject({ responseTransforms: 'reasoning-content', dropsReasoning: true });
+        expect(
+          routeOf({ ...definition, models: [{ ...model, reasoning_format: 'reasoning-details' }] })
+        ).toMatchObject({ responseTransforms: null, dropsReasoning: false });
+      });
     });
   });
 
   describe('Amazon Bedrock', () => {
     it.each([
       {
-        endpoint: 'runtime-anthropic',
+        endpoint: 'runtime-messages',
         id: 'global.anthropic.claude-sonnet-4-6',
         baseUrl: 'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1',
         api: 'messages',
@@ -188,21 +233,21 @@ describe('getByokPrivateModelRoute', () => {
         responseTransforms: 'reasoning',
       },
       {
-        endpoint: 'mantle-openai',
+        endpoint: 'mantle-responses',
         id: 'openai.gpt-5.5',
         baseUrl: 'https://bedrock-mantle.eu-west-1.api.aws/openai/v1',
         api: 'responses',
         responseTransforms: null,
       },
       {
-        endpoint: 'runtime-openai',
+        endpoint: 'runtime-chat',
         id: 'global.zai.glm-5.3',
         baseUrl: 'https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1',
         api: 'chat_completions',
         responseTransforms: 'reasoning',
       },
       {
-        endpoint: 'runtime-openai',
+        endpoint: 'runtime-chat',
         id: 'global.moonshotai.kimi-k3',
         baseUrl: 'https://bedrock-runtime.eu-west-1.amazonaws.com/openai/v1',
         api: 'chat_completions',
@@ -222,7 +267,6 @@ describe('getByokPrivateModelRoute', () => {
         baseUrl,
         requestFormat: 'standard',
         apiKinds: [api],
-        clientApiKind: api,
         upstreamModelId: id,
         responseTransforms,
         sendPromptCacheKey: false,
@@ -236,7 +280,7 @@ describe('getByokPrivateModelRoute', () => {
         {
           id: 'b',
           internal_id: 'global.anthropic.claude-sonnet-4-6',
-          endpoint: 'runtime-anthropic',
+          endpoint: 'runtime-messages',
           ...SIZE,
         },
       ]);
@@ -256,77 +300,76 @@ describe('getByokPrivateModelRoute', () => {
 
     it.each([
       {
-        family: 'gemini',
+        endpoint: 'openapi-chat-and-generate-content',
         internalId: 'gemini-3.5-flash',
         baseUrl: OPENAPI,
         requestFormat: 'standard',
-        api: 'chat_completions',
+        apiKinds: ['chat_completions', 'generate_content'],
         upstreamModelId: 'google/gemini-3.5-flash',
         responseTransforms: 'gemini-thought',
       },
       {
-        family: 'gemini',
+        endpoint: 'openapi-chat-and-generate-content',
         internalId: 'google/gemini-3.5-flash',
         baseUrl: OPENAPI,
         requestFormat: 'standard',
-        api: 'chat_completions',
+        apiKinds: ['chat_completions', 'generate_content'],
         upstreamModelId: 'google/gemini-3.5-flash',
         responseTransforms: 'gemini-thought',
       },
       {
-        family: 'other',
+        endpoint: 'openapi-chat',
         internalId: 'zai-org/glm-5.2-maas',
         baseUrl: OPENAPI,
         requestFormat: 'standard',
-        api: 'chat_completions',
+        apiKinds: ['chat_completions'],
         upstreamModelId: 'zai-org/glm-5.2-maas',
         responseTransforms: 'reasoning-content',
       },
       {
-        family: 'other-responses',
+        endpoint: 'openapi-responses',
         internalId: 'xai/grok-4',
         baseUrl: OPENAPI,
         requestFormat: 'standard',
-        api: 'responses',
+        apiKinds: ['responses'],
         upstreamModelId: 'xai/grok-4',
         responseTransforms: null,
       },
       {
-        family: 'claude',
+        endpoint: 'raw-predict-messages',
         internalId: 'claude-sonnet-5-5@default',
         baseUrl: LOCATION,
         requestFormat: 'vertex-anthropic',
-        api: 'messages',
+        apiKinds: ['messages'],
         upstreamModelId: 'claude-sonnet-5-5@default',
         responseTransforms: null,
       },
       {
-        family: 'mistral',
+        endpoint: 'raw-predict-chat',
         internalId: 'mistral-medium-3',
         baseUrl: LOCATION,
         requestFormat: 'vertex-mistral',
-        api: 'chat_completions',
+        apiKinds: ['chat_completions'],
         upstreamModelId: 'mistral-medium-3',
         responseTransforms: null,
       },
     ] as const)(
-      'serves a $family model $internalId',
+      'serves $internalId on $endpoint',
       ({
-        family,
+        endpoint,
         internalId,
         baseUrl,
         requestFormat,
-        api,
+        apiKinds,
         upstreamModelId,
         responseTransforms,
       }) => {
-        const definition = vertex([{ id: 'm', internal_id: internalId, family, ...SIZE }]);
+        const definition = vertex([{ id: 'm', internal_id: internalId, endpoint, ...SIZE }]);
 
         expect(routeOf(definition)).toMatchObject({
           baseUrl,
           requestFormat,
-          apiKinds: family === 'gemini' ? [api, 'generate_content'] : [api],
-          clientApiKind: api,
+          apiKinds,
           upstreamModelId,
           responseTransforms,
           sendPromptCacheKey: false,
@@ -339,23 +382,29 @@ describe('getByokPrivateModelRoute', () => {
       ['gemini-3.5-flash', 'publishers/google/models/gemini-3.5-flash'],
       ['google/gemini-3.5-flash', 'publishers/google/models/gemini-3.5-flash'],
     ])('sends Gemini %s to generateContent at the location root', (internalId, model) => {
-      const definition = vertex([{ id: 'm', internal_id: internalId, family: 'gemini', ...SIZE }]);
+      const definition = vertex([
+        {
+          id: 'm',
+          internal_id: internalId,
+          endpoint: 'openapi-chat-and-generate-content',
+          ...SIZE,
+        },
+      ]);
 
       expect(routeOf(definition)).toMatchObject({
         apiKinds: ['chat_completions', 'generate_content'],
-        clientApiKind: 'chat_completions',
         generateContent: { baseUrl: LOCATION, model },
       });
       expect(getByokPrivateModelBaseUrls(definition)).toEqual([OPENAPI, LOCATION]);
     });
 
     it.each([
-      ['claude', 'claude-sonnet-5-5@default'],
-      ['mistral', 'mistral-medium-3'],
-      ['other', 'zai-org/glm-5.2-maas'],
-      ['other-responses', 'xai/grok-4'],
-    ] as const)('does not serve %s models over generateContent', (family, internalId) => {
-      const definition = vertex([{ id: 'm', internal_id: internalId, family, ...SIZE }]);
+      ['raw-predict-messages', 'claude-sonnet-5-5@default'],
+      ['raw-predict-chat', 'mistral-medium-3'],
+      ['openapi-chat', 'zai-org/glm-5.2-maas'],
+      ['openapi-responses', 'xai/grok-4'],
+    ] as const)('does not serve %s models over generateContent', (endpoint, internalId) => {
+      const definition = vertex([{ id: 'm', internal_id: internalId, endpoint, ...SIZE }]);
 
       expect(routeOf(definition).apiKinds).not.toContain('generate_content');
       expect(routeOf(definition).generateContent).toBeNull();
@@ -363,8 +412,18 @@ describe('getByokPrivateModelRoute', () => {
 
     it('serves Claude and Gemini from one provider on different URLs', () => {
       const definition = vertex([
-        { id: 'claude', internal_id: 'claude-sonnet-5-5@default', family: 'claude', ...SIZE },
-        { id: 'gemini', internal_id: 'gemini-3.5-flash', family: 'gemini', ...SIZE },
+        {
+          id: 'claude',
+          internal_id: 'claude-sonnet-5-5@default',
+          endpoint: 'raw-predict-messages',
+          ...SIZE,
+        },
+        {
+          id: 'gemini',
+          internal_id: 'gemini-3.5-flash',
+          endpoint: 'openapi-chat-and-generate-content',
+          ...SIZE,
+        },
       ]);
 
       expect(routeOf(definition, 0).baseUrl).toBe(LOCATION);
@@ -393,7 +452,7 @@ describe('getByokPrivateModelRoute', () => {
 
     it("takes the provider's options for a model without its own", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
@@ -401,7 +460,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'provider' },
+        extraHeaders: { 'openai-project': 'provider' },
         extraBody: { temperature: 0.2 },
         removeFromBody: ['stream_options'],
         reasoningEffortMap: { xhigh: 'high' },
@@ -410,13 +469,13 @@ describe('getByokPrivateModelRoute', () => {
 
     it("replaces the provider's options with the model's", () => {
       const definition = standard({
-        extra_headers: { 'x-title': 'provider' },
+        extra_headers: { 'openai-project': 'provider' },
         extra_body: { temperature: 0.2 },
         remove_from_body: ['stream_options'],
         reasoning_effort_map: { xhigh: 'high' },
         models: [
           model({
-            extra_headers: { 'x-title': 'model' },
+            extra_headers: { 'openai-project': 'model' },
             extra_body: { top_p: 0.5 },
             remove_from_body: ['usage'],
             reasoning_effort_map: { xhigh: 'medium' },
@@ -425,7 +484,7 @@ describe('getByokPrivateModelRoute', () => {
       });
 
       expect(routeOf(definition)).toMatchObject({
-        extraHeaders: { 'x-title': 'model' },
+        extraHeaders: { 'openai-project': 'model' },
         extraBody: { top_p: 0.5 },
         removeFromBody: ['usage'],
         reasoningEffortMap: { xhigh: 'medium' },
@@ -444,7 +503,10 @@ describe('getByokPrivateModelRoute', () => {
       ).toEqual(extra_body);
       expect(
         routeOf(
-          vertex([{ id: 'm', internal_id: 'claude-x', family: 'claude', ...SIZE }], { extra_body })
+          vertex(
+            [{ id: 'm', internal_id: 'claude-x', endpoint: 'raw-predict-messages', ...SIZE }],
+            { extra_body }
+          )
         ).extraBody
       ).toEqual(extra_body);
     });
@@ -468,7 +530,7 @@ describe('getByokPrivateProviderBaseUrls', () => {
   it('lists every Bedrock endpoint of the region, whichever the models use', () => {
     expect(
       getByokPrivateProviderBaseUrls(
-        bedrock([{ id: 'c', internal_id: 'x', endpoint: 'runtime-anthropic', ...SIZE }])
+        bedrock([{ id: 'c', internal_id: 'x', endpoint: 'runtime-messages', ...SIZE }])
       )
     ).toEqual([
       'https://bedrock-mantle.eu-west-1.api.aws/v1',
@@ -481,7 +543,7 @@ describe('getByokPrivateProviderBaseUrls', () => {
   it('lists the Vertex AI location root and its OpenAI-compatible endpoint', () => {
     expect(
       getByokPrivateProviderBaseUrls(
-        vertex([{ id: 'a', internal_id: 'claude-x', family: 'claude', ...SIZE }])
+        vertex([{ id: 'a', internal_id: 'claude-x', endpoint: 'raw-predict-messages', ...SIZE }])
       )
     ).toEqual([
       'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1',
@@ -512,7 +574,6 @@ describe('getByokPrivateProviderModelsUrl', () => {
       standard({
         base_url: 'https://llm.acme.example/anthropic',
         api_kinds: ['messages'],
-        client_api: 'messages',
         credentials_type: 'x-api-key',
       }),
       'https://llm.acme.example/anthropic/models',
@@ -528,7 +589,14 @@ describe('getByokPrivateProviderModelsUrl', () => {
   it.each([
     [
       'a Vertex AI provider',
-      vertex([{ id: 'a', internal_id: 'gemini-3', family: 'gemini', ...SIZE }]),
+      vertex([
+        {
+          id: 'a',
+          internal_id: 'gemini-3',
+          endpoint: 'openapi-chat-and-generate-content',
+          ...SIZE,
+        },
+      ]),
     ],
     [
       'a standard provider with a full request URL',

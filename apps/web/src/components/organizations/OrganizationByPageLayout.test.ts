@@ -117,48 +117,61 @@ describe('OrganizationByPageLayout', () => {
         surface: 'server-component',
       });
       expect(mockSupportAuth).not.toHaveBeenCalled();
-      expect(render).toHaveBeenCalledWith({ role, organization, isGlobalAdmin: false });
+      expect(render).toHaveBeenCalledWith({
+        role,
+        organization,
+        isGlobalAdmin: false,
+        isSupport: false,
+      });
       expect(html).toContain(`data-role="${role}"`);
       expect(html).toContain(`${role}:false`);
       expect(html).not.toContain('Support read access');
     }
   );
 
-  it.each([true, false])('keeps support read access scoped when flag is %s', async enabled => {
-    mockSupportEnabled.mockReturnValue(enabled);
-    const access = {
-      kind: 'support' as const,
-      grantId: 'grant-12345678',
-      organizationId: 'org-1',
-      actionClass: 'support_read' as const,
-      expiresAt: '2030-01-01T00:00:00.000Z',
-      supportActionId: 'action-1',
-      inventoryId: null,
-      inheritedFromOrganizationId: null,
-      inheritedFromOrganizationName: null,
-    };
-    mockSupportAuth.mockResolvedValue({
-      success: true,
-      data: { user: { role: 'member', is_admin: true }, organization, access },
-    } as Awaited<ReturnType<typeof getAuthorizedOrgContextOrSupport>>);
-    const render = jest.fn(({ role, isGlobalAdmin }: PageRenderProps) =>
-      React.createElement('div', null, `${role}:${isGlobalAdmin}`)
-    );
+  it.each(['/organizations/[id]', '/organizations/[id]/usage-details'] as const)(
+    'keeps support read access scoped to %s',
+    async supportRead => {
+      mockSupportEnabled.mockReturnValue(true);
+      const access = {
+        kind: 'support' as const,
+        grantId: 'grant-12345678',
+        organizationId: 'org-1',
+        actionClass: 'support_read' as const,
+        expiresAt: '2030-01-01T00:00:00.000Z',
+        supportActionId: 'action-1',
+        inventoryId: null,
+        inheritedFromOrganizationId: null,
+        inheritedFromOrganizationName: null,
+      };
+      mockSupportAuth.mockResolvedValue({
+        success: true,
+        data: { user: { role: 'member', is_admin: true }, organization, access },
+      } as Awaited<ReturnType<typeof getAuthorizedOrgContextOrSupport>>);
+      const render = jest.fn(({ role, isGlobalAdmin }: PageRenderProps) =>
+        React.createElement('div', null, `${role}:${isGlobalAdmin}`)
+      );
 
-    const html = renderToStaticMarkup(
-      await OrganizationByPageLayout({ params, render, supportRead: true })
-    );
+      const html = renderToStaticMarkup(
+        await OrganizationByPageLayout({ params, render, supportRead })
+      );
 
-    expect(mockSupportAuth).toHaveBeenCalledWith('org-1', '/organizations/[id]', undefined, {
-      surface: 'server-component',
-    });
-    expect(mockAuth).not.toHaveBeenCalled();
-    expect(render).toHaveBeenCalledWith({ role: 'member', organization, isGlobalAdmin: false });
-    expect(html).toContain('data-role="member"');
-    expect(html).toContain('member:false');
-    expect(html).toContain('Support read access');
-    expect(html).not.toContain('data-role="owner"');
-  });
+      expect(mockSupportAuth).toHaveBeenCalledWith('org-1', supportRead, undefined, {
+        surface: 'server-component',
+      });
+      expect(mockAuth).not.toHaveBeenCalled();
+      expect(render).toHaveBeenCalledWith({
+        role: 'member',
+        organization,
+        isGlobalAdmin: false,
+        isSupport: true,
+      });
+      expect(html.includes('data-role="member"')).toBe(supportRead === '/organizations/[id]');
+      expect(html).toContain('member:false');
+      expect(html).toContain('Support read access');
+      expect(html).not.toContain('data-role="owner"');
+    }
+  );
 
   it('forwards a guarded legacy staff owner grant from the authorization result', async () => {
     mockSupportEnabled.mockReturnValue(false);
@@ -176,7 +189,12 @@ describe('OrganizationByPageLayout', () => {
 
     const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
 
-    expect(render).toHaveBeenCalledWith({ role: 'owner', organization, isGlobalAdmin: true });
+    expect(render).toHaveBeenCalledWith({
+      role: 'owner',
+      organization,
+      isGlobalAdmin: true,
+      isSupport: false,
+    });
     expect(html).toContain('data-role="owner"');
     expect(html).toContain('owner:true');
     expect(html).not.toContain('Support read access');
@@ -198,7 +216,12 @@ describe('OrganizationByPageLayout', () => {
 
     const html = renderToStaticMarkup(await OrganizationByPageLayout({ params, render }));
 
-    expect(render).toHaveBeenCalledWith({ role: 'member', organization, isGlobalAdmin: true });
+    expect(render).toHaveBeenCalledWith({
+      role: 'member',
+      organization,
+      isGlobalAdmin: true,
+      isSupport: false,
+    });
     expect(html).toContain('data-role="member"');
     expect(html).not.toContain('data-role="owner"');
   });
@@ -236,7 +259,7 @@ describe('OrganizationByPageLayout', () => {
       const render = jest.fn(() => React.createElement('div', null, 'organization content'));
 
       const html = renderToStaticMarkup(
-        await OrganizationByPageLayout({ params, render, supportRead: true })
+        await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 
       expect(mockRedirectFn).not.toHaveBeenCalled();
@@ -277,7 +300,7 @@ describe('OrganizationByPageLayout', () => {
       );
 
       const html = renderToStaticMarkup(
-        await OrganizationByPageLayout({ params, render, supportRead: true })
+        await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 
       expect(mockRedirectFn).not.toHaveBeenCalled();
@@ -297,10 +320,15 @@ describe('OrganizationByPageLayout', () => {
       );
 
       const html = renderToStaticMarkup(
-        await OrganizationByPageLayout({ params, render, supportRead: true })
+        await OrganizationByPageLayout({
+          params,
+          render,
+          supportRead: '/organizations/[id]/usage-details',
+        })
       );
 
       expect(html).toContain('expired');
+      expect(html).toContain('href="/organizations/org-1"');
       expect(html).toContain('Request access');
     });
 
@@ -311,7 +339,7 @@ describe('OrganizationByPageLayout', () => {
       );
 
       const html = renderToStaticMarkup(
-        await OrganizationByPageLayout({ params, render, supportRead: true })
+        await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 
       expect(html).toContain('was revoked');
@@ -340,7 +368,7 @@ describe('OrganizationByPageLayout', () => {
       );
 
       const html = renderToStaticMarkup(
-        await OrganizationByPageLayout({ params, render, supportRead: true })
+        await OrganizationByPageLayout({ params, render, supportRead: '/organizations/[id]' })
       );
 
       expect(html).toContain('Refresh the page to try again');

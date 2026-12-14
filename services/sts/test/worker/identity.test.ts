@@ -1,4 +1,5 @@
 import {
+  base64url,
   exportJWK,
   generateKeyPair,
   SignJWT,
@@ -236,6 +237,31 @@ describe('Google service-account identity', () => {
     ]);
   });
 
+  it('answers unavailable, never verified, for an oversized JWKS body', async () => {
+    const { fetcher, verify, sign, provider } = await googleFixture();
+    fetcher.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ keys: provider.jwks.keys, pad: 'x'.repeat(300 * 1024) }), {
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+    expect(await verify(await sign())).toMatchObject({ status: 'unavailable' });
+  });
+
+  it('refuses a wrong-algorithm token without any provider fetch', async () => {
+    const { fetcher, verify, sign } = await googleFixture();
+    const token = await sign();
+    const [, payload, signature] = token.split('.');
+    const header = base64url.encode(
+      new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+    );
+    expect(await verify(`${header}.${payload}.${signature}`)).toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['a wrong audience', { aud: 'https://uts.test' }],
     ['a singleton audience array', { aud: [STS_ISSUER] }],
@@ -384,7 +410,7 @@ describe('Google service-account identity', () => {
 
   it('does not fetch Google keys when no policy trusts Google', async () => {
     const { fetcher, verify, sign } = await googleFixture('production', '');
-    expect(await verify(await sign())).toEqual({ status: 'denied', reason: 'unknown_workload' });
+    expect(await verify(await sign())).toEqual({ status: 'denied', reason: 'identity_rejected' });
     expect(fetcher).not.toHaveBeenCalled();
   });
 
@@ -1020,5 +1046,33 @@ describe('key set caching', () => {
     await verify(token);
     expect(local.calls.get(`${FLY_ISSUER}/.well-known/openid-configuration`)).toBe(1);
     expect(local.calls.get(`${FLY_ISSUER}/.well-known/jwks`)).toBe(1);
+  });
+
+  it('rejects non-HTTPS or cross-origin jwks_uri, deduplicates cold discovery, and negatively caches failures', async () => {
+    const { provider } = await fixture('production');
+    const token = await signToken(provider(FLY_ISSUER), FLY_CLAIMS);
+    let discoveryCalls = 0;
+    const crossOriginVerifier = new IdentityVerifier({
+      environment: 'production',
+      audience: STS_ISSUER,
+      policies: policies.all(),
+      fetch: async url => {
+        const href = typeof url === 'string' ? url : url instanceof URL ? url.href : url.url;
+        if (href.endsWith('/.well-known/openid-configuration')) {
+          discoveryCalls += 1;
+          return Response.json({
+            issuer: FLY_ISSUER,
+            jwks_uri: 'https://evil.example/jwks.json',
+          });
+        }
+        throw new Error(`unexpected fetch ${href}`);
+      },
+    });
+    const res1 = await crossOriginVerifier.verify(token);
+    const res2 = await crossOriginVerifier.verify(token);
+    expect(res1).toMatchObject({ status: 'unavailable' });
+    expect(res2).toMatchObject({ status: 'unavailable' });
+    // Negative cache avoids re-fetching discovery within 30s of failure.
+    expect(discoveryCalls).toBe(1);
   });
 });

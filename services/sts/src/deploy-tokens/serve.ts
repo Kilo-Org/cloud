@@ -4,15 +4,19 @@ import {
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
 } from '@kilocode/sts-contracts';
-import type { CiCredentialOperation, DeployTokenDenialReason } from '../audit/denials';
+import {
+  recordDenial,
+  type CiCredentialOperation,
+  type DeployTokenDenialReason,
+} from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, githubAuditCaller, recordCiDenial, revokeThroughObject } from '../ci-serve';
+import { callCiObject, githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
-import type { PolicyIndex } from '../policy/load';
+import { policyIdentityDigest, type PolicyIndex } from '../policy/load';
 import { cloudflareDeployGrant } from '../policy/schema';
 
 const UNAVAILABLE = {
@@ -30,7 +34,7 @@ export function recordDeployTokenDenial(
   operation: CiCredentialOperation,
   tokenId?: string
 ): void {
-  recordCiDenial(env, config, waitUntil, {
+  recordDenial(env, config, waitUntil, {
     kind: 'deploy_token',
     channel: 'http',
     reason,
@@ -43,11 +47,10 @@ export function recordDeployTokenDenial(
 
 /**
  * A Cloudflare deploy token for a verified GitHub job (design 4.4, 4.5, 6.1 job 3): the policy must
- * list a `cloudflare-deploy` grant (default deny; the loader admits one only on a GitHub policy
- * bound to a protected environment, and a production one only on `refs/heads/main`). Then one
- * deploy-token object hop, bounded by `DEPLOY_TOKEN_OBJECT_DEADLINE_MS` and never retried (a
- * creation has a side effect at Cloudflare), which enforces the workload's limits, mints the
- * token and commits its audit row.
+ * list a `cloudflare-deploy` grant. The loader checks the environment name and production ref,
+ * not GitHub's environment protection settings. The deploy-token object enforces the workload's
+ * limits, mints the token and commits its audit row. The hop is bounded by
+ * `DEPLOY_TOKEN_OBJECT_DEADLINE_MS` and never retried because token creation has a side effect.
  */
 export async function serveDeployToken(
   env: Env,
@@ -66,7 +69,7 @@ export async function serveDeployToken(
   }
   const policy = input.policies.get(config.environment, caller.workload);
   const grant = policy === null ? undefined : cloudflareDeployGrant(policy);
-  if (grant === undefined) {
+  if (policy === null || grant === undefined) {
     const reason = policy === null ? 'unknown_workload' : 'grant_not_allowed';
     recordDeployTokenDenial(env, config, caller, waitUntil, reason, 'create');
     return { status: 'denied', reason };
@@ -77,10 +80,12 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
+  const { script } = parsed.data;
   if (
     grant.scriptTags !== undefined &&
-    grant.allowAllScripts !== true &&
-    parsed.data.script === undefined
+    (script === undefined
+      ? grant.allowAllScripts !== true
+      : !Object.hasOwn(grant.scriptTags, script))
   ) {
     recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
     return { status: 'denied', reason: 'script_not_allowed' };
@@ -89,6 +94,8 @@ export async function serveDeployToken(
   // An older deploy-token object must reject the new opt-in field rather than mint from its
   // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
+  // Rollout step 2: bind the digest of the exact policy that admitted this caller.
+  const identityDigest = await policyIdentityDigest(policy);
   const result = await callCiObject({
     label: 'deploy-token',
     workload: caller.workload,
@@ -97,8 +104,9 @@ export async function serveDeployToken(
         environment: config.environment,
         caller: auditCaller,
         grant,
-        ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
+        ...(script === undefined ? {} : { script }),
         requestedAt,
+        policyIdentityDigest: identityDigest,
       }),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,
   });

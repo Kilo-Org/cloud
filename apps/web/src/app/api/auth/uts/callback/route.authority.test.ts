@@ -212,6 +212,9 @@ test('a publication rollback restores the consumed claim so reloading finishes t
 
   const failed = await callback();
   expect(failed.status).toBe(503);
+  const failedHtml = await failed.text();
+  expect(failedHtml).toContain('Start sign-in again');
+  expect(failedHtml).toContain('href="/users/sign_in"');
   expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
   expect(releaseBrowserAuthority).toHaveBeenCalledTimes(1);
 
@@ -249,6 +252,9 @@ test('a failed claim restore keeps the reservation instead of destroying both', 
 
   const failed = await callback();
   expect(failed.status).toBe(503);
+  const failedHtml = await failed.text();
+  expect(failedHtml).toContain('Start sign-in again');
+  expect(failedHtml).toContain('href="/users/sign_in"');
   expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
   // The proof never came back, so the reservation must stay: releasing it would destroy the only
   // remaining record of the operation.
@@ -346,6 +352,25 @@ test.each(['signed_in', 'failed'] as const)('issuer %s audit carries outcome onl
           failureReason: 'account_blocked',
           userId,
         }
+  );
+});
+
+test('a failed callback audit records the platform-observed source address', async () => {
+  jest.mocked(completeBrowserSignIn).mockResolvedValueOnce({
+    kind: 'failed',
+    reason: 'account_refused',
+    code: 'account_blocked',
+    setCookies: [],
+  });
+  await GET(
+    new NextRequest(
+      `https://app.example.test/api/auth/uts/callback?${new URLSearchParams({ code, state })}`,
+      { headers: { 'x-vercel-forwarded-for': '198.51.100.7' } }
+    )
+  );
+  expect(recordAuthEvent).toHaveBeenCalledWith(
+    { route: '/api/auth/uts/callback', ip: '198.51.100.7' },
+    expect.objectContaining({ outcome: 'failure', failureReason: 'account_blocked' })
   );
 });
 

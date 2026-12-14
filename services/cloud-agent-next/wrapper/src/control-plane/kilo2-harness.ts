@@ -35,7 +35,19 @@ const AGENT_CATALOG_READY_DELAY_MS = 250;
  */
 const AGENT_CATALOG_READ_TIMEOUT_MS = 3_000;
 const agentCatalogSchema = z.array(z.object({ id: z.string() }));
-const modelCatalogSchema = z.array(z.object({ id: z.string(), providerID: z.string() }));
+const modelCatalogSchema = z.array(
+  z.object({
+    id: z.string(),
+    providerID: z.string(),
+    // Kilo v2's Model.Info lists the variants the model resolves. A malformed list is
+    // unknown, not empty, so it keeps the requested variant instead of breaking the turn.
+    variants: z
+      .array(z.object({ id: z.string() }))
+      .nullish()
+      .catch(null),
+  })
+);
+type ModelCatalogEntry = z.infer<typeof modelCatalogSchema>[number];
 const mcpServerSchema = z.object({
   name: z.string(),
   status: z.object({ status: z.string() }),
@@ -63,8 +75,12 @@ export function createKilo2Harness(options: {
   const wakeupEntry = (sessionId: string) =>
     `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/cloud-wakeup`;
   // A harness lives for one runtime. After a location's catalog matched or its
-  // retries ran out, its plugins have started; later turns skip the lookup.
-  const startedModelLocations = new Set<string>();
+  // retries ran out, its plugins have started; later turns reuse the parsed list
+  // to reconcile a stored variant without another read.
+  const modelCatalogs = new Map<string, ModelCatalogEntry[]>();
+  function findCatalogModel(catalog: readonly ModelCatalogEntry[] | undefined, model: string) {
+    return catalog?.find(entry => entry.providerID === 'kilo' && entry.id === model);
+  }
   // The registered agents of a location, read fresh for every selection that
   // depends on them. `architect` is the only accepted mode whose dispatch does.
   async function readRegisteredAgents(
@@ -101,26 +117,45 @@ export function createKilo2Harness(options: {
   }
   // The catalog can be incomplete while location plugins start. Retry the
   // lookup, not the native call, which Kilo accepts before reporting a missing model.
-  async function waitForModel(input: HarnessSession, model: string): Promise<void> {
-    if (startedModelLocations.has(input.directory)) return;
+  async function waitForModel(
+    input: HarnessSession,
+    model: string
+  ): Promise<ModelCatalogEntry | undefined> {
+    const cached = modelCatalogs.get(input.directory);
+    if (cached) return findCatalogModel(cached, model);
     const path = `/api/model?${locationQuery(input.directory)}`;
     for (let attempt = 0; ; attempt++) {
       input.signal?.throwIfAborted();
       const catalog = modelCatalogSchema.parse(await api.data(path, { signal: input.signal }));
+      const entry = findCatalogModel(catalog, model);
       const delay = MODEL_NOT_FOUND_RETRY_DELAYS_MS[attempt];
       // The native call owns the eventual model error and its transcript entry.
-      if (
-        delay === undefined ||
-        catalog.some(entry => entry.providerID === 'kilo' && entry.id === model)
-      ) {
-        startedModelLocations.add(input.directory);
-        return;
+      if (delay === undefined || entry) {
+        modelCatalogs.set(input.directory, catalog);
+        return entry;
       }
       options.log?.(
         `kilo2 model_not_found sessionId=${input.sessionId} attempt=${attempt + 1} retryInMs=${delay}`
       );
       await wait(delay, input.signal);
     }
+  }
+  /**
+   * A stored selection can carry a v1 variant id. Keep a listed variant, map the legacy
+   * `instant` to `none` when the model offers it, and drop `thinking` when the model has no
+   * variant at all. Every other selection stays as it is; the native call owns its own error.
+   */
+  function reconcileVariant(
+    variant: string | undefined,
+    model: ModelCatalogEntry | undefined
+  ): string | undefined {
+    if (!variant || !model) return variant;
+    // Absent variants mean the model lists none; a malformed list leaves the selection alone.
+    if (model.variants === null) return variant;
+    if (model.variants?.some(item => item.id === variant)) return variant;
+    if (variant === 'instant' && model.variants?.some(item => item.id === 'none')) return 'none';
+    if (variant === 'thinking' && (model.variants?.length ?? 0) === 0) return undefined;
+    return variant;
   }
   async function select(
     input: HarnessSession & { agent?: string; model?: string; variant?: string }
@@ -157,18 +192,19 @@ export function createKilo2Harness(options: {
     let resolved = await resolveAgent();
     if (resolved) await selectAgent(resolved);
     if (input.model) {
+      const catalogModel = await waitForModel(input, input.model);
+      const variant = reconcileVariant(input.variant, catalogModel);
       await post(
         `${kilo2SessionPath(input.sessionId)}/model`,
         {
           model: {
             providerID: 'kilo',
             id: input.model,
-            ...(input.variant ? { variant: input.variant } : {}),
+            ...(variant ? { variant } : {}),
           },
         },
         input.signal
       );
-      await waitForModel(input, input.model);
       // The model wait proves the location's plugins have started. A catalog
       // read that ran before it could not see an agent registered late.
       if (resolved?.unconfirmed) {

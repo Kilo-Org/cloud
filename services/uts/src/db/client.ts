@@ -2,7 +2,6 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
-import * as schema from './schema';
 
 /**
  * Identity-store access for the UTS Workers, through Hyperdrive with `pg`, the driver that
@@ -129,10 +128,10 @@ function rethrowDrizzleError(error: unknown): never {
   throw error;
 }
 
-export type UtsDb = Omit<NodePgDatabase<typeof schema>, 'transaction'>;
+export type UtsDb = Omit<NodePgDatabase, 'transaction'>;
 
 export function createUtsDb(client: pg.Client): UtsDb {
-  return drizzle({ client, schema });
+  return drizzle({ client });
 }
 
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a
@@ -142,6 +141,29 @@ const BEGIN_BOUNDED = `BEGIN;
   SET LOCAL lock_timeout = '1s';
   SET LOCAL idle_in_transaction_session_timeout = '10s';
   SET LOCAL transaction_timeout = '10s'`;
+
+export type IdentityStoreTransactionOptions = {
+  isolationLevel?: 'read committed' | 'repeatable read' | 'serializable';
+  accessMode?: 'read only' | 'read write';
+};
+
+function beginBounded(options: IdentityStoreTransactionOptions): string {
+  if (options.isolationLevel === undefined && options.accessMode === undefined) {
+    return BEGIN_BOUNDED;
+  }
+  const isolation =
+    options.isolationLevel === 'repeatable read'
+      ? 'REPEATABLE READ'
+      : options.isolationLevel === 'serializable'
+        ? 'SERIALIZABLE'
+        : 'READ COMMITTED';
+  const access = options.accessMode === 'read only' ? 'READ ONLY' : 'READ WRITE';
+  return `BEGIN TRANSACTION ISOLATION LEVEL ${isolation} ${access};
+  SET LOCAL statement_timeout = '5s';
+  SET LOCAL lock_timeout = '1s';
+  SET LOCAL idle_in_transaction_session_timeout = '10s';
+  SET LOCAL transaction_timeout = '10s'`;
+}
 
 export class IdentityStore {
   readonly #client: pg.Client;
@@ -175,7 +197,10 @@ export class IdentityStore {
   }
 
   /** Run only awaited database work here. Returned refusals commit; throws roll back. */
-  async transaction<Result>(work: (tx: UtsDb) => PromiseLike<Result>): Promise<Result> {
+  async transaction<Result>(
+    work: (tx: UtsDb) => PromiseLike<Result>,
+    options: IdentityStoreTransactionOptions = {}
+  ): Promise<Result> {
     this.#assertAvailable();
     if (this.#activeQueries > 0) {
       throw new Error('Await outstanding identity-store queries before starting a transaction');
@@ -183,7 +208,7 @@ export class IdentityStore {
     this.#inTransaction = true;
     try {
       try {
-        await this.#client.query(BEGIN_BOUNDED);
+        await this.#client.query(beginBounded(options));
       } catch (error) {
         // A failure in the BEGIN batch can leave the backend in an aborted transaction.
         this.#unusable = true;
@@ -249,29 +274,80 @@ export class IdentityStore {
 /** The part of a Worker's `ExecutionContext` this module uses. */
 export type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
 
+/** How long a connect may take: `pg`'s own timeout cannot end a hung Workers socket. */
+const CONNECT_DEADLINE_MS = 5000;
+/**
+ * How long one request's whole operation may run before its client is ended and the caller
+ * gets a retryable refusal: an established socket that never answers is bounded here, not
+ * only by the connect deadline and the server-side statement/transaction timeouts. Expiry
+ * never retries the work: a commit that raced the deadline stays uncertain, as before.
+ */
+export const OPERATION_DEADLINE_MS = 15_000;
+
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the
- * background. `connectionString` is a Hyperdrive binding's `connectionString`. A caller that must
- * not wait on a hung connect passes `connectionTimeoutMillis`; a timed-out connect is retryable.
+ * background. `connectionString` is a Hyperdrive binding's `connectionString`. A connect that does
+ * not finish within `connectDeadlineMillis` (5 s) fails as retryable, whatever the socket does;
+ * a caller that must not wait that long also passes `connectionTimeoutMillis`.
  */
 export async function withIdentityStore<Result>(
   connectionString: string,
   context: WaitUntil,
   work: (store: IdentityStore) => Promise<Result>,
-  options: { connectionTimeoutMillis?: number } = {}
+  options: {
+    connectionTimeoutMillis?: number;
+    connectDeadlineMillis?: number;
+    operationDeadlineMillis?: number;
+  } = {}
 ): Promise<Result> {
-  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...options });
+  const {
+    connectDeadlineMillis = CONNECT_DEADLINE_MS,
+    operationDeadlineMillis = OPERATION_DEADLINE_MS,
+    ...clientOptions
+  } = options;
+  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
   // An idle client can lose its backend between statements (e.g. the transaction timeout).
   // pg rejects the next query; do not emit its unsanitized connection error separately.
   client.on('error', () => undefined);
+  const timedOut = Promise.withResolvers<never>();
+  const deadline = setTimeout(
+    () =>
+      timedOut.reject(
+        new IdentityStoreError('retryable', {
+          sqlState: undefined,
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ETIMEDOUT',
+        })
+      ),
+    connectDeadlineMillis
+  );
   try {
-    await client.connect();
+    await Promise.race([client.connect(), timedOut.promise]);
   } catch (error) {
-    throw toIdentityStoreError(error);
-  }
-  try {
-    return await work(new IdentityStore(client));
+    context.waitUntil(client.end().catch(() => undefined));
+    throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
   } finally {
-    context.waitUntil(client.end());
+    clearTimeout(deadline);
+  }
+  const operationTimedOut = Promise.withResolvers<never>();
+  const operationDeadline = setTimeout(
+    () =>
+      operationTimedOut.reject(
+        new IdentityStoreError('retryable', {
+          sqlState: undefined,
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ETIMEDOUT',
+        })
+      ),
+    operationDeadlineMillis
+  );
+  try {
+    return await Promise.race([work(new IdentityStore(client)), operationTimedOut.promise]);
+  } finally {
+    clearTimeout(operationDeadline);
+    // Ending the client invalidates the hung socket; the request itself already settled.
+    context.waitUntil(client.end().catch(() => undefined));
   }
 }

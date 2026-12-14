@@ -1,142 +1,100 @@
 import { TRPCError } from '@trpc/server';
-import { decodeJwt } from 'jose';
-import {
-  KILO_WEB_CLIENT_ID,
-  UTS_ENDPOINTS,
-  UTS_PASSKEY_STEP_UP_PATH,
-  UtsAccessTokenClaimsSchema,
-  audienceOfScope,
-} from '@kilocode/uts-contracts';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
-  existingBrowserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   browserReservationIsLive,
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import type { StaffBrowserContext } from './staff-credentials';
 
 const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
-/** One `/admin` page path, or an exact `/admin` path with a query or fragment. */
-const ADMIN_RETURN_PATH = /^\/admin(?:\/|\?|#|$)/;
-const MAX_RETURN_PATH_LENGTH = 2048;
-/** The Web session id the issuer page and its verification are bound to (a UUID). */
-const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-
-/**
- * The issuer page that proves a fresh passkey for this browser session, then returns to
- * `returnPath`. A non-admin or ambiguous path falls back to `/admin`, so the generated URL
- * can never carry an open redirect. `sessionId` binds the page and its ceremony to this
- * request's session, so another tab that replaced the issuer cookie cannot complete it.
- */
-export function utsStepUpUrl(returnPath: string, sessionId?: string): string {
-  const adminPath =
-    returnPath.length <= MAX_RETURN_PATH_LENGTH &&
-    ADMIN_RETURN_PATH.test(returnPath) &&
-    !returnPath.includes('//') &&
-    !returnPath.includes('@') &&
-    !returnPath.includes('\\')
-      ? returnPath
-      : '/admin';
-  const query = new URLSearchParams({ return_to: adminPath });
-  if (sessionId !== undefined && SESSION_ID.test(sessionId)) {
-    query.set('session_id', sessionId);
+/** The tRPC code a UTS refusal answers with, from the HTTP status UTS refused it with. */
+export function utsRefusalCode(httpStatus: number) {
+  switch (httpStatus) {
+    case 400:
+      return 'BAD_REQUEST' as const;
+    case 401:
+      return 'UNAUTHORIZED' as const;
+    case 403:
+      return 'FORBIDDEN' as const;
+    case 404:
+      return 'NOT_FOUND' as const;
+    default:
+      return 'CONFLICT' as const;
   }
-  return `${UTS_ENDPOINTS.production.issuer}${UTS_PASSKEY_STEP_UP_PATH}?${query.toString()}`;
 }
-
-/** The browser session this request authenticated with, as the staff routes read it. */
-export type OperatorBrowserContext = {
-  user: { id: string };
-  headersList?: Headers;
-  webSessionId?: string;
-  webSessionPepper?: string | null;
-};
 
 function staleBrowserSession(): TRPCError {
   return new TRPCError({ code: 'UNAUTHORIZED', message: 'Browser session is no longer current' });
 }
 
-function accessTokenClaims(token: string) {
-  try {
-    // UTS returned this over its pinned transport; the checks below are shape and binding.
-    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * The approving operator's own token for one staff scope, minted only from the browser session
- * this request authenticated with: the scoped authority cookie must name this admin, its pepper
- * binding must still be current, and the minted token must name the very session
- * (`webSessionId`) and account the admin guard stepped up. Any mismatch is a stale browser
- * session, never a fallback to another credential.
- */
+/** Mints one issuer-gated staff scope from the browser session the admin guard admitted. */
 export async function mintOperatorBrowserToken(
-  ctx: OperatorBrowserContext,
+  ctx: StaffBrowserContext,
   params: { scope: string; unavailable: () => TRPCError }
 ): Promise<string> {
   const setup = existingBrowserSessionSetup();
   // The STS grant and the staff token both exist only for the production issuer.
   if (setup === null || setup.environment !== 'production') throw params.unavailable();
+  const session = ctx.utsBrowserSession;
   if (
+    ctx.webSessionId === undefined ||
     !ctx.headersList ||
     ctx.headersList.has('authorization') ||
-    ctx.webSessionId === undefined ||
-    ctx.webSessionPepper === undefined
+    !session ||
+    session.generation === null ||
+    session.reservationLive
   ) {
     throw staleBrowserSession();
   }
-  const selected = await readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER);
+
+  // A sign-out can reserve the authority after the request authenticates.
+  const selected = await readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER).catch(
+    () => {
+      throw params.unavailable();
+    }
+  );
   if (selected.kind === 'unavailable') throw params.unavailable();
   if (
     selected.kind !== 'current' ||
     selected.authority.family !== 'uts' ||
+    selected.authority.user_id !== ctx.user.id ||
+    selected.authority.generation !== session.generation ||
     browserReservationIsLive(selected.authority) ||
-    selected.authority.user_id !== ctx.user.id
+    decodeBrowserSessionCookie(selected.credential)?.handle !== session.handle ||
+    session.expiresAt <= Math.floor(Date.now() / 1000)
   ) {
     throw staleBrowserSession();
   }
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, ctx.webSessionPepper)) {
-    throw staleBrowserSession();
-  }
-  const mint = await setup.client.mintAccountToken(credential.handle, { scope: params.scope });
+
+  const mint = await mintFromRequestSession({
+    session,
+    userId: ctx.user.id,
+    webSessionId: ctx.webSessionId,
+    target: { scope: params.scope },
+    setup,
+    requireSessionDeadline: true,
+  });
+  if (mint.kind === 'issued') return mint.token;
   if (mint.kind === 'invalid_session') throw staleBrowserSession();
   if (mint.kind === 'retryable') throw params.unavailable();
-  if (mint.kind === 'failed' && mint.error === 'insufficient_user_authentication') {
-    // The session is live but its passkey proof is stale or absent (an SSO sign-in). The
-    // operator continues on the issuer's step-up page and retries this action.
+  if (mint.error === 'insufficient_user_authentication') {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
   }
-  if (mint.kind !== 'ok') {
-    if (mint.httpStatus === 403) {
-      throw new TRPCError({
-        code: 'FORBIDDEN',
-        message: `UTS refused the ${params.scope} scope for this browser session.`,
-      });
-    }
-    throw params.unavailable();
+  if (mint.reason === 'denied') {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: `UTS refused the ${params.scope} scope for this browser session.`,
+    });
   }
-  const claims = accessTokenClaims(mint.value);
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== audienceOfScope(params.scope) ||
-    claims.scope !== params.scope ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined
-  ) {
+  if (mint.rejectedClaim === 'sid' || mint.rejectedClaim === 'sub') throw staleBrowserSession();
+  if (mint.rejectedClaim !== undefined) {
     throw new TRPCError({ code: 'BAD_GATEWAY', message: 'Invalid UTS staff token' });
   }
-  if (claims.sid !== ctx.webSessionId || claims.sub !== ctx.user.id) {
-    throw staleBrowserSession();
-  }
-  return mint.value;
+  throw params.unavailable();
 }

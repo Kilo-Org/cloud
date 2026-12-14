@@ -343,16 +343,16 @@ describe('prompt info extraction', () => {
   test('returns an empty prompt without a system instruction', () => {
     expect(extractGenerateContentSystemPromptText({ model: 'gemini-4-argon' })).toBe('');
     expect(extractGenerateContentPromptInfo({ model: 'gemini-4-argon' })).toMatchObject({
-      system_prompt_length: 0,
+      system_prompt_kind: null,
     });
   });
 
-  test('measures the system prompt length', () => {
+  test('classifies the system instruction', () => {
     expect(
       extractGenerateContentPromptInfo({
         model: 'gemini-4-argon',
-        systemInstruction: { parts: [{ text: 'abc' }] },
-      }).system_prompt_length
-    ).toBe(3);
+        systemInstruction: { parts: [{ text: 'You are Kilo Code.' }] },
+      })
+    ).toEqual({ system_prompt_kind: 'kilo' });
   });
 });

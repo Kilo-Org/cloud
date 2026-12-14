@@ -190,7 +190,11 @@ describe('claim_code_attestation', () => {
   it('lets one request verify a code at a time, and takes over a claim older than 15 seconds', async () => {
     const fixture = await mobileCode();
     const first = await claimAs(fixture, { type: 'play_integrity', keyId: null });
-    expect(first.result).toEqual({ outcome: 'claimed', storedKey: null });
+    expect(first.result).toEqual({
+      outcome: 'claimed',
+      accountId: fixture.accountId,
+      storedKey: null,
+    });
     expect(await claim(fixture, { type: 'play_integrity', keyId: null })).toEqual({
       outcome: 'busy',
     });
@@ -201,7 +205,11 @@ describe('claim_code_attestation', () => {
       [fixture.codeHash]
     );
     const second = await claimAs(fixture, { type: 'play_integrity', keyId: null });
-    expect(second.result).toEqual({ outcome: 'claimed', storedKey: null });
+    expect(second.result).toEqual({
+      outcome: 'claimed',
+      accountId: fixture.accountId,
+      storedKey: null,
+    });
     // The first verification ends late: its result changes nothing.
     expect(
       await attestations.settle({
@@ -326,6 +334,7 @@ describe('settle_code_attestation', () => {
     const retried = await claimAs(again, { type: 'app_attest_assertion', keyId });
     expect(retried.result).toEqual({
       outcome: 'claimed',
+      accountId: again.accountId,
       storedKey: { publicKey: expect.anything(), signCount: 5 },
     });
     expect(
@@ -371,6 +380,8 @@ describe('settle_code_attestation', () => {
         result: { kind: 'refused', reason: 'package_mismatch' },
       })
     ).toBe('refused');
+    // B3-C3: the refused verdict exhausts the account's daily Play decode budget.
+    expect(await attestations.reservePlayDecode(fixture.accountId)).toBe(false);
     expect(await claim(fixture, { type: 'play_integrity', keyId: null })).toEqual({
       outcome: 'refused',
     });
@@ -494,6 +505,122 @@ describe('an attested code', () => {
       fixture.codeHash,
     ]);
     expect(rows.rowCount).toBe(0);
+  });
+});
+
+describe('the Play decode budget of the code exchange (B3-29)', () => {
+  type BudgetRow = { scope: string; key: string; decodes: number; today: boolean };
+
+  async function budgetRows(accountId: string): Promise<BudgetRow[]> {
+    const result = await owner.query<BudgetRow>(
+      `SELECT scope, key, decodes,
+         day = (now() AT TIME ZONE 'America/Los_Angeles')::date AS today
+       FROM uts.play_decode_budget
+       WHERE (scope = 'account' AND key = $1) OR scope = 'project'
+       ORDER BY scope`,
+      [accountId]
+    );
+    return result.rows;
+  }
+
+  async function setDecodes(scope: 'account' | 'project', budgetKey: string, decodes: number) {
+    await owner.query(
+      `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+       VALUES ($1, $2, (now() AT TIME ZONE 'America/Los_Angeles')::date, $3)
+       ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO UPDATE SET decodes = excluded.decodes`,
+      [scope, budgetKey, decodes]
+    );
+  }
+
+  it('B3-29: reserves one decode of the account and of the exchange on the Pacific day, up to 5 for the account', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    const accountId = await insertAccount(owner);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(await budgetRows(accountId)).toEqual([
+      { scope: 'account', key: accountId, decodes: 1, today: true },
+      { scope: 'project', key: 'exchange', decodes: 1, today: true },
+    ]);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    await setDecodes('account', accountId, 5);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(false);
+    expect(await budgetRows(accountId)).toEqual([
+      { scope: 'account', key: accountId, decodes: 5, today: true },
+      { scope: 'project', key: 'exchange', decodes: 2, today: true },
+    ]);
+  });
+
+  it('B3-C3: caps one network at 20 exchange decodes a day across accounts, rolling back the account count', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    const network = '198.51.100.9';
+    for (let round = 0; round < 20; round += 1) {
+      const accountId = await insertAccount(owner);
+      expect(await attestations.reservePlayDecode(accountId, network)).toBe(true);
+    }
+    const refusedAccount = await insertAccount(owner);
+    expect(await attestations.reservePlayDecode(refusedAccount, network)).toBe(false);
+    expect(await budgetRows(refusedAccount)).toEqual([
+      { scope: 'project', key: 'exchange', decodes: 20, today: true },
+    ]);
+    const [row] = (
+      await owner.query<{ decodes: number }>(
+        `SELECT decodes FROM uts.play_decode_budget
+         WHERE scope = 'account' AND key = 'network:198.51.100.0/24'`
+      )
+    ).rows;
+    expect(row?.decodes).toBe(20);
+  });
+
+  it('counts a decode without a connecting address against the unknown-network budget', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    await owner.query(
+      `DELETE FROM uts.play_decode_budget WHERE scope = 'account' AND key = 'network:0.0.0.0/32'`
+    );
+    const accountId = await insertAccount(owner);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    const [row] = (
+      await owner.query<{ decodes: number }>(
+        `SELECT decodes FROM uts.play_decode_budget
+         WHERE scope = 'account' AND key = 'network:0.0.0.0/32'`
+      )
+    ).rows;
+    expect(row?.decodes).toBe(1);
+  });
+
+  it('B3-29: rolls the account decode back when the exchange budget of 5000 is spent', async () => {
+    const accountId = await insertAccount(owner);
+    await setDecodes('project', 'exchange', 5000);
+    try {
+      expect(await attestations.reservePlayDecode(accountId)).toBe(false);
+      expect(await budgetRows(accountId)).toEqual([
+        { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+      ]);
+    } finally {
+      await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    }
+  });
+
+  it('B3-29: lets the app login start only today at one and raise a day only by one', async () => {
+    const accountId = await insertAccount(owner);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+           VALUES ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date + 1, 1)`,
+          [accountId]
+        )
+      )
+    ).toBe('23514');
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.play_decode_budget SET decodes = decodes + 2
+           WHERE scope = 'account' AND key = $1`,
+          [accountId]
+        )
+      )
+    ).toBe('23514');
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
   });
 });
 

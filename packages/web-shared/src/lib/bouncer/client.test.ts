@@ -59,6 +59,7 @@ beforeEach(() => {
   globalThis.__kilocodeBouncerAuth = {
     headers: async ({ scope }) => ({ authorization: `Bearer token-for-${scope}` }),
     refused: () => undefined,
+    prime: () => undefined,
   };
 });
 
@@ -799,7 +800,7 @@ describe('STS headers from the installed Bouncer auth', () => {
       'x-kilo-caller': 'kilocode-app',
       authorization: `Bearer token-for-${scope}`,
     }));
-    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused };
+    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused, prime: () => undefined };
     mockFetch.mockResolvedValue(Response.json({ enforced: false, spendWatch: false, flags: [] }));
   });
 
@@ -1062,7 +1063,7 @@ describe("one resend after Bouncer's pre-handler STS refusal", () => {
       'x-kilo-caller': 'kilocode-ai-gateway',
       authorization: `Bearer token-for-${scope}`,
     }));
-    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused };
+    globalThis.__kilocodeBouncerAuth = { headers: headersOf, refused, prime: () => undefined };
     warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     jest.spyOn(console, 'error').mockImplementation(() => undefined);
   });
@@ -1442,6 +1443,7 @@ describe('a decide whose STS mint hangs', () => {
       // The exchanged Vercel token is held, but the mint never answers.
       loadTransport: async () => ({
         read: async () => await Promise.withResolvers<string>().promise,
+        getHeld: () => ({ status: 'not_held' as const }),
         exchangeReady: async () => true,
         skipJitter: () => {},
       }),

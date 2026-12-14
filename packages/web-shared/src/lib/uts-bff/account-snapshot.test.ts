@@ -1439,7 +1439,7 @@ it('loads ten mirror accounts with a constant number of statements, not one set 
     const batched = query.mock.calls.length - before;
     query.mockRestore();
     expect(results.every(result => result.outcome === 'snapshot')).toBe(true);
-    expect(batched).toBeLessThanOrEqual(12);
+    expect(batched).toBeLessThanOrEqual(5);
 
     const single = jest.spyOn(Client.prototype, 'query');
     const singleBefore = single.mock.calls.length;
@@ -1448,7 +1448,8 @@ it('loads ten mirror accounts with a constant number of statements, not one set 
     }
     const individual = single.mock.calls.length - singleBefore;
     single.mockRestore();
-    expect(individual).toBeGreaterThanOrEqual(users.length * 7);
+    expect(individual).toBeGreaterThanOrEqual(users.length);
+    expect(batched).toBeLessThan(individual);
   } finally {
     await db.delete(user_auth_provider).where(
       inArray(
@@ -1616,16 +1617,16 @@ it('caps provider methods and passkeys per account in one read', async () => {
       passkeysOverLimit.id,
     ];
     // Capture the batched read's query results, then group the transferred rows by owner.
-    const query = jest.spyOn(Client.prototype, 'query');
+    const execute = jest.spyOn(db, 'execute');
     let batch: WebMirrorAccountRead[] = [];
     const settled: unknown[] = [];
     try {
       batch = await loadWebAccountMirrors(inputs, read);
-      for (const entry of query.mock.results) {
+      for (const entry of execute.mock.results) {
         if (entry.type === 'return') settled.push(await Promise.resolve(entry.value));
       }
     } finally {
-      query.mockRestore();
+      execute.mockRestore();
     }
     expect(batch[0]).toMatchObject({ outcome: 'snapshot' });
     expect(batch[1]).toEqual({
@@ -1645,13 +1646,14 @@ it('caps provider methods and passkeys per account in one read', async () => {
     });
     const owners = new Map<string, { methods: number; passkeys: number }>();
     for (const row of transferred) {
-      if (typeof row !== 'object' || row === null || !('kilo_user_id' in row)) continue;
-      const owner = row.kilo_user_id;
-      if (typeof owner !== 'string') continue;
-      const counts = owners.get(owner) ?? { methods: 0, passkeys: 0 };
-      if ('provider_account_id' in row) counts.methods++;
-      if ('credential_id' in row) counts.passkeys++;
-      owners.set(owner, counts);
+      if (typeof row !== 'object' || row === null) continue;
+      if ('owner_id' in row && typeof row.owner_id === 'string') {
+        const counts = owners.get(row.owner_id) ?? { methods: 0, passkeys: 0 };
+        if ('methods' in row && Array.isArray(row.methods)) counts.methods += row.methods.length;
+        if ('passkeys' in row && Array.isArray(row.passkeys))
+          counts.passkeys += row.passkeys.length;
+        owners.set(row.owner_id, counts);
+      }
     }
     expect(owners.get(methodsOverLimit.id)?.methods).toBe(33);
     expect(owners.get(passkeysOverLimit.id)?.passkeys).toBe(UTS_WEB_MIRROR_PASSKEY_LIMIT + 1);

@@ -483,9 +483,16 @@ export type DirectByokCatalogServingCheck = (
 
 const allowEveryCatalogProvider: DirectByokCatalogServingCheck = async () => true;
 
-function servingKey({ provider, model }: DirectByokCatalogModel): DirectByokCatalogServingKey {
+function servingKey(
+  { provider, model }: DirectByokCatalogModel,
+  target: DirectByokPolicyTarget
+): DirectByokCatalogServingKey {
   const chatApis = getDirectByokModelChatApis(provider, model);
-  return { chatApis, clientApi: provider.getModelChatApi?.(model) ?? chatApis[0] };
+  return {
+    ...(target.kind === 'provider' && { providerSlug: target.providerSlug }),
+    chatApis,
+    clientApi: provider.getModelChatApi?.(model) ?? chatApis[0],
+  };
 }
 
 async function getCatalogModeServing(
@@ -506,8 +513,9 @@ async function getCatalogModeServing(
   for (const [modelId, catalogModels] of modelsByModelId) {
     const allowed: DirectByokCatalogServingKey[] = [];
     for (const catalogModel of catalogModels) {
-      if (await isServingAllowed(modelId, getDirectByokPolicyTarget(catalogModel.provider))) {
-        allowed.push(servingKey(catalogModel));
+      const target = getDirectByokPolicyTarget(catalogModel.provider);
+      if (await isServingAllowed(modelId, target)) {
+        allowed.push(servingKey(catalogModel, target));
       }
     }
     if (allowed.length > 0) serving.set(modelId, allowed);

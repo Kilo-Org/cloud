@@ -558,6 +558,10 @@ describe('user.linkAuthProvider', () => {
 
     for (const { id } of AccountLinkingProviders) {
       mockCreateLinkingSession.mockClear();
+      // Each code send counts against the per-account hourly mailbox cap
+      // (5/hour), so backdate prior sends past the window between providers;
+      // the cap itself stays enforced for real bursts.
+      await passTime(user, 60 * 60 + 1);
       const { code, challengeId } = await requestCode(caller, 'link', id);
       await expect(
         caller.user.linkAuthProvider({ provider: id, code, challengeId })

@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { SessionDataItem } from '../types/session-sync';
+
 const INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 // Short delay after session_close to let late-arriving data drain before emitting metrics.
 const POST_CLOSE_DRAIN_MS = 5 * 1000;
@@ -7,6 +9,22 @@ const POST_CLOSE_DRAIN_MS = 5 * 1000;
 export { INACTIVITY_TIMEOUT_MS, POST_CLOSE_DRAIN_MS };
 
 export type TerminationReason = 'completed' | 'error' | 'interrupted' | 'abandoned' | 'unknown';
+
+export type SessionCloseReason = Extract<
+  SessionDataItem,
+  { type: 'session_close' }
+>['data']['reason'];
+
+/**
+ * The termination reason one close reports to session metrics. A turn that
+ * handed off to a queued follow-up finished its own work, so the metrics count
+ * it as completed; `superseded` stays a distinct wire reason for clients that
+ * must not show a stop warning. The live summary keeps the raw reason and
+ * shows no failure for either `completed` or `superseded`.
+ */
+export function terminationReasonForClose(reason: SessionCloseReason): TerminationReason {
+  return reason === 'superseded' ? 'completed' : reason;
+}
 
 export type SessionMetrics = {
   sessionDurationMs: number;

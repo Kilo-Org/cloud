@@ -1,7 +1,15 @@
-import { INTERNAL_READ_PROXY_TOKEN_PATTERN } from '@kilocode/sts-contracts';
+import {
+  INTERNAL_READ_PROXY_TOKEN_PATTERN,
+  OCSF_API_ACTIVITY,
+  OCSF_CLASS,
+  AuditEventSchema,
+  type AuditEvent,
+} from '@kilocode/sts-contracts';
 import { env, runInDurableObject } from 'cloudflare:test';
+import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { describe, expect, it } from 'vitest';
-import { sha256Hex } from '../../src/token-ledger';
+import { buildTokenHistoryBatchQuery, readAllowedGrants, sha256Hex } from '../../src/token-ledger';
+import * as tokenLedgerSchema from '../../src/token-ledger/sqlite-schema';
 
 function ledgerStub(name: string) {
   return env.TOKEN_LEDGER_DO.get(env.TOKEN_LEDGER_DO.idFromName(name));
@@ -51,6 +59,10 @@ describe('TokenLedgerDO', () => {
     if (listed.status !== 'listed') throw new Error('expected listed');
     expect(listed.tokens).toHaveLength(2);
     expect(JSON.stringify(listed)).not.toContain(m1.token);
+    const limitedList = await stub.list({ subject: 'user-a', service: 'db', limit: 1 });
+    expect(limitedList.status).toBe('listed');
+    if (limitedList.status !== 'listed') throw new Error('expected listed');
+    expect(limitedList.tokens).toHaveLength(1);
 
     // Authenticate works for 60 requests in one minute, then rate-limits the 61st.
     const hash1 = await sha256Hex(m1.token);
@@ -67,7 +79,29 @@ describe('TokenLedgerDO', () => {
       service: 'db',
       nowMs: now + 4000,
     });
-    expect(limited.status).toBe('rate_limited');
+    expect(limited).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    if (m2.status !== 'minted') throw new Error('expected minted');
+    // Rotating to the second token does not reset the sustained per-subject+service quota.
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: await sha256Hex(m2.token),
+        service: 'db',
+        nowMs: now + 4000,
+      })
+    ).toEqual({ status: 'rate_limited', retryAfterSeconds: 59 });
+    expect(
+      await stub.authenticateAndConsumeRate({
+        tokenHash: hash1,
+        service: 'db',
+        nowMs: now + 62_999,
+      })
+    ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+    const reset = await stub.authenticateAndConsumeRate({
+      tokenHash: hash1,
+      service: 'db',
+      nowMs: now + 63_000,
+    });
+    expect(reset.status).toBe('ok');
 
     // Another user cannot revoke user-a's token.
     expect(
@@ -75,7 +109,7 @@ describe('TokenLedgerDO', () => {
         subject: 'user-b',
         tokenId: m1.summary.tokenId,
         service: 'db',
-        nowMs: now + 5000,
+        nowMs: now + 64_000,
       })
     ).toEqual({ status: 'not_found' });
 
@@ -85,7 +119,7 @@ describe('TokenLedgerDO', () => {
         subject: 'user-a',
         tokenId: m1.summary.tokenId,
         service: 'db',
-        nowMs: now + 5000,
+        nowMs: now + 64_000,
       })
     ).toEqual({ status: 'revoked', revokedCount: 1 });
     expect(
@@ -185,13 +219,12 @@ describe('TokenLedgerDO', () => {
     });
     if (m1.status !== 'minted') throw new Error('expected minted');
     expect(
-      await stub.recordTokenFeedCheck({
-        tokenId: m1.summary.tokenId,
+      await stub.applyFeedSweepBatch({
         service: 'db',
-        verifiedAtMs: now + 5_000,
+        checks: [{ tokenId: m1.summary.tokenId, kind: 'ok', verifiedAtMs: now + 5_000 }],
         nowMs: now + 5_000,
       })
-    ).toEqual({ status: 'ok' });
+    ).toEqual({ revoked: 0 });
 
     // Watermark exists before management revocation and is removed on revoke.
     const beforeRevoke = await runInDurableObject(stub, (_inst, state) =>
@@ -223,13 +256,12 @@ describe('TokenLedgerDO', () => {
     });
     if (m2.status !== 'minted') throw new Error('expected minted');
     expect(
-      await stub.recordTokenFeedCheck({
-        tokenId: m2.summary.tokenId,
+      await stub.applyFeedSweepBatch({
         service: 'db',
-        verifiedAtMs: past + 10_000,
+        checks: [{ tokenId: m2.summary.tokenId, kind: 'ok', verifiedAtMs: past + 10_000 }],
         nowMs: past + 10_000,
       })
-    ).toEqual({ status: 'ok' });
+    ).toEqual({ revoked: 0 });
     // Already-expired token is not re-revoked or audited by revokeTokenFromFeed, and its watermark is cleared immediately.
     expect(
       await stub.revokeTokenFromFeed({
@@ -256,13 +288,12 @@ describe('TokenLedgerDO', () => {
     });
     if (m2Alarm.status !== 'minted') throw new Error('expected minted');
     expect(
-      await stub.recordTokenFeedCheck({
-        tokenId: m2Alarm.summary.tokenId,
+      await stub.applyFeedSweepBatch({
         service: 'db',
-        verifiedAtMs: past + 10_000,
+        checks: [{ tokenId: m2Alarm.summary.tokenId, kind: 'ok', verifiedAtMs: past + 10_000 }],
         nowMs: past + 10_000,
       })
-    ).toEqual({ status: 'ok' });
+    ).toEqual({ revoked: 0 });
     expect(
       await runInDurableObject(stub, (_inst, state) =>
         state.storage.kv.get<number>(`feed_verified:${m2Alarm.summary.tokenId}`)
@@ -279,20 +310,24 @@ describe('TokenLedgerDO', () => {
     const m3 = await stub.mint({
       subject: 'user-wm-all',
       service: 'db',
-      name: 'RevokeAll WM',
+      name: 'Revoke WM',
       ttlDays: 7,
       permissionGeneration: 1,
       nowMs: now,
     });
     if (m3.status !== 'minted') throw new Error('expected minted');
-    await stub.recordTokenFeedCheck({
-      tokenId: m3.summary.tokenId,
+    await stub.applyFeedSweepBatch({
       service: 'db',
-      verifiedAtMs: now + 1000,
+      checks: [{ tokenId: m3.summary.tokenId, kind: 'ok', verifiedAtMs: now + 1000 }],
       nowMs: now + 1000,
     });
     expect(
-      await stub.revokeAll({ subject: 'user-wm-all', service: 'db', nowMs: now + 2000 })
+      await stub.revoke({
+        subject: 'user-wm-all',
+        tokenId: m3.summary.tokenId,
+        service: 'db',
+        nowMs: now + 2000,
+      })
     ).toEqual({ status: 'revoked', revokedCount: 1 });
     expect(
       await runInDurableObject(stub, (_inst, state) =>
@@ -310,10 +345,9 @@ describe('TokenLedgerDO', () => {
       nowMs: now,
     });
     if (m4.status !== 'minted') throw new Error('expected minted');
-    await stub.recordTokenFeedCheck({
-      tokenId: m4.summary.tokenId,
+    await stub.applyFeedSweepBatch({
       service: 'db',
-      verifiedAtMs: now + 1000,
+      checks: [{ tokenId: m4.summary.tokenId, kind: 'ok', verifiedAtMs: now + 1000 }],
       nowMs: now + 1000,
     });
     expect(
@@ -450,6 +484,65 @@ describe('TokenLedgerDO', () => {
     ).toEqual({ status: 'unauthorized' });
     expect(await inflight('user-admit-stale')).toBeUndefined();
 
+    // Lease completion re-checks liveness: a token revoked mid-query loses delivery.
+    const mLive = await stub.mint({
+      subject: 'user-admit-live',
+      service: 'db',
+      name: 'Admit Live',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (mLive.status !== 'minted') throw new Error('expected minted');
+    const liveA = await stub.admitExecution({
+      tokenId: mLive.summary.tokenId,
+      subject: 'user-admit-live',
+      service: 'db',
+      verifiedPermissionGeneration: 1,
+      verifiedAtMs: now + 1_000,
+      nowMs: now + 1_000,
+    });
+    expect(liveA.status).toBe('acquired');
+    if (liveA.status === 'acquired') {
+      expect(
+        await stub.releaseConcurrencyLease({
+          subject: 'user-admit-live',
+          leaseId: liveA.leaseId,
+          service: 'db',
+          tokenId: mLive.summary.tokenId,
+          permissionGeneration: 1,
+          nowMs: now + 2_000,
+        })
+      ).toEqual({ outcomeRecorded: false, live: true });
+    }
+    const liveB = await stub.admitExecution({
+      tokenId: mLive.summary.tokenId,
+      subject: 'user-admit-live',
+      service: 'db',
+      verifiedPermissionGeneration: 1,
+      verifiedAtMs: now + 3_000,
+      nowMs: now + 3_000,
+    });
+    expect(liveB.status).toBe('acquired');
+    await stub.revoke({
+      subject: 'user-admit-live',
+      tokenId: mLive.summary.tokenId,
+      service: 'db',
+      nowMs: now + 4_000,
+    });
+    if (liveB.status === 'acquired') {
+      expect(
+        await stub.releaseConcurrencyLease({
+          subject: 'user-admit-live',
+          leaseId: liveB.leaseId,
+          service: 'db',
+          tokenId: mLive.summary.tokenId,
+          permissionGeneration: 1,
+          nowMs: now + 5_000,
+        })
+      ).toEqual({ outcomeRecorded: false, live: false });
+    }
+
     // Coverage gap revokes durably, denies, and takes no slot.
     const m4 = await stub.mint({
       subject: 'user-admit-gap',
@@ -479,5 +572,737 @@ describe('TokenLedgerDO', () => {
         nowMs: gapMs,
       })
     ).toEqual({ status: 'unauthorized' });
+  });
+
+  it('admitExecution commits the admitted event atomically and rolls back an invalid event', async () => {
+    const stub = ledgerStub('test-ledger-admission-audit');
+    const now = Date.UTC(2026, 11, 10, 14, 0, 0);
+    const admittedFor = (subject: string, tokenId: string, atMs: number): AuditEvent => ({
+      specversion: '1.0',
+      id: crypto.randomUUID(),
+      source: 'kilo:internal-read-proxy:development',
+      type: 'ai.kilo.internal_read_proxy.query.admitted',
+      time: new Date(atMs).toISOString(),
+      datacontenttype: 'application/json',
+      data: {
+        classUid: OCSF_CLASS.apiActivity,
+        activityId: OCSF_API_ACTIVITY.read,
+        outcome: 'success',
+        actor: { kind: 'user', id: subject },
+        attributes: {
+          service: 'db',
+          tokenId,
+          operation: 'query',
+          sqlSha256: 'a'.repeat(64),
+          sqlLength: 10,
+          sqlPreview: 'SELECT 1',
+        },
+      },
+    });
+    const admittedRows = async (tokenId: string): Promise<AuditEvent[]> => {
+      const rows = await runInDurableObject(stub, (_instance, state) =>
+        state.storage.sql
+          .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+          .toArray()
+      );
+      return rows
+        .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+        .filter(
+          event =>
+            event.type === 'ai.kilo.internal_read_proxy.query.admitted' &&
+            event.data.attributes.tokenId === tokenId
+        );
+    };
+
+    const minted = await stub.mint({
+      subject: 'user-confirm',
+      service: 'db',
+      name: 'Confirm',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    const tokenId = minted.summary.tokenId;
+    const base = {
+      tokenId,
+      subject: 'user-confirm',
+      service: 'db' as const,
+      verifiedPermissionGeneration: 1,
+    };
+    const admission = await stub.admitExecution({
+      ...base,
+      nowMs: now + 2000,
+      admittedEvent: admittedFor('user-confirm', tokenId, now + 2000),
+    });
+    expect(admission).toMatchObject({ status: 'acquired', admittedRecorded: true });
+    if (admission.status !== 'acquired') throw new Error('expected acquired');
+    expect(await admittedRows(tokenId)).toHaveLength(1);
+
+    const invalid = admittedFor('user-confirm', tokenId, now + 2200);
+    delete invalid.data.attributes.sqlSha256;
+    await runInDurableObject(stub, async (instance, state) => {
+      await expect(
+        instance.admitExecution({ ...base, nowMs: now + 2200, admittedEvent: invalid })
+      ).rejects.toThrow(/audit event failed/);
+      expect(state.storage.kv.get('inflight:user-confirm')).toEqual({
+        [admission.leaseId]: admission.expiresAtMs,
+      });
+      expect(state.storage.kv.get(`feed_verified:${tokenId}`)).toBe(now + 2000);
+    });
+    expect(await admittedRows(tokenId)).toHaveLength(1);
+    // The token itself is untouched by the failed admission.
+    expect(
+      (
+        await stub.authenticateAndConsumeRate({
+          tokenHash: await sha256Hex(minted.token),
+          service: 'db',
+          nowMs: now + 2300,
+        })
+      ).status
+    ).toBe('ok');
+
+    // A revoked token is refused before writing another admitted event.
+    const minted2 = await stub.mint({
+      subject: 'user-confirm-revoked',
+      service: 'db',
+      name: 'Confirm Revoked',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: now,
+    });
+    if (minted2.status !== 'minted') throw new Error('expected minted');
+    await stub.revoke({
+      subject: 'user-confirm-revoked',
+      tokenId: minted2.summary.tokenId,
+      service: 'db',
+      nowMs: now + 3000,
+    });
+    expect(
+      await stub.admitExecution({
+        tokenId: minted2.summary.tokenId,
+        subject: 'user-confirm-revoked',
+        service: 'db',
+        verifiedPermissionGeneration: 1,
+        nowMs: now + 3100,
+        admittedEvent: admittedFor('user-confirm-revoked', minted2.summary.tokenId, now + 3100),
+      })
+    ).toEqual({ status: 'unauthorized' });
+    expect(await admittedRows(minted2.summary.tokenId)).toEqual([]);
+  });
+
+  it('replays a rolled-back sweep batch without losing other tokens or double-auditing a revocation', async () => {
+    const stub = ledgerStub('test-sweep-rollback');
+    const now = Date.now();
+    const mint = async (subject: string) => {
+      const result = await stub.mint({
+        subject,
+        service: 'db',
+        name: 'Sweep test',
+        ttlDays: 1,
+        permissionGeneration: 1,
+        nowMs: now,
+      });
+      if (result.status !== 'minted') throw new Error('expected minted');
+      return result.summary.tokenId;
+    };
+    const revoked = await mint('sweep-revoke');
+    const failing = await mint('sweep-fail');
+    const covered = await mint('sweep-cover');
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(`
+        CREATE TRIGGER reject_one_sweep BEFORE UPDATE OF revoked_at ON read_proxy_token
+        WHEN OLD.subject = 'sweep-fail'
+        BEGIN SELECT RAISE(ABORT, 'fixture rejects this revocation'); END
+      `);
+    });
+
+    const feedHeadAt = now + 500;
+    expect(
+      await stub.applyFeedSweepBatch({
+        service: 'db',
+        nowMs: now + 1000,
+        checks: [
+          { tokenId: revoked, kind: 'revoked_session' },
+          { tokenId: failing, kind: 'revoked_session' },
+          { tokenId: covered, kind: 'ok', verifiedAtMs: feedHeadAt },
+        ],
+      })
+    ).toEqual({ revoked: 1 });
+    const active = await stub.listActiveTokensForRevocationSweep({ nowMs: now + 1000 });
+    expect(new Set(active.map(token => token.tokenId))).toEqual(new Set([failing, covered]));
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(state.storage.kv.get(`feed_verified:${covered}`)).toBe(feedHeadAt);
+      const events = state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event')
+        .toArray()
+        .map(row => AuditEventSchema.parse(JSON.parse(row.event)))
+        .filter(event => event.type === 'ai.kilo.internal_read_proxy.subject.revoked');
+      expect(events.map(event => event.data.attributes.operationId)).toEqual([revoked]);
+    });
+  });
+
+  it('lists an older active token behind more than 200 revoked history rows', async () => {
+    const stub = ledgerStub('test-ledger-history-cap');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const rows: [string, number, number | null][] = [['active-older', now, null]];
+      for (let i = 0; i < 205; i += 1) {
+        rows.push([`revoked-${i}`, now + 1000 * (i + 1), now + 1000 * (i + 1) + 1]);
+      }
+      for (const [tokenId, createdAt, revokedAt] of rows) {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'history-user', 'db', ?, 'abcd', 1, ?, ?, NULL, ?, NULL, NULL)`,
+          tokenId,
+          `hash-${tokenId}`,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          revokedAt
+        );
+      }
+    });
+    const listed = await stub.list({ subject: 'history-user', service: 'db' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toHaveLength(200);
+    expect(listed.tokens[0]?.tokenId).toBe('active-older');
+    expect(listed.tokens.map(token => token.tokenId)).toContain('active-older');
+  });
+
+  it('pages past null-summary history rows to fill the page with valid older history', async () => {
+    const stub = ledgerStub('test-ledger-history-paging');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        tokenId: string,
+        service: string,
+        createdAt: number,
+        allowedResources: string | null
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'paging-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1,
+          allowedResources
+        );
+      };
+      // Eight valid history rows, then five newer null-summary rows (legacy restricted R2)
+      // that fill a whole newest-first page of five on their own.
+      for (let i = 0; i < 8; i += 1) insert(`valid-${i}`, 'db', now - 10_000 + i * 1000, null);
+      for (let i = 0; i < 5; i += 1) {
+        insert(`null-${i}`, 'r2', now + i * 1000, '["kilo-audit-archive"]');
+      }
+    });
+    const listed = await stub.list({ subject: 'paging-user', limit: 5 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens.map(token => token.tokenId)).toEqual([
+      'valid-7',
+      'valid-6',
+      'valid-5',
+      'valid-4',
+      'valid-3',
+    ]);
+  });
+
+  it('does not count unusable legacy restricted-bucket R2 rows against the active cap or break summary schema', async () => {
+    const stub = ledgerStub('test-ledger-restricted-r2');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      for (let i = 0; i < 10; i++) {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'r2-user', 'r2', ?, 'wxyz', 1,
+             ?, ?, NULL, NULL, NULL, '["kilo-audit-archive"]')`,
+          `legacy-restricted-${i}`,
+          `hash-legacy-restricted-${i}`,
+          `Legacy ${i}`,
+          now - i * 1000,
+          now + 7 * 24 * 60 * 60 * 1000
+        );
+      }
+    });
+    // Legacy unusable rows do not strand the user at INTERNAL_READ_PROXY_MAX_ACTIVE_PER_SERVICE
+    const minted = await stub.mint({
+      subject: 'r2-user',
+      service: 'r2',
+      name: 'Fresh R2',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      allowedBuckets: ['cloud-agent-runtime'],
+    });
+    expect(minted.status).toBe('minted');
+    const listed = await stub.list({ subject: 'r2-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toHaveLength(1);
+    expect(listed.tokens[0]?.name).toBe('Fresh R2');
+    expect(listed.tokens[0]?.allowedBuckets).toEqual(['cloud-agent-runtime']);
+  });
+
+  it('parses legacy bucket arrays and v2 grant envelopes, failing closed on corrupt rows', () => {
+    expect(readAllowedGrants('["cloud-agent-runtime","kilocode-sessions"]')).toEqual([
+      { bucket: 'cloud-agent-runtime', prefixes: [''] },
+      { bucket: 'kilocode-sessions', prefixes: [''] },
+    ]);
+    expect(
+      readAllowedGrants(
+        JSON.stringify({
+          v: 2,
+          grants: [{ bucket: 'kilocode-sessions', prefixes: ['sessions/org-1/', ''] }],
+        })
+      )
+    ).toEqual([{ bucket: 'kilocode-sessions', prefixes: ['sessions/org-1/', ''] }]);
+    for (const raw of [
+      null,
+      'not-json{',
+      '{"v":3,"grants":[{"bucket":"kilocode-sessions","prefixes":[""]}]}',
+      '{"v":2,"grants":[{"bucket":"kilo-audit-archive","prefixes":[""]}]}',
+      '{"v":2,"grants":[{"bucket":"user-data-export","prefixes":[""]}]}',
+      '{"v":2,"grants":[{"bucket":"kilocode-sessions","prefixes":["ab"]}]}',
+      '{"v":2,"grants":[{"bucket":"kilocode-sessions","prefixes":["a/../b/"]}]}',
+      '{"v":2,"grants":[{"bucket":"kilocode-sessions","prefixes":[""]},{"bucket":"kilocode-sessions","prefixes":["x/"]}]}',
+      '{"v":2}',
+      '{"grants":[{"bucket":"kilocode-sessions","prefixes":[""]}]}',
+      '["kilo-audit-archive"]',
+      '[]',
+      '42',
+      '"kilocode-sessions"',
+    ]) {
+      expect(readAllowedGrants(raw)).toBeUndefined();
+    }
+  });
+
+  it('round-trips v2 allowedGrants through mint, list, and authenticate with derived buckets', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-v2');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const allowedGrants = [
+      { bucket: 'kilocode-sessions' as const, prefixes: ['sessions/org-1/'] },
+      { bucket: 'cloud-agent-runtime' as const, prefixes: [''] },
+    ];
+    const minted = await stub.mint({
+      subject: 'grants-user',
+      service: 'r2',
+      name: 'Scoped R2',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      allowedGrants,
+      nowMs: now,
+    });
+    expect(minted.status).toBe('minted');
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    expect(minted.summary.allowedBuckets).toEqual(['kilocode-sessions', 'cloud-agent-runtime']);
+    expect(minted.summary.allowedGrants).toEqual(allowedGrants);
+
+    const listed = await stub.list({ subject: 'grants-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toHaveLength(1);
+    expect(listed.tokens[0]?.allowedBuckets).toEqual(['kilocode-sessions', 'cloud-agent-runtime']);
+    expect(listed.tokens[0]?.allowedGrants).toEqual(allowedGrants);
+
+    const auth = await stub.authenticateAndConsumeRate({
+      tokenHash: await sha256Hex(minted.token),
+      service: 'r2',
+      nowMs: now + 1000,
+    });
+    expect(auth.status).toBe('ok');
+    if (auth.status !== 'ok') throw new Error('expected ok');
+    expect(auth.allowedBuckets).toEqual(['kilocode-sessions', 'cloud-agent-runtime']);
+    expect(auth.allowedGrants).toEqual(allowedGrants);
+  });
+
+  it('keeps legacy allowedBuckets mints on the v1 row shape without allowedGrants', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-v1');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const minted = await stub.mint({
+      subject: 'legacy-grants-user',
+      service: 'r2',
+      name: 'Legacy R2',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      allowedBuckets: ['cloud-agent-runtime'],
+      nowMs: now,
+    });
+    expect(minted.status).toBe('minted');
+    if (minted.status !== 'minted') throw new Error('expected minted');
+    expect(minted.summary.allowedBuckets).toEqual(['cloud-agent-runtime']);
+    expect(minted.summary).not.toHaveProperty('allowedGrants');
+
+    const stored = await runInDurableObject(stub, (_instance, state) => {
+      const rows = state.storage.sql
+        .exec<{ allowedResources: string | null }>(
+          'SELECT allowed_resources AS allowedResources FROM read_proxy_token'
+        )
+        .toArray();
+      return rows.map(row => row.allowedResources);
+    });
+    expect(stored).toEqual(['["cloud-agent-runtime"]']);
+
+    const listed = await stub.list({ subject: 'legacy-grants-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens[0]?.allowedBuckets).toEqual(['cloud-agent-runtime']);
+    expect(listed.tokens[0]).not.toHaveProperty('allowedGrants');
+
+    // The data-plane principal still carries whole-bucket grants derived from the v1 row.
+    const auth = await stub.authenticateAndConsumeRate({
+      tokenHash: await sha256Hex(minted.token),
+      service: 'r2',
+      nowMs: now + 1000,
+    });
+    expect(auth.status).toBe('ok');
+    if (auth.status !== 'ok') throw new Error('expected ok');
+    expect(auth.allowedBuckets).toEqual(['cloud-agent-runtime']);
+    expect(auth.allowedGrants).toEqual([{ bucket: 'cloud-agent-runtime', prefixes: [''] }]);
+  });
+
+  it('refuses mints binding both allowedBuckets and allowedGrants, or grants on non-R2 services', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-xor');
+    const base = {
+      subject: 'xor-user',
+      name: 'XOR R2',
+      ttlDays: 7 as const,
+      permissionGeneration: 1,
+    };
+    expect(
+      await stub.mint({
+        ...base,
+        service: 'r2',
+        allowedBuckets: ['cloud-agent-runtime'],
+        allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+    expect(
+      await stub.mint({
+        ...base,
+        service: 'db',
+        allowedGrants: [{ bucket: 'cloud-agent-runtime', prefixes: ['sessions/'] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+    expect(
+      await stub.mint({
+        ...base,
+        service: 'r2',
+        // Runtime boundary test for a restricted bucket passed across RPC.
+        allowedGrants: [{ bucket: 'kilo-audit-archive' as never, prefixes: [''] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+  });
+
+  it('refuses unmintable grant sets as invalid_request instead of failing the audit append', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-unmintable');
+    const base = {
+      subject: 'unmintable-user',
+      name: 'Unmintable R2',
+      ttlDays: 7 as const,
+      permissionGeneration: 1,
+      service: 'r2' as const,
+    };
+    // 112 max-length 3-byte prefixes: inside every char cap, past the serialized
+    // spec byte cap. The ledger re-parses the grants before its transaction, so
+    // this answers invalid_request rather than throwing into LEDGER_UNAVAILABLE.
+    const unicodeGrants = [
+      'cloud-agent-runtime',
+      'kilocode-sessions',
+      'cloud-agent-workspace-artifacts',
+      'cloud-agent-attachments',
+      'session-sync',
+      'kilo-chat-media',
+      'pages-dev-assets',
+    ].map(bucket => ({
+      bucket: bucket as never,
+      prefixes: Array.from(
+        { length: 16 },
+        (_, index) => `${'€'.repeat(219)}${String(index).padStart(4, '0')}/`
+      ),
+    }));
+    expect(await stub.mint({ ...base, allowedGrants: unicodeGrants })).toEqual({
+      status: 'invalid_request',
+      message: 'invalid R2 bucket binding',
+    });
+    // A credential-like prefix would poison the token.issued audit event; same refusal.
+    expect(
+      await stub.mint({
+        ...base,
+        allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [`sk-${'a'.repeat(16)}/`] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+    expect(
+      await stub.mint({
+        ...base,
+        allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [`kilo_irp_${'a'.repeat(16)}/`] }],
+      })
+    ).toEqual({ status: 'invalid_request', message: 'invalid R2 bucket binding' });
+
+    // Under the byte cap, the same 3-byte prefixes mint and commit their audit event.
+    const minted = await stub.mint({
+      ...base,
+      allowedGrants: [
+        {
+          bucket: 'kilocode-sessions',
+          prefixes: Array.from(
+            { length: 16 },
+            (_, index) => `${'€'.repeat(219)}${String(index).padStart(4, '0')}/`
+          ),
+        },
+      ],
+    });
+    expect(minted.status).toBe('minted');
+  });
+
+  it('fails closed on a corrupt stored grant row: no summary, no authentication', async () => {
+    const stub = ledgerStub('test-ledger-r2-grants-corrupt');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    const tokenHashRow = await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `INSERT INTO read_proxy_token
+           (token_id, token_hash, subject, service, name, last_four, permission_generation,
+            created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+         VALUES (?, ?, 'corrupt-user', 'r2', ?, 'wxyz', 1,
+           ?, ?, NULL, NULL, NULL, ?)`,
+        'corrupt-grants',
+        'hash-corrupt-grants',
+        'Corrupt R2',
+        now,
+        now + 7 * 24 * 60 * 60 * 1000,
+        'not-json{'
+      );
+      return 'hash-corrupt-grants';
+    });
+    const listed = await stub.list({ subject: 'corrupt-user', service: 'r2' });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toEqual([]);
+    const auth = await stub.authenticateAndConsumeRate({
+      tokenHash: tokenHashRow,
+      service: 'r2',
+      nowMs: now + 1000,
+    });
+    expect(auth.status).toBe('unauthorized');
+  });
+
+  it('returns a valid older history row behind null-summary rows at limit 1 via cursor pagination', async () => {
+    const stub = ledgerStub('test-ledger-history-cursor-limit1');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        tokenId: string,
+        service: string,
+        createdAt: number,
+        allowedResources: string | null
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'cursor-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1,
+          allowedResources
+        );
+      };
+      insert('valid-older', 'db', now - 10_000, null);
+      for (let i = 0; i < 3; i += 1) {
+        insert(`null-${i}`, 'r2', now - i * 1000, '["kilo-audit-archive"]');
+      }
+    });
+    const listed = await stub.list({ subject: 'cursor-user', limit: 1 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens.map(token => token.tokenId)).toEqual(['valid-older']);
+  });
+
+  it('paginates createdAt ties deterministically by tokenId across cursor batches without duplicates or skips', async () => {
+    const stub = ledgerStub('test-ledger-history-cursor-ties');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (tokenId: string, service: string, allowedResources: string | null) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'tie-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          now,
+          now + 30 * 24 * 60 * 60 * 1000,
+          now + 1,
+          allowedResources
+        );
+      };
+      // 150 rows share one createdAt, so the 100-row cursor batches split inside the tie
+      // group and only the tokenId cursor predicate can carry the scan across without
+      // duplicating or skipping a row.
+      for (let i = 0; i < 120; i += 1) {
+        insert(`tie-valid-${String(i).padStart(3, '0')}`, 'db', null);
+      }
+      for (let i = 0; i < 30; i += 1) {
+        insert(`tie-null-${String(i).padStart(3, '0')}`, 'r2', '["kilo-audit-archive"]');
+      }
+    });
+    const listed = await stub.list({ subject: 'tie-user', limit: 200 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    const expected = Array.from(
+      { length: 120 },
+      (_, i) => `tie-valid-${String(119 - i).padStart(3, '0')}`
+    );
+    expect(listed.tokens.map(token => token.tokenId)).toEqual(expected);
+    expect(new Set(listed.tokens.map(token => token.tokenId)).size).toBe(120);
+  });
+
+  it('stops scanning at the history scan budget instead of scanning unbounded null-summary rows', async () => {
+    const stub = ledgerStub('test-ledger-history-scan-budget');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        tokenId: string,
+        service: string,
+        createdAt: number,
+        allowedResources: string | null
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'budget-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1,
+          allowedResources
+        );
+      };
+      // 850 null-summary rows sit ahead of the one valid row: the 800-row scan budget
+      // (MAX_HISTORY_SCAN_ROWS) stops the scan cleanly before reaching it.
+      for (let i = 0; i < 850; i += 1) {
+        insert(
+          `budget-null-${String(i).padStart(3, '0')}`,
+          'r2',
+          now - i * 10,
+          '["kilo-audit-archive"]'
+        );
+      }
+      insert('valid-beyond-budget', 'db', now - 100_000, null);
+    });
+    const listed = await stub.list({ subject: 'budget-user', limit: 1 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toEqual([]);
+  });
+
+  it('seeks the history cursor through the composite indexes without sorting', async () => {
+    const stub = ledgerStub('test-ledger-history-plan');
+    const now = Date.UTC(2026, 11, 10, 12, 0, 0);
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (tokenId: string, subject: string, service: string, createdAt: number) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, ?, ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, NULL)`,
+          tokenId,
+          `hash-${tokenId}`,
+          subject,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1
+        );
+      };
+      for (let i = 0; i < 300; i += 1) {
+        insert(
+          `plan-${String(i).padStart(3, '0')}`,
+          'plan-user',
+          i % 2 === 0 ? 'db' : 'r2',
+          now - i * 1000
+        );
+      }
+      for (let i = 0; i < 50; i += 1) {
+        insert(`plan-other-${String(i).padStart(3, '0')}`, 'other-user', 'db', now - i * 1000);
+      }
+    });
+    const explainProductionBatch = (input: {
+      service?: 'db';
+      cursor: { createdAt: number; tokenId: string } | null;
+    }) =>
+      runInDurableObject(stub, (_instance, state) => {
+        const built = buildTokenHistoryBatchQuery(
+          drizzle(state.storage, { schema: tokenLedgerSchema }),
+          {
+            subject: 'plan-user',
+            service: input.service,
+            now,
+            cursor: input.cursor,
+            batchSize: 100,
+          }
+        ).toSQL();
+        return state.storage.sql
+          .exec<{ detail: string }>(
+            `EXPLAIN QUERY PLAN ${built.sql}`,
+            ...(built.params as (string | number | null)[])
+          )
+          .toArray()
+          .map(row => row.detail)
+          .join('\n');
+      });
+    const cursor = { createdAt: now - 150_000, tokenId: 'plan-150' };
+    const cases = [
+      {
+        index: 'idx_read_proxy_token_subject_service_created_token',
+        hasCursor: true,
+        detail: await explainProductionBatch({ service: 'db', cursor }),
+      },
+      {
+        index: 'idx_read_proxy_token_subject_created_token',
+        hasCursor: true,
+        detail: await explainProductionBatch({ cursor }),
+      },
+      {
+        index: 'idx_read_proxy_token_subject_service_created_token',
+        hasCursor: false,
+        detail: await explainProductionBatch({ service: 'db', cursor: null }),
+      },
+      {
+        index: 'idx_read_proxy_token_subject_created_token',
+        hasCursor: false,
+        detail: await explainProductionBatch({ cursor: null }),
+      },
+    ];
+    for (const { index, hasCursor, detail } of cases) {
+      expect(detail).toContain(`SEARCH read_proxy_token USING INDEX ${index}`);
+      expect(detail).not.toContain('USE TEMP B-TREE FOR ORDER BY');
+      if (hasCursor) {
+        // Row-value cursor must seek directly by `(created_at,token_id)<(?,?)` on the
+        // composite index, not scan from the newest row and post-filter an OR expression.
+        expect(detail).toContain('(created_at,token_id)<(?,?)');
+      }
+    }
   });
 });

@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type Socket } from 'node:net';
 import pg from 'pg';
+import { scramVerifier } from '@kilocode/worker-utils';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   alterLoginPassword,
   type DirectTarget,
   directClientConfig,
 } from '../../src/rotation/postgres';
-import { scramVerifier } from '../../src/rotation/scram';
 import { adminUrl, withAdmin } from './connection';
 
 /**

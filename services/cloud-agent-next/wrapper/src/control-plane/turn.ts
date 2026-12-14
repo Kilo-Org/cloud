@@ -717,6 +717,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         isActive: () => turns.get(route.sessionId) === turn,
         scheduler,
         quietDrainMs: deps.timers.wrapper.noProgressMs,
+        attemptId: () => routeSpecs.get(route.sessionId)?.attemptId,
         reserveDelivery: barrier => {
           turn.submitting = turn.submitting.then(() => barrier);
         },
@@ -733,6 +734,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           ]),
         warn: message => emitWarning(route.sessionId, message),
         log,
+        diagnostic: deps.onDiagnostic,
         outcome: (status, reason) => sendOutcome(turn, status, reason),
         nativeFailure: error => onKiloError(turn, { error }),
       });

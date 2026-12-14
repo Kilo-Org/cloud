@@ -6,12 +6,28 @@ import type * as BrowserSessionConfig from '@kilocode/web-shared/lib/uts-bff/bro
 
 // Keep the real PasskeyVerificationError (the route uses `instanceof` on it) and
 // only mock the ceremony functions.
-jest.mock('@/lib/auth/passkey', () => ({
-  ...jest.requireActual('@/lib/auth/passkey'),
-  createAuthenticationOptions: jest.fn(),
-  verifyAuthentication: jest.fn(),
-  verifyAuthenticationOwner: jest.fn(),
-}));
+jest.mock('@/lib/auth/passkey', () => {
+  const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
+  const verifyAuthenticationOwner = jest.fn<
+    ReturnType<typeof actual.verifyAuthenticationOwner>,
+    Parameters<typeof actual.verifyAuthenticationOwner>
+  >();
+  return {
+    ...actual,
+    createAuthenticationOptions: jest.fn(),
+    verifyAuthentication: jest.fn(),
+    verifyAuthenticationOwner,
+    verifyAuthenticationOwnerCredential: jest.fn(
+      async (...args: Parameters<typeof actual.verifyAuthenticationOwnerCredential>) => {
+        if (verifyAuthenticationOwner.getMockImplementation() !== undefined) {
+          const userId = await verifyAuthenticationOwner(...args);
+          return { userId, credentialId: 'test-passkey-credential-id' };
+        }
+        return await actual.verifyAuthenticationOwnerCredential(...args);
+      }
+    ),
+  };
+});
 jest.mock('@vercel/firewall');
 jest.mock('@sentry/nextjs');
 // The real lookup, wrapped so one test can make it fail.
@@ -48,13 +64,19 @@ import {
   createAuthenticationOptions,
   verifyAuthentication,
   verifyAuthenticationOwner,
+  verifyAuthenticationOwnerCredential,
   PasskeyVerificationError,
 } from '@/lib/auth/passkey';
 import { checkRateLimit } from '@vercel/firewall';
 import { captureMessage } from '@sentry/nextjs';
 import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import { auth_audit_logs, passkey_credentials, passkey_sign_in_tickets } from '@kilocode/db/schema';
+import {
+  auth_audit_logs,
+  kilocode_users,
+  passkey_credentials,
+  passkey_sign_in_tickets,
+} from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   authAuditEmailHash,
@@ -92,6 +114,7 @@ import { __test__ as rateLimitTest } from '@/lib/auth/firewall-rate-limit';
 const mockCreateAuthenticationOptions = jest.mocked(createAuthenticationOptions);
 const mockVerifyAuthentication = jest.mocked(verifyAuthentication);
 const mockVerifyAuthenticationOwner = jest.mocked(verifyAuthenticationOwner);
+const mockVerifyAuthenticationOwnerCredential = jest.mocked(verifyAuthenticationOwnerCredential);
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockFindUserById = jest.mocked(findUserById);
 const mockCaptureMessage = jest.mocked(captureMessage);
@@ -154,7 +177,11 @@ describe('POST /api/auth/passkey/authenticate', () => {
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-authentication-options', {
-      request: expect.any(NextRequest),
+      headers: {
+        host: 'localhost:3000',
+        'x-forwarded-for': '198.51.100.9',
+        'x-real-ip': '',
+      },
       rateLimitKey: 'passkey-options:203.0.113.7',
     });
     expect(mockCreateAuthenticationOptions).not.toHaveBeenCalled();
@@ -187,7 +214,11 @@ describe('POST /api/auth/passkey/authenticate', () => {
     expect(response.status).toBe(429);
     expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
     expect(mockCheckRateLimit).toHaveBeenCalledWith('passkey-authentication-verify', {
-      request: expect.any(NextRequest),
+      headers: {
+        host: 'localhost:3000',
+        'x-forwarded-for': '198.51.100.9',
+        'x-real-ip': '',
+      },
       rateLimitKey: 'passkey-verify:203.0.113.7',
     });
     expect(mockVerifyAuthentication).not.toHaveBeenCalled();
@@ -639,7 +670,9 @@ describe('Web passkey browser-session check', () => {
       sign_count: 1,
     });
     mockCreateAuthenticationOptions.mockImplementationOnce(actual.createAuthenticationOptions);
-    mockVerifyAuthenticationOwner.mockImplementationOnce(actual.verifyAuthenticationOwner);
+    mockVerifyAuthenticationOwnerCredential.mockImplementationOnce(
+      actual.verifyAuthenticationOwnerCredential
+    );
     const browser = { ...optIn, cookie, origin };
     const started = await POST(createRequest({ action: 'options' }, browser));
     expect(started.status).toBe(200);
@@ -667,6 +700,150 @@ describe('Web passkey browser-session check', () => {
       await readBrowserAuthority(receive(cookie, published.headers.getSetCookie()), false)
     ).toMatchObject({ kind: 'current', authority: { family: 'nextauth', user_id: user.id } });
     expect(mockVerifyAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('refuses the reauth finish when the pepper rotated after verification, releasing the authority', async () => {
+    const user = await insertTestUser({ google_user_email: `passkey-${randomUUID()}@gmail.com` });
+    const { cookie: signedIn } = await installIssuer(user.id);
+    const name = (pair: string) => pair.slice(0, pair.indexOf('='));
+    const receive = (jar: string, setCookies: readonly string[]) => {
+      const pairs = setCookies.map(value => value.split(';')[0]);
+      const replaced = new Set(pairs.map(name));
+      return [
+        ...jar.split('; ').filter(pair => !replaced.has(name(pair))),
+        ...pairs.filter(pair => !pair.endsWith('=')),
+      ].join('; ');
+    };
+    const current = await readBrowserAuthority(signedIn, false);
+    if (current.kind !== 'current') throw new Error('Expected the UTS browser session');
+    const { binding_hash, generation } = current.authority;
+    const end = randomUUID();
+    expect(await reserveBrowserAuthority(binding_hash, generation, end, 'end')).toBe(true);
+    const expired = await retireBrowserAuthority(
+      current.authority,
+      end,
+      false,
+      signedIn,
+      'confirmed'
+    );
+    if (expired === null) throw new Error('Expected the sign-out to settle');
+    const cookie = receive(signedIn, expired);
+    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
+
+    environment.mockReturnValue(null);
+    const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
+    const authenticator = createTestAuthenticator();
+    await db.insert(passkey_credentials).values({
+      kilo_user_id: user.id,
+      credential_id: authenticator.credentialId,
+      public_key: Buffer.from(authenticator.cosePublicKey).toString('base64url'),
+      sign_count: 1,
+    });
+    mockCreateAuthenticationOptions.mockImplementationOnce(actual.createAuthenticationOptions);
+    mockVerifyAuthenticationOwnerCredential.mockImplementationOnce(
+      actual.verifyAuthenticationOwnerCredential
+    );
+    const browser = { ...optIn, cookie, origin };
+    const started = await POST(createRequest({ action: 'options' }, browser));
+    expect(started.status).toBe(200);
+    const { challengeId, options } = await started.json();
+    const response = buildAuthenticationResponse(authenticator, {
+      challenge: options.challenge,
+      counter: 2,
+      origin,
+    });
+    const verified = await POST(
+      createRequest({ action: 'verify', challengeId, response }, browser)
+    );
+    expect(verified.status).toBe(200);
+    const reply = await verified.json();
+    expect(reply).toEqual({
+      outcome: 'browser_session_ready',
+      receipt: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+    });
+    // The generation rotates between verify and continue: the receipt's captured
+    // binding no longer matches a fresh primary read.
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'rotated-after-verify' })
+      .where(eq(kilocode_users.id, user.id));
+    const refusedFinish = await POST(
+      createRequest({ action: 'continue', receipt: reply.receipt }, browser)
+    );
+    expect(refusedFinish.status).toBe(403);
+    expect(await refusedFinish.json()).toEqual({ error: 'browser_session_refused' });
+    // Nothing published, and the authority was released (still ended, no live claim).
+    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
+    expect(mockVerifyAuthentication).not.toHaveBeenCalled();
+  });
+
+  it('refuses the reauth finish when the verified passkey was deleted after verification', async () => {
+    const user = await insertTestUser({ google_user_email: `passkey-${randomUUID()}@gmail.com` });
+    const { cookie: signedIn } = await installIssuer(user.id);
+    const name = (pair: string) => pair.slice(0, pair.indexOf('='));
+    const receive = (jar: string, setCookies: readonly string[]) => {
+      const pairs = setCookies.map(value => value.split(';')[0]);
+      const replaced = new Set(pairs.map(name));
+      return [
+        ...jar.split('; ').filter(pair => !replaced.has(name(pair))),
+        ...pairs.filter(pair => !pair.endsWith('=')),
+      ].join('; ');
+    };
+    const current = await readBrowserAuthority(signedIn, false);
+    if (current.kind !== 'current') throw new Error('Expected the UTS browser session');
+    const { binding_hash, generation } = current.authority;
+    const end = randomUUID();
+    expect(await reserveBrowserAuthority(binding_hash, generation, end, 'end')).toBe(true);
+    const expired = await retireBrowserAuthority(
+      current.authority,
+      end,
+      false,
+      signedIn,
+      'confirmed'
+    );
+    if (expired === null) throw new Error('Expected the sign-out to settle');
+    const cookie = receive(signedIn, expired);
+    environment.mockReturnValue(null);
+
+    const actual = jest.requireActual<typeof Passkey>('@/lib/auth/passkey');
+    const authenticator = createTestAuthenticator();
+    await db.insert(passkey_credentials).values({
+      kilo_user_id: user.id,
+      credential_id: authenticator.credentialId,
+      public_key: Buffer.from(authenticator.cosePublicKey).toString('base64url'),
+      sign_count: 1,
+    });
+    mockCreateAuthenticationOptions.mockImplementationOnce(actual.createAuthenticationOptions);
+    mockVerifyAuthenticationOwnerCredential.mockImplementationOnce(
+      actual.verifyAuthenticationOwnerCredential
+    );
+    const browser = { ...optIn, cookie, origin };
+    const started = await POST(createRequest({ action: 'options' }, browser));
+    expect(started.status).toBe(200);
+    const { challengeId, options } = await started.json();
+    const response = buildAuthenticationResponse(authenticator, {
+      challenge: options.challenge,
+      counter: 2,
+      origin,
+    });
+    const verified = await POST(
+      createRequest({ action: 'verify', challengeId, response }, browser)
+    );
+    expect(verified.status).toBe(200);
+    const reply = await verified.json();
+
+    // The passkey is removed (or the account recovered) after it verified:
+    // the parked receipt must not finish the sign-in.
+    await db
+      .delete(passkey_credentials)
+      .where(eq(passkey_credentials.credential_id, authenticator.credentialId));
+
+    const published = await POST(
+      createRequest({ action: 'continue', receipt: reply.receipt }, browser)
+    );
+    expect(published.status).toBe(403);
+    expect(await published.json()).toEqual({ error: 'browser_session_refused' });
+    expect(await readBrowserAuthority(cookie, false)).toMatchObject({ kind: 'ended' });
   });
 
   it.each([

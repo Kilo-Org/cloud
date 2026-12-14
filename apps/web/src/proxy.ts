@@ -3,12 +3,11 @@ import { NextResponse } from 'next/server';
 import { withAdminEdgePathGuard } from './middleware/withAdminEdgePathGuard';
 import { withAuthenticatedAdminApiRoutes } from './middleware/withAuthenticatedAdminApiRoutes';
 import { withKiloEditorCookie } from './middleware/withKiloEditorCookie';
+import { getConfiguredContentSecurityPolicyHeader } from '@/lib/security-headers';
 import {
-  buildContentSecurityPolicy,
-  getConfiguredConnectSrcOrigins,
-  getContentSecurityPolicyHeaderName,
-  getContentSecurityPolicyMode,
-} from '@/lib/security-headers';
+  canonicalAdminPath,
+  classifyAdminEdgePath,
+} from '@kilocode/web-shared/lib/admin/admin-network-policy';
 
 /**
  * The self-contained UTS HTML documents (`browserSessionResponse`/`renderUtsHtmlPage` in
@@ -34,7 +33,21 @@ function isBrowserDocumentPost(request: NextRequestWithAuth): boolean {
 
 function baseProxy(request: NextRequestWithAuth) {
   const requestHeaders = new Headers(request.headers);
-  requestHeaders.set('x-pathname', request.nextUrl.pathname);
+  // An admin path is stamped in its canonical spelling, so the route the
+  // privileged inventory matches downstream is the route the edge guard
+  // classified, never a raw spelling that misses the inventory and falls
+  // back to a weaker step-up class. The guard already refused every
+  // spelling whose canonical form differs; this keeps the stamp honest if
+  // the runtime normalizes a path between the guard and here.
+  const reachability = classifyAdminEdgePath(request.nextUrl.pathname);
+  const canonical =
+    reachability.kind === 'plain-admin' || reachability.kind === 'encoded-admin'
+      ? canonicalAdminPath(request.nextUrl.pathname)
+      : null;
+  requestHeaders.set(
+    'x-pathname',
+    canonical?.kind === 'canonical' ? canonical.pathname : request.nextUrl.pathname
+  );
   requestHeaders.set('x-http-method', request.method);
   // The query, kept separate from the pathname: `appendCallbackPath` re-attaches
   // it to the sign-in callback so a resume link does not lose its `?at=` anchor
@@ -47,11 +60,6 @@ function baseProxy(request: NextRequestWithAuth) {
     },
   });
 
-  if (request.nextUrl.pathname === '/auth/verify-magic-link') {
-    response.headers.set('Cache-Control', 'no-store');
-    response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
-  }
-
   let decodedPath = request.nextUrl.pathname;
   try {
     decodedPath = decodeURIComponent(decodedPath);
@@ -59,6 +67,14 @@ function baseProxy(request: NextRequestWithAuth) {
     // Keep the raw pathname when percent-encoding is malformed.
   }
   const normalizedPath = decodedPath.replace(/\/+$/, '') || '/';
+
+  // Every magic-link privacy header keys on the one normalized path, so a
+  // trailing-slash or percent-encoded spelling of the verification page gets
+  // the same treatment as the canonical one.
+  if (normalizedPath === '/auth/verify-magic-link') {
+    response.headers.set('Cache-Control', 'no-store');
+    response.headers.set('X-Robots-Tag', 'noindex, noarchive, nofollow');
+  }
   const isUtsSelfContained = Boolean(UTS_SELF_CONTAINED_HTML_PATHS[normalizedPath]);
   const isCallbackPath = /^\/api\/auth\/callback(?:\/|$)/.test(normalizedPath);
   if (!isUtsSelfContained && !isCallbackPath) {
@@ -74,18 +90,8 @@ function baseProxy(request: NextRequestWithAuth) {
   const skipGenericCsp =
     isUtsSelfContained ||
     (isCallbackPath && (request.method === 'GET' || isBrowserDocumentPost(request)));
-  const cspHeaderName = skipGenericCsp
-    ? null
-    : getContentSecurityPolicyHeaderName(getContentSecurityPolicyMode());
-  if (cspHeaderName) {
-    response.headers.set(
-      cspHeaderName,
-      buildContentSecurityPolicy({
-        isDevelopment: process.env.NODE_ENV === 'development',
-        connectSrcUrls: getConfiguredConnectSrcOrigins(),
-      })
-    );
-  }
+  const csp = skipGenericCsp ? null : getConfiguredContentSecurityPolicyHeader();
+  if (csp) response.headers.set(csp.headerName, csp.headerValue);
 
   return response;
 }
@@ -96,17 +102,19 @@ export const proxy = withAdminEdgePathGuard(
 
 export const config = {
   /*
-   * Every API path runs the proxy, whatever its suffix, so an admin tRPC batch
-   * cannot reach a handler by adding an image extension. Other paths skip the
-   * static asset locations.
+   * Every API and admin path runs the proxy, whatever its suffix, so an admin
+   * tRPC batch or an admin page named with an image extension cannot reach a
+   * handler without the request stamps, the admin edge guard and the security
+   * headers. Other paths skip the static asset locations.
    *
-   * The array and both entries stay literal: Next's static config extractor
+   * The array and its entries stay literal: Next's static config extractor
    * evaluates `config` from the source without executing it, and rejects a
    * spread or an imported identifier here. `proxy-matcher.test.ts` pins this
    * array to the runtime `proxyMatcherMatches` definition.
    */
   matcher: [
     '/api/:path*',
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/admin/:path*',
+    '/((?!_next/static|_next/image|favicon.ico|[^%]*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };

@@ -16,8 +16,12 @@ import {
   UNSCOPED_TARGET,
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import { staffRefusalKind } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  staffRefusalKind,
+  staffRefusalTrpcError,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const testRouter = createTRPCRouter({
@@ -322,6 +326,151 @@ describe('adminProcedure admin network allowlist', () => {
     );
 
     await expect(caller.ping()).rejects.toMatchObject({ message: 'Admin access required' });
+  });
+});
+
+describe('adminProcedure origin check', () => {
+  const originRouter = createTRPCRouter({
+    write: adminProcedure
+      .meta({ adminAudit: { kind: 'exempt', reason: 'origin check fixture' } })
+      .mutation(() => 'ok'),
+  });
+  const createOriginCaller = createCallerFactory(originRouter);
+
+  /** A staff browser session whose mutation arrived over HTTP POST, as `proxy.ts` stamps it. */
+  async function postCallerWith(headers: Record<string, string>) {
+    return createOriginCaller(
+      ctxFor({
+        user: await insertTestUser({ is_admin: true }),
+        credential: 'session',
+        headersList: new Headers({ 'x-http-method': 'POST', ...headers }),
+      })
+    );
+  }
+
+  test.each([
+    ['a sibling origin', { origin: 'https://evil.kilo.test' }],
+    ['a same-site page without Origin', { 'sec-fetch-site': 'same-site' }],
+    ['neither Origin nor Fetch Metadata', {}],
+  ])('refuses a POST mutation from %s', async (_label, headers) => {
+    const caller = await postCallerWith(headers);
+
+    const error = await caller.write().catch((caught: unknown) => caught);
+
+    expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
+
+  test.each([
+    ['the app Origin', { origin: APP_URL }],
+    ['Sec-Fetch-Site same-origin', { 'sec-fetch-site': 'same-origin' }],
+  ])('admits a POST mutation carrying %s', async (_label, headers) => {
+    const caller = await postCallerWith(headers);
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test.each([
+    ['no method stamp', { cookie: 'session=fixture' }],
+    ['a safe method stamp', { 'x-http-method': 'GET', cookie: 'session=fixture' }],
+  ])('refuses a cross-site mutation whose request carries %s', async (_label, headers) => {
+    const caller = createOriginCaller(
+      ctxFor({
+        user: await insertTestUser({ is_admin: true }),
+        credential: 'session',
+        headersList: new Headers({ ...headers, 'sec-fetch-site': 'cross-site' }),
+      })
+    );
+
+    const error = await caller.write().catch((caught: unknown) => caught);
+
+    expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
+});
+
+describe('baseProcedure CSRF origin check', () => {
+  const csrfRouter = createTRPCRouter({
+    write: baseProcedure.mutation(() => 'ok'),
+    read: baseProcedure.query(() => 'ok'),
+  });
+  const createCsrfCaller = createCallerFactory(csrfRouter);
+
+  function callerWith(overrides: Partial<TRPCContext>) {
+    return createCsrfCaller(ctxFor({ user: defineTestUser({}), ...overrides }));
+  }
+
+  test.each([
+    ['a sibling origin', { origin: 'https://evil.kilo.test' }],
+    ['a same-site page without Origin', { 'sec-fetch-site': 'same-site' }],
+    ['neither Origin nor Fetch Metadata', {}],
+  ])('refuses a cookie-session mutation from %s', async (_label, headers) => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({ 'x-http-method': 'POST', cookie: 's=1', ...headers }),
+    });
+
+    await expect(caller.write()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test.each([
+    ['the app Origin', { origin: APP_URL }],
+    ['Sec-Fetch-Site same-origin', { 'sec-fetch-site': 'same-origin' }],
+  ])('admits a cookie-session mutation carrying %s', async (_label, headers) => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({ 'x-http-method': 'POST', cookie: 's=1', ...headers }),
+    });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('a bearer mutation is unaffected', async () => {
+    const caller = callerWith({
+      credential: 'human_bearer',
+      authViaToken: true,
+      headersList: new Headers({ 'x-http-method': 'POST', origin: 'https://evil.kilo.test' }),
+    });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('an in-process caller is unaffected', async () => {
+    const caller = callerWith({ credential: 'session' });
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test('a cookie-session query is unaffected', async () => {
+    const caller = callerWith({
+      credential: 'session',
+      headersList: new Headers({
+        'x-http-method': 'GET',
+        cookie: 's=1',
+        origin: 'https://evil.kilo.test',
+      }),
+    });
+
+    await expect(caller.read()).resolves.toBe('ok');
+  });
+});
+
+describe('staffRefusalKind for issuer session refusals', () => {
+  test.each([
+    [{ kind: 'session_ended' } as const, 'UNAUTHORIZED', 'session_ended'],
+    [
+      { kind: 'session_unavailable', retryAfterSeconds: 7 } as const,
+      'SERVICE_UNAVAILABLE',
+      'session_unavailable',
+    ],
+  ])('names %j and keeps its %s status', (refusal, code, kind) => {
+    const error = staffRefusalTrpcError(refusal);
+
+    expect(error.code).toBe(code);
+    expect(staffRefusalKind(error)).toBe(kind);
+  });
+
+  test('does not claim an ordinary sign-out or outage of the request context', () => {
+    expect(staffRefusalKind(new TRPCError({ code: 'UNAUTHORIZED' }))).toBeNull();
+    expect(staffRefusalKind(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }))).toBeNull();
   });
 });
 

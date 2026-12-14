@@ -18,7 +18,6 @@ import type * as Cache from '@kilocode/web-shared/lib/model-stats/model-stats-ca
 import type * as Enkrypt from '@kilocode/web-shared/lib/model-stats/enkrypt';
 import type * as Drizzle from '@kilocode/web-shared/lib/drizzle';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
-import type { OrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import type { GatewaySettingsRouting } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
 import type { OrganizationModelAudience } from '@kilocode/app-shared/organizations';
 import { fingerprintEnkryptScore } from '@kilocode/web-shared/lib/model-stats/enkrypt-fingerprint';
@@ -111,12 +110,6 @@ const mockAvailability = jest.fn(
 );
 const mockTagChatGpt = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
 const mockTagClaude = jest.fn(async (_owner: unknown, models: OpenRouterCatalogModel[]) => models);
-const NO_FEATURES: OrganizationFeatures = {
-  byok_private_providers: [],
-  gateway_settings: [],
-  org_permission_policy: [],
-};
-let mockFeatures: OrganizationFeatures = NO_FEATURES;
 let mockKiloRouteIneligible: string[] = [];
 let mockVercelModelIds: ReadonlySet<string> = new Set(['vendor/model']);
 const mockVercelLanguageModelIds = jest.fn(async () => mockVercelModelIds);
@@ -207,10 +200,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () 
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
   getVercelLanguageModelIdsFromDatabase: mockVercelLanguageModelIds,
-}));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/organization-features'),
-  getRuntimeOrganizationFeatures: async () => mockFeatures,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store', () => ({
   openAiChatGptSharedServicesOwner: (organizationId: string) => ({
@@ -316,7 +305,6 @@ beforeEach(async () => {
     .mockRejectedValue(new Error('Unexpected network request'));
   mockPublicationEnabled = true;
   mockAutoEnabled = false;
-  mockFeatures = NO_FEATURES;
   mockKiloRouteIneligible = [];
   mockVercelModelIds = new Set(['vendor/model']);
   mockProviderRoutes = { 'provider/allowed': ALLOWED_MODEL_ROUTES };
@@ -732,6 +720,44 @@ describe('organization model producer publication', () => {
     expect(untagged?.isFree).toBeUndefined();
   });
 
+  it('scopes provider metadata to eligible routes and separately admitted catalog keys', async () => {
+    const publicKey = { ...CHAT_COMPLETIONS_KEYS[0], providerSlug: 'synthetic' };
+    mockDirectByokCatalogServing.mockResolvedValueOnce(
+      new Map([
+        ['provider/allowed', [publicKey]],
+        ['provider/ceiling-catalog', [publicKey]],
+        ['provider/ungranted-catalog', CHAT_COMPLETIONS_KEYS],
+      ])
+    );
+    mockCatalog.data = [
+      'provider/allowed',
+      'provider/ceiling-catalog',
+      'provider/ungranted-catalog',
+      'provider/ceiling-inference',
+      'provider/training',
+    ].map(id => catalogModel(id, { inference_provider_ids: ['groq', 'other'] }));
+
+    const result = await producer.getAvailableModelsForOrganization(
+      'fixture-org',
+      subject,
+      'member',
+      {
+        countryCode: null,
+        scopeProvidersToMember: true,
+      }
+    );
+
+    expect(
+      Object.fromEntries(result.data.map(model => [model.id, model.inference_provider_ids]))
+    ).toMatchObject({
+      'provider/allowed': ['groq', 'synthetic'],
+      'provider/ceiling-catalog': ['synthetic'],
+      'provider/ungranted-catalog': [],
+      'provider/ceiling-inference': [],
+      'provider/training': ['groq', 'other'],
+    });
+  });
+
   it('lists denied models only when an inference provider key the policy admits serves them', async () => {
     const serving = catalogServing([
       'provider/allowed',
@@ -941,7 +967,6 @@ describe('organization model producer publication', () => {
 
   describe('with an inference region', () => {
     beforeEach(() => {
-      mockFeatures = { ...NO_FEATURES, gateway_settings: ['fixture-org'] };
       mockContext.organization.settings = { data_region: 'eu' };
       mockCatalog = {
         ...mockCatalog,
@@ -1001,39 +1026,25 @@ describe('organization model producer publication', () => {
     });
 
     it.each([
-      ['has OpenRouter on and no data region', {}, ['gateway_settings'], 'enterprise'],
-      [
-        'turned OpenRouter off but is not in the gateway_settings feature',
-        { disable_openrouter: true },
-        [],
-        'enterprise',
-      ],
-      ['is not in the gateway_settings feature', { data_region: 'eu' }, [], 'enterprise'],
-      ['is not on the enterprise plan', { data_region: 'eu' }, ['gateway_settings'], 'teams'],
-    ] as const)(
-      'lists every model when the organization %s',
-      async (_name, settings, features, plan) => {
-        mockFeatures = {
-          ...NO_FEATURES,
-          gateway_settings: features.length > 0 ? ['fixture-org'] : [],
-        };
-        mockContext.organization.settings = settings;
-        mockContext.organization.plan = plan;
-        mockKiloRouteIneligible = ['provider/us-only'];
+      ['has OpenRouter on and no data region', {}, 'enterprise'],
+      ['is not on the enterprise plan', { data_region: 'eu' }, 'teams'],
+    ] as const)('lists every model when the organization %s', async (_name, settings, plan) => {
+      mockContext.organization.settings = settings;
+      mockContext.organization.plan = plan;
+      mockKiloRouteIneligible = ['provider/us-only'];
 
-        const result = await resultFor();
+      const result = await resultFor();
 
-        expect(mockKiloRouteIneligibleCandidates).not.toHaveBeenCalled();
-        expect(mockVercelLanguageModelIds).not.toHaveBeenCalled();
-        expect(result.data.map(model => model.id)).toEqual([
-          'provider/allowed',
-          'provider/training',
-          'provider/us-only',
-          'morph-byok/private',
-          'kilo-internal/private',
-        ]);
-      }
-    );
+      expect(mockKiloRouteIneligibleCandidates).not.toHaveBeenCalled();
+      expect(mockVercelLanguageModelIds).not.toHaveBeenCalled();
+      expect(result.data.map(model => model.id)).toEqual([
+        'provider/allowed',
+        'provider/training',
+        'provider/us-only',
+        'morph-byok/private',
+        'kilo-internal/private',
+      ]);
+    });
 
     it('leaves out the models no Kilo route serves when only OpenRouter is off', async () => {
       mockContext.organization.settings = { disable_openrouter: true };

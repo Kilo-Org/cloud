@@ -1,6 +1,5 @@
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { randomUUID } from 'node:crypto';
+import { captureMessage } from '@sentry/nextjs';
 import {
   createSignInCode,
   deleteSignInCode,
@@ -8,12 +7,70 @@ import {
 import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import * as z from 'zod';
-import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import {
+  checkEmailSignInEligibility,
+  isSendBudgetRefused,
+} from '@/lib/auth/email-signin-eligibility';
+import {
+  ADMISSION_REQUIRED,
+  classifyAdmissionPayload,
+  countAdmissionCondition,
+  KeyCollisionError,
+  reportAttestedKeyCollision,
+  rollAdmissionWindowIfNeeded,
+  verifyAdmissionAsync,
+} from '@/lib/auth/native-admission';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 const requestSchema = z.object({
   email: z.string().email(),
+  admission: z.unknown().optional(),
 });
+
+type OtpAdmissionCheck =
+  | { kind: 'absent' }
+  | { kind: 'present-valid' }
+  | { kind: 'present-invalid' }
+  | { kind: 'present-unavailable' };
+
+/**
+ * Zero-downtime expand for device-proof admission on OTP issuance: shipped
+ * clients that send no `admission` keep the legacy flow, but a client that
+ * sends one is gated on it. It mirrors `verifyNativeAdmissionOrRefuse`
+ * semantics — a malformed or refused proof is a refusal, a provider fault is
+ * retryable unavailability, and a present-invalid proof never falls back to
+ * the proofless path.
+ */
+async function checkOtpAdmission(admission: unknown): Promise<OtpAdmissionCheck> {
+  if (admission === undefined) return { kind: 'absent' };
+
+  rollAdmissionWindowIfNeeded(Date.now());
+  const classified = classifyAdmissionPayload(admission);
+  if (!classified.ok) {
+    if (classified.reason === 'payload_oversized') {
+      countAdmissionCondition('native_admission_oversized');
+    }
+    countAdmissionCondition('native_admission_missing');
+    return { kind: 'present-invalid' };
+  }
+
+  try {
+    const verified = await verifyAdmissionAsync(classified.payload);
+    if (!verified.ok) {
+      countAdmissionCondition('native_admission_refused');
+      return { kind: 'present-invalid' };
+    }
+    return { kind: 'present-valid' };
+  } catch (error) {
+    if (error instanceof KeyCollisionError) {
+      reportAttestedKeyCollision();
+      return { kind: 'present-invalid' };
+    }
+    captureMessage('native_admission_unavailable');
+    return { kind: 'present-unavailable' };
+  }
+}
 
 /**
  * Minimum response time for enumeration resistance.
@@ -35,18 +92,10 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
  *
  * Enumeration resistance: an address rejected by the signup email rules or by
  * the domain blacklist gets the same 200 { success: true, challengeId } as an
- * eligible one. That challengeId maps to no row and verifies as INVALID_CODE,
- * identical to an eligible-but-wrong-code attempt, so the response never
- * reveals whether an account exists.
- *
- * That branch therefore answers INVALID_CODE at the token route, not the
- * SIGNUP-STEP-UP body: the code is reserved before the account is settled, so a
- * challenge with no row never reaches settlement. Only the
- * EMAIL-SIGNUP-DISABLED refusal issues a real code, and only that path reaches
- * settlement's step-up. The refused address's way out is the client's: the code
- * step offers the other sign-in methods beside the resend action, so a person
- * whose address was silently rejected can still finish a sign-in. Keep that
- * recovery in the code step if you change this branch.
+ * eligible one. It stores a nonredeemable challenge, so verification applies
+ * the same attempt limit. The code step offers other sign-in methods
+ * beside the resend action. EMAIL-SIGNUP-DISABLED still delivers the code so
+ * the exchange can return the sign-up step-up to shipped apps.
  *
  * The response diverges only where the client must act on the outcome: 400
  * INVALID_REQUEST when the body carries no valid email, 429 when the address
@@ -57,7 +106,13 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
 export const POST = withRestTiming('/api/auth/native/otp', async (request: Request) => {
   const startTime = Date.now();
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 64 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
   const validation = requestSchema.safeParse(body);
 
   if (!validation.success) {
@@ -65,15 +120,44 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
     return NextResponse.json({ success: false, error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const { email } = validation.data;
+  const { email, admission } = validation.data;
 
-  const eligibility = await checkEmailSignInEligibility(email, request as NextRequest);
+  // The per-address / per-caller firewall budget runs first, before any
+  // admission proof is decoded, so an unauthenticated flood cannot burn Play
+  // Integrity decode quota (or Apple attestation work) ahead of the rate
+  // limit. Admission still runs strictly before eligibility (SSO-domain and
+  // account lookup), code issuance, and mail. `sendBudgetAlreadyChecked`
+  // stops eligibility from spending the same firewall allowance twice.
+  if (await isSendBudgetRefused(email, request)) {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: 'SIGNUP-RATE-LIMITED' }, { status: 429 });
+  }
+
+  const admissionCheck = await checkOtpAdmission(admission);
+  if (admissionCheck.kind === 'present-invalid') {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: ADMISSION_REQUIRED }, { status: 403 });
+  }
+  if (admissionCheck.kind === 'present-unavailable') {
+    await enforceResponseFloor(startTime);
+    return NextResponse.json({ success: false, error: 'ADMISSION_UNAVAILABLE' }, { status: 503 });
+  }
+  if (admissionCheck.kind === 'absent') {
+    countAdmissionCondition('native_otp_without_admission');
+  }
+
+  const eligibility = await checkEmailSignInEligibility(email, request, {
+    sendBudgetAlreadyChecked: true,
+  });
   // Deliver the code so the response does not reveal account existence; the
   // token exchange refuses the signup with a step-up shipped apps can render.
   if (!eligibility.ok && eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED') {
     if (eligibility.errorCode === 'INVALID_EMAIL' || eligibility.errorCode === 'BLOCKED') {
+      const { challengeId } = await createSignInCode(getDeliveredEmailAddress(email), {
+        decoy: true,
+      });
       await enforceResponseFloor(startTime);
-      return NextResponse.json({ success: true, challengeId: randomUUID() });
+      return NextResponse.json({ success: true, challengeId });
     }
     await enforceResponseFloor(startTime);
     return NextResponse.json(

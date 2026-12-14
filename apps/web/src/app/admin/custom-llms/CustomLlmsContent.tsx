@@ -697,10 +697,12 @@ export function CustomLlmsContent() {
                   </li>
                   <li>
                     <code>api_kinds</code> lists the served APIs (<code>chat_completions</code>,{' '}
-                    <code>messages</code>, <code>responses</code>). It must include the one{' '}
-                    <code>opencode_settings.ai_sdk_provider</code> picks: Messages for{' '}
-                    <code>anthropic</code>, Responses for <code>openai</code>, otherwise Chat
-                    Completions, which is also the only API served without it.
+                    <code>messages</code>, <code>responses</code>, <code>generate_content</code>).
+                    It must include the one <code>opencode_settings.ai_sdk_provider</code> picks:
+                    Messages for <code>anthropic</code>, Responses for <code>openai</code>,
+                    otherwise Chat Completions, which is also the only API served without it.{' '}
+                    <code>generate_content</code> needs <code>internal_id</code> and no{' '}
+                    <code>disable_url_suffix</code>.
                   </li>
                   <li>
                     IDs ending in <code>-free</code> or starting with <code>stealth/</code> are free

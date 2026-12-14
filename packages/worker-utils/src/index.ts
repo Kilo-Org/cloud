@@ -10,6 +10,7 @@ export {
 } from './durable-object-failure.js';
 
 export { withTimeout } from './timeout.js';
+export { fetchWithTimeout, withTimeoutSignal } from './fetch-timeout.js';
 
 export { createR2Client } from './r2-client.js';
 export type { R2Client, R2ClientConfig } from './r2-client.js';
@@ -296,3 +297,14 @@ export type { AutoCommitRecord } from './cloud-agent-commits.js';
 
 export { honoExecutionCtx } from './sts-sender.js';
 export type { HonoExecutionContext, StsBinding } from './sts-sender.js';
+
+export { readBoundedBody, readBoundedStream } from './bounded-stream-reader.js';
+export type {
+  BoundedBodyReadOptions,
+  BoundedBodyReadResult,
+  BoundedStreamReadResult,
+} from './bounded-stream-reader.js';
+
+export { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram.js';
+
+export { serveFavicon } from './serve-favicon.js';

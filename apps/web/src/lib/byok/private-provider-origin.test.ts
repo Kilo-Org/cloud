@@ -19,8 +19,8 @@ const BEDROCK: ByokPrivateProviderDefinition = {
   name: 'Bedrock',
   region: 'us-east-1',
   models: [
-    { ...model, id: 'claude', internal_id: 'claude', endpoint: 'runtime-anthropic' },
-    { ...model, id: 'gpt', internal_id: 'gpt', endpoint: 'mantle-openai' },
+    { ...model, id: 'claude', internal_id: 'claude', endpoint: 'runtime-messages' },
+    { ...model, id: 'gpt', internal_id: 'gpt', endpoint: 'mantle-responses' },
   ],
 };
 
@@ -30,7 +30,6 @@ const OPENAI: Extract<ByokPrivateProviderDefinition, { type: 'standard' }> = {
   name: 'Gateway',
   base_url: 'https://llm.example.com/v1',
   api_kinds: ['chat_completions'],
-  client_api: 'chat_completions',
   reasoning_format: 'reasoning-content',
   send_prompt_cache_key: false,
   send_max_completion_tokens: false,
@@ -45,8 +44,8 @@ const VERTEX: ByokPrivateProviderDefinition = {
   project: 'my-project',
   location: 'global',
   models: [
-    { ...model, family: 'gemini' },
-    { ...model, id: 'claude', internal_id: 'claude-x', family: 'claude' },
+    { ...model, endpoint: 'openapi-chat-and-generate-content' },
+    { ...model, id: 'claude', internal_id: 'claude-x', endpoint: 'raw-predict-messages' },
   ],
 };
 

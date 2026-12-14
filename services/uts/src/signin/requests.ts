@@ -1,5 +1,5 @@
 import type { z } from 'zod';
-import { readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import { base64url, sha256 } from '../token/credentials';
 
@@ -72,21 +72,10 @@ export async function readSameOriginJson<Schema extends z.ZodType>(
   if (!isSameOriginPost(request)) {
     return jsonResponse({ error: 'forbidden_origin' }, 403);
   }
-  const contentType = request.headers.get('Content-Type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    return jsonResponse({ error: 'invalid_request' }, 415);
-  }
-  if (Number(request.headers.get('Content-Length') ?? '0') > maxBytes) {
-    return jsonResponse({ error: 'invalid_request' }, 413);
-  }
-  const text = await readBoundedText(request.body, maxBytes, request.signal);
-  if (text === null) return jsonResponse({ error: 'invalid_request' }, 413);
-  let value: unknown;
-  try {
-    value = JSON.parse(text);
-  } catch {
-    return jsonResponse({ error: 'invalid_request' }, 400);
-  }
-  const parsed = schema.safeParse(value);
+  const body = await readBoundedJsonResult(request, maxBytes, { requireJsonContentType: true });
+  if (body.status === 'wrong_type') return jsonResponse({ error: 'invalid_request' }, 415);
+  if (body.status === 'too_large') return jsonResponse({ error: 'invalid_request' }, 413);
+  if (body.status !== 'ok') return jsonResponse({ error: 'invalid_request' }, 400);
+  const parsed = schema.safeParse(body.value);
   return parsed.success ? parsed.data : jsonResponse({ error: 'invalid_request' }, 400);
 }

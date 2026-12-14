@@ -96,7 +96,8 @@ const ACCEPTED = {
   status: 202,
   schema: z.strictObject({
     operationId: z.uuid(),
-    generation: z.string(),
+    /** Only when the operation has one: the preparation a start began, or the allocation a deferred signal waits for. */
+    generation: z.string().optional(),
     status: z.string(),
   }),
   operationHeaders: true,
@@ -119,11 +120,11 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'POST /v1/sandboxes': {
     summary:
-      'Create a blank or repository-backed sandbox. A size the provider does not list in options is refused with 400 unsupported_size',
-    input: createSandboxSchema.omit({ environmentId: true, profileId: true }).extend({
+      'Create a blank, repository-backed, environment-backed or profile-backed sandbox. environmentId launches the saved environment (its repositories, branches, variables, secrets and network policy); profileId adds the saved profile on top; without either, repositories names one repository or the sandbox is blank. A size the provider does not list in options is refused with 400 unsupported_size',
+    input: createSandboxSchema.extend({
       repositories: z
         .array(repositorySchema.extend({ platform: z.enum(['github', 'gitlab']) }))
-        .max(1)
+        .max(100)
         .optional(),
     }),
     success: CREATED_SANDBOX,
@@ -198,7 +199,7 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     success: BINARY,
   },
   'PUT /v1/sandboxes/:id/files': {
-    summary: 'Write one workspace file',
+    summary: 'Write one workspace file, creating missing parent directories',
     query: fileQuerySchema,
     binaryInput: true,
     success: {
@@ -521,7 +522,7 @@ export function v1OpenApiDocument(): Record<string, unknown> {
       title: 'Kilo Sandbox API',
       version: '1.0.0',
       description:
-        'Blank and repository-backed sandboxes, durable processes, workspace files, previews, changes and chats.',
+        'Blank, repository-backed, environment-backed and profile-backed sandboxes, durable processes, workspace files, previews, changes and chats.',
     },
     servers: [{ url: '/' }],
     components: {
@@ -551,5 +552,3 @@ export function v1OpenApiDocument(): Record<string, unknown> {
     paths,
   };
 }
-
-export { replyInteractionSchema, sendMessageSchema, fileQuerySchema, fileListQuerySchema };

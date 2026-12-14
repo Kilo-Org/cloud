@@ -2,7 +2,7 @@ import type {
   ByokPrivateBedrockEndpoint,
   ByokPrivateProviderReasoningFormat,
   ByokPrivateProviderType,
-  ByokPrivateVertexModelFamily,
+  ByokPrivateVertexEndpoint,
   CustomLlmApiKind,
   DirectByokModelFlag,
   ReasoningEffort,
@@ -11,7 +11,8 @@ import type {
 
 // Apart from the form helpers, so `private-provider-kind.ts` can use them without a cycle.
 
-export type HeaderRow = { name: string; value: string };
+/** `custom` keeps the name input open while typing, even when it matches a preset. */
+export type HeaderRow = { name: string; value: string; custom?: boolean };
 
 /** An effort the upstream rejects and the effort sent instead; empty until chosen. */
 export type EffortMapRow = { from: ReasoningEffort | ''; to: ReasoningEffort | '' };
@@ -26,12 +27,15 @@ export type PrivateModelRow = {
   max_completion_tokens: string;
   /** Kept as stored, so flags the form does not edit, such as `recommended`, survive. */
   flags: DirectByokModelFlag[];
-  /** Amazon Bedrock only; null takes the one the upstream id suggests (`suggestBedrockEndpoint`). */
-  endpoint: ByokPrivateBedrockEndpoint | null;
-  /** Google Vertex AI only; null takes the one the upstream id suggests (`suggestVertexFamily`). */
-  family: ByokPrivateVertexModelFamily | null;
+  /** Amazon Bedrock or Vertex AI. Null uses the endpoint suggested by the upstream ID. */
+  endpoint: ByokPrivateBedrockEndpoint | ByokPrivateVertexEndpoint | null;
   /** Null follows the key's catalog mode. */
   serve_catalog_models: boolean | null;
+  /** Standard providers only. Null follows the provider, including when it changes. */
+  api_kinds: CustomLlmApiKind[] | null;
+  reasoning_format: ByokPrivateProviderReasoningFormat | null;
+  send_prompt_cache_key: boolean | null;
+  send_max_completion_tokens: boolean | null;
   /** The request option overrides below replace the private provider's entirely; null follows it. */
   extra_headers: HeaderRow[] | null;
   /** JSON text; an empty override sends no extra body fields. */
@@ -57,7 +61,6 @@ export type PrivateProviderForm = {
   project: string;
   location: string;
   api_kinds: CustomLlmApiKind[];
-  client_api: CustomLlmApiKind;
   reasoning_format: ByokPrivateProviderReasoningFormat;
   send_prompt_cache_key: boolean;
   send_max_completion_tokens: boolean;

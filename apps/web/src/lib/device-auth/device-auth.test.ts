@@ -1,12 +1,14 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  blacklisted_domains,
   device_auth_requests,
   device_sessions,
   kilocode_users,
   magic_link_tokens,
   pending_auth_links,
 } from '@kilocode/db/schema';
+import { clearEmailBlacklistCache } from '@kilocode/web-shared/lib/blacklist-domains-config';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { deleteTransactionalEmailLogForUsers } from '@kilocode/web-shared/tests/helpers/user.helper';
 import crypto from 'node:crypto';
@@ -41,6 +43,14 @@ import {
 import { createPendingLink, hashPendingLinkSecret } from '@/lib/auth/pending-link';
 import { createSignInMethodChangeCode } from '@/lib/auth/sign-in-method-change-email-code';
 import { generateApiToken } from '@/lib/auth/kilo-token-signing';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import type * as TokensModule from '@kilocode/web-shared/lib/tokens';
+import { POST as redeemDeviceAuthToken } from '@/app/api/device-auth/token/route';
+
+jest.mock('@kilocode/web-shared/lib/tokens', () => {
+  const actual = jest.requireActual<typeof TokensModule>('@kilocode/web-shared/lib/tokens');
+  return { ...actual, readNextAuthSecret: jest.fn(actual.readNextAuthSecret) };
+});
 
 // Capture real implementations for pass-through default behaviour.
 // Must use var declarations — jest.mock factories are hoisted and run before
@@ -217,9 +227,9 @@ describe('Device Auth', () => {
         await approveDeviceAuthRequest(created.userCode, testUserId);
 
         expect(created.userCode).toBe('BBBB-BBBB');
-        expect((await getDeviceAuthRequest(created.userCode))?.device_code_hash).toBe(
-          hashDeviceSecret(created.deviceCode)
-        );
+        const createdRow = await getDeviceAuthRequest(created.userCode);
+        expect(createdRow?.code).toBeNull();
+        expect(createdRow?.device_code_hash).toBe(`v2:${hashDeviceSecret(created.code)}`);
         expect(randomIntSpy).toHaveBeenCalledTimes(16);
       } finally {
         randomIntSpy.mockRestore();
@@ -264,9 +274,12 @@ describe('Device Auth', () => {
       const request = await getDeviceAuthRequest(result.userCode);
       expect(request).toBeDefined();
       expect(request?.status).toBe('pending');
-      expect(request?.code).toBe(result.code);
+      // Hash-only writes: the poll secret never lands in the row, only its
+      // `v2:`-prefixed digest does, so a leaked row cannot poll or redeem.
+      expect(request?.code).toBeNull();
       expect(request?.user_code).toBe(result.userCode);
-      expect(request?.device_code_hash).toBe(hashDeviceSecret(result.deviceCode));
+      const pollDigest = crypto.createHash('sha256').update(result.code).digest('hex');
+      expect(request?.device_code_hash).toBe(`v2:${pollDigest}`);
       expect(request?.user_agent).toBe('test-agent');
       expect(request?.ip_address).toBe('127.0.0.1');
     });
@@ -294,6 +307,48 @@ describe('Device Auth', () => {
         return request;
       }
 
+      test('a pre-change plaintext row still polls until it expires (dual-read)', async () => {
+        const created = await initiate();
+        // Rewrite the row as a pre-change writer left it: plaintext `code`
+        // and the unprefixed device-secret digest, no poll digest.
+        await db
+          .update(device_auth_requests)
+          .set({ code: created.code, device_code_hash: hashDeviceSecret(created.deviceCode) })
+          .where(eq(device_auth_requests.id, created.requestId));
+
+        await expect(pollDeviceAuthRequest(created.code)).resolves.toEqual({
+          status: 'pending',
+          requestId: created.requestId,
+        });
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+          status: 'approved',
+          userId: testUserId,
+        });
+      });
+
+      test('redemption is denied when the domain is blacklisted after approval', async () => {
+        const domain = `blocked-redeem-${Date.now()}.example`;
+        const created = await initiate();
+        await approveDeviceAuthRequest(created.userCode, testUserId);
+        await db
+          .update(kilocode_users)
+          .set({ google_user_email: `redeem@${domain}` })
+          .where(eq(kilocode_users.id, testUserId));
+        await db.insert(blacklisted_domains).values({ domain });
+        clearEmailBlacklistCache();
+        try {
+          await expect(pollDeviceAuthRequest(created.code)).resolves.toMatchObject({
+            status: 'denied',
+            userId: testUserId,
+          });
+          expect((await getDeviceAuthRequest(created.userCode))?.status).toBe('denied');
+        } finally {
+          await db.delete(blacklisted_domains).where(eq(blacklisted_domains.domain, domain));
+          clearEmailBlacklistCache();
+        }
+      });
+
       test('stores only the poll digest and lets the same client poll through approval', async () => {
         const request = await initiate();
         const digest = crypto.createHash('sha256').update(request.code).digest('hex');
@@ -309,6 +364,52 @@ describe('Device Auth', () => {
         const poll = await pollDeviceAuthRequest(request.code);
         expect(poll).toMatchObject({ status: 'approved', userId: testUserId });
         expect(tokenLifetimeSeconds(poll.token)).toBe(THIRTY_DAYS_SECONDS);
+      });
+
+      test('a pending poll during the secret prefetch returns pending instead of throwing when approval lands', async () => {
+        const request = await initiate();
+        const secretMock = jest.mocked(readNextAuthSecret);
+        const realSecret = secretMock.getMockImplementation();
+        // Under the old flow this approval landed while the poll waited on
+        // the prefetch, claimed under a null owner, and threw. The poll now
+        // returns its pending pre-read before any prefetch, so the queued
+        // approval below is what the next secret read drains.
+        secretMock.mockImplementationOnce(async () => {
+          await approveDeviceAuthRequest(request.userCode, testUserId);
+          return realSecret ? realSecret() : '';
+        });
+
+        await expect(consumeDeviceAuthByDeviceCode(request.deviceCode)).resolves.toMatchObject({
+          status: 'pending',
+        });
+        await readNextAuthSecret();
+        await expect(pollDeviceAuthRequest(request.code)).resolves.toMatchObject({
+          status: 'approved',
+          userId: testUserId,
+        });
+      });
+
+      test('refuses an approval that expires during the signing-secret prefetch wait', async () => {
+        const request = await initiate();
+        await approveDeviceAuthRequest(request.userCode, testUserId);
+        await db
+          .update(device_auth_requests)
+          .set({ expires_at: new Date(Date.now() + 250).toISOString() })
+          .where(eq(device_auth_requests.user_code, request.userCode));
+        const secretMock = jest.mocked(readNextAuthSecret);
+        const realSecret = secretMock.getMockImplementation();
+        secretMock.mockImplementationOnce(async () => {
+          // Real wall-clock wait on purpose: the claim must compare expiry
+          // against the database clock, which fake timers cannot advance.
+          await new Promise(resolve => setTimeout(resolve, 600));
+          return realSecret ? realSecret() : '';
+        });
+
+        const result = await consumeDeviceAuthByDeviceCode(request.deviceCode);
+
+        expect(result.status).toBe('expired');
+        expect(result.token).toBeUndefined();
+        expect((await getDeviceAuthRequest(request.userCode))?.status).toBe('expired');
       });
 
       test('cancels a hash-only request even after the writer switches back', async () => {
@@ -878,6 +979,78 @@ describe('Device Auth', () => {
       expect(second.token).toBeUndefined();
     });
 
+    // Account recovery's epoch commit, in its lock order: rotate the account
+    // peppers under the account row lock, then deny approved requests and
+    // revoke live device sessions (resetAccountToMagicLink +
+    // revokeUserSessions). A redemption racing it must either lose to the
+    // denied request or have its minted session revoked by the recovery.
+    async function simulateAccountRecovery(): Promise<void> {
+      await db.transaction(async tx => {
+        await tx
+          .update(kilocode_users)
+          .set({
+            web_session_pepper: crypto.randomUUID(),
+            api_token_pepper: crypto.randomUUID(),
+          })
+          .where(eq(kilocode_users.id, testUserId));
+        await tx
+          .update(device_auth_requests)
+          .set({ status: 'denied' })
+          .where(
+            and(
+              eq(device_auth_requests.kilo_user_id, testUserId),
+              eq(device_auth_requests.status, 'approved')
+            )
+          );
+        await tx
+          .update(device_sessions)
+          .set({ revoked_at: new Date().toISOString(), revoked_reason: 'account_recovery' })
+          .where(
+            and(
+              eq(device_sessions.kilo_user_id, testUserId),
+              sql`${device_sessions.revoked_at} IS NULL`
+            )
+          );
+      });
+    }
+
+    test('a recovery committing before redemption denies the request and mints no session', async () => {
+      const { userCode, deviceCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+      const requestId = (await getDeviceAuthRequest(userCode))?.id;
+
+      await simulateAccountRecovery();
+      const result = await consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh: true });
+
+      expect(result.status).toBe('denied');
+      expect(result.token).toBeUndefined();
+      expect(result.refreshToken).toBeUndefined();
+      const sessions = await db
+        .select()
+        .from(device_sessions)
+        .where(eq(device_sessions.device_auth_request_id, requestId as string));
+      expect(sessions).toEqual([]);
+    });
+
+    test('a recovery racing redemption never leaves a live device session', async () => {
+      for (let i = 0; i < 20; i++) {
+        const { userCode, deviceCode } = await createDeviceAuthRequest({});
+        await approveDeviceAuthRequest(userCode, testUserId);
+        const requestId = (await getDeviceAuthRequest(userCode))?.id as string;
+
+        await Promise.all([
+          consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh: true }),
+          simulateAccountRecovery(),
+        ]);
+
+        const sessions = await db
+          .select({ revoked_at: device_sessions.revoked_at })
+          .from(device_sessions)
+          .where(eq(device_sessions.device_auth_request_id, requestId));
+        expect(sessions.filter(session => session.revoked_at === null)).toEqual([]);
+      }
+    });
+
     test('rejects the user code (display code) — device secret is not the user code', async () => {
       const { userCode, deviceCode } = await createDeviceAuthRequest({});
       await approveDeviceAuthRequest(userCode, testUserId);
@@ -985,6 +1158,65 @@ describe('Device Auth', () => {
       expect(result.token).toBeUndefined();
       expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
     });
+
+    test.each(['pepper rotation', 'account block'])(
+      'returns terminal HTTP 403 when %s wins the race against credential issuance',
+      async change => {
+        await db
+          .update(kilocode_users)
+          .set({ api_token_pepper: null })
+          .where(eq(kilocode_users.id, testUserId));
+        const { userCode, deviceCode, requestId } = await createDeviceAuthRequest({});
+        await approveDeviceAuthRequest(userCode, testUserId);
+
+        // First readNextAuthSecret() call is pollRateLimitKey(); the second is the signing
+        // secret prefetch inside consumeDeviceAuthByDeviceCode (after reading owner peppers,
+        // before acquiring the FOR UPDATE row lock).
+        const secret = await readNextAuthSecret();
+        jest
+          .mocked(readNextAuthSecret)
+          .mockResolvedValueOnce(secret)
+          .mockImplementationOnce(async () => {
+            await db
+              .update(kilocode_users)
+              .set(
+                change === 'pepper rotation'
+                  ? { api_token_pepper: crypto.randomUUID() }
+                  : { blocked_at: new Date().toISOString(), blocked_reason: 'test block' }
+              )
+              .where(eq(kilocode_users.id, testUserId));
+            return secret;
+          });
+
+        const poll = () =>
+          redeemDeviceAuthToken(
+            new Request('http://localhost:3000/api/device-auth/token', {
+              method: 'POST',
+              body: JSON.stringify({ deviceCode, supportsRefresh: true }),
+            })
+          );
+        const denied = await poll();
+        expect(denied.status).toBe(403);
+        expect(await denied.json()).toEqual({ status: 'denied' });
+        expect((await getDeviceAuthRequest(userCode))?.status).toBe('denied');
+
+        // Once the owner is eligible again, only the terminal request state keeps it spent.
+        if (change === 'account block') {
+          await db
+            .update(kilocode_users)
+            .set({ blocked_at: null, blocked_reason: null })
+            .where(eq(kilocode_users.id, testUserId));
+        }
+        const retry = await poll();
+        expect(retry.status).toBe(403);
+        expect(await retry.json()).toEqual({ status: 'denied' });
+        const sessions = await db
+          .select({ id: device_sessions.id })
+          .from(device_sessions)
+          .where(eq(device_sessions.device_auth_request_id, requestId));
+        expect(sessions).toEqual([]);
+      }
+    );
 
     test('issues for an organization user whose personal account is disabled', async () => {
       await db
@@ -1373,7 +1605,7 @@ describe('Device Auth', () => {
       expect(mockedGenerateApiToken).toHaveBeenLastCalledWith(
         expect.objectContaining({ id: testUserId }),
         { deviceAuthRequestCode: pollSecret },
-        { expiresIn: THIRTY_DAYS_SECONDS }
+        { expiresIn: THIRTY_DAYS_SECONDS, secret: expect.any(String) }
       );
       const auth = await verifyKiloTokenForPolicy(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: 'kilo-api',

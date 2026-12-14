@@ -6,6 +6,7 @@ import {
   checkAdminAllowedNetworksForDeployment,
   classifyAdminEdgePath,
   isAdminEdgePath,
+  isAdminEdgePrefix,
   normalizeClientAddress,
   parseAdminAllowedNetworks,
 } from '@kilocode/web-shared/lib/admin/admin-network-policy';
@@ -299,6 +300,19 @@ describe('canonicalAdminPath', () => {
   });
 });
 
+describe('isAdminEdgePrefix', () => {
+  test.each([
+    ['/%61dmin/api/users/%ZZ', true],
+    ['//admin/api/users/%ZZ', true],
+    ['/%2561dmin/users/%ZZ', true],
+    ['/%61pi/trpc/admin.users.list%ZZ', true],
+    ['/profile/%ZZ', false],
+    ['/%61bout/%ZZ', false],
+  ])('a malformed path %s names an admin prefix: %s', (pathname, expected) => {
+    expect(isAdminEdgePrefix(pathname)).toBe(expected);
+  });
+});
+
 describe('classifyAdminEdgePath', () => {
   test.each(['/admin', '/admin/users', '/ADMIN/api/users', '/api/trpc/admin.users.list'])(
     'matches %s as sent',
@@ -358,6 +372,16 @@ describe('classifyAdminEdgePath', () => {
       expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'plain-admin' });
     }
   );
+
+  test.each([
+    '/admin//api/users',
+    '/admin/api/%2e%2e/users',
+    '/admin/api/..%2fusers',
+    '/admin\\api\\users',
+    '/api/trpc/admin.users.list%2fextra',
+  ])('refuses the separator-altering spelling %s under a plain admin prefix', raw => {
+    expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'encoded-admin' });
+  });
 
   test.each(['/%ZZadmin', '/admin/%4'])('refuses the malformed path %s', raw => {
     expect(classifyAdminEdgePath(raw)).toEqual({ kind: 'malformed' });

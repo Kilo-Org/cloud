@@ -216,15 +216,14 @@ export const ImportedPasskeySchema = z.strictObject({
 });
 
 /** The account's tie to an organization's SSO: the WorkOS ids and the app organization. */
-export const SsoAuthoritySchema = z.strictObject({
+const SsoAuthorityIds = {
   app_organization_id: z.uuid(),
   workos_organization_id: WorkosIdSchema,
   workos_connection_id: WorkosIdSchema,
-  role: OrgRoleSchema,
-});
+};
+export const SsoAuthoritySchema = z.strictObject({ ...SsoAuthorityIds, role: OrgRoleSchema });
 
-/** `POST /internal/accounts/import`, scope `uts:accounts.import`; idempotent by `app_user_id`. */
-export const AccountImportRequestSchema = z
+const AccountImportSnapshotSchema = z
   .strictObject({
     app_user_id: SubjectSchema.refine(
       id => !id.startsWith('uts_'),
@@ -233,7 +232,6 @@ export const AccountImportRequestSchema = z
     primary_email: EmailSchema,
     status: z.enum(['active', 'blocked']),
     verified_identities: z.array(ImportedIdentitySchema).max(32),
-    sso_authority: SsoAuthoritySchema.nullable(),
     passkeys: z.array(ImportedPasskeySchema).max(16),
     source_version: SourceVersionSchema,
   })
@@ -258,12 +256,21 @@ export const AccountImportRequestSchema = z
       new Set(request.passkeys.map(item => item.credential_id)).size === request.passkeys.length,
     'each passkey once'
   );
+
+/** `POST /internal/accounts/import`, scope `uts:accounts.import`; idempotent by `app_user_id`. */
+export const AccountImportRequestSchema = AccountImportSnapshotSchema.safeExtend({
+  sso_authority: SsoAuthoritySchema.nullable(),
+});
 export type AccountImportRequest = z.infer<typeof AccountImportRequestSchema>;
 
 export const UTS_WEB_MIRROR_PASSKEY_LIMIT = 18;
 export const WebMirrorImportRequestSchema = z.union([
-  AccountImportRequestSchema.safeExtend({
+  AccountImportSnapshotSchema.safeExtend({
     mode: z.literal('web_mirror'),
+    // Older mirror writers include a role. It is not proof of organization access.
+    sso_authority: z
+      .strictObject({ ...SsoAuthorityIds, role: OrgRoleSchema.optional() })
+      .nullable(),
     passkeys: z.array(ImportedPasskeySchema).max(UTS_WEB_MIRROR_PASSKEY_LIMIT),
     rp_id: z.string().min(1).max(253),
   }),
@@ -399,6 +406,23 @@ export const CredentialRemovalRequestSchema = z.strictObject({
 });
 export type CredentialRemovalRequest = z.infer<typeof CredentialRemovalRequestSchema>;
 
+/** The longest list of accounts a membership removal notifies. */
+export const UTS_MEMBERSHIP_NOTIFY_MAX = 64;
+
+/**
+ * The subject left an organization (`removed`) or lost its owner or admin role (`demoted`) in the
+ * app. `notify` names the organization's owners and admins Web read after the change: UTS keeps
+ * no membership table, so it cannot find them itself.
+ */
+export const MembershipRemovedRequestSchema = z.strictObject({
+  ...AuthorityCommon,
+  subject: SubjectSchema,
+  org_id: z.uuid(),
+  change: z.enum(['removed', 'demoted']),
+  notify: z.array(SubjectSchema).max(UTS_MEMBERSHIP_NOTIFY_MAX),
+});
+export type MembershipRemovedRequest = z.infer<typeof MembershipRemovedRequestSchema>;
+
 /**
  * A domain an organization verified, as WorkOS lists it: lower-case labels of 1-63 letters, digits
  * and hyphens that neither start nor end with a hyphen, at most 253 characters in all, and a last
@@ -442,7 +466,7 @@ export function utsOrganizationDisplayName(name: string, organizationId: string)
 }
 
 /** The path segment of each authority sync: `POST /internal/authority/<kind>`. */
-export const AuthorityKindSchema = z.enum(['email', 'credential-removal']);
+export const AuthorityKindSchema = z.enum(['email', 'credential-removal', 'membership-removed']);
 export type AuthorityKind = z.infer<typeof AuthorityKindSchema>;
 
 /**

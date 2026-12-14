@@ -1,4 +1,5 @@
 jest.mock('@/lib/auth/auth-audit', () => ({
+  authAuditRequestFromHeaders: () => ({ ip: null, route: '/api/auth/uts/callback' }),
   recordAuthEvent: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({

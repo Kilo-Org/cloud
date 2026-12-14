@@ -1,5 +1,6 @@
 /* eslint-disable drizzle/enforce-delete-with-where */
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import { shareClaudeBillingConnection } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
@@ -32,6 +33,7 @@ import {
   referral_codes,
   referral_code_usages,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organization_user_usage,
   organization_audit_logs,
@@ -193,6 +195,7 @@ import {
   SoftDeletePreconditionError,
   findUsersByIds,
   findExistingUserByAuthProvider,
+  findUserIdentityByNormalizedEmail,
   findAndSyncExistingUser,
   createOrUpdateUser,
   getAllUserProviders,
@@ -201,7 +204,9 @@ import {
   linkAccountToExistingUser,
   linkAuthProviderToUser,
   prepareUnlinkAccountCopy,
+  settleWorkosMethod,
   unlinkAuthProviderFromUser,
+  SsoRequiredDomainError,
 } from '@/lib/user';
 import { hashNormalizedEmailForDeletionTombstone } from '@/lib/impact/referral';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
@@ -396,6 +401,7 @@ beforeEach(() => {
       authorization: `Bearer token-for-${scope}`,
     }),
     refused: () => undefined,
+    prime: () => undefined,
   };
 });
 
@@ -1495,6 +1501,7 @@ describe('User', () => {
             ...emailArgs(email),
             provider: 'google',
             provider_account_id: 'google-email-signup-disabled',
+            hosted_domain: 'example.com',
           },
           undefined,
           false,
@@ -2266,10 +2273,9 @@ describe('User', () => {
       consoleError.mockRestore();
     });
 
-    it('preserves API token pepper when upgrading an existing user to WorkOS', async () => {
+    it('rotates web sessions and announces a WorkOS link onto an account with no sign-in method', async () => {
       const existingUser = await insertTestUser({
         google_user_email: 'workos-upgrade@example.com',
-        api_token_pepper: 'api-pepper-before-workos',
         web_session_pepper: 'web-pepper-before-workos',
       });
 
@@ -2290,7 +2296,6 @@ describe('User', () => {
       const updatedUser = await db.query.kilocode_users.findFirst({
         where: eq(kilocode_users.id, existingUser.id),
       });
-      expect(updatedUser?.api_token_pepper).toBe('api-pepper-before-workos');
       expect(updatedUser?.web_session_pepper).toEqual(expect.any(String));
       expect(updatedUser?.web_session_pepper).not.toBe('web-pepper-before-workos');
       expect(await linkNoticeKeys(existingUser.id)).toHaveLength(1);
@@ -2316,6 +2321,192 @@ describe('User', () => {
         true
       );
       expect(await linkNoticeKeys(existingUser.id)).toHaveLength(1);
+    });
+
+    it('retires API tokens and passkeys when WorkOS claims an account whose methods never proved its mailbox', async () => {
+      const existingUser = await insertTestUser({
+        google_user_email: 'workos-unproven@example.com',
+        api_token_pepper: 'api-pepper-before-unproven-claim',
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: existingUser.id,
+        provider: 'github',
+        provider_account_id: 'github-unproven-claim',
+        email: existingUser.google_user_email,
+        avatar_url: '',
+        hosted_domain: '@@github@@',
+      });
+      await db.insert(passkey_credentials).values({
+        kilo_user_id: existingUser.id,
+        credential_id: `credential-${randomUUID()}`,
+        public_key: 'public-key',
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existingUser.google_user_email,
+          google_user_name: 'WorkOS Claim',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: 'workos-unproven-claim',
+        },
+        undefined,
+        true
+      );
+
+      expect(result.success).toBe(true);
+      const updatedUser = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, existingUser.id),
+      });
+      expect(updatedUser?.api_token_pepper).not.toBe('api-pepper-before-unproven-claim');
+      await expect(
+        db.query.passkey_credentials.findMany({
+          where: eq(passkey_credentials.kilo_user_id, existingUser.id),
+        })
+      ).resolves.toEqual([]);
+    });
+
+    const workosSignIn = (email: string) =>
+      createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'WorkOS Claim',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'workos',
+          provider_account_id: `workos-${randomUUID()}`,
+        },
+        undefined,
+        true
+      );
+
+    const liveDeviceSession = async (userId: string) => {
+      const [session] = await db
+        .insert(device_sessions)
+        .values({ kilo_user_id: userId, user_agent: 'ClaimedAgent/1.0' })
+        .returning({ id: device_sessions.id });
+      // This instance cached the session as active before the WorkOS sign-in.
+      expect(await isDeviceSessionActive(session.id, userId, async () => true)).toBe(true);
+      return session.id;
+    };
+
+    const deviceSessionRevokedAt = async (sessionId: string) =>
+      (
+        await db
+          .select({ revokedAt: device_sessions.revoked_at })
+          .from(device_sessions)
+          .where(eq(device_sessions.id, sessionId))
+      )[0]?.revokedAt;
+
+    it('fully revokes a WorkOS claim when any replaced method never proved the mailbox', async () => {
+      const flags = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        UTS_WEB_AUTHORITY_SCRUB: 'on',
+        UTS_WEB_AUTHORITY_OUTBOX: 'on',
+      });
+      const user = await insertTestUser({
+        google_user_email: `workos-mixed-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-mixed-claim',
+      });
+      try {
+        await db.insert(user_auth_provider).values([
+          {
+            kilo_user_id: user.id,
+            provider: 'email',
+            provider_account_id: user.google_user_email,
+            email: user.google_user_email,
+            avatar_url: '',
+            hosted_domain: null,
+          },
+          {
+            kilo_user_id: user.id,
+            provider: 'github',
+            provider_account_id: `github-${randomUUID()}`,
+            email: user.google_user_email,
+            avatar_url: '',
+            hosted_domain: '@@github@@',
+          },
+        ]);
+        const sessionId = await liveDeviceSession(user.id);
+
+        const result = await workosSignIn(user.google_user_email);
+
+        expect(result.success).toBe(true);
+        const updated = await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+        });
+        expect(updated?.api_token_pepper).not.toBe('api-pepper-before-mixed-claim');
+        expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+        // The cached answer was dropped after commit, so the next request reads the revocation.
+        expect(await isDeviceSessionActive(sessionId, user.id, async () => false)).toBe(false);
+        const events = await db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id))
+          .orderBy(uts_web_authority_outbox.source_version);
+        // UTS revokes everything it issued (refresh grants, device codes, OAuth grants, bot keys,
+        // CI trust policies) before the browser-session end that gates the next snapshot.
+        expect(events.slice(0, 2)).toEqual([
+          { kind: 'revoke', body: expect.objectContaining({ reason: 'account_reset' }) },
+          {
+            kind: 'end-browser-sessions',
+            body: expect.objectContaining({ reason: 'workos_relink' }),
+          },
+        ]);
+        expect(events.map(event => event.kind)).not.toContain('revoke-api-credentials');
+      } finally {
+        flags.restore();
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, user.id));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, user.id));
+      }
+    });
+
+    it('retires the credentials of an account with no sign-in method that WorkOS claims', async () => {
+      const user = await insertTestUser({
+        google_user_email: `workos-zero-method-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-zero-method-claim',
+      });
+      const sessionId = await liveDeviceSession(user.id);
+
+      const result = await workosSignIn(user.google_user_email);
+
+      expect(result.success).toBe(true);
+      const updated = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(updated?.api_token_pepper).not.toBe('api-pepper-before-zero-method-claim');
+      expect(await deviceSessionRevokedAt(sessionId)).not.toBeNull();
+      expect(await isDeviceSessionActive(sessionId, user.id, async () => false)).toBe(false);
+    });
+
+    it('keeps credentials when every replaced method proved the mailbox', async () => {
+      const user = await insertTestUser({
+        google_user_email: `workos-proven-${randomUUID()}@example.com`,
+        api_token_pepper: 'api-pepper-before-proven-upgrade',
+      });
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'email',
+        provider_account_id: user.google_user_email,
+        email: user.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      const sessionId = await liveDeviceSession(user.id);
+
+      const result = await workosSignIn(user.google_user_email);
+
+      expect(result.success).toBe(true);
+      const updated = await db.query.kilocode_users.findFirst({
+        where: eq(kilocode_users.id, user.id),
+      });
+      expect(updated?.api_token_pepper).toBe('api-pepper-before-proven-upgrade');
+      expect(await deviceSessionRevokedAt(sessionId)).toBeNull();
     });
 
     it('replaces a stale WorkOS profile ID for an existing user', async () => {
@@ -2566,6 +2757,54 @@ describe('User', () => {
         where: eq(kilocode_users.id, existingUser.id),
       });
       expect(persistedUser?.hosted_domain).toBe('example.com');
+    });
+
+    it('refuses a non-WorkOS auto-link when the account domain flipped to SSO-required', async () => {
+      const domain = `${randomUUID()}.example.com`;
+      const email = `sso-autolink@${domain}`;
+      const existingUser = await insertTestUserAndGoogleAuth({
+        google_user_email: email,
+        google_user_name: 'Auto Link',
+        hosted_domain: domain,
+      });
+      const organization = await createTestOrganization(
+        `SSO auto-link ${domain}`,
+        existingUser.id,
+        0
+      );
+      await db
+        .insert(organization_sso_domains)
+        .values({ organization_id: organization.id, domain });
+      try {
+        await expect(
+          createOrUpdateUser(
+            {
+              google_user_email: email,
+              google_user_name: 'octo',
+              google_user_image_url: '',
+              hosted_domain: hosted_domain_specials.github,
+              provider: 'github',
+              provider_account_id: `github-sso-autolink-${existingUser.id}`,
+              display_name: 'octo',
+            },
+            undefined,
+            true,
+            undefined,
+            undefined,
+            undefined,
+            false,
+            undefined,
+            { forbidSsoRequiredDomain: true }
+          )
+        ).rejects.toBeInstanceOf(SsoRequiredDomainError);
+
+        const providers = await getUserAuthProviders(existingUser.id);
+        expect(providers.map(row => row.provider)).toEqual(['google']);
+      } finally {
+        await db
+          .delete(organization_sso_domains)
+          .where(eq(organization_sso_domains.organization_id, organization.id));
+      }
     });
 
     it('ignores non-HTTPS incoming image URLs and backfills blank or email-shaped names on WorkOS relink', async () => {
@@ -3084,7 +3323,7 @@ describe('User', () => {
 
     async function insertUserWithProviders(
       primaryEmail: string,
-      providers: Array<{ provider: AuthProviderId; email: string }>
+      providers: Array<{ provider: AuthProviderId; email: string; hosted_domain?: string | null }>
     ) {
       const user = await insertTestUser({
         google_user_email: primaryEmail,
@@ -3092,14 +3331,14 @@ describe('User', () => {
       });
       if (providers.length > 0) {
         await db.insert(user_auth_provider).values(
-          providers.map(({ provider, email }) => ({
+          providers.map(({ provider, email, hosted_domain = 'example.com' }) => ({
             kilo_user_id: user.id,
             provider,
             provider_account_id: `${provider}-${email}`,
             email,
             avatar_url: '',
             display_name: null,
-            hosted_domain: 'example.com',
+            hosted_domain,
           }))
         );
       }
@@ -3148,6 +3387,46 @@ describe('User', () => {
       await expect(providerTypesFor(existing.id)).resolves.toEqual(['email', 'google']);
     });
 
+    it('projects only identity for a legacy mixed-case normalized-email match', async () => {
+      const email = 'Legacy-Existence@example.com';
+      const existing = await insertUserWithProviders(email, []);
+      await db
+        .update(kilocode_users)
+        .set({ normalized_email: null })
+        .where(eq(kilocode_users.id, existing.id));
+
+      await expect(
+        findUserIdentityByNormalizedEmail('legacy-existence@example.com')
+      ).resolves.toEqual({ id: existing.id, google_user_email: email });
+    });
+
+    it('refuses a conflicting signup at the fresh pre-Bouncer fence without creating a Stripe customer', async () => {
+      const email = 'signup-conflict-after-preflight@example.com';
+      const existing = await insertUserWithProviders(email, [{ provider: 'google', email }]);
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Magic Link',
+          google_user_image_url: '',
+          hosted_domain: 'example.com',
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.91' }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { newAccountOnly: true }
+      );
+      expect(result).toEqual({ success: false, error: 'EMAIL-ALREADY-USED' });
+      expect(createStripeCustomer).not.toHaveBeenCalled();
+      expect(deleteStripeCustomer).not.toHaveBeenCalled();
+      await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
+    });
+
     it('never attaches a verified mailbox proof to an existing account during signup', async () => {
       const email = 'signup-existing-mailbox@example.com';
       const existing = await insertUserWithProviders(email, [{ provider: 'google', email }]);
@@ -3155,6 +3434,20 @@ describe('User', () => {
         success: false,
         error: 'EMAIL-ALREADY-USED',
       });
+      await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
+    });
+
+    it('refuses auto-link when a consumer Google method holds a non-Gmail primary address', async () => {
+      const email = 'consumer-google@example.com';
+      const existing = await insertUserWithProviders(email, [
+        { provider: 'google', email, hosted_domain: '@@personal@@' },
+      ]);
+
+      const result = await magicLinkSignIn(email);
+
+      expect(result.success).toBe(false);
+      if (result.success) return;
+      expect(result.error).toBe('DIFFERENT-OAUTH');
       await expect(providerTypesFor(existing.id)).resolves.toEqual(['google']);
     });
 
@@ -4001,7 +4294,7 @@ describe('User', () => {
   });
 
   describe('softDeleteUser', () => {
-    it('unlinks only the erased user from routing usage, keeping organization totals and labels', async () => {
+    it('keeps the erased user on routing usage like general usage, with organization totals and labels', async () => {
       const erased = await insertTestUser();
       const control = await insertTestUser();
       const hour = '2001-02-03T04:00:00.000Z';
@@ -4059,7 +4352,7 @@ describe('User', () => {
         expect(rows).toHaveLength(2);
         expect(rows).toEqual(
           expect.arrayContaining([
-            { user_numeric_id: null, task_type: 1, subtask_type: 11 },
+            { user_numeric_id: erased.user_numeric_id, task_type: 1, subtask_type: 11 },
             { user_numeric_id: control.user_numeric_id, task_type: 2, subtask_type: 21 },
           ])
         );
@@ -10519,6 +10812,236 @@ describe('User', () => {
       if (!result.success) {
         expect(result.error).toBe('PROVIDER-ALREADY-LINKED');
       }
+    });
+  });
+
+  describe('verified mailbox control at settlement', () => {
+    test('refuses a new account whose provider did not verify the mailbox', async () => {
+      const email = `unverified-new-${randomUUID()}@example.com`;
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Unverified',
+          google_user_image_url: '',
+          hosted_domain: hosted_domain_specials.github,
+          provider: 'github',
+          provider_account_id: `github-unverified-${randomUUID()}`,
+          email_verified: false,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.71' })
+      );
+
+      expect(result).toMatchObject({ success: false, error: 'EMAIL-REQUIRED' });
+      const rows = await db
+        .select({ id: kilocode_users.id })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.google_user_email, email));
+      expect(rows).toHaveLength(0);
+    });
+
+    test('keeps stable-subject sign-in for an existing link without mailbox proof', async () => {
+      const existing = await insertTestUser();
+      const subject = `github-stable-${existing.id}`;
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: existing.id,
+        provider: 'github',
+        provider_account_id: subject,
+        email: existing.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: existing.google_user_email,
+          google_user_name: 'Stable Subject',
+          google_user_image_url: '',
+          hosted_domain: hosted_domain_specials.github,
+          provider: 'github',
+          provider_account_id: subject,
+          email_verified: false,
+        },
+        undefined,
+        false,
+        new Headers({ 'x-forwarded-for': '203.0.113.72' })
+      );
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.user.id).toBe(existing.id);
+    });
+
+    test('refuses to link a provider onto a blocked account inside the linking transaction', async () => {
+      const blocked = await insertTestUser({ blocked_reason: 'abuse' });
+
+      const result = await linkAuthProviderToUser({
+        kilo_user_id: blocked.id,
+        provider: 'github',
+        provider_account_id: `github-blocked-${blocked.id}`,
+        email: blocked.google_user_email,
+        avatar_url: '',
+        display_name: null,
+        hosted_domain: null,
+      });
+
+      expect(result).toMatchObject({ success: false, error: 'LINKING-FAILED' });
+      const rows = await db
+        .select({ provider: user_auth_provider.provider })
+        .from(user_auth_provider)
+        .where(eq(user_auth_provider.kilo_user_id, blocked.id));
+      expect(rows).toHaveLength(0);
+    });
+
+    test('a WorkOS settlement revokes the delegated grants of the methods it replaces', async () => {
+      const user = await insertTestUser();
+      await db.insert(user_auth_provider).values({
+        kilo_user_id: user.id,
+        provider: 'openai',
+        provider_account_id: `openai-settle-${user.id}`,
+        email: user.google_user_email,
+        avatar_url: '',
+        hosted_domain: null,
+      });
+      await db.insert(openai_chatgpt_connections).values({
+        kilo_user_id: user.id,
+        organization_id: null,
+        ...chatGptConnectionColumns('settle-token'),
+        created_by: user.id,
+      });
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'discord',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-guild',
+        provider_account_id: 'test-discord-user',
+        kilo_user_id: user.id,
+      });
+
+      await db.transaction(async tx =>
+        settleWorkosMethod(
+          tx,
+          user,
+          {
+            google_user_email: user.google_user_email,
+            google_user_name: 'SSO User',
+            google_user_image_url: '',
+            hosted_domain: 'example.com',
+            provider: 'workos',
+            provider_account_id: `workos-settle-${user.id}`,
+            organization_id: 'org_1',
+            connection_id: 'conn_1',
+          },
+          { retireRemovedMethods: true }
+        )
+      );
+
+      const connections = await db
+        .select()
+        .from(openai_chatgpt_connections)
+        .where(
+          and(
+            eq(openai_chatgpt_connections.kilo_user_id, user.id),
+            isNull(openai_chatgpt_connections.organization_id)
+          )
+        );
+      expect(connections).toEqual([]);
+      const [grant] = await db
+        .select()
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, grantId));
+      expect(grant).toMatchObject({ provider_account_id: null, revoked_at: expect.any(String) });
+    });
+
+    test('a WorkOS settlement replacing only a Discord method with a proven claim revokes bot grants and clears membership', async () => {
+      const user = await insertTestUser({
+        discord_server_membership_verified_at: '2026-01-01T00:00:00.000Z',
+      });
+      await db.insert(user_auth_provider).values([
+        {
+          kilo_user_id: user.id,
+          provider: 'discord',
+          provider_account_id: `discord-settle-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: null,
+        },
+        {
+          kilo_user_id: user.id,
+          provider: 'workos',
+          provider_account_id: `workos-settle-discord-${user.id}`,
+          email: user.google_user_email,
+          avatar_url: '',
+          hosted_domain: 'example.com',
+        },
+      ]);
+      const grantId = randomUUID();
+      await db.insert(platform_bot_grants).values({
+        grant_id: grantId,
+        environment: 'development',
+        platform: 'discord',
+        platform_integration_id: randomUUID(),
+        provider_installation_id: 'test-guild',
+        provider_account_id: 'test-discord-user',
+        kilo_user_id: user.id,
+      });
+
+      await db.transaction(async tx =>
+        settleWorkosMethod(
+          tx,
+          user,
+          {
+            google_user_email: user.google_user_email,
+            google_user_name: 'SSO User',
+            google_user_image_url: '',
+            hosted_domain: 'example.com',
+            provider: 'workos',
+            provider_account_id: `workos-settle-discord-${user.id}`,
+            organization_id: 'org_1',
+            connection_id: 'conn_1',
+          },
+          { retireRemovedMethods: true }
+        )
+      );
+
+      const [grant] = await db
+        .select()
+        .from(platform_bot_grants)
+        .where(eq(platform_bot_grants.grant_id, grantId));
+      expect(grant).toMatchObject({ provider_account_id: null, revoked_at: expect.any(String) });
+      const [persistedUser] = await db
+        .select({
+          discord_server_membership_verified_at:
+            kilocode_users.discord_server_membership_verified_at,
+        })
+        .from(kilocode_users)
+        .where(eq(kilocode_users.id, user.id));
+      expect(persistedUser?.discord_server_membership_verified_at).toBeNull();
+    });
+
+    test('signup_ip trusts the platform header, not a spoofed forwarded hop', async () => {
+      const email = `signup-ip-${randomUUID()}@example.test`;
+      const result = await createOrUpdateUser(
+        {
+          google_user_email: email,
+          google_user_name: 'Platform Ip',
+          google_user_image_url: '',
+          hosted_domain: null,
+          provider: 'email',
+          provider_account_id: email,
+        },
+        undefined,
+        false,
+        new Headers({
+          'x-forwarded-for': '198.51.100.9, 203.0.113.44',
+          'x-vercel-forwarded-for': '203.0.113.44',
+        })
+      );
+
+      expect(result.success).toBe(true);
+      if (result.success) expect(result.user.signup_ip).toBe('203.0.113.44');
     });
   });
 });

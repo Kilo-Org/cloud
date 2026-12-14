@@ -1,5 +1,6 @@
 import type { UtsOrgsListItem, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { stsSignInOrgAdmission } from '../../src/sso-authority/sts';
 import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
@@ -190,5 +191,133 @@ describe('selected-organization proof predicates', () => {
     expect(cliOrgAuthorityIsCurrent(two, proof)).toBe(false);
     const noDomain = { ...answer, sso: { ...answer.sso, verifiedDomains: [] } };
     expect(cliOrgAuthorityIsCurrent(noDomain, proof)).toBe(false);
+  });
+});
+
+describe('stsSignInOrgAdmission', () => {
+  const config = { environment: 'production' } as Parameters<typeof stsSignInOrgAdmission>[1];
+  const ctx = { waitUntil: () => undefined };
+  const stsBinding = {
+    mintTokens: vi.fn(async () => ({
+      status: 'ok' as const,
+      tokens: [
+        {
+          status: 'issued' as const,
+          audience: 'web',
+          scope: 'web:uts-orgs.list',
+          token: 'sts-test-token',
+          jti: 'test-mint-id',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        },
+      ],
+    })),
+  };
+
+  it('negotiates the explicit body verdict and maps a new writer with no legacy header', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const admission = stsSignInOrgAdmission(
+        stsBinding as unknown as Parameters<typeof stsSignInOrgAdmission>[0],
+        config,
+        ctx
+      );
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'invited' })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('invited');
+      const firstInit = fetchSpy.mock.calls[0]?.[1];
+      const sent = new Headers(firstInit?.headers);
+      expect(sent.get('x-uts-orgs-purpose')).toBe('signin');
+      expect(sent.get('x-uts-signin-admission')).toBe('explicit-v1');
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'denied' })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({
+          outcome: 'ok',
+          organizations: [listed('required')],
+          signInAdmission: 'member',
+        })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('member');
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'not_found', signInAdmission: 'denied' })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'retry', signInAdmission: 'unavailable' })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('unavailable');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('translates an old writer: strict body and pending-invite header, no verdict field', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const admission = stsSignInOrgAdmission(
+        stsBinding as unknown as Parameters<typeof stsSignInOrgAdmission>[0],
+        config,
+        ctx
+      );
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json(
+          { outcome: 'ok', organizations: [] },
+          { headers: { 'x-uts-pending-workos-invite': '1' } }
+        )
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('invited');
+
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'ok', organizations: [] }));
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [listed('required')] })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('member');
+
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'not_found' }));
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'retry' }));
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('unavailable');
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('lets the body verdict win over a contradictory legacy header', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const admission = stsSignInOrgAdmission(
+        stsBinding as unknown as Parameters<typeof stsSignInOrgAdmission>[0],
+        config,
+        ctx
+      );
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json(
+          { outcome: 'ok', organizations: [], signInAdmission: 'denied' },
+          { headers: { 'x-uts-pending-workos-invite': '1' } }
+        )
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('denied');
+
+      // A verdict that contradicts its own list admits nobody: retry, never `member`.
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [], signInAdmission: 'member' })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('unavailable');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

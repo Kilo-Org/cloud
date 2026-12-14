@@ -1,5 +1,5 @@
-import { UserDeletionRequestStatus } from '@kilocode/db/schema-types';
 import type { UserDeletionStepKey, UserDeletionTaskProgress } from '@kilocode/db/schema-types';
+import { ACTIVE_DELETION_REQUEST_STATUSES } from '@kilocode/web-shared/lib/user/account-status';
 
 export type DeletionHandlerContinue = {
   kind: 'continue';
@@ -82,10 +82,6 @@ export const SUCCESSFUL_TASK_STATUSES = [
  * fence. Every query that means "still live" must use this list so those
  * surfaces cannot disagree.
  */
-export const ACTIVE_REQUEST_STATUSES = [
-  UserDeletionRequestStatus.Pending,
-  UserDeletionRequestStatus.InProgress,
-  UserDeletionRequestStatus.Finalizing,
-] as const;
+export const ACTIVE_REQUEST_STATUSES = ACTIVE_DELETION_REQUEST_STATUSES;
 
 export const DUPLICATE_OF_ACTIVE_REQUEST_ATTENTION_CODE = 'duplicate_of_active_request';

@@ -381,6 +381,17 @@ describe('process capacity and inventory', () => {
     await test.exec.abortAll();
   }, 30_000);
 
+  it('refuses a program missing from PATH as the caller’s mistake, not a retryable outage', () => {
+    const test = harness();
+    expect(start(test, ['definitely-not-a-program-7f3a'])).toEqual({
+      ok: false,
+      code: 'command_not_found',
+      message: 'Command not found: definitely-not-a-program-7f3a',
+    });
+    expect(test.exec.liveProcesses).toBe(0);
+    expect(test.exec.inventory()).toEqual([]);
+  });
+
   it('admits a replacement after an exit and retains the completed replay', async () => {
     const test = harness();
     expect(

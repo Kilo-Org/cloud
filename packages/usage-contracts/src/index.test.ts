@@ -23,6 +23,8 @@ const RETIRED_USAGE_METADATA_KEYS = [
   'has_middle_out_transform',
   'upstream_id',
   'moderation_latency',
+  'system_prompt_length',
+  'max_tokens',
   'message_id',
 ] as const;
 
@@ -56,9 +58,7 @@ function validMetadata() {
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
     http_x_vercel_ja4_digest: null,
-    system_prompt_length: null,
     http_user_agent: null,
-    max_tokens: null,
     status_code: 200,
     finish_reason: 'stop',
     latency: null,
@@ -203,8 +203,6 @@ describe('UsageRecordRequestSchema', () => {
 
   // Required by packages/db/AGENTS.md "Timestamp boundaries": PostgreSQL
   // timestamptz text is not strict ISO 8601, and must never enter this contract.
-  // The sender uses new Date().toISOString(); a DB-read value would silently
-  // shift day bucketing in enqueueDailyUsageRollupRepair.
   test.each([
     ['production-shaped PostgreSQL timestamptz', '2026-04-29 01:16:12.945+00'],
     ['PostgreSQL timestamptz without fractional seconds', '2026-04-29 01:16:12+00'],
@@ -261,7 +259,19 @@ describe('UsageRecordRequestSchema', () => {
   );
 
   test.each([
-    ['null', null, ABUSE_CLASSIFICATION.NOT_CLASSIFIED, null, null, null, null, null, '<missing>'],
+    [
+      'null',
+      null,
+      ABUSE_CLASSIFICATION.NOT_CLASSIFIED,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      '<missing>',
+    ],
     [
       'legacy values',
       -2500,
@@ -271,6 +281,8 @@ describe('UsageRecordRequestSchema', () => {
       true,
       'chatcmpl-upstream',
       12.5,
+      2048,
+      4096,
       'gen-upstream',
     ],
   ])(
@@ -284,6 +296,8 @@ describe('UsageRecordRequestSchema', () => {
       hasMiddleOutTransform,
       upstreamId,
       moderationLatency,
+      systemPromptLength,
+      maxTokens,
       messageId
     ) => {
       const request = {
@@ -300,6 +314,8 @@ describe('UsageRecordRequestSchema', () => {
           has_middle_out_transform: hasMiddleOutTransform,
           upstream_id: upstreamId,
           moderation_latency: moderationLatency,
+          system_prompt_length: systemPromptLength,
+          max_tokens: maxTokens,
           message_id: messageId,
         },
       };
@@ -325,6 +341,8 @@ describe('UsageRecordRequestSchema', () => {
         has_middle_out_transform: z.boolean().nullable(),
         upstream_id: z.string().nullable(),
         moderation_latency: z.number().nullable(),
+        system_prompt_length: z.number().int().nullable(),
+        max_tokens: z.number().int().nullable(),
         message_id: z.string(),
       }),
     });
@@ -344,6 +362,8 @@ describe('UsageRecordRequestSchema', () => {
         has_middle_out_transform: null,
         upstream_id: null,
         moderation_latency: null,
+        system_prompt_length: null,
+        max_tokens: null,
         message_id: '<missing>',
       });
     });

@@ -1,17 +1,9 @@
-import type { BundleBinding } from '@kilocode/secrets-client';
-import type {
-  InternalReadProxyKnownService,
-  MintRequest,
-  MintResult,
-} from '@kilocode/sts-contracts';
+import type { InternalReadProxyKnownService } from '@kilocode/sts-contracts';
 import type { FeedReaderBinding } from '@kilocode/uts-contracts';
+import type { StsBinding } from '@kilocode/worker-utils/sts-sender';
 import { z } from 'zod';
 import type { AuditDO } from './audit-do';
 import type { TokenLedgerDO } from './token-ledger';
-
-export type StsBrokerBinding = {
-  mintTokens(request: MintRequest): Promise<MintResult>;
-};
 
 export interface Env {
   ENVIRONMENT: string;
@@ -20,9 +12,10 @@ export interface Env {
   WEB_ORIGIN: string;
   DB_REPLICA?: Hyperdrive;
   /** One `SecretsBroker` binding: STS token minting and the workload's secret bundle. */
-  STS?: StsBrokerBinding & BundleBinding;
+  STS?: StsBinding;
   UTS_FEED?: FeedReaderBinding;
   AUDIT_QUEUE: Queue;
+  REQUEST_RATE_LIMITER?: RateLimit;
   TOKEN_LEDGER_DO: DurableObjectNamespace<TokenLedgerDO>;
   AUDIT_DO: DurableObjectNamespace<AuditDO>;
 }
@@ -51,7 +44,25 @@ export type ProxyConfig = {
   webOrigin: string;
 };
 
+type CachedConfig = {
+  environment: string;
+  doJurisdiction: string | undefined;
+  stsIssuer: string;
+  webOrigin: string;
+  config: ProxyConfig;
+};
+let cachedConfig: CachedConfig | null = null;
+
 export function readConfig(env: Env): ProxyConfig {
+  if (
+    cachedConfig !== null &&
+    cachedConfig.environment === env.ENVIRONMENT &&
+    cachedConfig.doJurisdiction === env.DO_JURISDICTION &&
+    cachedConfig.stsIssuer === env.STS_ISSUER &&
+    cachedConfig.webOrigin === env.WEB_ORIGIN
+  ) {
+    return cachedConfig.config;
+  }
   const environment = EnvironmentSchema.parse(env.ENVIRONMENT);
   const doJurisdiction = JurisdictionSchema.parse(env.DO_JURISDICTION ?? 'eu');
   if (environment === 'production' && doJurisdiction !== 'eu') {
@@ -65,7 +76,15 @@ export function readConfig(env: Env): ProxyConfig {
   ) {
     throw new Error('production origins must use https');
   }
-  return { environment, doJurisdiction, stsIssuer, webOrigin };
+  const config: ProxyConfig = { environment, doJurisdiction, stsIssuer, webOrigin };
+  cachedConfig = {
+    environment: env.ENVIRONMENT,
+    doJurisdiction: env.DO_JURISDICTION,
+    stsIssuer: env.STS_ISSUER,
+    webOrigin: env.WEB_ORIGIN,
+    config,
+  };
+  return config;
 }
 
 export function tokenLedgerStub(

@@ -1,5 +1,7 @@
+import { fetchWithTimeout } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import type { ClientGeoContext } from '@kilocode/worker-utils/client-geo';
+import { readBoundedText } from '../../request-body';
 import type { TurnstileSettings } from '../providers/config';
 
 /**
@@ -30,6 +32,8 @@ const MAX_TOKEN_LENGTH = 2048;
  * `PROVIDER_TIMEOUT_MS`), so it gets 3 s of its own and counts as retryable after that.
  */
 const TURNSTILE_TIMEOUT_MS = 3_000;
+/** Siteverify answers a small document; a larger body is never held whole in memory. */
+const SITEVERIFY_MAX_BYTES = 16 * 1024;
 
 export type TurnstileOutcome = 'passed' | 'refused' | 'retryable' | 'misconfigured';
 export type TurnstileCheck = (
@@ -97,19 +101,38 @@ export function turnstileCheck(
     if (clientIp !== null) body.set('remoteip', clientIp);
     let response: Response;
     try {
-      response = await fetcher(settings.verifyUrl, {
-        method: 'POST',
-        body,
-        signal: AbortSignal.timeout(TURNSTILE_TIMEOUT_MS),
-      });
+      response = await fetchWithTimeout(
+        fetcher,
+        settings.verifyUrl,
+        {
+          method: 'POST',
+          body,
+          // A redirect must never re-POST the secret to another origin. Workerd rejects the
+          // error redirect mode before sending, so `manual` surfaces a redirect as a 3xx
+          // answer, which fails the check below instead of being followed.
+          redirect: 'manual',
+        },
+        TURNSTILE_TIMEOUT_MS
+      );
     } catch {
       return settle('retryable', 'unreachable', [], geo);
     }
-    if (!response.ok) {
-      await response.body?.cancel();
+    if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel().catch(() => undefined);
       return settle('retryable', `status_${response.status}`, [], geo);
     }
-    const answer = SiteverifySchema.safeParse(await response.json().catch(() => undefined));
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      return settle('retryable', `status_${response.status}`, [], geo);
+    }
+    const text = await readBoundedText(response.body, SITEVERIFY_MAX_BYTES).catch(() => null);
+    let document: unknown;
+    try {
+      document = text === null ? undefined : JSON.parse(text);
+    } catch {
+      document = undefined;
+    }
+    const answer = SiteverifySchema.safeParse(document);
     if (!answer.success) return settle('retryable', 'invalid_answer', [], geo);
     const errorCodes = answer.data['error-codes'];
     if (!answer.data.success) {

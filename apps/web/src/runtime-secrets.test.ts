@@ -1,10 +1,13 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import type { StsSecretSnapshot } from '@kilocode/web-shared/lib/sts-secret-transport';
 import { installWebRuntimeSecrets } from './runtime-secrets';
 import { WEB_PRODUCTION_SECRET_NAMES } from './production-secret-names';
 
-const mockReadSts = jest.fn<Promise<string>, [string]>();
+const mockReadSts = Object.assign(jest.fn<Promise<string>, [string]>(), {
+  readMany: jest.fn<Promise<StsSecretSnapshot>, [readonly string[]]>(),
+});
 jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
   createVercelStsSecretReader: () => mockReadSts,
 }));

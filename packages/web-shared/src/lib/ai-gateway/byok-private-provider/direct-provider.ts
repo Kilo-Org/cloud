@@ -13,8 +13,12 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider';
 import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
-import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
-import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
+import {
+  CHAT_API_PATHS,
+  generateContentMethod,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
+import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
+import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   credentialHeaders,
@@ -110,8 +114,17 @@ function getByokPrivateModelUpstreamUrls(
         disableUrlSuffix: true,
       };
     }
-    case 'full-url':
-      return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
+    case 'full-url': {
+      // A native Gemini URL fixes the model, but the request still determines the method.
+      const apiUrl =
+        route.apiKinds[0] === 'generate_content'
+          ? baseUrl.replace(
+              /:(?:streamGenerateContent|generateContent)$/,
+              `:${generateContentMethod(stream)}`
+            )
+          : baseUrl;
+      return { apiUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
+    }
     case 'standard':
       if (!baseUrl.includes('?')) {
         return {
@@ -139,8 +152,8 @@ function getByokPrivateModelUpstreamUrls(
 
 /**
  * Sets the configured headers, replacing any the gateway set under the same name in another case,
- * except that `anthropic-beta` flags are added to the gateway's. The schema allows only
- * non-secret headers; they are checked again here, so they can never replace the auth headers.
+ * except that `anthropic-beta` flags are added to the gateway's. Recheck reserved names here
+ * so extra metadata cannot replace the gateway's credentials or change the request destination.
  */
 function applyExtraHeaders(
   extraHeaders: Record<string, string>,
@@ -149,10 +162,8 @@ function applyExtraHeaders(
   for (const [name, value] of Object.entries(configured ?? {})) {
     if (!isAllowedByokPrivateProviderHeaderName(name)) continue;
     const lower = name.toLowerCase();
-    if (lower === 'anthropic-beta') {
-      extraHeaders['anthropic-beta'] = [extraHeaders['anthropic-beta'], value]
-        .filter(Boolean)
-        .join(',');
+    if (lower === 'anthropic-beta' || lower === 'x-anthropic-beta') {
+      extraHeaders[lower] = [extraHeaders[lower], value].filter(Boolean).join(',');
       continue;
     }
     for (const existing of Object.keys(extraHeaders)) {
@@ -220,7 +231,7 @@ function createProvider(
     private_provider: { name: definition.name },
     models: async () => models,
     upstreamModelId: model => served(model).route.upstreamModelId,
-    getModelChatApi: model => served(model).route.clientApiKind,
+    getModelChatApi: model => served(model).route.apiKinds[0],
     getModelChatApis: model => served(model).route.apiKinds,
     catalogModeOverride: model => servedModels.get(model.id)?.model.serve_catalog_models,
     chatCompletionsHeaders: credentialHeaders,
@@ -237,15 +248,17 @@ function createProvider(
       };
     },
     transformRequest({ model, request, extraHeaders, directByokModel }) {
-      const { route } = served(directByokModel);
-      // The provider's send_max_completion_tokens decides this, not the model id. Before the request options, so they can
-      // still remove or set either field.
+      const { route, model: privateModel } = served(directByokModel);
+      // Rename before applying request options, so they can still remove or set either field.
       if (route.renameMaxTokens && request.kind === 'chat_completions') {
         replaceMaxTokensWithMaxCompletionTokens(request.body);
       }
       if (route.dropsReasoning && request.kind === 'chat_completions') {
-        delete request.body.reasoning;
-        delete request.body.reasoning_effort;
+        removeUnsupportedFields(
+          request.body,
+          ['reasoning', 'reasoning_effort'],
+          'private-provider'
+        );
       }
       const body = request.body as Record<string, unknown>;
       // So the effort map sees the effort Mistral thinking would otherwise default to.
@@ -253,14 +266,31 @@ function createProvider(
         applyMistralDefaultReasoningEffort(request);
       }
       applyReasoningEffortMap(request, route.reasoningEffortMap);
-      for (const path of route.removeFromBody ?? []) deleteAtPath(body, path);
+      removeConfiguredRequestFields(body, route.removeFromBody);
       // A copy, so later request transforms never change the loaded definition.
       if (route.extraBody) Object.assign(body, structuredClone(route.extraBody));
+      // Keep Gemini's thought signature transform, but don't request thoughts by default on
+      // models without reasoning. Vertex rejects include_thoughts when thinking is disabled.
+      if (
+        request.kind === 'chat_completions' &&
+        route.responseTransforms === ReasoningDetailsTransform.GeminiThought &&
+        !privateModel.flags?.includes('reasoning') &&
+        request.body.reasoning === undefined &&
+        request.body.reasoning_effort === undefined
+      ) {
+        request.body.reasoning_effort = 'none';
+      }
       // An organization's upstream has no use for the user and session ids Kilo adds. This runs
       // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);
       // Only Chat Completions and Responses define the field.
-      if (!route.sendPromptCacheKey || request.kind === 'messages') delete body.prompt_cache_key;
+      if (
+        !route.sendPromptCacheKey ||
+        request.kind === 'messages' ||
+        request.kind === 'generate_content'
+      ) {
+        delete body.prompt_cache_key;
+      }
       if (request.kind === 'generate_content' && route.generateContent) {
         request.body.model = route.generateContent.model;
       }

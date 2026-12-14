@@ -3,6 +3,8 @@ import {
   AccountImportRequestSchema,
   type AuthorityHoldAction,
   AuthorityHoldActionSchema,
+  AuthorityHoldAnswerSchema,
+  AuthorityHoldCancelAnswerSchema,
   AuthorityKindSchema,
   SelectedOrganizationMobileCurrentRequestSchema,
   type SelectedOrganizationMobileCurrentRequest,
@@ -35,6 +37,7 @@ import {
   accountCanaryRefused,
   logAccountCanaryRefused,
 } from '../account/canary';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import {
   BULK_HEARTBEAT_PATH,
@@ -50,15 +53,15 @@ import {
   type SubjectDeps,
   runAccountImport,
   runAuthorityHold,
+  runAuthorityHoldCancel,
   runAuthoritySync,
   runSubjectOperation,
   runWebMirrorImport,
 } from './operations';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
-  type ServiceTokenCheck,
+  admitServiceCaller,
+  refuseServiceWorkload,
   type ServiceTokenVerifier,
 } from './service-tokens';
 
@@ -94,11 +97,18 @@ type Route =
   | { kind: 'import_continuity' }
   | { kind: 'authority'; authority: AuthoritySyncKind }
   | { kind: 'hold'; action: AuthorityHoldAction }
+  | { kind: 'hold_cancel' }
   | { kind: 'selected_org_mcp_current' }
   | { kind: 'selected_org_mobile_current' }
   | { kind: 'readiness'; heartbeat: boolean };
 
 const AUTHORITY_SYNC_PAUSED_RETRY_SECONDS = 60;
+
+/**
+ * The largest `/internal/` body: a whole-account import (32 identities, 16 passkeys) stays well
+ * under it, and no caller pushes more than this into the isolate.
+ */
+const MAX_INTERNAL_BODY_BYTES = 256 * 1024;
 
 function routeOf(pathname: string): Route | null {
   if (pathname === BULK_HEARTBEAT_PATH || pathname === BULK_READINESS_PATH) {
@@ -110,6 +120,7 @@ function routeOf(pathname: string): Route | null {
   if (pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH) {
     return { kind: 'selected_org_mobile_current' };
   }
+  if (pathname === `${UTS_AUTHORITY_HOLD_PATH_PREFIX}cancel`) return { kind: 'hold_cancel' };
   if (pathname.startsWith(UTS_AUTHORITY_HOLD_PATH_PREFIX)) {
     const action = AuthorityHoldActionSchema.safeParse(
       pathname.slice(UTS_AUTHORITY_HOLD_PATH_PREFIX.length)
@@ -134,6 +145,10 @@ function routeOf(pathname: string): Route | null {
   return null;
 }
 
+export function isInternalSubjectPath(pathname: string): boolean {
+  return routeOf(pathname) !== null;
+}
+
 function scopeOf(route: Route): string {
   switch (route.kind) {
     case 'operation':
@@ -143,6 +158,7 @@ function scopeOf(route: Route): string {
       return UTS_ACCOUNT_IMPORT_SCOPE;
     case 'authority':
     case 'hold':
+    case 'hold_cancel':
     case 'readiness':
       return UTS_AUTHORITY_SCOPE;
     case 'selected_org_mcp_current':
@@ -259,23 +275,22 @@ async function routeResponse(
       const result = await runAuthorityHold(deps, route.action, body, workload);
       if (result.outcome === 'invalid_request') return invalidRequest();
       if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
-      return jsonResponse(result, result.outcome === 'refused' ? 409 : 200);
+      // Web parses the answer strictly: an answer outside the contract is a bug, not a reply.
+      return jsonResponse(
+        AuthorityHoldAnswerSchema.parse(result),
+        result.outcome === 'refused' ? 409 : 200
+      );
+    }
+    case 'hold_cancel': {
+      const result = await runAuthorityHoldCancel(deps, body, workload);
+      if (result.outcome === 'invalid_request') return invalidRequest();
+      if (result.outcome === 'unavailable') return unavailable(result.retryAfterSeconds);
+      return jsonResponse(
+        AuthorityHoldCancelAnswerSchema.parse(result),
+        result.outcome === 'refused' ? 409 : 200
+      );
     }
   }
-}
-
-/**
- * A valid token for the route's scope from a caller that may not call it: a bare 403, since the
- * scope is not what the caller lacks.
- */
-function workloadRefused(
-  scope: string,
-  check: Extract<ServiceTokenCheck, { status: 'verified' | 'workload_refused' }>
-): Response {
-  console.warn(
-    JSON.stringify({ event: 'uts.internal.workload_refused', scope, workload: check.workload })
-  );
-  return callerFailure(check);
 }
 
 function importCohort(deps: InternalDeps, subjects: SubjectDeps, appUserId: string) {
@@ -304,17 +319,14 @@ export async function handleInternalRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   const scope = scopeOf(route);
-  const check = await deps.serviceTokens(request.headers.get('Authorization'), scope);
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, scope);
-  }
-  const workloads: readonly string[] = UTS_INTERNAL_WORKLOADS;
-  if (check.status !== 'verified' || !workloads.includes(check.workload)) {
-    return workloadRefused(scope, check);
-  }
-  const body: unknown = await request.json().catch(() => undefined);
+  const caller = await admitServiceCaller(request, deps.serviceTokens, scope, workload =>
+    UTS_INTERNAL_WORKLOADS.some(allowed => allowed === workload)
+  );
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
+  const body = await readBoundedJson(request, MAX_INTERNAL_BODY_BYTES);
   if (route.kind === 'selected_org_mcp_current') {
-    if (check.workload !== 'web') return workloadRefused(scope, check);
+    if (workload !== 'web') return refuseServiceWorkload(scope, workload);
     const parsed = SelectedOrganizationMcpCurrentRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
     if (deps.selectedOrganizationMcpCurrent === undefined) {
@@ -329,7 +341,7 @@ export async function handleInternalRequest(
     }
   }
   if (route.kind === 'selected_org_mobile_current') {
-    if (check.workload !== 'web') return workloadRefused(scope, check);
+    if (workload !== 'web') return refuseServiceWorkload(scope, workload);
     const parsed = SelectedOrganizationMobileCurrentRequestSchema.safeParse(body);
     if (!parsed.success) return invalidRequest();
     if (deps.selectedOrganizationMobileCurrent === undefined)
@@ -377,7 +389,7 @@ export async function handleInternalRequest(
     const importSubjects = deps.importSubjects;
     if (importSubjects == null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
     if (typeof body === 'object' && body !== null && 'mode' in body) {
-      if (check.workload !== 'web') return workloadRefused(scope, check);
+      if (workload !== 'web') return refuseServiceWorkload(scope, workload);
       const writer = deps.bulkRequested ? deps.bulk?.subjects : importSubjects;
       if (!writer) return bulkNotReady();
       const mirror = WebMirrorImportRequestSchema.safeParse(body);
@@ -389,11 +401,11 @@ export async function handleInternalRequest(
     const cohort = importCohort(deps, importSubjects, snapshot.app_user_id);
     if (cohort instanceof Response) return cohort;
     return importResponse(
-      await runAccountImport(cohort.subjects, snapshot, check.workload, {
+      await runAccountImport(cohort.subjects, snapshot, workload, {
         enforceSsoPolicy: cohort.enforceSsoPolicy,
       })
     );
   }
   if (deps.subjects === null) return unavailable(NO_VERIFIER_RETRY_SECONDS);
-  return await routeResponse(route, body, deps.subjects, check.workload);
+  return await routeResponse(route, body, deps.subjects, workload);
 }

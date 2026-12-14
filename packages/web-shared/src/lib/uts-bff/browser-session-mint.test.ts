@@ -100,7 +100,29 @@ describe('mintFromRequestSession', () => {
     if (result.kind !== 'issued') throw new Error(`expected issued, got ${result.kind}`);
     expect(Date.parse(result.expiresAt)).toBeGreaterThan(Date.now());
     expect(result.token).toMatch(/\./);
+    expect(result.claims).toMatchObject({ sid: SID, sub: USER, scope: TARGET.scope });
+    expect(result.expiresAt).toBe(new Date(result.claims.exp * 1000).toISOString());
   });
+
+  test.each([undefined, 'different-cloud-session'])(
+    'refuses a runtime token with cloud_session %s when it must name the requested session',
+    async cloud_session => {
+      const scope = 'cloud-agent-next:questions.answer';
+      await expect(
+        mintFromRequestSession({
+          session,
+          userId: USER,
+          webSessionId: SID,
+          target: { scope, cloudSession: 'requested-cloud-session' },
+          setup: issuedSetup({ scope, aud: audienceOfScope(scope), cloud_session }),
+        })
+      ).resolves.toEqual({
+        kind: 'refused',
+        reason: 'unavailable',
+        rejectedClaim: 'cloud_session',
+      });
+    }
+  );
 
   test('issues from an issuer that predates the session deadline answer', async () => {
     const setup = setupWith(async () => ({
@@ -133,14 +155,14 @@ describe('mintFromRequestSession', () => {
     expect(mint).not.toHaveBeenCalled();
   });
 
-  const malformedCases: Array<[string, Record<string, unknown>]> = [
-    ['another web session', { sid: '00000000-0000-4000-8000-000000000009' }],
-    ['another account', { sub: 'other-user' }],
-    ['another scope', { scope: 'uts:bot-keys.manage' }],
-    ['a delegated token', { act: { sub: 'cloud-agent-next' } }],
-    ['a bot token', { bot_user: true }],
+  const malformedCases: Array<[string, Record<string, unknown>, string]> = [
+    ['another web session', { sid: '00000000-0000-4000-8000-000000000009' }, 'sid'],
+    ['another account', { sub: 'other-user' }, 'sub'],
+    ['another scope', { scope: 'uts:bot-keys.manage' }, 'scope'],
+    ['a delegated token', { act: { sub: 'cloud-agent-next' } }, 'act'],
+    ['a bot token', { bot_user: true }, 'bot_user'],
   ];
-  test.each(malformedCases)('refuses %s as unavailable', async (_name, overrides) => {
+  test.each(malformedCases)('refuses %s as unavailable', async (_name, overrides, claim) => {
     await expect(
       mintFromRequestSession({
         session,
@@ -149,7 +171,7 @@ describe('mintFromRequestSession', () => {
         target: TARGET,
         setup: issuedSetup(overrides),
       })
-    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable' });
+    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable', rejectedClaim: claim });
   });
 
   test('refuses a token beyond the session deadline', async () => {
@@ -159,7 +181,32 @@ describe('mintFromRequestSession', () => {
     }));
     await expect(
       mintFromRequestSession({ session, userId: USER, webSessionId: SID, target: TARGET, setup })
-    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable' });
+    ).resolves.toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'session_deadline',
+    });
+  });
+
+  test('refuses a rolled-back issuer mint only when the deadline is required', async () => {
+    const setup = setupWith(async () => ({
+      kind: 'ok',
+      value: { token: await token(), sessionDeadline: null },
+    }));
+    await expect(
+      mintFromRequestSession({
+        session,
+        userId: USER,
+        webSessionId: SID,
+        target: TARGET,
+        setup,
+        requireSessionDeadline: true,
+      })
+    ).resolves.toEqual({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'session_deadline',
+    });
   });
 
   test('refuses an already-expired token before returning it', async () => {
@@ -173,7 +220,7 @@ describe('mintFromRequestSession', () => {
     }));
     await expect(
       mintFromRequestSession({ session, userId: USER, webSessionId: SID, target: TARGET, setup })
-    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable' });
+    ).resolves.toEqual({ kind: 'refused', reason: 'unavailable', rejectedClaim: 'exp' });
   });
 
   test('maps UTS outcomes to the caller-facing kinds', async () => {
@@ -181,15 +228,24 @@ describe('mintFromRequestSession', () => {
       [{ kind: 'invalid_session' }, { kind: 'invalid_session' }],
       [
         { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds: 7 },
-        { kind: 'retryable', retryAfterSeconds: 7 },
+        { kind: 'retryable', retryAfterSeconds: 7, reason: 'rate_limited' },
       ],
       [
         { kind: 'failed', reason: 'refused', error: 'pats_disabled', httpStatus: 403 },
-        { kind: 'refused', reason: 'denied' },
+        { kind: 'refused', reason: 'denied', detail: 'refused', error: 'pats_disabled' },
       ],
       [
         { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: 400 },
-        { kind: 'refused', reason: 'unavailable' },
+        {
+          kind: 'refused',
+          reason: 'invalid_request',
+          detail: 'refused',
+          error: 'invalid_target',
+        },
+      ],
+      [
+        { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null },
+        { kind: 'refused', reason: 'unavailable', detail: 'client_key_invalid' },
       ],
     ];
     for (const [outcome, expected] of cases) {

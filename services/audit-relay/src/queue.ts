@@ -1,6 +1,14 @@
-import { AuditBatchSchema, decodeAuditBatchJson, type AuditBatch } from '@kilocode/sts-contracts';
+import {
+  AUDIT_BATCH_MAX_EVENTS,
+  AuditBatchSchema,
+  decodeAuditBatchJson,
+  type AuditBatch,
+} from '@kilocode/sts-contracts';
 import type { Env } from './env';
-import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
+import { sha256Hex as sha256BytesHex } from './relay/infisical-audit';
+import { AckConflictError } from './dos/RegistryDO';
+import { getStreamDOStub } from './dos/StreamDO';
+import { deadLetterKey, putImmutable, putImmutableExact, readBackExact } from './relay/archive';
 import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
 import {
@@ -64,16 +72,55 @@ export async function handleQueue(batch: MessageBatch<unknown>, env: Env): Promi
   if (failure !== null) throw failure;
 }
 
+/**
+ * O(1) structural preflight before the full Zod batch parse: a plain object whose stream the
+ * queue admits and whose event count is in range. Zod validates (and collects issues for)
+ * every element of an oversize array before rejecting it, so a poison batch must fail here.
+ */
+function batchPreflight(
+  decoded: unknown,
+  queue: string,
+  environment: Env['AUDIT_ENVIRONMENT']
+): { ok: true } | { ok: false; reason: string } {
+  if (typeof decoded !== 'object' || decoded === null || Array.isArray(decoded)) {
+    return { ok: false, reason: 'undecodable' };
+  }
+  const candidate = decoded as { stream?: unknown; events?: unknown };
+  if (typeof candidate.stream !== 'string') return { ok: false, reason: 'undecodable' };
+  if (
+    !Array.isArray(candidate.events) ||
+    candidate.events.length < 1 ||
+    candidate.events.length > AUDIT_BATCH_MAX_EVENTS
+  ) {
+    return { ok: false, reason: 'undecodable' };
+  }
+  // An empty event list keeps `streamRefusal` O(1) (its per-event source checks stay with the
+  // full parse below) while still refusing a stream this queue or deployment does not admit.
+  const preflightRefusal = streamRefusal(
+    { stream: candidate.stream, events: [] } as unknown as AuditBatch,
+    queue,
+    environment
+  );
+  if (preflightRefusal !== null) {
+    return { ok: false, reason: `refused_${preflightRefusal}` };
+  }
+  return { ok: true };
+}
+
 async function handleMessage(message: Message<unknown>, queue: string, env: Env): Promise<void> {
   const bytes = toBytes(message.body);
   const decoded = bytes === null ? message.body : await decodeMessage(bytes);
-  const parsed = bytes === null ? null : AuditBatchSchema.safeParse(decoded);
-  if (bytes === null || !parsed?.success) {
+  const preflight =
+    bytes === null
+      ? ({ ok: false, reason: 'undecodable' } as const)
+      : batchPreflight(decoded, queue, env.AUDIT_ENVIRONMENT);
+  const parsed = !preflight.ok ? null : AuditBatchSchema.safeParse(decoded);
+  if (bytes === null || !preflight.ok || !parsed?.success) {
     await quarantine(
       message,
       queue,
       null,
-      'undecodable',
+      preflight.ok ? 'undecodable' : preflight.reason,
       env,
       isCredentialIssuanceDelivery(queue, decoded) || isInternalReadProxyDelivery(queue, decoded)
     );
@@ -96,7 +143,7 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
   }
 
   try {
-    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch, bytes);
+    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch);
     console.log(
       JSON.stringify({
         event: archive === 'written' ? 'audit_relay.batch_archived' : 'audit_relay.batch_duplicate',
@@ -111,6 +158,21 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
     );
     message.ack();
   } catch (error) {
+    if (error instanceof AckConflictError || errorName(error) === 'AckConflictError') {
+      // This range was already acked with different content: retrying can never reconcile
+      // the digests, so quarantine the conflicting body and ack it as settled evidence.
+      const finalDlqAttempt = queue.endsWith(DLQ_SUFFIX) && message.attempts >= FINAL_DLQ_ATTEMPT;
+      const proven = await quarantine(message, queue, auditBatch, 'ack_conflict', env, false, {
+        retryOnFailure: !finalDlqAttempt,
+      });
+      if (!proven && finalDlqAttempt) {
+        // The quarantine R2 write failed on the final DLQ attempt: the queue will never
+        // offer this body again, so preserve its exact bytes durably (R2 dead-letter key,
+        // else the StreamDO backup) instead of dropping the conflicting evidence.
+        await preserveFinalDeadLetter(message, queue, auditBatch, env, error);
+      }
+      return;
+    }
     if (
       error instanceof AxiomDeliveryError &&
       queue.endsWith(DLQ_SUFFIX) &&
@@ -135,20 +197,10 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       queue.endsWith(DLQ_SUFFIX) &&
       message.attempts >= FINAL_DLQ_ATTEMPT
     ) {
-      // Terminal: the DLQ will never offer this batch again and no sink has custody of
-      // it. Distinct from ordinary retryable failures so downstream proofs can key on
-      // unrecovered drops only.
-      console.error(
-        JSON.stringify({
-          event: 'audit_relay.batch_delivery_dropped',
-          queue,
-          stream: auditBatch.stream,
-          fromSeq: auditBatch.fromSeq,
-          toSeq: auditBatch.toSeq,
-          error: errorName(error),
-        })
-      );
-      message.ack();
+      // Terminal: the DLQ will never offer this batch again, so preserve the exact bytes
+      // (R2, else durable DO backup) before acking; only an unpreservable batch is logged
+      // as lost. Never a silent drop.
+      await preserveFinalDeadLetter(message, queue, auditBatch, env, error);
       return;
     }
     const failure =
@@ -157,6 +209,84 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
         : { stage: 'put' as const, error: errorName(error) };
     retryDelivery(message, queue, auditBatch, failure);
   }
+}
+
+/**
+ * Preserves one final-attempt dead letter before acking it: first an exact create-only R2 write
+ * under its dead-letter key, and only when R2 does not prove the bytes a durable StreamDO backup
+ * admission. Acks only on a proven R2 write or a proven admission; when the backup is full,
+ * conflicted or unreachable, acks with a distinct `batch_delivery_lost` log so the loss is
+ * never silent (the DLQ will not offer the message again either way).
+ */
+async function preserveFinalDeadLetter(
+  message: Message<unknown>,
+  queue: string,
+  auditBatch: AuditBatch,
+  env: Env,
+  error: unknown
+): Promise<void> {
+  const raw = rawBytes(message.body);
+  const bytes = new Uint8Array(raw.byteLength);
+  bytes.set(raw);
+  const key = deadLetterKey(auditBatch.stream, new Date(message.timestamp), message.id);
+  let detail = '';
+  try {
+    const stored = await putImmutableExact(
+      env.AUDIT_ARCHIVE,
+      key,
+      bytes,
+      await sha256BytesHex(bytes),
+      'application/octet-stream'
+    );
+    if (stored.kind === 'written' || stored.kind === 'existing') {
+      message.ack();
+      return;
+    }
+    detail =
+      stored.kind === 'conflict' ? `conflict_${stored.detail}` : `${stored.stage}:${stored.error}`;
+  } catch (caught) {
+    detail = errorName(caught);
+  }
+  try {
+    const admission = await getStreamDOStub(env, auditBatch.stream).holdDeadLetterBackup({
+      key,
+      owner: auditBatch.stream,
+      enqueuedAt: message.timestamp.getTime(),
+      messageId: message.id,
+      queue,
+      bytes,
+      disposition: {
+        fate: 'waiting',
+        reason: 'final_dlq_attempt',
+        attempts: message.attempts,
+        final: true,
+        stream: auditBatch.stream,
+        fromSeq: auditBatch.fromSeq,
+        toSeq: auditBatch.toSeq,
+      },
+    });
+    if (admission.kind === 'held') {
+      message.ack();
+      return;
+    }
+    detail = `${detail};backup_${admission.kind}`;
+  } catch (caught) {
+    detail = `${detail};backup_${errorName(caught)}`;
+  }
+  console.error(
+    JSON.stringify({
+      event: 'audit_relay.batch_delivery_lost',
+      queue,
+      stream: auditBatch.stream,
+      fromSeq: auditBatch.fromSeq,
+      toSeq: auditBatch.toSeq,
+      attempts: message.attempts,
+      key,
+      error: errorName(error),
+      detail,
+    })
+  );
+  message.ack();
 }
 
 /** Leave sink failures unacknowledged; at the DLQ limit this adds no retention copy. */
@@ -197,8 +327,9 @@ async function quarantine(
   auditBatch: AuditBatch | null,
   reason: string,
   env: Env,
-  metadataOnly: boolean
-): Promise<void> {
+  metadataOnly: boolean,
+  options?: { retryOnFailure?: boolean }
+): Promise<boolean> {
   const log = {
     queue,
     stream: metadataOnly ? null : (auditBatch?.stream ?? null),
@@ -243,8 +374,10 @@ async function quarantine(
         error,
       })
     );
-    message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
-    return;
+    if (options?.retryOnFailure !== false) {
+      message.retry({ delaySeconds: DEAD_LETTER_RETRY_SECONDS });
+    }
+    return false;
   }
 
   message.ack();
@@ -259,6 +392,7 @@ async function quarantine(
       acked: true,
     })
   );
+  return true;
 }
 
 /** The body as stored bytes: producers send bytes; a string is kept as text, anything else as JSON. */

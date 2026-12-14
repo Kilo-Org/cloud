@@ -5,7 +5,10 @@ import {
   startBrowserSignIn,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
+import {
+  getBrowserSessionState,
+  getBrowserSessionStateWithAuthority,
+} from '@kilocode/web-shared/lib/user/server';
 import {
   createBrowserBinding,
   readBrowserAuthority,
@@ -18,6 +21,7 @@ import { GET as start } from '../start/route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getBrowserSessionState: jest.fn(),
+  getBrowserSessionStateWithAuthority: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
@@ -72,7 +76,12 @@ function bind(headers: HeadersInit) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  jest.mocked(getBrowserSessionState).mockResolvedValue({ status: 'ended', retirement: 'none' });
+  jest
+    .mocked(getBrowserSessionState)
+    .mockResolvedValue({ status: 'signed_out', retirement: 'none' });
+  jest
+    .mocked(getBrowserSessionStateWithAuthority)
+    .mockResolvedValue({ state: { status: 'signed_out', retirement: 'none' } });
   jest
     .mocked(browserSessionSetup)
     .mockImplementation((_runtime, _fetch, mode) => (mode === 'existing' ? serving : null));

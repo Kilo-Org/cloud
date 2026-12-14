@@ -94,6 +94,28 @@ describe('lazy import failures', () => {
     });
   });
 
+  it('answers retry for an oversized Web body instead of holding it whole', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    standIn(
+      () =>
+        new Response(JSON.stringify({ outcome: 'missing', pad: 'x'.repeat(70_000) }), {
+          status: 200,
+        })
+    );
+    const resolve = signInResolver(
+      sts(issued('tok-oversized', futureSeconds())),
+      config,
+      createExecutionContext()
+    );
+    expect(await resolve(input)).toEqual({ outcome: 'retry' });
+    const [line] = logged(errors);
+    expect(line).toMatchObject({
+      event: 'uts.signin.lazy_import_failed',
+      stage: 'response',
+      reason: 'invalid',
+    });
+  });
+
   it('logs an STS token that cannot be minted', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const fetches = standIn(() => Response.json({ outcome: 'missing' }));

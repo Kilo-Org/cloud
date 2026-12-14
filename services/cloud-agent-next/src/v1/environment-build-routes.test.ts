@@ -3,7 +3,6 @@ import type { Context } from 'hono';
 import type * as ProfileModule from '@kilocode/cloud-agent-profile';
 import type * as AdmissionModule from './admission.js';
 import type * as IdempotencyModule from './idempotency.js';
-import type * as ConfigSupportModule from './config-support.js';
 import type { HonoContext } from '../hono-context.js';
 import type { V1Auth } from './auth.js';
 import { V1Failure } from './errors.js';
@@ -45,10 +44,7 @@ vi.mock('./idempotency.js', async importOriginal => ({
   claimIdempotency: (...args: unknown[]) => claimIdempotency(...args),
 }));
 vi.mock('../request-context.js', () => ({ requestContext: () => undefined }));
-vi.mock('./config-support.js', async importOriginal => ({
-  ...(await importOriginal<typeof ConfigSupportModule>()),
-  configDb: () => ({}),
-}));
+vi.mock('../db/pg.js', () => ({ getPgDb: () => ({}) }));
 
 const { environmentBuildHandlers } = await import('./environment-builds.js');
 

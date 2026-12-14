@@ -60,6 +60,18 @@ describe('ReconnectPage', () => {
     ).rejects.toThrow('redirect:/profile');
   });
 
+  it('does not offer to replace a legacy cookie while a UTS session cannot be checked', async () => {
+    mockHeaders.mockResolvedValue(
+      new Headers({ cookie: 'next-auth.session-token=legacy; kilo-web-session=synthetic' })
+    );
+    mockGetBrowserSessionState.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 7 });
+    await expect(ReconnectPage({ searchParams: Promise.resolve({}) })).rejects.toMatchObject({
+      name: 'SessionCheckUnavailableError',
+      retryAfterSeconds: 7,
+    });
+    expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
   it('has nothing to reconnect on a deployment without browser sessions', async () => {
     process.env.VERCEL = '1';
     process.env.VERCEL_ENV = 'preview';

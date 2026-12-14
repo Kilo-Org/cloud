@@ -10,7 +10,7 @@ The relay copies audit batches from Cloudflare Queues into a locked R2 archive a
 
 There is no Durable Object call on the delivery path. Cloudflare scales queue consumers independently, and each invocation works on at most eight messages concurrently. The dead-letter queue runs the same writer. R2 or Axiom failures leave messages unacked for the queue's normal retry policy. Invalid envelopes or cross-producer messages go to create-only `dead-letter/unknown/` custody instead of either sink; those messages are acked only after custody is confirmed. Legacy messages retain their raw bytes, but C4 refusals retain only metadata. None of these delivery paths pages.
 
-On the last DLQ delivery, if the R2 write still fails the relay leaves the message unacked and writes no fallback copy. Queues drops it at its retry limit. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest.
+On the last DLQ delivery, if the R2 write still fails the relay preserves the exact bytes before acking: an exact create-only write under the dead-letter key, else a durable StreamDO backup row that the shared alarm later flushes to R2. Only when neither proves custody does it ack with a distinct `audit_relay.batch_delivery_lost` log. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest. A redelivery whose content digest differs from the receipt already acked for its `(stream, fromSeq, toSeq)` range is quarantined as `ack_conflict` without folding the watermark or replacing the original receipt.
 
 **R2 is authoritative.** The EU archive bucket's lock prevents writes from replacing or deleting existing evidence during the retention period. Production retains archive objects for 400 days. Archive identity is per batch, not per sequence: batches that overlap but contain different ranges or content can each have an object. Hourly signed checkpoints and chain verification are retired. Existing archive objects and checkpoints stay untouched. The historical public-key endpoint only reads an already-published key for old checkpoints; it never signs or generates a key.
 
@@ -104,7 +104,9 @@ the `kilo-audit` dataset. It is off until the read-only token exists:
    **Audit Logs** only. Do not grant secret or config reads.
 2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
    path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
-   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing.
+   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing. Once a run
+   has exported, a missing or empty value fails every run (`token_missing`, `token_empty`), so the
+   cron alert fires instead of the export stopping silently.
 3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
    exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
    `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
@@ -121,6 +123,11 @@ can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durabl
 each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
 R2 write and the Axiom receipt; a failed post retries the same part on the next run and an
 unchanged part is never re-ingested.
+
+A window that can never export (a row that fails validation, events Axiom rejects with 400, 413
+or 422, a slice too large at the one-minute floor) or that stays out of budget after two
+deferrals becomes a durable gap: later windows keep exporting, the delivered boundary stays
+pinned before the gap, and every run reports `incomplete` until an operator replays it.
 
 The archives strip the raw user agent, actor email, username and permission blocks, expiry
 fields, and every event-metadata field except `environment`, `secretPath`, `secretKey` and

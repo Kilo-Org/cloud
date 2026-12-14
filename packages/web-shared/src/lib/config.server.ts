@@ -1,5 +1,6 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
@@ -156,6 +157,11 @@ export const STRIPE_ENTERPRISE_ANNUAL_PRICE_ID = getEnvVariable(
   'STRIPE_ENTERPRISE_ANNUAL_PRICE_ID'
 );
 
+// Scheduled Auto routing usage hourly builds. Off unless exactly `true`.
+export function isScheduledAutoRoutingUsageBuildEnabled(): boolean {
+  return getEnvVariable('AUTO_ROUTING_USAGE_SCHEDULED_BUILDS_ENABLED') === 'true';
+}
+
 export const ENKRYPT_SYNC_ENABLED = getEnvVariable('ENKRYPT_SYNC_ENABLED') === 'true';
 export const ENKRYPT_PUBLICATION_ENABLED = getEnvVariable('ENKRYPT_PUBLICATION_ENABLED') === 'true';
 
@@ -180,11 +186,8 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
 );
 
 // Comma-separated Kilo organization ids whose members may store a personal GitHub commit
-// signing key. There is no wildcard, and an entry that is not a UUID is ignored. Keep the list
-// out of the repository.
-export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = getEnvVariable(
-  'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'
-);
+// signing key. There is no wildcard, and an entry that is not a UUID is ignored.
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = KILO_ORGANIZATION_ID;
 
 // Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty
 // disables the three sandbox capabilities for everyone; `*` enables every user. The Cloud Agent

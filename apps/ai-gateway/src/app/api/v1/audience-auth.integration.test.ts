@@ -110,7 +110,11 @@ import {
 } from '@kilocode/db/schema';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
-import { BOUNCER_WATCH_BOT, KILO_API_WATCH_CATALOG_SCOPE } from '@kilocode/uts-contracts';
+import {
+  BOUNCER_WATCH_BOT,
+  KILO_API_WATCH_CATALOG_SCOPE,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+} from '@kilocode/uts-contracts';
 import { authorizeBotCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/bot-catalog-auth';
 import {
   getGatewayUserFromAuth,
@@ -391,6 +395,7 @@ describe('gateway models audience authentication', () => {
           authorization_servers: ['https://uts.test'],
           scopes_supported: ['kilo-gateway:inference'],
           bearer_methods_supported: ['header'],
+          resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
         });
         expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/fim/completions');
       });

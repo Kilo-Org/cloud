@@ -36,6 +36,7 @@ import {
 } from '../integration/helpers/fake-credentials.js';
 import { FakeWrapper } from '../integration/helpers/fake-wrapper.js';
 import { waitFor } from '../integration/wait-for.js';
+import { installFakeProvider } from '../integration/helpers/sandbox-seams.js';
 
 export const GRANT_OWNER = 'e2e-c5-do-owner';
 export const BLOCKED_OWNER = 'e2e-c5-do-blocked';
@@ -382,7 +383,7 @@ async function launchThroughSandbox() {
       KILO_OPENROUTER_BASE: workerUrl,
       KILO_SESSION_INGEST_URL: workerUrl,
     });
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
+    installFakeProvider(instance, provider);
   });
 
   const now = Date.now();

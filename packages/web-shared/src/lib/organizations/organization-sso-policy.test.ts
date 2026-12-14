@@ -3,6 +3,7 @@ import { eq } from 'drizzle-orm';
 
 import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { admitsSsoPolicy, browserSsoProof } from '@kilocode/app-shared/organizations/sso-policy';
 import {
   type EffectiveOrganizationSsoPolicy,
   resolveEffectiveOrganizationSsoPolicy,
@@ -471,6 +472,48 @@ describe('organization SSO policy', () => {
       sourceOrganizationId: organization.id,
       workosOrganizationId: null,
     });
+  });
+
+  test('admits browser provenance only for the policy source organization', () => {
+    const required: EffectiveOrganizationSsoPolicy = {
+      status: 'required',
+      organizationId: 'child-org',
+      source: 'direct_parent',
+      sourceOrganizationId: 'parent-org',
+      domains: ['example.com'],
+      workosOrganizationId: 'org_workos_parent',
+    };
+
+    // No SSO provenance, or through another organization, never admits.
+    expect(admitsSsoPolicy(required, browserSsoProof({}))).toBe(false);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: 'other-org' }))
+    ).toBe(false);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ workosOrganizationId: 'org_workos_other' }))
+    ).toBe(false);
+    // The source organization, the organization itself (inherited policy), and
+    // the source's WorkOS binding all prove the policy.
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: 'parent-org' }))
+    ).toBe(true);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ kiloSourceOrganizationId: 'child-org' }))
+    ).toBe(true);
+    expect(
+      admitsSsoPolicy(required, browserSsoProof({ workosOrganizationId: 'org_workos_parent' }))
+    ).toBe(true);
+  });
+
+  test('admits every browser credential to a non-SSO organization', () => {
+    const notRequired: EffectiveOrganizationSsoPolicy = {
+      status: 'not_required',
+      organizationId: 'plain-org',
+    };
+    expect(admitsSsoPolicy(notRequired, browserSsoProof({}))).toBe(true);
+    expect(
+      admitsSsoPolicy(notRequired, browserSsoProof({ kiloSourceOrganizationId: 'any-org' }))
+    ).toBe(true);
   });
 });
 

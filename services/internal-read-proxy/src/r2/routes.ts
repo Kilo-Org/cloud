@@ -1,4 +1,3 @@
-import { Buffer } from 'node:buffer';
 import {
   INTERNAL_READ_PROXY_PATHS,
   INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH,
@@ -8,17 +7,21 @@ import {
   type InternalReadProxyR2Bucket,
   type InternalReadProxyOperation,
 } from '@kilocode/sts-contracts';
-import type { ProxyRoute, ProxyRouteDefinition, RouteResult } from '../routes';
+import {
+  encodeRouteOutput,
+  type ProxyRoute,
+  type ProxyRouteDefinition,
+  type RouteResult,
+} from '../routes';
 import { sha256Hex } from '../token-ledger';
+import { utf8ByteLength } from '../upstream';
 import { DEFAULT_R2_LIST_LIMIT, MAX_R2_LIST_BYTES, connectR2, type R2Client } from './client';
 
 function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
   operation: InternalReadProxyOperation<'r2'>,
   bodySchema: ProxyRouteDefinition<'r2', Body>['bodySchema'],
   audit: (body: Body) => {
-    fields?:
-      | { maxKeys: number; hasPrefix: boolean; hasCursor: boolean }
-      | { offset: number; length: number };
+    fields?: Record<string, unknown>;
     preview?: string;
   },
   execute: (client: R2Client, body: Body, deadlineMs: number) => Promise<RouteResult>
@@ -34,29 +37,25 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
       const serialized = JSON.stringify({ operation, bucket, ...fields });
       return {
         requestSha256: await sha256Hex(serialized),
-        requestLength: Buffer.byteLength(serialized),
+        requestLength: utf8ByteLength(serialized),
         requestPreview: `r2.${operation} bucket=${bucket}${preview ?? ''}`,
         target: bucket,
       };
     },
-    async connect(env, deps, body, waitUntil, authToken) {
+    async connect(env, deps, body, waitUntil, principal) {
       const client = await connectR2(
         env,
         deps.fetch ?? fetch,
         body.bucket,
-        authToken.allowedBuckets,
+        principal.token.allowedGrants,
         { waitUntil }
       );
       if ('status' in client) return client;
-      return async ({ hardDeadlineMs }) => {
-        const result = await execute(client, body, hardDeadlineMs);
-        const bytesOut = Buffer.byteLength(JSON.stringify(result));
-        if (operation === 'list' && bytesOut > MAX_R2_LIST_BYTES) {
-          const error = { status: 'response_too_large' } as const;
-          return { result: error, bytesOut: Buffer.byteLength(JSON.stringify(error)) };
-        }
-        return { result, bytesOut };
-      };
+      return async ({ hardDeadlineMs }) =>
+        encodeRouteOutput(
+          await execute(client, body, hardDeadlineMs),
+          operation === 'list' ? MAX_R2_LIST_BYTES : undefined
+        );
     },
   };
 }
@@ -76,6 +75,9 @@ export function r2Routes(
             return {
               fields: {
                 maxKeys,
+                prefix: body.prefix,
+                delimiter: body.delimiter,
+                cursor: body.cursor,
                 hasPrefix: body.prefix !== undefined,
                 hasCursor: body.cursor !== undefined,
               },
@@ -92,7 +94,7 @@ export function r2Routes(
         r2Definition(
           'head',
           InternalReadProxyR2HeadRequestSchema,
-          () => ({}),
+          body => ({ fields: { key: body.key } }),
           (client, body, deadline) => client.head(body, deadline)
         )
       ),
@@ -106,7 +108,10 @@ export function r2Routes(
           body => {
             const offset = body.offset ?? 0;
             const length = body.length ?? INTERNAL_READ_PROXY_R2_DEFAULT_GET_LENGTH;
-            return { fields: { offset, length }, preview: ` offset=${offset} length=${length}` };
+            return {
+              fields: { key: body.key, offset, length },
+              preview: ` offset=${offset} length=${length}`,
+            };
           },
           (client, body, deadline) => client.get(body, deadline)
         )

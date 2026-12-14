@@ -9,7 +9,7 @@ export function invalidPathResponse() {
       error: 'Invalid path',
       error_type: ProxyErrorType.invalid_path,
       message:
-        'This endpoint only accepts the paths `/chat/completions`, `/responses`, `/messages`, `/models/<model>:generateContent` and `/models/<model>:streamGenerateContent?alt=sse`.',
+        'This endpoint only accepts the paths `/chat/completions`, `/responses`, `/messages`, `/models/<model>:generateContent` and `/models/<model>:streamGenerateContent?alt=sse`, where `/<model>:generateContent` is accepted for a model id with a slash. The Gemini paths are also served under `/api/v1beta`. A path with a second API version such as `/api/v1/v1beta/models/<model>:generateContent` is refused: use the base URL `/api` with the default `v1beta` API version of the SDK, or `/api/v1` with an empty API version.',
     },
     { status: 400 }
   );

@@ -1,5 +1,4 @@
 import 'server-only';
-import { headers } from 'next/headers';
 import { NextResponse } from 'next/server';
 import { issueKiloChatToken } from '@/lib/kilo-chat/token';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -26,15 +25,7 @@ export async function POST() {
   if (auth.authFailedResponse) return auth.authFailedResponse;
   if (!auth.user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-  const issuance = await issueKiloChatToken({
-    user: auth.user,
-    deviceSessionId: auth.deviceSessionId,
-    browserSessionFamily: auth.browserSessionFamily,
-    scopedUtsBrowserSession: auth.scopedUtsBrowserSession,
-    webSessionId: auth.webSessionId,
-    webSessionPepper: auth.webSessionPepper,
-    cookieHeader: (await headers()).get('cookie'),
-  });
+  const issuance = await issueKiloChatToken(auth);
   if (issuance.kind === 'refused') {
     return NextResponse.json(
       { error: issuance.error },

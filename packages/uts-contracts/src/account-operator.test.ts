@@ -68,6 +68,40 @@ describe('account import delivery', () => {
     expect((await malformed.deliverAccountImport(snapshot)).retryAfterMs).toBe(0);
   });
 
+  it('caps both Retry-After forms, so one bad header cannot pause the drain for years', async () => {
+    for (const header of ['999999999', new Date(Date.now() + 365 * 86_400_000).toUTCString()]) {
+      const account = operator(
+        () => new Response(null, { status: 503, headers: { 'Retry-After': header } })
+      );
+      expect((await account.deliverAccountImport(snapshot)).retryAfterMs).toBe(15 * 60_000);
+    }
+  });
+
+  it('refuses an oversized reply and cancels its stream', async () => {
+    let sent = 0;
+    const cancelled = vi.fn();
+    const account = operator(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              if (sent >= 5 * 1024 * 1024) return controller.close();
+              sent += 64 * 1024;
+              controller.enqueue(new Uint8Array(64 * 1024).fill(0x20));
+            },
+            cancel: cancelled,
+          })
+        )
+    );
+    expect(await account.deliverAccountImport(snapshot)).toEqual({
+      result: { outcome: 'unavailable' },
+      status: 200,
+      retryAfterMs: 0,
+    });
+    expect(cancelled).toHaveBeenCalledTimes(1);
+    expect(sent).toBeLessThan(5 * 1024 * 1024);
+  });
+
   it('never starts HTTP after the work deadline', async () => {
     const account = operator(() => Response.json({ outcome: 'imported', account_id: 'fixture' }));
     expect(await account.deliverAccountImport(snapshot, AbortSignal.abort())).toEqual({
@@ -148,15 +182,15 @@ describe('account import delivery', () => {
 
   it('treats a body read the caller deadline cancelled as budget exhaustion', async () => {
     const controller = new AbortController();
-    class AbortedBody extends Response {
-      override json(): Promise<unknown> {
+    const body = new ReadableStream<Uint8Array>({
+      pull(stream) {
         controller.abort();
-        return Promise.reject(new Error('aborted'));
-      }
-    }
+        stream.error(new Error('aborted'));
+      },
+    });
     const fetchImpl = vi
       .fn<typeof fetch>()
-      .mockImplementation(async () => new AbortedBody('{"outcome":"imported"}', { status: 200 }));
+      .mockImplementation(async () => new Response(body, { status: 200 }));
     const mint = vi.fn().mockResolvedValue('synthetic-token');
     const account = createUtsAccountOperator({ issuer, mint, fetchImpl });
     expect(await account.deliverAccountImport(snapshot, controller.signal)).toEqual({

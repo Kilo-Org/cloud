@@ -3,7 +3,7 @@ import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers
 import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type { MicrodollarUsage, Organization } from '@kilocode/db';
 import type { CustomPricingTiers } from '@kilocode/db/schema-types';
-import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
+import type { AnswerRoutingUsage, RoutingUsageMetadata } from '@kilocode/usage-contracts';
 import type { GatewayApiKind } from '@kilocode/usage-contracts';
 import type { SystemPromptKind } from '@kilocode/web-shared/lib/ai-gateway/system-prompt-kind';
 import type { OpenAI } from 'openai';
@@ -114,7 +114,6 @@ export type JustTheCostsUsageStats = {
 export type MicrodollarUsageStats = NotYetCostedUsageStats & JustTheCostsUsageStats;
 
 export type PromptInfo = {
-  system_prompt_length: number;
   /** The client guessed from the full system prompt; null when unsure. */
   system_prompt_kind: SystemPromptKind | null;
 };
@@ -125,7 +124,6 @@ export type PromptInfo = {
  * cannot land in one shape only.
  */
 export type SharedUsageRecordFields = {
-  max_tokens: number | null;
   status_code: number | null;
   editor_name: string | null;
   machine_id: string | null;
@@ -207,7 +205,7 @@ export type MicrodollarUsageContext = SharedUsageRecordFields & {
 };
 
 /** Routing usage fields for one answer: every routing field except the client parent session. */
-export type AnswerRoutingUsage = Omit<RoutingUsageMetadata, 'parent_session_id'>;
+export type { AnswerRoutingUsage } from '@kilocode/usage-contracts';
 
 /**
  * Bouncer telemetry for the usage event. The decide verdict can reject a request before upstream;
@@ -296,7 +294,6 @@ export type UsageMetaData = SharedUsageRecordFields &
     http_x_vercel_ip_city: string | null;
     http_x_vercel_ip_country: string | null;
     http_x_vercel_ja4_digest: string | null;
-    system_prompt_length: number | null;
     http_user_agent: string | null;
     finish_reason: string | null;
     latency: number | null;

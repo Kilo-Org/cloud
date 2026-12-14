@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { MAX_AUTHORIZATION_LENGTH } from '@kilocode/verify';
 import * as runtime from '../src/index';
-import type { UserBearerDecision, UserBearerEnv } from '../src/index';
+import type { UserBearerDecision, UserBearerEnv, UtsFeedBinding } from '../src/index';
 import {
   FIXTURE_BLOCKED_SUBJECT,
   FIXTURE_CLIENT,
@@ -14,7 +14,13 @@ import {
   type UtsFixture,
 } from '../src/testing';
 
-const { createUtsUserGate, mergeProtectedResourceMetadata, userBearerFamily } = runtime;
+const {
+  WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS,
+  createUtsUserGate,
+  mergeProtectedResourceMetadata,
+  readWidgetGrantRevocations,
+  userBearerFamily,
+} = runtime;
 
 const AUDIENCE = 'example-service';
 const READ = `${AUDIENCE}:things.read`;
@@ -95,6 +101,17 @@ describe('bearer family', () => {
     const eddsaWithoutType = `${btoa(JSON.stringify({ alg: 'EdDSA' }))}.e30.c2ln`;
     expect(userBearerFamily(eddsaWithoutType)).toBe('legacy');
   });
+
+  it('reads no family from a header that is not valid UTF-8, and stays stateless after it', async () => {
+    const fixture = await createUtsFixture();
+    const utsToken = await read(fixture);
+    // `_w` is the single byte 0xFF: the fatal shared decoder refuses it, so the family is
+    // legacy, and the next whole-buffer decode still reads a real header.
+    expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(utsToken)).toBe('uts');
+    expect(userBearerFamily('_w.e30.c2ln')).toBe('legacy');
+    expect(userBearerFamily(utsToken)).toBe('uts');
+  });
 });
 
 describe('authorization length', () => {
@@ -155,6 +172,37 @@ describe('each bearer family routes to its own path', () => {
     expect(refused.headers.get('www-authenticate')).toBe(
       'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
     );
+  });
+
+  it('refuses an EdDSA at+jwt bearer with a malformed payload instead of sending it to legacy', async () => {
+    const { decide } = await setup();
+    const utsHeader = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const malformedPayload = btoa('not json')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const token = `${utsHeader}.${malformedPayload}.c2ln`;
+    expect(userBearerFamily(token)).toBe('uts');
+    const refused = await refusal(decide(token));
+    expect([refused.status, refused.reason]).toEqual([401, 'malformed_token']);
+    expect(refused.body).toEqual({ error: 'invalid_token' });
+  });
+
+  it('refuses a whitespace-bearing kilo_pat_ or kilo_bot_ bearer instead of sending it to legacy', async () => {
+    const { decide } = await setup();
+    for (const token of [
+      `kilo_pat_${'A'.repeat(49)} extra`,
+      `kilo_bot_${'A'.repeat(49)} extra`,
+      `kilo_pat_${'A'.repeat(20)} ${'B'.repeat(28)}`,
+    ]) {
+      expect(userBearerFamily(token)).toBe('uts');
+      const refused = await refusal(decide(token));
+      expect([refused.status, refused.reason]).toEqual([401, 'malformed_token']);
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+    }
   });
 });
 
@@ -612,5 +660,68 @@ describe('gate configuration', () => {
     expect(() => createUtsUserGate({ audience: AUDIENCE, routes: { r: route } })).toThrow(
       /not a scope of/
     );
+  });
+});
+
+describe('readWidgetGrantRevocations', () => {
+  const SID = '00000000-0000-4000-8000-000000000001';
+  const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: 5 };
+
+  const feedWith = (
+    widgetRevocations: NonNullable<UtsFeedBinding['widgetRevocations']>
+  ): UtsFeedBinding => ({
+    head: async () => null,
+    list: async () => null,
+    bootstrap: async () => null,
+    jwks: async () => null,
+    widgetRevocations,
+  });
+
+  it('disposes the feed result once it holds the validated copy', async () => {
+    const dispose = vi.fn();
+    const widgetRevocations = vi.fn(
+      async (_sids: readonly string[], _options?: { held?: boolean }) => ({
+        status: 'ok',
+        revoked: [SID],
+        [Symbol.dispose]: dispose,
+      })
+    );
+    expect(
+      await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID], { held: true })
+    ).toEqual({
+      status: 'ok',
+      revoked: [SID],
+    });
+    expect(widgetRevocations).toHaveBeenCalledWith([SID], { held: true });
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('disposes a malformed feed result and answers unavailable', async () => {
+    const dispose = vi.fn();
+    const widgetRevocations = vi.fn(async () => ({
+      status: 'ok',
+      revoked: 'not-an-array',
+      [Symbol.dispose]: dispose,
+    }));
+    expect(await readWidgetGrantRevocations(feedWith(widgetRevocations), [SID])).toEqual(
+      UNAVAILABLE
+    );
+    expect(dispose).toHaveBeenCalledOnce();
+  });
+
+  it('gives up a stalled feed read after the timeout and disposes a late result', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const late = Promise.withResolvers<unknown>();
+      const dispose = vi.fn();
+      const feed = feedWith(async () => await late.promise);
+      const pending = readWidgetGrantRevocations(feed, [SID]);
+      await vi.advanceTimersByTimeAsync(WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
+      expect(await pending).toEqual(UNAVAILABLE);
+      late.resolve({ status: 'ok', revoked: [], [Symbol.dispose]: dispose });
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

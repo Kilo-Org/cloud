@@ -28,6 +28,7 @@ import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
   STS_WEB_USAGE_RECEIPTS_READ,
   STS_WEB_USER_DATA_EXPORT_READY,
+  STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
@@ -497,6 +498,18 @@ const RECEIVER_EDGES = {
     bearerSecret: true,
     dualPhase: true,
     grants: [{ scope: STS_WEB_DISPATCH_HEALTH_READ.scope, ...WEB_HEALTH_CHECK }],
+  },
+  kiloclaw_billing_side_effects: {
+    nonProductionSwitch: 'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
+    legacyHeaders: SECRET_HEADERS,
+    dualPhase: true,
+    grants: [
+      {
+        scope: STS_WEB_KILOCLAW_BILLING_SIDE_EFFECTS_WRITE.scope,
+        workload: 'kiloclaw-billing',
+        caller: 'kiloclaw-billing',
+      },
+    ],
   },
   security_notifications: {
     nonProductionSwitch: 'SECURITY_NOTIFICATIONS_RECEIVER_AUTH',

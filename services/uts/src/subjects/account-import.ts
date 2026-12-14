@@ -99,7 +99,10 @@ async function coreImport(
     }
     if ((await freshReadiness(tx, environment)).length === 0) return notReady;
   }
-  const [existing] = await tx.select({ id: a.id }).from(a).where(eq(a.id, subject));
+  const [existing] = await tx
+    .select({ id: a.id, primaryEmail: a.primaryEmail })
+    .from(a)
+    .where(eq(a.id, subject));
   const tombstones = existing
     ? []
     : await tx
@@ -139,10 +142,7 @@ async function coreImport(
     )
       return recovery;
   }
-  const checked = existing
-    ? identities.filter(identity => identity.legacy_provider_subject !== undefined)
-    : identities;
-  if (existing && checked.length === 0) return { outcome: 'already_imported' };
+  const checked = identities;
   const aliases = checked.map(identity => ({
     ...identity,
     ref: identityRef(
@@ -171,25 +171,39 @@ async function coreImport(
               )
             )
           );
+  const keyIds = passkeys.map(key => importBytes(key.credential_id));
   if (existing) {
-    return aliases.every(identity =>
-      known.some(
-        row =>
-          row.subject === subject &&
-          row.provider === identity.provider &&
-          row.key === identity.provider_subject &&
-          row.ref?.equals(identity.ref)
-      )
-    )
+    // `already_imported` attests the whole snapshot is present: the primary email, every
+    // identity (legacy-aliased or not) and every passkey must match a stored row, exactly as
+    // the mirror replay requires. A stored legacy ref, when present, must equal the snapshot's.
+    const storedKeys =
+      keyIds.length === 0
+        ? []
+        : await tx
+            .select({ credentialId: k.credentialId })
+            .from(k)
+            .where(and(eq(k.accountId, subject), inArray(k.credentialId, keyIds)));
+    const storedKeyIds = new Set(storedKeys.map(row => row.credentialId.toString('hex')));
+    return existing.primaryEmail === email &&
+      aliases.every(identity =>
+        known.some(
+          row =>
+            row.subject === subject &&
+            row.provider === identity.provider &&
+            row.key === identity.provider_subject &&
+            (identity.legacy_provider_subject === undefined || row.ref?.equals(identity.ref))
+        )
+      ) &&
+      keyIds.every(keyId => storedKeyIds.has(keyId.toString('hex')))
       ? { outcome: 'already_imported' }
       : stale;
   }
-  const keyIds = passkeys.map(key => importBytes(key.credential_id));
   const fences = await tx
     .select({
       version: credentialRemovalFences.sourceVersion,
       class: credentialRemovalFences.legacyClass,
       ref: credentialRemovalFences.targetRef,
+      effectiveRef: credentialRemovalFences.effectiveRef,
     })
     .from(credentialRemovalFences)
     .where(eq(credentialRemovalFences.subject, subject));
@@ -198,7 +212,15 @@ async function coreImport(
   const sameVersion = fences.filter(fence => BigInt(fence.version) === BigInt(version));
   if (sameVersion.length !== 0) {
     const refs = [...aliases.map(identity => identity.ref), ...keyIds.map(passkeyRef)];
-    if (sameVersion.some(fence => refs.some(ref => ref.equals(fence.ref)))) return stale;
+    if (
+      sameVersion.some(fence =>
+        refs.some(
+          ref =>
+            ref.equals(fence.ref) || (fence.effectiveRef !== null && ref.equals(fence.effectiveRef))
+        )
+      )
+    )
+      return stale;
   }
   const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));

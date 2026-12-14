@@ -21,7 +21,11 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/display-pricing';
 import { normalizePublicInferenceProvider } from '@/lib/public-inference-provider';
 
-type ProviderModelData = Array<{ provider: OpenRouterProvider; models: OpenRouterModel[] }>;
+export type ProviderModelData = Array<{
+  provider: OpenRouterProvider;
+  models: OpenRouterModel[];
+  trainingPolicySource?: 'provider' | 'endpoints';
+}>;
 
 function getUniqueModels(providerModelData: ProviderModelData) {
   const models = new Map<string, OpenRouterModel>();
@@ -191,6 +195,7 @@ function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: Endpo
   if (!listed) return;
   if (listed.variant && listed.variant !== 'standard') return;
   listed.data_policy = {
+    ...listed.data_policy,
     training: listed.data_policy?.training === true || dataPolicy.training,
     retainsPrompts: listed.data_policy?.retainsPrompts === true || dataPolicy.retainsPrompts,
   };
@@ -199,9 +204,8 @@ function mergeVercelEndpointDataPolicy(model: OpenRouterModel, dataPolicy: Endpo
 /**
  * Lists `model` under a provider OpenRouter knows. When OpenRouter already lists it there, the
  * listing keeps OpenRouter's entry with the higher of both gateways' prices and the worst data
- * policy across both gateways. Models injected from Vercel take the worst of the provider's
- * policy and every Vercel endpoint's guarantees, so that every endpoint of the model under the
- * provider must offer a guarantee before it is reported. A model Kilo serves for free is assumed
+ * policy across both gateways. Retention on Vercel-only offerings comes from the endpoints of
+ * that offering, not the provider's OpenRouter default. A model Kilo serves for free is assumed
  * to train on and retain prompts.
  */
 function addToOpenRouterProvider(
@@ -214,7 +218,7 @@ function addToOpenRouterProvider(
   const isFree = offering.isVercelOnly && offering.isFree;
   const mergedPolicy: EndpointDataPolicy = {
     training: isFree || providerPolicy.training || endpointPolicy.training,
-    retainsPrompts: isFree || providerPolicy.retainsPrompts || endpointPolicy.retainsPrompts,
+    retainsPrompts: isFree || endpointPolicy.retainsPrompts,
   };
 
   if (!offering.isVercelOnly) {
@@ -377,7 +381,11 @@ export async function injectVercelModels({
           );
           continue;
         }
-        providerData = { provider: createVercelOnlyProvider(providerId), models: [] };
+        providerData = {
+          provider: createVercelOnlyProvider(providerId),
+          models: [],
+          trainingPolicySource: 'endpoints',
+        };
         vercelOnlyProviders.set(providerId, providerData);
       }
       addToVercelOnlyProvider(providerData, offering, endpoint);

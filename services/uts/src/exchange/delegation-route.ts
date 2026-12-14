@@ -13,12 +13,13 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { ExchangeService } from './endpoint';
-import { type ExchangeWindows, windowRetryAfter } from './limits';
+import { windowRetryAfter } from '../windows';
+import type { ExchangeWindows } from './limits';
 import { renewBotRuntime, type BotRuntime } from './bot-runtime';
 
 function slowDown(limit: RuntimeDelegationSlowDown['limit'], wait: number): Response {
@@ -68,19 +69,10 @@ export async function handleRuntimeDelegation(
       nowMs
     );
     if (callerWait !== null) return slowDown('caller', callerWait);
-    let body: unknown;
-    const contentType = request.headers.get('Content-Type')?.split(';', 1)[0].trim().toLowerCase();
-    if (contentType === 'application/json') {
-      const text = await readBoundedText(request.body, 1024);
-      if (text !== null) {
-        try {
-          body = JSON.parse(text);
-        } catch {
-          return oauthError('invalid_request', 400);
-        }
-      }
-    }
-    const parsed = RuntimeDelegationRequestSchema.safeParse(body);
+    const body = await readBoundedJsonResult(request, 1024, { requireJsonContentType: true });
+    const parsed = RuntimeDelegationRequestSchema.safeParse(
+      body.status === 'ok' ? body.value : undefined
+    );
     if (!parsed.success) return oauthError('invalid_request', 400);
     const id = parsed.data.delegation_id.toLowerCase();
     const delegationWait = windowRetryAfter(
@@ -92,17 +84,24 @@ export async function handleRuntimeDelegation(
     if (delegationWait !== null) return slowDown('delegation', delegationWait);
     const input = { id, actor: caller.workload, environment: deps.config.environment };
     if (operation === 'revoke') {
-      if (runtime !== undefined) await runtime.store.revoke(input);
-      if (deps.botRuntime !== undefined) {
-        const revoked = await deps.botRuntime.store.revoke(input);
-        if (
-          revoked === null ||
-          (revoked.entries.length !== 0 &&
-            (await deps.botRuntime.publish(revoked.entries)) !== 'published')
-        ) {
-          return temporarilyUnavailable();
-        }
-      }
+      const [personalResult, botResult] = await Promise.allSettled([
+        runtime === undefined ? Promise.resolve([]) : runtime.store.revoke(input),
+        deps.botRuntime === undefined
+          ? Promise.resolve({ entries: [] })
+          : deps.botRuntime.store.revoke(input),
+      ]);
+      const personalPublished =
+        personalResult.status === 'fulfilled' &&
+        (runtime === undefined ||
+          personalResult.value.length === 0 ||
+          (await runtime.publish(personalResult.value)) === 'published');
+      const botPublished =
+        botResult.status === 'fulfilled' &&
+        (deps.botRuntime === undefined ||
+          (botResult.value !== null &&
+            (botResult.value.entries.length === 0 ||
+              (await deps.botRuntime.publish(botResult.value.entries)) === 'published')));
+      if (!personalPublished || !botPublished) return temporarilyUnavailable();
       return new Response(null, { status: 204, headers: { 'Cache-Control': 'no-store' } });
     }
     // A lease renews under the Cloud Agent delegation pepper, so renewal needs that runtime.
@@ -132,6 +131,7 @@ export async function handleRuntimeDelegation(
       jti: authorized.token_id,
       scope: KILO_GATEWAY_INFERENCE_SCOPE,
       sid: authorized.grant_id,
+      dlg: id,
       act: { sub: caller.workload },
       ...(authorized.org_id === null ? {} : { org: authorized.org_id }),
       env: deps.config.environment,

@@ -4,7 +4,7 @@ import { getPaidCreditTerms } from '@kilocode/web-shared/lib/paidCreditPolicy.se
 import { randomUUID } from 'node:crypto';
 import type Stripe from 'stripe';
 import { and, desc, eq, ne } from 'drizzle-orm';
-import { kilo_pass_org_agreements, organization_seats_purchases } from '@kilocode/db/schema';
+import { kilo_pass_org_agreements } from '@kilocode/db/schema';
 import {
   KiloPassOrgAgreementState,
   KiloPassOrgProcessingCondition,
@@ -80,6 +80,7 @@ import {
   endAgreementAfterPassItemRemoved,
   suspendAgreementForPaymentReview,
 } from './service';
+import { getActiveKiloPassSeatSubscription } from './seat-subscription';
 import {
   activeAndFuturePhases,
   classifyCancellationSchedule,
@@ -1154,23 +1155,9 @@ export async function createOrganizationKiloPassCheckout(input: {
 }): Promise<
   { kind: 'payment_action'; clientSecret: string } | { kind: 'completed' } | { kind: 'pending' }
 > {
-  const [purchase] = await db
-    .select({ subscriptionId: organization_seats_purchases.subscription_stripe_id })
-    .from(organization_seats_purchases)
-    .where(
-      and(
-        eq(organization_seats_purchases.organization_id, input.organizationId),
-        eq(organization_seats_purchases.subscription_status, 'active')
-      )
-    )
-    .orderBy(desc(organization_seats_purchases.created_at))
-    .limit(1);
-  if (!purchase) throw new Error('An active organization seat subscription is required');
-  const stripe = await getStripeClient();
-  const subscription = await stripe.subscriptions.retrieve(purchase.subscriptionId);
-  if (subscription.status !== 'active' || subscription.ended_at) {
-    throw new Error('An active organization seat subscription is required');
-  }
+  const activeSeats = await getActiveKiloPassSeatSubscription(input.organizationId);
+  if (!activeSeats) throw new Error('An active organization seat subscription is required');
+  const { stripe, subscription } = activeSeats;
   const existingPassItem = resolveOrganizationKiloPassSubscriptionItem({ subscription });
   if (existingPassItem) throw new Error('KILO_PASS_ORG_ALREADY_EXISTS');
   await releaseCheckoutSchedule({ subscription, organizationId: input.organizationId });

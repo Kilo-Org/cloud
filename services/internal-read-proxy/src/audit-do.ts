@@ -1,9 +1,4 @@
-import {
-  AuditEventSchema,
-  INTERNAL_READ_PROXY_AUDIT_STREAMS,
-  isInternalReadProxyAuditEvent,
-  type AuditEvent,
-} from '@kilocode/sts-contracts';
+import { INTERNAL_READ_PROXY_AUDIT_STREAMS, type AuditEvent } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
@@ -12,13 +7,14 @@ import {
   AUDIT_PRUNE_INTERVAL_MS,
   AUDIT_RELAY_DELAY_MS,
   AUDIT_RELAY_RETRY_MS,
+  AUDIT_RETENTION_MS,
   AuditOutbox,
-  scheduleAlarmAt,
 } from './audit-outbox';
 import * as schema from './audit/sqlite-schema';
 import { readConfig, type Env, type ProxyConfig } from './env';
 
 const SHARD_KEY = 'audit-shard';
+const SCHEMA_MIGRATION_COUNT_KEY = 'schema-migration-count';
 
 export class AuditDO extends DurableObject<Env> {
   readonly #config: ProxyConfig;
@@ -28,27 +24,34 @@ export class AuditDO extends DurableObject<Env> {
     super(ctx, env);
     this.#config = readConfig(env);
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
-    const db = drizzle(ctx.storage, { schema });
-    void ctx.blockConcurrencyWhile(async () => {
-      await migrate(db, migrations);
-    });
+    const migrationCount = migrations.journal.entries.length;
+    const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
+    if (!(typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount)) {
+      void ctx.blockConcurrencyWhile(async () => {
+        await migrate(drizzle(ctx.storage, { schema }), migrations);
+        ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
+      });
+    }
   }
 
   async record(shard: 0 | 1 | 2 | 3, rawEvent: AuditEvent): Promise<{ ok: true }> {
-    const event = AuditEventSchema.parse(rawEvent);
-    if (!isInternalReadProxyAuditEvent(event)) {
-      throw new Error('invalid internal-read-proxy audit event');
+    // Check-and-pin shard synchronously via SQLite KV (zero await gap between read and write).
+    const existingShard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
+    if (existingShard !== undefined && existingShard !== shard) {
+      throw new Error('audit shard mismatch');
     }
-    const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
-    // Persist the shard synchronously before appending so alarm() can never observe a missing shard.
-    await this.ctx.storage.put(SHARD_KEY, shard);
-    await this.#outbox.append(stream, event);
-    await scheduleAlarmAt(this.ctx.storage, Date.now() + AUDIT_RELAY_DELAY_MS);
+    if (existingShard === undefined) {
+      this.ctx.storage.kv.put(SHARD_KEY, shard);
+    }
+    this.#outbox.appendSync(rawEvent);
+    const now = Date.now();
+    await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
     return { ok: true };
   }
 
   override async alarm(): Promise<void> {
-    const shard = await this.ctx.storage.get<0 | 1 | 2 | 3>(SHARD_KEY);
+    this.#outbox.clearScheduledAlarm();
+    const shard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
     if (shard === undefined) return;
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
     let failed = false;
@@ -66,12 +69,17 @@ export class AuditDO extends DurableObject<Env> {
     }
     const now = Date.now();
     const pruneResult = this.#outbox.pruneIfDue(now);
-    if (failed || this.#outbox.hasPending()) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_RETRY_MS);
-    } else if (pruneResult.moreToPruneNow) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_RETRY_MS);
-    } else if (this.#outbox.hasAnyRows()) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_PRUNE_INTERVAL_MS);
+    if (failed || this.#outbox.hasPending() || pruneResult.moreToPruneNow) {
+      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_RETRY_MS, now);
+      return;
+    }
+    const oldest = this.#outbox.oldestCreatedAt();
+    if (oldest !== null) {
+      const next = Math.min(
+        now + 24 * 60 * 60 * 1000,
+        Math.max(now + AUDIT_PRUNE_INTERVAL_MS, oldest + AUDIT_RETENTION_MS)
+      );
+      await this.#outbox.scheduleAlarm(next, now);
     }
   }
 }

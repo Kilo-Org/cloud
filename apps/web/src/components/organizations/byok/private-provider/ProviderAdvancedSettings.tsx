@@ -9,7 +9,6 @@ import {
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import type { ProviderFieldVisibility } from '@/lib/byok/private-provider-kind';
-import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import {
   AdvancedSection,
   CodeTextarea,
@@ -21,10 +20,12 @@ import {
   REMOVE_FROM_BODY_PLACEHOLDER,
 } from './fields';
 
-const REASONING_FORMAT_OPTIONS = ByokPrivateProviderReasoningFormatSchema.options.map(value => ({
-  value,
-  label: PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[value],
-}));
+export const REASONING_FORMAT_OPTIONS = ByokPrivateProviderReasoningFormatSchema.options.map(
+  value => ({
+    value,
+    label: PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[value],
+  })
+);
 
 function CheckboxField({
   id,
@@ -65,37 +66,21 @@ export function ProviderAdvancedSettings({
   return (
     <AdvancedSection
       setCount={setCount}
-      description="Every model uses these settings; a model can replace its request options."
+      description="These defaults apply to all models. Edit a model to override individual settings."
     >
-      {visible.clientApi || visible.reasoningFormat ? (
-        <div className="grid gap-4 sm:grid-cols-2">
-          {visible.clientApi ? (
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-client-api">Preferred client API</Label>
-              <OptionSelect
-                id="private-provider-client-api"
-                value={form.client_api}
-                options={form.api_kinds.map(value => ({ value, label: API_KIND_LABELS[value] }))}
-                onChange={client_api => onChange({ client_api })}
-              />
-              <FieldHint>The API Kilo clients call these models with.</FieldHint>
-            </div>
-          ) : null}
-          {visible.reasoningFormat ? (
-            <div className="space-y-2">
-              <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
-              <OptionSelect
-                id="private-provider-reasoning-format"
-                value={form.reasoning_format}
-                options={REASONING_FORMAT_OPTIONS}
-                onChange={reasoning_format => onChange({ reasoning_format })}
-              />
-              <FieldHint>
-                How Chat Completions responses carry reasoning. Mistral thinking chunks only apply
-                to models marked as reasoning.
-              </FieldHint>
-            </div>
-          ) : null}
+      {visible.reasoningFormat ? (
+        <div className="space-y-2">
+          <Label htmlFor="private-provider-reasoning-format">Reasoning format</Label>
+          <OptionSelect
+            id="private-provider-reasoning-format"
+            value={form.reasoning_format}
+            options={REASONING_FORMAT_OPTIONS}
+            onChange={reasoning_format => onChange({ reasoning_format })}
+          />
+          <FieldHint>
+            How Chat Completions responses carry reasoning. Mistral thinking chunks only apply to
+            models marked as reasoning.
+          </FieldHint>
         </div>
       ) : null}
       {visible.promptCacheKey ? (
@@ -145,10 +130,8 @@ export function ProviderAdvancedSettings({
         <HeaderRowsEditor
           idPrefix="private-provider-header"
           rows={form.extra_headers}
-          names={visible.extraHeaderNames}
           onChange={extra_headers => onChange({ extra_headers })}
         />
-        <FieldHint>Only non-secret headers. Put keys in the credentials.</FieldHint>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">

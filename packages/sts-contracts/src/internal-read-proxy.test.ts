@@ -11,11 +11,19 @@ import {
   InternalReadProxyDbQueryResultSchema,
   InternalReadProxyMintRequestSchema,
   InternalReadProxyServiceErrorSchema,
+  InternalReadProxyTokenNameSchema,
   isInternalReadProxyAuditEvent,
   isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
   serviceResultHttpStatus,
 } from './internal-read-proxy';
+import {
+  INTERNAL_READ_PROXY_R2_BUCKETS,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS,
+  MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES,
+  MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET,
+  internalReadProxyR2GrantSpecsJsonBytes,
+} from './internal-read-proxy-r2-buckets';
 
 function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
   return {
@@ -107,6 +115,259 @@ describe('internal-read-proxy contracts', () => {
         permissionGeneration: 1,
       }).success
     ).toBe(false);
+  });
+
+  it('validates InternalReadProxyTokenNameSchema bounds and control characters', () => {
+    expect(InternalReadProxyTokenNameSchema.parse('Axiom laptop')).toBe('Axiom laptop');
+    expect(InternalReadProxyTokenNameSchema.parse('a'.repeat(100))).toBe('a'.repeat(100));
+    expect(InternalReadProxyTokenNameSchema.parse('  trimmed name  ')).toBe('trimmed name');
+    for (const name of [
+      '',
+      '   ',
+      'a'.repeat(101),
+      'bad\nname',
+      'bad\u001fname',
+      'bad\u007fname',
+    ]) {
+      expect(InternalReadProxyTokenNameSchema.safeParse(name).success).toBe(false);
+    }
+  });
+
+  it('keeps caller_all token.revoked audit events valid', () => {
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.token.revoked', {
+          service: 'db',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          revokedCount: 3,
+          reason: 'caller_all',
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.token.revoked', {
+          service: 'db',
+          reason: 'caller_all',
+        })
+      )
+    ).toBe(true);
+  });
+
+  it('validates token.issued grant specs against AuditEvent bounds and allowedBuckets', () => {
+    const issued = (attributes: AuditEvent['data']['attributes']) =>
+      eventWith('ai.kilo.internal_read_proxy.token.issued', {
+        service: 'r2',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        ttlDays: 7,
+        permissionGeneration: 1,
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        ...attributes,
+      });
+    const buckets: AuditEvent['data']['attributes'] = { allowedBuckets: ['kilocode-sessions'] };
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          ...buckets,
+          allowedGrantSpecs: ['kilocode-sessions:sessions/org-1/', 'kilocode-sessions:'],
+        })
+      )
+    ).toBe(true);
+    // A spec naming a bucket outside allowedBuckets (or with an invalid prefix) is refused.
+    for (const spec of [
+      'cloud-agent-runtime:sessions/',
+      'kilocode-sessions:ab',
+      'kilocode-sessions',
+      ':sessions/',
+      'unknown-bucket:sessions/',
+    ]) {
+      expect(isInternalReadProxyAuditEvent(issued({ ...buckets, allowedGrantSpecs: [spec] }))).toBe(
+        false
+      );
+    }
+    // AuditEvent string attributes cap each string at 256 chars: the longest bucket plus a
+    // maximum-length prefix fits exactly, one char more does not.
+    const maxSpec = `cloud-agent-workspace-artifacts:${'a'.repeat(223)}/`;
+    expect(maxSpec).toHaveLength(256);
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          allowedBuckets: ['cloud-agent-workspace-artifacts'],
+          allowedGrantSpecs: [maxSpec],
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          ...buckets,
+          allowedGrantSpecs: [`kilocode-sessions:${'a'.repeat(240)}/`],
+        })
+      )
+    ).toBe(false);
+    // The grant-spec array is capped so a worst-case event fits the audit
+    // outbox's 50,000-byte synchronous limit (see the worst-case test below).
+    const atCap = Array.from(
+      { length: MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS },
+      (_, index) => `kilocode-sessions:p${index}/`
+    );
+    expect(isInternalReadProxyAuditEvent(issued({ ...buckets, allowedGrantSpecs: atCap }))).toBe(
+      true
+    );
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({ ...buckets, allowedGrantSpecs: [...atCap, 'kilocode-sessions:extra/'] })
+      )
+    ).toBe(false);
+  });
+
+  it('keeps a worst-case max-size R2 grant mint token.issued event well under 50,000 bytes', () => {
+    const buckets = Object.keys(INTERNAL_READ_PROXY_R2_BUCKETS);
+    // Every bucket, the maximum prefixes per bucket, each prefix at the 224-char cap.
+    const maxPrefix = (index: number) => `${'a'.repeat(219)}${String(index).padStart(4, '0')}/`;
+    const allowedGrants = buckets.map(bucket => ({
+      bucket,
+      prefixes: Array.from({ length: MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET }, (_, index) =>
+        maxPrefix(index)
+      ),
+    }));
+    const mint = InternalReadProxyMintRequestSchema.parse({
+      name: 'R2 CLI',
+      permissionGeneration: 1,
+      service: 'r2',
+      allowedGrants,
+    });
+    expect(mint.allowedGrants).toHaveLength(buckets.length);
+
+    const allowedGrantSpecs = (mint.allowedGrants ?? []).flatMap(grant =>
+      grant.prefixes.map(prefix => `${grant.bucket}:${prefix}`)
+    );
+    expect(allowedGrantSpecs).toHaveLength(MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS);
+    const event = eventWith('ai.kilo.internal_read_proxy.token.issued', {
+      service: 'r2',
+      tokenId: '22222222-2222-4222-8222-222222222222',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      expiresAt: '2026-12-17T00:00:00.000Z',
+      allowedBuckets: buckets,
+      allowedGrantSpecs,
+    });
+    expect(isInternalReadProxyAuditEvent(event)).toBe(true);
+    // `MAX_SYNC_EVENT_BYTES` in services/internal-read-proxy/src/audit-outbox.ts.
+    expect(new TextEncoder().encode(JSON.stringify(event)).byteLength).toBeLessThan(50_000);
+  });
+
+  it('rejects oversized multibyte/quote-heavy grant sets at mint-schema parse, mints under-bound unicode grants', () => {
+    const buckets = Object.keys(INTERNAL_READ_PROXY_R2_BUCKETS);
+    const mintWith = (allowedGrants: unknown) =>
+      InternalReadProxyMintRequestSchema.safeParse({
+        name: 'R2 CLI',
+        permissionGeneration: 1,
+        service: 'r2',
+        allowedGrants,
+      });
+    const issuedWith = (allowedBuckets: string[], allowedGrantSpecs: string[]) =>
+      eventWith('ai.kilo.internal_read_proxy.token.issued', {
+        service: 'r2',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        ttlDays: 7,
+        permissionGeneration: 1,
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        allowedBuckets,
+        allowedGrantSpecs,
+      });
+    // 112 max-length prefixes whose chars each blow past one JSON byte: `€` is 3
+    // UTF-8 bytes, `"` doubles under JSON escaping. Both stay inside every char
+    // cap yet serialize past the byte cap, so the mint schema must refuse them
+    // (the `invalid_request` boundary) instead of the ledger failing the
+    // token.issued audit append mid-transaction.
+    for (const filler of ['€', '"']) {
+      const prefixesOf = () =>
+        Array.from(
+          { length: MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET },
+          (_, index) => `${filler.repeat(219)}${String(index).padStart(4, '0')}/`
+        );
+      const allowedGrants = buckets.map(bucket => ({ bucket, prefixes: prefixesOf() }));
+      const specs = allowedGrants.flatMap(grant =>
+        grant.prefixes.map(prefix => `${grant.bucket}:${prefix}`)
+      );
+      expect(specs).toHaveLength(MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS);
+      expect(internalReadProxyR2GrantSpecsJsonBytes(specs)).toBeGreaterThan(
+        MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES
+      );
+      expect(mintWith(allowedGrants).success).toBe(false);
+      expect(isInternalReadProxyAuditEvent(issuedWith(buckets, specs))).toBe(false);
+    }
+
+    // The same 3-byte prefixes at a count whose serialized specs stay under the
+    // byte cap mint cleanly and yield a valid token.issued event < 50,000 bytes.
+    const unicodeBuckets = buckets.slice(0, 2);
+    const unicodeGrants = unicodeBuckets.map(bucket => ({
+      bucket,
+      prefixes: Array.from(
+        { length: MAX_INTERNAL_READ_PROXY_R2_PREFIXES_PER_BUCKET },
+        (_, index) => `${'€'.repeat(219)}${String(index).padStart(4, '0')}/`
+      ),
+    }));
+    const unicodeMint = mintWith(unicodeGrants);
+    expect(unicodeMint.success).toBe(true);
+    if (!unicodeMint.success) throw new Error('expected unicode grants to mint');
+    const unicodeSpecs = (unicodeMint.data.allowedGrants ?? []).flatMap(grant =>
+      grant.prefixes.map(prefix => `${grant.bucket}:${prefix}`)
+    );
+    expect(internalReadProxyR2GrantSpecsJsonBytes(unicodeSpecs)).toBeLessThanOrEqual(
+      MAX_INTERNAL_READ_PROXY_R2_GRANT_SPECS_JSON_BYTES
+    );
+    const unicodeEvent = issuedWith(unicodeBuckets, unicodeSpecs);
+    expect(isInternalReadProxyAuditEvent(unicodeEvent)).toBe(true);
+    expect(new TextEncoder().encode(JSON.stringify(unicodeEvent)).byteLength).toBeLessThan(50_000);
+  });
+
+  it('rejects credential-like R2 prefixes at mint-schema parse', () => {
+    // Each prefix is shape-valid but its `<bucket>:<prefix>` spec trips the audit
+    // allowlist's secret patterns, so it must fail at the boundary — never inside
+    // the ledger transaction as an unavailable-ledger failure.
+    for (const prefix of [
+      `sk-${'a'.repeat(16)}/`,
+      `kilo_irp_${'a'.repeat(16)}/`,
+      `ghp_${'a'.repeat(20)}/`,
+    ]) {
+      expect(
+        InternalReadProxyMintRequestSchema.safeParse({
+          name: 'R2 CLI',
+          permissionGeneration: 1,
+          service: 'r2',
+          allowedGrants: [{ bucket: 'kilocode-sessions', prefixes: [prefix] }],
+        }).success
+      ).toBe(false);
+    }
+  });
+
+  it('rejects token.issued grant specs that omit an allowed bucket', () => {
+    const issued = (attributes: AuditEvent['data']['attributes']) =>
+      eventWith('ai.kilo.internal_read_proxy.token.issued', {
+        service: 'r2',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        ttlDays: 7,
+        permissionGeneration: 1,
+        expiresAt: '2026-12-17T00:00:00.000Z',
+        ...attributes,
+      });
+    const allowedBuckets = ['kilocode-sessions', 'cloud-agent-runtime'];
+    // Specs naming only one of the two allowed buckets omit the other: rejected.
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({ allowedBuckets, allowedGrantSpecs: ['kilocode-sessions:sessions/'] })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        issued({
+          allowedBuckets,
+          allowedGrantSpecs: ['kilocode-sessions:sessions/', 'cloud-agent-runtime:releases/'],
+        })
+      )
+    ).toBe(true);
   });
 
   it('bounds DB query timeout and row limits', () => {
@@ -309,6 +570,47 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
   });
 
+  it('accepts sentry release.get and workload-actor audit events, and rejects axiom release.get', () => {
+    const sentryAttrs = {
+      ...AXIOM_REQUEST_ATTRS,
+      service: 'sentry',
+      operation: 'release.get',
+      target: 'org',
+    };
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', sentryAttrs)
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.executed', {
+          ...sentryAttrs,
+          resultStatus: 'ok',
+          durationMs: 40,
+          bytesOut: 2048,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...sentryAttrs,
+          service: 'axiom',
+        })
+      )
+    ).toBe(false);
+    const workloadEvent = eventWith('ai.kilo.internal_read_proxy.query.executed', {
+      ...sentryAttrs,
+      resultStatus: 'ok',
+      durationMs: 40,
+      bytesOut: 2048,
+    });
+    workloadEvent.data.actor = { kind: 'workload', id: 'kwf-janitor-sentry' };
+    expect(isInternalReadProxyAuditEvent(workloadEvent)).toBe(true);
+    expect(isInternalReadProxyAuditEvent(sampleEvent())).toBe(true);
+  });
+
   it('rejects an operation that belongs to another service', () => {
     expect(
       isInternalReadProxyAuditEvent(
@@ -370,6 +672,8 @@ describe('internal-read-proxy contracts', () => {
       ['sk', '-proj-', 'a'.repeat(20)].join(''),
       ['gh', 'p_', 'a'.repeat(36)].join(''),
       ['github', '_pat_', 'a'.repeat(40)].join(''),
+      ['kilo', '_pat_', 'a'.repeat(43), 'bcdefg'].join(''),
+      ['kilo', '_bot_', 'a'.repeat(43), 'bcdefg'].join(''),
       'Authorization: Bearer abc.def-ghi',
       'authorization: Basic dXNlcjpwYXNz',
       ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
@@ -549,7 +853,7 @@ describe('internal-read-proxy contracts', () => {
       isInternalReadProxyAuditEvent(
         eventWith('ai.kilo.internal_read_proxy.token.issued', {
           ...issued,
-          allowedBuckets: ['kilo-audit-archive', 'cloud-agent-runtime'],
+          allowedBuckets: ['kilocode-sessions', 'cloud-agent-runtime'],
         })
       )
     ).toBe(true);
@@ -558,6 +862,8 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
     for (const allowedBuckets of [
       [],
+      ['kilo-audit-archive'],
+      ['user-data-export'],
       ['not-an-allowlisted-bucket'],
       ['Bad_Bucket!'],
       ['ab'],

@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, desc, eq, inArray, isNull, or, sql, type SQL } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, or, sql, type SQL } from 'drizzle-orm';
 import { alias, type AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   kilocode_users,
@@ -73,7 +73,8 @@ function grantOnTargetOrLiveParent(
  * action-class match, then a grant on the organization itself over an
  * inherited one, then the longest remaining lifetime. The actor must also be an
  * available admin account: both block columns are read, as `isBlockedAccount`
- * does.
+ * does. An emergency grant is self-issued super-admin authority, so it admits
+ * only while its actor is still a super-admin.
  */
 async function findUsableGrant(params: {
   actorKiloUserId: string;
@@ -105,6 +106,10 @@ async function findUsableGrant(params: {
         eq(support_access_grants.status, 'active'),
         sql`${support_access_grants.expires_at} > now()`,
         eq(kilocode_users.is_admin, true),
+        or(
+          ne(support_access_grants.grant_kind, 'emergency'),
+          eq(kilocode_users.is_super_admin, true)
+        ),
         isNull(kilocode_users.blocked_at),
         isNull(kilocode_users.blocked_reason),
         grantOnTargetOrLiveParent(grantOrganization.id, params.organizationId)

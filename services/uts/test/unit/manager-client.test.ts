@@ -74,6 +74,30 @@ describe('ManagerClient', () => {
     expect(describe?.url.searchParams.get('viewSecretValue')).toBe('false');
   });
 
+  it('cancels the unread describe body instead of leaving its timeout pinned', async () => {
+    let cancelled = 0;
+    const tracked = (status: number) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          pull() {
+            // Never yields: describe decides by status alone.
+          },
+          cancel() {
+            cancelled += 1;
+          },
+        }),
+        { status }
+      );
+    const manager = standIn(() => tracked(200));
+    const client = new ManagerClient(CONFIG, signed, manager.fetcher);
+    expect(await client.describeIdentityStoreSecret(NAME)).toEqual({ status: 'present' });
+    expect(cancelled).toBe(1);
+    const missing = standIn(() => tracked(404));
+    const missingClient = new ManagerClient(CONFIG, signed, missing.fetcher);
+    expect(await missingClient.describeIdentityStoreSecret(NAME)).toEqual({ status: 'missing' });
+    expect(cancelled).toBe(2);
+  });
+
   it('reports a write that waits for approval, and a secret that does not exist yet', async () => {
     const manager = standIn(call =>
       call.method === 'POST'
@@ -179,6 +203,16 @@ describe('ManagerClient', () => {
     expect(moved.calls[1]?.authorization).toBe('Bearer access-1');
     expect(moved.calls.every(call => call.url.origin === 'https://manager.test')).toBe(true);
     expect(movedLogin.calls.every(call => call.redirect === 'manual')).toBe(true);
+  });
+
+  it('refuses an oversized login answer instead of buffering it whole', async () => {
+    const huge = standIn(
+      () => Response.json({ secret: { id: 'secret-1' } }),
+      () => new Response('x'.repeat(65 * 1024))
+    );
+    expect(
+      await new ManagerClient(CONFIG, signed, huge.fetcher).createIdentityStoreSecret(NAME, VALUE)
+    ).toEqual({ status: 'refused', detail: 'manager login response did not match' });
   });
 
   it('refuses a malformed create answer', async () => {

@@ -1163,6 +1163,13 @@ export const cloudStatusDataSchema = z.object({
 });
 export type CloudStatusData = z.infer<typeof cloudStatusDataSchema>;
 
+/** Hosted session storage state, pushed when a refusal is recorded or a backfill clears it. */
+export const cloudHostedStatusDataSchema = z.object({
+  cloudSessionId: z.string().min(1),
+  hostedStorageLimit: z.boolean(),
+});
+export type CloudHostedStatusData = z.infer<typeof cloudHostedStatusDataSchema>;
+
 export const connectedDataSchema = z.object({
   bootstrapPending: z.boolean().optional(),
   ancillaryOmittedItemCount: mutationCursorSchema.optional().catch(undefined),

@@ -2,6 +2,8 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  mcpInvokeTenantForTarget,
+  mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
 import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
@@ -13,12 +15,15 @@ import catalogJson from '../catalog.json';
 import {
   CHILD_SESSION_INSTRUCTIONS,
   CHILD_SESSION_TOOL_NAMES,
-  childSessionTools,
+  childSessionToolsForList,
   runChildSessionTool,
+  workspaceFolderToolsVisible,
 } from './child-session-tools';
 import {
   classifyToolError,
   createMcpAnalytics,
+  extractSchemaLocationsFromError,
+  hashSessionId,
   queryShape,
   type AnalyticsIdentity,
   type CallRejectedReason,
@@ -56,9 +61,12 @@ import {
 } from './oauth/session-lifetime';
 import {
   callArgsSchema,
+  FEEDBACK_CATEGORIES,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
+  MAX_FEEDBACK_TEXT_LENGTH,
   searchArgsSchema,
+  sendFeedbackArgsSchema,
   submitOtpArgsSchema,
   toolsCallParamsSchema,
   type JsonRpcEnvelope,
@@ -138,11 +146,15 @@ const SERVER_INFO = { name: 'kilo-mcp', title: 'Kilo MCP', version: '1.0.0' } as
 const PUBLISHED_TOOL_NAMES = new Set([
   'search',
   'call',
+  'send_feedback',
   'call_protected',
   'submit_otp',
   ...CHILD_SESSION_TOOL_NAMES,
   ...ENVIRONMENT_SETUP_TOOL_NAMES,
 ]);
+
+const FEEDBACK_CATALOG_PATH = 'feedback.submit';
+const MAX_TOP_SEARCH_PATHS = 3;
 
 const CORS_HEADERS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
@@ -237,6 +249,45 @@ const TOOLS = [
 ] as const;
 
 /**
+ * First-class feedback tool published only when the connection's catalog
+ * includes `feedback.submit` (general OAuth and UTS invoke connections; never
+ * read-only UTS or Cloud Agent authority connections).
+ */
+const SEND_FEEDBACK_TOOL = {
+  name: 'send_feedback',
+  description:
+    'Report a bug, missing endpoint, schema mismatch, confusing error, or feature request about Kilo MCP or the Kilo platform. Batch everything you want to report into one call: the endpoint accepts at most one submission per account per minute.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      feedback_text: {
+        type: 'string',
+        maxLength: MAX_FEEDBACK_TEXT_LENGTH,
+        description:
+          'Concise description of what went wrong or what is missing, batched into one report.',
+      },
+      category: {
+        type: 'string',
+        enum: [...FEEDBACK_CATEGORIES],
+        description: 'Optional classification of the report.',
+      },
+      tool: {
+        type: 'string',
+        maxLength: 128,
+        description: 'Optional MCP tool name involved (for example "search" or "call").',
+      },
+      path: {
+        type: 'string',
+        maxLength: 256,
+        description: 'Optional catalog endpoint path involved (for example "organizations.list").',
+      },
+    },
+    required: ['feedback_text'],
+    additionalProperties: false,
+  },
+} as const;
+
+/**
  * The two tools published only to an opted-in admin connection. `call_protected`
  * records a reviewed admin or debug call; `submit_otp` runs it once the user's
  * authenticator code is accepted. The payload is fixed by `call_protected`, so
@@ -303,11 +354,30 @@ export function canUseProtectedActions(auth: ForwardedAuth): boolean {
   );
 }
 
+/**
+ * Whether this connection can see and call the top-level `send_feedback` tool.
+ * Fail-closed on the connection's catalog: read-only UTS connections
+ * (`utsReadCatalog`), org-pending-interactions connections, and Cloud Agent
+ * authority connections never expose a mutation tool.
+ */
+export function canUseSendFeedback(auth: ForwardedAuth, activeCatalog: Catalog): boolean {
+  if (auth.cloudAgentAuthority !== undefined) return false;
+  if (!Object.prototype.hasOwnProperty.call(activeCatalog, FEEDBACK_CATALOG_PATH)) return false;
+  const feedbackRow = activeCatalog[FEEDBACK_CATALOG_PATH];
+  if (!feedbackRow) return false;
+  if (auth.credential === 'uts') {
+    const tenant = mcpInvokeTenantForTarget(feedbackRow.path, [feedbackRow.inputSchema]);
+    return mcpInvokeTenantMatches(auth.organizationId ?? null, {}, tenant);
+  }
+  return true;
+}
+
 /** The ordinary unknown-tool refusal; an unpublished name is never disclosed. */
-function unknownTool(name: string): JsonRpcFailure {
+function unknownTool(name: string, includeSendFeedback = false): JsonRpcFailure {
+  const available = includeSendFeedback ? 'search, call, send_feedback' : 'search, call';
   return new JsonRpcFailure(
     INVALID_PARAMS,
-    `Unknown tool "${name}". Available tools: search, call.`
+    `Unknown tool "${name}". Available tools: ${available}.`
   );
 }
 
@@ -369,18 +439,13 @@ function grantKiloToken(authorization: string): string {
 }
 
 /**
- * The one pointer every agent gets to the Kilo feedback endpoint. The
- * initialize instructions name it, and every tools/call error response carries
- * it in `error.data.feedback`, so an agent that hit an unknown path, a schema
- * violation, or an ambiguous upstream failure knows where to report it instead
- * of retrying blindly. The URL is built from the deploy's web base URL so dev
- * and prod each point at their own app; the endpoint accepts at most one
- * submission per minute, so the guidance asks the agent to batch.
+ * The pointer given to connections that expose `send_feedback`: named in
+ * `initialize.instructions` and attached to failed `tools/call` responses in
+ * `error.data.feedback` (except when `send_feedback` itself failed). Connections
+ * without `send_feedback` receive no pointer instead of an unreachable URL.
  */
-function feedbackPointer(webBaseUrl: string): string {
-  const url = new URL('/feedback', webBaseUrl).toString();
-  return `For bugs or feedback about Kilo, submit to ${url} and batch everything into one submission: the endpoint accepts at most one submission per minute.`;
-}
+const FEEDBACK_TOOL_POINTER =
+  'For bugs, missing endpoints, schema issues, or confusing errors in Kilo MCP, call the send_feedback tool and batch everything into one submission: it accepts at most one submission per minute.';
 
 /** An MCP tools/call success payload. */
 type ToolResult = {
@@ -525,8 +590,10 @@ async function runTool(
   auth: ForwardedAuth,
   deps: McpHandlerDeps,
   analytics: McpAnalytics,
-  callerIdentity: AnalyticsIdentity
+  callerIdentity: AnalyticsIdentity,
+  sessionHash: string | undefined
 ): Promise<ToolResult> {
+  const feedbackAvailable = canUseSendFeedback(auth, deps.catalog);
   if (
     auth.cloudAgentAuthority &&
     auth.cloudAgentAuthority.expiresAt <= Math.floor(Date.now() / 1000)
@@ -559,7 +626,7 @@ async function runTool(
     // One pass yields the rows and whether the guarded gate withheld a match, so
     // the empty-state answer below needs no second search: an opted-in grant
     // withholds nothing, and a query with no match anywhere reports `false`.
-    const { results, hiddenGuardedMatches } = await searchCatalogDetailed(query, {
+    const { results, hiddenGuardedMatches, usedSemantic } = await searchCatalogDetailed(query, {
       catalog: deps.catalog,
       limit,
       semanticCandidates,
@@ -567,13 +634,16 @@ async function runTool(
       // debug rows.
       includeGuarded: auth.adminEnabled === true,
     });
-    // The query's shape only — never the raw text (it can carry personal data).
+    // The query's shape and allowlisted catalog paths only — never the raw text.
     analytics.searchPerformed({
       identity: callerIdentity,
       hitCount: results.length,
       empty: results.length === 0,
       ...queryShape(query),
       limit: Math.max(1, Math.floor(limit ?? DEFAULT_SEARCH_LIMIT)),
+      topPaths: results.slice(0, MAX_TOP_SEARCH_PATHS).map(hit => hit.path),
+      usedSemantic,
+      ...(sessionHash !== undefined ? { sessionHash } : {}),
     });
     if (results.length === 0) {
       // Empty state, not an error: tell the agent how to recover. A query whose
@@ -626,12 +696,45 @@ async function runTool(
     });
     return toolResult(outcome);
   }
+  if (name === 'send_feedback') {
+    if (!feedbackAvailable) {
+      throw unknownTool(name, false);
+    }
+    const parsed = sendFeedbackArgsSchema.safeParse(args);
+    if (!parsed.success) {
+      throw new JsonRpcFailure(
+        INVALID_PARAMS,
+        `Invalid send_feedback arguments: ${describeZodIssues(parsed.error)}`
+      );
+    }
+    const { feedback_text, category, tool, path: reportedPath } = parsed.data;
+    const contextJson: Record<string, unknown> = {
+      serverVersion: SERVER_INFO.version,
+      ...(category !== undefined ? { category } : {}),
+      ...(tool !== undefined ? { tool } : {}),
+      ...(reportedPath !== undefined ? { path: reportedPath } : {}),
+    };
+    const outcome = await callCatalogEndpoint({
+      catalog: deps.catalog,
+      path: FEEDBACK_CATALOG_PATH,
+      input: {
+        feedback_text,
+        feedback_for: 'mcp',
+        source: 'mcp',
+        context_json: contextJson,
+      },
+      auth,
+      webBaseUrl: deps.webBaseUrl,
+      ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+    });
+    return toolResult(outcome);
+  }
   if (name === 'call_protected') {
     // A connection without the opt-in, the live admin eligibility and a
     // sessionId never learns these tools exist: the same unknown-tool answer as
     // any unpublished name.
     if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
-      throw unknownTool(name);
+      throw unknownTool(name, feedbackAvailable);
     }
     const parsed = callArgsSchema.safeParse(args);
     if (!parsed.success) {
@@ -657,7 +760,7 @@ async function runTool(
   }
   if (name === 'submit_otp') {
     if (auth.credential === 'uts' || !canUseProtectedActions(auth)) {
-      throw unknownTool(name);
+      throw unknownTool(name, feedbackAvailable);
     }
     const parsed = submitOtpArgsSchema.safeParse(args);
     if (!parsed.success) {
@@ -779,13 +882,14 @@ async function runTool(
       }
     }
   }
-  throw unknownTool(name);
+  throw unknownTool(name, feedbackAvailable);
 }
 
 async function handleRpcMessage(
   message: JsonRpcEnvelope,
   auth: ForwardedAuth,
-  deps: McpHandlerDeps
+  deps: McpHandlerDeps,
+  sessionHash: string | undefined
 ): Promise<Response> {
   const id = message.id ?? null;
   const method = message.method;
@@ -797,9 +901,8 @@ async function handleRpcMessage(
     return withCorsHeaders(new Response(null, { status: 202 }));
   }
 
-  // The shared feedback pointer: named in the initialize instructions and
-  // attached to every tools/call error response below.
-  const feedback = feedbackPointer(deps.webBaseUrl);
+  const feedbackAvailable = canUseSendFeedback(auth, deps.catalog);
+  const feedbackSuffix = feedbackAvailable ? ` ${FEEDBACK_TOOL_POINTER}` : '';
 
   try {
     switch (method) {
@@ -818,31 +921,43 @@ async function handleRpcMessage(
           identity: callerIdentity,
           protocolVersion,
           ...(clientName !== undefined ? { clientName } : {}),
+          ...(sessionHash !== undefined ? { sessionHash } : {}),
         });
+        const baseInstructions = auth.cloudAgentAuthority
+          ? `${CHILD_SESSION_INSTRUCTIONS}${auth.cloudAgentAuthority.environmentSetup ? ` ${ENVIRONMENT_SETUP_INSTRUCTIONS}` : ''}`
+          : canUseProtectedActions(auth)
+            ? 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns.'
+            : 'This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying.';
         return jsonRpcResult(id ?? 0, {
           protocolVersion,
           capabilities: { tools: {} },
           serverInfo: SERVER_INFO,
-          instructions: auth.cloudAgentAuthority
-            ? `${CHILD_SESSION_INSTRUCTIONS} ${auth.cloudAgentAuthority.environmentSetup ? ENVIRONMENT_SETUP_INSTRUCTIONS : ''} ${feedback}`
-            : canUseProtectedActions(auth)
-              ? `This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. This connection may also run admin and debug endpoints: use call_protected to submit one, then submit_otp with the code the user reads from their authenticator app to approve it. The endpoint and payload are fixed once call_protected returns. ${feedback}`
-              : `This server exposes the Kilo API through two tools: search (find catalog endpoints) and call (invoke one by path). Search before every call. Each result carries a kind: "query" reads data, "mutation" changes it. Call a mutation path only when the user asked for that change, and if it fails with an ambiguous transport error, check the current state before retrying. ${feedback}`,
+          instructions: `${baseInstructions}${feedbackSuffix}`,
         });
       }
       case 'ping':
         return jsonRpcResult(id ?? 0, {});
-      case 'tools/list':
+      case 'tools/list': {
+        const generalTools = feedbackAvailable ? [...TOOLS, SEND_FEEDBACK_TOOL] : [...TOOLS];
         return jsonRpcResult(id ?? 0, {
           tools: auth.cloudAgentAuthority
             ? [
-                ...childSessionTools(auth.cloudAgentAuthority),
+                ...childSessionToolsForList(
+                  auth.cloudAgentAuthority,
+                  await workspaceFolderToolsVisible({
+                    auth,
+                    catalog: deps.catalog,
+                    webBaseUrl: deps.webBaseUrl,
+                    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+                  })
+                ),
                 ...environmentSetupTools(auth.cloudAgentAuthority),
               ]
             : canUseProtectedActions(auth)
-              ? [...TOOLS, ...PROTECTED_TOOLS]
-              : TOOLS,
+              ? [...generalTools, ...PROTECTED_TOOLS]
+              : generalTools,
         });
+      }
       case 'tools/call': {
         const parsed = toolsCallParamsSchema.safeParse(message.params);
         if (!parsed.success) {
@@ -865,7 +980,15 @@ async function handleRpcMessage(
             : undefined;
         const startedAt = performance.now();
         try {
-          const result = await runTool(toolName, args, auth, deps, analytics, callerIdentity);
+          const result = await runTool(
+            toolName,
+            args,
+            auth,
+            deps,
+            analytics,
+            callerIdentity,
+            sessionHash
+          );
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
@@ -873,10 +996,12 @@ async function handleRpcMessage(
             success: true,
             errorClass: 'none',
             latencyMs: performance.now() - startedAt,
+            ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
           return jsonRpcResult(id ?? 0, result);
         } catch (error) {
           const errorClass = classifyToolError(error);
+          const schemaLocations = extractSchemaLocationsFromError(error);
           analytics.toolCalled({
             identity: callerIdentity,
             tool: analyticsTool,
@@ -884,6 +1009,8 @@ async function handleRpcMessage(
             success: false,
             errorClass,
             latencyMs: performance.now() - startedAt,
+            ...(schemaLocations !== undefined ? { schemaLocations } : {}),
+            ...(sessionHash !== undefined ? { sessionHash } : {}),
           });
           // A `call` rejected locally — before any upstream request — is a
           // distinct event: auth failure is handled at the transport above.
@@ -898,16 +1025,24 @@ async function handleRpcMessage(
               identity: callerIdentity,
               reason: rejectedReason,
               ...(path !== undefined ? { path } : {}),
+              ...(schemaLocations !== undefined ? { schemaLocations } : {}),
+              ...(sessionHash !== undefined ? { sessionHash } : {}),
             });
           }
-          // Point every failed tools/call at the feedback endpoint: an
-          // unknown-path, schema-invalid, or upstream/ambiguous failure thrown
-          // by call.ts carries `error.data.feedback` so the agent knows where
-          // to report it (batched) instead of retrying blindly. The code, the
-          // message, and any existing structured data are preserved.
-          throw error instanceof JsonRpcFailure
-            ? new JsonRpcFailure(error.code, error.message, { ...error.data, feedback })
-            : error;
+          // Point failed tools/call responses at `send_feedback` when the
+          // connection exposes it (and the failure was not in `send_feedback`
+          // itself). Connections without `send_feedback` get no feedback field.
+          if (
+            error instanceof JsonRpcFailure &&
+            feedbackAvailable &&
+            toolName !== 'send_feedback'
+          ) {
+            throw new JsonRpcFailure(error.code, error.message, {
+              ...error.data,
+              feedback: FEEDBACK_TOOL_POINTER,
+            });
+          }
+          throw error;
         }
       }
       default:
@@ -960,8 +1095,14 @@ export function createMcpHandler(deps: McpHandlerDeps) {
         'Expected a JSON-RPC 2.0 request with a string "method".'
       );
     }
+    // Hash only verified server-issued grant session IDs; never hash a
+    // caller-controlled header such as `Mcp-Session-Id`.
+    const sessionHash = await hashSessionId(
+      auth.credential === 'uts' ? auth.utsSessionId : auth.sessionId
+    );
+
     try {
-      return await handleRpcMessage(parsed.data, auth, deps);
+      return await handleRpcMessage(parsed.data, auth, deps, sessionHash);
     } catch (error) {
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
         return withCorsHeaders(

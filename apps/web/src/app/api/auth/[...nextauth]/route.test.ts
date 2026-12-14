@@ -44,6 +44,24 @@ afterEach(() => {
 });
 
 describe('GET /api/auth/[...nextauth]', () => {
+  test.each(['on', 'off'])('refuses extra session path segments with UTS %s', async mode => {
+    const replaced = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: mode,
+    });
+    try {
+      const request = new NextRequest('https://app.kilo.ai/api/auth/session/extra');
+      const response = await GET(request, context(['session', 'extra']));
+
+      expect(response.status).toBe(404);
+      expect(response.headers.getSetCookie()).toEqual([]);
+      expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
+      expect(mockGetBrowserSessionState).not.toHaveBeenCalled();
+    } finally {
+      replaced.restore();
+    }
+  });
+
   test.each([
     ['the switch is off', { UTS_BROWSER_SESSIONS: undefined }],
     ['on a preview deployment', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
@@ -204,6 +222,26 @@ describe('GET /api/auth/[...nextauth]', () => {
     expect(mockNextAuthHttpHandler).not.toHaveBeenCalled();
   });
 
+  test.each([
+    ['/admin/secrets?tab=production', '?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction'],
+    ['https://other.invalid/admin/secrets?tab=production', ''],
+  ])(
+    'the UTS sign-in preserves only same-origin callback paths (%s)',
+    async (callbackUrl, query) => {
+      const response = await GET(
+        new NextRequest(
+          `https://app.kilo.ai/api/auth/signin/google?callbackUrl=${encodeURIComponent(callbackUrl)}`
+        ),
+        context(['signin', 'google'])
+      );
+
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(
+        `https://app.kilo.ai/api/auth/uts/start${query}`
+      );
+    }
+  );
+
   test('an unscoped callback cannot complete a NextAuth sign-in', async () => {
     const response = await GET(
       new NextRequest('https://app.kilo.ai/api/auth/callback/google?code=x&state=y'),
@@ -299,7 +337,7 @@ describe('session reads where UTS browser sessions are on', () => {
   );
 
   test('a signed-out browser gets an empty session, and an unchecked one a 503', async () => {
-    mockGetBrowserSessionState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
+    mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out', retirement: 'pending' });
     const ended = await GET(
       new NextRequest('https://app.kilo.ai/api/auth/session'),
       sessionContext

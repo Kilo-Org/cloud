@@ -86,6 +86,7 @@ export function applyTrackingIds(
         clientCacheKey,
         provider
       );
+      console.debug('[applyTrackingIds] hashed oversized prompt cache key');
     }
     request.body.safety_identifier = userHash;
     request.body.user = userHash; // deprecated, but this is what OpenRouter uses

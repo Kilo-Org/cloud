@@ -2172,6 +2172,35 @@ describe('normalize', () => {
     });
   });
 
+  describe('cloud.hosted.status', () => {
+    it('normalizes the hosted storage state for its session', () => {
+      const result = normalize(
+        createRaw('cloud.hosted.status', {
+          cloudSessionId: 'workspace_1',
+          hostedStorageLimit: true,
+        })
+      );
+      expect(result).toEqual({
+        type: 'cloud.hosted.status',
+        cloudSessionId: 'workspace_1',
+        hostedStorageLimit: true,
+      });
+      expect(isChatEvent(result!)).toBe(false);
+    });
+
+    it('returns null without a session or a boolean state', () => {
+      expect(normalize(createRaw('cloud.hosted.status', { hostedStorageLimit: true }))).toBeNull();
+      expect(
+        normalize(
+          createRaw('cloud.hosted.status', {
+            cloudSessionId: 'workspace_1',
+            hostedStorageLimit: 'yes',
+          })
+        )
+      ).toBeNull();
+    });
+  });
+
   describe('cloud.worktree.changes.ready', () => {
     it('normalizes an execution-independent service event with the Cloud envelope identity', () => {
       const result = normalize({

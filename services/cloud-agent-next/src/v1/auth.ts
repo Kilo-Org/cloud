@@ -22,7 +22,7 @@ import {
   UtsPatLookupResultSchema,
   feedReaderSources,
   resourceOriginOf,
-  utsScopeEntry,
+  utsVerifierScopeRegistry,
   type SandboxV1Scope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -38,14 +38,10 @@ import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-servi
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { Env } from '../types.js';
-import { V1Failure, forbidden, unauthorized } from './errors.js';
+import { V1Failure, authenticationUnavailable, forbidden, unauthorized } from './errors.js';
 import type { V1RouteId } from './scopes.js';
 import { scopesForRoute, V1_ENTITLEMENT_EXEMPT_ROUTES, V1_PUBLIC_ROUTE_IDS } from './scopes.js';
 import type { V1Principal } from './admission.js';
-
-// The static `SANDBOX_V1_ROUTE_SCOPES` table lives beside the route list in `scopes.ts`, the one
-// module that also registers the routes, and is re-exported here as the spec names it.
-export { SANDBOX_V1_ROUTE_SCOPES, V1_PUBLIC_ROUTE_IDS, V1_ROUTES } from './scopes.js';
 
 /** The verified proof one `/v1` request carries into its handler. */
 export type V1Auth = {
@@ -175,12 +171,7 @@ function patVerifierFor(environment: UtsEnvironment, env: Env): PatVerifier {
       jwks: sources.jwks,
       revocation: sources.feed,
       bootstrap: sources.bootstrap,
-      scopeRegistry: (audience, scope) => {
-        const entry = utsScopeEntry(scope);
-        return entry !== null && entry.audience === audience
-          ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-          : null;
-      },
+      scopeRegistry: utsVerifierScopeRegistry(),
       pat: { lookup, workload: AUDIENCE },
     },
   });
@@ -281,11 +272,7 @@ async function workerTokenFor(
     throw forbidden('account_blocked', 'The account cannot use sandbox compute');
   }
   const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
-  if (!secret)
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication unavailable', {
-      retryable: true,
-      retryAfterSeconds: 2,
-    });
+  if (!secret) throw authenticationUnavailable();
   const signed = await signModernKiloToken({
     userId,
     pepper: account.pepper,
@@ -313,14 +300,13 @@ function refusalFor(failure: VerifyFailure, routeId: V1RouteId): V1Failure {
   logRefusal(routeId, failure.reason ?? 'verification_failed');
   if (failure.status === 503 || failure.status === 429) {
     const retry = Number(failure.headers['retry-after'] ?? '2');
-    return new V1Failure(
-      failure.status,
-      failure.status === 429 ? 'authentication_rate_limited' : 'authentication_unavailable',
-      failure.status === 429
-        ? 'Too many authentication requests'
-        : 'Authentication is temporarily unavailable',
-      { retryable: true, retryAfterSeconds: Number.isFinite(retry) && retry > 0 ? retry : 2 }
-    );
+    const retryAfterSeconds = Number.isFinite(retry) && retry > 0 ? retry : 2;
+    return failure.status === 429
+      ? new V1Failure(429, 'authentication_rate_limited', 'Too many authentication requests', {
+          retryable: true,
+          retryAfterSeconds,
+        })
+      : authenticationUnavailable(retryAfterSeconds);
   }
   if (failure.status === 403) {
     return forbidden('insufficient_scope', 'The credential does not permit this route');
@@ -364,10 +350,7 @@ async function verifyInteractive(
       throw forbidden('org_mismatch', 'The token is bound to another organization');
     }
     if (decision.response.status >= 500) {
-      throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable', {
-        retryable: true,
-        retryAfterSeconds: 2,
-      });
+      throw authenticationUnavailable();
     }
     throw decision.response.status === 403
       ? forbidden('insufficient_scope', 'The credential does not permit this route')
@@ -440,10 +423,7 @@ async function verifyPat(
     throw unauthorized('The request has no client address');
   }
   if (env.UTS_FEED === undefined) {
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable', {
-      retryable: true,
-      retryAfterSeconds: 2,
-    });
+    throw authenticationUnavailable();
   }
   const verifier = patVerifierFor(environment, env);
   const waitUntil = waitFor(ctx);
@@ -558,10 +538,7 @@ export async function revalidatePreviewCredential(
   const environment = utsEnvironment(env);
   if (environment === null || credential.exp <= Math.floor(Date.now() / 1000)) return false;
   if (env.UTS_FEED === undefined) {
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable', {
-      retryable: true,
-      retryAfterSeconds: 2,
-    });
+    throw authenticationUnavailable();
   }
   const waitUntil = waitFor(ctx);
   const checked =
@@ -577,7 +554,7 @@ export async function revalidatePreviewCredential(
           'refresh'
         );
   if (!checked.ok && checked.status === 503) {
-    throw new V1Failure(503, 'authentication_unavailable', 'Authentication is unavailable');
+    throw authenticationUnavailable();
   }
   if (!checked.ok) return false;
   if (principal.orgId !== null) {

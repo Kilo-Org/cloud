@@ -395,10 +395,12 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
   holds that host, so restricted egress needs no new rule. There is no separate artifact origin.
 
 **Startup failure report.** The bootstrap sends `{ allocationId, code }` with the wrapper launch
-credential. Admission is the same as `hello`: the Worker checks the signed launch binding before DO
-lookup, then the Sandbox DO checks the credential hash and the current allocation. The DO applies
-`startup-failed` only in `creating` or `starting`. The first accepted report leaves those states,
-so a later report changes nothing.
+credential, plus the bounded diagnostic it observed: the setup lock's state (`acquired`, `held`,
+`free` or `probe_failed`), the holder's pid and one known platform process label when the lock was
+held, the failing stage and, for an unclassified crash, the error code. Admission is the same as
+`hello`: the Worker checks the signed launch binding before DO lookup, then the Sandbox DO checks the
+credential hash and the current allocation. The DO applies `startup-failed` only in `creating` or
+`starting`. The first accepted report leaves those states, so a later report changes nothing.
 
 | Code (exit) | Kind |
 |---|---|
@@ -407,6 +409,19 @@ so a later report changes nothing.
 
 - A permanent code fails the preparing routes at once with `runtime_<code>`. A retryable code keeps
   them `preparing` for a new allocation within the route deadline, like a transient create error.
+- A retryable code spends one budget across allocations: three failures inside a ten-minute window
+  fail the routes with `runtime_startup_failed` instead of starting another container. The window is
+  anchored at its first failure and a closed window starts a fresh one, so isolated failures never
+  accumulate. The budget is held in the allocation state and survives a confirmed stop; a wrapper
+  `hello` clears it.
+- `install_interrupted` also covers a bootstrap exit the installer did not classify, so the report's
+  `stage` and `causeCode` name where it stopped. The installer prints them on stdout and the shell
+  captures that line, so the failing filesystem is never asked to store its own error. Stage, error
+  code and holder label are fixed vocabularies; text outside them becomes `unknown`, never raw
+  process text. The setup lock is probed only when `flock` refuses it: the probe names the process
+  that holds an `flock` on it by pid and one of the platform's process labels (`sh`, `bun`, `node`,
+  `sleep`, `flock`, `MainThread`), is bounded by one second and 4096 processes, and runs only on the
+  failure path.
 - After a repository start the wrapper never connected, so the existing first-start rule starts
   the next allocation from the image. `runCreate` never overlaps, so `recordLaunch` writes the
   source before the next start reads it, also for a report in `creating`. `base_incompatible` on a
@@ -430,7 +445,7 @@ so a later report changes nothing.
 |---|---|---|---|
 | `stopped` | `creating` | `prepare` for a session or pending retry work after reconstruction | Existing route retry interval when work remains |
 | `creating` | `starting` | Provider created the sandbox and launched the startup command | Provider call 2 min |
-| `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` | Existing ladder |
+| `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` until its budget is spent, then fails them with `runtime_startup_failed` | Existing ladder |
 | `creating` | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop. A runtime-release storage read failure uses the bounded storage-retry window below | — |
 | `creating` | `stopping` or `stopped` | Classified permanent create/launch error: fail preparing routes immediately; an owned physical ref uses the existing stop ladder | Existing ladder when a ref exists |
 | `starting` | `connected` | Wrapper `hello` accepted | 5 min without `hello` → `stopping` |
@@ -1167,7 +1182,9 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   allocation frames are not acknowledged. Negotiation lives in the socket attachment across hibernation.
 - Only a negotiated welcome starts the wrapper's 15 s acknowledgement deadline. Each acknowledgement
   resets it; other frames do not. Expiry detaches/fences the socket and schedules the existing
-  reconnect backoff independently of close delivery. Old socket messages and callbacks cannot affect
+  reconnect backoff independently of close delivery. When the wrapper's own event loop did not run
+  for over two heartbeat intervals (a local capture pauses the container), it sends a heartbeat and
+  re-arms the deadline once instead, so a frozen wrapper does not void the capture that froze it. Old socket messages and callbacks cannot affect
   the replacement. Explicit recycle clears timers, detaches the old socket and reconnects immediately
   without waiting for close. Shutdown cancels all timers permanently. This does not restart Kilo or change billing.
 - Older v2 DOs strictly reject the capability-bearing hello. If still awaiting welcome after 1 s,
@@ -1261,7 +1278,8 @@ origin-derived default; snapshots use its owner, so capture and restore do not w
   resolves every path segment by segment from a pinned workspace `dirfd` with
   `openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)`, and runs the leaf read/write/mkdir/rename/unlink
   relative to the pinned parent with `O_NOFOLLOW|O_NONBLOCK` plus a regular-file `fstat`. Writes
-  publish through a temp file and `renameat` in the same parent. Symlinks, special files and root
+  publish through a temp file and `renameat` in the same parent; a write creates missing parent
+  directories with `mkdirat` on the way, as `mkdir -p` would. Symlinks, special files and root
   deletion are refused; listing is paginated and recursive delete is bounded. Decoded content is
   capped at `10 MiB` per file and `16 MiB` in flight per DO.
 - Workload environment: processes inherit a minimal base plus the caller's non-reserved names.
@@ -1293,8 +1311,8 @@ attempt deadline:
 
 | Step | Bound | Retry |
 |---|---|---|
-| Clone or fetch | 6 min total for all roots | Network errors: 3 attempts with backoff |
-| Use a prepared repository (`restore`) | 2 min total for all roots | Network errors: 3 attempts; failures preserve the workspace and fail preparation |
+| Clone or fetch | 6 min total for all roots | Network errors, rate limits and remote HTTP 5xx: 3 attempts with backoff |
+| Use a prepared repository (`restore`) | 2 min total for all roots | Network errors, rate limits and remote HTTP 5xx: 3 attempts; failures preserve the workspace and fail preparation |
 | Checkout, branch restore | In the clone budget | No |
 | Setup commands | Current per-command limits; once, at the route directory, after every root is in place | No; a failure fails preparation |
 | Kilo runtime start | 2 min | 1 retry |
@@ -1952,8 +1970,13 @@ wrapper at reserve and commit; a replaced wrapper gets `409 stale`.
 `deleteWorkspaceArtifact` are `protectedProcedure` queries or mutations. They call
 `requireCurrentSessionAccess`, resolve the session's `sandboxId` and read the Sandbox DO. They
 never prepare, start or wake a sandbox. Access failures are `FORBIDDEN`, or
-`SERVICE_UNAVAILABLE` when the access lookup fails. Missing session metadata or a missing
-artifact is `NOT_FOUND`; a missing download configuration is `PRECONDITION_FAILED`.
+`SERVICE_UNAVAILABLE` when the access lookup fails. A path that fails the shared artifact path
+contract is `BAD_REQUEST` before any session or sandbox read, so a traversal, absolute or
+excluded name never reaches the Sandbox DO. The two artifact reads answer `SERVICE_UNAVAILABLE`
+with the artifacts copy for a session whose Durable Object has not registered it yet.
+`getWorkspaceArtifactDownloadUrl` answers `NOT_FOUND` for a missing artifact, and
+`deleteWorkspaceArtifact` answers `NOT_FOUND` for that not-yet-registered session. A missing
+download configuration is `PRECONDITION_FAILED`.
 
 - `listWorkspaceArtifacts` returns `{ revision, entries }`; entries carry `contentHash` and
   `updatedAt`.

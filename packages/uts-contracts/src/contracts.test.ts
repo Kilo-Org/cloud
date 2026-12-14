@@ -52,22 +52,34 @@ import {
   AccountCheckAnswerSchema,
   AccountCheckRequestSchema,
   AccountImportRequestSchema,
+  AuthorityKindSchema,
   aaguidOrNull,
+  MembershipRemovedRequestSchema,
   reasonAllowed,
   SsoDomainSchema,
   SubjectOperationRequestSchema,
   UTS_ACCOUNT_CHECK_PATH,
   UTS_ACCOUNT_CHECK_SCOPE,
   UTS_SUBJECT_OPERATIONS,
+  WebMirrorImportRequestSchema,
 } from './subjects';
+import { AuthorityHoldPrepareSchema } from './authority-holds';
+import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
 import {
   decodeBase64Url,
+  disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
+  FEED_READS_LIST_MAX_LENGTH,
   FeedHeadPayloadSchema,
+  FeedReaderHeadSchema,
+  FeedReadsHeadSchema,
+  FeedReadsListSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  plainRpcCopy,
+  plainRpcResult,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
@@ -78,6 +90,8 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  UTS_FEED_WIDGET_SCOPE,
+  withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
@@ -100,7 +114,9 @@ import {
 import {
   audienceOfResource,
   gatewayEndpointResource,
+  gatewayProtectedResourceScopes,
   KILO_GATEWAY_ENDPOINT_PATHS,
+  KILO_GATEWAY_PROFILE_PATH,
   resourceOriginOf,
 } from './oauth';
 import { KILO_PI_CLIENT_ID, firstPartyClient, isKiloWebLoopbackRedirect } from './clients';
@@ -109,6 +125,7 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   SESSION_INGEST_INSTANCES_READ_SCOPE,
   utsScopeEntry,
 } from './scopes';
@@ -249,6 +266,7 @@ describe('the AI gateway resource', () => {
       }
     }
     expect(utsScopeEntry(KILO_GATEWAY_INFERENCE_SCOPE)?.audience).toBe('kilo-gateway');
+    expect(utsScopeEntry(KILO_GATEWAY_PROFILE_READ_SCOPE)?.audience).toBe('kilo-gateway');
   });
 
   it.each([
@@ -275,6 +293,21 @@ describe('the AI gateway resource', () => {
       expect(gatewayEndpointResource(environment, '/api/v1/systemone')).toBe(
         `${origin}/api/v1/systemone`
       );
+      expect(gatewayEndpointResource(environment, KILO_GATEWAY_PROFILE_PATH)).toBe(
+        `${origin}${KILO_GATEWAY_PROFILE_PATH}`
+      );
+      expect(audienceOfResource(`${origin}${KILO_GATEWAY_PROFILE_PATH}`, environment)).toBe(
+        'kilo-gateway'
+      );
+      expect(gatewayProtectedResourceScopes(KILO_GATEWAY_PROFILE_PATH)).toEqual([
+        KILO_GATEWAY_PROFILE_READ_SCOPE,
+      ]);
+      expect(gatewayProtectedResourceScopes('/api/v1/chat/completions')).toEqual([
+        KILO_GATEWAY_INFERENCE_SCOPE,
+      ]);
+      expect(
+        gatewayProtectedResourceScopes('/api/v1/internal/benchmark/case-inference')
+      ).toBeNull();
       expect(gatewayEndpointResource(environment, '/api/v1/chat/completions/')).toBeNull();
     }
   );
@@ -504,8 +537,60 @@ describe('revocation feed shapes', () => {
       list_hash: THUMBPRINT,
     });
     expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: 'x' }).success).toBe(false);
+    expect(FeedHeadPayloadSchema.parse({ iat: 1, list_hash: THUMBPRINT, rev: 10 })).toEqual({
+      iat: 1,
+      list_hash: THUMBPRINT,
+      rev: 10,
+    });
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, rev: -1 }).success
+    ).toBe(false);
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, rev: 1.5 }).success
+    ).toBe(false);
+    expect(
+      FeedHeadPayloadSchema.safeParse({
+        iat: 1,
+        list_hash: THUMBPRINT,
+        rev: Number.MAX_SAFE_INTEGER,
+      }).success
+    ).toBe(true);
+    expect(
+      FeedHeadPayloadSchema.safeParse({
+        iat: 1,
+        list_hash: THUMBPRINT,
+        rev: Number.MAX_SAFE_INTEGER + 1,
+      }).success
+    ).toBe(false);
     expect(RevocationListWireSchema.parse(list)).toEqual(list);
     expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
+  });
+
+  it('accept a FeedReads head with no list, with the opt-in list, and nothing beyond the bound', () => {
+    const headOnly = { status: 'ok', head: 'a.b.c', listHash: THUMBPRINT, issuedAt: 1 };
+    // The shape every earlier release sends and accepts: no `list` field at all.
+    expect(FeedReadsHeadSchema.parse(headOnly)).toEqual(headOnly);
+    expect(FeedReadsHeadSchema.parse({ ...headOnly, list: '{"revoked_before":{}}' })).toEqual({
+      ...headOnly,
+      list: '{"revoked_before":{}}',
+    });
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: atBound }).success).toBe(true);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: `${atBound}x` }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, list: '' }).success).toBe(false);
+    expect(FeedReadsHeadSchema.safeParse({ ...headOnly, extra: true }).success).toBe(false);
+    expect(FeedReadsHeadSchema.parse({ status: 'unavailable' })).toEqual({
+      status: 'unavailable',
+    });
+  });
+
+  it('accepts a FeedReads list only up to the same bound', () => {
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: atBound }).success).toBe(true);
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: `${atBound}x` }).success).toBe(
+      false
+    );
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: '' }).success).toBe(false);
   });
 
   it('hash and encode list bytes as base64url without padding', async () => {
@@ -598,6 +683,230 @@ describe('revocation feed shapes', () => {
         feedReaderSources({ ...refusing, jwks: async () => bad }).jwks(signal)
       ).rejects.toThrow();
     }
+  });
+
+  it('passes a held list hash to the FeedReader and carries an inline list back', async () => {
+    const signal = new AbortController().signal;
+    const bytes = new TextEncoder().encode('{"revoked_sids":[]}');
+    const asked: unknown[][] = [];
+    const binding = (head: FeedReaderBinding['head']): FeedReaderBinding => ({
+      head,
+      list: async () => ({ status: 'not_found' }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    });
+    // A newer feed Worker: head-only unasked, the changed list inline when the held hash differs.
+    const newer = feedReaderSources(
+      binding(async (...args: unknown[]) => {
+        asked.push(args);
+        return args[0] === undefined
+          ? { status: 'ok', head: 'a.b.c' }
+          : { status: 'ok', head: 'a.b.c', list: bytes };
+      })
+    );
+    expect(await newer.feed.head(signal)).toBe('a.b.c');
+    expect(await newer.feed.head(signal, 'held-list-hash')).toEqual({ head: 'a.b.c', list: bytes });
+    // Unasked, no argument crosses the binding at all; asked, exactly the held hash does.
+    expect(asked).toEqual([[], [{ heldListHash: 'held-list-hash' }]]);
+    // An older feed Worker ignores the argument and answers head-only: the caller still gets
+    // the legacy string answer, never an object without a list pretending to carry one.
+    const older = feedReaderSources(binding(async () => ({ status: 'ok', head: 'a.b.c' })));
+    expect(await older.feed.head(signal, 'held-list-hash')).toBe('a.b.c');
+    // The schema accepts the legacy head-only answer and the inline one, and no other list.
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c' })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+    });
+    expect(FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: bytes })).toEqual({
+      status: 'ok',
+      head: 'a.b.c',
+      list: bytes,
+    });
+    expect(() =>
+      FeedReaderHeadSchema.parse({ status: 'ok', head: 'a.b.c', list: 'text' })
+    ).toThrow();
+  });
+
+  it('forwards a provided STS token as trailing auth and keeps tokenless calls byte-identical', async () => {
+    const signal = new AbortController().signal;
+    const bytes = new TextEncoder().encode('{}');
+    const calls: unknown[][] = [];
+    const binding: FeedReaderBinding = {
+      head: async (...args: unknown[]) => {
+        calls.push(['head', ...args]);
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async (...args: unknown[]) => {
+        calls.push(['list', ...args]);
+        return { status: 'ok', list: bytes };
+      },
+      bootstrap: async (...args: unknown[]) => {
+        calls.push(['bootstrap', ...args]);
+        return {
+          status: 'ok',
+          jwks: { keys: [] },
+          keyAges: { newest: 1, oldest: 2 },
+          head: 'a.b.c',
+          list: bytes,
+        };
+      },
+      jwks: async (...args: unknown[]) => {
+        calls.push(['jwks', ...args]);
+        return { status: 'ok', jwks: { keys: [] }, keyAges: { newest: 1, oldest: 2 } };
+      },
+    };
+    const authed = feedReaderSources(binding, async () => 'sts-token-1');
+    await authed.feed.head(signal);
+    await authed.feed.head(signal, 'held-hash');
+    await authed.feed.list('some-hash', signal);
+    await authed.bootstrap(signal);
+    await authed.jwks(signal);
+    expect(calls).toEqual([
+      ['head', undefined, 'sts-token-1'],
+      ['head', { heldListHash: 'held-hash' }, 'sts-token-1'],
+      ['list', 'some-hash', 'sts-token-1'],
+      ['bootstrap', { incompleteSigners: true }, 'sts-token-1'],
+      ['jwks', { incompleteSigners: true }, 'sts-token-1'],
+    ]);
+    calls.length = 0;
+    // No provider, and a provider resolving undefined, both keep the legacy argument lists.
+    const legacy = feedReaderSources(binding);
+    await legacy.feed.head(signal);
+    await legacy.feed.list('some-hash', signal);
+    const undef = feedReaderSources(binding, async () => undefined);
+    await undef.feed.head(signal);
+    await undef.jwks(signal);
+    expect(calls).toEqual([
+      ['head'],
+      ['list', 'some-hash'],
+      ['head'],
+      ['jwks', { incompleteSigners: true }],
+    ]);
+  });
+
+  it('races a hung auth provider against the signal and never calls the binding', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    // A provider that never resolves: the abort, not the provider, settles the read.
+    const hung = vi.fn<(signal: AbortSignal) => Promise<string | undefined>>(
+      () => new Promise<string | undefined>(() => undefined)
+    );
+    const sources = feedReaderSources(binding, hung);
+    const controller = new AbortController();
+    const pending = sources.feed.head(controller.signal);
+    await vi.waitFor(() => expect(hung).toHaveBeenCalledOnce());
+    expect(hung.mock.calls[0]?.[0]).toBe(controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toThrow();
+    expect(bindingCalls).toEqual([]);
+
+    // A signal aborted before the call rejects without invoking the provider or the binding.
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(sources.jwks(preAborted.signal)).rejects.toThrow();
+    expect(hung).toHaveBeenCalledOnce();
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('never calls the binding when auth resolves after the signal aborted', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    const controller = new AbortController();
+    // A provider that ignores `signal`: it aborts the caller, then resolves anyway.
+    const sources = feedReaderSources(binding, async () => {
+      controller.abort();
+      return 'late-token';
+    });
+    await expect(sources.feed.head(controller.signal)).rejects.toThrow();
+    // Flush microtask continuations that would (incorrectly) reach the binding.
+    for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('surfaces an auth provider rejection cleanly without calling the binding', async () => {
+    const bindingCalls: string[] = [];
+    const binding: FeedReaderBinding = {
+      head: async () => {
+        bindingCalls.push('head');
+        return { status: 'ok', head: 'a.b.c' };
+      },
+      list: async () => {
+        bindingCalls.push('list');
+        return { status: 'ok', list: new Uint8Array() };
+      },
+      bootstrap: async () => {
+        bindingCalls.push('bootstrap');
+        return { status: 'refused' };
+      },
+      jwks: async () => {
+        bindingCalls.push('jwks');
+        return { status: 'refused' };
+      },
+    };
+    const failing = feedReaderSources(binding, async () => {
+      throw new Error('sts token provider down');
+    });
+    const signal = new AbortController().signal;
+    await expect(failing.feed.list('some-hash', signal)).rejects.toThrow('sts token provider down');
+    await expect(failing.jwks(signal)).rejects.toThrow('sts token provider down');
+    expect(bindingCalls).toEqual([]);
+  });
+
+  it('keys port sets by provider identity in a WeakMap, so distinct providers get distinct sources', async () => {
+    const binding: FeedReaderBinding = {
+      head: async () => ({ status: 'ok', head: 'a.b.c' }),
+      list: async () => ({ status: 'ok', list: new Uint8Array() }),
+      bootstrap: async () => ({ status: 'refused' }),
+      jwks: async () => ({ status: 'refused' }),
+    };
+    const providerA = async () => 'token-a';
+    const providerB = async () => 'token-b';
+    const sourcesA = feedReaderSources(binding, providerA);
+    const sourcesB = feedReaderSources(binding, providerB);
+    // The same provider closure reuses its port set; a different one (a per-request
+    // closure that is later discarded) gets its own, held only weakly by the cache.
+    expect(feedReaderSources(binding, providerA)).toBe(sourcesA);
+    expect(sourcesB).not.toBe(sourcesA);
+    expect(sourcesB.feed).not.toBe(sourcesA.feed);
+    expect(feedReaderSources(binding)).toBe(feedReaderSources(binding));
+    expect(feedReaderSources(binding)).not.toBe(sourcesA);
+    // A different binding object never shares a port set, even for the same provider.
+    const otherBinding: FeedReaderBinding = { ...binding };
+    expect(feedReaderSources(otherBinding, providerA)).not.toBe(sourcesA);
   });
 
   it('disposes a result its schema refuses exactly once', async () => {
@@ -761,6 +1070,33 @@ describe('revocation feed shapes', () => {
     await expect(failing.feed.head(signal)).rejects.toThrow('HTTP 503');
   });
 
+  it('refuses an oversized HTTPS feed body and cancels its stream', async () => {
+    const streams: Array<{ cancelled: boolean; sent: number }> = [];
+    const fetcher = async (url: string) => {
+      const total = url.endsWith('/revocation/head') ? 64 * 1024 : 32 * 1024 * 1024;
+      const stream = { cancelled: false, sent: 0 };
+      streams.push(stream);
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (stream.sent >= total) return controller.close();
+            stream.sent += 1024;
+            controller.enqueue(new Uint8Array(1024).fill(0x61));
+          },
+          cancel() {
+            stream.cancelled = true;
+          },
+        })
+      );
+    };
+    const sources = httpsFeedSources('https://feed.example', fetcher);
+    const signal = new AbortController().signal;
+    await expect(sources.feed.head(signal)).rejects.toThrow('exceeds');
+    await expect(sources.feed.list(THUMBPRINT, signal)).rejects.toThrow('exceeds');
+    await expect(sources.bootstrap(signal)).rejects.toThrow('exceeds');
+    expect(streams.map(stream => stream.cancelled)).toEqual([true, true, true]);
+  });
+
   it('reads a bootstrap’s incomplete signers from its header, never its body', async () => {
     const bytes = new TextEncoder().encode(JSON.stringify(list));
     const body = {
@@ -862,6 +1198,7 @@ describe('revocation feed shapes', () => {
   it('name the STS audience, scope and admitted workloads of the HTTPS feed', () => {
     expect(UTS_FEED_AUDIENCE).toBe('uts-feed');
     expect(UTS_FEED_READ_SCOPE).toBe('uts-feed:revocation.read');
+    expect(UTS_FEED_WIDGET_SCOPE).toBe('uts-feed:widget-revocations.read');
     expect(UTS_FEED_HTTPS_WORKLOADS).toEqual({
       production: ['web', 'ai-gateway'],
       development: ['web', 'ai-gateway'],
@@ -983,6 +1320,48 @@ describe('subject operation contracts', () => {
     ).toBe(false);
   });
 
+  it('allows a role-free SSO authority only on the mirror import contract', () => {
+    const ids = {
+      app_organization_id: '62113a34-104b-4cfd-b818-b89bcb695505',
+      workos_organization_id: 'org_example',
+      workos_connection_id: 'conn_example',
+    };
+    const request = {
+      app_user_id: 'account-example',
+      primary_email: 'user@example.com',
+      status: 'active',
+      verified_identities: [
+        {
+          provider: 'workos',
+          provider_subject: 'example',
+          verified_email: null,
+          workos_connection_id: ids.workos_connection_id,
+          linked_at: '2025-01-01T00:00:00Z',
+        },
+      ],
+      sso_authority: ids,
+      passkeys: [],
+      source_version: 1,
+    };
+    const mirror = { ...request, mode: 'web_mirror', rp_id: 'example.com' };
+    const legacy = { ...ids, role: 'owner' };
+
+    expect(AccountImportRequestSchema.safeParse(request).success).toBe(false);
+    expect(
+      AccountImportRequestSchema.safeParse({ ...request, sso_authority: legacy }).success
+    ).toBe(true);
+    expect(WebMirrorImportRequestSchema.parse(mirror)).toEqual(mirror);
+    expect(
+      WebMirrorImportRequestSchema.safeParse({ ...mirror, sso_authority: legacy }).success
+    ).toBe(true);
+    expect(
+      WebMirrorImportRequestSchema.safeParse({
+        ...mirror,
+        sso_authority: { ...ids, role: 'unknown' },
+      }).success
+    ).toBe(false);
+  });
+
   it('keep passkey AAGUID metadata only when it is a strict RFC 9562 UUID', () => {
     const passkey = {
       credential_id: 'a'.repeat(22),
@@ -1059,6 +1438,94 @@ describe('subject operation contracts', () => {
       '.example.com',
     ]) {
       expect(SsoDomainSchema.safeParse(domain).success, domain).toBe(false);
+    }
+  });
+});
+
+describe('the membership-removed authority sync', () => {
+  const request = {
+    operation_id: '00000000-0000-4000-8000-000000000002',
+    actor: 'user:owner-1',
+    source_version: 3,
+    subject: 'oauth/google:1',
+    org_id: '11111111-1111-4111-8111-111111111111',
+    change: 'removed',
+    notify: ['oauth/google:2'],
+  };
+
+  it('is an authority kind whose body names one org, its change and who to notify', () => {
+    expect(AuthorityKindSchema.safeParse('membership-removed').success).toBe(true);
+    expect(MembershipRemovedRequestSchema.safeParse(request).success).toBe(true);
+    expect(
+      MembershipRemovedRequestSchema.safeParse({ ...request, change: 'demoted', notify: [] })
+        .success
+    ).toBe(true);
+  });
+
+  it('refuses an extra key, another change, a non-UUID org and more than 64 notified accounts', () => {
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, role: 'admin' }).success).toBe(
+      false
+    );
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, change: 'added' }).success).toBe(
+      false
+    );
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, org_id: 'org-1' }).success).toBe(
+      false
+    );
+    const notify = Array.from({ length: 65 }, (_, index) => `oauth/google:${index}`);
+    expect(MembershipRemovedRequestSchema.safeParse({ ...request, notify }).success).toBe(false);
+    expect(
+      MembershipRemovedRequestSchema.safeParse({ ...request, notify: notify.slice(0, 64) }).success
+    ).toBe(true);
+  });
+
+  it('can be a held effect', () => {
+    const prepare = {
+      intent_id: '22222222-2222-4222-8222-222222222222',
+      subject: request.subject,
+      predecessor_version: 2,
+      mutation_digest: 'a'.repeat(64),
+      effects: [{ kind: 'membership-removed', body: request }],
+    };
+    expect(AuthorityHoldPrepareSchema.safeParse(prepare).success).toBe(true);
+    expect(
+      AuthorityHoldPrepareSchema.safeParse({
+        ...prepare,
+        effects: [{ kind: 'membership-removed', body: { ...request, extra: 1 } }],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('the runtime delegation claim (dlg)', () => {
+  const lease = {
+    iss: 'http://localhost:8800',
+    aud: 'kilo-gateway',
+    scope: 'kilo-gateway:inference',
+    sub: 'owner-1',
+    client_id: 'kilo-extension',
+    act: { sub: 'cloud-agent-next' },
+    sid: '0f1e2d3c-4b5a-4968-8776-655443322110',
+    jti: '9f1e2d3c-4b5a-4968-8776-655443322110',
+    dlg: '1f1e2d3c-4b5a-4968-8776-655443322110',
+    iat: 1_800_000_000,
+    exp: 1_800_000_300,
+    env: 'development',
+  };
+
+  it('admits a delegation id on a personal Cloud Agent gateway inference token', () => {
+    expect(UtsAccessTokenClaimsSchema.safeParse(lease).success).toBe(true);
+  });
+
+  it('refuses a delegation id on any other token or that is not a UUID', () => {
+    for (const overrides of [
+      { act: { sub: 'kilo-mcp' } },
+      { act: undefined },
+      { aud: 'kilo-api', scope: 'kilo-api:cloud-agent.sessions.write' },
+      { req: 'cloud-agent-next' },
+      { dlg: 'lease-1' },
+    ]) {
+      expect(UtsAccessTokenClaimsSchema.safeParse({ ...lease, ...overrides }).success).toBe(false);
     }
   });
 });
@@ -1232,6 +1699,21 @@ describe('the Gateway CI bot workloads', () => {
   });
 });
 
+describe('the KWF internal bot account contract', () => {
+  it.each(['kwf-scanner', 'kwf-fixer', 'kwf-publisher'])(
+    'accepts %s as a provisionable KWF bot',
+    bot => {
+      expect(InternalBotAccountInputSchema.parse({ bot })).toEqual({ bot });
+    }
+  );
+
+  it('refuses to provision an inference bot for the KWF fixer launcher', () => {
+    expect(InternalBotAccountInputSchema.safeParse({ bot: 'kwf-fixer-launcher' }).success).toBe(
+      false
+    );
+  });
+});
+
 describe('the first-party clients', () => {
   it('register kilo-pi as a desktop device-grant client without attestation', () => {
     expect(firstPartyClient(KILO_PI_CLIENT_ID)).toEqual({
@@ -1331,5 +1813,166 @@ describe('the staff scope step-up policy', () => {
       privileged: true,
       requiresSession: true,
     });
+  });
+
+  it('allows any stepped-up web browser session to mint internal read-proxy management tokens', () => {
+    expect(utsScopeEntry('internal-read-proxy:staff.manage')).toMatchObject({
+      allowedClients: ['kilo-web'],
+      requiresSession: true,
+      accountOnly: true,
+      stepUp: true,
+      privileged: true,
+      subjects: { kind: 'any_user' },
+    });
+  });
+});
+
+describe('client vs server UTS access-token claim schemas', () => {
+  const baseClaims = {
+    iss: 'https://uts.kiloapps.io',
+    exp: 2_000_000_600,
+    iat: 2_000_000_000,
+    aud: 'kilo-api',
+    sub: 'user_123',
+    client_id: 'kilo-mobile',
+    jti: '00000000-0000-4000-8000-000000000001',
+    scope: 'kilo-api:profile.read',
+    sid: '00000000-0000-4000-8000-000000000002',
+    env: 'production',
+    sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
+  };
+
+  describe('RPC result disposal', () => {
+    /** A result whose `Symbol.dispose` getter throws, as a hostile Proxy's would. */
+    function throwingDisposeResult(): unknown {
+      return new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('dispose getter blew up');
+          },
+        }
+      );
+    }
+
+    it.each(['synchronous', 'asynchronous'])(
+      'copies RPC data before disposing the original result (%s)',
+      async mode => {
+        const disposeSymbol: unknown = Reflect.get(Symbol, 'dispose');
+        expect(typeof disposeSymbol).toBe('symbol');
+        if (typeof disposeSymbol !== 'symbol') return;
+        let disposed = false;
+        const dispose = vi.fn(() => {
+          disposed = true;
+        });
+        const result = {
+          get value() {
+            if (disposed) throw new Error('RPC result was already disposed');
+            return 'answer';
+          },
+        };
+        Object.defineProperty(result, disposeSymbol, { value: dispose });
+
+        const pending =
+          mode === 'synchronous' ? plainRpcCopy(result) : plainRpcResult(Promise.resolve(result));
+        expect(dispose).toHaveBeenCalledTimes(mode === 'synchronous' ? 1 : 0);
+        const copy = await pending;
+        expect(copy).toEqual({ value: 'answer' });
+        expect(Object.getOwnPropertySymbols(copy)).not.toContain(disposeSymbol);
+        expect(dispose).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('never throws from disposeRpcResult when the dispose getter throws', () => {
+      expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();
+      expect(() => disposeRpcResult(null)).not.toThrow();
+      expect(() => disposeRpcResult(undefined)).not.toThrow();
+      expect(() => disposeRpcResult('primitive')).not.toThrow();
+    });
+
+    it('never masks a withRpcResult callback outcome when the dispose getter throws', () => {
+      expect(withRpcResult(throwingDisposeResult(), () => 'value')).toBe('value');
+      const failure = new Error('callback failed');
+      expect(() =>
+        withRpcResult(throwingDisposeResult(), () => {
+          throw failure;
+        })
+      ).toThrow(failure);
+    });
+  });
+
+  it('accepts a recovery_clear decision binding only on the recovery-clear scope with its exact target fields', () => {
+    const recovery = {
+      ...baseClaims,
+      aud: 'uts',
+      client_id: 'kilo-web',
+      scope: 'uts:recovery.clear',
+    };
+    const binding = { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' };
+    expect(UtsAccessTokenClaimsSchema.safeParse(recovery).success).toBe(true);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding: binding }).success
+    ).toBe(true);
+    for (const decision_binding of [
+      { ...binding, subject: '' },
+      { ...binding, operation_id: '' },
+      { action: 'recovery_clear', subject: 'user-1' },
+      { ...binding, request_id: '00000000-0000-4000-8000-000000000009' },
+      {
+        action: 'secret_crud_approve',
+        request_id: '00000000-0000-4000-8000-000000000009',
+        nonce: 'n'.repeat(32),
+      },
+    ]) {
+      expect(UtsAccessTokenClaimsSchema.safeParse({ ...recovery, decision_binding }).success).toBe(
+        false
+      );
+    }
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: binding }).success
+    ).toBe(false);
+  });
+
+  it('keeps the secret-CRUD decision binding exactly on the approve scope', () => {
+    const approve = {
+      ...baseClaims,
+      aud: 'sts',
+      client_id: 'kilo-web',
+      scope: 'sts:secret-crud.approve',
+    };
+    const secretBinding = {
+      action: 'secret_crud_approve',
+      request_id: '00000000-0000-4000-8000-000000000009',
+      nonce: 'n'.repeat(32),
+    };
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...approve, decision_binding: secretBinding }).success
+    ).toBe(true);
+    expect(UtsAccessTokenClaimsSchema.safeParse(approve).success).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({
+        ...approve,
+        decision_binding: { action: 'recovery_clear', subject: 'user-1', operation_id: 'op-1' },
+      }).success
+    ).toBe(false);
+    expect(
+      UtsAccessTokenClaimsSchema.safeParse({ ...baseClaims, decision_binding: secretBinding })
+        .success
+    ).toBe(false);
+  });
+
+  it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
+    expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);
+
+    const withFutureClaim = { ...baseClaims, future_claim: 'v2' };
+    expect(UtsAccessTokenClaimsSchema.safeParse(withFutureClaim).success).toBe(false);
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(withFutureClaim).success).toBe(true);
+
+    const invalidWorkflowRoot = {
+      ...withFutureClaim,
+      workflow_root: '00000000-0000-4000-8000-000000000003',
+    };
+    expect(UtsClientAccessTokenClaimsSchema.safeParse(invalidWorkflowRoot).success).toBe(false);
   });
 });

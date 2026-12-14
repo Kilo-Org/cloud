@@ -6,12 +6,12 @@ import {
   ClearCredentialRecoveryRequestSchema,
   UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_PATH,
-  UTS_RECOVERY_STAFF_TOKEN_HEADER,
   type ClearCredentialRecoveryAnswer,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { postUtsStaffRequest } from './uts-staff-post';
+import { readBoundedAuthorityJson } from './web-authority-transport';
 
 /**
  * The Web caller of the UTS credential-recovery clear (`POST /internal/recovery/clear`, 0051).
@@ -72,7 +72,6 @@ export function createUtsCredentialRecoveryOperator({
       const posted = await postUtsStaffRequest({
         issuer,
         path: UTS_RECOVERY_CLEAR_PATH,
-        staffHeader: UTS_RECOVERY_STAFF_TOKEN_HEADER,
         staffAccessToken: input.staffAccessToken,
         body: request.data,
         mintServiceToken,
@@ -87,7 +86,7 @@ export function createUtsCredentialRecoveryOperator({
       const { response } = posted;
       if (response.status === 200) {
         const answer = ClearCredentialRecoveryAnswerSchema.safeParse(
-          await response.json().catch(() => null)
+          await readBoundedAuthorityJson(response)
         );
         // A malformed or mismatched success proves nothing was confirmed for this account.
         if (!answer.success || answer.data.subject !== request.data.subject) {
@@ -97,7 +96,7 @@ export function createUtsCredentialRecoveryOperator({
       }
       // Parse the raw refusal: the strict refusal schema carries `retry_after_seconds`, which a
       // narrower error schema would strip before it could read the floor.
-      const raw: unknown = await response.json().catch(() => null);
+      const raw: unknown = await readBoundedAuthorityJson(response);
       const body = ErrorBodySchema.safeParse(raw);
       const error = body.success ? body.data.error : 'refused';
       if (response.status === 503) {

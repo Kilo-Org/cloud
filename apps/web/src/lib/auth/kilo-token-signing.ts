@@ -199,7 +199,11 @@ export async function generatePurposeLabelledInternalServiceToken(
 export async function generateApiToken(
   { id, api_token_pepper }: User,
   extraPayload: JWTTokenExtraPayload | undefined,
-  options: { expiresIn: number }
+  options: {
+    expiresIn: number;
+    /** A secret the caller already read, so its read never stalls inside its transaction. */
+    secret?: string;
+  }
 ): Promise<string> {
   assertKiloTokenLifetimeWithinCap(options.expiresIn);
   return jwt.sign(
@@ -210,7 +214,7 @@ export async function generateApiToken(
       version: KILO_TOKEN_VERSION,
       ...extraPayload,
     },
-    await readNextAuthSecret(),
+    options.secret ?? (await readNextAuthSecret()),
     {
       algorithm: jwtSigningAlgorithm,
       expiresIn: options.expiresIn,

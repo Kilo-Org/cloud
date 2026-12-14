@@ -87,6 +87,7 @@ it('captures the warning workerd logs for a promise settled across requests (con
 }, 30_000);
 
 it('lets a fill that outlives the deadline finish in the bundle object and serve the next read', async () => {
+  // Only the bundle object has the fixture's development policy. The broker sends no digest.
   // STS stops waiting after 100 ms and its request ends, cancelling the call on STS's side.
   const early = await fill('?deadlineMs=100');
   expect(early).toMatchObject({ status: 'unavailable', secrets: null, fillsBuilt: 0 });

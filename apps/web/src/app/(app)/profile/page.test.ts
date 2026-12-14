@@ -1,7 +1,7 @@
 import React from 'react';
 
 const mockCredentialIssuance = jest.fn();
-const mockCredentialIssuanceOrRedirect = jest.fn();
+const mockUserOrRedirect = jest.fn();
 const mockGenerateApiToken = jest.fn();
 const mockGetCustomerInfo = jest.fn();
 const mockSupportCard = jest.fn(() => null);
@@ -9,18 +9,17 @@ const mockCustomRoutersCard = jest.fn(() => null);
 const mockAccountCredentialsCard = jest.fn(() => null);
 const mockSignedInDevicesCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
-const mockSandboxV1Enabled = jest.fn();
+const mockGetSandboxCredentialAccess = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromSessionForCredentialIssuance: (...args: unknown[]) => mockCredentialIssuance(...args),
-  getUserFromSessionForCredentialIssuanceOrRedirect: (...args: unknown[]) =>
-    mockCredentialIssuanceOrRedirect(...args),
+  userOrRedirect: (...args: unknown[]) => mockUserOrRedirect(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockGetCredentialCardReference,
-  sandboxV1Enabled: mockSandboxV1Enabled,
+  getSandboxCredentialAccess: mockGetSandboxCredentialAccess,
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: mockGenerateApiToken,
@@ -94,45 +93,27 @@ jest.mock('@/lib/contributor-champions/service', () => ({
 describe('ProfilePage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockSandboxV1Enabled.mockReturnValue(false);
+    mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
+    mockUserOrRedirect.mockImplementation(async (auth: { user: unknown }) => {
+      if (auth.user === null) throw new Error('NEXT_REDIRECT');
+      return auth.user;
+    });
   });
 
-  it('does not issue an API token when the session credential guard redirects', async () => {
-    mockCredentialIssuance.mockResolvedValue({ user: null });
-    mockCredentialIssuanceOrRedirect.mockRejectedValue(new Error('NEXT_REDIRECT'));
+  it('redirects from its one session read without issuing an API token', async () => {
+    const auth = { user: null };
+    mockCredentialIssuance.mockResolvedValue(auth);
     const { default: ProfilePage } = await import('./page');
 
     await expect(
       ProfilePage({ params: Promise.resolve(undefined), searchParams: Promise.resolve({}) })
     ).rejects.toThrow('NEXT_REDIRECT');
-    expect(mockCredentialIssuanceOrRedirect).toHaveBeenCalledWith('/users/sign_in');
+    // A blocked or signed-out account reaches its redirect without a second session read.
+    expect(mockCredentialIssuance).toHaveBeenCalledTimes(1);
+    expect(mockCredentialIssuance).toHaveBeenCalledWith({ DANGEROUS_allowBlockedUsers: true });
+    expect(mockUserOrRedirect).toHaveBeenCalledWith(auth, '/users/sign_in');
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
     expect(mockGetCustomerInfo).not.toHaveBeenCalled();
-  });
-
-  it('resolves a fresh card reference when the guard, not the auth read, supplies the user', async () => {
-    const user = { id: 'fallback-user' };
-    mockCredentialIssuance.mockResolvedValue({ user: null });
-    mockCredentialIssuanceOrRedirect.mockResolvedValue(user);
-    mockGetCredentialCardReference.mockResolvedValue('fresh-reference');
-    mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
-    mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
-    const { default: ProfilePage } = await import('./page');
-
-    const page = await ProfilePage({
-      params: Promise.resolve(undefined),
-      searchParams: Promise.resolve({}),
-    });
-    const credentialCards: unknown[] = [];
-    function collectCards(node: React.ReactNode) {
-      if (!React.isValidElement<{ children?: React.ReactNode }>(node)) return;
-      if (node.type === mockAccountCredentialsCard) credentialCards.push(node.props);
-      React.Children.forEach(node.props.children, collectCards);
-    }
-    collectCards(page);
-
-    expect(mockGetCredentialCardReference).toHaveBeenCalledWith('fallback-user', undefined);
-    expect(credentialCards).toEqual([expect.objectContaining({ sessionRef: 'fresh-reference' })]);
   });
 
   it.each([undefined, 'vscode'])(
@@ -178,9 +159,7 @@ describe('ProfilePage', () => {
       expect(credentialCards).toEqual([
         {
           canSignIn: true,
-          utsSetupAllowed: true,
-          sandboxScopesAllowed: false,
-          freshSetupPath: '/api/auth/uts/start',
+          sandboxAccess: { personal: false, organizations: [] },
           sessionRef: null,
         },
       ]);
@@ -198,7 +177,10 @@ describe('ProfilePage', () => {
       const auth = { user };
       mockCredentialIssuance.mockResolvedValue(auth);
       mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
-      mockSandboxV1Enabled.mockReturnValue(true);
+      mockGetSandboxCredentialAccess.mockResolvedValue({
+        personal: false,
+        organizations: [{ id: 'org-1', name: 'Example organization' }],
+      });
       mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
       mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       // Load the server page after its eager module mocks are installed.
@@ -217,13 +199,14 @@ describe('ProfilePage', () => {
       }
       collect(page);
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
-      expect(mockSandboxV1Enabled).toHaveBeenCalledWith(user.id);
+      expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
       expect(cards).toEqual([
         {
           canSignIn: true,
-          utsSetupAllowed: true,
-          sandboxScopesAllowed: true,
-          freshSetupPath: '/api/auth/uts/start',
+          sandboxAccess: {
+            personal: false,
+            organizations: [{ id: 'org-1', name: 'Example organization' }],
+          },
           sessionRef: 'render-session-reference',
         },
       ]);

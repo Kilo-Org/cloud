@@ -687,10 +687,10 @@ it('contains a throwing failure callback when the native stream ends', async () 
 it.each([
   ['provider.quota', 'insufficient_credits', 'user', 'insufficient_credits'],
   ['provider.rate-limit', 'rate_limited', 'provider', 'rate_limited'],
-  ['provider.free-limit', 'rate_limited', 'provider', 'rate_limited'],
-  ['provider.budget-limit', 'rate_limited', 'provider', 'rate_limited'],
-  ['provider.model-budget-limit', 'rate_limited', 'provider', 'rate_limited'],
-  ['provider.go-limit', 'rate_limited', 'provider', 'rate_limited'],
+  ['provider.free-limit', 'account_quota_exceeded', 'provider', 'rate_limited'],
+  ['provider.budget-limit', 'account_quota_exceeded', 'provider', 'rate_limited'],
+  ['provider.model-budget-limit', 'account_quota_exceeded', 'provider', 'rate_limited'],
+  ['provider.go-limit', 'account_quota_exceeded', 'provider', 'rate_limited'],
   ['provider.chatgpt-limit', 'chatgpt_usage_limit', 'user', 'chatgpt_usage_limit'],
   ['provider.internal', 'provider_unavailable', 'provider', 'managed_provider_unavailable'],
   ['provider.transport', 'provider_unavailable', 'provider', 'managed_provider_unavailable'],
@@ -861,6 +861,23 @@ it.each([
     'model_catalog_unavailable',
   ],
   [catalogFailure('HTTP 503'), 'provider_unavailable'],
+  [catalogFailure('HTTP 500'), 'model_catalog_unavailable'],
+  [catalogFailure('HTTP 408'), 'model_catalog_unavailable'],
+  [catalogFailure('schema'), 'model_catalog_unavailable'],
+  [
+    `SessionRunnerModel.ModelUnavailableError: ${catalogFailure('schema')}`,
+    'model_catalog_unavailable',
+  ],
+  [
+    `SessionRunnerModel.ModelNotSelectedError: ${catalogFailure('schema')}`,
+    'model_catalog_unavailable',
+  ],
+  [
+    'Cannot initialize kilo/example: Failed to load the Kilo model catalog (schema). Check your connection and credentials.',
+    'unknown',
+  ],
+  [`Request failed: ${catalogFailure('schema')}`, 'unknown'],
+  [catalogFailure('unauthorized'), 'provider_authentication'],
   ['Model unavailable: kilo/nvidia/nemotron-3-ultra-550b-a55b:free', 'model_unavailable'],
   [
     'SessionRunnerModel.ModelUnavailableError: Model unavailable: kilo/example',

@@ -444,6 +444,23 @@ export function useUpdateOrganizationBrowserControl() {
   );
 }
 
+export function useUpdateOrganizationLocalSessionSync() {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+
+  return useMutation(
+    trpc.organizations.settings.updateLocalSessionSync.mutationOptions({
+      onSuccess: ({ localSessionSync }, { organizationId }) => {
+        const key = trpc.organizations.withMembers.queryKey({ organizationId });
+        queryClient.setQueryData(key, org =>
+          org ? { ...org, settings: { ...org.settings, localSessionSync } } : org
+        );
+        return queryClient.invalidateQueries({ queryKey: key });
+      },
+    })
+  );
+}
+
 export function useEnableOssSponsorship() {
   const trpc = useTRPC();
   const invalidate = useInvalidateAllOrganizationData();
@@ -659,7 +676,10 @@ export function useOrganizationAvailableModels(
 ) {
   const trpc = useTRPC();
   return useQuery(
-    trpc.organizations.settings.listAvailableModels.queryOptions({ organizationId }, options)
+    trpc.organizations.settings.listAvailableModels.queryOptions(
+      { organizationId, scopeProvidersToMember: true },
+      options
+    )
   );
 }
 

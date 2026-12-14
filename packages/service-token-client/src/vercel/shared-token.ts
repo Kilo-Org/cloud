@@ -2,12 +2,12 @@
  * Decision D10 (design 4.4, Q49): Vercel instances share the exchanged STS token through the
  * Vercel Runtime Cache instead of each exchanging its own, because `https://oidc.vercel.com/~token`
  * answers 429 after about 100 exchanges per burst, refilling within about 65 seconds, for a whole
- * project or team (proof runs 1 to 3). Web APIs only and no imports: `vercelIdentity` uses it, and
- * the proof harness in `services/sts/proof/vercel-exchange` copies this one file at deploy time.
+ * project or team (proof runs 1 to 3). Web APIs only and no imports, so the file runs unchanged in
+ * any runtime; `vercelIdentity` uses it.
  *
  * One request:
- * 1. The key is the SHA-256 of an optional `keyPrefix` (the proof run salts it per run), the base
- *    token's `owner_id`, `project_id`, `environment`, `custom_environment_id` and `deployment_id`
+ * 1. The key is the SHA-256 of an empty prefix line, the base token's `owner_id`, `project_id`,
+ *    `environment`, `custom_environment_id` and `deployment_id`
  *    (decoded, not verified), and the audience. Vercel renews the base token during a
  *    deployment's life, even mid-wave (proof run 2: two `iat` values 33 s apart on one
  *    deployment), so the key leaves the token itself out: every instance of a deployment shares
@@ -102,8 +102,6 @@ export type SharedTokenSettings = {
   deadlineMs: number;
   /** Lifetime of the refusal marker (step 2a); equals the client's `DENIED_RECHECK_MS`. */
   refusedTtlSeconds: number;
-  /** Mixed into the cache and memory key; the proof run salts each run so runs do not share. */
-  keyPrefix: string;
 };
 
 export const DEFAULT_SETTINGS: SharedTokenSettings = {
@@ -116,7 +114,6 @@ export const DEFAULT_SETTINGS: SharedTokenSettings = {
   exchangeRetryMs: 20_000,
   deadlineMs: 20_000,
   refusedTtlSeconds: 60,
-  keyPrefix: '',
 };
 
 export type TokenSource = 'memory' | 'cache' | 'cache_after_jitter' | 'exchanged' | 'poll';
@@ -267,16 +264,21 @@ export function cacheTtlSeconds(exp: number, nowSeconds: number): number | null 
   return left > 0 ? left : null;
 }
 
+/** The deployment identity of a base or exchanged token: its five deployment claims as one string, or `null`. */
+export function deploymentIdentityOf(token: string): string | null {
+  return deploymentOf(claimsOf(token));
+}
+
 /** The `exp` claim of a JWT, read without verifying it (the token came from the exchange). */
 export function expOf(token: string): number | null {
   const exp = claimsOf(token)?.exp;
   return typeof exp === 'number' ? exp : null;
 }
 
-async function cacheKey(keyPrefix: string, deployment: string, audience: string): Promise<string> {
+async function cacheKey(deployment: string, audience: string): Promise<string> {
   const digest = await crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(`${keyPrefix}\n${deployment}\n${audience}`)
+    new TextEncoder().encode(`\n${deployment}\n${audience}`)
   );
   const hex = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0'));
   return `sts-exchange:${hex.join('')}`;
@@ -284,7 +286,8 @@ async function cacheKey(keyPrefix: string, deployment: string, audience: string)
 
 /**
  * The exchanged-token source of one instance. Keep one per instance (module scope): its memory
- * holds finished tokens only, never a pending exchange.
+ * holds finished tokens only; the one pending acquisition per deployment and audience is shared
+ * between concurrent `get` callers and forgotten when it settles (see `pending`).
  */
 export class SharedExchangedToken {
   /** `shared`: the token came from the Runtime Cache, not from this instance's own exchange. */
@@ -306,6 +309,13 @@ export class SharedExchangedToken {
 
   /** Shared tokens dropped on this instance; stops a delayed cache read from restoring one. */
   private readonly refusedTokens = new Set<string>();
+  /**
+   * The one acquisition in flight per deployment and audience on this instance. Concurrent cold
+   * callers share it (one Runtime Cache wave, one exchange) instead of racing identical
+   * exchanges; it clears when the acquisition settles, and `invalidate` drops it so a caller
+   * after a refusal never joins an acquisition started before that refusal.
+   */
+  private readonly pending = new Map<string, Promise<SharedTokenResult>>();
   /** Per-key invalidation epoch; a cache read started before a drop never restores an old token. */
   private readonly keyVersion = new Map<string, number>();
 
@@ -353,7 +363,10 @@ export class SharedExchangedToken {
     const deployment = deploymentOf(claims);
     const audience = claims?.aud;
     if (deployment === null || typeof audience !== 'string') return false;
-    const key = await cacheKey(this.settings.keyPrefix, deployment, audience);
+    // A caller after this refusal must not join an acquisition started before it: delete before
+    // the `cacheKey` await opens a microtask window for a concurrent `get`.
+    this.pending.delete(`${deployment}\n${audience}`);
+    const key = await cacheKey(deployment, audience);
     const remembered = this.memory.get(key);
     if (remembered === undefined) {
       // Another request already dropped this token and is deleting its cache entry. Its caller
@@ -421,13 +434,83 @@ export class SharedExchangedToken {
     return true;
   }
 
-  async get(
+  /**
+   * A read-only readiness probe: whether this instance holds an exchanged token for `audience`
+   * in memory or the shared cache, without exchanging, claiming, jittering or polling. It never
+   * joins a pending acquisition, so a first mint keeps its jitter decision. A token the cache
+   * holds is remembered, as a `get` cache hit remembers it; a dropped or refused one never
+   * counts, and a cache read past the deadline counts as not held.
+   */
+  async peek(baseToken: string, audience: string): Promise<boolean> {
+    const claims = claimsOf(baseToken);
+    const deployment = deploymentOf(claims);
+    if (claims === null || deployment === null) return false;
+    const key = await cacheKey(deployment, audience);
+    const remembered = this.memory.get(key);
+    if (
+      remembered !== undefined &&
+      remembered.untilMs > this.clock.now() &&
+      !this.refusedTokens.has(remembered.token) &&
+      this.dropped.get(key)?.token !== remembered.token
+    ) {
+      return true;
+    }
+    if (isCustomEnvironment(claims) || this.dropped.has(key)) return false;
+    const version = this.keyVersion.get(key) ?? 0;
+    const bound = Promise.withResolvers<unknown>();
+    const timer = setTimeout(() => bound.resolve(null), this.settings.deadlineMs);
+    let value: unknown;
+    try {
+      value = await Promise.race([this.cache.get(key).catch(() => null), bound.promise]);
+    } finally {
+      clearTimeout(timer);
+    }
+    if ((this.keyVersion.get(key) ?? 0) !== version) return false;
+    const entry = asEntry(value, deployment, audience);
+    const expSeconds = Math.floor(this.clock.now() / 1000);
+    if (entry === null || entry.exp - MIN_REMAINING_SECONDS <= expSeconds) return false;
+    if (this.refusedTokens.has(entry.token) || entry.token === this.dropped.get(key)?.token) {
+      return false;
+    }
+    // A concurrent acquire() may have installed its own freshly exchanged token (`shared: false`)
+    // while this probe read the cache: keep that provenance intact.
+    const current = this.memory.get(key);
+    if (
+      current !== undefined &&
+      current.untilMs > this.clock.now() &&
+      !this.refusedTokens.has(current.token) &&
+      this.dropped.get(key)?.token !== current.token
+    ) {
+      return true;
+    }
+    this.remember(key, entry, true);
+    return true;
+  }
+
+  /**
+   * The exchanged token for `audience`, coalescing concurrent cold callers of this instance on
+   * one acquisition per deployment and audience (see `pending`). A base token with no deployment
+   * identity cannot key the map, so it goes straight to the acquisition, which refuses it.
+   */
+  get(baseToken: string, audience: string, exchange: Exchange): Promise<SharedTokenResult> {
+    const deployment = deploymentIdentityOf(baseToken);
+    if (deployment === null) return this.acquire(baseToken, audience, exchange);
+    const key = `${deployment}\n${audience}`;
+    const running = this.pending.get(key);
+    if (running !== undefined) return running;
+    const acquisition = this.acquire(baseToken, audience, exchange).finally(() => {
+      if (this.pending.get(key) === acquisition) this.pending.delete(key);
+    });
+    this.pending.set(key, acquisition);
+    return acquisition;
+  }
+
+  private async acquire(
     baseToken: string,
     audience: string,
-    exchange: Exchange,
-    overrides: Partial<SharedTokenSettings> = {}
+    exchange: Exchange
   ): Promise<SharedTokenResult> {
-    const settings = { ...this.settings, ...overrides };
+    const settings = this.settings;
     const { cache, clock } = this;
     const started = clock.now();
     const deadline = started + settings.deadlineMs;
@@ -505,7 +588,7 @@ export class SharedExchangedToken {
       return fail('the base token lacks a deployment claim');
     }
     const memoryOnly = isCustomEnvironment(baseClaims);
-    const key = await cacheKey(settings.keyPrefix, deployment, audience);
+    const key = await cacheKey(deployment, audience);
     const claimKey = `${key}:claim`;
     const owner = crypto.randomUUID();
     const isRefusedValue = (token: string): boolean =>

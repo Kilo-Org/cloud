@@ -111,11 +111,21 @@ describe('platform catalog expansion', () => {
     ).toEqual([{ model: 'vendor/current', variant: 'thinking' }]);
   });
 
-  it('derives variants from reasoning_options when the catalog sends no variants', () => {
+  it('uses the served variants the pinned v1 CLI resolves and never derives its own', () => {
     const catalog = BenchmarkModelCatalogSchema.parse({
       data: [
         {
           id: 'vendor/options',
+          opencode: {
+            variants: {
+              low: { reasoning: { effort: 'low' } },
+              high: { reasoning: { effort: 'high' } },
+            },
+            reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
+          },
+        },
+        {
+          id: 'vendor/options-only',
           opencode: {
             reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
           },
@@ -134,10 +144,14 @@ describe('platform catalog expansion', () => {
     expect(catalogSupportsBenchmarkPair(catalog, { model: 'vendor/options', variant: null })).toBe(
       false
     );
+    // The CLI has no variant to resolve from reasoning_options, so the pair is the default one.
+    expect(
+      platformRegistryEntries({ deciderModels: [{ id: 'vendor/options-only' }] }, catalog)
+    ).toEqual([{ model: 'vendor/options-only', variant: null }]);
   });
 
-  // The pinned Kilo CLI sends the catalog's explicit variants, so admin-authored ones win.
-  it('prefers explicit variants over reasoning_options and ignores malformed options', () => {
+  // The pinned Kilo CLI reads the catalog's explicit variants, so those are the executable pairs.
+  it('reads explicit variants and ignores malformed options', () => {
     const catalog = BenchmarkModelCatalogSchema.parse({
       data: [
         {

@@ -462,7 +462,7 @@ describe('internalApiMiddleware', () => {
     const res = await app.request('/internal/status', {}, {
       INTERNAL_API_SECRET: 'secret-123',
     } as never);
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
   });
 
   it('rejects wrong api key', async () => {
@@ -473,7 +473,7 @@ describe('internalApiMiddleware', () => {
         INTERNAL_API_SECRET: 'claw-secret',
       } as never
     );
-    expect(res.status).toBe(403);
+    expect(res.status).toBe(401);
   });
 
   it('allows correct api key', async () => {

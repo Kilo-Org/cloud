@@ -168,6 +168,7 @@ const PRODUCTION_STRICT_SELECTORS = [
 const SWITCHES = [
   ...PRODUCTION_STRICT_SELECTORS,
   'BOT_SESSION_CALLBACK_RECEIVER_AUTH',
+  'KILOCLAW_BILLING_SIDE_EFFECTS_RECEIVER_AUTH',
   'CODE_REVIEW_STATUS_RECEIVER_AUTH',
   'KILO_API_BEARER_ACCEPT',
   'SECURITY_ANALYSIS_CALLBACK_RECEIVER_AUTH',
@@ -1004,6 +1005,100 @@ describe('an unreachable STS key set', () => {
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).not.toBeNull();
       expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+      expect(legacyCalls).toBe(0);
+    } finally {
+      keySetUp = true;
+    }
+  });
+});
+
+describe('kiloclaw billing side effects dual-accept (expand phase)', () => {
+  const grant = {
+    workload: 'kiloclaw-billing',
+    scope: 'web:kiloclaw.billing-side-effects.write',
+    env: 'production',
+    issuer: STS_ISSUERS.production,
+  };
+
+  beforeEach(() => {
+    // Production reads this dual-phase edge as `dual`, whatever the switch says.
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    mockStsConfig.STS_URL = STS_ISSUERS.production;
+  });
+
+  it('admits a scoped STS token from kiloclaw-billing without the legacy check', async () => {
+    const outcome = await authorize(
+      'kiloclaw_billing_side_effects',
+      await bearer(grant),
+      'kiloclaw_billing_side_effects'
+    );
+    expect(outcome).toEqual({
+      result: { credential: 'sts', scope: grant.scope },
+      legacyCalls: 0,
+    });
+    expect(observations()).toEqual([
+      expect.objectContaining({
+        route: 'kiloclaw_billing_side_effects',
+        auth: 'sts',
+        caller: 'kiloclaw-billing',
+      }),
+    ]);
+  });
+
+  it('still admits the legacy shared secret alone', async () => {
+    const outcome = await authorize(
+      'kiloclaw_billing_side_effects',
+      secret,
+      'kiloclaw_billing_side_effects'
+    );
+    expect(outcome).toEqual({ result: { credential: 'legacy' }, legacyCalls: 1 });
+    expect(observations()).toEqual([
+      expect.objectContaining({
+        route: 'kiloclaw_billing_side_effects',
+        auth: 'legacy_shared_secret',
+      }),
+    ]);
+  });
+
+  it('refuses a scoped token from the wrong workload with 403', async () => {
+    const outcome = await authorize(
+      'kiloclaw_billing_side_effects',
+      await bearer({ ...grant, workload: 'cloudflare-gmail-push' })
+    );
+    await expectRefused(outcome, 403, { error: 'insufficient_scope' });
+    expect(outcome.legacyCalls).toBe(0);
+  });
+
+  it('refuses a request with neither credential with 401', async () => {
+    const outcome = await authorize('kiloclaw_billing_side_effects', {});
+    await expectRefused(outcome, 401);
+  });
+
+  it('answers 503 while the STS key set is unavailable and never runs the legacy check', async () => {
+    keySetUp = false;
+    try {
+      let load: typeof authorizeInternalServiceRequest | undefined;
+      await jest.isolateModulesAsync(async () => {
+        load = (await import('./internal-api-auth')).authorizeInternalServiceRequest;
+      });
+      if (load === undefined) throw new Error('module did not load');
+      const request = new Request(`${ORIGIN}/api/internal/kiloclaw/billing-side-effects`, {
+        method: 'POST',
+        headers: await bearer(grant),
+      });
+      let legacyCalls = 0;
+      const refused = await load(
+        request,
+        'kiloclaw_billing_side_effects',
+        'kiloclaw_billing_side_effects',
+        async () => {
+          legacyCalls += 1;
+          return null;
+        }
+      );
+      expect(refused).toBeInstanceOf(Response);
+      expect((refused as Response).status).toBe(503);
       expect(legacyCalls).toBe(0);
     } finally {
       keySetUp = true;

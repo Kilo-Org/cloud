@@ -1,7 +1,6 @@
 import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { organizationAwsComputeRouter } from '@/routers/aws-compute-router';
 import {
-  microdollar_usage,
   organization_memberships,
   organization_seats_purchases,
   organization_sso_domains,
@@ -9,6 +8,7 @@ import {
 } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
+import { readOrganizationUsageSummary } from '@/lib/organizations/organization-usage-summary';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import type {
   MemberOrganizationWithMembers,
@@ -59,7 +59,7 @@ import {
   addAdminAuditMetadata,
   inputFieldTarget,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
-import { and, asc, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   getCreditTransactionsForOrganization,
@@ -627,34 +627,19 @@ export const organizationsRouter = createTRPCRouter({
   usageStats: organizationMemberProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.organizationsRead })
     .output(UsageStatsSchema)
-    .query(async opts => {
-      const rows = await timedUsageQuery(
+    .query(opts =>
+      timedUsageQuery(
         {
           db: readDb,
           route: 'organizations.usageStats',
           queryLabel: 'org_30d_summary',
           scope: 'org',
           period: '30d',
+          snapshot: true,
         },
-        tx =>
-          tx
-            .select({
-              totalCost: sql<number>`COALESCE(SUM(${microdollar_usage.cost})::float, 0)`,
-              totalRequestCount: count(microdollar_usage.id),
-              totalInputTokens: sql<number>`COALESCE(SUM(${microdollar_usage.input_tokens})::float, 0)`,
-              totalOutputTokens: sql<number>`COALESCE(SUM(${microdollar_usage.output_tokens})::float, 0)`,
-            })
-            .from(microdollar_usage)
-            .where(
-              and(
-                eq(microdollar_usage.organization_id, opts.input.organizationId),
-                sql`${microdollar_usage.created_at} >= NOW() - INTERVAL '30 days'`
-              )
-            )
-      );
-
-      return rows[0];
-    }),
+        tx => readOrganizationUsageSummary(tx, opts.input.organizationId)
+      )
+    ),
 
   creditTransactions: organizationMemberProcedure.query(async opts => {
     return await getCreditTransactionsForOrganization(opts.input.organizationId);

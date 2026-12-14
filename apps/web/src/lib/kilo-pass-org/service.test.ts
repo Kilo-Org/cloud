@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
-import type Stripe from 'stripe';
+import Stripe from 'stripe';
 import {
   credit_transactions,
   kilo_pass_org_agreements,
@@ -49,6 +49,7 @@ describe('Kilo Pass organization agreement service', () => {
   const organizationIds: string[] = [];
 
   afterEach(async () => {
+    jest.restoreAllMocks();
     if (!organizationIds.length) return;
     const ids = organizationIds.splice(0);
     await db
@@ -755,9 +756,15 @@ describe('Kilo Pass organization agreement service', () => {
         agreement: expect.objectContaining({ tier: 'tier_49', paidSeatCount: 7 }),
       })
     );
+    const subscriptionId = `sub_${crypto.randomUUID()}`;
+    jest.spyOn(stripeClient.subscriptions, 'retrieve').mockResolvedValue({
+      id: subscriptionId,
+      status: 'active',
+      ended_at: null,
+    } as Stripe.Response<Stripe.Subscription>);
     await db.insert(organization_seats_purchases).values({
       organization_id: parent.id,
-      subscription_stripe_id: `sub_${crypto.randomUUID()}`,
+      subscription_stripe_id: subscriptionId,
       seat_count: parent.seat_count,
       amount_usd: parent.seat_count * 18,
       expires_at: '2026-09-01T00:00:00.000Z',
@@ -774,6 +781,153 @@ describe('Kilo Pass organization agreement service', () => {
         renewalAt: '2026-09-01T00:00:00.000Z',
         planVersion: 0,
       })
+    );
+  });
+
+  it('requires an active seat subscription before setup', async () => {
+    const owner = await insertTestUser();
+    const parent = await createOrganization(`kpo-no-seats-${crypto.randomUUID()}`, owner.id);
+    organizationIds.push(parent.id);
+
+    await expect(
+      organizationKiloPassService.getSetup({ organizationId: parent.id })
+    ).rejects.toMatchObject({
+      code: 'PRECONDITION_FAILED',
+      message: expect.stringContaining('paid seat subscription'),
+    });
+  });
+
+  it('rejects setup when the latest seat purchase ended after an earlier active one', async () => {
+    const owner = await insertTestUser();
+    const parent = await createOrganization(`kpo-canceled-${crypto.randomUUID()}`, owner.id);
+    organizationIds.push(parent.id);
+    const subscriptionId = `sub_${crypto.randomUUID()}`;
+    await db.insert(organization_seats_purchases).values([
+      {
+        organization_id: parent.id,
+        subscription_stripe_id: subscriptionId,
+        seat_count: 3,
+        amount_usd: 54,
+        expires_at: '2026-09-01T00:00:00.000Z',
+        starts_at: '2026-08-01T00:00:00.000Z',
+        subscription_status: 'active',
+        billing_cycle: 'monthly',
+        created_at: '2026-08-01T00:00:00.000Z',
+      },
+      {
+        organization_id: parent.id,
+        subscription_stripe_id: subscriptionId,
+        seat_count: 0,
+        amount_usd: 0,
+        expires_at: '2026-09-01T00:00:00.000Z',
+        starts_at: '2026-08-01T00:00:00.000Z',
+        subscription_status: 'ended',
+        billing_cycle: 'monthly',
+        created_at: '2026-08-15T00:00:00.000Z',
+      },
+    ]);
+
+    jest.spyOn(stripeClient.subscriptions, 'retrieve').mockResolvedValue({
+      id: subscriptionId,
+      status: 'canceled',
+      ended_at: 1786752000,
+    } as Stripe.Response<Stripe.Subscription>);
+    await expect(
+      organizationKiloPassService.getSetup({ organizationId: parent.id })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+  });
+
+  it.each(['ended', 'active'] as const)(
+    'uses the active replacement after a late %s snapshot for the old subscription',
+    async status => {
+      const owner = await insertTestUser();
+      const parent = await createOrganization(`kpo-replacement-${crypto.randomUUID()}`, owner.id);
+      organizationIds.push(parent.id);
+      const oldSubscriptionId = `sub_${crypto.randomUUID()}`;
+      const replacementId = `sub_${crypto.randomUUID()}`;
+      const oldSeatPurchase = {
+        organization_id: parent.id,
+        subscription_stripe_id: oldSubscriptionId,
+        seat_count: 2,
+        amount_usd: 36,
+        starts_at: '2026-07-01T00:00:00.000Z',
+        expires_at: '2026-08-01T00:00:00.000Z',
+        billing_cycle: 'monthly' as const,
+      };
+      await db.insert(organization_seats_purchases).values([
+        {
+          ...oldSeatPurchase,
+          subscription_status: 'active',
+          created_at: '2026-07-01T00:00:00.000Z',
+        },
+        {
+          ...oldSeatPurchase,
+          subscription_stripe_id: replacementId,
+          subscription_status: 'active',
+          seat_count: 8,
+          amount_usd: 1728,
+          starts_at: '2026-08-01T00:00:00.000Z',
+          expires_at: '2027-08-01T00:00:00.000Z',
+          created_at: '2026-08-01T00:00:00.000Z',
+          billing_cycle: 'yearly',
+        },
+        {
+          ...oldSeatPurchase,
+          subscription_status: status,
+          seat_count: status === 'ended' ? 0 : oldSeatPurchase.seat_count,
+          amount_usd: status === 'ended' ? 0 : oldSeatPurchase.amount_usd,
+          created_at: '2026-08-02T00:00:00.000Z',
+        },
+      ]);
+      jest.spyOn(stripeClient.subscriptions, 'retrieve').mockImplementation(async id => {
+        return {
+          id,
+          status: id === replacementId ? 'active' : 'canceled',
+          ended_at: id === replacementId ? null : 1785542400,
+        } as Stripe.Response<Stripe.Subscription>;
+      });
+
+      await expect(
+        organizationKiloPassService.getSetup({ organizationId: parent.id })
+      ).resolves.toMatchObject({
+        paidSeatCount: 8,
+        cadence: 'yearly',
+        renewalAt: '2027-08-01T00:00:00.000Z',
+      });
+    }
+  );
+
+  it('distinguishes a missing seat subscription from a Stripe failure during setup', async () => {
+    const owner = await insertTestUser();
+    const parent = await createOrganization(`kpo-seat-lookup-${crypto.randomUUID()}`, owner.id);
+    organizationIds.push(parent.id);
+    await db.insert(organization_seats_purchases).values({
+      organization_id: parent.id,
+      subscription_stripe_id: `sub_${crypto.randomUUID()}`,
+      seat_count: 3,
+      amount_usd: 54,
+      starts_at: '2026-08-01T00:00:00.000Z',
+      expires_at: '2026-09-01T00:00:00.000Z',
+      subscription_status: 'active',
+    });
+    const retrieve = jest.spyOn(stripeClient.subscriptions, 'retrieve');
+    retrieve.mockRejectedValueOnce(
+      new Stripe.errors.StripeInvalidRequestError({
+        type: 'invalid_request_error',
+        code: 'resource_missing',
+      })
+    );
+    await expect(
+      organizationKiloPassService.getSetup({ organizationId: parent.id })
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+
+    const unavailable = new Stripe.errors.StripeAPIError({
+      type: 'api_error',
+      message: 'Stripe is unavailable',
+    });
+    retrieve.mockRejectedValueOnce(unavailable);
+    await expect(organizationKiloPassService.getSetup({ organizationId: parent.id })).rejects.toBe(
+      unavailable
     );
   });
 

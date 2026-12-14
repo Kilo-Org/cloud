@@ -4,19 +4,20 @@ function isContainer(value: unknown): value is Record<string, unknown> | unknown
   return typeof value === 'object' && value !== null;
 }
 
-function deleteSegments(target: unknown, segments: readonly string[]) {
-  if (!isContainer(target)) return;
+function deleteSegments(target: unknown, segments: readonly string[]): number {
+  if (!isContainer(target)) return 0;
   const [segment, ...rest] = segments;
   if (segment === '*') {
-    for (const child of Object.values(target)) deleteSegments(child, rest);
-    return;
+    let removed = 0;
+    for (const child of Object.values(target)) removed += deleteSegments(child, rest);
+    return removed;
   }
-  if (Array.isArray(target) || !Object.hasOwn(target, segment)) return;
+  if (Array.isArray(target) || !Object.hasOwn(target, segment)) return 0;
   if (rest.length === 0) {
     delete target[segment];
-  } else {
-    deleteSegments(target[segment], rest);
+    return 1;
   }
+  return deleteSegments(target[segment], rest);
 }
 
 /**
@@ -34,7 +35,16 @@ export function deleteAtPath(root: unknown, path: string) {
     segments.some(segment => segment === '' || REMOVE_FROM_BODY_BLOCKED_SEGMENTS.has(segment)) ||
     segments[segments.length - 1] === '*'
   ) {
-    return;
+    return 0;
   }
-  deleteSegments(root, segments);
+  return deleteSegments(root, segments);
+}
+
+export function removeConfiguredRequestFields(body: object, paths: readonly string[] | undefined) {
+  if (!paths) return;
+  let removedFields = 0;
+  for (const path of paths) removedFields += deleteAtPath(body, path);
+  if (removedFields > 0) {
+    console.debug('[removeConfiguredRequestFields] applied remove_from_body', { removedFields });
+  }
 }

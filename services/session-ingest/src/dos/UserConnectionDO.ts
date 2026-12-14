@@ -39,6 +39,7 @@ import {
   WebOutboundMessageSchema,
   WorkspaceUpdateIdsSchema,
 } from '../types/user-connection-protocol';
+import { dbFailureFields } from '../util/db-failure';
 import { errorClass } from '../util/error-class';
 import { checkUtsSession } from '../uts-user-gate';
 import { closeWebSocketQuietly } from './websocket-close';
@@ -55,6 +56,18 @@ type CliRelayBatch = {
   done: PromiseWithResolvers<void>;
 };
 type CliRelay = { generation: number; pending?: CliRelayBatch };
+
+/**
+ * A released frame could not be written to a viewer socket. The fence already
+ * decided the batch, so the failure is a delivery failure and not a database
+ * failure; the drain reports the two apart.
+ */
+class RelayFrameDeliveryError extends Error {
+  constructor(readonly delivery: unknown) {
+    super('Relay frame delivery failed');
+    this.name = 'RelayFrameDeliveryError';
+  }
+}
 
 type HeartbeatSession = {
   id: string;
@@ -496,6 +509,8 @@ const READY_PUSH_KEY_PREFIX = 'readyPush:';
 const RENAME_KEY_PREFIX = 'rename:';
 const PENDING_COMMAND_KEY_PREFIX = 'pendingCommand/';
 const ATTENTION_RESET_KEY_PREFIX = 'attentionReset:';
+/** One Durable Object storage `get` call reads at most 128 keys. */
+const RENAME_READ_KEYS_PER_CALL = 128;
 const SESSION_READY_PUSH_DELAY_MS = 5_000;
 /** Backoff between ready-push claim retries so the 3-attempt bound spans real time. */
 const READY_PUSH_RETRY_BACKOFF_MS = 5_000;
@@ -1142,16 +1157,17 @@ export class UserConnectionDO extends DurableObject<Env> {
       return rest;
     });
     const { connectionId } = attachment;
-    const previousStatuses = new Map(
-      this.aggregateSessions().map(session => [session.id, session.status])
-    );
+    // Only this connection's rows can change in its own heartbeat, so the status
+    // diff compares two in-memory row lists instead of rebuilding the whole
+    // object's aggregate twice (see `effectiveRootStatuses`).
+    const previousStatuses = new Map(this.effectiveRootStatuses());
+    const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const now = Date.now();
     this.lastHeartbeatAt.set(connectionId, now);
     this.connectionProtocolVersion.set(connectionId, protocolVersion);
     this.connectionCapabilities.set(connectionId, capabilities);
     this.scheduleNextAlarm(now);
 
-    const previousSessions = this.connectionSessions.get(connectionId) ?? [];
     const currentIds = new Set(sessions.map(s => s.id));
     // Release every owned session the CLI no longer advertises. Rows cut by the
     // retained-row bound are still advertised, so they keep their owner: a
@@ -1236,19 +1252,20 @@ export class UserConnectionDO extends DurableObject<Env> {
       const changedSessionIds = new Set<string>();
       // `needsApproval` gates the Approve control on the locked surfaces, so a
       // move into or out of `permission` is delivered on the shorter approval
-      // interval. Only the sessions that moved are named: this batch aggregates
-      // every connection, so it can span the personal scope and several orgs,
-      // and the shorter interval belongs only to the scope with the move.
+      // interval. Only the sessions that moved are named: the refresh can span
+      // the personal scope and several orgs, and the shorter interval belongs
+      // only to the scope with the move.
       const approvalChangedSessionIds = new Set<string>();
-      for (const session of this.aggregateSessions()) {
-        const previous = previousStatuses.get(session.id);
-        if (previous !== session.status) {
-          changedSessionIds.add(session.id);
-          if (previous === 'permission' || session.status === 'permission') {
-            approvalChangedSessionIds.add(session.id);
+      const currentStatuses = this.effectiveRootStatuses();
+      for (const [sessionId, status] of currentStatuses) {
+        const previous = previousStatuses.get(sessionId);
+        if (previous !== status) {
+          changedSessionIds.add(sessionId);
+          if (previous === 'permission' || status === 'permission') {
+            approvalChangedSessionIds.add(sessionId);
           }
         }
-        previousStatuses.delete(session.id);
+        previousStatuses.delete(sessionId);
       }
       for (const [sessionId, previous] of previousStatuses) {
         changedSessionIds.add(sessionId);
@@ -1453,20 +1470,20 @@ export class UserConnectionDO extends DurableObject<Env> {
     return undefined;
   }
 
+  /**
+   * Re-emit the stored renames whose heartbeat title still differs. Reads the
+   * advertised sessions' keys in bounded batches, so the work follows this
+   * connection's rows and unrelated rename entries stay off the heap.
+   */
   private async catchUpPendingRenames(ws: WebSocket, sessions: HeartbeatSession[]): Promise<void> {
+    if (sessions.length === 0) return;
+    const pending = await this.readPendingRenameEntries(sessions);
+    if (pending.size === 0) return;
+
     const now = Date.now();
     for (const session of sessions) {
       const key = `${RENAME_KEY_PREFIX}${session.id}`;
-      let entry: RenameEntry | undefined;
-      try {
-        entry = await this.ctx.storage.get<RenameEntry>(key);
-      } catch (error: unknown) {
-        console.error('Failed to read rename catch-up entry', {
-          sessionId: session.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        continue;
-      }
+      const entry = pending.get(key);
       if (!entry) continue;
 
       // Prune entries past TTL so finished/ignored renames do not re-emit forever.
@@ -1500,6 +1517,30 @@ export class UserConnectionDO extends DurableObject<Env> {
       // its TTL instead of replayed: a current row cannot establish the tenant it was queued for.
       continue;
     }
+  }
+
+  /**
+   * Read the rename keys this heartbeat can act on, in batches of
+   * `RENAME_READ_KEYS_PER_CALL`, the limit one storage `get` accepts. Only the
+   * advertised sessions are read, so unrelated entries never reach the heap. A
+   * failed batch keeps the entries read from the other batches.
+   */
+  private async readPendingRenameEntries(
+    sessions: readonly HeartbeatSession[]
+  ): Promise<Map<string, RenameEntry>> {
+    const keys = sessions.map(session => `${RENAME_KEY_PREFIX}${session.id}`);
+    const entries = new Map<string, RenameEntry>();
+    for (let start = 0; start < keys.length; start += RENAME_READ_KEYS_PER_CALL) {
+      const batch = keys.slice(start, start + RENAME_READ_KEYS_PER_CALL);
+      try {
+        const read = await this.ctx.storage.get<RenameEntry>(batch);
+        for (const [key, entry] of read) entries.set(key, entry);
+      } catch (error: unknown) {
+        // One stable event so the failure is countable; the other batches still replay.
+        console.error({ event: 'rename_catch_up_read_failed', errorClass: errorClass(error) });
+      }
+    }
+    return entries;
   }
 
   private queueCliEvent(
@@ -1591,21 +1632,28 @@ export class UserConnectionDO extends DurableObject<Env> {
             Array.from(ids),
             retired => {
               if (relay.generation !== generation) return;
-              for (const { frame, sender, serialized } of prepared) {
-                if (
-                  !retired.has(frame.sessionId) &&
-                  (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
-                  this.isCurrentCliSender(sender, frame)
-                ) {
-                  this.handleCliEvent(frame, serialized);
+              try {
+                for (const { frame, sender, serialized } of prepared) {
+                  if (
+                    !retired.has(frame.sessionId) &&
+                    (!frame.parentSessionId || !retired.has(frame.parentSessionId)) &&
+                    this.isCurrentCliSender(sender, frame)
+                  ) {
+                    this.handleCliEvent(frame, serialized);
+                  }
                 }
+              } catch (error) {
+                throw new RelayFrameDeliveryError(error);
               }
             }
           );
         } catch (error) {
-          console.error('Unable to relay live events; viewers must resync', {
-            errorClass: errorClass(error),
-          });
+          console.error(
+            'Unable to relay live events; viewers must resync',
+            error instanceof RelayFrameDeliveryError
+              ? { operation: 'relay_frame_delivery', errorClass: errorClass(error.delivery) }
+              : dbFailureFields('relay_retirement_fence', error)
+          );
           if (relay.generation === generation) this.resyncCliViewers();
         } finally {
           batch.done.resolve();
@@ -4585,6 +4633,34 @@ export class UserConnectionDO extends DurableObject<Env> {
     if (nextAlarmAt !== undefined) {
       await this.ctx.storage.setAlarm(nextAlarmAt);
     }
+  }
+
+  /**
+   * Every root row the aggregate emits, as `[session id, effective status]`:
+   * the row's own status, or the needs-input status one of its child rows
+   * hoists onto it. One entry per advertised session row, not one per session
+   * id: a CLI can advertise the same session more than once, and the diff must
+   * see each row the way the aggregate emits it.
+   *
+   * A heartbeat needs this list before and after it applies its rows, and only
+   * its own rows can change in between. The list walks the in-memory session
+   * lists only, so the diff does not pay `aggregateSessions`'s cost twice: no
+   * socket scan, no attachment clone and no row copy.
+   */
+  private effectiveRootStatuses(): Array<[string, string]> {
+    const hoisted = new Map<string, string>();
+    for (const sessions of this.connectionSessions.values()) {
+      for (const [root, status] of hoistedChildAttention(sessions)) hoisted.set(root, status);
+    }
+    const statuses: Array<[string, string]> = [];
+    for (const [connectionId, sessions] of this.connectionSessions) {
+      for (const session of sessions) {
+        if (session.parentSessionId) continue;
+        if (this.sessionOwners.get(session.id) !== connectionId) continue;
+        statuses.push([session.id, hoisted.get(session.id) ?? session.status]);
+      }
+    }
+    return statuses;
   }
 
   private aggregateSessions(): Array<

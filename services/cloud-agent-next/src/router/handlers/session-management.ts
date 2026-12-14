@@ -542,7 +542,7 @@ export function createSessionManagementHandlers() {
             return { ...result, metadata: result.metadata };
           });
           const [
-            { metadata: sessionMetadata, snapshot, currentMessage },
+            { metadata: sessionMetadata, snapshot, currentMessage, hostedStorageLimit },
             auxiliaryMetadata,
             worktreeOwnership,
           ] = await Promise.all([
@@ -713,6 +713,9 @@ export function createSessionManagementHandlers() {
             // A session without a found snapshot falls back to having been
             // prepared at least once.
             routeReady: routeReady ?? Boolean(sessionMetadata.lifecycle.preparedAt),
+
+            // Session Sync refused this chat's hosted creation, so its history is not saved.
+            ...(hostedStorageLimit ? { hostedStorageLimit: true } : {}),
 
             // callbackTarget is intentionally NOT returned: it may carry
             // service-to-service auth headers and is reachable by the

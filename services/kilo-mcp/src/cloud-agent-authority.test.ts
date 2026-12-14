@@ -975,6 +975,16 @@ describe('Cloud Agent MCP authority', () => {
       const handler = createMcpHandler({
         catalog,
         webBaseUrl: 'https://fixture.invalid',
+        fetchImpl: vi.fn<typeof fetch>().mockImplementation(async input => {
+          const url = new URL(input instanceof Request ? input.url : input.toString());
+          return Response.json({
+            result: {
+              data: url.pathname.endsWith('/workspaceFolders.grantStatus')
+                ? { allowed: true }
+                : { allowed: false },
+            },
+          });
+        }),
       });
       const response = await handler(
         new Request('https://fixture.invalid/mcp', {

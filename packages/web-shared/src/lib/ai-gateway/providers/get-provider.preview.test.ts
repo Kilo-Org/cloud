@@ -11,6 +11,7 @@ import {
   expectProviderResult,
   firstRoute,
 } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { ProviderRoutingDecision } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import {
   findDirectByokCatalogModels,
@@ -376,6 +377,24 @@ beforeEach(() => {
 });
 
 describe('previewByokRouting', () => {
+  test('shows ChatGPT as skipped for Chat Completions while accounting for the fallback setting', async () => {
+    const user = await insertTestUser();
+    const preview = await previewByokRouting({
+      kiloCreditsFallback: false,
+      fromDb: db,
+      owner: { type: 'user', id: user.id },
+      requestedModel: 'openai/gpt-5-nano',
+      apiKind: 'chat_completions',
+    });
+    expect(preview).toMatchObject({
+      kind: 'routes',
+      steps: [
+        { route: 'chatgpt', outcome: 'skipped' },
+        { route: 'kilo', byokFallback: 'refused' },
+      ],
+    });
+  });
+
   test.each(KEY_SETS.map((keys, index) => [index, keys] as const))(
     'uses the route getProvider takes for key set %i',
     async (index, keys) => {
@@ -1037,6 +1056,35 @@ describe('getProvider with an organization provider allow-list', () => {
     await expect(routeForOrganizationKeys(['moonshotai'], new Set())).resolves.toEqual({
       route: 'kilo',
       gateway: 'openrouter',
+    });
+  });
+
+  test('previewByokRouting degrades kilo gateway to openrouter when routing config is cold-unavailable', async () => {
+    const user = await insertTestUser();
+    jest.mocked(findDirectByokCatalogModels).mockResolvedValue([]);
+    jest
+      .mocked(shouldRouteToVercel)
+      .mockRejectedValueOnce(new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]'));
+
+    const preview = await previewByokRouting({
+      fromDb: db,
+      owner: { type: 'user', id: user.id },
+      requestedModel: MODEL,
+      apiKind: 'chat_completions',
+      kiloCreditsFallback: true,
+    });
+
+    expect(preview).toEqual({
+      kind: 'routes',
+      steps: [
+        {
+          route: 'kilo',
+          outcome: 'used',
+          byokFallback: 'none',
+          servesApiKind: true,
+          gateway: 'openrouter',
+        },
+      ],
     });
   });
 });

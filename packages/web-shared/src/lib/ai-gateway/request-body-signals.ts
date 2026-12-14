@@ -1,14 +1,6 @@
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import type { PromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-
-export function extractFimPromptInfo(body: { prompt: string; suffix?: string | null }): PromptInfo {
-  return {
-    system_prompt_length: (body.suffix || '').length + body.prompt.length,
-    system_prompt_kind: null,
-  };
-}
 
 /** An input item with a role, as both the chat and the responses APIs use. */
 function isRoleMessage(value: unknown): value is { role?: unknown; content?: unknown } {
@@ -181,8 +173,4 @@ export function extractReasoningSetting(body: unknown): string | null {
   const bucket = reasoningBudgetBucket(reasoning?.max_tokens);
   if (bucket) labels.push(`reasoning:budget:${bucket}`);
   return labels.length > 0 ? labels.join('+') : null;
-}
-
-export function extractEmbeddingPromptInfo(): PromptInfo {
-  return { system_prompt_length: 0, system_prompt_kind: null };
 }

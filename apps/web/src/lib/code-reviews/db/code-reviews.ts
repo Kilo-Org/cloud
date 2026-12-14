@@ -2674,17 +2674,25 @@ function mapCancelledReviewRow(row: CancelledReviewDatabaseRow): CancelledReview
  * caller and is explicit here: a new push or a duplicate continuation is
  * `superseded` and keeps any dispatch reservation, while an integration
  * disconnect is `user_cancelled` and clears the dangling reservation.
+ *
+ * `outerPredicate` repeats caller guards on the outer UPDATE. The `targets` CTE
+ * reads one snapshot, and under READ COMMITTED a concurrent write can commit
+ * before the outer UPDATE rechecks the row; repeating the guards makes the
+ * cancellation a compare-and-set on the row the caller observed. Attempts are
+ * cancelled from the rows the outer UPDATE actually claimed.
  */
 async function cancelCodeReviewsWithDatabase(
   database: CodeReviewDatabase,
   {
     targetPredicate,
+    outerPredicate,
     terminalReason,
     errorMessage,
     clearDispatchReservation,
   }: {
     targetPredicate: SQL;
-    terminalReason: 'superseded' | 'user_cancelled';
+    outerPredicate?: SQL;
+    terminalReason: 'superseded' | 'user_cancelled' | 'pull_request_closed';
     errorMessage: string;
     clearDispatchReservation: boolean;
   }
@@ -2714,6 +2722,31 @@ async function cancelCodeReviewsWithDatabase(
       FROM ${cloud_agent_code_reviews}
       WHERE ${targetPredicate}
         AND ${cloud_agent_code_reviews.status} IN (${nonTerminalCodeReviewStatusListSql()})
+    ), cancelled_review AS (
+      UPDATE ${cloud_agent_code_reviews} AS reviews
+      SET
+        status = 'cancelled',
+        terminal_reason = ${terminalReason},
+        error_message = ${errorMessage},
+        ${clearDispatchReservation ? sql`dispatch_reservation_id = NULL,` : sql``}
+        completed_at = now(),
+        updated_at = now()
+      FROM targets
+      WHERE reviews.id = targets.id
+        ${outerPredicate ? sql`AND ${outerPredicate}` : sql``}
+      RETURNING
+        reviews.id,
+        targets.prev_status,
+        targets.session_id,
+        targets.latest_active_attempt_id,
+        targets.check_run_id,
+        targets.head_sha,
+        targets.head_ref,
+        targets.pr_number,
+        targets.platform,
+        targets.platform_project_id,
+        targets.platform_integration_id,
+        targets.trigger_source
     ), cancelled_attempts AS (
       UPDATE ${cloud_agent_code_review_attempts} AS attempts
       SET
@@ -2722,33 +2755,11 @@ async function cancelCodeReviewsWithDatabase(
         error_message = ${errorMessage},
         completed_at = now(),
         updated_at = now()
-      FROM targets
-      WHERE attempts.code_review_id = targets.id
+      FROM cancelled_review
+      WHERE attempts.code_review_id = cancelled_review.id
         AND attempts.status IN (${nonTerminalCodeReviewStatusListSql()})
     )
-    UPDATE ${cloud_agent_code_reviews} AS reviews
-    SET
-      status = 'cancelled',
-      terminal_reason = ${terminalReason},
-      error_message = ${errorMessage},
-      ${clearDispatchReservation ? sql`dispatch_reservation_id = NULL,` : sql``}
-      completed_at = now(),
-      updated_at = now()
-    FROM targets
-    WHERE reviews.id = targets.id
-    RETURNING
-      reviews.id,
-      targets.prev_status,
-      targets.session_id,
-      targets.latest_active_attempt_id,
-      targets.check_run_id,
-      targets.head_sha,
-      targets.head_ref,
-      targets.pr_number,
-      targets.platform,
-      targets.platform_project_id,
-      targets.platform_integration_id,
-      targets.trigger_source
+    SELECT * FROM cancelled_review
   `);
 
   return result.rows.map(mapCancelledReviewRow);
@@ -2863,7 +2874,7 @@ async function cancelActiveCodeReviewsForIntegrationWithDatabase(
  */
 export async function settleCancelledReviews(
   cancelled: CancelledReviewRow[],
-  terminalReason: 'superseded' | 'user_cancelled'
+  terminalReason: 'superseded' | 'user_cancelled' | 'pull_request_closed'
 ): Promise<void> {
   for (const row of cancelled) {
     await settleCodeReviewLedgerRow({
@@ -2917,6 +2928,52 @@ export async function cancelActiveCodeReviewsById(
     captureException(error, {
       tags: { operation: 'cancelActiveCodeReviewsById' },
       extra: { reviewIds, errorMessage },
+    });
+    throw error;
+  }
+}
+
+/**
+ * Cancels one queued review that a dispatch reserved, only while the row still
+ * holds that reservation and the head commit the caller checked.
+ *
+ * A merge-head webhook can move a queued review to a new head while a provider
+ * read of the old head is in flight. The moved row is the review that covers the
+ * current head, so a cancellation keyed on the row alone would cancel valid
+ * work. The reservation and head guards make this a compare-and-set on the row
+ * the caller observed; no match means the row changed and the caller decides
+ * what happens to its claim.
+ */
+export async function cancelReservedQueuedReview(params: {
+  reviewId: string;
+  dispatchReservationId: string;
+  headSha: string;
+  errorMessage: string;
+  terminalReason: 'superseded' | 'pull_request_closed';
+}): Promise<CancelledReviewRow | null> {
+  try {
+    const cancelled = await cancelCodeReviewsWithDatabase(db, {
+      targetPredicate: sql`${and(
+        eq(cloud_agent_code_reviews.id, params.reviewId),
+        eq(cloud_agent_code_reviews.status, 'queued'),
+        eq(cloud_agent_code_reviews.dispatch_reservation_id, params.dispatchReservationId),
+        eq(cloud_agent_code_reviews.head_sha, params.headSha)
+      )}`,
+      // The outer UPDATE re-checks the same guards on the current row version,
+      // so a head repoint that commits after the snapshot cannot be cancelled.
+      outerPredicate: sql`reviews.status = 'queued'
+        AND reviews.dispatch_reservation_id = ${params.dispatchReservationId}
+        AND reviews.head_sha = ${params.headSha}`,
+      terminalReason: params.terminalReason,
+      errorMessage: params.errorMessage,
+      clearDispatchReservation: false,
+    });
+    await settleCancelledReviews(cancelled, params.terminalReason);
+    return cancelled[0] ?? null;
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'cancelReservedQueuedReview' },
+      extra: { reviewId: params.reviewId },
     });
     throw error;
   }

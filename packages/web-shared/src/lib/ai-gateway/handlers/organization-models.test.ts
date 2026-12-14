@@ -3,7 +3,6 @@ import { NextRequest, NextResponse } from 'next/server';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import { handleOrganizationCatalogRequest } from '@kilocode/web-shared/lib/organizations/organization-settings-route-handler';
 import { KILO_API_RUNTIME_ORGANIZATION_MODELS_SCOPE } from '@kilocode/uts-contracts';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { handleOrganizationModelsRequest } from './organization-models';
 
 jest.mock('@kilocode/web-shared/lib/organizations/organization-settings-route-handler', () => ({
@@ -289,16 +288,14 @@ describe('GET /api/organizations/[id]/models', () => {
     expect(mockedHandleTRPCRequest).not.toHaveBeenCalled();
   });
 
-  test('returns a retryable catalog error when the CI bot payer policy is unavailable', async () => {
+  test('returns a retryable catalog error when the CI bot catalog loader fails', async () => {
     admitCiBotAs('member');
-    loadAvailableModelsForOrganization.mockRejectedValueOnce(
-      new OrganizationFeaturesUnavailableError()
-    );
+    loadAvailableModelsForOrganization.mockRejectedValueOnce(new Error('catalog unavailable'));
     const response = await handleOrganizationModelsRequest(ciBotRequest(), {
       params: Promise.resolve({ id: KILO_ORG }),
     });
     expect(response.status).toBe(503);
-    await expect(response.json()).resolves.toMatchObject({ error_type: 'temporarily_unavailable' });
+    await expect(response.json()).resolves.toEqual({ error: 'CI bot catalog unavailable' });
   });
 
   test.each(['owner', 'admin', null])(

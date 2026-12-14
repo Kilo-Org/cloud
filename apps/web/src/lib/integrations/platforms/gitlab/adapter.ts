@@ -70,6 +70,17 @@ export const MAX_GITLAB_LISTING_BYTES = 16 * 1024 * 1024;
 export const GITLAB_LISTING_TIMEOUT_MS = 60_000;
 
 /**
+ * A listing that reached its total-duration deadline. It is a distinct class so
+ * a caller can answer a retry without matching on the message.
+ */
+export class GitLabListingTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabListingTimeoutError';
+  }
+}
+
+/**
  * One paginated read's budget: the response bytes it keeps across pages and the single
  * total-duration signal every page request of that read shares. A read that exceeds either
  * limit fails with an error naming the read.
@@ -85,7 +96,7 @@ class GitLabListingBudget {
     this.context = context;
     this.timer = setTimeout(() => {
       this.controller.abort(
-        new Error(
+        new GitLabListingTimeoutError(
           `GitLab pagination limit exceeded: ${context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
         )
       );
@@ -402,7 +413,9 @@ export function fetchGitLabBoundToAddress(
 
   req.on('error', fail);
   req.setTimeout(GITLAB_REQUEST_TIMEOUT_MS, () => {
-    req.destroy(new Error('GitLab request timed out'));
+    const timeout = new Error('GitLab request timed out');
+    timeout.name = 'TimeoutError';
+    req.destroy(timeout);
   });
 
   if (signal.aborted) {
@@ -624,6 +637,32 @@ export async function fetchGitLabUser(
   return readGitLabObject<GitLabUser>(response, 'user fetch');
 }
 
+/**
+ * An HTTP refusal from the GitLab projects API. The status is the only provider
+ * detail a caller can act on; the response body is never included, so a message
+ * built from this error cannot leak a token or a project path.
+ */
+export class GitLabProjectsFetchError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GitLabProjectsFetchError';
+  }
+}
+
+/**
+ * The GitLab projects API answered without a project list. The response body is
+ * never included, so a message built from this error cannot leak project data.
+ */
+export class GitLabProjectsResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabProjectsResponseError';
+  }
+}
+
 export async function fetchGitLabProjects(
   accessToken: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
@@ -654,10 +693,18 @@ export async function fetchGitLabProjects(
         logExceptInTest('GitLab projects fetch failed:', {
           status: response.status,
         });
-        throw new Error(`GitLab projects fetch failed: ${response.status}`);
+        throw new GitLabProjectsFetchError(
+          response.status,
+          `GitLab projects fetch failed: ${response.status}`
+        );
       }
 
-      const data = await readGitLabList<GitLabProject>(response, 'projects fetch');
+      let data: GitLabProject[];
+      try {
+        data = await readGitLabList<GitLabProject>(response, 'projects fetch');
+      } catch {
+        throw new GitLabProjectsResponseError('GitLab projects fetch returned an invalid response');
+      }
 
       projects.push(
         ...data.filter(isActiveGitLabProject).map(project => ({
@@ -2484,6 +2531,37 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
 }
 
 /**
+ * The `message` field of a GitLab error body, or null when the body carries no
+ * readable message. A body that cannot be read must not change how the refusal
+ * is reported.
+ */
+async function readGitLabErrorResponseMessage(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json();
+    if (!isJsonObject(body)) return null;
+    const { message } = body;
+    return typeof message === 'string' && message.length > 0 ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GitLab refuses project access token creation with HTTP 400 and this message.
+ * It covers every refusal the ability check makes: a role below Maintainer, a
+ * group plan without project access tokens, and a top-level group that disables
+ * token creation. The status alone cannot tell these from a validation failure.
+ */
+const GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE =
+  'User does not have permission to create project access token';
+
+function isProjectAccessTokenPermissionRefusal(message: string): boolean {
+  return message
+    .toLowerCase()
+    .includes(GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE.toLowerCase());
+}
+
+/**
  * Creates a Project Access Token for a GitLab project
  *
  * Project Access Tokens allow bot-like access to a project without using a user's credentials.
@@ -2491,7 +2569,8 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
  *
  * Requirements:
  * - User must have Maintainer+ role on the project
- * - GitLab Free tier or higher (available on all tiers)
+ * - A project in a personal namespace, or a group project whose plan and group settings
+ *   allow project access tokens (GitLab.com requires a paid tier for group projects)
  * - Token expires in max 1 year
  *
  * @param accessToken - OAuth access token (requires Maintainer+ role)
@@ -2502,7 +2581,8 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
  * @param accessLevel - Access level for the token (default: DEVELOPER = 30)
  * @param instanceUrl - GitLab instance URL (defaults to gitlab.com)
  * @throws {GitLabAuthenticationError} When GitLab rejects the credential (HTTP 401)
- * @throws {GitLabProjectAccessTokenPermissionError} When user doesn't have Maintainer+ role (HTTP 403)
+ * @throws {GitLabProjectAccessTokenPermissionError} When GitLab refuses the token
+ *   creation (HTTP 400 or 403)
  *
  * @see https://docs.gitlab.com/ee/api/project_access_tokens.html#create-a-project-access-token
  */
@@ -2538,9 +2618,25 @@ export async function createProjectAccessToken(
   );
 
   if (!response.ok) {
+    // A 400 can carry a permanent permission refusal, so read its message instead of
+    // reporting every 400 as an unexpected failure the caller may retry.
+    const gitlabMessage =
+      response.status === 400 ? await readGitLabErrorResponseMessage(response) : null;
+    const permissionRefusal =
+      gitlabMessage !== null && isProjectAccessTokenPermissionRefusal(gitlabMessage);
+
     logExceptInTest('[createProjectAccessToken] Failed:', {
       status: response.status,
       projectId,
+      // A self-managed instance or its proxy can put anything in the body, so a 400 logs
+      // the known permission message as a fixed value or a safe category, never raw text.
+      ...(response.status === 400
+        ? {
+            gitlabMessage: permissionRefusal
+              ? GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE
+              : 'unrecognized',
+          }
+        : {}),
     });
 
     if (response.status === 401) {
@@ -2563,6 +2659,14 @@ export async function createProjectAccessToken(
     if (response.status === 404) {
       throw new Error(
         `Project ${projectId} not found or Project Access Tokens are disabled for this project.`
+      );
+    }
+
+    if (permissionRefusal) {
+      throw new GitLabProjectAccessTokenPermissionError(
+        projectId,
+        response.status,
+        `Insufficient permissions to create Project Access Token for project ${projectId}. Check that the group plan and settings allow project access tokens.`
       );
     }
 

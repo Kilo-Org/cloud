@@ -1,4 +1,4 @@
-import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
+import type { BundleResult } from '@kilocode/sts-contracts';
 import { runInDurableObject } from 'cloudflare:test';
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { clearDenialBuffers } from '../../src/audit/denials';
@@ -73,8 +73,8 @@ describe('SecretsBroker', () => {
       const real = getByName(name);
       const wrapper = {
         id: real.id,
-        getBundle: async (workload: string, environment: string, request: BundleRequest) => {
-          const result = await real.getBundle(workload, environment, request);
+        getBundle: async (...args: Parameters<typeof real.getBundle>) => {
+          const result = await real.getBundle(...args);
           const dispose = vi.fn(result[Symbol.dispose].bind(result));
           Object.defineProperty(result, Symbol.dispose, { value: dispose, enumerable: false });
           disposals.push(dispose);

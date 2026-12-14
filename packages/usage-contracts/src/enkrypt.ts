@@ -32,19 +32,6 @@ const ENKRYPT_DETECTOR_IDS = [
 ] as const;
 
 /**
- * Selects an explicit allow-list of the package's `GatewayApiKindSchema` members: Enkrypt
- * only scans LLM text calls, so the write accepts only these kinds and every new kind stays
- * rejected by default. The shared enum type-checks this allow-list, so a rename or removal
- * of a listed kind fails here instead of silently changing the accepted set.
- */
-const EnkryptApiKindSchema = GatewayApiKindSchema.extract([
-  'chat_completions',
-  'messages',
-  'responses',
-  'generate_content',
-]);
-
-/**
  * Wire contract for the Enkrypt usage record endpoint:
  *
  * `id` and `occurredAt` are fixed once per Enkrypt call and are the writer's idempotency key,
@@ -71,7 +58,7 @@ export const EnkryptUsageWriteSchema = z.strictObject({
    */
   benchmarkCase: z.boolean().optional(),
   /** OBSOLETE: not stored. Accepted so writes from a gateway deployed before its removal stay valid. */
-  apiKind: EnkryptApiKindSchema.optional(),
+  apiKind: GatewayApiKindSchema.optional(),
   decision: z.enum(['allowed', 'blocked', 'error']),
   creditsCost: z.number().nonnegative().max(MAX_ENKRYPT_CREDITS_PER_CALL).nullable(),
   addedLatencyMs: z.number().int().nonnegative().nullable(),

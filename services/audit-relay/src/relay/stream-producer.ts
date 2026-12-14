@@ -18,8 +18,10 @@ import {
  * environment before any stream sees it:
  *
  * * `kilo-audit-uts[-local]`: only `uts:<environment>:<0-7>`, one of the 8 UTS audit
- *   shards, with every event `source` equal to `kilo:uts:<environment>`;
- * * `kilo-audit[-local]`: only `sts:<environment>:<rest>` with `kilo:sts:<environment>`;
+ *   shards, with every event `source` equal to `kilo:uts:<environment>` and every `type` under
+ *   `ai.kilo.uts.`;
+ * * `kilo-audit[-local]`: only `sts:<environment>:<rest>` with `kilo:sts:<environment>` and
+ *   `ai.kilo.sts.` types;
  * * Credential issuance has a separate queue, DLQ and exact stream for each enrolled producer.
  *
  * A dead-letter queue (`<queue>-dlq`) names the same producer as its queue.
@@ -187,13 +189,16 @@ export function streamRefusal(
     return 'stream_not_allowed';
   }
   const source = `kilo:${producer.kind}:${producer.environment}`;
+  // STS and UTS emit only their own `ai.kilo.<kind>.` types, so neither can publish another
+  // producer's event (an STS denial, an Infisical audit row) under its own source.
+  const ownType = `ai.kilo.${producer.kind}.`;
   if (
     !batch.events.every(
       event =>
         event.source === source &&
-        event.type !== CREDENTIAL_ISSUANCE_TYPE &&
-        (producer.kind === 'internal-read-proxy' ||
-          !event.type.startsWith(INTERNAL_READ_PROXY_TYPE_PREFIX))
+        (producer.kind === 'internal-read-proxy'
+          ? event.type !== CREDENTIAL_ISSUANCE_TYPE
+          : event.type.startsWith(ownType))
     )
   ) {
     return 'source_mismatch';

@@ -3,7 +3,6 @@ import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 import { promptText } from '../src/decider-prompt';
 import type { ProbeTranscript } from '../src/datasets/probe-transcripts';
@@ -130,7 +129,7 @@ type VariantChoice = { variant: string | null; effort: string | null; rank: numb
 
 // The variant the capture drives: "high" when the model has it, else its highest effort.
 function variantChoice(model: CatalogModel): VariantChoice {
-  const variants = getModelVariants(model.opencode) ?? {};
+  const variants = model.opencode?.variants ?? {};
   const rated = Object.entries(variants).flatMap(([variant, value]) => {
     const effort = value.reasoning?.effort;
     if (!effort) return [];

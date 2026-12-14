@@ -166,6 +166,13 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
   ['organizations.usageStats'],
+  ['usageAnalytics.getCoverage'],
+  ['usageAnalytics.getSummary', 'billing'],
+  ['usageAnalytics.getTimeseries', 'billing'],
+  ['usageAnalytics.getBreakdown', 'billing'],
+  ['usageAnalytics.getTable', 'billing'],
+  ['usageAnalytics.getBenchmarkCharges', 'billing'],
+  ['usageAnalytics.resolveOrgUsers', 'billing'],
   ['organizations.creditTransactions'],
   ['organizations.creditTransactionsPage'],
   ['organizations.getCreditBlocks'],
@@ -224,7 +231,10 @@ const REST_READS: readonly ReadEntry[] = [
   ['/api/organizations/[id]/browser-policy'],
 ];
 
-const SERVER_COMPONENT_READS: readonly ReadEntry[] = [['/organizations/[id]']];
+const SERVER_COMPONENT_READS: readonly ReadEntry[] = [
+  ['/organizations/[id]'],
+  ['/organizations/[id]/usage-details'],
+];
 
 const ORGANIZATION_WRITES: readonly WriteEntry[] = [
   ['organizations.settings.updateAllowLists', 'manage'],
@@ -356,9 +366,17 @@ export function supportEntrySatisfiesRoles(
 
 /**
  * Support access is binary. Only the exact string `true` enables enforcement;
- * unset, `false`, or any other value is OFF.
+ * unset, `false`, or any other value is OFF — except in a confirmed Vercel
+ * production deployment, where enforcement is pinned on so a missing or
+ * misspelled value cannot restore unconditional platform-admin owner access,
+ * mirroring `isAdminStepUpEnabled`. This module stays dependency-free, so it
+ * reads the deployment identity from the environment directly instead of
+ * importing `isConfirmedProductionRuntime` from the server-only config.
  */
 export function isSupportAccessEnabled(): boolean {
+  if (process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production') {
+    return true;
+  }
   return process.env.SUPPORT_ACCESS_ENABLED === 'true';
 }
 
@@ -386,6 +404,18 @@ export type SupportStepUpPort = {
     actionClass: SupportActionClass;
     /** The organization the action acts on. A write proof is bound to it. */
     organizationId: string;
+    /**
+     * What a `support_approval` proof is bound to beside the organization: the grant it
+     * approves and the window it issues, so a proof confirmed for one grant or duration
+     * covers no other. Required for `support_approval`.
+     */
+    approval?: { grantId: string; durationSeconds: number };
+    /**
+     * The effective duration an emergency issue will write, after the default
+     * and cap. When present the proof binds it, so a proof confirmed for one
+     * duration issues no other.
+     */
+    durationSeconds?: number;
     credential?: SupportStepUpCredential;
     webSessionId?: string | null;
     utsPasskeyVerifiedAt?: Date | null;

@@ -1,3 +1,4 @@
+import { UTS_EMAIL_LINK_PATH } from '@kilocode/uts-contracts';
 import { type EmailBlock, emailHtml } from '../../notices/email-layout';
 import type { ChannelOutcome, EmailMessage, EmailTransport } from '../../notices/transports';
 import { mailgunEmail } from '../../notices/transports';
@@ -7,6 +8,7 @@ import {
   type SignInConfig,
   recipientAllowed,
 } from '../providers/config';
+import type { ProviderSignInAccess, StartEmailInput, StartEmailResult } from '../providers/store';
 import type { MailResult, SignInEmail, SignInMailer } from './mailer';
 import { type TurnstileCheck, turnstileCheck } from './turnstile';
 
@@ -39,6 +41,37 @@ export type EmailSignIn =
   | { status: 'misconfigured'; missing: readonly string[] }
   | { status: 'unavailable' }
   | { status: 'on'; hashKey: Uint8Array; delivery: EmailDelivery };
+
+export async function sendSignInEmail(
+  access: ProviderSignInAccess,
+  mailer: SignInMailer,
+  stored: Extract<StartEmailResult, { outcome: 'stored' }>,
+  input: Pick<StartEmailInput, 'email' | 'emailHash' | 'sendLimitHash'> & {
+    issuer: string;
+    linkToken: string;
+    code: string;
+  }
+): Promise<MailResult> {
+  const sent = await mailer({
+    to: input.email,
+    link: `${input.issuer}${UTS_EMAIL_LINK_PATH}#t=${input.linkToken}`,
+    code: stored.withCode ? input.code : null,
+    expiresAt: stored.expiresAt,
+  });
+  // Only a delivered start supersedes the code already in the inbox. If settlement fails,
+  // both codes remain valid; do not fail a send the user already received.
+  await access(store =>
+    store.settleEmailStart({
+      emailHash: input.emailHash,
+      sendLimitHash: input.sendLimitHash,
+      id: stored.id,
+      delivered: sent === 'sent',
+    })
+  ).catch((error: unknown) =>
+    console.error(JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) }))
+  );
+  return sent;
+}
 
 /** The platform `fetch`, called through a closure as the runtime expects. */
 export const platformFetch: typeof fetch = (input, init) => fetch(input, init);

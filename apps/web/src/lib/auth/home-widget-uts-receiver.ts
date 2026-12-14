@@ -5,11 +5,19 @@ import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
   UtsAccessTokenClaimsSchema,
-  amrSatisfiesSso,
 } from '@kilocode/uts-contracts';
+import {
+  admitsSsoPolicy,
+  interactiveSsoProof,
+} from '@kilocode/app-shared/organizations/sso-policy';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  resolveEffectiveOrganizationSsoPolicy,
+  resolveSsoAuthorityForDomain,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
+import { checkDomainSignInEligibility } from './email-signin-eligibility';
 import {
   kiloApiBearerFamily,
   prewarmsFeedToken,
@@ -87,26 +95,49 @@ export async function authenticateUtsHomeWidget(
 
   const { subject: userId, org: organizationId } = result.caller;
   const user = await db.query.kilocode_users.findFirst({
-    columns: { blocked_at: true, blocked_reason: true },
+    columns: { blocked_at: true, blocked_reason: true, google_user_email: true },
     where: eq(kilocode_users.id, userId),
   });
   if (!user || user.blocked_at || user.blocked_reason) {
     throw new TRPCError({ code: 'UNAUTHORIZED' });
   }
+  const proof = interactiveSsoProof({
+    amr: parsed.data.amr,
+    workosOrganizationId: parsed.data.sso_org,
+    tokenOrganizationId: organizationId ?? undefined,
+  });
   if (organizationId !== null) {
     // The grant carries the organization the member picked at sign-in. Read it through the same
     // effective-membership rule UTS uses to offer that organization, so a role inherited from a
     // live parent accepts exactly where the picker offered it, and a lost role still denies.
     const memberships = await loadEffectiveMembershipRows(userId, organizationId);
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
-    if (
-      sso.status === 'misconfigured' ||
-      (sso.status === 'required' && !amrSatisfiesSso(parsed.data.amr))
-    ) {
-      throw new TRPCError({ code: 'UNAUTHORIZED' });
+    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+    if (!admitsSsoPolicy(sso, proof)) throw new TRPCError({ code: 'UNAUTHORIZED' });
+  } else {
+    // A personal widget still answers to the account domain's sign-in policy:
+    // a domain that became SSO-required refuses a non-SSO personal token, and
+    // an SSO token that carries `sso_org` must name that domain's WorkOS organization.
+    const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
+      knownExistingUser: { google_user_email: user.google_user_email },
+    });
+    if (!eligibility.ok) {
+      if (eligibility.status === 503) {
+        throw new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+      }
+      const domain = getLowerDomainFromEmail(user.google_user_email);
+      const authority = domain ? await resolveSsoAuthorityForDomain(domain) : null;
+      const ssoProven =
+        eligibility.status === 403 &&
+        eligibility.errorCode === 'SSO_ERROR' &&
+        authority?.status === 'required' &&
+        authority.workosOrganizationId !== null &&
+        eligibility.ssoOrganizationId === authority.workosOrganizationId &&
+        admitsSsoPolicy(authority, proof);
+      if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }
+
   return {
     userId,
     organizationId,

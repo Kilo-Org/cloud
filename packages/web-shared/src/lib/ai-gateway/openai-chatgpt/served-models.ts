@@ -34,7 +34,7 @@ const REQUEST_TIMEOUT_MS = 2_000;
 
 // This unit hand-rolls the cache instead of using `createCachedFetch` on
 // purpose: that helper serves the last-known-good value after a failed
-// refresh, while this lookup must answer true on a failure and never serve an
+// refresh, while this lookup must report unknown on failure and never serve an
 // expired list. Only the failure-window length is shared: `FAILURE_BACKOFF_MS`
 // keeps the "a failure is remembered for a short window" contract with the
 // other cached fetchers.
@@ -130,12 +130,15 @@ async function fetchServedModelIds(): Promise<Set<string> | null> {
  * only request path.
  */
 export async function isOpenAiModelServed(modelId: string): Promise<boolean> {
-  if ((await readOpenAiChatGptPartnerKey()) === null) return true;
+  return (await lookupOpenAiModelSupport(modelId)) ?? true;
+}
+
+/** Null means the list is unavailable. A billing decision must distinguish that from a match. */
+export async function lookupOpenAiModelSupport(modelId: string): Promise<boolean | null> {
+  if ((await readOpenAiChatGptPartnerKey()) === null) return null;
 
   if (!cachedModelIds || Date.now() >= cacheExpiresAt) {
-    // A recent failure already answered "unknown": fail open without another
-    // request until its short TTL passes.
-    if (Date.now() < failureExpiresAt) return true;
+    if (Date.now() < failureExpiresAt) return null;
 
     inFlight ??= fetchServedModelIds()
       .then(ids => {
@@ -152,11 +155,10 @@ export async function isOpenAiModelServed(modelId: string): Promise<boolean> {
         inFlight = null;
       });
 
-    const ids = await inFlight;
-    if (!ids) return true;
+    return (await inFlight)?.has(modelId) ?? null;
   }
 
-  return cachedModelIds?.has(modelId) ?? true;
+  return cachedModelIds.has(modelId);
 }
 
 /** Drops the cached list. Tests call this between cases. */

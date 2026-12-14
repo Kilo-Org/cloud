@@ -3,6 +3,7 @@ import {
   UTS_EMAIL_CODE_PATH,
   UTS_EMAIL_LINK_PATH,
   UTS_EMAIL_START_PATH,
+  UTS_SIGNED_IN_PATH,
   UTS_SIGNIN_CHOICE_PARAM,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -45,6 +46,7 @@ import { requestNetwork } from '../network';
 import { isSameOriginPost } from '../requests';
 import { anonymousWriteRetryAfter } from '../limits';
 import { clientReturnOrigin } from '../form-action';
+import { cookies } from '../cookies';
 import {
   deviceFlowCookieCode,
   deviceFlowOf,
@@ -54,7 +56,8 @@ import {
 } from '../device/continuation';
 import { mailAddress, maskedAddress } from './address';
 import { emailHashes, newCode } from './codes';
-import type { RedeemedEmail, ResolvedEmailSignIn, SsoDispatch } from '../providers/store';
+import { sendSignInEmail } from './delivery';
+import type { RedeemedEmail, ResolvedEmailSignIn } from '../providers/store';
 import { TURNSTILE_RESPONSE_FIELD } from './turnstile';
 import { startSso } from '../sso/routes';
 
@@ -63,7 +66,7 @@ import { startSso } from '../sso/routes';
  * address, a six-digit code; both live 10 minutes.
  *
  * * `POST /signin/email/start` (the sign-in page's one address form) first counts one lookup in
- *   its own window and asks the identity store how the address's domain takes SSO
+ *   its own window and asks the authority port how the address's domain takes SSO
  *   (`ssoDispatchOf`) while SSO is on; a failed lookup answers 503 so the user can retry. A domain
  *   whose org requires SSO starts SSO at once; a domain whose org does not require it gets the
  *   email sign-in, and an `optional` org offers the choice between the two (`ssoChoicePage`,
@@ -82,8 +85,10 @@ import { startSso } from '../sso/routes';
  * * `POST /signin/email/code` checks the newest code sent to the address. The fifth wrong entry
  *   exhausts the code; the email's link still works, so wrong entries by someone else cannot lock
  *   the address's owner out (design 5.3). A client network (IPv4 /24, IPv6 /48) may enter 30
- *   wrong codes an hour over all addresses (`network_limited` past that), so one network cannot
- *   guess across many addresses.
+ *   wrong codes an hour over all addresses, a miss included (`network_limited` past that), so one
+ *   network cannot guess or probe across many addresses. Only the browser that started the email
+ *   (its binder cookie) follows the start's stored return path and learns the entries left; a
+ *   code typed anywhere else returns to the submitting form's own path.
  * * The emailed link is `GET /signin/email/link#t=<token>`. The token sits in the fragment, which
  *   the browser never sends, so no request URL, log or `Referer` holds it. The landing page reads
  *   nothing from the store; its script (src/signin/script.ts) drops the fragment from the address
@@ -106,10 +111,27 @@ import { startSso } from '../sso/routes';
 
 const CODE_FORMAT = /^\d{6}$/;
 
+const EMAIL_COOKIE_PREFIX = '__Host-uts_email_';
+
 /** The binder cookie of one sign-in email, named after its link hash, like a flow's. */
 function emailCookieName(linkHash: Uint8Array): string {
   const hex = [...linkHash.slice(0, 8)].map(byte => byte.toString(16).padStart(2, '0')).join('');
-  return `__Host-uts_email_${hex}`;
+  return `${EMAIL_COOKIE_PREFIX}${hex}`;
+}
+
+/** The most email binders a code entry hashes: one per start this browser made in 10 minutes. */
+const MAX_EMAIL_BINDERS = 10;
+
+/**
+ * The SHA-256 of each email binder cookie the request carries, newest last: the starts this
+ * browser made. A code entry follows a start's stored return path only with that start's binder.
+ */
+async function emailBinderHashes(request: Request): Promise<Uint8Array[]> {
+  const binders = [];
+  for (const [name, value] of cookies(request.headers.get('Cookie'))) {
+    if (name.startsWith(EMAIL_COOKIE_PREFIX) && isRandomCredential(value)) binders.push(value);
+  }
+  return await Promise.all(binders.slice(-MAX_EMAIL_BINDERS).map(binder => sha256(binder)));
 }
 
 const EMAIL_COOKIE_MAX_AGE_SECONDS = 600;
@@ -261,13 +283,14 @@ export async function handleEmailRequest(
     const sso = methods.settings.sso;
     // The email route (the check step and the recovery form) has decided already: no lookup.
     if (sso.status === 'on' && form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE) {
+      if (methods.ssoDispatchOf === undefined) return unavailablePage(true, returnTo);
       // The lookup tells how the domain takes SSO, so every lookup, hit or miss, counts in the
       // lookup window first: its own window, so the start it may lead to still has its own slot.
       const ssoRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'sso_domain_lookup');
       if (ssoRetryAfter !== null) return rateLimitedPage(ssoRetryAfter, returnTo);
-      let dispatch: SsoDispatch;
+      let dispatch;
       try {
-        dispatch = await methods.store(store => store.ssoDispatchOf(email.split('@')[1]));
+        dispatch = await methods.ssoDispatchOf(email.split('@')[1]);
       } catch (error) {
         return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }
@@ -313,7 +336,7 @@ export async function handleEmailRequest(
     const linkHash = await sha256(linkToken);
     const binder = randomCredential();
     const code = newCode();
-    const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
+    const { emailHash, codeHash, sendLimitHash } = await emailHashes(hashKey, email, code);
     let stored;
     // Only the device page's sign-in returns with the tab's code. The stored target keeps the
     // sign-in hint: a failure page's way back shows the hinted form again, and only a completed
@@ -328,6 +351,7 @@ export async function handleEmailRequest(
           environment,
           email,
           emailHash,
+          sendLimitHash,
           linkHash,
           codeHash,
           binderHash: await sha256(binder),
@@ -347,28 +371,14 @@ export async function handleEmailRequest(
       await logSignInOutcome(request, 'email', null, stored.outcome, methods.clientGeoHashKey);
       return refusalPage(stored.outcome, returnTo);
     }
-    const sent = await delivery.mailer({
-      to: email,
-      link: `${endpoints.issuer}${UTS_EMAIL_LINK_PATH}#t=${linkToken}`,
-      code: stored.withCode ? code : null,
-      expiresAt: stored.expiresAt,
+    const sent = await sendSignInEmail(methods.store, delivery.mailer, stored, {
+      issuer: endpoints.issuer,
+      email,
+      emailHash,
+      sendLimitHash,
+      linkToken,
+      code,
     });
-    // Only a delivered start supersedes the code already in the inbox; a failed send exhausts
-    // just this start. A settlement failure leaves both codes valid, which only widens, so it
-    // is logged and never fails a mail the user already holds.
-    await methods
-      .store(async store => {
-        await store.settleEmailStart?.({
-          emailHash,
-          id: stored.id,
-          delivered: sent === 'sent',
-        });
-      })
-      .catch((error: unknown) =>
-        console.error(
-          JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })
-        )
-      );
     if (sent !== 'sent') {
       console.error(JSON.stringify({ event: 'uts.signin.mail_failed', result: sent }));
       return upstreamFailurePage(sent === 'retryable', returnTo);
@@ -392,6 +402,11 @@ export async function handleEmailRequest(
   }
 
   if (pathname === UTS_EMAIL_CODE_PATH) {
+    // Every entry reaches the primary and can compare a guess: the entry window bounds it per
+    // writer, before the network's durable hourly cap the statement charges.
+    const entryRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_code_entry');
+    if (entryRetryAfter !== null)
+      return rateLimitedPage(entryRetryAfter, null, null, appSignInHref(environment));
     const sessionToken = randomCredential();
     const sessionTokenHash = await sha256(sessionToken);
     const email = mailAddress(form.get('email'));
@@ -420,16 +435,27 @@ export async function handleEmailRequest(
         plainReturn
       );
     }
-    const { emailHash, codeHash } = await emailHashes(hashKey, email, code);
+    const rawFormReturn = form.get('return_to');
+    const formReturn =
+      rawFormReturn === null || rawFormReturn === ''
+        ? null
+        : plainReturnPath(returnPathOf(rawFormReturn));
+    const { emailHash, sendLimitHash, codeHash } = await emailHashes(hashKey, email, code);
+    const binderHashes = await emailBinderHashes(request);
     let result;
     try {
       result = await methods.store(store =>
         store.verifyEmailCode({
           environment,
           emailHash,
+          sendLimitHash,
           codeHash,
           sessionTokenHash,
           network,
+          binderHashes,
+          // A code typed in a browser that did not start its email returns to this form's own
+          // path: the start's stored path may name another browser's authorization request.
+          unboundReturnTo: formReturn ?? UTS_SIGNED_IN_PATH,
           ...(methods.resolve === undefined ? {} : { redeemOnly: true }),
         })
       );
@@ -450,11 +476,6 @@ export async function handleEmailRequest(
       if (resolved instanceof Response) return resolved;
       result = resolved;
     }
-    const rawFormReturn = form.get('return_to');
-    const formReturn =
-      rawFormReturn === null || rawFormReturn === ''
-        ? null
-        : plainReturnPath(returnPathOf(rawFormReturn));
     if (result.outcome === 'signed_in') {
       const back = await openReturnPath(hashKey, result.returnTo);
       // The sign-in is complete, so the hinted request is spent: the old browser session's
@@ -478,24 +499,34 @@ export async function handleEmailRequest(
     await logSignInOutcome(request, 'email_code', null, result.outcome, methods.clientGeoHashKey);
     if (result.outcome === 'invalid_code') {
       // Use only the submitting form's own validated return path on a wrong guess so a bad code
-      // can never leak another browser's stored OAuth authorization URL or state.
-      const message =
-        result.entriesLeft > 0
-          ? `That code is not right. ${result.entriesLeft} tries left.`
-          : 'No code is waiting for this address. Request a new email.';
+      // can never leak another browser's stored OAuth authorization URL or state. Only the
+      // browser that started the email learns its tries left: a miss and any other browser's
+      // wrong guess read the same, so nobody can poll whether a sign-in is pending.
       return codeEntryPage(
         email,
-        result.entriesLeft > 0,
+        true,
         clientReturnOrigin(formReturn, environment),
-        message,
+        result.bound
+          ? `That code is not right. ${result.entriesLeft} tries left.`
+          : 'That code is not right. If no code is waiting, request a new email.',
         400,
-        result.entriesLeft > 0
-          ? formReturn === null
-            ? null
-            : changeMethodHref(formReturn)
-          : formReturn === null
-            ? appSignInHref(environment)
-            : changeMethodHref(formReturn),
+        formReturn === null ? null : changeMethodHref(formReturn),
+        formReturn
+      );
+    }
+    // A caller without the start's binder reads a stopped or locked code exactly like an
+    // unbound wrong guess: neither outcome may tell it a sign-in is pending for the address.
+    if (
+      (result.outcome === 'codes_stopped' || result.outcome === 'code_locked') &&
+      result.bound === false
+    ) {
+      return codeEntryPage(
+        email,
+        true,
+        clientReturnOrigin(formReturn, environment),
+        'That code is not right. If no code is waiting, request a new email.',
+        400,
+        formReturn === null ? null : changeMethodHref(formReturn),
         formReturn
       );
     }
@@ -515,6 +546,10 @@ export async function handleEmailRequest(
     );
   }
 
+  // A link post reads the primary for any well-formed token: it counts in the entry window too.
+  const linkRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'email_code_entry');
+  if (linkRetryAfter !== null)
+    return rateLimitedPage(linkRetryAfter, null, null, appSignInHref(environment));
   const step = LinkStepSchema.safeParse(form.get('step'));
   const token = form.get('token');
   if (!step.success || token === null || !isRandomCredential(token)) {

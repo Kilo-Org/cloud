@@ -63,6 +63,10 @@ export async function verifyWebhook(input: {
   const match = SIGNATURE.exec(input.signature ?? '');
   if (match === null) return { status: 'rejected', reason: 'malformed' };
   const signedAt = Number(match[1]);
+  // Stale is refused before the HMAC: a replayed old delivery costs no crypto and no reload.
+  if (Math.abs(input.now - signedAt) > WEBHOOK_MAX_SKEW_MS) {
+    return { status: 'rejected', reason: 'stale' };
+  }
   const valid = await crypto.subtle.verify(
     'HMAC',
     input.key,
@@ -70,9 +74,6 @@ export async function verifyWebhook(input: {
     new TextEncoder().encode(input.body)
   );
   if (!valid) return { status: 'rejected', reason: 'bad_signature' };
-  if (Math.abs(input.now - signedAt) > WEBHOOK_MAX_SKEW_MS) {
-    return { status: 'rejected', reason: 'stale' };
-  }
 
   let document: unknown;
   try {
@@ -140,6 +141,13 @@ export class WebhookGate {
     request: WebhookRequest
   ): Promise<WebhookOutcome> {
     const now = this.options.now();
+    // A malformed or stale signature header is refused without loading the secret, so
+    // garbage deliveries to a cold isolate cost no manager read.
+    const header = SIGNATURE.exec(signature ?? '');
+    if (header === null) return { status: 'rejected', reason: 'malformed' };
+    if (Math.abs(now - Number(header[1])) > WEBHOOK_MAX_SKEW_MS) {
+      return { status: 'rejected', reason: 'stale' };
+    }
     let key = await this.currentKey(now, request.loadSecret);
     let outcome = await this.check(body, signature, key, now, request);
     if (outcome.status !== 'rejected' || outcome.reason !== 'bad_signature') return outcome;

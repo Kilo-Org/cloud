@@ -505,7 +505,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
     }
     const cloudAgentAuthorityAllowed =
       (c.req.method === 'POST' &&
-        pathname === '/trpc/authorizeWorkspaceSidebar' &&
+        (pathname === '/trpc/authorizeWorkspaceSidebar' ||
+          pathname === '/trpc/workspaceSidebarStatus') &&
         url.search === '') ||
       procedureName === 'prepareSession' ||
       (procedureName !== null && isCloudAgentManagementPath(procedureName));

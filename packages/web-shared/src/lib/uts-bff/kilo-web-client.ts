@@ -243,7 +243,7 @@ export type KiloWebClient = {
   /** The live session a handle names. It moves no clock. */
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
   /** Mints the bootstrap scope and drops the token; UTS moves the idle clock at most every 5 min. */
-  touchSession(handle: string): Promise<KiloWebOutcome<null>>;
+  touchSession(handle: string): Promise<KiloWebOutcome<{ sessionDeadline: number | null }>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
@@ -351,7 +351,7 @@ export function createKiloWebClient(config: {
   signingKey: KiloWebSigningKeyProvider;
   fetch?: typeof fetch;
 }): KiloWebClient {
-  const fetchImpl = config.fetch ?? fetch;
+  const fetchImpl: typeof fetch = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
     if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
@@ -391,9 +391,12 @@ export function createKiloWebClient(config: {
   ): Promise<KiloWebOutcome<T>> {
     // One budget covers the key read, signing, the request and the body. A caller's remaining
     // budget tightens it.
-    const timeout = AbortSignal.timeout(CALL_BUDGET_MS);
-    const signal = outerSignal === undefined ? timeout : AbortSignal.any([timeout, outerSignal]);
-    if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    if (outerSignal?.aborted) {
+      return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+    }
+    const timeout = new AbortController();
+    const signal =
+      outerSignal === undefined ? timeout.signal : AbortSignal.any([timeout.signal, outerSignal]);
 
     const mint = async (): Promise<KiloWebOutcome<T>> => {
       const key = await readSigningKey(signal);
@@ -432,7 +435,9 @@ export function createKiloWebClient(config: {
         }
         if (response.status === 429 || response.status === 503) {
           const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
-          const retryAfterSeconds = SECONDS_PATTERN.test(retryAfter) ? Number(retryAfter) : null;
+          const retryAfterSeconds = SECONDS_PATTERN.test(retryAfter)
+            ? Math.min(Number(retryAfter), 3600)
+            : null;
           if (response.status === 429) {
             void response.body?.cancel().catch(() => undefined);
             return { kind: 'retryable', reason: 'rate_limited', retryAfterSeconds };
@@ -448,10 +453,21 @@ export function createKiloWebClient(config: {
               }
             })
             .catch(() => null);
+          // An indeterminate 503 (missing or malformed body, or an
+          // unrecognized code) proves nothing about the hold state: it is a
+          // failed outcome, never grace-eligible cached admission. Only the
+          // recognized transient code may serve the stale-serve grace.
+          if (refusal === 'account_held') {
+            return { kind: 'retryable', reason: 'account_held', retryAfterSeconds };
+          }
+          if (refusal === 'temporarily_unavailable') {
+            return { kind: 'retryable', reason: 'unavailable', retryAfterSeconds };
+          }
           return {
-            kind: 'retryable',
-            reason: refusal === 'account_held' ? 'account_held' : 'unavailable',
-            retryAfterSeconds,
+            kind: 'failed',
+            reason: 'malformed_response',
+            error: null,
+            httpStatus: response.status,
           };
         }
         if (response.status >= 500) {
@@ -512,12 +528,14 @@ export function createKiloWebClient(config: {
     const onAbort = () =>
       expired.resolve({ kind: 'retryable', reason: 'timeout', retryAfterSeconds: null });
     signal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => timeout.abort(), CALL_BUDGET_MS);
     const minting = mint();
     // A timeout leaves the mint unfinished, so its rejection must stay handled.
     void minting.catch(() => undefined);
     try {
       return await Promise.race([minting, expired.promise]);
     } finally {
+      clearTimeout(timer);
       signal.removeEventListener('abort', onAbort);
     }
   }
@@ -666,7 +684,7 @@ export function createKiloWebClient(config: {
         );
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === UTS_BROWSER_SESSION_READ_SCOPE
-          ? { kind: 'ok', value: null }
+          ? { kind: 'ok', value: { sessionDeadline: answer.value.session_deadline ?? null } }
           : malformed();
       }),
 

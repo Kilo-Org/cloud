@@ -6,15 +6,24 @@ import {
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import { deviceSessions, refreshGrants, runtimeDelegations as leases } from '../db/schema';
+import {
+  deviceSessions,
+  refreshGrants,
+  revocations,
+  runtimeDelegations as leases,
+} from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
+import type { FeedEntry } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
 import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
 import type { UtsSecrets } from '../secrets';
+import { lockSubjectShared } from '../subjects/authority-locks';
 import { exchangeDelegated } from '../token/delegated-store';
 
 import { lockRuntimePepper } from './bot-runtime-authority';
@@ -56,7 +65,11 @@ export type RuntimeDelegations = {
   renew(
     input: Delegation & { pepper: PepperProof; issuedAt: Date; maxLifetimeSeconds: number }
   ): Promise<z.infer<typeof RenewedSchema> | null>;
-  revoke(input: Delegation): Promise<void>;
+  /**
+   * Deletes the lease and returns its live `runtime_lease` feed entry, which a retried revoke
+   * returns again so the caller republishes it.
+   */
+  revoke(input: Delegation): Promise<FeedEntry[]>;
 };
 
 export function runtimeDelegations(
@@ -74,9 +87,13 @@ export function runtimeDelegations(
   return {
     create: input =>
       withIdentityStore(connectionString, context, async store => {
-        const authority = await authorityOf(
-          await store.drizzle(db => grantBinding(db, input.grantId))
-        );
+        const binding = await store.drizzle(db => grantBinding(db, input.grantId));
+        const [authority, sessionSso] = await Promise.all([
+          authorityOf(binding),
+          binding?.ssoConnectionId == null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+        ]);
         return store.transaction(async tx => {
           if (
             input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
@@ -84,6 +101,10 @@ export function runtimeDelegations(
             input.subjectScope !== 'kilo-api:cloud-agent.sessions.write'
           )
             return { outcome: 'invalid_scope' };
+          // Subject lock before the pepper and grant rows: the same hierarchy membership
+          // removal takes (exclusive subject, then grant rows), so creation serializes
+          // against a removal instead of deadlocking or minting through one.
+          await lockSubjectShared(tx, input.accountId);
           if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
             return { outcome: 'pepper_unavailable' };
           }
@@ -108,7 +129,7 @@ export function runtimeDelegations(
           ) {
             return { outcome: 'invalid_grant' };
           }
-          const issuance = await exchangeDelegated(tx, input, authority);
+          const issuance = await exchangeDelegated(tx, input, authority, sessionSso);
           if (issuance.outcome !== 'issued') return issuance;
           await tx.insert(leases).values({
             id: input.id,
@@ -134,8 +155,19 @@ export function runtimeDelegations(
       withIdentityStore(connectionString, context, async store => {
         const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
         if (binding === null) return null;
-        const authority = await authorityOf(binding);
+        const [authority, sessionSso] = await Promise.all([
+          authorityOf(binding),
+          binding.ssoConnectionId == null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+        ]);
         return store.transaction(async tx => {
+          // Subject lock before the lease row: renewal used to lock the lease, then the
+          // parent grant inside `exchangeDelegated`, while a membership removal holds the
+          // exclusive subject lock across that grant update and the lease delete — a
+          // lock-order cycle. Holding the shared subject lock while waiting for nothing
+          // else makes the two serialize.
+          await lockSubjectShared(tx, binding.accountId);
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;
           const issued = issuedAt.toISOString();
@@ -198,7 +230,8 @@ export function runtimeDelegations(
               clientKind: 'first_party',
               subjectIssuedAt: new Date(lease.subjectIssuedAt),
             },
-            authority
+            authority,
+            sessionSso
           );
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({
@@ -212,17 +245,26 @@ export function runtimeDelegations(
           });
         });
       }),
-    async revoke({ environment, actor, id }) {
-      await withIdentityStore(connectionString, context, store =>
-        store.drizzle(tx =>
-          tx
+    revoke: ({ environment, actor, id }) =>
+      withIdentityStore(connectionString, context, store =>
+        store.transaction(async tx => {
+          const deleted = await tx
             .delete(leases)
             .where(
               and(eq(leases.id, id), eq(leases.environment, environment), eq(leases.actor, actor))
             )
-        )
-      );
-    },
+            .returning({ id: leases.id });
+          // Only a lease this store held gets an entry: the route revokes the same id in the bot
+          // runtime store too, which publishes its own.
+          if (deleted.length !== 0)
+            await tx.execute(sql`
+              INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+              VALUES ('runtime_lease', ${id}, now() + interval '20 minutes')
+              ON CONFLICT (kind, subject_id) DO NOTHING
+            `);
+          return liveFeedEntries(tx, 'runtime_lease', id);
+        })
+      ),
   };
 }
 

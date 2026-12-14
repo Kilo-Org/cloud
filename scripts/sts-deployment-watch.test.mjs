@@ -15,6 +15,7 @@ import {
   HEALTH_RECEIPT_PREFIX,
   LEDGER_PREFIX,
   MAX_WINDOW_MS,
+  PINNED_STS_SCRIPT_TAG,
   STALE_AFTER_MS,
   STS_SCRIPTS,
   UNEXPECTED_DEPLOY_RUNBOOK,
@@ -28,8 +29,10 @@ import {
   healthPayload,
   healthReceipt,
   healthReceiptLine,
+  integrityFindings,
   isStale,
   ledgerEntries,
+  routeInterceptsSts,
   runsToCheck,
   scheduledWatermark,
   slackPayload,
@@ -559,6 +562,9 @@ const ENV = {
   GITHUB_TOKEN: 'gh',
   GITHUB_REPOSITORY: 'Kilo-Org/cloud',
   GITHUB_RUN_ID: '9',
+  // Enabled by default in these tests so the routes/Custom Domains checks run; the disabled
+  // gate has its own test below.
+  STS_WATCH_ROUTES_DOMAINS_ENABLED: 'true',
 };
 
 const GH = { api: 'https://api.github.com/repos/Kilo-Org/cloud', headers: {} };
@@ -596,6 +602,15 @@ function stubFetch({
   healthRunSteps = {},
   cloudflare = () => ({ success: true, result: { deployments: [] } }),
   cloudflareStatus = 200,
+  routes = [{ id: 'route-clean', pattern: 'kilo.kiloapps.io/*', script: 'kilo' }],
+  domains = [{ id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' }],
+  domainPages = null,
+  domainResultInfo = null,
+  tokenResultInfo = null,
+  scriptTag = PINNED_STS_SCRIPT_TAG,
+  scriptList = null,
+  tokens = [],
+  integrityStatus = {},
   deployRuns = [],
   pinAttempts = {},
   workflowCreatedAt = '2026-11-20T00:00:00Z',
@@ -635,7 +650,35 @@ function stubFetch({
       headers: headers(extra),
       text: async () => body,
     });
-    if (url.includes('api.cloudflare.com')) return respond(cloudflareStatus, cloudflare(url));
+    if (url.includes('api.cloudflare.com')) {
+      if (url.endsWith('/workers/routes'))
+        return respond(integrityStatus.routes ?? 200, { success: true, result: routes });
+      if (url.includes('/workers/domains?') || url.endsWith('/workers/domains'))
+        return respond(integrityStatus.domains ?? 200, {
+          success: true,
+          result: domainPages ? (domainPages[pageOf(url) - 1] ?? []) : domains,
+          result_info: domainResultInfo ?? {
+            total_pages: domainPages ? domainPages.length : 1,
+          },
+        });
+      if (url.includes('/tokens?'))
+        return respond(integrityStatus.tokens ?? 200, {
+          success: true,
+          result: tokens,
+          result_info: tokenResultInfo ?? { total_pages: 1 },
+        });
+      // The script tag comes from the LIST endpoint (one answer for every script), not the
+      // single-script download endpoint.
+      if (url.endsWith('/workers/scripts'))
+        return respond(integrityStatus.script ?? 200, {
+          success: true,
+          result: scriptList ?? [
+            { id: 'kilo', tag: 'other-script-tag' },
+            { id: 'sts', tag: scriptTag },
+          ],
+        });
+      return respond(cloudflareStatus, cloudflare(url));
+    }
     if (url === logLocation || url === HEALTH_LOG_URL) {
       const text = url === HEALTH_LOG_URL ? receiptOf(state.healthAttempt) : ledgerText;
       if (logChunks !== null && url === logLocation) {
@@ -883,6 +926,17 @@ test('a 404 on the retired sts-staging script counts as zero deployments', async
     now: NOW,
   });
   assert.equal(result.found, '0');
+});
+
+test('watch reads no deploy run when no deployment falls inside the window', async () => {
+  const outside = deployment('production', '2026-11-27T10:00:00Z', 'before-the-window');
+  const quiet = stubFetch({ cloudflare: deploymentsOf([outside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: quiet.fetchImpl, now: NOW })).found, '0');
+  assert.ok(quiet.calls.every(url => !url.includes('/runs?created=')));
+  const inside = deployment('production', '2026-11-27T11:51:00Z', 'inside-the-window');
+  const busy = stubFetch({ cloudflare: deploymentsOf([inside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: busy.fetchImpl, now: NOW })).found, '1');
+  assert.ok(busy.calls.some(url => url.includes('/runs?created=')));
 });
 
 test('a deployment on a recreated sts-staging Worker is reported and ledger-deduplicated', async () => {
@@ -1371,6 +1425,8 @@ test('health is armed when fresh and pages once when the automatic success is ol
     notify: 'false',
     alreadyPaged: 'false',
   });
+  // An automatic success decides on its own: the workflow's creation time is not read.
+  assert.ok(fresh.calls.every(url => !url.endsWith('/workflows/sts-deployment-watch.yml')));
   const stale = stubFetch({
     scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
   });
@@ -1627,6 +1683,39 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
   assert.deepEqual(failure, { alreadyPaged: 'true' });
 });
 
+test('health fails closed when scheduled run_started_at is unparseable', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: 'not-a-timestamp' })],
+    healthRows: [],
+  });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
+      return new Response(JSON.stringify({ id: 1, created_at: '2026-11-26T00:00:00Z' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
+});
+
+test('health fails closed when no scheduled success exists and workflow created_at is absent', async () => {
+  const stub = stubFetch({ scheduleRows: [], healthRows: [] });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
+      return new Response(JSON.stringify({ id: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
+});
+
 test('health failure pages when no verified receipt holds', async () => {
   const stub = stubFetch({
     scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
@@ -1637,4 +1726,219 @@ test('health failure pages when no verified receipt holds', async () => {
   assert.equal(failure.notify, 'true');
   assert.match(JSON.parse(failure.payload).text, /^bot: /);
   assert.match(JSON.parse(failure.payload).text, /actions\/runs\/9/);
+});
+
+const TOKEN_ENV = { ...ENV, STS_WATCH_ALLOWED_TOKEN_IDS: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' };
+const futureExpiry = '2027-01-01T00:00:00Z';
+
+test('a route that can intercept sts.kiloapps.io is a finding, an unrelated route is not', () => {
+  for (const pattern of [
+    'sts.kiloapps.io/*',
+    '*.kiloapps.io/*',
+    '*sts.kiloapps.io*',
+    'sts.kiloapps.io',
+    'https://sts.kiloapps.io/*',
+    'http://sts.kiloapps.io/*',
+    '*://sts.kiloapps.io/*',
+    'https://sts.kiloapps.io/oauth*',
+    'sts.kiloapps.io/v1/*',
+    'sts.kiloapps.io/.well-known/*',
+    '*.kiloapps.io/token*',
+    '*',
+    'STS.KILOAPPS.IO/*',
+  ])
+    assert.equal(routeInterceptsSts(pattern), true, pattern);
+  for (const pattern of [
+    'kilo.kiloapps.io/*',
+    'sts.kiloapps.io.evil.example/*',
+    '*.kiloclaw.ai/*',
+    'other.kiloapps.io/*',
+    'evil-sts.kiloapps.io/*',
+    'https://other.kiloapps.io/*',
+  ])
+    assert.equal(routeInterceptsSts(pattern), false, pattern);
+  const findings = integrityFindings({
+    routes: [{ id: 'r1', pattern: 'sts.kiloapps.io/*', script: 'evil-worker' }],
+    domains: [{ id: 'd1', hostname: 'sts.kiloapps.io', service: 'sts' }],
+    scriptTag: PINNED_STS_SCRIPT_TAG,
+    expectedTag: PINNED_STS_SCRIPT_TAG,
+    tokens: null,
+    allowedTokenIds: [],
+    now: NOW,
+  });
+  assert.equal(findings.length, 1);
+  assert.match(findings[0].message, /evil-worker/);
+  assert.match(findings[0].key, /^integrity:route-r1$/);
+});
+
+test('a wildcard route to an evil worker pages through watch', async () => {
+  const stub = stubFetch({
+    routes: [{ id: 'r-evil', pattern: '*.kiloapps.io/*', script: 'evil-worker' }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(JSON.parse(outputs.payload).text, /same-account integrity/);
+  assert.match(outputs.payload, /evil-worker/);
+});
+
+test('a Custom Domain repointed away from sts, or missing, pages through watch', async () => {
+  const repointed = stubFetch({
+    domains: [{ id: 'd-evil', hostname: 'sts.kiloapps.io', service: 'evil-worker' }],
+  });
+  const out1 = await watch({ env: ENV, fetch: repointed.fetchImpl, now: NOW });
+  assert.equal(out1.integrity, '1');
+  assert.match(out1.payload, /evil-worker/);
+
+  const missing = stubFetch({ domains: [] });
+  const out2 = await watch({ env: ENV, fetch: missing.fetchImpl, now: NOW });
+  assert.equal(out2.integrity, '1');
+  assert.match(out2.payload, /is missing/);
+});
+
+test('an STS script tag other than the pinned tag pages through watch', async () => {
+  const stub = stubFetch({ scriptTag: 'deadbeefdeadbeefdeadbeefdeadbeef' });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /script tag is deadbeef/);
+  assert.match(outputs.payload, /deleted and recreated/);
+  // The tag is read from the script LIST endpoint, never the single-script download.
+  assert.ok(stub.calls.some(url => url.endsWith('/workers/scripts')));
+  assert.ok(!stub.calls.some(url => /\/workers\/scripts\/sts$/.test(url)));
+
+  // An absent `sts` list entry, or a non-string tag, is a missing tag finding.
+  for (const scriptList of [
+    [{ id: 'kilo', tag: 'other-script-tag' }],
+    [{ id: 'sts', tag: 42 }],
+    [{ id: 'sts' }],
+  ]) {
+    const missing = stubFetch({ scriptList });
+    const out = await watch({ env: ENV, fetch: missing.fetchImpl, now: NOW });
+    assert.equal(out.integrity, '1');
+    assert.match(out.payload, /script tag is missing/);
+  }
+});
+
+test('an unallowlisted active account token pages; allowlisted and ephemeral STS tokens do not', async () => {
+  const stub = stubFetch({
+    tokens: [
+      { id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', name: 'watch-token', status: 'active' },
+      {
+        id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
+        name: 'sts-production-deploy-kilo-123-1',
+        status: 'active',
+        expires_on: futureExpiry,
+      },
+      { id: 'cccccccccccccccccccccccccccccccc', name: 'rogue-token', status: 'active' },
+      { id: 'dddddddddddddddddddddddddddddddd', name: 'old-token', status: 'disabled' },
+    ],
+  });
+  const outputs = await watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '1');
+  assert.match(outputs.payload, /rogue-token/);
+  assert.doesNotMatch(outputs.payload, /watch-token \(id/);
+});
+
+test('clean integrity state stays quiet, and the token check is off without an allowlist', async () => {
+  const stub = stubFetch({
+    tokens: [{ id: 'cccccccccccccccccccccccccccccccc', name: 'rogue-token', status: 'active' }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '0');
+  assert.equal(outputs.payload, undefined);
+  assert.ok(!stub.calls.some(url => url.includes('/tokens?')), 'token endpoint was read');
+});
+
+test('a Cloudflare read failure in an enabled integrity check fails the run, never quiet', async () => {
+  for (const [integrityStatus, env] of [
+    [{ routes: 403 }, ENV],
+    [{ domains: 500 }, ENV],
+    [{ script: 500 }, ENV],
+    [{ tokens: 403 }, TOKEN_ENV],
+  ]) {
+    const stub = stubFetch({ integrityStatus });
+    await assert.rejects(watch({ env, fetch: stub.fetchImpl, now: NOW }));
+  }
+});
+
+test('Custom Domains are paged to the last page: a sts domain only on page 2 is seen', async () => {
+  const stub = stubFetch({
+    domainPages: [
+      [{ id: 'dom-kilo', hostname: 'kilo.kiloapps.io', service: 'kilo' }],
+      [{ id: 'dom-sts', hostname: 'sts.kiloapps.io', service: 'sts' }],
+    ],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  // Reading only page 1 would report the Custom Domain missing.
+  assert.equal(outputs.integrity, '0');
+  assert.ok(stub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=1')));
+  assert.ok(stub.calls.some(url => url.includes('/workers/domains?') && url.includes('page=2')));
+});
+
+test('malformed result_info fails closed in the domains and account-tokens paging', async () => {
+  for (const domainResultInfo of [{}, { total_pages: '2' }]) {
+    const stub = stubFetch({ domainResultInfo });
+    await assert.rejects(watch({ env: ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
+  for (const tokenResultInfo of [{}, { total_pages: '1' }]) {
+    const stub = stubFetch({ tokenResultInfo });
+    await assert.rejects(watch({ env: TOKEN_ENV, fetch: stub.fetchImpl, now: NOW }));
+  }
+});
+
+test('routes and Custom Domains checks are off unless STS_WATCH_ROUTES_DOMAINS_ENABLED is true', async () => {
+  for (const value of [undefined, 'false', '']) {
+    const env = { ...ENV };
+    if (value === undefined) delete env.STS_WATCH_ROUTES_DOMAINS_ENABLED;
+    else env.STS_WATCH_ROUTES_DOMAINS_ENABLED = value;
+    const stub = stubFetch({
+      routes: [{ id: 'r-evil', pattern: 'sts.kiloapps.io/*', script: 'evil-worker' }],
+      domains: [],
+      integrityStatus: { routes: 403, domains: 500 },
+    });
+    const outputs = await watch({ env, fetch: stub.fetchImpl, now: NOW });
+    // No route/domain finding (a missing domain is not a finding while gated off) and no
+    // read failure: neither endpoint is read at all.
+    assert.equal(outputs.integrity, '0');
+    assert.equal(outputs.payload, undefined);
+    assert.ok(!stub.calls.some(url => url.endsWith('/workers/routes')));
+    assert.ok(!stub.calls.some(url => url.includes('/workers/domains')));
+    // The script-tag check always runs.
+    assert.ok(stub.calls.some(url => url.endsWith('/workers/scripts')));
+  }
+
+  // Direct findings with null routes/domains produce no route or domain findings.
+  const findings = integrityFindings({
+    routes: null,
+    domains: null,
+    scriptTag: PINNED_STS_SCRIPT_TAG,
+    expectedTag: PINNED_STS_SCRIPT_TAG,
+    tokens: null,
+    allowedTokenIds: [],
+    now: NOW,
+  });
+  assert.deepEqual(findings, []);
+});
+
+test('a handled integrity finding is acknowledged in the ledger and not re-paged', async () => {
+  const stub = stubFetch({
+    routes: [{ id: 'r-evil', pattern: 'sts.kiloapps.io/*', script: 'evil-worker' }],
+    ledger: [{ key: 'integrity:route-r-evil', outcome: 'reported' }],
+  });
+  const outputs = await watch({ env: ENV, fetch: stub.fetchImpl, now: NOW });
+  assert.equal(outputs.integrity, '0');
+  assert.equal(outputs.payload, undefined);
+});
+
+test('the watch workflow wires the integrity env vars', () => {
+  const check = watchWorkflow.jobs.watch.steps.find(item => item.id === 'watch');
+  assert.equal(
+    check.env.STS_WATCH_ROUTES_DOMAINS_ENABLED,
+    '${{ vars.STS_WATCH_ROUTES_DOMAINS_ENABLED }}'
+  );
+  assert.equal(check.env.STS_WATCH_ALLOWED_TOKEN_IDS, '${{ vars.STS_WATCH_ALLOWED_TOKEN_IDS }}');
+  assert.equal(check.env.STS_WATCH_ZONE_ID, '${{ vars.STS_WATCH_ZONE_ID }}');
+  assert.equal(
+    check.env.STS_WATCH_EXPECTED_SCRIPT_TAG,
+    '${{ vars.STS_WATCH_EXPECTED_SCRIPT_TAG }}'
+  );
 });

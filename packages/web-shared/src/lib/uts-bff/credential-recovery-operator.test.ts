@@ -1,4 +1,4 @@
-import { UTS_RECOVERY_STAFF_TOKEN_HEADER } from '@kilocode/uts-contracts';
+import { UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/uts-contracts';
 import { createUtsCredentialRecoveryOperator } from './credential-recovery-operator';
 
 const ISSUER = 'https://uts.example.test';
@@ -35,7 +35,7 @@ test('sends both credentials and the exact request body', async () => {
   expect(call?.url).toBe(`${ISSUER}/internal/recovery/clear`);
   expect(call?.init.headers).toMatchObject({
     authorization: 'Bearer sts-web-token',
-    [UTS_RECOVERY_STAFF_TOKEN_HEADER]: 'Bearer staff-uts-token',
+    [UTS_STAFF_AUTHORIZATION_HEADER]: 'Bearer staff-uts-token',
     'content-type': 'application/json',
   });
   expect(typeof call?.init.body).toBe('string');

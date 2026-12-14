@@ -14,8 +14,9 @@ const REVOKED_SID = '0b0e7c1e-4a5c-4f43-9a51-5b3c8f6f0a11';
 const HELD_SID = '6a8f8e43-1d2f-4c84-9f62-0d6c4c1b2e33';
 const LIVE_SID = 'f2a6b9c4-8d1e-4b73-9c05-3e7a1d2b8f60';
 
+type WidgetStates = { revoked: string[]; held: string[] };
 const states = vi.hoisted(() => ({
-  value: { revoked: [] as string[], held: [] as string[] },
+  value: { revoked: [] as string[], held: [] as string[] } as WidgetStates | Promise<WidgetStates>,
 }));
 
 vi.mock('../../src/db/client', async () => ({
@@ -51,6 +52,34 @@ describe('WidgetGrantReads.status', () => {
       status: 'ok',
       revoked: [REVOKED_SID],
     });
+  });
+
+  it('sheds load past four in-flight reads with unavailable, then serves again (bulkhead)', async () => {
+    const deferred = Promise.withResolvers<{ revoked: string[]; held: string[] }>();
+    states.value = deferred.promise;
+    const reads = grants();
+    try {
+      const inFlight = [
+        reads.status([LIVE_SID]),
+        reads.status([LIVE_SID]),
+        reads.status([LIVE_SID]),
+        reads.status([LIVE_SID]),
+      ];
+      // The fifth concurrent read is shed at once instead of queueing on the store.
+      expect(await reads.status([LIVE_SID])).toEqual({ status: 'unavailable' });
+      deferred.resolve({ revoked: [], held: [] });
+      expect(await Promise.all(inFlight)).toEqual([
+        { status: 'ok', revoked: [] },
+        { status: 'ok', revoked: [] },
+        { status: 'ok', revoked: [] },
+        { status: 'ok', revoked: [] },
+      ]);
+    } finally {
+      deferred.resolve({ revoked: [], held: [] });
+      states.value = { revoked: [], held: [] };
+    }
+    // Once the in-flight reads settle, the next read is served again.
+    expect(await reads.status([LIVE_SID])).toEqual({ status: 'ok', revoked: [] });
   });
 
   it('returns the held grants to a caller that asks for them', async () => {

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WebMirrorImportRequestSchema, type WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -53,7 +53,7 @@ beforeAll(async () => {
 });
 afterAll(() => db?.drop());
 
-function account(): Snapshot {
+function account(): Snapshot & { sso_authority: null } {
   const id = randomUUID();
   const email = `${id}@example.test`;
   return {
@@ -295,6 +295,22 @@ it('reconciles an unchanged mailbox after a committed hold and a changed mailbox
     ).rows
   ).toEqual([{ primary_email, credential_import_version: 104n }]);
   expect(await write(changed)).toMatchObject({ outcome: 'already_imported' });
+  // FIX-03: with the committed hold settled and no new hold prepared, subsequent mirror
+  // sub-operations (status block / credential removal) still reconcile cleanly: the historical
+  // committed hold must not keep refusing mirror reconciliation as retryable.
+  const blockedAfterHold: Snapshot = {
+    ...changed,
+    status: 'blocked',
+    source_version: 106,
+  };
+  expect(await write(blockedAfterHold)).toMatchObject({ outcome: 'imported' });
+  expect(
+    (
+      await owner.query('select status, credential_import_version from uts.accounts where id=$1', [
+        subject,
+      ])
+    ).rows
+  ).toEqual([{ status: 'blocked', credential_import_version: 106n }]);
 });
 
 it('refuses another owner and keeps a non-Web method intact', async () => {
@@ -378,6 +394,129 @@ it('copies all eighteen same-RP passkeys and never lowers a live counter', async
       )
     ).rows
   ).toEqual([{ name: 'Renamed', count: 19, rp_id: rpId }]);
+});
+
+it('advances a stored passkey counter on a same-revision replay', async () => {
+  const key: Snapshot['passkeys'][number] = {
+    credential_id: randomBytes(32).toString('base64url'),
+    public_key: 'AQID',
+    sign_count: 7,
+    transports: ['internal'],
+    backup_eligible: false,
+    backed_up: false,
+    aaguid: null,
+    name: 'Test passkey',
+    user_handle: Buffer.alloc(32, 1).toString('base64url'),
+    created_at: linkedAt,
+  };
+  const snapshot = { ...account(), passkeys: [key] };
+  expect(await write(snapshot)).toMatchObject({ outcome: 'imported' });
+  expect(await write({ ...snapshot, passkeys: [{ ...key, sign_count: 42 }] })).toMatchObject({
+    outcome: 'already_imported',
+  });
+  expect(
+    (
+      await owner.query(
+        'select sign_count::int as count from uts.passkey_credentials where credential_id=$1',
+        [Buffer.from(key.credential_id, 'base64url')]
+      )
+    ).rows
+  ).toEqual([{ count: 42 }]);
+});
+
+it('fences a credential removed under its legacy alias against a canonical replay', async () => {
+  const canonical = randomUUID();
+  const legacy = randomUUID();
+  const first = account();
+  first.source_version = 99;
+  first.verified_identities[0] = {
+    ...first.verified_identities[0],
+    provider_subject: canonical,
+    legacy_provider_subject: legacy,
+  };
+  expect(await write(first)).toMatchObject({ outcome: 'imported' });
+  expect(
+    await authority.syncCredentialRemoval({
+      workload: 'web',
+      environment: 'development',
+      request: {
+        operation_id: randomUUID(),
+        subject: first.app_user_id,
+        actor: 'system:web',
+        source_version: 100,
+        credential: { kind: 'identity', provider: 'google', provider_subject: legacy },
+        assurance: { kind: 'not_attested' },
+      },
+    })
+  ).toMatchObject({ outcome: 'applied' });
+  const replay: Snapshot = {
+    ...first,
+    source_version: 100,
+    verified_identities: first.verified_identities.map(identity =>
+      identity.provider === 'google'
+        ? {
+            provider: 'google' as const,
+            provider_subject: canonical,
+            linked_at: linkedAt,
+            verified_email: identity.verified_email,
+            workos_connection_id: null,
+          }
+        : identity
+    ),
+  };
+  expect(await write(replay)).toEqual({ outcome: 'refused', error: 'stale' });
+  expect(
+    (
+      await owner.query(
+        `select 1 from uts.sign_in_methods where account_id=$1 and provider='google'`,
+        [first.app_user_id]
+      )
+    ).rowCount
+  ).toBe(0);
+});
+
+it('refuses an out-of-allowlist provider on the bulk mirror before any continuity read', async () => {
+  await owner.query(
+    `INSERT INTO uts.web_authority_readiness (environment, fresh_until)
+     VALUES ('development', clock_timestamp() + interval '1 hour')
+     ON CONFLICT (environment) DO UPDATE SET fresh_until = clock_timestamp() + interval '1 hour'`
+  );
+  try {
+    let continuityReads = 0;
+    const bulk = identityStoreSubjects(
+      new IdentityStore(await db.connect('uts_import')),
+      {
+        read: async () => ({}),
+        admits: async () => {
+          continuityReads += 1;
+          return 'admitted' as const;
+        },
+      },
+      [],
+      false,
+      { sso: authorityFixture.sso }
+    );
+    const snapshot = account();
+    snapshot.verified_identities = [
+      {
+        provider: 'apple',
+        provider_subject: randomUUID(),
+        linked_at: linkedAt,
+        verified_email: snapshot.primary_email,
+        workos_connection_id: null,
+      },
+    ];
+    expect(await bulk.reconcileWebAccount(snapshot, 'development', rpId)).toEqual({
+      outcome: 'refused',
+      error: 'unsupported_provider',
+    });
+    expect(continuityReads).toBe(0);
+    expect(
+      (await owner.query('select 1 from uts.accounts where id=$1', [snapshot.app_user_id])).rowCount
+    ).toBe(0);
+  } finally {
+    await owner.query(`DELETE FROM uts.web_authority_readiness WHERE environment = 'development'`);
+  }
 });
 
 it('orders block/unblock and does not restore an erased subject', async () => {
@@ -707,6 +846,82 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   }
 });
 
+it('replays a historical SSO receipt after promotion in either wire format', async () => {
+  const org = randomUUID();
+  const domain = `${org}.example.test`;
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
+
+  const ids = {
+    app_organization_id: org,
+    workos_organization_id: externalOrg,
+    workos_connection_id: connection,
+  };
+  const identity = {
+    provider: 'workos',
+    provider_subject: randomUUID(),
+    verified_email: null,
+    workos_connection_id: connection,
+    linked_at: linkedAt,
+  };
+  const roleFree = {
+    ...account(),
+    primary_email: `member@${domain}`,
+    sso_authority: ids,
+    verified_identities: [identity],
+  };
+  const legacy = { ...roleFree, sso_authority: { ...ids, role: 'member' } };
+  const promoted = { ...roleFree, sso_authority: { ...ids, role: 'admin' } };
+  const parsed = (body: object) => WebMirrorImportRequestSchema.parse(body);
+
+  expect(await write(parsed(legacy))).toMatchObject({ outcome: 'imported' });
+  const historicalHash = createHash('sha256')
+    .update(
+      JSON.stringify([
+        legacy.status,
+        legacy.primary_email,
+        null,
+        legacy.sso_authority,
+        [JSON.stringify(identity)],
+        [],
+      ])
+    )
+    .digest();
+  expect(await write(parsed(promoted))).toMatchObject({ outcome: 'already_imported' });
+  expect(await write(parsed(roleFree))).toMatchObject({ outcome: 'already_imported' });
+  expect(
+    (
+      await owner.query('select snapshot_hash from uts.web_account_mirrors where subject = $1', [
+        legacy.app_user_id,
+      ])
+    ).rows
+  ).toEqual([{ snapshot_hash: historicalHash }]);
+  expect(await write(parsed(legacy))).toMatchObject({ outcome: 'already_imported' });
+  expect(
+    await write(
+      parsed({
+        ...promoted,
+        sso_authority: { ...promoted.sso_authority, workos_organization_id: 'org_changed' },
+      })
+    )
+  ).toEqual({ outcome: 'refused', error: 'mirror_conflict' });
+
+  const nextVersion = roleFree.source_version + 1;
+  expect(await write(parsed({ ...roleFree, source_version: nextVersion }))).toMatchObject({
+    outcome: 'imported',
+  });
+  expect(await write(parsed({ ...promoted, source_version: nextVersion }))).toMatchObject({
+    outcome: 'already_imported',
+  });
+  expect(await write(parsed(legacy))).toEqual({ outcome: 'refused', error: 'stale' });
+});
+
 it('binds a WorkOS subject to the matching verified domain and connection', async () => {
   const org = randomUUID();
   const externalOrg = `org_${randomUUID()}`;
@@ -886,8 +1101,11 @@ it('reconciles an attached method where ordinary import only acknowledges the ex
       },
     ],
   };
+  // Ordinary import no longer falsely attests already_imported when a newly attached
+  // method in the replay snapshot is not stored on the account yet.
   expect(await app.importAccount({ ...caller, request: next })).toEqual({
-    outcome: 'already_imported',
+    outcome: 'refused',
+    error: 'stale',
   });
   const exact = `select provider_subject from uts.sign_in_methods where account_id=$1 and provider='github'`;
   expect((await owner.query(exact, [initial.app_user_id])).rowCount).toBe(0);

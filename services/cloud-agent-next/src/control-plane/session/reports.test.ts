@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionMessage } from './messages.js';
 import { buildControlPlaneMessageReport, projectSettledMessageFailure } from './reports.js';
-import { classifyAssistantFailure } from '../../shared/assistant-failure.js';
+import {
+  assistantFailureMessage,
+  classifyAssistantFailure,
+} from '../../shared/assistant-failure.js';
 
 function message(
   overrides: Partial<SessionMessage> & Pick<SessionMessage, 'state'>
@@ -48,6 +51,22 @@ describe('projectSettledMessageFailure', () => {
       code: 'assistant_error',
       assistantReason: 'model_catalog_unavailable',
       message: 'The Kilo model catalog could not be loaded',
+    });
+  });
+
+  it('projects a confirmed account quota through the terminal callback', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: assistantFailureMessage('account_quota_exceeded'),
+    });
+
+    expect(
+      projectSettledMessageFailure(settled, { assistantReason: 'account_quota_exceeded' })
+    ).toMatchObject({
+      stage: 'agent_activity',
+      code: 'assistant_error',
+      assistantReason: 'account_quota_exceeded',
     });
   });
 
@@ -200,6 +219,56 @@ describe('projectSettledMessageFailure', () => {
       failureResponsibility: 'platform',
       failureReason: 'workspace_unknown',
       diagnostic: { errorMessageRedacted: 'Reading the repository commit timed out' },
+    });
+  });
+
+  it('attributes an organization IP allow-list grant denial to user source control', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_ip_allow_list' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      status: 'failed',
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_configuration',
+      diagnostic: { errorMessageRedacted: 'Workspace setup failed' },
+    });
+    // The route records the denial as a reason without a subtype, so the report
+    // subtype and the message facts stay as they are.
+    expect(report?.run.workspaceFailureSubtype).toBeUndefined();
+  });
+
+  it('keeps an unconfirmed GitHub credential rejection unknown in the report', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'github_installation_token_rejected' }),
+    });
+
+    expect(report?.run).toMatchObject({
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      failureResponsibility: 'unknown',
+      failureReason: 'workspace_unknown',
+    });
+  });
+
+  it('keeps the wrapper IP allow-list subtype path attributed to the user', () => {
+    const report = buildControlPlaneMessageReport({
+      cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+      message: message({ state: 'failed', reason: 'workspace_setup_failed' }),
+      facts: { workspaceSubtype: 'git_ip_allow_list_blocked' },
+    });
+
+    expect(report?.run).toMatchObject({
+      failureStage: 'pre_dispatch',
+      failureCode: 'workspace_setup_failed',
+      workspaceFailureSubtype: 'git_ip_allow_list_blocked',
+      failureResponsibility: 'user',
+      failureReason: 'source_control_configuration',
+      diagnostic: { errorMessageRedacted: expect.stringContaining('IP allow list') },
     });
   });
 

@@ -1,4 +1,4 @@
-import type { EnvironmentOwner } from '@kilocode/cloud-agent-profile';
+import type { EnvironmentOwner, EnvironmentSessionLayer } from '@kilocode/cloud-agent-profile';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { Env } from './types.js';
 
@@ -8,6 +8,20 @@ import type { Env } from './types.js';
  * preparation; cleanup keeps every candidate while an unexpired marker exists.
  */
 export const ENVIRONMENT_SECRET_READ_TTL_MS = 5 * 60_000;
+
+/**
+ * A stable form of the environment's pinned AWS secret references. Two reads that
+ * answer the same value prove the references survived the marker write, so a
+ * cleanup cannot have deleted the parameter a start is about to use.
+ */
+export function awsNetworkSecretReferences(layer: EnvironmentSessionLayer): string {
+  const refs = Object.entries(layer.networkSecrets ?? {})
+    .flatMap(([key, secret]) =>
+      'aws' in secret ? [[key, secret.aws.parameter, secret.aws.version] as const] : []
+    )
+    .sort((left, right) => left[0].localeCompare(right[0]));
+  return JSON.stringify(refs);
+}
 
 /**
  * The marker's scope: the owner that authorized the read. The environment row can be gone when

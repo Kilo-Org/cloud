@@ -472,6 +472,11 @@ export type FetchedSessionData = {
    * route while leaving both set.
    */
   routeReady?: boolean;
+  /**
+   * Session Sync refused hosted storage for this chat because its tenant storage budget is
+   * exhausted. The chat still runs, but its history cannot be saved; the surface warns once.
+   */
+  hostedStorageLimit?: boolean;
   prompt: string | null;
   initialMessageId: string | null;
   runtimeAgents?: SessionConfig['runtimeAgents'];

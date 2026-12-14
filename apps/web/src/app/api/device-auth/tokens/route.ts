@@ -28,9 +28,15 @@ import {
   isAuthAuditLockout,
   type AuthAuditAttempt,
 } from '@/lib/auth/auth-audit';
+import { checkFirewallRateLimit, firewallRateLimitRefusal } from '@/lib/auth/firewall-rate-limit';
+import crypto from 'node:crypto';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
+
+const DEVICE_AUTH_APPROVE_RATE_LIMIT_ID = 'device-auth-deny';
 
 const TokensSchema = z.object({
-  code: z.string().min(1),
+  code: z.string().min(1).max(512),
   /**
    * The client the approval page showed and the approver confirmed. Required
    * for a request that names a requesting client, ignored otherwise.
@@ -110,7 +116,33 @@ async function approve(request: Request, attempt: AuthAuditAttempt): Promise<Res
   }
   attempt.userId = user.id;
 
-  const body = await request.json().catch(() => undefined);
+  // The same firewall rule the viewer-deny path counts, keyed on a digest of
+  // the approver: a held session cannot spend unbounded approval attempts.
+  // The shared helper strips credential headers before the firewall call and
+  // fails closed when the limiter cannot answer.
+  const approveLimit = await checkFirewallRateLimit(DEVICE_AUTH_APPROVE_RATE_LIMIT_ID, {
+    source: 'device_auth_approve',
+    request,
+    rateLimitKey: crypto
+      .createHmac('sha256', await readNextAuthSecret())
+      .update(user.id)
+      .digest('base64url'),
+    unavailableOnThrow: true,
+  });
+  const approveRefusal = firewallRateLimitRefusal(approveLimit);
+  if (approveRefusal) {
+    attempt.failureReason = approveLimit === 'limited' ? 'rate_limited' : 'rate_limit_unavailable';
+    return approveRefusal;
+  }
+
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 8 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    attempt.failureReason = 'payload_too_large';
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
   const validation = TokensSchema.safeParse(body);
   if (!validation.success) {
     attempt.failureReason = 'invalid_request';

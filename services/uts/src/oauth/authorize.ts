@@ -15,6 +15,7 @@ import {
   WorkosConnectionIdSchema,
   audienceOfScope,
   firstPartyClient,
+  isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { AttestationService } from '../attest/gate';
@@ -25,7 +26,7 @@ import {
 } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import { webClientUnavailable } from '../bff/responses';
-import type { AUTH_METHODS } from '../db/enums';
+import type { authMethod } from '../db/tables';
 import type { UtsConfig } from '../env';
 import type { GrantsAccess, IssueCodeInput } from '../grants/store';
 import {
@@ -38,7 +39,11 @@ import {
 import { requestNetwork } from '../signin/network';
 import { isMailDomain } from '../signin/email/address';
 import { isCliOrgPermissionPolicy } from '../subjects/selected-sso';
-import type { ThirdPartyClients } from '../third-party/clients';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+  publicUnknownClientDescription,
+} from '../third-party/clients';
 import {
   type ThirdPartyRedirectKind,
   isAllowedThirdPartyRedirect,
@@ -50,12 +55,19 @@ import {
   type RedirectRule,
   identifyClient,
   clientServedIn,
+  isPreregisteredThirdPartyRedirect,
   isRegisteredRedirect,
   isRegisteredWebRedirect,
 } from './clients';
 import { jktOfParameter } from './dpop';
 import { classifyFailure, oauthError, temporarilyUnavailable } from './errors';
-import { audiencesOfResources, paramsOf, parseScopes, targetMismatch } from './params';
+import {
+  audiencesOfResources,
+  paramsOf,
+  parseScopes,
+  resourceTargetMismatch,
+  targetMismatch,
+} from './params';
 import { CodeChallengeSchema } from './pkce';
 import { prefersHtml } from '../http-negotiation';
 import { appOriginOf, escapeHtml, page } from '../signin/pages';
@@ -64,10 +76,9 @@ import { appOriginOf, escapeHtml, page } from '../signin/pages';
  * GET /authorize: OAuth 2.1 authorization code with PKCE S256 (design 5.4). The client id and the
  * redirect URI are checked first; an error there is shown to the user and never redirected
  * (RFC 6749 section 4.1.2.1). Every later error, and the code itself, goes back to the redirect
- * URI with `state` and `iss` (RFC 9207), with one exception: a third-party client registered its
- * own redirect URIs in a document anyone can publish, so until the user acts in the hand-off (signs
- * in and consents, or denies), its errors are shown too and never redirected; otherwise any host
- * with a metadata document would make `/authorize` an open redirector (RFC 9700 section 4.11.2).
+ * URI with `state` and `iss` (RFC 9207), except for third-party clients. Their errors are shown
+ * until the user approves or denies the request. Otherwise a third party could make `/authorize`
+ * an open redirector (RFC 9700 section 4.11.2).
  * The user's sign-in and consent come from the authorization hand-off, which the sign-in and
  * consent screens implement. A POST carries the same query; only the hand-off's confirm page sends
  * one, and its parameters stay those of the URL.
@@ -138,7 +149,7 @@ type ApprovalSubject = {
   /** The browser session the user approved in, when there is one. */
   browserSessionId: string | null;
   authTime: Date;
-  amr: ReadonlyArray<(typeof AUTH_METHODS)[number]>;
+  amr: ReadonlyArray<(typeof authMethod.enumValues)[number]>;
   orgId: string | null;
 };
 
@@ -167,7 +178,7 @@ export type AuthorizeDeps = {
   grants: GrantsAccess;
   scopes: ScopeRegistry;
   handoff: AuthorizationHandoff;
-  /** Third-party clients by their Client ID Metadata Document (src/third-party/clients.ts). */
+  /** Third-party clients, either pre-registered or discovered (src/third-party/clients.ts). */
   clients: ThirdPartyClients;
   /** `kilo-web`'s key set: the client is served only where it is configured. */
   web: Pick<WebClientDeps, 'keys'>;
@@ -211,6 +222,10 @@ function directError(
       ? 'This sign-in request uses a method Kilo does not accept. Open it from the app that started sign-in, or return to Kilo and start again.'
       : (DIRECT_ERROR_COPY[error] ??
         'This sign-in request cannot continue. Return to Kilo and start sign-in again from the app.');
+  const detail =
+    error === 'invalid_client' && description !== 'unknown client'
+      ? `\n<p>${escapeHtml(description)}</p>`
+      : '';
   const home =
     appOrigin === null
       ? ''
@@ -218,7 +233,7 @@ function directError(
   const response = page(
     'Sign-in request',
     'message',
-    `<p>${escapeHtml(explanation)}</p>${home}`,
+    `<p>${escapeHtml(explanation)}</p>${detail}${home}`,
     status
   );
   for (const [name, value] of Object.entries(headers)) response.headers.set(name, value);
@@ -368,7 +383,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         request,
         appOriginOf(deps.config.environment),
         'invalid_client',
-        'unknown client',
+        publicClientRefusalDescription(resolved.reason),
         401
       );
     const record = resolved.client;
@@ -380,8 +395,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
         'this client does not use authorization_code'
       );
     }
-    // A copy cached under an earlier rule is checked again, never trusted.
-    if (!record.redirectUris.includes(redirectUri) || !isAllowedThirdPartyRedirect(redirectUri)) {
+    const preregistered = isPreregisteredThirdPartyClientId(identity.clientId);
+    const validRedirect = preregistered
+      ? isPreregisteredThirdPartyRedirect(redirectUri)
+      : record.redirectUris.includes(redirectUri) && isAllowedThirdPartyRedirect(redirectUri);
+    if (!validRedirect) {
       return directError(
         request,
         appOriginOf(deps.config.environment),
@@ -393,7 +411,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       kind: 'third_party',
       clientId: record.clientId,
       name: record.name,
-      redirectKind: thirdPartyRedirectKind(redirectUri),
+      redirectKind: preregistered ? 'loopback' : thirdPartyRedirectKind(redirectUri),
     };
   } else if (webClient?.kind === 'confidential_web') {
     if (!isRegisteredWebRedirect(webClient, deps.config.environment, redirectUri)) {
@@ -416,7 +434,7 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
       request,
       appOriginOf(deps.config.environment),
       'invalid_client',
-      'unknown client',
+      publicUnknownClientDescription(clientIdParam.value),
       401
     );
   }
@@ -489,7 +507,11 @@ export async function handleAuthorize(request: Request, deps: AuthorizeDeps): Pr
   }
   if (resources.length > 0) {
     const named = audiencesOfResources(resources, deps.config.environment);
-    if (named === null || targetMismatch(scopes, named)) {
+    if (
+      named === null ||
+      targetMismatch(scopes, named) ||
+      resourceTargetMismatch(scopes, resources, deps.config.environment)
+    ) {
       return refuse(
         'invalid_target',
         'each resource must name a Kilo service that a scope belongs to'

@@ -7,6 +7,10 @@ import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import { getChatApiPath } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import {
+  UPSTREAM_DURATION_BUDGET_MS,
+  upstreamRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/upstream-request';
 import { applyTrackingIds } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
 import {
   createDirectByokGatewayProvider,
@@ -26,6 +30,11 @@ import {
   InvalidByokPrivateProviderCredentialsError,
   resolveByokPrivateProviderUpstreamAuth,
 } from './direct-provider';
+
+jest.mock('next/server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('next/server'),
+  after: jest.fn(),
+}));
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account', () => ({
   getGoogleServiceAccountAccessToken: jest.fn(async () => 'vertex-access-token'),
@@ -66,7 +75,6 @@ function definition(overrides: Partial<DefinitionOf<'standard'>> = {}): Definiti
     name: 'Acme',
     base_url: 'https://llm.acme.example/v1',
     api_kinds: ['chat_completions', 'messages'],
-    client_api: 'chat_completions',
     reasoning_format: 'reasoning-content',
     send_prompt_cache_key: false,
     disable_url_suffix: false,
@@ -99,7 +107,6 @@ function anthropicDefinition(
     credentials_type: 'x-api-key',
     base_url: 'https://llm.acme.example/anthropic',
     api_kinds: ['messages'],
-    client_api: 'messages',
     reasoning_format: 'reasoning-details',
     ...overrides,
   });
@@ -128,11 +135,11 @@ function bedrockDefinition(
       {
         id: 'claude',
         internal_id: 'global.anthropic.claude-sonnet-4-6',
-        endpoint: 'runtime-anthropic',
+        endpoint: 'runtime-messages',
         ...MODEL_SIZE,
       },
       { id: 'glm', internal_id: 'zai.glm-5', endpoint: 'mantle-chat', ...MODEL_SIZE },
-      { id: 'gpt', internal_id: 'openai.gpt-5.5', endpoint: 'mantle-openai', ...MODEL_SIZE },
+      { id: 'gpt', internal_id: 'openai.gpt-5.5', endpoint: 'mantle-responses', ...MODEL_SIZE },
     ],
     ...overrides,
   };
@@ -152,13 +159,23 @@ function vertexDefinition(overrides: Partial<DefinitionOf<'vertex'>> = {}): Defi
       {
         id: 'claude-sonnet',
         internal_id: 'claude-sonnet-5-5@default',
-        family: 'claude',
+        endpoint: 'raw-predict-messages',
         ...MODEL_SIZE,
       },
-      { id: 'mistral-medium', internal_id: 'mistral-medium-3', family: 'mistral', ...MODEL_SIZE },
-      { id: 'gemini', internal_id: 'gemini-2.5-flash', family: 'gemini', ...MODEL_SIZE },
-      { id: 'glm', internal_id: 'zai-org/glm-5.2-maas', family: 'other', ...MODEL_SIZE },
-      { id: 'grok', internal_id: 'xai/grok-4', family: 'other-responses', ...MODEL_SIZE },
+      {
+        id: 'mistral-medium',
+        internal_id: 'mistral-medium-3',
+        endpoint: 'raw-predict-chat',
+        ...MODEL_SIZE,
+      },
+      {
+        id: 'gemini',
+        internal_id: 'gemini-2.5-flash',
+        endpoint: 'openapi-chat-and-generate-content',
+        ...MODEL_SIZE,
+      },
+      { id: 'glm', internal_id: 'zai-org/glm-5.2-maas', endpoint: 'openapi-chat', ...MODEL_SIZE },
+      { id: 'grok', internal_id: 'xai/grok-4', endpoint: 'openapi-responses', ...MODEL_SIZE },
     ],
     ...overrides,
   };
@@ -268,19 +285,54 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
-  it('uses the client API of the private provider', async () => {
+  it('uses the first provider API as the client API', async () => {
     const privateProvider = chatDefinition({
-      api_kinds: ['chat_completions', 'responses'],
-      client_api: 'responses',
+      api_kinds: ['responses', 'chat_completions'],
       reasoning_format: 'reasoning-details',
     });
     const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
 
     expect(provider.getModelChatApi?.(await modelOf(privateProvider))).toBe('responses');
     await expect(resolve(privateProvider, API_KEY)).resolves.toMatchObject({
-      supportedChatApis: ['chat_completions', 'responses'],
+      supportedChatApis: ['responses', 'chat_completions'],
       responseTransforms: null,
     });
+  });
+
+  it('routes and lists each model using its own ordered APIs and reasoning format', async () => {
+    const privateProvider = definition({
+      api_kinds: ['responses', 'chat_completions', 'messages', 'generate_content'],
+      models: [
+        {
+          id: 'override',
+          internal_id: 'upstream/override',
+          ...MODEL_SIZE,
+          api_kinds: ['generate_content', 'messages'],
+          reasoning_format: 'reasoning',
+        },
+        { id: 'inherit', internal_id: 'upstream/inherit', ...MODEL_SIZE },
+      ],
+    });
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+
+    const model = await modelOf(privateProvider, 'override');
+    expect(provider.getModelChatApi?.(model)).toBe('generate_content');
+    expect(getDirectByokModelChatApis(provider, model)).toEqual(['generate_content', 'messages']);
+    await expect(resolve(privateProvider, API_KEY, { id: 'override' })).resolves.toMatchObject({
+      supportedChatApis: ['generate_content', 'messages'],
+      responseTransforms: 'reasoning',
+    });
+    await expect(resolve(privateProvider, API_KEY, { id: 'inherit' })).resolves.toMatchObject({
+      supportedChatApis: privateProvider.api_kinds,
+      responseTransforms: 'reasoning-content',
+    });
+
+    await expect(
+      getDirectByokModels([{ providerId: PROVIDER_ID, serveCatalogModels: false, privateProvider }])
+    ).resolves.toMatchObject([
+      { id: `${PROVIDER_ID}/override`, opencode: { ai_sdk_provider: 'google' } },
+      { id: `${PROVIDER_ID}/inherit`, opencode: { ai_sdk_provider: 'openai' } },
+    ]);
   });
 
   it('serves every model of a Messages-only standard provider over Messages', async () => {
@@ -492,6 +544,38 @@ describe('createByokPrivateProviderDirectProvider', () => {
     const { body } = await transform(definition({ send_prompt_cache_key: true }), request);
 
     expect(body).not.toHaveProperty('prompt_cache_key');
+  });
+
+  it.each([true, false])('applies model-level request switches set to %s', async enabled => {
+    const privateProvider = chatDefinition({
+      send_prompt_cache_key: !enabled,
+      send_max_completion_tokens: !enabled,
+      models: [
+        {
+          id: 'acme/coder',
+          internal_id: 'upstream/coder',
+          ...MODEL_SIZE,
+          send_prompt_cache_key: enabled,
+          send_max_completion_tokens: enabled,
+        },
+      ],
+    });
+    const request = chatRequest();
+    Object.assign(request.body, { max_tokens: 256 });
+
+    const { body } = await transform(privateProvider, request);
+
+    if (enabled) {
+      expect(body).toMatchObject({
+        prompt_cache_key: expect.any(String),
+        max_completion_tokens: 256,
+      });
+      expect(body).not.toHaveProperty('max_tokens');
+    } else {
+      expect(body).toMatchObject({ max_tokens: 256 });
+      expect(body).not.toHaveProperty('prompt_cache_key');
+      expect(body).not.toHaveProperty('max_completion_tokens');
+    }
   });
 
   it('drops metadata.user_id and the metadata it leaves empty', async () => {
@@ -837,6 +921,127 @@ describe('private provider request URLs', () => {
     });
   });
 
+  describe('Gemini generateContent of a standard provider', () => {
+    const BASE_URL = 'https://llm.acme.example/v1beta';
+    const geminiDefinition = (overrides: Partial<DefinitionOf<'standard'>> = {}) =>
+      definition({
+        base_url: BASE_URL,
+        api_kinds: ['chat_completions', 'generate_content'],
+        send_prompt_cache_key: true,
+        ...overrides,
+      });
+    const generateContentRequest = (): GatewayRequest => ({
+      kind: 'generate_content',
+      body: { model: `${PROVIDER_ID}/acme/coder`, contents: [], stream: false },
+    });
+
+    it('serves generateContent as a secondary API', async () => {
+      const privateProvider = geminiDefinition();
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await modelOf(privateProvider);
+
+      expect(getDirectByokModelChatApis(provider, model)).toEqual([
+        'chat_completions',
+        'generate_content',
+      ]);
+      expect(provider.getModelChatApi?.(model)).toBe('chat_completions');
+      await expect(resolve(privateProvider, API_KEY)).resolves.toMatchObject({
+        apiUrl: BASE_URL,
+        apiUrlOverrides: { generate_content: BASE_URL },
+        disableUrlSuffix: false,
+        supportedChatApis: ['chat_completions', 'generate_content'],
+      });
+    });
+
+    it.each([
+      ['gemini-2.5-flash', `${BASE_URL}/models/gemini-2.5-flash:generateContent`],
+      [
+        'publishers/google/models/gemini-2.5-flash',
+        `${BASE_URL}/publishers/google/models/gemini-2.5-flash:generateContent`,
+      ],
+    ])('sends the model %s to its generateContent URL', async (internal_id, expectedUrl) => {
+      const privateProvider = geminiDefinition({
+        models: [{ id: 'acme/coder', internal_id, ...MODEL_SIZE }],
+      });
+      const request = generateContentRequest();
+
+      await transform(privateProvider, request);
+      expect(request.body.model).toBe(internal_id);
+
+      const upstream = await resolve(privateProvider, API_KEY);
+      expect(`${upstream.apiUrlOverrides.generate_content}${getChatApiPath(request)}`).toBe(
+        expectedUrl
+      );
+    });
+
+    it('never sends a prompt cache key over generateContent', async () => {
+      const request = generateContentRequest();
+      Object.assign(request.body, { prompt_cache_key: 'client-key' });
+
+      const { body } = await transform(geminiDefinition({ send_prompt_cache_key: true }), request);
+
+      expect(body).not.toHaveProperty('prompt_cache_key');
+    });
+
+    it('keeps sending the prompt cache key over Chat Completions', async () => {
+      const { body } = await transform(
+        geminiDefinition({ send_prompt_cache_key: true }),
+        chatRequest()
+      );
+
+      expect(body.prompt_cache_key).toEqual(expect.any(String));
+    });
+
+    it('leaves the model of Chat Completions requests unchanged', async () => {
+      const request = chatRequest();
+      Object.assign(request.body, { model: 'google/gemini-2.5-flash' });
+
+      const { body } = await transform(geminiDefinition(), request);
+
+      expect(body.model).toBe('google/gemini-2.5-flash');
+    });
+
+    it.each([
+      [false, 'models/fixed:streamGenerateContent', 'models/fixed:generateContent'],
+      [true, 'models/fixed:generateContent', 'models/fixed:streamGenerateContent?alt=sse'],
+      [true, 'custom-endpoint', 'custom-endpoint?alt=sse'],
+    ] as const)('uses the Gemini method for stream=%s at %s', async (stream, path, expected) => {
+      const base_url = `${BASE_URL}/${path}`;
+      const privateProvider = geminiDefinition({
+        base_url,
+        api_kinds: ['generate_content'],
+        disable_url_suffix: true,
+      });
+      const directByok = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const model = await modelOf(privateProvider);
+      const upstream = await resolve(privateProvider, API_KEY, { stream });
+      const provider = createDirectByokGatewayProvider(directByok, model, upstream);
+      const contents = [{ role: 'user', parts: [{ text: 'hi' }] }];
+      const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{}'));
+
+      try {
+        const result = await upstreamRequest({
+          request: { kind: 'generate_content', body: { model: model.id, stream, contents } },
+          search: '?fields=untrusted',
+          method: 'POST',
+          extraHeaders: {},
+          provider,
+          reasoningEffort: null,
+          durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
+        });
+
+        expect(result.type).toBe('success');
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetch).toHaveBeenCalledWith(
+          `${BASE_URL}/${expected}`,
+          expect.objectContaining({ body: JSON.stringify({ contents }) })
+        );
+      } finally {
+        fetch.mockRestore();
+      }
+    });
+  });
+
   it('does not use the base URL of another type as a full request URL', async () => {
     const upstream = await resolve(
       chatDefinition({ base_url: 'https://llm.acme.example/v1' }),
@@ -856,7 +1061,7 @@ describe('private provider request options', () => {
         extra_headers: {
           'OpenAI-Organization': 'org-1',
           'Anthropic-Version': '2024-01-01',
-          'X-Title': 'Acme',
+          'OpenAI-Project': 'proj-1',
         },
       }),
       messagesRequest()
@@ -865,53 +1070,63 @@ describe('private provider request options', () => {
     expect(extraHeaders).toEqual({
       'openai-organization': 'org-1',
       'anthropic-version': '2024-01-01',
-      'x-title': 'Acme',
+      'openai-project': 'proj-1',
     });
   });
 
-  it('adds configured anthropic-beta flags to the ones the gateway set', async () => {
-    const privateProvider = definition({ extra_headers: { 'anthropic-beta': 'context-1m' } });
-    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const extraHeaders: Record<string, string> = { 'anthropic-beta': 'gateway-flag' };
-    provider.transformRequest({
-      provider: { type: 'direct-byok', apiKey: 'k' } as Provider & { apiKey: string },
-      model: `${PROVIDER_ID}/acme/coder`,
-      request: chatRequest(),
-      originalHeaders: EmptyFraudDetectionHeaders,
-      extraHeaders,
-      userByok: null,
-      kilo_user_id: 'user-1',
-      organization_id: 'org-1',
-      session_id: null,
-      directByokModel: await modelOf(privateProvider),
-    });
+  it.each(['anthropic-beta', 'x-anthropic-beta'])(
+    'adds configured %s flags to the ones the gateway set',
+    async header => {
+      const privateProvider = definition({ extra_headers: { [header]: 'context-1m' } });
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const extraHeaders: Record<string, string> = { [header]: 'gateway-flag' };
+      provider.transformRequest({
+        provider: { type: 'direct-byok', apiKey: 'k' } as Provider & { apiKey: string },
+        model: `${PROVIDER_ID}/acme/coder`,
+        request: chatRequest(),
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders,
+        userByok: null,
+        kilo_user_id: 'user-1',
+        organization_id: 'org-1',
+        session_id: null,
+        directByokModel: await modelOf(privateProvider),
+      });
 
-    expect(extraHeaders['anthropic-beta']).toBe('gateway-flag,context-1m');
-    // Only the configured header name is sent.
-    expect(extraHeaders).not.toHaveProperty('x-anthropic-beta');
-  });
+      expect(extraHeaders).toEqual({ [header]: 'gateway-flag,context-1m' });
+    }
+  );
 
-  it('never sets a header outside the allow-list, even from an unvalidated definition', async () => {
+  it('sends custom metadata but skips reserved headers even from an unvalidated definition', async () => {
     const { extraHeaders } = await transform(
       definition({
-        extra_headers: { Authorization: 'Bearer stolen', 'x-api-key': 'stolen', 'x-title': 'ok' },
+        extra_headers: {
+          Authorization: 'Bearer stolen',
+          'x-api-key': 'stolen',
+          'x-title': 'Acme',
+          Host: 'other.example.com',
+          'Content-Length': '123',
+          'X-Deployment': 'blue',
+          'HTTP-Referer': 'https://example.com',
+          'openai-project': 'ok',
+        },
       }),
       chatRequest()
     );
 
-    expect(extraHeaders).toEqual({ 'x-title': 'ok' });
+    expect(extraHeaders).toEqual({ 'openai-project': 'ok', 'x-deployment': 'blue' });
   });
 
   it("uses a model's headers instead of the private provider's", async () => {
     const { extraHeaders } = await transform(
       definition({
-        extra_headers: { 'x-title': 'provider', 'openai-project': 'p' },
-        models: [{ ...base.models[0], extra_headers: { 'x-title': 'model' } }],
+        extra_headers: { 'openai-organization': 'provider', 'openai-project': 'p' },
+        models: [{ ...base.models[0], extra_headers: { 'openai-organization': 'model' } }],
       }),
       chatRequest()
     );
 
-    expect(extraHeaders).toEqual({ 'x-title': 'model' });
+    expect(extraHeaders).toEqual({ 'openai-organization': 'model' });
   });
 
   it('removes paths, then merges extra body fields', async () => {
@@ -1075,7 +1290,7 @@ describe('max_tokens of Chat Completions requests to a private provider', () => 
         credentials: AWS_KEYS,
       },
       vertex: {
-        privateProvider: vertexDefinition({ models: [{ ...model, family: 'other' }] }),
+        privateProvider: vertexDefinition({ models: [{ ...model, endpoint: 'openapi-chat' }] }),
         credentials: SERVICE_ACCOUNT,
       },
     };

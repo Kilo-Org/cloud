@@ -42,6 +42,12 @@ export function stsSource(environment: StsEnvironment): string {
   return `kilo:sts:${environment}`;
 }
 
+const validatedAuditEvents = new WeakSet<AuditEvent>();
+
+export function isValidatedAuditEvent(event: AuditEvent): boolean {
+  return validatedAuditEvents.has(event);
+}
+
 /** One CloudEvents 1.0 envelope around an OCSF payload; `time` overrides the append time. */
 function stsEvent(
   environment: StsEnvironment,
@@ -49,7 +55,7 @@ function stsEvent(
   data: AuditEvent['data'],
   time = new Date()
 ): AuditEvent {
-  return AuditEventSchema.parse({
+  const event = AuditEventSchema.parse({
     specversion: '1.0',
     id: crypto.randomUUID(),
     source: stsSource(environment),
@@ -58,6 +64,8 @@ function stsEvent(
     datacontenttype: 'application/json',
     data,
   });
+  validatedAuditEvents.add(event);
+  return event;
 }
 
 export function bundleDeliveredEvent(input: {
@@ -68,7 +76,7 @@ export function bundleDeliveredEvent(input: {
   secrets: {
     name: SecretName;
     version: number;
-    source?: 'own' | 'shared';
+    source?: 'own' | 'shared' | 'group';
     sharedTarget?: SecretName;
   }[];
   missing: SecretName[];
@@ -214,7 +222,7 @@ function deniedFor<D extends Denial>(
 
 /**
  * `count` identical denials in the minute starting at `windowStart` (design 4.3: STS refuses and
- * audits any other read). `overflow` marks the row that counts denials past the per-minute
+ * audits any other read). `overflow` counts unknown workloads and denials past the per-minute
  * distinct limit; it carries no claims. One table entry per denial kind supplies its event type,
  * activity, actor kind and extra attributes, so every refusal audits through one shape.
  */
@@ -462,8 +470,8 @@ export function tokenKeyRotatedEvent(input: {
 
 /**
  * A key left the ring in an emergency: it never signs again and leaves the key set. `cause` is
- * `listed` for a kid in `TOKEN_SIGNING_KIDS_REVOKED`, or `same_ring` for the `next` key of a shard
- * whose current key was listed (one storage leak exposes both). A dropped current or next key is
+ * `listed` for a kid in `TOKEN_SIGNING_KIDS_REVOKED`, or `same_ring` for a key whose lifetime
+ * overlaps a listed key's. A dropped current or next key is
  * replaced by a freshly generated one at once.
  */
 export function tokenKeyRevokedEvent(input: {
@@ -550,6 +558,7 @@ export type DeployTokenDeleteCause =
   | 'late'
   | 'expiry_mismatch'
   | 'grant_mismatch'
+  | 'grant_withdrawn'
   | 'audit_failed';
 
 /**
@@ -721,7 +730,9 @@ export function deployTokenUnexpectedRouteEvent(input: {
   zone: string;
   routeId: string;
   pattern: string;
-  script: string;
+  /** Null for a removed route or one disabled to run no Worker; `removed` tells them apart. */
+  script: string | null;
+  removed?: boolean;
   previousScript: string | null;
   firstListOfZone: boolean;
   tokenIds: string[];
@@ -742,11 +753,53 @@ export function deployTokenUnexpectedRouteEvent(input: {
       zone: input.zone.slice(0, 64),
       routeId: input.routeId.slice(0, 64),
       pattern: input.pattern.slice(0, 512),
-      script: input.script.slice(0, 256),
+      ...(input.script === null
+        ? { removed: input.removed === true }
+        : { script: input.script.slice(0, 256) }),
       ...(input.previousScript === null
         ? {}
         : { previousScript: input.previousScript.slice(0, 256) }),
       firstListOfZone: input.firstListOfZone,
+      tokenIds: input.tokenIds.slice(0, 256),
+      workloads: input.workloads.slice(0, 256),
+      runIds: input.runIds.slice(0, 256),
+      intendedScripts: input.intendedScripts.slice(0, 256),
+      unexpectedInCheck: input.unexpectedInCheck,
+    },
+  });
+}
+
+/**
+ * A Workers Custom Domain added, repointed or removed since the previous list, while no token
+ * live since then intended its Worker. A removed domain has no `service`, only `previousService`.
+ */
+export function deployTokenUnexpectedDomainEvent(input: {
+  environment: StsEnvironment;
+  hostname: string;
+  service: string | null;
+  previousService: string | null;
+  firstListOfDomains: boolean;
+  tokenIds: string[];
+  workloads: string[];
+  runIds: string[];
+  intendedScripts: string[];
+  unexpectedInCheck: number;
+}): AuditEvent {
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.unexpected_domain', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'unexpected_domain',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      hostname: input.hostname.slice(0, 256),
+      ...(input.service === null ? { removed: true } : { service: input.service.slice(0, 256) }),
+      ...(input.previousService === null
+        ? {}
+        : { previousService: input.previousService.slice(0, 256) }),
+      firstListOfDomains: input.firstListOfDomains,
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),
       runIds: input.runIds.slice(0, 256),
@@ -1012,6 +1065,7 @@ export const SECRET_CRUD_AUDIT_ACTIONS = [
   'dev_delete_failed',
   'dev_list',
   'metadata_listed',
+  'requests_listed',
   'denied',
 ] as const;
 export type SecretCrudAuditAction = (typeof SECRET_CRUD_AUDIT_ACTIONS)[number];
@@ -1050,7 +1104,8 @@ function secretCrudActivity(record: SecretCrudAuditRecord): number {
     record.action === 'dev_read' ||
     record.action === 'dev_export' ||
     record.action === 'dev_list' ||
-    record.action === 'metadata_listed'
+    record.action === 'metadata_listed' ||
+    record.action === 'requests_listed'
   ) {
     return OCSF_API_ACTIVITY.read;
   }

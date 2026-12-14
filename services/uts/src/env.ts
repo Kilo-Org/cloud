@@ -1,6 +1,8 @@
 import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   isKiloExtensionRedirect,
+  readSandboxV1Allowlist,
+  type SandboxV1Allowlist,
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   type UtsEndpoints,
@@ -19,7 +21,6 @@ import type { SignInEnv } from './signin/providers/config';
 import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
-import { readSandboxV1Allowlist, type SandboxV1Allowlist } from './scopes/sandbox-v1';
 
 const HostSchema = z
   .string()
@@ -201,6 +202,7 @@ export type UtsConfig = {
   emitSsoOrgClaim?: true;
   /** Who may mint a `/v1` sandbox PAT; absent or empty admits nobody. */
   sandboxV1EnabledIds?: SandboxV1Allowlist;
+  patLookupConnections?: number;
   /** Development only: the stand-in manager's origin (src/manager/config.ts). */
   managerBaseUrl: string | null;
   /** The identity-store login rotation switch (src/rotation/config.ts); off unless `LOGIN_ROTATION=on`. */
@@ -330,10 +332,17 @@ export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   development: 'uts-feed-local',
 };
 
-/** Validates every plain configuration var. Called at the start of each entry. */
+const configByEnv = new WeakMap<object, UtsConfig>();
+
+/** Validates the plain configuration once per environment binding object. */
 export function readConfig(env: Env): UtsConfig {
+  const held = configByEnv.get(env);
+  if (held !== undefined) return held;
   const vars = EnvVarsSchema.parse(env);
-  return {
+  const config: UtsConfig = {
+    ...(vars.PAT_LOOKUP_CONNECTIONS === undefined
+      ? {}
+      : { patLookupConnections: vars.PAT_LOOKUP_CONNECTIONS }),
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     jurisdiction: vars.DO_JURISDICTION,
@@ -374,6 +383,8 @@ export function readConfig(env: Env): UtsConfig {
           }
         : { status: 'off' },
   };
+  configByEnv.set(env, config);
+  return config;
 }
 
 /**
@@ -381,8 +392,8 @@ export function readConfig(env: Env): UtsConfig {
  * so one isolate never queues more than 3 lookups per PAT config connection. Development without
  * the var uses 100.
  */
-export function patLookupsInFlight(env: Env): number {
-  const connections = EnvVarsSchema.parse(env).PAT_LOOKUP_CONNECTIONS;
+export function patLookupsInFlight(config: UtsConfig): number {
+  const connections = config.patLookupConnections;
   return connections === undefined
     ? MAX_PAT_LOOKUPS_IN_FLIGHT
     : Math.min(MAX_PAT_LOOKUPS_IN_FLIGHT, 3 * connections);

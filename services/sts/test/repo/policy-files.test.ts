@@ -1,11 +1,23 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { POLICY_FILES } from '../../src/policy';
-import { loadPolicies } from '../../src/policy/load';
-import { PolicySchema, PolicySnapshotSchema, policyFileProblems } from '../../src/policy/schema';
+import { IdentityVerifier, issuerForPolicyIdentity } from '../../src/identity/verify';
+import { POLICY_FILES, policyIndex } from '../../src/policy';
+import compiledPolicies from '../../src/policy/compiled.generated.json';
+import {
+  loadPolicies,
+  loadPolicyDocuments,
+  parsePolicySources,
+  policyIdentityDigest,
+} from '../../src/policy/load';
+import {
+  PolicySchema,
+  PolicySnapshotSchema,
+  githubAppTokenGrants,
+  policyFileProblems,
+} from '../../src/policy/schema';
 import {
   policyFileNames,
   repoRoot,
@@ -39,12 +51,49 @@ const KWF_WORKLOAD = 'kwf-drain';
 const KWF_FILE = `${KWF_WORKLOAD}.yaml`;
 const KWF_EMAIL = 'kwf-drain@kilocode.iam.gserviceaccount.com';
 const KWF_SUBJECT = '113771608034185910046';
-const KWF_SECRETS = ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS', 'KWF_SLACK_BOT_TOKEN'];
-const KWF_SOURCE = readFileSync(join(serviceRoot, 'policy', KWF_FILE), 'utf8');
+const KWF_SECRETS = [
+  'KWF_GITHUB_READER_APP',
+  'KWF_GITHUB_TOKEN',
+  'KWF_MCP_KEYS',
+  'KWF_SLACK_BOT_TOKEN',
+];
+const KWF_SOURCE = `workload: kwf-drain
+environments:
+  - production
+sharedFolder: /workloads/kwf
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-drain@kilocode.iam.gserviceaccount.com
+  subject: '113771608034185910046'
+secrets:
+  - KWF_GITHUB_READER_APP
+  - KWF_GITHUB_TOKEN
+  - KWF_MCP_KEYS
+  - KWF_SLACK_BOT_TOKEN
+scopes:
+  - uts:bot-token.mint
+`;
 
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
+  });
+
+  it('matches the compiled policies to the shipped YAML sources', () => {
+    expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('hashes the compiled policies exactly as the YAML sources hash', async () => {
+    const fromSources = loadPolicies(shippedPolicySources());
+    const workloads = fromSources.all().map(policy => policy.workload);
+    for (const environment of ['development', 'production'] as const) {
+      expect(await policyIndex.hash(environment)).toBe(await fromSources.hash(environment));
+      for (const workload of workloads) {
+        expect(await policyIndex.workloadHash(environment, workload)).toBe(
+          await fromSources.workloadHash(environment, workload)
+        );
+      }
+    }
   });
 
   it('names each file after its workload and passes the strict schema and cross-field checks', () => {
@@ -70,157 +119,78 @@ describe('policy files', () => {
     expect(policies.get('production', 'ai-gateway-secure-proxy')).toBeNull();
   });
 
-  it('grants the KWF refresher only the production UTS mint scope under its two Google pins', () => {
-    const policies = loadPolicies({ [KWF_FILE]: KWF_SOURCE });
-    expect(policies.get('development', KWF_WORKLOAD)).toBeNull();
-    expect(policies.all()).toEqual([
-      {
-        workload: KWF_WORKLOAD,
-        environments: ['production'],
-        identity: { kind: 'gcp-oidc', subject: KWF_SUBJECT, serviceAccountEmail: KWF_EMAIL },
-        audiences: ['uts'],
-        scopes: ['uts:bot-token.mint'],
-        secrets: KWF_SECRETS,
-        dynamic: [],
-        environmentGrants: {},
-      },
+  it('grants only the assigned bundle secrets to each KWF workload', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    const slackOnly = ['KWF_SLACK_ALERT_WEBHOOK_URL'];
+    const secretsOf = (workload: string) => {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      return policy.secrets;
+    };
+    for (const workload of [
+      'kwf-publisher',
+      'kwf-fixer-launcher',
+      'kwf-scanner',
+      'kwf-fixer',
+      'kwf-webhook',
+      'ci-kwf-infra-drift',
+    ]) {
+      expect(secretsOf(workload), workload).toBeDefined();
+    }
+    expect(secretsOf('kwf-webhook')).toEqual(['KWF_GITHUB_WEBHOOK_SECRET']);
+    expect(secretsOf('kwf-publisher')).toEqual([
+      'KWF_GITHUB_PAT',
+      'KWF_GPG_SIGNING_KEY',
+      'KWF_SLACK_ALERT_WEBHOOK_URL',
     ]);
+    for (const workload of [
+      'kwf-scanner',
+      'kwf-fixer',
+      'kwf-fixer-launcher',
+      'ci-kwf-infra-drift',
+    ]) {
+      expect(secretsOf(workload)).toEqual(slackOnly);
+      for (const forbidden of [
+        'KWF_GITHUB_PAT',
+        'KWF_GPG_SIGNING_KEY',
+        'KWF_GITHUB_WEBHOOK_SECRET',
+      ]) {
+        expect(secretsOf(workload), `${workload} must not hold ${forbidden}`).not.toContain(
+          forbidden
+        );
+      }
+    }
   });
 
-  it('pins every shipped KWF workload to production-only gcp-oidc with exact subject, secrets, and scopes', () => {
+  it('grants kwf-readonly read-only tokens to the KWF workloads on the three installed repositories', () => {
     const policies = loadPolicies(shippedPolicySources());
-    const expectedKwf = [
-      {
-        workload: 'kwf-dashboard',
-        subject: '105620112599043259002',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS'],
-      },
-      {
-        workload: 'kwf-drain',
-        subject: '113771608034185910046',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS', 'KWF_SLACK_BOT_TOKEN'],
-      },
-      {
-        workload: 'kwf-drain-webhook',
-        subject: '102699573859352595546',
-        scopes: ['uts:bot-token.mint'],
-        secrets: [
-          'KWF_DRAIN_WEBHOOK_SECRET',
-          'KWF_FORGE_BITBUCKET_TOKENS',
-          'KWF_FORGE_GITHUB_APP',
-          'KWF_FORGE_GITLAB_TOKEN',
-          'KWF_GITHUB_TOKEN',
-          'KWF_SLACK_BOT_TOKEN',
-        ],
-      },
-      {
-        workload: 'kwf-drain-webhook-audit',
-        subject: '111202229543457259040',
-        scopes: [],
-        secrets: ['KWF_SLACK_BOT_TOKEN'],
-      },
-      {
-        workload: 'kwf-drain-webhook-ingress',
-        subject: '112444005342885231438',
-        scopes: [],
-        secrets: ['KWF_DRAIN_WEBHOOK_SECRET'],
-      },
-      {
-        workload: 'kwf-drain-work',
-        subject: '112512116637185710405',
-        scopes: ['uts:bot-token.mint'],
-        secrets: [
-          'KWF_FORGE_BITBUCKET_TOKENS',
-          'KWF_FORGE_GITHUB_APP',
-          'KWF_FORGE_GITLAB_TOKEN',
-          'KWF_FORGE_RELAY_GITLAB_PATH',
-          'KWF_GITHUB_READER_APP',
-          'KWF_GITHUB_TOKEN',
-          'KWF_LANE_SECRET',
-          'KWF_MCP_KEYS',
-        ],
-      },
-      {
-        workload: 'kwf-forge-relay',
-        subject: '118267461364605171028',
-        scopes: [],
-        secrets: ['KWF_FORGE_GITHUB_APP', 'KWF_FORGE_RELAY_GITLAB_PATH'],
-      },
-      {
-        workload: 'kwf-janitor',
-        subject: '118171906541744520125',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_REPO_TOKEN'],
-      },
-      {
-        workload: 'kwf-janitor-exploit',
-        subject: '117323258777618861667',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_AUTH_BOUNCER_DEPLOY_KEY', 'KWF_GITHUB_REPO_TOKEN', 'KWF_ORCA_KEY'],
-      },
-      {
-        workload: 'kwf-janitor-parity',
-        subject: '107793066714827163226',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_REPO_TOKEN'],
-      },
-      {
-        workload: 'kwf-janitor-sentry',
-        subject: '105409492385325761915',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_REPO_TOKEN', 'KWF_SENTRY_TOKEN'],
-      },
-      {
-        workload: 'kwf-planner-task',
-        subject: '109085722379455860275',
-        scopes: ['uts:bot-token.mint'],
-        secrets: [
-          'KWF_CLOUD_DEV_ENV',
-          'KWF_FORGE_BITBUCKET_TOKENS',
-          'KWF_FORGE_GITHUB_APP',
-          'KWF_FORGE_GITLAB_TOKEN',
-          'KWF_FORGE_RELAY_GITLAB_PATH',
-          'KWF_GITHUB_REPO_TOKEN',
-          'KWF_LANE_SECRET',
-        ],
-      },
-      {
-        workload: 'kwf-review',
-        subject: '113342175009839136284',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_READER_APP', 'KWF_GITHUB_TOKEN', 'KWF_REVIEW_OAUTH'],
-      },
-      {
-        workload: 'kwf-review-work',
-        subject: '115784385933761156953',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_READER_APP', 'KWF_GITHUB_TOKEN'],
-      },
-    ];
-    const actualKwf = policies
-      .all()
-      .filter(policy => policy.workload.startsWith('kwf-'))
-      .sort((a, b) => a.workload.localeCompare(b.workload));
-    expect(actualKwf).toEqual(
-      expectedKwf.map(({ workload, subject, scopes, secrets }) => ({
-        workload,
-        environments: ['production'],
-        identity: {
-          kind: 'gcp-oidc',
-          subject,
-          serviceAccountEmail: `${workload}@kilocode.iam.gserviceaccount.com`,
-        },
-        audiences: scopes.length > 0 ? ['uts'] : [],
-        scopes,
-        secrets,
-        dynamic: [],
-        environmentGrants: {},
-      }))
-    );
-    for (const { workload } of expectedKwf) {
-      expect(policies.get('development', workload)).toBeNull();
+    const repositories = ['Kilo-Org/cloud', 'Kilo-Org/bouncer', 'Kilo-Org/kilocode'];
+    const readPermissions: Record<string, string> = {
+      contents: 'read',
+      pull_requests: 'read',
+    };
+    const fixerPermissions: Record<string, string> = {
+      ...readPermissions,
+      checks: 'read',
+      statuses: 'read',
+    };
+    const expected: Record<string, Record<string, string>> = {
+      'kwf-scanner': readPermissions,
+      'kwf-fixer-launcher': fixerPermissions,
+      'kwf-fixer': fixerPermissions,
+    };
+    for (const [workload, permissions] of Object.entries(expected)) {
+      const policy = policies.get('production', workload);
+      if (policy === null) throw new Error(`${workload}: missing production policy`);
+      expect(githubAppTokenGrants(policy), workload).toEqual(
+        repositories.map(repository => ({
+          grant: 'github-app-token',
+          installation: 'kwf-readonly',
+          repositories: [repository],
+          permissions,
+          maxPerHour: 30,
+        }))
+      );
     }
   });
 
@@ -252,12 +222,10 @@ describe('policy files', () => {
     );
     expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
   });
-
   it('rejects duplicate IAM subjects despite different email pins', () => {
-    const other = KWF_SOURCE.replace(
-      KWF_EMAIL,
-      'other-job@example-project.iam.gserviceaccount.com'
-    ).replace(`workload: ${KWF_WORKLOAD}`, 'workload: other-job');
+    const other = KWF_SOURCE.replace(KWF_EMAIL, 'other-job@example-project.iam.gserviceaccount.com')
+      .replace(`workload: ${KWF_WORKLOAD}`, 'workload: other-job')
+      .replace('sharedFolder: /workloads/kwf\n', '');
     expect(() => loadPolicies({ [KWF_FILE]: KWF_SOURCE, 'other-job.yaml': other })).toThrow(
       /declare the same identity/
     );
@@ -315,6 +283,216 @@ describe('policy files', () => {
       'NEXT_PUBLIC_ALIAS_KEY',
       'NEXT_PUBLIC_ALIAS_VALUE',
     ]);
+  });
+});
+
+describe('lazy policy index', () => {
+  it('isolates overlapping policy identity digests from failed reads', async () => {
+    const policy = loadPolicyDocuments(compiledPolicies, { lazy: true }).get('production', 'web');
+    if (policy === null) throw new Error('missing fixture policy');
+    const failed = Promise.withResolvers<ArrayBuffer>();
+    const digest = vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(() => failed.promise);
+    try {
+      const first = policyIdentityDigest(policy);
+      const second = policyIdentityDigest(policy);
+      const rejected = expect(first).rejects.toThrow('digest failed');
+      const resolvedDigest = expect(second).resolves.toMatch(/^[A-Za-z0-9_-]{43}$/);
+      failed.reject(new Error('digest failed'));
+      await Promise.all([rejected, resolvedDigest]);
+      const resolved = await second;
+      await expect(policyIdentityDigest(policy)).resolves.toBe(resolved);
+      expect(digest).toHaveBeenCalledTimes(2);
+    } finally {
+      digest.mockRestore();
+    }
+  });
+
+  it('matches the eager index for every workload, environment and issuer', async () => {
+    const eager = loadPolicies(shippedPolicySources());
+    const lazy = loadPolicyDocuments(compiledPolicies as Record<string, unknown>, {
+      lazy: true,
+    });
+    const workloads = eager.all().map(policy => policy.workload);
+    for (const workload of workloads) {
+      expect(lazy.has(workload)).toBe(true);
+      for (const environment of ['development', 'production'] as const) {
+        expect(lazy.get(environment, workload)).toEqual(eager.get(environment, workload));
+        expect(await lazy.workloadHash(environment, workload)).toBe(
+          await eager.workloadHash(environment, workload)
+        );
+      }
+    }
+    expect(lazy.has('no-such-workload')).toBe(false);
+    expect(lazy.get('production', 'no-such-workload')).toBeNull();
+
+    // Fast raw-issuer lookup deep-equals filtering the fully validated policies.
+    const issuers = new Set<string>([
+      'https://unknown.example/tenant',
+      'https://oidc.vercel.com/no-such-team',
+      'https://token.actions.githubusercontent.com',
+      'https://accounts.google.com',
+    ]);
+    for (const policy of eager.all()) {
+      const issuer = issuerForPolicyIdentity(policy.identity);
+      if (issuer !== null) issuers.add(issuer);
+    }
+    for (const issuer of issuers) {
+      expect(lazy.byIssuer(issuer)).toEqual(
+        eager.all().filter(policy => issuerForPolicyIdentity(policy.identity) === issuer)
+      );
+    }
+
+    expect(lazy.all()).toEqual(eager.all());
+    for (const environment of ['development', 'production'] as const) {
+      expect(lazy.forEnvironment(environment)).toEqual(eager.forEnvironment(environment));
+      expect(lazy.snapshot(environment)).toEqual(eager.snapshot(environment));
+      expect(await lazy.hash(environment)).toBe(await eager.hash(environment));
+    }
+  });
+
+  it('validates only the files a lookup reads on a cold lazy index', () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const files = Object.keys(documents).sort();
+    const poisonedFile = files[0] as string;
+    const otherWorkload = (files[1] as string).replace(/\.yaml$/, '');
+    const poisoned: Record<string, unknown> = {
+      ...documents,
+      [poisonedFile]: { ...(documents[poisonedFile] as Record<string, unknown>), secrets: 42 },
+    };
+    const lazy = loadPolicyDocuments(poisoned, { lazy: true });
+
+    // An unrelated workload still serves, and an unknown issuer matches nothing,
+    // without the poisoned file ever being parsed.
+    expect(lazy.has(otherWorkload)).toBe(true);
+    expect(() => lazy.get('production', otherWorkload)).not.toThrow();
+    expect(lazy.byIssuer('https://unknown.example/tenant')).toEqual([]);
+
+    const poisonedWorkload = poisonedFile.replace(/\.yaml$/, '');
+    expect(() => lazy.has(poisonedWorkload)).toThrow(/does not match the policy schema/);
+    expect(() => lazy.all()).toThrow(/does not match the policy schema/);
+  });
+
+  it('serves a cold verifier from the lazy issuer lookup without parsing other files', async () => {
+    const documents = compiledPolicies as Record<string, unknown>;
+    const files = Object.keys(documents).sort();
+    const poisonedFile = files[0] as string;
+    const poisoned: Record<string, unknown> = {
+      ...documents,
+      [poisonedFile]: { ...(documents[poisonedFile] as Record<string, unknown>), secrets: 42 },
+    };
+    const lazy = loadPolicyDocuments(poisoned, { lazy: true });
+    const verifier = new IdentityVerifier({
+      environment: 'production',
+      audience: 'https://sts.example',
+      fetch: async () => {
+        throw new Error('must not fetch for an unknown issuer');
+      },
+      policiesForIssuer: issuer => lazy.byIssuer(issuer),
+    });
+    const segment = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+    const token = `${segment({ alg: 'RS256', typ: 'JWT' })}.${segment({
+      iss: 'https://unknown.example/tenant',
+      sub: 'someone',
+    })}.signature`;
+    await expect(verifier.verify(token)).resolves.toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+  });
+
+  it('enforces cross-file invariants eagerly at construction even in lazy mode', () => {
+    const documents = compiledPolicies as Record<string, Record<string, unknown>>;
+    // 1. Duplicate identity binding
+    const webDoc = documents['web.yaml'];
+    expect(webDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'dup-web.yaml': { ...webDoc, workload: 'dup-web' },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/declare the same identity/);
+
+    // 2. Non-dedicated workload claiming a dedicated script tag (sts)
+    const deployDoc = documents['ci-deploy-sts.yaml'];
+    expect(deployDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-deploy.yaml': {
+            ...deployDoc,
+            workload: 'rogue-deploy',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the sts script tag; only ci-deploy-sts may/);
+
+    // 3. Duplicate Cloudflare script tag across two policies
+    const o11yDoc = documents['o11y.yaml'];
+    expect(o11yDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'dup-tag-a.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-a',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+          'dup-tag-b.yaml': {
+            ...o11yDoc,
+            workload: 'dup-tag-b',
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'fake-worker-2': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/map the same Cloudflare script tag/);
+
+    // 4. Deploy-token account cap overflow
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'cap-overflow.yaml': {
+            ...o11yDoc,
+            workload: 'cap-overflow',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: 1000 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/above the environment's share/);
+
+    // 5. Negative maxActive/maxPerRun falls back to full schema validation and fails closed
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          ...documents,
+          'neg-cap.yaml': {
+            ...o11yDoc,
+            workload: 'neg-cap',
+            dynamic: [{ grant: 'cloudflare-deploy', maxActive: -10 }],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/does not match the policy schema/);
   });
 });
 

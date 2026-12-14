@@ -677,6 +677,9 @@ export const kilocode_users = pgTable(
       .on(table.vercel_downstream_safety_identifier)
       .where(sql`${table.vercel_downstream_safety_identifier} IS NOT NULL`),
     index('IDX_kilocode_users_normalized_email').on(table.normalized_email),
+    index('IDX_kilocode_users_lower_google_user_email')
+      .on(sql`lower(${table.google_user_email})`)
+      .concurrently(),
     index('IDX_kilocode_users_email_domain').on(table.email_domain),
   ]
 );
@@ -704,6 +707,32 @@ export const web_session_signout_attempts = pgTable(
   },
   table => [primaryKey({ columns: [table.kilo_user_id, table.attempt_key] })]
 );
+
+/**
+ * One row per legacy web session a local sign-out revoked. The row names the
+ * session by its SHA-256 hash (never the raw session id), so a copied legacy
+ * JWT replayed after local sign-out is refused at legacy session resolution
+ * while the account's other sessions stay live. `expires_at` bounds the row:
+ * a legacy JWT cannot outlive it, and the cleanup cron deletes expired rows.
+ *
+ * No foreign key to `kilocode_users`, matching `web_session_signout_attempts`:
+ * anonymization deletes the account's rows in `anonymizeCloudUserData`.
+ */
+export const web_session_revoked_sessions = pgTable(
+  'web_session_revoked_sessions',
+  {
+    session_id_hash: text('session_id_hash').primaryKey().notNull(),
+    kilo_user_id: text('kilo_user_id').notNull(),
+    expires_at: timestamp('expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    created_at: timestamp('created_at', { withTimezone: true, mode: 'string' })
+      .defaultNow()
+      .notNull(),
+  },
+  table => [index('IDX_web_session_revoked_sessions_expires_at').on(table.expires_at)]
+);
+
+export type WebSessionRevokedSession = typeof web_session_revoked_sessions.$inferSelect;
+export type NewWebSessionRevokedSession = typeof web_session_revoked_sessions.$inferInsert;
 
 /**
  * Outbox of internal read proxy revocations. Revoking platform admin access or the read proxy
@@ -3014,83 +3043,6 @@ export const microdollar_usage = pgTable(
   ]
 );
 
-// Per-day rollup of microdollar_usage.cost, keyed by (kilo_user_id, organization_id,
-// usage_date). Asynchronously maintained through durable per-usage repair work, so
-// it can temporarily lag source usage. Powers the hot 3-month-rolling-sum query in
-// kiloPass.getAverageMonthlyUsageLast3Months without scanning the raw 800M-row
-// microdollar_usage table.
-export const microdollar_usage_daily = pgTable(
-  'microdollar_usage_daily',
-  {
-    id: uuid()
-      .notNull()
-      .default(sql`pg_catalog.gen_random_uuid()`)
-      .primaryKey(),
-    kilo_user_id: text().notNull(),
-    organization_id: uuid(),
-    usage_date: date({ mode: 'string' }).notNull(),
-    total_cost_microdollars: bigint({ mode: 'number' }).notNull().default(0),
-    updated_at: timestamp({ withTimezone: true, mode: 'string' })
-      .defaultNow()
-      .notNull()
-      .$onUpdateFn(() => sql`now()`),
-  },
-  table => [
-    // Personal-scope rollup: one row per user per day (no org).
-    uniqueIndex('idx_microdollar_usage_daily_personal')
-      .on(table.kilo_user_id, table.usage_date)
-      .where(isNull(table.organization_id)),
-    // Org-scope rollup: one row per user per org per day.
-    uniqueIndex('idx_microdollar_usage_daily_org')
-      .on(table.kilo_user_id, table.organization_id, table.usage_date)
-      .where(isNotNull(table.organization_id)),
-  ]
-);
-
-export type MicrodollarUsageDaily = typeof microdollar_usage_daily.$inferSelect;
-
-// Durable repair work for asynchronously maintaining microdollar_usage_daily.
-// One row per source usage avoids contending on a shared user/org/day key during
-// source request inserts.
-export const microdollar_usage_daily_repairs = pgTable(
-  'microdollar_usage_daily_repairs',
-  {
-    usage_id: uuid()
-      .notNull()
-      .primaryKey()
-      .references(() => microdollar_usage.id, { onDelete: 'cascade' }),
-    kilo_user_id: text().notNull(),
-    organization_id: uuid(),
-    usage_date: date({ mode: 'string' }).notNull(),
-    next_attempt_at: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
-    claimed_at: timestamp({ withTimezone: true, mode: 'string' }),
-    claim_token: uuid(),
-    attempt_count: integer().default(0).notNull(),
-    last_error_redacted: text(),
-    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-    updated_at: timestamp({ withTimezone: true, mode: 'string' })
-      .defaultNow()
-      .notNull()
-      .$onUpdateFn(() => sql`now()`),
-  },
-  table => [
-    index('IDX_microdollar_usage_daily_repairs_claim').on(
-      table.attempt_count,
-      table.next_attempt_at,
-      table.claimed_at,
-      table.usage_date,
-      table.usage_id
-    ),
-    check('microdollar_usage_daily_repairs_attempt_count_check', sql`${table.attempt_count} >= 0`),
-    check(
-      'microdollar_usage_daily_repairs_claim_token_check',
-      sql`(${table.claimed_at} IS NULL AND ${table.claim_token} IS NULL) OR (${table.claimed_at} IS NOT NULL AND ${table.claim_token} IS NOT NULL)`
-    ),
-  ]
-);
-
-export type MicrodollarUsageDailyRepair = typeof microdollar_usage_daily_repairs.$inferSelect;
-
 const hourlyUsageColumns = () => ({
   hour: timestamp({ withTimezone: true, mode: 'string' }).notNull(),
   input_tokens: bigint({ mode: 'number' }).notNull(),
@@ -3103,7 +3055,6 @@ const hourlyUsageColumns = () => ({
   generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
   // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
   // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
-  // `auto_routing_usage_hourly` also nulls it when the user is erased.
   user_numeric_id: integer(),
   // NULL is personal usage.
   organization_numeric_id: integer(),
@@ -3172,6 +3123,11 @@ export const auto_routing_usage_hourly = pgTable(
     ...hourlyUsageColumns(),
     task_type: smallint(),
     subtask_type: smallint(),
+    // Confirmed built-in or routed Org Auto answers billed to the caller at a positive cost (no
+    // custom pool, fallback, BYOK, free or classifier usage and no zero-output error), and their
+    // billed cost. Hours built before build version 2 hold 0.
+    auto_answer_count: integer().notNull().default(0),
+    auto_answer_cost_microdollars: bigint({ mode: 'number' }).notNull().default(0),
   },
   table => [
     index('IDX_auto_routing_usage_hourly_hour').using('brin', table.hour),
@@ -3189,6 +3145,9 @@ export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourl
   // The general generation compared with this routing build, if one existed.
   general_usage_built_at: timestamp({ withTimezone: true, mode: 'string' }),
   general_usage_matches: boolean().notNull().default(false),
+  // The writer's build version. Hours built before versioning carry 1. Each report reads only
+  // hours at or above the minimum version it needs.
+  build_version: integer().notNull().default(1),
 });
 
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from
@@ -3297,8 +3256,6 @@ export const microdollar_usage_metadata = pgTable(
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
     vercel_ip_country_id: integer().references(() => vercel_ip_country.vercel_ip_country_id),
     ja4_digest_id: integer().references(() => ja4_digest.ja4_digest_id),
-    system_prompt_length: integer(),
-    max_tokens: bigint({ mode: 'number' }),
     status_code: smallint(),
     finish_reason_id: integer(),
     latency: real(),
@@ -3585,11 +3542,9 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   provider: text(),
   model: text(),
   requested_model: text(),
-  system_prompt_length: integer(),
   http_user_agent: text(),
   /** OBSOLETE: null on new rows; see `microdollar_usage.cache_discount`. */
   cache_discount: bigint({ mode: 'number' }),
-  max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),
   organization_id: uuid(),
   inference_provider: text(),
@@ -3632,10 +3587,8 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.provider,
     mu.model,
     mu.requested_model,
-    meta.system_prompt_length,
     ua.http_user_agent,
     mu.cache_discount,
-    meta.max_tokens,
     mu.has_error,
     mu.organization_id,
     mu.inference_provider,
@@ -3986,6 +3939,28 @@ export const organizations = pgTable(
 );
 
 export type Organization = typeof organizations.$inferSelect;
+
+/**
+ * The session-sync reader must never have access to the full organization settings document.
+ * Migration 0474 grants `session_sync_reader` SELECT on this view. A migration that drops and
+ * recreates the view must grant it again in the same migration.
+ */
+export const organization_local_session_sync_policy = pgView(
+  'organization_local_session_sync_policy',
+  {
+    organization_id: uuid().notNull(),
+    policy: text(),
+  }
+).as(sql`
+  SELECT id AS organization_id,
+         CASE
+           WHEN jsonb_typeof(settings) <> 'object' THEN NULL
+           WHEN NOT (settings ? 'localSessionSync') THEN 'allow'
+           WHEN settings->>'localSessionSync' IN ('allow', 'deny') THEN settings->>'localSessionSync'
+         END AS policy
+  FROM public.organizations
+  WHERE deleted_at IS NULL
+`);
 
 /**
  * The mail domains whose users must authenticate through the owning
@@ -8261,6 +8236,7 @@ export type CloudAgentFailureReason =
   | 'assistant_structured_output'
   | 'provider_ownership_unknown'
   | 'source_control_network'
+  | 'source_control_server_error'
   | 'assistant_unknown'
   | 'wrapper_disconnected'
   | 'wrapper_startup'
@@ -13225,6 +13201,24 @@ export const native_attested_keys = pgTable(
 );
 
 export type NativeAttestedKey = typeof native_attested_keys.$inferSelect;
+
+/**
+ * Durable per-Pacific-day budget for web Play Integrity decodes. One row per
+ * budget day (`America/Los_Angeles`), incremented atomically before Google
+ * decodes a token and never refunded, so every isolate shares one count
+ * against Google's daily decode quota.
+ */
+export const play_integrity_decode_budget = pgTable(
+  'play_integrity_decode_budget',
+  {
+    budget_day: date('budget_day', { mode: 'string' }).primaryKey().notNull(),
+    decodes: integer('decodes').notNull(),
+  },
+  table => [check('play_integrity_decode_budget_decodes_positive', sql`${table.decodes} >= 1`)]
+);
+
+export type PlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferSelect;
+export type NewPlayIntegrityDecodeBudget = typeof play_integrity_decode_budget.$inferInsert;
 
 /**
  * The devices and networks a user has signed in from, so a sign-in from an

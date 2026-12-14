@@ -19,13 +19,16 @@ import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { patRecordIsLive, patTouchFailure } from './last-used';
 
-const INFERENCE_TARGET = { audience: KILO_GATEWAY_AUDIENCE, scope: KILO_GATEWAY_INFERENCE_SCOPE };
+export const INFERENCE_TARGET = {
+  audience: KILO_GATEWAY_AUDIENCE,
+  scope: KILO_GATEWAY_INFERENCE_SCOPE,
+};
 
 /**
  * What the `/v1` lookup may resolve: the sandbox audience and one of its three capabilities. An
  * inference PAT is outside this target and answers `not_found`, exactly as an unknown hash does.
  */
-const SANDBOX_V1_PAT_TARGET = {
+export const SANDBOX_V1_PAT_TARGET = {
   audience: 'cloud-agent-next',
   scopes: [SANDBOX_V1_SCOPES.read, SANDBOX_V1_SCOPES.use, SANDBOX_V1_SCOPES.config],
 } as const;

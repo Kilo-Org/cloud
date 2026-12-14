@@ -1,12 +1,9 @@
 import { randomUUID } from 'crypto';
-import { microdollar_usage } from '@kilocode/db/schema';
 import {
   toInsertableDbUsageRecord,
   insertUsageRecord,
   type UsageContextInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { sql } from 'drizzle-orm';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import type {
   CoreUsage,
@@ -47,10 +44,8 @@ function defineDefaultContextInfo(): UsageContextInfo {
     http_x_vercel_ip_country: 'Test Country',
     http_x_vercel_ja4_digest: 'normal_fingerprint',
     provider: 'openrouter',
-    system_prompt_length: 30000,
     system_prompt_kind: null,
     http_user_agent: 'OpenAI/JS 1.0.0',
-    max_tokens: 12345,
     project_id: null,
     requested_model: 'anthropic/claude-3.7-sonnet',
     status_code: 200,
@@ -101,8 +96,7 @@ export function createMockUsageContext(
     fraudHeaders: EmptyFraudDetectionHeaders,
     provider: 'openrouter',
     requested_model: 'test-model',
-    promptInfo: { system_prompt_length: 0, system_prompt_kind: null },
-    max_tokens: null,
+    promptInfo: { system_prompt_kind: null },
     isStreaming: false,
     prior_microdollar_usage,
     posthog_distinct_id,
@@ -131,43 +125,4 @@ export async function createOrganizationUsage(
 ): Promise<CoreUsage> {
   const { core } = await defineMicrodollarUsage();
   return { ...core, kilo_user_id, cost, organization_id };
-}
-
-/**
- * Insert raw microdollar_usage rows AND bump the matching microdollar_usage_daily
- * counters in a single statement, mirroring the dual-write that production
- * performs in insertUsageAndMetadataWithBalanceUpdate.
- *
- * Use this in tests that exercise queries against microdollar_usage_daily
- * (e.g. kiloPass.getAverageMonthlyUsageLast3Months). For tests that only
- * read microdollar_usage directly, plain db.insert(microdollar_usage) is fine.
- */
-export async function insertMicrodollarUsageWithDailyRollup(
-  rows: (typeof microdollar_usage.$inferInsert)[]
-): Promise<void> {
-  if (rows.length === 0) return;
-  await db.transaction(async tx => {
-    await tx.insert(microdollar_usage).values(rows);
-    for (const row of rows) {
-      if (!row.cost || row.cost === 0) continue;
-      const dailyConflictTarget = row.organization_id
-        ? sql`(kilo_user_id, organization_id, usage_date) WHERE organization_id IS NOT NULL`
-        : sql`(kilo_user_id, usage_date) WHERE organization_id IS NULL`;
-      await tx.execute(sql`
-        INSERT INTO microdollar_usage_daily (
-          kilo_user_id, organization_id, usage_date, total_cost_microdollars
-        )
-        SELECT
-          ${row.kilo_user_id},
-          ${row.organization_id ?? null}::uuid,
-          date_trunc('day', ${row.created_at ?? sql`NOW()`}::timestamptz)::date,
-          ${row.cost}::bigint
-        ON CONFLICT ${dailyConflictTarget}
-        DO UPDATE SET
-          total_cost_microdollars =
-            microdollar_usage_daily.total_cost_microdollars + EXCLUDED.total_cost_microdollars,
-          updated_at = NOW()
-      `);
-    }
-  });
 }

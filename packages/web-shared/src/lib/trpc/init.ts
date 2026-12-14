@@ -2,7 +2,11 @@ import 'server-only';
 import { headers } from 'next/headers';
 import type { NextResponse } from 'next/server';
 import { accountBlockedRefusalReason, isSelfCleanupProcedureCall } from '@kilocode/app-shared/auth';
-import { getUserFromAuth, refreshUtsPasskeyVerifiedAt } from '@kilocode/web-shared/lib/user/server';
+import {
+  freshStaffSessionRefusal,
+  getUserFromAuth,
+  refreshUtsPasskeyVerifiedAt,
+} from '@kilocode/web-shared/lib/user/server';
 import type {
   KiloApiUtsPolicy,
   KiloApiUtsScope,
@@ -19,9 +23,12 @@ import type { OrganizationAccess } from '@kilocode/web-shared/lib/admin/support-
 import {
   cloudAgentAuthorityProcedureKind,
   cloudAgentAuthorityProcedures,
+  cloudAgentNextProcedurePrefix,
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
+import { countArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import {
   authViaTokenFromHeaders,
   clientIpFromHeaders,
@@ -41,6 +48,7 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   actionClassForAdminProcedure,
+  derivedTargetForAdminProcedure,
   markPrivilegedGuard,
   resolvesOwnStepUp,
   targetIdFieldForAdminProcedure,
@@ -50,6 +58,7 @@ import {
 import {
   admitStaff,
   differentOperationError,
+  isAppOriginMutationRequest,
   staffRefusalTrpcError,
   type StaffAdmission,
   type StaffAuthorization,
@@ -183,6 +192,14 @@ export type TRPCContext = {
    * on a token minted before that provenance was recorded.
    */
   utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+  /**
+   * Verified browser-session SSO provenance, present for an interactive
+   * browser credential (legacy NextAuth or UTS browser session): the Kilo
+   * source organization the session signed through, and the WorkOS
+   * organization a UTS browser session attests. Organization procedures
+   * enforce the target's live SSO policy against it.
+   */
+  browserSso?: { ssoOrganizationId?: string; workosOrganizationId?: string };
   /**
    * The organization the credential itself signs, in canonical spelling: a target-bound UTS
    * bearer's route organization or a legacy API token's signed claim. Absent for a personal
@@ -471,6 +488,8 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     authFailedResponse,
     utsRefusal,
     utsBrowserRefusal,
+    ssoSourceOrganizationId,
+    browserSessionSsoOrganization,
   } = await readContextAuth({
     headersList,
     requestPathname: opts?.req ? new URL(opts.req.url).pathname : undefined,
@@ -530,6 +549,17 @@ export const createTRPCContext = async (opts?: CreateTRPCContextOpts): Promise<T
     ...(signedOrganizationId !== undefined && { signedOrganizationId }),
     ...(utsPersonalScopeOnly === true && { utsPersonalScopeOnly }),
     ...(utsInteractiveSso !== undefined && { utsInteractiveSso }),
+    ...(webSessionId !== undefined &&
+      userBearerFamily !== 'uts' && {
+        browserSso: {
+          ...(ssoSourceOrganizationId !== undefined && {
+            ssoOrganizationId: ssoSourceOrganizationId,
+          }),
+          ...(browserSessionSsoOrganization !== undefined && {
+            workosOrganizationId: browserSessionSsoOrganization,
+          }),
+        },
+      }),
     ...(userBearerSid !== undefined && { userBearerSid }),
     ...(userBearerClientId !== undefined && { userBearerClientId }),
     ...(userBearerFamily === 'uts' && utsGrant !== undefined && { utsGrant }),
@@ -701,6 +731,7 @@ export const createCallerFactory = t.createCallerFactory;
 const cloudAgentAuthorityMiddleware = t.middleware(
   async ({ ctx, path, type, getRawInput, next }) => {
     if (ctx.cloudAgentAuthority === undefined) return next();
+    const rawInput = await getRawInput();
     try {
       if (ctx.cloudAgentAuthority.ownerId !== ctx.user.id) {
         throw new Error('Invalid scoped caller');
@@ -711,14 +742,47 @@ const cloudAgentAuthorityMiddleware = t.middleware(
       if (cloudAgentAuthorityProcedureKind(path) !== type) {
         throw new Error('Cloud Agent authority procedure kind mismatch');
       }
-      validateCloudAgentAuthorityRequest(ctx.cloudAgentAuthority, path, await getRawInput());
+      validateCloudAgentAuthorityRequest(ctx.cloudAgentAuthority, path, rawInput);
     } catch {
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Cloud Agent authority denied' });
+    }
+    // The scope checks above already ran. A malformed artifact path is refused
+    // here, before the organization membership lookup and before the procedure
+    // input parser; every other procedure keeps its input parsing order.
+    if (
+      path ===
+      `${cloudAgentNextProcedurePrefix(ctx.cloudAgentAuthority)}.getWorkspaceArtifactDownloadUrl`
+    ) {
+      const reason = workspaceArtifactDownloadPathError(rawInput);
+      if (reason !== undefined) {
+        countArtifactPathRefusal(reason);
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Invalid workspace artifact path (${reason})`,
+        });
+      }
     }
     return next();
   }
 );
+// A cookie-authenticated mutation must prove the app's own pages sent it:
+// `SameSite=Lax` still carries the session cookie on a simple POST from a
+// sibling origin under the same site, so the cookie alone is not that proof
+// (the same rule the staff admission applies). Bearer credentials (CLI,
+// mobile, internal STS and delegated callers) and in-process server callers
+// carry no ambient cookie authority and are exempt, as are queries.
+const csrfOriginMiddleware = t.middleware(({ ctx, type, next }) => {
+  if (type !== 'mutation' || ctx.headersList === undefined) return next();
+  const credential = ctx.credential ?? deriveContextCredential(ctx);
+  if (!isBrowserSessionCredential(credential)) return next();
+  if (!isAppOriginMutationRequest(ctx.headersList)) {
+    throw staffRefusalTrpcError({ kind: 'cross_origin' });
+  }
+  return next();
+});
+
 export const baseProcedure = t.procedure
+  .use(csrfOriginMiddleware)
   .use(cloudAgentAuthorityMiddleware)
   .use(timingMiddleware)
   .use(controlPlaneBudgetMiddleware)
@@ -851,6 +915,7 @@ export async function requireStaffAuthority(
   }
 
   const admit = async () => {
+    const headersList = ctx.headersList ?? new Headers();
     const run = (passkeyAt: Date | undefined) =>
       admitStaff({
         user: ctx.user,
@@ -859,12 +924,20 @@ export async function requireStaffAuthority(
         webSessionId: ctx.webSessionId,
         webSessionPepper: ctx.webSessionPepper,
         utsPasskeyVerifiedAt: passkeyAt,
-        headers: ctx.headersList ?? new Headers(),
+        headers: headersList,
         surface,
         route,
         method,
         actionClass: params.actionClass,
         proof: { kind: 'request', target: params.target, authorize: params.authorize },
+        freshSession: readOnly =>
+          freshStaffSessionRefusal({
+            userId: ctx.user.id,
+            webSessionId: ctx.webSessionId,
+            credential: ctx.credential,
+            headers: headersList,
+            readOnly,
+          }),
       });
     let result = await run(ctx.utsPasskeyVerifiedAt);
     if (
@@ -939,6 +1012,11 @@ function adminProcedureProof(params: {
     target: async () => {
       const unbound: PrivilegedTarget = { kind: params.targetKind, id: null };
       if (!isAdminStepUpEnabled() || !isOperationStepUpClass(params.actionClass)) return unbound;
+      const derived = derivedTargetForAdminProcedure(params.path);
+      if (derived !== null) {
+        const id = derived.id(await params.getRawInput());
+        return id === null ? unbound : { kind: derived.kind, id };
+      }
       const field = targetIdFieldForAdminProcedure(params.path);
       if (field === null) return unbound;
       const id = targetIdFromInput(field, await params.getRawInput());
@@ -1007,6 +1085,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
         getRawInput,
         authorize: async current => markStaffSession(current),
       });
+      const headersList = ctx.headersList ?? new Headers();
       const run = (passkeyAt: Date | undefined) =>
         admitStaff({
           user: ctx.user,
@@ -1014,12 +1093,23 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
           webSessionId: ctx.webSessionId,
           webSessionPepper: ctx.webSessionPepper,
           utsPasskeyVerifiedAt: passkeyAt,
-          headers: ctx.headersList ?? new Headers(),
+          headers: headersList,
           surface: 'trpc',
           route: path,
+          // The procedure type: a mutation needs origin proof whatever HTTP method was stamped.
           method: type,
           actionClass: attribution.actionClass,
           proof,
+          // The context reused the shared UTS session read, which can trail the issuer by its
+          // cache window; every admission of this HTTP request shares one fresh issuer read.
+          freshSession: readOnly =>
+            freshStaffSessionRefusal({
+              userId: ctx.user.id,
+              webSessionId: ctx.webSessionId,
+              credential: ctx.credential,
+              headers: headersList,
+              readOnly,
+            }),
         });
       let result = await run(ctx.utsPasskeyVerifiedAt);
       if (

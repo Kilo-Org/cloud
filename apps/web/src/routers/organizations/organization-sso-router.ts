@@ -32,7 +32,10 @@ import {
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  advanceOrganizationAuthorityVersion,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { lockSsoDomainAuthorities } from '@kilocode/web-shared/lib/organizations/sso-domain-authority-lock';
 import { lockOrganizationWorkosLink, WORKOS_LINK_BUDGET } from '@/lib/organizations/link-workos';
 import { isWorkosNotFound, lookupSso } from '@/lib/organizations/workos-authority';
@@ -150,6 +153,7 @@ async function releaseSsoDomains(
   await tx
     .delete(organization_sso_domains)
     .where(eq(organization_sso_domains.organization_id, organizationId));
+  await advanceOrganizationAuthorityVersion(tx, organizationId);
 
   for (const domain of domains) {
     await createAuditLog({
@@ -361,6 +365,7 @@ export const organizationSsoRouter = createTRPCRouter({
                 eq(organizations.external_org_id, workOSOrg.id)
               )
             );
+          await advanceOrganizationAuthorityVersion(tx, organizationId);
         } else if (staleBinding !== null) {
           // No provider record is left to clear the binding it set, and the locked read above
           // proved WorkOS no longer names this organization, so the local delete clears it.
@@ -374,6 +379,7 @@ export const organizationSsoRouter = createTRPCRouter({
                 isNull(organizations.directory_id)
               )
             );
+          await advanceOrganizationAuthorityVersion(tx, organizationId);
         }
       });
 
@@ -546,6 +552,7 @@ export const organizationSsoRouter = createTRPCRouter({
           return;
         }
 
+        await advanceOrganizationAuthorityVersion(tx, organizationId);
         await createAuditLog({
           action: 'organization.sso.set_domain',
           actor_email: opts.ctx.user.google_user_email,
@@ -598,6 +605,7 @@ export const organizationSsoRouter = createTRPCRouter({
           .returning({ domain: organization_sso_domains.domain });
         if (removed.length === 0) return;
 
+        await advanceOrganizationAuthorityVersion(tx, organizationId);
         await createAuditLog({
           action: 'organization.sso.remove_domain',
           actor_email: opts.ctx.user.google_user_email,

@@ -14,7 +14,7 @@ import {
   waitOnExecutionContext,
 } from 'cloudflare:test';
 import { describe, expect, it, vi } from 'vitest';
-import { auditShardStub, readConfig, type Env } from '../../src/env';
+import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
@@ -48,8 +48,10 @@ function binding(hasSecret: boolean): NonNullable<Env['STS']> {
 }
 
 async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true) {
+  const subject = `axiom-${crypto.randomUUID()}`;
   const testEnv = { ...env, STS: binding(hasSecret) };
-  const authDeps = fakeAuthDeps({}, `axiom-${crypto.randomUUID()}`);
+
+  const authDeps = fakeAuthDeps({}, subject);
   const ctx = createExecutionContext();
   const mintResponse = await handleRequest(
     new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.tokensMint}`, {
@@ -93,19 +95,67 @@ async function postApl(body: unknown, fetchImpl: typeof fetch, hasSecret = true)
 async function auditEvents(tokenId: string): Promise<AuditEvent[]> {
   const config = readConfig(env);
   const events: AuditEvent[] = [];
-  for (const shard of [0, 1, 2, 3] as const) {
-    const rows = await runInDurableObject(auditShardStub(env, config, shard), (_instance, state) =>
-      state.storage.sql.exec<{ event: string }>('SELECT event FROM audit_event').toArray()
+  // Admitted events commit in the ledger outbox; executed/failed events stay in the audit shards.
+  const sources = [
+    tokenLedgerStub(env, config, 'axiom'),
+    ...([0, 1, 2, 3] as const).map(shard => auditShardStub(env, config, shard)),
+  ];
+  for (const source of sources) {
+    const rows = await runInDurableObject(source, (_instance, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
     );
     for (const row of rows) {
       const event = AuditEventSchema.parse(JSON.parse(row.event));
-      if (event.data.attributes.tokenId === tokenId) events.push(event);
+      if (event.data.attributes.tokenId === tokenId && event.type.includes('.query.')) {
+        events.push(event);
+      }
     }
   }
+  events.sort((a, b) => a.time.localeCompare(b.time));
   return events;
 }
 
 describe('Axiom APL query route', () => {
+  it('redacts top-level sensitive columns including numeric cells while preserving counts', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { isPartial: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [
+              { name: 'password', type: 'string' },
+              { name: 'session_id', type: 'long' },
+              { name: 'token_count', type: 'long' },
+              { name: 'message', type: 'string' },
+            ],
+            columns: [['opaque-value'], [987654], [42], ['hello']],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [['[secret]', '[secret]', 42, 'hello']],
+    });
+  });
+
+  it('rejects crafted unterminated block comments without rescanning', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({}));
+    const started = performance.now();
+    const { result } = await postApl(
+      { ...BODY, apl: `['vercel'] /*${' /*'.repeat(4_000)}` },
+      fetchImpl
+    );
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(result.status).not.toBe('ok');
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
   it('strips comments, queries allowed datasets, transposes and redacts cells, and audits the result', async () => {
     const apl = [
       '/* audit comment body */ vercel',
@@ -202,6 +252,44 @@ describe('Axiom APL query route', () => {
       bytesOut: bytes,
       truncated: true,
       rowCount: 2,
+    });
+  });
+
+  it('scrubs punycode and overlapping emails and preserves colliding email keys in cells', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'dynamic' }],
+            columns: [
+              [
+                {
+                  'a@example.com': 1,
+                  'b@example.com': 2,
+                  note: 'person@example.xn--p1ai user@host@example.com a@b@c@example.com',
+                },
+              ],
+            ],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          {
+            '[email]': 1,
+            '[email]#2': 2,
+            note: '[email] user@[email] a@b@[email]',
+          },
+        ],
+      ],
     });
   });
 
@@ -377,6 +465,33 @@ describe('Axiom APL query route', () => {
             '1.25e400',
             9007199254740991,
             1.25,
+          ],
+        ],
+      ],
+    });
+  });
+
+  it('keeps finite floats numeric while preserving unsafe integers as strings', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          '{"datasetNames":["vercel"],"status":{"isPartial":false},"tables":[{"fields":[{"name":"data","type":"dynamic"}],"columns":[[[1.25,-0.5,1e-7,0.1,12345678901234567890,-12345678901234567890,9007199254740993.0,42]]]}]}'
+        )
+    );
+    const { result } = await postApl(BODY, fetchImpl);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          [
+            1.25,
+            -0.5,
+            1e-7,
+            0.1,
+            '12345678901234567890',
+            '-12345678901234567890',
+            '9007199254740993.0',
+            42,
           ],
         ],
       ],

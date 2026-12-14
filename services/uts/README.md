@@ -116,12 +116,18 @@ failed after its retries). The feed Worker takes every signer that has keys.
 The entrypoint does not read the signer objects itself. It asks one of 8 key-set shards,
 `UtsKeySetDO` (`src/dos/UtsKeySetDO.ts`), named `<environment>:keyset:<0-7>` and created in the
 `eu` jurisdiction with the `weur` hint, like the signer objects; a shard under another name or
-outside its jurisdiction answers `misconfigured`. Each isolate draws its shard at random once, so
-feed isolates spread evenly over the 8 shards. Each shard holds:
+outside its jurisdiction answers `misconfigured`. Each isolate draws its initial shard at random
+once from the active cohort of 2 shards (0 and 1, `KEY_SET_ACTIVE_SHARD_COUNT`), so feed isolates
+concentrate on those two shards. When a shard call fails, the isolate first moves to the other
+active cohort shard; only when the peer also fails does it spill to shards 2-7, and a failure
+outside the cohort moves it to a random one of the other 7, so all 8 shards remain in service for
+failover and a mixed-version rollout or rollback keeps every shard reachable. The hourly scheduled
+cron refreshes one parked shard (2-7) per hour in rotation, so all 6 parked shards stay within a
+6-hour persistence window, under the 24-hour fallback limit. Each shard holds:
 
-- a copy of its last combined answer, in memory, served for 2 seconds, with one read in flight; a
-  request that needs that read polls for it. The 16 signer objects therefore see at most 8 reads
-  per 2 seconds, however many feed isolates ask;
+- a copy of its last combined answer, in memory, served for 5 seconds, with one read in flight; a
+  request that needs that read polls for it. The 16 signer objects therefore normally see at most
+  2 reads per 5 seconds (one per cohort shard), however many feed isolates ask;
 - every signer's last good keys, in memory and in its KV storage (public keys only). A signer whose
   call fails, or whose object refuses to load, answers those keys with their own `readAt` while
   they are under 24 hours old, and its failure after that; each failure is logged with the read
@@ -685,7 +691,12 @@ Cloud Agent Next STS token for `uts` with scope `uts:delegation-renew`. Renewal 
 exchange response without a new delegation ID and never extends past the session deadline. A
 missing, expired, ended or ineligible delegation returns `invalid_grant`. On session end, send
 the same body and STS credential to `POST /internal/delegations/revoke`; it returns `204` even
-when the delegation is already gone. Revoke stops further renewal, not tokens already issued.
+when the delegation is already gone. Revoke stops further renewal and writes a `runtime_lease`
+feed entry for the delegation id (20 minutes, in `revoked_sids`) that it publishes before it
+answers; a repeated revoke publishes the live entry again, and a revoke no feed object took
+answers `503`. A verifier refuses a token whose `dlg` claim names a revoked delegation
+(`revoked_session`); UTS accepts the claim on personal Cloud Agent gateway inference tokens but
+does not emit it yet.
 Each operation has a separate per-isolate budget by caller and by delegation. A `429` response
 includes `Retry-After` and identifies which budget was exceeded.
 
@@ -811,9 +822,8 @@ It replaces the web app's `/api/internal/bot-token` and its shared
   other workload may claim a registered CI bot account. A Web administrator provisions all ten
   bots, with their per-bot daily spend limits, through `admin.internalBotUsers.provisionCiBots`,
   which creates the Web records and ensures the UTS accounts and memberships through
-  `/internal/internal-bot-account`. Provisioning requires `INTERNAL_BOT_ENSURE_MODE=on` on Web
-  (with admin step-up enabled); this Worker always serves the route. With the Web gate off the
-  mutation refuses before writing anything. After provisioning, verify every bot's UTS result is
+  `/internal/internal-bot-account`. Provisioning requires admin step-up enabled on Web; this Worker
+  always serves the route. After provisioning, verify every bot's UTS result is
   `ensured` (the mutation reports one outcome per bot, and its audit row records a
   `batch_incomplete` failure unless all ten succeeded) before opening or merging the follow-up
   that activates their `BOT_TOKEN_POLICIES`: a policy for an unprovisioned bot mints nothing —
@@ -907,7 +917,7 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 Every account route takes a UTS access token for the `uts` audience with the route's scope and a
 `sid` (`src/account/bearer.ts`): `EdDSA` under a `uts-token-` key that the isolate's key-set shard
 holds, read through an isolate copy of the key list (one Durable Object call per isolate per 10
-seconds, or per 2 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
+seconds, or per 5 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
 no call each), `typ` `at+jwt`, the issuer, 60 seconds of skew and
 the claim profile, and a client that the scope registry allows for the scope (`kilo-cli` or
 `kilo-web` only). A PAT names no session, so it is refused there. Each action is one statement that
@@ -999,9 +1009,16 @@ organization a request names against the subject itself.
   its id and `uts.credential_reference` of the hash, never by its value, its hash or its name.
 - A refused gate writes at most one `ai.kilo.uts.gate.refused` row per grant, or per browser
   session, per minute.
-- `uts.remove_org_member` applies a membership-removed event: it revokes the member's org-bound
-  PATs and grants, flags the bot keys the member created (they stop 7 days later unless an admin
-  keeps them) and gives each owner and admin one notice; a stale event changes nothing.
+- `POST /internal/authority/membership-removed` (scope `uts:authority.sync`, workload `web`)
+  applies Web's membership change for one organization, `{ operation_id, actor, source_version, subject, org_id, change, notify }`.
+  `removed` revokes the member's PATs, first-party and third-party grants, workflow grants,
+  sandbox grants and runtime delegations bound to that organization, and publishes their feed
+  entries; credentials of other organizations and personal ones stay. `removed` and `demoted`
+  both flag the bot keys the member created in that organization (they stop 7 days later unless
+  an admin keeps them), and each account in `notify` UTS holds, other than the member, gets one
+  `bot_key_flagged` notice. UTS keeps no membership state, so nothing is version-compared. A
+  repeat answers `already_applied`, the same `operation_id` with another body answers `400`, and
+  an account UTS does not hold answers `no_subject`.
 - `uts.open_tier_a_gate_pass` opens a tier A pass for the sign-in method and email actions: a
   sign-in within 10 minutes with the account's strongest method, the emailed code (and the code to
   the new address for an email change, which must be another address), and no method added in the
@@ -1055,7 +1072,9 @@ organization a request names against the subject itself.
   while the var is unset or invalid, every `kilo-web` request answers 503 with `Retry-After: 60`.
   Its code names the browser session it was approved in and has no DPoP key; the code exchange
   returns that session and an opaque handle (migration 0013), and the BFF then calls
-  `POST /account/browser-sessions/{read,token,end,end-all}` and
+  `POST /account/browser-sessions/{read,token,end,end-all}` (where `end-all` intentionally leaves
+  browser-consented git-forge `workflow_grants` active so "Sign out everywhere" does not silently
+  break background repo/PR automations; users revoke integrations explicitly) and
   `/account/devices/{list,revoke}` (`@kilocode/uts-contracts` `browser-sessions.ts`). `list`
   answers the caller's active root device grants (at most 100) with their client, label,
   platform, organization and sign-in times; `token` takes an optional `org` (design 5.8):
@@ -1196,11 +1215,14 @@ resolve that answered `retry`) log `uts.signin.lazy_import_failed` with the step
 fixed error category (`timeout`, `network`, `invalid_json`, `invalid_schema`) and the elapsed
 time, and never the token, the sign-in input or an error's own message.
 
-**Secrets in request URLs.** A request URL can reach request logs (Logpush keeps the full URL of
-each request), so no sign-in route asks for a reusable secret in one: the email link's token
-rides in the fragment and the form body, and `verification_uri_complete` puts the device user
-code in the fragment (RFC 8628 section 3.3.1 allows any URI). A continuation's `flow` id is in a
-URL but is not a secret: it only names a cookie that the browser holds. These values still
+**Secrets in request URLs.** Workers Trace Events Logpush is explicitly disabled (`logpush: false`
+in `services/uts/wrangler.jsonc`) because it ignores `observability.redact_query_string: true` and
+exports raw `Event.Request.URL` query strings. Workers Observability logs stay on with
+`redact_query_string: true` and export via the `axiom-uts-logs` OTel destination to Axiom
+(`cloudflare-workers-uts`), and no sign-in route asks for a reusable secret in a URL: the email
+link's token rides in the fragment and the form body, and `verification_uri_complete` puts the
+device user code in the fragment (RFC 8628 section 3.3.1 allows any URI). A continuation's `flow`
+id is in a URL but is not a secret: it only names a cookie that the browser holds. These values still
 arrive in a URL:
 
 * A provider or SSO callback's `code` and `state`, by protocol. A callback `code` is single-use
@@ -1211,12 +1233,13 @@ arrive in a URL:
 * `/authorize`'s `state`, the client's own value (RFC 6749 section 4.1.1), which UTS only returns
   to the client's redirect URI.
 * The user code of a `verification_uri_complete` issued in the query form (`/device?user_code=`)
-  before the fragment form, in the first request of that link only, which reaches Logpush once.
-  RFC 8628 section 3.3.1 puts the code in the URI, so this is the residual of links already
-  issued; they live 10 minutes. The 303 stops the code from spreading: the next URL, every return
-  path and every `Referer` hold no code. A sign-in page rendered from such a link before the
-  fragment form named `/device?user_code=` as its return path; its provider link's first request
-  carries it once, and a return path accepted now keeps a query only for `/authorize`. A flow or
+  before the fragment form, in the first request of that link only (Workers Logs redact query
+  strings, and Logpush is off). RFC 8628 section 3.3.1 puts the code in the URI, so this is the
+  residual of links already issued; they live 10 minutes. The 303 stops the code from spreading:
+  the next URL, every return path and every `Referer` hold no code. A sign-in page rendered from
+  such a link before the fragment form named `/device?user_code=` as its return path; its provider
+  link's first request carries it once, and a return path accepted now keeps a query only for
+  `/authorize`. A flow or
   email row that stored that path finishes with a continuation (`/device?flow=`), never with the
   stored path.
 * The token of an emailed link in the query form (`/signin/email/link?token=`, issued before the
@@ -1583,7 +1606,8 @@ statement wrote.
 - `/internal/accounts/import`: `uts:accounts.import`;
 - `/internal/accounts/check`: `uts:accounts.read`, one `{ app_user_id }` answered `{ exists }` from
   the read replica's `uts_read.accounts` view, never cached and never echoing the id;
-- `/internal/authority/email`: `uts:authority.sync`.
+- `/internal/authority/email`, `/internal/authority/credential-removal` and
+  `/internal/authority/membership-removed`: `uts:authority.sync`.
 
 Production admits the web app on exactly the two identity-import scopes above
 (`uts:accounts.import`, `uts:accounts.read`). This change opens no additional `/internal/` route.
@@ -1842,8 +1866,8 @@ feed object answers, terminal deletion and the audit rows.
   `wrangler.test.jsonc`): key lifecycle with time travel, signing and verification with `jose`, key
   persistence across restarts, rotation by alarm, an overdue rotation and a lost alarm, emergency
   removal by direct call, the RPC surface, the SignerKeys entrypoint over real service bindings
-  (its caller check) and the key-set shards (their names, their 2-second copy with one read in
-  flight, at most one signer read per shard per 2 seconds under many concurrent isolates, and the
+  (its caller check) and the key-set shards (their names, their 5-second copy with one read in
+  flight, at most one signer read per shard per 5 seconds under many concurrent isolates, and the
   held keys of a failed signer), metadata, DPoP proofs, the signer's batch signing, every OAuth
   endpoint against a recording grant store and feed publisher, the feed objects (keys kept across
   restarts, no head without a good backfill, refused names), the publisher and the `FeedReads`
@@ -2260,7 +2284,8 @@ When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_S
 `UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
 `UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
 That bundle comes from `services/sts/policy/uts-login-rotation.yaml`, which provisioning must
-restore, register in `services/sts/src/policy/index.ts`, and have STS deploy before it is read:
+restore, run `pnpm --filter cloudflare-sts compile:policies` to update
+`services/sts/src/policy/compiled.generated.json`, and have STS deploy before it is read:
 the policy is not shipped while rotation is off.
 `STS_ROTATION` is not bound in a deployed config: add a Worker-wide binding that reads the bundle
 as `uts-login-rotation` when rotation is enabled. Only the rotation object uses that binding in
@@ -2290,7 +2315,8 @@ rotated that login.
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
    which is why the origins are pinned. Restore `services/sts/policy/uts-login-rotation.yaml`,
-   register it in `services/sts/src/policy/index.ts`, and deploy STS, then add the `STS_ROTATION`
+   run `pnpm --filter cloudflare-sts compile:policies` to update
+   `services/sts/src/policy/compiled.generated.json`, and deploy STS, then add the `STS_ROTATION`
    binding and check that it can read the provisioned names and that the normal `uts` bundle
    cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in
@@ -2494,7 +2520,9 @@ partition alerts, OAuth, sign-in and provider sign-in row maintenance and the la
 (`src/audit/maintenance.ts`), then one notice sweep. Each step logs its own failure and the next
 step still runs, so a partition call that gives up still leaves the kept-partition alerts and the
 runway check to run. It does nothing while `IDENTITY_STORE` is unbound. Its error log lines are
-the alert signals for an Axiom monitor:
+recorded in Workers Observability Logs and exported to Axiom (`cloudflare-workers-uts`) via the
+`axiom-uts-logs` OTel destination with `redact_query_string: true` (while `logpush: false` keeps
+raw query strings out of `cloudflare-logpush`):
 
 | Log event | Meaning |
 |---|---|

@@ -55,6 +55,10 @@ import { automatedReviewBranchExclusion } from '@/lib/code-reviews/core/branch-e
 import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getCodeReviewActionRequiredState } from '@/lib/code-reviews/action-required';
+import {
+  isPullRequestClosedCancellation,
+  retryFailedCodeReview,
+} from '@/lib/code-reviews/retry-review';
 
 /**
  * Handles pull request events that trigger code review
@@ -336,6 +340,99 @@ export async function handlePullRequestCodeReview(
     const existingReview = await findExistingReview(reviewScope, pull_request.head.sha);
 
     if (existingReview) {
+      // A late review cancelled because the pull request closed unmerged can be
+      // restarted at the same commit when the pull request is reopened. Only a
+      // reopen restarts it; a delayed delivery for another action must not.
+      if (
+        payload.action === GITHUB_ACTION.REOPENED &&
+        isPullRequestClosedCancellation(existingReview)
+      ) {
+        // A restart starts a session, so it passes the same admission and
+        // review-type gates as a new delivery.
+        const admission = await readAutomatedReviewAdmission(owner, 'github');
+        if (admission === 'access_blocked') {
+          logAutomatedReviewAdmissionSkipped('github');
+          return NextResponse.json(
+            { message: `${ORGANIZATION_TRIAL_EXPIRED_MESSAGE} Code review skipped.` },
+            { status: 200 }
+          );
+        }
+        if (admission === 'check_failed') {
+          return NextResponse.json(
+            { message: 'Could not check code review admission' },
+            { status: 503 }
+          );
+        }
+
+        let canRestart = true;
+        if (existingReview.review_type === 'council') {
+          const councilConfigActive = isCouncilActive(config.council);
+          // An inactive council config runs the stored row as standard, the same
+          // decision the recovery sweep's restart admission makes, so it does
+          // not block the restart. An active config that no longer selects
+          // council does.
+          if (councilConfigActive) {
+            const councilEnabledForRepo =
+              Array.isArray(config.council_enabled_repository_ids) &&
+              config.council_enabled_repository_ids.includes(repository.id);
+            const councilEntitled =
+              councilConfigActive && councilEnabledForRepo
+                ? await isCouncilEntitledForOwner(owner)
+                : false;
+            const currentReviewType = determineAutomatedReviewType(
+              {
+                isDraft: pull_request.draft ?? false,
+                isBot: pull_request.user.type === 'Bot',
+                isFork: checkoutRef.isForkPr,
+                author: pull_request.user.login,
+                labels: (pull_request.labels ?? []).map(label => label.name),
+              },
+              {
+                councilEntitled,
+                councilConfigActive,
+                councilEnabledForRepo,
+                selection: { requiredLabels: config.council?.required_labels },
+              }
+            );
+            canRestart = currentReviewType === 'council';
+            if (!canRestart) {
+              logExceptInTest(
+                JSON.stringify({
+                  event: 'code_review.reopen_restart_skipped',
+                  platform: 'github',
+                  outcome: 'review_type_not_selected',
+                })
+              );
+            }
+          }
+        }
+
+        if (canRestart) {
+          const retry = await retryFailedCodeReview({
+            review: existingReview,
+            owner,
+            retryReason: 'pull_request_reopened',
+          });
+          if (retry.outcome === 'retried' || retry.outcome === 'already_in_flight') {
+            logExceptInTest('Restarted a review cancelled when its pull request closed', {
+              reviewId: existingReview.id,
+              action: payload.action,
+            });
+            return NextResponse.json(
+              { message: 'Review restarted for this commit', reviewId: existingReview.id },
+              { status: 200 }
+            );
+          }
+          logExceptInTest(
+            JSON.stringify({
+              event: 'code_review.reopen_restart_skipped',
+              platform: 'github',
+              outcome: retry.outcome,
+            })
+          );
+        }
+      }
+
       logExceptInTest(
         `Duplicate code review detected for ${repository.full_name}#${pull_request.number} @ ${pull_request.head.sha}`
       );
@@ -785,7 +882,8 @@ async function cancelReviewWorkersAndCheckRuns(args: {
           const response = await codeReviewWorkerClient.cancelReview(
             review.id,
             'Superseded by new push',
-            review.latestActiveAttemptId ?? undefined
+            review.latestActiveAttemptId ?? undefined,
+            'superseded'
           );
 
           if (!response.success) {

@@ -1,5 +1,5 @@
 /**
- * B10 port of the legacy worktree-runtime cleanup onto the V2 Sandbox DO
+ * The legacy worktree-runtime cleanup, ported onto the V2 Sandbox DO
  * (spec §6 "Billing, credentials and deletion", Shared Worktrees rule 13).
  *
  * The journal, the completion semantics and the "incomplete stays retryable"
@@ -28,7 +28,7 @@ import {
 import type { AllocationState } from './allocation.js';
 import type { RouteRecord } from './routes.js';
 
-export const WORKTREE_DELETION_PREFIX = 'worktree_deletion/';
+const WORKTREE_DELETION_PREFIX = 'worktree_deletion/';
 
 export const controlPlaneWorktreeDeletionInputSchema = canDestroyCloudAgentWorktreeSandboxSchema
   .extend({ sessionIds: z.array(sessionIdSchema) })
@@ -62,9 +62,7 @@ export async function loadWorktreeDeletionJournal(
   storage: DurableObjectStorage,
   worktreeId: string
 ): Promise<WorktreeRuntimeDeletionJournal | undefined> {
-  return journalSchema
-    .optional()
-    .parse(await storage.get(`${WORKTREE_DELETION_PREFIX}${worktreeId}`));
+  return journalSchema.optional().parse(await storage.get(journalKey(worktreeId)));
 }
 
 /**
@@ -85,6 +83,14 @@ export function worktreeOwnedRoutes(
 
 function journalKey(worktreeId: string): string {
   return `${WORKTREE_DELETION_PREFIX}${worktreeId}`;
+}
+
+/** True once the worktree's deletion has started: its journal exists, whatever it says. */
+export function worktreeDeletionStarted(
+  kv: Pick<DurableObjectStorage['kv'], 'get'>,
+  worktreeId: string
+): boolean {
+  return kv.get(journalKey(worktreeId)) !== undefined;
 }
 
 /** What the queue-free provider phase must do, or the terminal result. */

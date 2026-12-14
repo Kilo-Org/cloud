@@ -47,7 +47,7 @@ export async function verifyLocalFakeInference(
   const token = authorization?.match(/^Bearer ([^\s]+)$/i)?.[1] ?? null;
   const decision = await userGate.decide(
     token,
-    { mode: 'uts-only', environment: 'development', feed },
+    { environment: 'development', feed },
     organization === undefined ? 'personal' : 'organization',
     waitUntil,
     organization

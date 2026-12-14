@@ -346,23 +346,32 @@ async function startStaleSso(
  * the code is filled in there instead of typed again. Its cookie rides only on the page that
  * leaves for WorkOS; a refused or failed start keeps no new continuation.
  */
-async function startStaleSsoPreservingCode(
+async function staleSsoRedirect(
   request: Request,
   deps: DeviceDeps,
-  sso: Extract<SsoConfig, { status: 'on' }>,
-  accountEmail: string,
-  accountId: string,
-  sessionId: string,
+  key: UserCodeKey,
+  device: PendingDevice,
   cookie: string,
   normalized: string,
   source: UserCodeSource,
-  deviceCodeId: string
-): Promise<Response> {
+  ssoAvailable: boolean,
+  noEligibleOrganization: boolean
+): Promise<Response | null> {
+  const sso = deps.methods.settings.sso;
+  if (
+    !ssoAvailable ||
+    !deviceNoPasskeyBlocked(source, device, noEligibleOrganization) ||
+    device.recent ||
+    !device.sso ||
+    sso.status !== 'on'
+  ) {
+    return null;
+  }
   const continuation =
     source === 'typed'
-      ? await newTypedContinuation(await importUserCodeKey(deps.userCodeSecret), {
-          accountId,
-          deviceCodeId,
+      ? await newTypedContinuation(key, {
+          accountId: device.accountId,
+          deviceCodeId: device.deviceCodeId,
           normalized,
         })
       : newContinuation(normalized);
@@ -372,9 +381,9 @@ async function startStaleSsoPreservingCode(
     request,
     deps,
     sso,
-    accountEmail,
-    accountId,
-    sessionId,
+    device.accountEmail,
+    device.accountId,
+    device.sessionId,
     cookie,
     UTS_DEVICE_VERIFICATION_PATH,
     continuation.location
@@ -597,16 +606,16 @@ async function renderDeviceLookup(
       rpId: deps.config.relyingParty.rpId,
     };
     const read = await deps.signIn(store => store.readDeviceCode(entry));
+    // A typed continuation is honored only for the pending row it was sealed to.
+    const effectiveSource =
+      source === 'typed' &&
+      continuationOptions?.typedDeviceCodeId !== undefined &&
+      (read.outcome === 'pending' || read.outcome === 'pending_third_party') &&
+      read.deviceCodeId !== continuationOptions.typedDeviceCodeId
+        ? 'link'
+        : source;
     switch (read.outcome) {
       case 'pending': {
-        // A typed continuation honored only for the pending row it was sealed to: a newer row
-        // that reused the short code downgrades this look-up to `link`.
-        const effectiveSource: UserCodeSource =
-          source === 'typed' &&
-          continuationOptions?.typedDeviceCodeId !== undefined &&
-          read.deviceCodeId !== continuationOptions.typedDeviceCodeId
-            ? 'link'
-            : source;
         const client = identifyClient(read.clientId);
         const name = client.kind === 'first_party' ? client.client.name : read.clientId;
         // An organization the session may not approve for is a refusal the page owns: its
@@ -620,31 +629,18 @@ async function renderDeviceLookup(
           read,
           noEligibleOrganization
         );
-        const sso = deps.methods.settings.sso;
-        // The page would only say the session cannot approve: sign in through the organization
-        // first. The entered code rides a continuation carrying its source to the return, where
-        // a typed code goes straight to this review again; expiry, organization eligibility and
-        // session freshness are rechecked by that look-up.
-        if (
-          ssoAvailable &&
-          deviceNoPasskeyBlocked(effectiveSource, read, noEligibleOrganization) &&
-          !read.recent &&
-          read.sso &&
-          sso.status === 'on'
-        ) {
-          return await startStaleSsoPreservingCode(
-            request,
-            deps,
-            sso,
-            read.accountEmail,
-            read.accountId,
-            read.sessionId,
-            cookie,
-            normalized,
-            effectiveSource,
-            read.deviceCodeId
-          );
-        }
+        const redirect = await staleSsoRedirect(
+          request,
+          deps,
+          key,
+          read,
+          cookie,
+          normalized,
+          effectiveSource,
+          ssoAvailable,
+          noEligibleOrganization
+        );
+        if (redirect !== null) return redirect;
         return deviceApprovalPage(
           formatUserCode(normalized),
           effectiveSource,
@@ -664,18 +660,9 @@ async function renderDeviceLookup(
         );
       }
       case 'pending_third_party': {
-        const effectiveSource: UserCodeSource =
-          source === 'typed' &&
-          continuationOptions?.typedDeviceCodeId !== undefined &&
-          read.deviceCodeId !== continuationOptions.typedDeviceCodeId
-            ? 'link'
-            : source;
-        if (deps.thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
-        const client = await resolveDeviceClient(
-          deps.thirdParty.clients,
-          read.clientId,
-          entry.clientIp
-        );
+        const thirdParty = deps.thirdParty;
+        if (thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
+        const client = await resolveDeviceClient(thirdParty.clients, read.clientId, entry.clientIp);
         if (client instanceof Response) {
           return client.status === 503 || client.status === 429
             ? unavailablePage(
@@ -687,7 +674,8 @@ async function renderDeviceLookup(
         const lines = consentLines(read.scopes, deps.scopes);
         if (lines === null) return deviceCodeEntryPage(UNKNOWN_CODE, null);
         const picker = await consentOrganizationPicker(
-          deps.thirdParty.store,
+          (accountId, clientId) =>
+            thirdParty.store(store => store.consentOrganizations(accountId, clientId)),
           read.accountId,
           read.clientId,
           read.scopes,
@@ -709,29 +697,18 @@ async function renderDeviceLookup(
           read,
           noEligibleOrganization
         );
-        const sso = deps.methods.settings.sso;
-        // A stale SSO session with no passkey cannot approve this request either: sign in
-        // through the organization first, keeping the entered code the same way as above.
-        if (
-          ssoAvailable &&
-          deviceNoPasskeyBlocked(effectiveSource, read, noEligibleOrganization) &&
-          !read.recent &&
-          read.sso &&
-          sso.status === 'on'
-        ) {
-          return await startStaleSsoPreservingCode(
-            request,
-            deps,
-            sso,
-            read.accountEmail,
-            read.accountId,
-            read.sessionId,
-            cookie,
-            normalized,
-            effectiveSource,
-            read.deviceCodeId
-          );
-        }
+        const redirect = await staleSsoRedirect(
+          request,
+          deps,
+          key,
+          read,
+          cookie,
+          normalized,
+          effectiveSource,
+          ssoAvailable,
+          noEligibleOrganization
+        );
+        if (redirect !== null) return redirect;
         // A choice proof authenticates the displayed set, so the browser only has to echo the
         // chosen proof, not every organization on the page.
         const options = picker.organizations.map(org => org.id);

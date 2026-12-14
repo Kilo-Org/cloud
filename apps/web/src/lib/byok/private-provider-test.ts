@@ -105,7 +105,7 @@ export async function testByokPrivateProvider({
   if (!model)
     return { outcome: 'failed', detail: `Private provider ${name} has no model ${modelId}.` };
 
-  // A private provider names the API clients use for each model; Chat Completions is the default.
+  // Test the first API in the model's effective list, the one advertised to clients.
   const apiKind = provider.getModelChatApi?.(model) ?? 'chat_completions';
   let upstream: Awaited<ReturnType<DirectByokProvider['resolveUpstream']>>;
   try {

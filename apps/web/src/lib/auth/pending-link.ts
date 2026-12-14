@@ -5,6 +5,7 @@ import * as z from 'zod';
 import { and, eq, isNull, sql } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
+  kilocode_users,
   passkey_credentials,
   pending_auth_links,
   uts_auth_import_handoffs,
@@ -44,20 +45,31 @@ export type PendingLinkResult =
   | { status: 'linked'; provider: AuthProviderId }
   | { status: 'failed'; reason: PendingLinkFailureReason };
 
-export type PendingLinkSummary = {
+type PendingLinkSummaryBase = {
   provider: AuthProviderId;
-  /** The email address of the identity being attached. */
+  /** The email address of the identity being attached (the caller's own claim). */
   email: string;
   displayName: string | null;
-  /** The primary address of the account the identity attaches to. */
-  accountEmail: string;
-  methods: AuthProviderId[];
   emailCode: boolean;
   expiresAt: string;
   kind: PendingAuthLink['kind'];
   callbackPath: string | null;
   kiloUserId: string;
 };
+
+/**
+ * Pre-proof, the caller has not shown they own the target account, so the
+ * summary names only the identity being attached: no `accountEmail`, no
+ * `methods` of the target account leak to whoever holds the pending-link secret.
+ */
+export type PendingLinkSummary =
+  | (PendingLinkSummaryBase & { proven: false })
+  | (PendingLinkSummaryBase & {
+      proven: true;
+      /** The primary address of the account the identity attaches to. */
+      accountEmail: string;
+      methods: AuthProviderId[];
+    });
 
 const secretSchema = z.string().trim().min(1).max(512);
 
@@ -229,19 +241,29 @@ export function pendingLinkIdentity(row: PendingAuthLink): CreateOrUpdateUserArg
   };
 }
 
-export async function summarizePendingLink(row: PendingAuthLink): Promise<PendingLinkSummary> {
-  const account = await findUserById(row.kilo_user_id);
-  return {
+export async function summarizePendingLink(
+  row: PendingAuthLink,
+  proven: boolean
+): Promise<PendingLinkSummary> {
+  const base: PendingLinkSummaryBase = {
     provider: row.provider,
     email: row.email,
     displayName: row.display_name,
-    accountEmail: account?.google_user_email ?? row.email,
-    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
     emailCode: row.email_code_allowed,
     expiresAt: new Date(row.expires_at).toISOString(),
     kind: row.kind,
     callbackPath: row.callback_path,
     kiloUserId: row.kilo_user_id,
+  };
+  if (!proven) {
+    return { ...base, proven: false };
+  }
+  const account = await findUserById(row.kilo_user_id);
+  return {
+    ...base,
+    proven: true,
+    accountEmail: account?.google_user_email ?? row.email,
+    methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
   };
 }
 
@@ -322,9 +344,61 @@ async function completePendingLinkByHash(
       .where(and(eq(pending_auth_links.id, row.id), sql`${pending_auth_links.expires_at} > NOW()`));
   };
 
+  // The claim above is an autocommit UPDATE, so account recovery (which
+  // deletes only unclaimed pending links) can commit between the claim and
+  // the link insert and the provider would be re-attached to the recovered
+  // account. Capture the account's peppers at claim time and revalidate
+  // inside the linking transaction, under its user-row lock: recovery rotates
+  // both peppers under that same lock, so it either committed first and the
+  // comparison refuses, or it waits for the link and then deletes the
+  // provider with every other method.
+  const [claimedOwner] = await db
+    .select({
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, row.kilo_user_id))
+    .limit(1);
+  if (!claimedOwner) {
+    await restoreClaim();
+    return { status: 'failed', reason: 'LINKING-FAILED' };
+  }
+
   let linkResult: Awaited<ReturnType<typeof linkAccountToExistingUser>>;
   try {
-    linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row));
+    linkResult = await linkAccountToExistingUser(row.kilo_user_id, pendingLinkIdentity(row), {
+      assertAuthorized: async tx => {
+        const [owner] = await tx
+          .select({
+            webSessionPepper: kilocode_users.web_session_pepper,
+            apiTokenPepper: kilocode_users.api_token_pepper,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, row.kilo_user_id))
+          .limit(1);
+        if (
+          !owner ||
+          owner.webSessionPepper !== claimedOwner.webSessionPepper ||
+          owner.apiTokenPepper !== claimedOwner.apiTokenPepper
+        ) {
+          return false;
+        }
+        const [pending] = await tx
+          .select({ id: pending_auth_links.id })
+          .from(pending_auth_links)
+          .where(
+            and(
+              eq(pending_auth_links.id, row.id),
+              eq(pending_auth_links.kilo_user_id, row.kilo_user_id),
+              sql`${pending_auth_links.consumed_at} IS NOT NULL`,
+              sql`${pending_auth_links.expires_at} > NOW()`
+            )
+          )
+          .limit(1);
+        return pending !== undefined;
+      },
+    });
   } catch (error) {
     await restoreClaim();
     throw error;

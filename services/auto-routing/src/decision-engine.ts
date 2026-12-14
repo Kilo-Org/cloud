@@ -68,7 +68,7 @@ function candidateVariant(candidate: RankedCandidate): string | null {
   return null;
 }
 
-function pairOf(candidate: RankedCandidate): BenchmarkPair {
+export function pairOf(candidate: RankedCandidate): BenchmarkPair {
   return { model: candidate.model, variant: candidateVariant(candidate) };
 }
 

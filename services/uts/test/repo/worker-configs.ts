@@ -205,7 +205,12 @@ const BindingsShape = {
   observability: z
     .looseObject({
       head_sampling_rate: z.number().optional(),
-      logs: z.looseObject({ head_sampling_rate: z.number().optional() }).optional(),
+      logs: z
+        .looseObject({
+          head_sampling_rate: z.number().optional(),
+          destinations: z.array(z.string()).optional(),
+        })
+        .optional(),
       traces: z.looseObject({ enabled: z.boolean().optional() }).optional(),
       redact_query_string: z.boolean().optional(),
     })
@@ -220,6 +225,8 @@ const EnvironmentSchema = z.looseObject({
   compatibility_flags: z.array(z.string()).optional(),
   build: z.looseObject({ command: z.string().optional() }).optional(),
   workers_dev: z.boolean().optional(),
+  preview_urls: z.boolean().optional(),
+  logpush: z.boolean().optional(),
   route: RouteSchema.optional(),
   routes: z.array(RouteSchema).optional(),
   placement: z
@@ -704,6 +711,8 @@ function devConfigProblems(dev: WorkerConfig): string[] {
     );
   }
   if (config.workers_dev !== false) problems.push(`${MINT_DEV_CONFIG}: workers_dev must be false`);
+  if (config.preview_urls !== false)
+    problems.push(`${MINT_DEV_CONFIG}: preview_urls must be false`);
   if (config.route !== undefined || (config.routes ?? []).length > 0) {
     problems.push(`${MINT_DEV_CONFIG}: the development config has no routes`);
   }
@@ -889,10 +898,38 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
           `${block.where}: observability.redact_query_string resolves to ${String(redacted)}; it must be true`
         );
       }
+      // Workers Trace Events Logpush ignores `observability.redact_query_string` and exports raw
+      // `Event.Request.URL` query strings, so the mint Worker must keep logpush explicitly off.
+      const logpush = block.block?.logpush ?? mint.config.logpush;
+      if (logpush !== false) {
+        problems.push(`${block.where}: logpush resolves to ${String(logpush)}; it must be false`);
+      }
+      // Production exports redacted Observability logs strictly to the pinned Axiom destination.
+      const logDestinations =
+        (block.block?.observability ?? mint.config.observability)?.logs?.destinations ?? [];
+      const expectedDestinations =
+        environment === 'production' && !block.preview ? ['axiom-uts-logs'] : [];
+      if (
+        logDestinations.length !== expectedDestinations.length ||
+        logDestinations.some((dest, i) => dest !== expectedDestinations[i])
+      ) {
+        problems.push(
+          `${block.where}: observability.logs.destinations resolves to ${JSON.stringify(logDestinations)}; expected ${JSON.stringify(expectedDestinations)}`
+        );
+      }
     }
   }
   const dev = byPath.get(MINT_DEV_CONFIG);
   if (dev !== undefined) problems.push(...devConfigProblems(dev));
+  // The test config runs the production entry with synthetic bindings: an accidental deploy
+  // must never publish it on workers.dev or a preview URL.
+  const test = byPath.get(MINT_TEST_CONFIG);
+  if (test !== undefined) {
+    if (test.config.workers_dev !== false)
+      problems.push(`${MINT_TEST_CONFIG}: workers_dev must be false`);
+    if (test.config.preview_urls !== false)
+      problems.push(`${MINT_TEST_CONFIG}: preview_urls must be false`);
+  }
   const feed = byPath.get(FEED_CONFIG);
   if (feed !== undefined) {
     const expected = expectedDeployments(FEED_DEPLOYMENTS, ['production', 'development']);

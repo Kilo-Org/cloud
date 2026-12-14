@@ -3,6 +3,7 @@ import { ai_gateway_metadata_cache } from '@kilocode/db/schema';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
   isOpenAiModelServed,
+  lookupOpenAiModelSupport,
   openAiServedModelsMetadataSource,
   resetServedModelIdsCache,
 } from './served-models';
@@ -111,10 +112,13 @@ describe('isOpenAiModelServed', () => {
     await expect(isOpenAiModelServed('gpt-5.6-luna-pro')).resolves.toBe(true);
   });
 
-  it('keeps the route when the request throws', async () => {
+  it('distinguishes unknown support during an outage and backoff while keeping Responses eligible', async () => {
     fetchMock.mockRejectedValue(new Error('network down'));
 
+    await expect(lookupOpenAiModelSupport('gpt-5.6-luna-pro')).resolves.toBeNull();
+    await expect(lookupOpenAiModelSupport('gpt-5-nano')).resolves.toBeNull();
     await expect(isOpenAiModelServed('gpt-5.6-luna-pro')).resolves.toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it.each([

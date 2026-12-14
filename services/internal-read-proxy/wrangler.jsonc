@@ -7,6 +7,8 @@
   "compatibility_flags": ["nodejs_compat"],
   "workers_dev": false,
   "preview_urls": false,
+  // Co-locate fetch handlers with EU-pinned DOs, Vercel fra1 eligibility, and Frankfurt Postgres.
+  "placement": { "region": "aws:eu-central-1" },
   "dev": {
     "port": 8828,
     "local_protocol": "http",
@@ -44,6 +46,14 @@
     "STS_ISSUER": "https://sts.kiloapps.io",
     "WEB_ORIGIN": "https://app.kilo.ai",
   },
+
+  "ratelimits": [
+    {
+      "name": "REQUEST_RATE_LIMITER",
+      "namespace_id": "1015",
+      "simple": { "limit": 120, "period": 60 },
+    },
+  ],
   "services": [
     {
       "binding": "STS",

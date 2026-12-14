@@ -1,3 +1,4 @@
+import { getPgDb } from '../db/pg.js';
 import {
   createProfileWithContent,
   deleteProfile,
@@ -13,7 +14,6 @@ import type { Env } from '../types.js';
 import type { V1Auth } from './auth.js';
 import {
   agentPublicKeyForWrite,
-  configDb,
   isTrpcNotFound,
   isUuid,
   mapConfigServiceFailure,
@@ -55,7 +55,7 @@ async function requireProfileAccess(
   const owner = profileOwner(auth);
   if (owner.type === 'organization') {
     const access = await environmentActorAccess(
-      configDb(env),
+      getPgDb(env),
       { type: 'organization', id: owner.id },
       auth.principal.userId
     );
@@ -67,7 +67,7 @@ async function requireProfileAccess(
       );
     }
   }
-  await verifyProfileOwnership(configDb(env), profileId, owner).catch(error => {
+  await verifyProfileOwnership(getPgDb(env), profileId, owner).catch(error => {
     if (isNotFound(error)) throw notFound('No such profile');
     mapConfigServiceFailure(error);
   });
@@ -104,7 +104,7 @@ function sqlState(error: unknown): string | null {
 export const profileHandlers = {
   'GET /v1/profiles': async c => {
     const auth = requireAuth(c);
-    const items = await listProfiles(configDb(c.env), profileOwner(auth)).catch(
+    const items = await listProfiles(getPgDb(c.env), profileOwner(auth)).catch(
       mapConfigServiceFailure
     );
     return json(profileListResponseSchema.parse({ items }));
@@ -119,7 +119,7 @@ export const profileHandlers = {
     const owner = profileOwner(auth);
     if (owner.type === 'organization') {
       const access = await environmentActorAccess(
-        configDb(c.env),
+        getPgDb(c.env),
         { type: 'organization', id: owner.id },
         auth.principal.userId
       );
@@ -148,7 +148,7 @@ export const profileHandlers = {
     if (claim.kind === 'replay') {
       if (claim.status !== 201 || claim.resourceId === null) return replayResponse(claim);
       // A create replay must not advertise a resource that was deleted in between.
-      const existing = await getProfile(configDb(c.env), claim.resourceId, owner).catch(error => {
+      const existing = await getProfile(getPgDb(c.env), claim.resourceId, owner).catch(error => {
         if (isTrpcNotFound(error)) return null;
         throw error;
       });
@@ -156,7 +156,7 @@ export const profileHandlers = {
       return replayResponse(claim, `/v1/profiles/${claim.resourceId}`);
     }
     try {
-      const database = configDb(c.env);
+      const database = getPgDb(c.env);
       // A lost acknowledgement leaves the claimed id behind; the same request recovers it.
       const existing = await getProfile(database, claim.resourceId, owner).catch(error => {
         if (isTrpcNotFound(error)) return null;
@@ -200,7 +200,7 @@ export const profileHandlers = {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
     const owner = await requireProfileAccess(c.env, auth, id, 'read');
-    const profile = await getProfile(configDb(c.env), id, owner).catch(mapConfigServiceFailure);
+    const profile = await getProfile(getPgDb(c.env), id, owner).catch(mapConfigServiceFailure);
     return json(profileResponseSchema.parse(profile));
   },
 
@@ -215,7 +215,7 @@ export const profileHandlers = {
       throw invalid('invalid_request', 'Specify a name or a description');
     }
     const owner = await requireProfileAccess(c.env, auth, id, 'manage');
-    await updateProfile(configDb(c.env), id, owner, {
+    await updateProfile(getPgDb(c.env), id, owner, {
       name: body.name,
       description: body.description,
     }).catch(error => {
@@ -231,7 +231,7 @@ export const profileHandlers = {
     const auth = requireAuth(c);
     const id = c.req.param('id') ?? '';
     const owner = await requireProfileAccess(c.env, auth, id, 'manage');
-    await deleteProfile(configDb(c.env), id, owner).catch(error => {
+    await deleteProfile(getPgDb(c.env), id, owner).catch(error => {
       const state = sqlState(error);
       if (state === '23001' || state === '23503') profileInUse();
       mapConfigServiceFailure(error);

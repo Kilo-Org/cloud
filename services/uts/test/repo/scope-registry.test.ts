@@ -13,9 +13,11 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  OrgRoleSchema,
   PAGES_DEV_TOOLS_USE_SCOPE,
   SANDBOX_V1_SCOPES,
   KILO_WEB_CALLBACK_PATH,
@@ -29,6 +31,7 @@ import {
   UTS_KEYS_STAFF_LIST,
   UTS_ORG_ROLES,
   UTS_PATS_MANAGE_SCOPE,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_SCOPE_REGISTRY,
   UTS_SECURITY_READ_SCOPE,
@@ -44,7 +47,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ORG_ROLES } from '../../src/db/enums';
+
 import { FIRST_PARTY_CLIENTS, identifyClient } from '../../src/oauth/clients';
 import { audiencesOfResources, targetMismatch } from '../../src/oauth/params';
 import {
@@ -89,6 +92,10 @@ describe('the UTS scope registry', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
   });
 
+  it('uses the same organization roles as the authority contract', () => {
+    expect(UTS_ORG_ROLES).toEqual(OrgRoleSchema.options);
+  });
+
   it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {
     expect(utsScopeEntry(UTS_KEYS_REVOKE_KID_SCOPE)).toMatchObject({
       stepUp: true,
@@ -114,6 +121,7 @@ describe('the UTS scope registry', () => {
       patEligible: false,
       thirdPartySafe: false,
       delegable: false,
+      subjects: { kind: 'any_user' },
     });
   });
 
@@ -242,6 +250,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:cloud-agent.repositories.read',
       'latency-ingest:telemetry.write',
       KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
     ]);
     const extension = { kind: 'first_party', clientId: 'kilo-extension' } as const;
     expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], extension, utsScopeEntry)).toBeNull();
@@ -316,12 +325,25 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
   });
 
-  it('allows first-party inference, PATs and CIMD consent for the AI gateway scope', () => {
+  it('allows first-party inference, PATs and CIMD consent for the AI gateway scopes', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
-    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
+    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE]);
+    expect(
+      clientScopeRefusal(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+        utsScopeEntry
+      )
+    ).toBeNull();
+    expect(
+      orgScopeRefusal([KILO_GATEWAY_PROFILE_READ_SCOPE], null, null, utsScopeEntry)
+    ).toBeNull();
+    expect(credentialScopeCheck(KILO_GATEWAY_PROFILE_READ_SCOPE, null)).toEqual({
+      status: 'not_pat_eligible',
+    });
     for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi', 'kilo-web']) {
       expect(
         clientScopeRefusal(
@@ -735,14 +757,11 @@ describe('the UTS scope registry', () => {
       .map(([scope]) => scope);
     expect(consentable).toEqual([
       KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
       KILO_MCP_CATALOG_READ_SCOPE,
       KILO_MCP_CATALOG_INVOKE_SCOPE,
       KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
     ]);
-  });
-
-  it('names the membership roles of the identity store', () => {
-    expect([...UTS_ORG_ROLES]).toEqual([...ORG_ROLES]);
   });
 
   it('refuses at the authorization and token endpoints every org-claim scope without an organization', () => {
@@ -780,6 +799,25 @@ describe('the UTS scope registry', () => {
       ).toBeNull();
     }
   });
+
+  it.each(UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS)(
+    '%s is a third-party client that can mint only the two Gateway scopes',
+    clientId => {
+      expect(identifyClient(clientId)).toEqual({ kind: 'third_party', clientId });
+      expect(firstPartyClient(clientId)).toBeNull();
+      const client = { kind: 'third_party', clientId } as const;
+      for (const scope of Object.keys(UTS_SCOPE_REGISTRY)) {
+        const gatewayScope =
+          scope === KILO_GATEWAY_INFERENCE_SCOPE || scope === KILO_GATEWAY_PROFILE_READ_SCOPE;
+        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(
+          gatewayScope ? null : scope
+        );
+      }
+      expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], client, () => null)).toBe(
+        KILO_GATEWAY_INFERENCE_SCOPE
+      );
+    }
+  );
 
   it('lets each client mint through a grant exactly the scopes that list it, and no exchange scope', () => {
     for (const [scope, entry] of Object.entries(UTS_SCOPE_REGISTRY)) {

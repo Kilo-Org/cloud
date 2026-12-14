@@ -14,6 +14,7 @@ import {
   infisicalAuditEvent,
   infisicalHourlyKey,
   infisicalJsonl,
+  parseInfisicalJsonl,
   sanitizeInfisicalAuditLog,
   sha256Hex,
 } from '../src/relay/infisical-audit';
@@ -104,7 +105,20 @@ function sink(logs: unknown[], options: { axiomFails?: boolean } = {}) {
       return Response.json({ ingested: body.length, failed: 0 });
     }
     if (!url.startsWith(INFISICAL_URL)) return new Response('unexpected', { status: 500 });
-    return Response.json({ auditLogs: logs });
+    const parsed = new URL(url);
+    const start = Date.parse(parsed.searchParams.get('startDate') ?? '');
+    const end = Date.parse(parsed.searchParams.get('endDate') ?? '');
+    const startParam = parsed.searchParams.get('startDate');
+    const adjusted =
+      startParam !== null && Number.isFinite(start) && Number.isFinite(end)
+        ? logs.map(item => {
+            if (typeof item !== 'object' || item === null || !('createdAt' in item)) return item;
+            const at = Date.parse(String(item.createdAt));
+            if (Number.isFinite(at) && at >= start && at <= end) return item;
+            return { ...item, createdAt: startParam };
+          })
+        : logs;
+    return Response.json({ auditLogs: adjusted });
   };
   return { impl, requests };
 }
@@ -285,25 +299,29 @@ describe('runInfisicalAuditExport', () => {
     expect(await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly)).toHaveLength(1);
   });
 
-  it('keeps the checkpoint when Axiom fails, and the retry writes nothing new to R2', async () => {
+  it('replays an hourly archive after repeated partial Axiom receipts without writing new R2 objects', async () => {
     await resetCursor();
     const logs = [rawLog(LOG_B, '2026-12-08T11:10:00.000Z')];
-    const failing = sink(logs, { axiomFails: true });
-    const failed = await runInfisicalAuditExport(
-      testEnv(TOKEN),
-      new Date('2026-12-08T12:10:00.000Z'),
-      failing.impl
-    );
-    expect(failed).toMatchObject({ status: 'failed' });
-    const stored = await getRegistryDOStub(env).readInfisicalAuditCursor();
-    expect(stored.hourlyThrough).toBeNull();
+    const healthy = rangeStub(logs);
+    const partial: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.hostname === 'axiom.test') return Response.json({ ingested: 0, failed: 1 });
+      return healthy(input, init);
+    };
+    const registry = getRegistryDOStub(env);
+    const now = new Date('2026-12-08T12:10:00.000Z');
+    for (let run = 0; run < 4; run++) {
+      expect(await runInfisicalAuditExport(testEnv(TOKEN), now, partial)).toMatchObject({
+        status: 'failed',
+      });
+      expect(await registry.readInfisicalAuditCursor()).toMatchObject({
+        hourlyThrough: null,
+        hourlyGaps: [],
+        pendingHourly: { hourStart: '2026-12-08T11:00:00.000Z' },
+      });
+    }
 
-    const healthy = sink(logs);
-    const retried = await runInfisicalAuditExport(
-      testEnv(TOKEN),
-      new Date('2026-12-08T12:10:00.000Z'),
-      healthy.impl
-    );
+    const retried = await runInfisicalAuditExport(testEnv(TOKEN), now, healthy);
     expect(retried).toMatchObject({ status: 'ok', hours: 1 });
     const after = await getRegistryDOStub(env).readInfisicalAuditCursor();
     expect(after.hourlyThrough).toBe('2026-12-08T11:00:00.000Z');
@@ -311,6 +329,41 @@ describe('runInfisicalAuditExport', () => {
     const hourly = await listObjectKeys(INFISICAL_AUDIT_EXPORT_PREFIXES.hourly);
     expect(hourly.filter(key => key.includes('2026-12-08T11'))).toHaveLength(1);
   });
+
+  it.each(['hourly', 'daily'])(
+    'exports a %s window after repeated temporary Infisical failures',
+    async lane => {
+      await resetCursor();
+      const registry = getRegistryDOStub(env);
+      const now = new Date('2026-12-19T01:10:00.000Z');
+      const hour = lane === 'hourly' ? '2026-12-19T00:00:00.000Z' : '2026-12-18T00:00:00.000Z';
+      const cursor = await registry.readInfisicalAuditCursor();
+      cursor.hourlyAnchor = '2026-12-19T00:00:00.000Z';
+      cursor.dailyAnchor = '2026-12-18T00:00:00.000Z';
+      await registry.writeInfisicalAuditCursor(cursor);
+      const healthy = rangeStub([rawLog(LOG_A, hour)]);
+      const temporaryFailure: typeof fetch = async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.searchParams.get('startDate') === hour) return new Response(null, { status: 503 });
+        return healthy(input, init);
+      };
+      for (let run = 0; run < 4; run++) {
+        expect(await runInfisicalAuditExport(testEnv(TOKEN), now, temporaryFailure)).toMatchObject({
+          status: 'failed',
+        });
+        expect(await registry.readInfisicalAuditCursor()).toMatchObject({
+          hourlyGaps: [],
+          dailyGappedHours: [],
+        });
+      }
+      expect(await runInfisicalAuditExport(testEnv(TOKEN), now, healthy)).toMatchObject({
+        status: 'ok',
+        ...(lane === 'hourly' ? { hours: 1 } : { days: 1 }),
+      });
+      const recovered = await registry.readInfisicalAuditCursor();
+      expect(lane === 'hourly' ? recovered.hourlyThrough : recovered.dailyThrough).toBe(hour);
+    }
+  );
 
   it('does nothing while the exporter is disabled', async () => {
     const mock = sink([]);
@@ -939,7 +992,7 @@ describe('runInfisicalAuditExport', () => {
     ['hourly', true],
     ['daily', true],
   ] as const)(
-    'fails after repeated %s budget deferrals (checkpointed gap: %s)',
+    'records the stalled %s hour as a gap after repeated budget deferrals (checkpointed gap: %s)',
     async (lane, withGap) => {
       await resetCursor();
       const registry = getRegistryDOStub(env);
@@ -981,10 +1034,20 @@ describe('runInfisicalAuditExport', () => {
           attempts
         );
       }
-      expect(await runInfisicalAuditExport(testEnv(TOKEN), now, shifted)).toEqual({
-        status: 'failed',
-        detail: `${lane}_budget_exhausted`,
+      // The third no-progress deferral gaps the stalled hour instead of stalling every later one.
+      expect(await runInfisicalAuditExport(testEnv(TOKEN), now, shifted)).toMatchObject({
+        status: 'incomplete',
+        gaps: 1,
       });
+      const saved = await registry.readInfisicalAuditCursor();
+      if (lane === 'hourly') {
+        expect(saved.hourlyGaps).toEqual([hour]);
+        expect(saved.hourlyProgress).toBeNull();
+        expect(saved.hourlyDeferredAttempts).toBe(0);
+      } else {
+        expect(saved.dailyProgress?.gaps).toEqual([hour]);
+        expect(saved.dailyDeferredAttempts).toBe(0);
+      }
     }
   );
 
@@ -1110,6 +1173,139 @@ describe('runInfisicalAuditExport', () => {
     const cursor = await registry.readInfisicalAuditCursor();
     expect(cursor.pendingHourly).toBeNull();
     expect(cursor.hourlyThrough).toBe('2026-12-10T11:00:00.000Z');
+  });
+
+  it.each(['validation', 'rejected'] as const)(
+    'records an hour that fails %s as a durable gap and exports the next hour',
+    async cause => {
+      await resetCursor();
+      const registry = getRegistryDOStub(env);
+      const cursor = await registry.readInfisicalAuditCursor();
+      cursor.hourlyThrough = '2026-12-20T08:00:00.000Z';
+      cursor.hourlyScannedThrough = '2026-12-20T08:00:00.000Z';
+      cursor.hourlyAnchor = '2026-12-20T08:00:00.000Z';
+      await registry.writeInfisicalAuditCursor(cursor);
+      // A new event class fails validation; a valid row Axiom answers with 422 is rejected.
+      const bad = rawLog(
+        LOG_A,
+        '2026-12-20T09:10:00.000Z',
+        cause === 'validation' ? { event: { type: 'get-secret', class: 'new-class' } } : {}
+      );
+      const reply = rangeStub([bad, rawLog(LOG_B, '2026-12-20T10:10:00.000Z')]);
+      const posted: string[] = [];
+      const result = await runInfisicalAuditExport(
+        testEnv(TOKEN),
+        new Date('2026-12-20T11:10:00.000Z'),
+        async (input, init) => {
+          const url = new URL(input instanceof Request ? input.url : String(input));
+          if (url.hostname === 'axiom.test') {
+            const body = typeof init?.body === 'string' ? init.body : '';
+            if (body.includes(LOG_A)) return new Response('rejected', { status: 422 });
+            posted.push(body);
+          }
+          return reply(input, init);
+        }
+      );
+      expect(result).toMatchObject({ status: 'incomplete', gaps: 1 });
+      const saved = await registry.readInfisicalAuditCursor();
+      expect(saved.hourlyGaps).toEqual(['2026-12-20T09:00:00.000Z']);
+      expect(saved.hourlyThrough).toBe('2026-12-20T08:00:00.000Z');
+      expect(saved.hourlyScannedThrough).toBe('2026-12-20T10:00:00.000Z');
+      expect(saved.pendingHourly).toBeNull();
+      expect(saved.hourlyProgress).toBeNull();
+      expect(posted.join('')).toContain(LOG_B);
+      expect(
+        await listObjectKeys(`${INFISICAL_AUDIT_EXPORT_PREFIXES.hourly}2026-12-20T10-`)
+      ).toHaveLength(1);
+    }
+  );
+
+  it('fails a pending hourly replay that never fits its budget once its deferrals run out', async () => {
+    await resetCursor();
+    const hour = new Date('2026-12-21T09:00:00.000Z');
+    const logs = Array.from({ length: 501 }, (_, index) => {
+      const sanitized = sanitizeInfisicalAuditLog(
+        rawLog(
+          `77777777-7777-4777-8777-${String(index).padStart(12, '0')}`,
+          '2026-12-21T09:10:00.000Z'
+        )
+      );
+      if (!sanitized.ok) throw new Error('expected a sanitized log');
+      return sanitized.log;
+    });
+    const jsonl = infisicalJsonl(logs);
+    const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+    const key = infisicalHourlyKey(hour, digest);
+    await putImmutable(env.AUDIT_ARCHIVE, key, await gzipText(jsonl), 'application/gzip');
+    const registry = getRegistryDOStub(env);
+    const cursor = await registry.readInfisicalAuditCursor();
+    cursor.hourlyScannedThrough = hour.toISOString();
+    cursor.hourlyAnchor = hour.toISOString();
+    cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };
+    await registry.writeInfisicalAuditCursor(cursor);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // Each Axiom post spends the whole run budget, so the replay's second post never starts.
+      const reply = rangeStub([]);
+      const slow = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        if (url.hostname === 'axiom.test') vi.setSystemTime(Date.now() + 5 * 60_000);
+        return reply(input, init);
+      };
+      const now = new Date('2026-12-21T10:10:00.000Z');
+      for (const attempts of [1, 2]) {
+        expect(await runInfisicalAuditExport(testEnv(TOKEN), now, slow)).toMatchObject({
+          status: 'ok',
+          deferred: true,
+        });
+        expect((await registry.readInfisicalAuditCursor()).hourlyDeferredAttempts).toBe(attempts);
+      }
+      expect(await runInfisicalAuditExport(testEnv(TOKEN), now, slow)).toEqual({
+        status: 'failed',
+        detail: 'hourly_budget_exhausted',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails once activated when the read-only token disappears', async () => {
+    await resetCursor();
+    const registry = getRegistryDOStub(env);
+    const cursor = await registry.readInfisicalAuditCursor();
+    cursor.hourlyAnchor = '2026-12-08T09:00:00.000Z';
+    await registry.writeInfisicalAuditCursor(cursor);
+    const mock = sink([]);
+    expect(
+      await runInfisicalAuditExport(testEnv({}), new Date('2026-12-08T10:10:00.000Z'), mock.impl)
+    ).toEqual({ status: 'failed', detail: 'token_missing' });
+    expect(mock.requests).toEqual([]);
+  });
+
+  it('refuses a pending part whose stored rows are not the text its digest names', async () => {
+    await resetCursor();
+    const sanitized = sanitizeInfisicalAuditLog(rawLog(LOG_A, '2026-12-22T09:10:00.000Z'));
+    if (!sanitized.ok) throw new Error('expected a sanitized log');
+    const jsonl = infisicalJsonl([sanitized.log]);
+    const digest = await sha256Hex(new TextEncoder().encode(jsonl));
+    // The same row twice still dedupes to the recorded digest, but it is not the archived text.
+    expect(() => parseInfisicalJsonl(jsonl + jsonl)).toThrow();
+    const hour = new Date('2026-12-22T09:00:00.000Z');
+    const key = infisicalHourlyKey(hour, digest);
+    await putImmutable(env.AUDIT_ARCHIVE, key, await gzipText(jsonl + jsonl), 'application/gzip');
+    const registry = getRegistryDOStub(env);
+    const cursor = await registry.readInfisicalAuditCursor();
+    cursor.hourlyScannedThrough = hour.toISOString();
+    cursor.hourlyAnchor = hour.toISOString();
+    cursor.pendingHourly = { hourStart: hour.toISOString(), key, digest };
+    await registry.writeInfisicalAuditCursor(cursor);
+    const mock = sink([]);
+    expect(
+      await runInfisicalAuditExport(testEnv(TOKEN), new Date('2026-12-22T10:10:00.000Z'), mock.impl)
+    ).toMatchObject({ status: 'failed' });
+    expect(mock.requests.filter(url => url.startsWith(AXIOM_URL))).toEqual([]);
+    expect((await registry.readInfisicalAuditCursor()).pendingHourly).not.toBeNull();
   });
 
   it('keeps daily delivery pinned before a permanent incomplete day', async () => {

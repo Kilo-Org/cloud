@@ -13,7 +13,9 @@ import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
+  authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
   selectedCliOrgAuthority,
@@ -44,6 +46,8 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  * - `kilo-api:permission-policy.read`: read-only org policy scope for an authenticated `kilo-cli`
  *   primary grant (`profile.read` + `gateway:inference`). Cannot be stored on an account-scoped
  *   grant directly because it is an `org_member` scope.
+ * - `kilo-api:profile.read`: read-only org balance/profile scope, already held by the primary grant
+ *   (no RFC 6749 §6 scope widening).
  * - `session-sync:grants.exchange`: admitted ONLY when the primary grant already holds
  *   `session-sync:grants.exchange` (no RFC 6749 §6 scope widening).
  * Enterprise SSO-enforced organizations always return `interaction_required` so strict
@@ -51,6 +55,7 @@ const SESSION_SYNC_EXCHANGE_SCOPE = 'session-sync:grants.exchange';
  */
 const CLI_SILENT_ORG_SCOPES: ReadonlyArray<string> = [
   KILO_API_UTS_SCOPES.permissionPolicyRead,
+  KILO_API_PROFILE_READ_SCOPE,
   SESSION_SYNC_EXCHANGE_SCOPE,
 ];
 
@@ -94,9 +99,7 @@ function grantProofIsCurrent(
  * instead of the terminal refusal that would make a client delete its credentials.
  */
 async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
-  const { rows } = await tx.execute<{ locked: boolean }>(sql`
-    SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked`);
-  if (!rows[0]?.locked) return 'temporary';
+  if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
   const [row] = await tx
     .select({ savedStatus: authorityHolds.savedStatus })
     .from(authorityHolds)
@@ -111,13 +114,13 @@ export async function refreshFirstParty(
   input: FirstPartyRefreshInput,
   authority: OrgAuthorityAnswer | null
 ): Promise<FirstPartyRefreshResult> {
-  const grant = await readFirstPartyRefresh(
-    tx,
-    input.tokenHash,
-    authority !== null ? 'no_wait' : false
-  );
+  // Every grant, personal ones included, is read under its row lock (no-wait, so a concurrent
+  // revocation answers retryable instead of queueing): liveness decided from an unlocked
+  // snapshot could still mint after that revocation commits.
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'no_wait');
   // The proof check runs on the locked grant row before every other refusal: a grant whose
   // organization authority changed is refused before hold and liveness answers hide it.
+  if (grant && grant.clientId === input.clientId) authorityForBoundRow(grant.orgId, authority);
   if (
     grant &&
     grant.clientId === input.clientId &&
@@ -197,6 +200,7 @@ export async function refreshFirstParty(
     }
     const allowedSilentScopes = [
       KILO_API_UTS_SCOPES.permissionPolicyRead,
+      KILO_API_PROFILE_READ_SCOPE,
       ...(grant.scopes.includes(SESSION_SYNC_EXCHANGE_SCOPE) ? [SESSION_SYNC_EXCHANGE_SCOPE] : []),
     ];
     if (
@@ -283,8 +287,9 @@ export async function refreshFirstParty(
     outcome: 'issued',
     subjectId: grant.accountId,
     orgId: mintedOrgId,
-    // Silent org mints never assert a different organization's SSO proof.
-    ssoOrganizationId: silentOrgId !== null ? null : grant.ssoOrganizationId,
+    // Emit the device session's real SSO organization even on a silent cross-organization
+    // mint, so the token carries true provenance instead of an `amr`-only admission.
+    ssoOrganizationId: grant.ssoOrganizationId,
     orgRole: mintedOrgRole,
     authTime: new Date(grant.authTime),
     amr: grant.amr,
@@ -303,6 +308,7 @@ export async function introspectRefresh(
   if (input.proof === null) {
     const grant = await readThirdPartyRefresh(tx, input.tokenHash, false);
     if (!grant?.live || grant.clientId !== input.clientId) return { outcome: 'inactive' };
+    authorityForBoundRow(grant.orgId, authority);
     if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority))) {
       return { outcome: 'inactive' };
     }
@@ -331,15 +337,14 @@ export async function introspectRefresh(
     };
   }
 
-  const grant = await readFirstPartyRefresh(
-    tx,
-    input.tokenHash,
-    authority !== null ? 'share_no_wait' : false,
-    { clientId: input.clientId, jkt: input.proof.jkt }
-  );
+  const grant = await readFirstPartyRefresh(tx, input.tokenHash, 'share_no_wait', {
+    clientId: input.clientId,
+    jkt: input.proof.jkt,
+  });
   // The read already filtered by client and DPoP key before locking; check liveness and proof
   // before the hold answer so an ended grant or mismatched key stays terminal during a hold.
   if (grant === undefined) return { outcome: 'inactive' };
+  authorityForBoundRow(grant.orgId, authority);
   if (
     grant.orgId !== null &&
     !grantProofIsCurrent(

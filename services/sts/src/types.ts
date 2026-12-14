@@ -5,7 +5,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
-const SecretSourceSchema = z.enum(['own', 'shared']);
+const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
 const BundleSecretSchema = z.strictObject({
   value: z.string(),
   version: z.number().int().nonnegative(),
@@ -15,6 +15,16 @@ const BundleSecretSchema = z.strictObject({
   aliasTarget: SecretNameSchema.optional(),
   source: SecretSourceSchema.optional(),
 });
+
+/**
+ * When a served secret last stopped being canonical and began serving as a retained
+ * last-good copy (epoch ms), keyed by folder entry (`path\nname`) in the refresher and by
+ * secret name in a bundle object. It lives in an additive KV sidecar beside the sealed
+ * snapshot/bundle, never inside a sealed payload, so stored copies stay byte-compatible
+ * with a binary that predates retention tracking when this one rolls back.
+ */
+export const RetainedSinceMapSchema = z.record(z.string(), z.number().int().nonnegative());
+export type RetainedSinceMap = z.infer<typeof RetainedSinceMapSchema>;
 
 /** A bundle's secrets as STS stores them: the manager id rides along for change detection. */
 export type BundleSecrets = z.infer<typeof BundleSecretsSchema>;
@@ -42,6 +52,12 @@ export const VersionedWorkloadBundleSchema = WorkloadBundleSchema.extend({
 
 export type VersionedWorkloadBundle = z.infer<typeof VersionedWorkloadBundleSchema>;
 
+/** A capped request body read: the document's text, or why it was not read. */
+export type BodyReadResult =
+  | { status: 'ok'; text: string }
+  | { status: 'too_large' }
+  | { status: 'timed_out' };
+
 export type PutBundleResult =
   | { status: 'stored'; changed: boolean; etag: string }
   | { status: 'superseded' }
@@ -50,7 +66,12 @@ export type PutBundleResult =
 type FillFailure = { status: 'no_policy' } | { status: 'unavailable' };
 
 export type VersionedFillResult =
-  | { status: 'built'; bundle: VersionedWorkloadBundle }
+  | {
+      status: 'built';
+      bundle: VersionedWorkloadBundle;
+      /** Per-secret-name retention stamps for the bundle sidecar; absent on older builders. */
+      retainedSince?: RetainedSinceMap;
+    }
   | FillFailure;
 
 export const BuildBundleRequestSchema = z.strictObject({

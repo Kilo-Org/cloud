@@ -92,7 +92,9 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
     /**
      * `not-connected`: the stored connection is not in the connected state. `refresh-failed`: a
      * transient token refresh failure. `connector-gone`: the account that connected the
-     * organization's shared connection is gone.
+     * organization's shared connection is gone. `unsupported-api-kind`: a connection is enabled
+     * and the model is listed, but the API cannot use it. Credential health is not checked.
+     * `model-list-unavailable`: the gateway could not verify whether the model is listed.
      */
     reason: z.enum([
       'not-connected',
@@ -100,6 +102,8 @@ export const ByokUnservableReasonSchema = z.discriminatedUnion('route', [
       'unreadable-credential',
       'refresh-failed',
       'connector-gone',
+      'unsupported-api-kind',
+      'model-list-unavailable',
     ]),
   }),
   z.object({ route: z.literal('claude-billing'), reason: z.enum(['unavailable', 'reconnect']) }),
@@ -189,23 +193,30 @@ const RoutingDecisionStepSchema = z.union([
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('rejected'),
-    /** `unreadable-credential`: the KMS service did not open the stored connection. */
+    /**
+     * `unreadable-credential`: the KMS service did not open the stored connection. `reconnect` is
+     * only in older records; a terminally dead credential is now a skipped step.
+     */
     reason: z.enum(['reconnect', 'unreadable-credential']),
   }),
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('skipped'),
     /**
-     * `disabled`: the connection exists but is disabled, either turned off by a person or
-     * after OpenAI rejected its tokens. The row is not decrypted, so the two are not told apart.
+     * `disabled`: the connection exists but its owner turned it off. Records written before
+     * terminal failures stopped turning the row off also use it for those.
+     * `reconnect`: the enabled connection's credential was terminally rejected.
      * The other reasons are those of `ByokUnservableReasonSchema`.
      */
     reason: z.enum([
       'unavailable',
       'disabled',
+      'reconnect',
       'not-connected',
       'refresh-failed',
       'connector-gone',
+      'unsupported-api-kind',
+      'model-list-unavailable',
     ]),
   }),
   /** A catalog-mode key that serves ranks above the connection, so it is not checked. */
@@ -314,6 +325,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.enum([
+      /** Only in older records: a terminally dead ChatGPT credential is now unservable. */
       'chatgpt-reconnect',
       'chatgpt-connection-unreadable',
       'byok-key-unreadable',
@@ -358,7 +370,7 @@ const ByokFailoverAttemptSchema = z.object({
   status: z.number().int(),
   /** A machine-readable code from the error body, such as `rate_limit_error`; never its message. */
   error_code: z.string().optional(),
-  /** Until the upstream answered with response headers, or failed without them. */
+  /** Until the attempt returned, including any bounded check for a streamed refusal. */
   duration_ms: z.number().int().nonnegative(),
   /** `failed-over`: the next BYOK key took the request. The last attempt is `served` or `failed`. */
   outcome: z.enum(['failed-over', 'served', 'failed']),

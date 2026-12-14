@@ -321,6 +321,12 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  * legacy org-model expansion is carried.
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
+export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
+
+export const UTS_PREREGISTERED_THIRD_PARTY_SCOPES = [
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+] as const;
 
 /** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
 export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
@@ -608,7 +614,10 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   },
   // Self-serve internal read-proxy token management: minted by the web BFF from a live admin
   // browser session behind an issuer-enforced WebAuthn passkey step-up (within 10 minutes),
-  // account-only, 5 minutes, and never carried by a PAT, bot key, or third-party client.
+  // account-only, 5 minutes, and never carried by a PAT, bot key, or third-party client. Admin
+  // eligibility (`is_admin && can_use_internal_read_proxy`) is gated by the Platform Admins toggle
+  // in `apps/web` and re-checked live on every data-plane query, keeping `UTS_STAFF_ACCOUNT_IDS`
+  // strictly for break-glass operators (`uts:keys.revoke-kid` and `uts:recovery.clear`).
   [INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE]: {
     ...firstPartyScope(INTERNAL_READ_PROXY_AUDIENCE, [BFF], {
       requiresSession: true,
@@ -618,6 +627,7 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     stepUp: true,
     privileged: true,
   },
+
   [UTS_BROWSER_SESSION_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
@@ -1078,6 +1088,23 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     consentText:
       'Run AI requests as you, using models, routers, and provider keys available to you or your organization. This may spend Kilo credits or incur provider charges.',
   },
+  [KILO_GATEWAY_PROFILE_READ_SCOPE]: {
+    audience: KILO_GATEWAY_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [CLI, MOBILE, EXTENSION, BFF, PI, THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [],
+    consentText:
+      'Read your Kilo account name, email, selected organization name, and credit balance.',
+  },
   // Kilo MCP (design 5.9). A third-party grant names its consent family in `sid`, not a session.
   [KILO_MCP_CATALOG_READ_SCOPE]: {
     audience: KILO_MCP_AUDIENCE,
@@ -1455,6 +1482,22 @@ export function bffAttributionResourceScopes(
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;
   return entry !== undefined && entry.audience === audienceOfScope(scope) ? entry : null;
+}
+
+/**
+ * The `@kilocode/verify` `UtsScopeRegistry` shape over `lookup` (the UTS registry by default): a
+ * scope answers only for its own audience, with the session and PAT facts the verifier gates on.
+ * A verifier passes this where `config.scopeRegistry` names one, instead of restating the map.
+ */
+export function utsVerifierScopeRegistry(
+  lookup: (scope: string) => UtsScopeEntry | null = utsScopeEntry
+): (audience: string, scope: string) => { requiresSession: boolean; patEligible: boolean } | null {
+  return (audience, scope) => {
+    const entry = lookup(scope);
+    return entry !== null && entry.audience === audience
+      ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+      : null;
+  };
 }
 
 /**

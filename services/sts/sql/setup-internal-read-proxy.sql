@@ -67,6 +67,10 @@
 
 BEGIN;
 
+-- Pin name resolution to the system catalog: this script runs as `postgres` on a database
+-- whose `public` schema the app roles can write, so no call may resolve through it. App
+-- objects are named with an explicit schema; temp tables resolve through `pg_temp`.
+SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
@@ -222,6 +226,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('agent_environment_profile_vars'),
   ('agent_environment_profile_mcp_servers'),
   ('cloud_agent_environment_vars'),
+  ('cloud_agent_environment_setup_runs'),
   ('platform_bot_grants'),
   ('work_grant_root_retirements'),
   -- Webhooks, push/activity tokens, invitations, payment instruments, support grants, exports, logs
@@ -250,6 +255,7 @@ INSERT INTO kilo_irp_excluded_tables (relname) VALUES
   ('deleted_user_email_tombstones'),
   -- Customer content: raw prompts/CLI output and bot messages/tool steps
   ('kiloclaw_cli_runs'),
+  ('cloud_agent_code_reviews'),
   ('slack_bot_requests'),
   ('bot_requests'),
   ('bot_request_cloud_agent_sessions'),
@@ -267,6 +273,13 @@ CREATE TEMP TABLE kilo_irp_excluded_columns (
 ) ON COMMIT DROP;
 INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('kilocode_users', 'api_token_pepper'),
+  ('kilocode_users', 'google_user_email'),
+  ('kilocode_users', 'google_user_name'),
+  ('kilocode_users', 'google_user_image_url'),
+  ('kilocode_users', 'hosted_domain'),
+  ('kilocode_users', 'normalized_email'),
+  ('kilocode_users', 'email_domain'),
+  ('kilocode_users', 'stripe_customer_id'),
   ('kilocode_users', 'web_session_pepper'),
   ('kilocode_users', 'app_store_account_token'),
   ('kilocode_users', 'anthropic_user_profile_id'),
@@ -277,9 +290,19 @@ INSERT INTO kilo_irp_excluded_columns (relname, attname) VALUES
   ('organizations', 'settings'),
   ('organizations', 'anthropic_user_profile_id'),
   ('auto_top_up_configs', 'stripe_payment_method_id'),
+  ('credit_transactions', 'stripe_payment_id'),
+  ('security_analysis_queue', 'claim_token'),
   ('cli_sessions_v2', 'public_id'),
-  ('anthropic_user_profile_deletions', 'user_profile_id');
-
+  ('anthropic_user_profile_deletions', 'user_profile_id'),
+  ('security_advisor_scans', 'public_ip'),
+  ('security_remediation_attempts', 'claim_token'),
+  ('security_remediation_attempts', 'callback_attempt_token_hash'),
+  ('security_remediation_attempts', 'final_assistant_message'),
+  ('security_remediation_attempts', 'structured_result'),
+  ('security_remediation_attempts', 'validation_evidence'),
+  ('security_remediation_attempts', 'risk_notes'),
+  ('agent_briefing_snapshots', 'facts'),
+  ('agent_briefing_snapshots', 'summary');
 -- 1. Validate caller, owner role, password, and create/update the read-only proxy role.
 DO $$
 DECLARE
@@ -333,12 +356,12 @@ BEGIN
   -- so the dynamic statement text never surfaces in server error messages.
   BEGIN
     IF to_regrole(proxy_role) IS NULL THEN
-      EXECUTE format(
+      EXECUTE pg_catalog.format(
         'CREATE ROLE %I LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         proxy_role, pw
       );
     ELSE
-      EXECUTE format(
+      EXECUTE pg_catalog.format(
         'ALTER ROLE %I LOGIN NOINHERIT CONNECTION LIMIT 6 PASSWORD %L',
         proxy_role, pw
       );
@@ -393,11 +416,11 @@ BEGIN
   END IF;
 
   -- Session defaults for defense in depth (enforced again per transaction by the Worker).
-  EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', proxy_role);
-  EXECUTE format('ALTER ROLE %I SET statement_timeout = %L', proxy_role, '30s');
-  EXECUTE format('ALTER ROLE %I SET lock_timeout = %L', proxy_role, '5s');
-  EXECUTE format('ALTER ROLE %I SET idle_in_transaction_session_timeout = %L', proxy_role, '30s');
-  EXECUTE format('ALTER ROLE %I SET search_path = public', proxy_role);
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET default_transaction_read_only = on', proxy_role);
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET statement_timeout = %L', proxy_role, '30s');
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET lock_timeout = %L', proxy_role, '5s');
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET idle_in_transaction_session_timeout = %L', proxy_role, '30s');
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET search_path = public', proxy_role);
 
   -- On PG 16+, temporarily inherit `owner_role` if `postgres` lacks USAGE on it so GRANT/REVOKE
   -- on owner-owned tables succeeds, then restore the exact membership state.
@@ -409,18 +432,18 @@ BEGIN
         AND grantor = 'postgres'::regrole
     ) INTO had_self_grant;
     IF had_self_grant THEN
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', owner_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE', owner_role);
       granted_inherit := true;
     ELSE
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', owner_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', owner_role);
       granted_standalone := true;
     END IF;
   END IF;
 
   -- Clean slate: revoke database, schema, table, sequence, routine, AND existing column-level
   -- grants so re-running automatically revokes any newly excluded table or column.
-  EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), proxy_role);
-  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), proxy_role);
+  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), proxy_role);
 
   FOR rel IN
     SELECT DISTINCT c.oid, c.oid::regclass AS fqname
@@ -441,15 +464,15 @@ BEGIN
       AND NOT a.attisdropped
       AND a.attacl IS NOT NULL;
     IF col_list IS NOT NULL THEN
-      EXECUTE format('REVOKE ALL (%s) ON TABLE %s FROM %I', col_list, rel.fqname, proxy_role);
+      EXECUTE pg_catalog.format('REVOKE ALL (%s) ON TABLE %s FROM %I', col_list, rel.fqname, proxy_role);
     END IF;
   END LOOP;
 
-  EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA public TO %I', proxy_role);
 
   -- Grant SELECT on top-level non-excluded base and partitioned tables (`NOT c.relispartition`).
   -- Child partitions never receive direct grants: reads through a granted partitioned parent
@@ -463,16 +486,17 @@ BEGIN
       AND c.relkind IN ('r', 'p')
       AND NOT c.relispartition
       AND NOT EXISTS (
-        SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = c.relname
+        SELECT 1 FROM kilo_irp_excluded_tables e
+        WHERE e.relname = c.relname
+           OR c.relname ~ ('^' || e.relname || '_[0-9]{4}_[0-9]{2}_[0-9]{2}$')
       )
       AND NOT EXISTS (
         SELECT 1 FROM kilo_irp_excluded_columns ec WHERE ec.relname = c.relname
       )
     ORDER BY c.oid
   LOOP
-    EXECUTE format('GRANT SELECT ON TABLE %s TO %I', rel.fqname, proxy_role);
+    EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %s TO %I', rel.fqname, proxy_role);
   END LOOP;
-
   -- Column-level SELECT grants for top-level tables with excluded columns.
   FOR rel IN
     SELECT DISTINCT c.oid, c.oid::regclass AS fqname, c.relname
@@ -500,14 +524,14 @@ BEGIN
         WHERE ec.relname = rel.relname AND ec.attname = a.attname
       );
     IF col_list IS NOT NULL THEN
-      EXECUTE format('GRANT SELECT (%s) ON TABLE %s TO %I', col_list, rel.fqname, proxy_role);
+      EXECUTE pg_catalog.format('GRANT SELECT (%s) ON TABLE %s TO %I', col_list, rel.fqname, proxy_role);
     END IF;
   END LOOP;
 
   IF granted_standalone THEN
-    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', owner_role);
+    EXECUTE pg_catalog.format('REVOKE %I FROM postgres GRANTED BY postgres', owner_role);
   ELSIF granted_inherit THEN
-    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', owner_role);
+    EXECUTE pg_catalog.format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', owner_role);
   END IF;
 END
 $$;
@@ -580,7 +604,11 @@ BEGIN
     WHERE n.nspname = 'public'
       AND c.relkind IN ('r', 'p')
       AND (
-        EXISTS (SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = c.relname)
+        EXISTS (
+          SELECT 1 FROM kilo_irp_excluded_tables e
+          WHERE e.relname = c.relname
+             OR c.relname ~ ('^' || e.relname || '_[0-9]{4}_[0-9]{2}_[0-9]{2}$')
+        )
         OR EXISTS (SELECT 1 FROM kilo_irp_excluded_tables e WHERE e.relname = root.relname)
       )
   LOOP
@@ -620,7 +648,8 @@ BEGIN
   LOOP
     IF pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'SELECT')
       OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'INSERT')
-      OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'UPDATE') THEN
+      OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'UPDATE')
+      OR pg_catalog.has_column_privilege(proxy_role, att.fqname, att.attname, 'REFERENCES') THEN
       RAISE EXCEPTION '% holds privilege on excluded column %.%', proxy_role, att.fqname, att.attname;
     END IF;
   END LOOP;
@@ -646,8 +675,14 @@ BEGIN
           RAISE EXCEPTION '% holds write privilege % on %', proxy_role, priv, rel.fqname;
         END IF;
       END LOOP;
+      IF pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'INSERT, UPDATE, REFERENCES') THEN
+        RAISE EXCEPTION '% holds column write/reference privilege on %', proxy_role, rel.fqname;
+      END IF;
       IF rel.relkind IN ('v', 'm', 'f')
-        AND pg_catalog.has_table_privilege(proxy_role, rel.fqname, 'SELECT') THEN
+        AND (
+          pg_catalog.has_table_privilege(proxy_role, rel.fqname, 'SELECT')
+          OR pg_catalog.has_any_column_privilege(proxy_role, rel.fqname, 'SELECT')
+        ) THEN
         RAISE EXCEPTION '% holds SELECT on non-table relation % (relkind=%)',
           proxy_role, rel.fqname, rel.relkind;
       END IF;

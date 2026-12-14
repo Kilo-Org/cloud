@@ -48,7 +48,8 @@ Worker.
   row, since nothing in it can be trusted.
 - One Durable Object per environment and workload holds that workload's bundle, sealed with an
   AES-GCM key generated inside the object. A read whose ETag still matches returns `304` (with
-  `X-STS-Stale` and `X-STS-Fetched-At`) and writes no audit row, only a per-minute counter; every
+  `X-STS-Stale` and `X-STS-Fetched-At`) and writes no per-minute counter, only a 24h-throttled
+  `bundle.delivered` revalidation audit row; every
   other delivery appends one `ai.kilo.sts.bundle.delivered` row in the same call, and a failed
   append refuses the read. An event too large to travel in a queue message on its own is refused at
   append time, so the read fails closed and the relay never has to skip a row.
@@ -334,9 +335,10 @@ An unchanged folder still uses the current refresh's `/shared` copy to resolve i
 rotating the canonical row changes the dependent bundles without editing the reference rows.
 
 - **Resolution.** A workload's policy names secrets. Each name resolves from the workload's own
-  folder first, then `/shared`; secrets in deeper folders are never served. The own folder is
-  `/workloads/<workload>`, or `/ci/<workload>` for a GitHub policy. A name found in neither is listed
-  in the bundle's `missing`.
+  folder first, then the policy's declared shared group folder, then `/shared`; secrets in
+  deeper folders are never served. The own folder is `/workloads/<workload>`, or
+  `/ci/<workload>` for a GitHub policy. A name found in none of the eligible tiers is listed in
+  the bundle's `missing`.
 - **`/ci`.** The refresher reads `/ci` as a third folder, in the same read and with the same rules,
   only in an environment where at least one GitHub policy applies; elsewhere it makes no `/ci` call.
   A `/ci` read that fails holds back nothing else: `/workloads` and `/shared` are stored and every
@@ -383,14 +385,15 @@ rotating the canonical row changes the dependent bundles without editing the ref
   logins merge into one.
 - **Starting the loop.** A cron trigger (`*/5 * * * *` in production, none locally)
   calls the refresher's `ensureStarted`, so the first refresh and the deploy's policy-change event
-  happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher,
-  in the background and at most once a minute, to confirm its alarm; the read never waits on it.
+  happen within 5 minutes of a deploy, before any read. Each bundle object also asks the refresher
+  in the background to confirm its alarm when no push or touch has arrived within one refresh
+  interval plus a minute (5 minutes); the read never waits on it.
 
 ### Bundle and refresher audit events
 
 | Event | Attributes |
 |---|---|
-| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
+| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `group`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. A `group` source names the declared shared group folder delivery; like `shared`, it is not evidence that the workload read its own folder's copy. |
 | `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
 | `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED`. A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
@@ -441,8 +444,9 @@ at the start of each entry.
 | `MANAGER_IDENTITY_ID` | The Infisical machine identity STS logs in as, one per environment. |
 | `MINTING_MANAGER_IDENTITY_ID` | The Infisical machine identity the deploy-token and GitHub App token objects read `/ci/minting` as (`sts-minting-production`) ([Cloudflare deploy tokens](#cloudflare-deploy-tokens)). |
 | `CRUD_MANAGER_IDENTITY_ID` | The Infisical machine identity self-serve secret CRUD logs in as. Empty: every secret-crud route answers `503 not_configured`. Its role must deny `/ci/minting`. |
+| `DEV_CRUD_MANAGER_IDENTITY_ID` | Dedicated `dev`-only Infisical machine identity for `/admin/secrets` DEV routes (`sts-dev-crud-production`, subject `sts:<environment>:dev-crud`). Empty: every `dev` secret-crud route answers `503 not_configured` while production routes stay live. Its role grants `environment == "dev"` only and denies `/ci/minting`. |
 | `SECRET_CRUD_SUPER_ADMINS` | Comma list of UTS subjects that may approve a production secret change. Empty: nobody can approve (fail closed). |
-| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use secret CRUD at all, in addition to the super admins. Empty (with the super admins empty): nobody. |
+| `SECRET_CRUD_STAFF` | Comma list of UTS subjects that may use production secret CRUD or mutate `dev` secrets, in addition to the super admins. Dev reads (`dev_read`, served exclusively by the `dev`-only identity) admit any BFF-minted `sts:secret-crud` session (restricted to Kilo admins by the web BFF). Empty (with the super admins empty): nobody may mutate or read production metadata. |
 | `AXIOM_QUERY_TOKEN` | Axiom query token for the secret-delete gate's 30-day zero-read proof. Empty fails deletes closed. |
 | `AXIOM_EDGE_URL` | Axiom regional edge query endpoint, `https://us-east-1.aws.edge.axiom.co/v1/query/_apl`. |
 | `AXIOM_AUDIT_DATASET` | Explicit delete-gate Axiom dataset override. Empty derives it from the deployment, so a local run never queries the hosted dataset. |
@@ -565,12 +569,28 @@ name is also local-only, a reference must name the approved target, and a same-n
 never serves it. Removing approval blocks delivery immediately, including from older bundles and
 retained manager copies.
 
+Opt into the shared group folder with one top-level field, `sharedFolder: /workloads/kwf`. The
+value is a literal: no other path is accepted. Only a `kwf-*` workload may declare it, a
+`github-oidc` policy never may, and no policy may be named `kwf` (that name owns the folder in
+every other rule, so it is reserved). A declared name with no eligible own row resolves from an
+exact row in `/workloads/kwf` before `/shared`; a refused own row still blocks both fallbacks, a
+local-only or aliased name uses neither, and a group row that is a reference, refused, or absent
+leaves `/shared` eligible. The group folder rides the recursive `/workloads` read, so the
+refresher makes no extra Infisical request for it. The opt-in moves both policy hashes without
+changing the persisted policy snapshot, so an older worker still parses stored snapshots. Deploy
+STS fully before putting values under `/workloads/kwf`: a bundle containing a group value carries
+a `group:`-tagged policy hash that an older bundle object refuses before decrypting and refills
+instead, and removing the opt-in likewise forces a refill rather than a stale group delivery.
+Automated secret-CRUD refuses every mutation on `/workloads/kwf`, delete included, even when no
+active policy declares the folder.
+
 The `ai.kilo.sts.policy.changed` event records additions and removals of alias approvals alongside
 the existing workload, secret, token and dynamic changes. The last audited alias approvals are
 stored separately so an older worker can still read the policy snapshot after a downgrade.
 
-Adding a file also means adding its typed import to the map in `src/policy/index.ts`;
-`test/repo/policy-files.test.ts` checks the directory against that map.
+Adding a file also means running `pnpm --filter cloudflare-sts compile:policies` to update
+`src/policy/compiled.generated.json`; `test/repo/policy-files.test.ts` checks the directory
+against that compiled output.
 
 Token and secret grants (secrets of the Worker-binding workloads are in their files):
 
@@ -911,7 +931,7 @@ share it. It refuses to exchange an exchanged token (401, proof runs 2 and 3). A
 client therefore never exchanges once per instance: it shares the exchanged token through the
 Vercel Runtime Cache (decision D10, design 4.4 and Q49), with the algorithm in
 `packages/service-token-client/src/vercel/shared-token.ts` (`vercelIdentity` in the client's
-`/vercel` subpath; the proof harness re-exports it): key SHA-256 of the base token's `owner_id`,
+`/vercel` subpath): key SHA-256 of the base token's `owner_id`,
 `project_id`, `environment`, `custom_environment_id` and `deployment_id` and the audience (Vercel
 renews the base token during a deployment's life, even mid-wave, so the token itself is not in the
 key); memory, then the cache, a cached token used until its own `exp` minus 60 seconds whatever
@@ -984,7 +1004,8 @@ from a function token of the same environment: build code is trusted like the de
 code (design 6.2). A custom-environment function token carries its slug as `environment` and
 `custom_environment_id`, so the `production` pin refuses it on the claims alone.
 
-**Merge gate: passed.** Proof run 3 (2026-11-25, `proof/vercel-exchange/README.md`) passed every
+**Merge gate: passed.** Proof run 3 (2026-11-25; the harness `proof/vercel-exchange/` was removed
+after the gate passed, see git history) passed every
 check of the gate run: a 2,500-invocation cold wave on 498 cold instances in `iad1` got every token
 with 2 exchanges, 0 × 429, time to token p99 1,954 ms and max 2,623 ms. For every environment pulled
 from the throwaway proof project, both the pulled and the exchanged token carry `user_id` (gate:
@@ -1167,8 +1188,9 @@ STS) and gets a GitHub App installation token for the repositories and permissio
 grants. A Vercel production deployment presents its exchanged Vercel identity instead and receives
 the same kind of token under a read-only grant. STS reads the App private key from
 `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity, signs the RS256 App
-JWT itself (GitHub allows at most 10 minutes), resolves the App's installation on its org once per
-object, and calls `POST /app/installations/<id>/access_tokens` with the grant's exact
+JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
+the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
+calls `POST /app/installations/<id>/access_tokens` with the grant's exact
 `repositories` and `permissions`. The key stays in STS; the App JWT and the token are never logged
 or stored. GitHub caps the token at one hour, so the grant has no lifetime field.
 
@@ -1704,6 +1726,7 @@ credential that only STS reads, for the permission set the job's policy names, f
 Cloudflare does not federate GitHub OIDC, so this replaces a stored long-lived deploy token.
 
 **What the token can do.** A tagged grant limits Worker edits to the script tags it selects.
+It does not authenticate the caller props of an STS binding on those Workers.
 An account-wide exception with `Workers Scripts Write` can change any Worker in the account.
 `Workers Routes Write` can change any route in each granted zone; `intendedRoutes` lists the zone
 patterns for review and audit, not for individual route authorization.
@@ -1712,6 +1735,8 @@ Every environment's deploy tokens act in the one Cloudflare account that product
 The loader holds every `cloudflare-deploy` grant to `refs/heads/main`. To keep CI jobs from gaining
 production access under weaker protection, its GitHub deploy environment needs the same
 protection rules as production (setup step 6).
+STS verifies the GitHub environment claim, not its protection settings.
+
 An account-wide deploy right also lets its holder deploy a Worker that binds STS with any
 `props.caller` and so read that workload's bundle (design 6.4, deploy-level trust): for its hour,
 a minted token is as strong as the stored deploy token it replaces (design decision Q65). That
@@ -1737,8 +1762,8 @@ monitor outside STS covers that (setup step 7).
 **Residual risk, accepted.** A create-tokens credential in STS can mint any permission and roll
 all account tokens; accepted by Igor 2026-11-26. Check 6 of the setup showed it: the account-owned
 minting token's own policy is no ceiling, and it reads, rolls and deletes every account token. So
-whoever reads `/ci/minting` or uses a deploy token to replace the STS Worker controls every account
-token, not only one hour of deploy rights. Igor declined the alternatives
+whoever reads `/ci/minting`, or replaces the STS Worker (which an account-wide deploy token can),
+controls every account token, not only one hour of deploy rights. Igor declined the alternatives
 (STS in its own Cloudflare account; a dedicated member with a restricted role) on 2026-11-26
 (design Q65). The detective controls are the window check's `unexpected_script` and
 `unexpected_route` rows and the monitor of the STS Worker outside STS (setup step 7). The minting
@@ -1810,6 +1835,8 @@ confirms the minting token's fixed policy bounds it too.
 
 **Worker scope (`scriptTags`).** Map every `intendedScripts` Worker to its immutable `tag` from
 `GET /accounts/<account>/workers/scripts`. Those tags are resource IDs, not user-defined labels.
+To keep a policy inactive while its Workers are being bootstrapped, omit the `cloudflare-deploy`
+grant entirely; an empty or incomplete `scriptTags` map fails validation.
 By default a mint must name a Worker (`{"script":"<worker>"}`). A grant for two or more Workers
 can set `allowAllScripts: true` to mint for every mapped Worker from an empty request. A named
 request still selects just one. Bouncer opts in because its job deploys both Workers with one token.
@@ -2529,20 +2556,29 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every
-  route, on top of the Infisical role's own deny.
-- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) gets 1-click
-  CRUD plus reveal for any verified staff UTS token, with no approval step; the admin page
-  exports `.env.local` keys from it.
-- All Infisical work uses the dedicated CRUD machine identity `CRUD_MANAGER_IDENTITY_ID`
-  (login subject `sts:<environment>:crud`). While it is empty every route answers
-  `503 not_configured`, so deploying ahead of provisioning is safe. Provisioning checklist:
-  create the Infisical machine identity with JWT Auth against the manager key set (as the
-  refresher's, subject `sts:production:crud`), grant its role read/create/update/delete on
-  `/workloads`, `/shared` and `/ci` in both `production` and `dev` with an explicit inverted
-  deny on `/ci/minting` and everything below it, set `CRUD_MANAGER_IDENTITY_ID`,
-  `SECRET_CRUD_SUPER_ADMINS` and `SECRET_CRUD_STAFF` (comma lists of UTS subjects; STS checks
-  both itself on every route) and the `AXIOM_QUERY_TOKEN` secret
-  in `wrangler.jsonc`, deploy, then verify a dev write and a rejected `/ci/minting` request.
+  route, on top of the Infisical role's own deny. The reserved shared group folder
+  `/workloads/kwf` is refused the same way on every automated route, delete included, because it
+  has no owning workload to scope a delete gate to.
+- The isolated `dev` Infisical environment (slug `dev`, no link to `production`) lets any Kilo
+  admin (enforced at the web BFF `adminProcedure`; STS admits any BFF-minted `sts:secret-crud`
+  session on `dev_read` through the `dev`-only Infisical identity) list, reveal, and export
+  `.env.local` keys with no approval step; creating, updating, or deleting `dev` secrets remains on
+  `SECRET_CRUD_STAFF` (and `SECRET_CRUD_SUPER_ADMINS`) in STS, and every `dev` create/update
+  requires the same `(folder, key)` to exist in `production` first (checked metadata-only; missing
+  `dev` folders are created lazily on `create`).
+- Infisical work uses two separate CRUD machine identities: `CRUD_MANAGER_IDENTITY_ID` (login
+  subject `sts:<environment>:crud`) for production CUD and the metadata-only production existence
+  check on `devWrite`, and `DEV_CRUD_MANAGER_IDENTITY_ID` (login subject
+  `sts:<environment>:dev-crud`) strictly for `dev` environment reads, writes, deletes, and folder
+  creation (zero `production` permissions in Infisical). While `CRUD_MANAGER_IDENTITY_ID` is empty
+  every route answers `503 not_configured`; while `DEV_CRUD_MANAGER_IDENTITY_ID` is empty every
+  `dev` route answers `503 not_configured`. Provisioning checklist: create both Infisical machine
+  identities with JWT Auth against the manager key set, scope `sts-dev-crud-production` strictly to
+  `environment == "dev"` (secrets CRUD + `secret-folders` read/create) and both roles with explicit
+  inverted denies on `/ci/minting` and everything below it, set `CRUD_MANAGER_IDENTITY_ID`,
+  `DEV_CRUD_MANAGER_IDENTITY_ID`, `SECRET_CRUD_SUPER_ADMINS` and `SECRET_CRUD_STAFF` and the
+  `AXIOM_QUERY_TOKEN` secret in `wrangler.jsonc`, deploy, then verify a dev write and a rejected
+  `/ci/minting` request.
 
 ## Infisical setup, per environment
 

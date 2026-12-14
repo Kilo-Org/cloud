@@ -7,11 +7,33 @@ import type {
   OpenRouterChatCompletionRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
+/** Report only the number removed, never client-supplied field values. */
+export function removeUnsupportedFields<T extends object>(
+  target: T,
+  fields: readonly (keyof T)[],
+  source: string
+) {
+  let removedFields = 0;
+  for (const field of fields) {
+    if (!Object.hasOwn(target, field)) continue;
+    delete target[field];
+    removedFields++;
+  }
+  if (removedFields > 0) {
+    console.debug(`[${source}] removed unsupported request fields`, { removedFields });
+  }
+}
+
 export function removeChatCompletionsMessageNames(request: OpenRouterChatCompletionRequest) {
+  let removedNames = 0;
   for (const message of request.messages) {
     if ('name' in message) {
       delete message.name;
+      removedNames++;
     }
+  }
+  if (removedNames > 0) {
+    console.debug('[removeChatCompletionsMessageNames] removed message names', { removedNames });
   }
 }
 
@@ -59,7 +81,7 @@ export function replaceReasoningObjectWithReasoningEffort(
   if (reasoningEffort) {
     request.body.reasoning_effort ??= reasoningEffort;
   }
-  delete request.body.reasoning;
+  removeUnsupportedFields(request.body, ['reasoning'], 'replaceReasoningObjectWithReasoningEffort');
 }
 
 /**

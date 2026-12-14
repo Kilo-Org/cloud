@@ -1,0 +1,207 @@
+import {
+  OCSF_API_ACTIVITY,
+  OCSF_CLASS,
+  type AuditEvent,
+  type InternalReadProxyKnownService,
+} from '@kilocode/sts-contracts';
+import type { ProxyConfig } from './env';
+import {
+  encodeRouteOutput,
+  type RouteConnectionRefusal,
+  type RouteExecutionOutput,
+  type RouteExecutor,
+} from './routes';
+
+/** JSON response with no-store caching; `retry-after` when the caller supplies a delay. */
+export function jsonResponse(body: unknown, status: number, retryAfterSeconds?: number): Response {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+  };
+  if (retryAfterSeconds !== undefined) headers['retry-after'] = String(retryAfterSeconds);
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+function serviceResponse(output: RouteExecutionOutput): Response {
+  const headers: Record<string, string> = {
+    'content-type': 'application/json',
+    'cache-control': 'no-store',
+  };
+  if (output.retryAfterSeconds !== undefined) {
+    headers['retry-after'] = String(output.retryAfterSeconds);
+  }
+  return new Response(output.encodedBody, {
+    status: output.httpStatus,
+    headers,
+  });
+}
+
+export function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
+  let acc = 0;
+  for (let i = 0; i < tokenId.length; i += 1) acc = (acc * 31 + tokenId.charCodeAt(i)) & 0xff;
+  return (acc & 3) as 0 | 1 | 2 | 3;
+}
+
+export function buildQueryAuditEvent(
+  config: ProxyConfig,
+  type:
+    | 'ai.kilo.internal_read_proxy.query.admitted'
+    | 'ai.kilo.internal_read_proxy.query.executed'
+    | 'ai.kilo.internal_read_proxy.query.denied'
+    | 'ai.kilo.internal_read_proxy.query.failed',
+  outcome: 'success' | 'failure' | 'denied',
+  actor: AuditEvent['data']['actor'],
+  attributes: AuditEvent['data']['attributes']
+): AuditEvent {
+  return {
+    specversion: '1.0',
+    id: crypto.randomUUID(),
+    source: `kilo:internal-read-proxy:${config.environment}`,
+    type,
+    time: new Date().toISOString(),
+    datacontenttype: 'application/json',
+    data: {
+      classUid: OCSF_CLASS.apiActivity,
+      activityId: OCSF_API_ACTIVITY.read,
+      outcome,
+      actor,
+      attributes,
+    },
+  };
+}
+
+export type PreparedDispatch =
+  | { kind: 'ready'; executor: RouteExecutor; requestAttributes: AuditEvent['data']['attributes'] }
+  | { kind: 'refused'; refusal: RouteConnectionRefusal };
+
+type RunAdmittedQueryInput = {
+  config: ProxyConfig;
+  service: InternalReadProxyKnownService;
+  operation: string;
+  actor: AuditEvent['data']['actor'];
+  auditTokenId: string;
+  lease: { expiresAtMs: number; admittedRecorded?: true };
+  dispatch: PreparedDispatch;
+  recordAudit: (event: AuditEvent) => Promise<void>;
+  releaseLease: (
+    outcomeEvent: AuditEvent | null
+  ) => Promise<{ outcomeRecorded: boolean; live?: boolean }>;
+};
+
+async function execute(
+  executor: RouteExecutor,
+  expiresAtMs: number
+): Promise<RouteExecutionOutput> {
+  const hardDeadlineMs = expiresAtMs - 2_000;
+  if (hardDeadlineMs - Date.now() <= 1_000) {
+    return encodeRouteOutput({ status: 'timeout' });
+  }
+  try {
+    return await executor({ hardDeadlineMs });
+  } catch {
+    return encodeRouteOutput({ status: 'unavailable', retryAfterSeconds: 30 });
+  }
+}
+
+/** Dispatches only after durable admission, and discloses results only after durable outcome audit. */
+export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Response> {
+  const { config, service, operation, actor, auditTokenId, lease, dispatch } = input;
+  const attributes = { service, tokenId: auditTokenId, operation };
+  let released = false;
+  const auditAndRelease = async (
+    event: AuditEvent | null
+  ): Promise<{ auditOk: boolean; deliver: boolean }> => {
+    released = true;
+    let live: boolean | undefined;
+    try {
+      const releasedLease = await input.releaseLease(event);
+      live = releasedLease.live;
+      if (releasedLease.outcomeRecorded) return { auditOk: true, deliver: live !== false };
+    } catch {
+      // The lease expires on its own; a required outcome still needs a durable fallback write.
+    }
+    if (event === null) return { auditOk: true, deliver: live !== false };
+    try {
+      await input.recordAudit(event);
+    } catch {
+      return { auditOk: false, deliver: false };
+    }
+    // Release the concurrency slot only after the fallback outcome audit is durable, and
+    // re-check liveness there: uncertainty on the fallback path refuses delivery.
+    try {
+      const followUp = await input.releaseLease(null);
+      return { auditOk: true, deliver: followUp.live !== false };
+    } catch {
+      return { auditOk: true, deliver: false };
+    }
+  };
+
+  try {
+    if (dispatch.kind === 'refused') {
+      const { refusal } = dispatch;
+      if (refusal.status !== 'forbidden') {
+        await auditAndRelease(null);
+        return serviceResponse(encodeRouteOutput(refusal));
+      }
+      const { reason, target } = refusal;
+      const { auditOk } = await auditAndRelease(
+        buildQueryAuditEvent(config, 'ai.kilo.internal_read_proxy.query.denied', 'denied', actor, {
+          ...attributes,
+          reason,
+          ...(target === undefined ? {} : { target }),
+        })
+      );
+      if (!auditOk) {
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+      }
+      return serviceResponse(encodeRouteOutput({ status: 'forbidden', reason }));
+    }
+
+    const requestAttributes = { ...attributes, ...dispatch.requestAttributes };
+    if (lease.admittedRecorded !== true) {
+      await auditAndRelease(
+        buildQueryAuditEvent(config, 'ai.kilo.internal_read_proxy.query.failed', 'failure', actor, {
+          ...requestAttributes,
+          resultStatus: 'unavailable',
+          bytesOut: 0,
+        })
+      );
+      return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+    }
+
+    // The executor keeps only the encoded body and small audit/HTTP fields.
+    const output = await execute(dispatch.executor, lease.expiresAtMs);
+    const { auditOk, deliver } = await auditAndRelease(
+      buildQueryAuditEvent(
+        config,
+        output.status === 'ok'
+          ? 'ai.kilo.internal_read_proxy.query.executed'
+          : 'ai.kilo.internal_read_proxy.query.failed',
+        output.status === 'ok' ? 'success' : 'failure',
+        actor,
+        {
+          ...requestAttributes,
+          resultStatus: output.status,
+          bytesOut: output.encodedBody.byteLength,
+          ...(output.status === 'ok'
+            ? {
+                durationMs: output.durationMs,
+                ...(output.rowCount === undefined ? {} : { rowCount: output.rowCount }),
+                ...(output.truncated === undefined ? {} : { truncated: output.truncated }),
+              }
+            : {}),
+        }
+      )
+    );
+    // A token revoked (or generation-fenced) while the query ran loses its output even
+    // though the outcome audit is durable.
+    if (auditOk && output.status === 'ok' && !deliver) {
+      return jsonResponse({ status: 'unauthorized' }, 401);
+    }
+    return auditOk
+      ? serviceResponse(output)
+      : jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+  } finally {
+    if (!released) await auditAndRelease(null);
+  }
+}

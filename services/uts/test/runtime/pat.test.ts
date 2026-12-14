@@ -1,9 +1,10 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { createSecret, secretHash } from '../../src/pat/format';
+import { INFERENCE_TARGET, SANDBOX_V1_PAT_TARGET } from '../../src/pat/http';
 import { hexOfHash } from '../pat-format-support';
 import {
   PAT_LOOKUP_DEADLINE_MS,
@@ -12,6 +13,7 @@ import {
   identityStorePatLookup,
   lookupLimiter,
   lookupPatHash,
+  patTargetKey,
 } from '../../src/pat/lookup';
 import { storeFailure } from './oauth-support';
 import { config, env } from './test-env';
@@ -72,6 +74,50 @@ describe('the PAT lookup', () => {
     }
   });
 
+  it('does not coalesce concurrent lookups of one hash for different targets', async () => {
+    // INFERENCE_TARGET and SANDBOX_V1_PAT_TARGET filter the same hash differently: sharing one
+    // slot would let the inference answer resolve (or refuse) a sandbox lookup.
+    const inferenceKey = patTargetKey(INFERENCE_TARGET);
+    const sandboxKey = patTargetKey(SANDBOX_V1_PAT_TARGET);
+    expect(inferenceKey).not.toBe(sandboxKey);
+    const limiter = lookupLimiter();
+    const hash = await hashOf(createSecret('pat'));
+    const inference = row();
+    const { promise: gate, resolve } = Promise.withResolvers<void>();
+    let inferenceCalls = 0;
+    let sandboxCalls = 0;
+    const first = lookupPatHash(
+      hash,
+      async () => {
+        inferenceCalls += 1;
+        await gate;
+        return inference;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      inferenceKey
+    );
+    const second = lookupPatHash(
+      hash,
+      async () => {
+        sandboxCalls += 1;
+        await gate;
+        return null;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      sandboxKey
+    );
+    resolve();
+    const [inferenceAnswer, sandboxAnswer] = await Promise.all([first, second]);
+    expect(inferenceCalls).toBe(1);
+    expect(sandboxCalls).toBe(1);
+    expect(inferenceAnswer.status).toBe('found');
+    expect(sandboxAnswer).toEqual({ status: 'not_found' });
+  });
+
   it('answers unavailable when the identity store fails, whatever the failure', async () => {
     for (const failure of ['retryable', 'permanent'] as const) {
       const result = await lookupPatHash(
@@ -100,7 +146,8 @@ describe('the PAT lookup', () => {
           : { WEBAUTHN_RP_ID: 'app.kilo.ai', WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io' }),
         PAT_LOOKUP_CONNECTIONS: connections,
       };
-      expect(patLookupsInFlight(target)).toBe(cap);
+      const inFlightCap = patLookupsInFlight(readConfig(target));
+      expect(inFlightCap).toBe(cap);
       const limiter = lookupLimiter();
       const { promise: gate, resolve } = Promise.withResolvers<void>();
       const hash = await hashOf(createSecret('pat'));
@@ -111,14 +158,15 @@ describe('the PAT lookup', () => {
             await gate;
             return row();
           },
-          patLookupsInFlight(target),
+          inFlightCap,
           limiter
         )
       );
       expect(limiter.leases.size).toBe(cap);
-      expect(
-        await lookupPatHash(hash, async () => row(), patLookupsInFlight(target), limiter)
-      ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+      expect(await lookupPatHash(hash, async () => row(), inFlightCap, limiter)).toEqual({
+        status: 'rate_limited',
+        retryAfterSeconds: 1,
+      });
       resolve();
       expect((await Promise.all(held)).every(result => result.status === 'found')).toBe(true);
       expect(limiter.leases.size).toBe(0);
@@ -143,6 +191,32 @@ describe('the PAT lookup', () => {
     expect(limiter.leases.size).toBe(0);
   });
 
+  it('keeps a timed-out lookup’s slot until its store work settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const limiter = lookupLimiter();
+      const hash = await hashOf(createSecret('pat'));
+      const now = 1_800_000_000_000;
+      const work = Promise.withResolvers<PatRow | null>();
+      const timedOut = lookupPatHash(hash, () => work.promise, 1, limiter, now);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS);
+      expect(await timedOut).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      // The timed-out query still holds its connection, so the cap still counts it.
+      expect(await lookupPatHash(hash, async () => row(), 1, limiter, now + 1)).toEqual({
+        status: 'rate_limited',
+        retryAfterSeconds: 1,
+      });
+      work.resolve(null);
+      await work.promise;
+      expect(limiter.leases.size).toBe(0);
+      expect((await lookupPatHash(hash, async () => row(), 1, limiter, now + 2)).status).toBe(
+        'found'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers unavailable when a connect hangs, so a lookup ends by its deadline', async () => {
     // TEST-NET-1 (RFC 5737) routes nowhere, so the connect never completes and no password is
     // ever sent; the URL carries none.
@@ -156,7 +230,8 @@ describe('the PAT lookup', () => {
       await lookupPatHash(await hashOf(createSecret('pat')), lookup, 1, limiter, started)
     ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
     expect(Date.now() - started).toBeLessThan(PAT_LOOKUP_DEADLINE_MS + 2000);
-    expect(limiter.leases.size).toBe(0);
+    // The timed-out connect gives its slot back once its own connect deadline ends it.
+    await vi.waitFor(() => expect(limiter.leases.size).toBe(0));
   });
 
   it('refuses to start production without a valid PAT_LOOKUP_CONNECTIONS', () => {
@@ -171,8 +246,9 @@ describe('the PAT lookup', () => {
       expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
     }
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
-    expect(readConfig(development).environment).toBe('development');
-    expect(patLookupsInFlight(development)).toBe(MAX_PAT_LOOKUPS_IN_FLIGHT);
+    const config = readConfig(development);
+    expect(config.environment).toBe('development');
+    expect(patLookupsInFlight(config)).toBe(MAX_PAT_LOOKUPS_IN_FLIGHT);
   });
 });
 

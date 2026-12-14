@@ -32,9 +32,9 @@ import {
   worktreeChangesContext,
   WORKTREE_RECOVERY_KEY,
 } from '../../src/sandbox-session/worktree-changes.js';
-import { WORKTREE_DELETION_PREFIX } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import { MAX_WORKTREE_CHANGES_BYTES } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-seams.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -150,10 +150,7 @@ async function injectProvider(
       KILO_SESSION_INGEST_URL: 'https://control.test',
     });
     installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
+    installFakeProvider(instance, provider.adapter);
   });
   return stub;
 }
@@ -755,7 +752,7 @@ describe('control-plane worktree changes (B10)', () => {
     const late = sandbox.refreshWorktreeChanges({ context });
     const lateFrame = await awaitFrame(wrapper, 'worktree.snapshot');
     await runInDurableObject(sandbox, (_instance, state) => {
-      state.storage.kv.put(`${WORKTREE_DELETION_PREFIX}${context.worktreeId}`, {
+      state.storage.kv.put(`worktree_deletion/${context.worktreeId}`, {
         completed: false,
       });
     });
@@ -1149,7 +1146,7 @@ describe('control-plane worktree changes (B10)', () => {
     const provider = createFakeProvider();
     const stub = await injectProvider(sandboxId, provider);
     await runInDurableObject(stub, instance => {
-      instance.controlRequestTimeoutMs = 25;
+      setTimers(instance, { controlRequestMs: 25 });
     });
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
@@ -1489,7 +1486,7 @@ describe('SandboxSessionV2 preview service discovery', () => {
     const { sandboxId, wrapper, scope } = await readySession('wr_preview_timeout');
     const sandboxStub = sandboxes.getByName(sandboxId);
     await runInDurableObject(sandboxStub, instance => {
-      instance.controlRequestTimeoutMs = 25;
+      setTimers(instance, { controlRequestMs: 25 });
     });
 
     const assertion = expect(

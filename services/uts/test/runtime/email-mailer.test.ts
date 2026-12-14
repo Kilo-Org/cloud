@@ -63,9 +63,12 @@ function storeRecording(withCode = true) {
   };
   const store: ProviderSignInStore = {
     startFlow: unexpected,
-    ssoDispatchOf: unexpected,
-    ssoConnectionCard: unexpected,
+    settleEmailStart: async ({ delivered }) => {
+      calls.push(`settleEmailStart:${delivered}`);
+    },
     readFlow: unexpected,
+    reserveExchangeAttempt: unexpected,
+    consumeFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,
     completeFlow: unexpected,
@@ -73,6 +76,7 @@ function storeRecording(withCode = true) {
     completeEmailLink: unexpected,
     beginSignUp: unexpected,
     readSignUp: unexpected,
+    consumeSignUp: unexpected,
     completeSignUp: unexpected,
     startEmail: async () => {
       calls.push('startEmail');
@@ -145,7 +149,7 @@ describe('email start with Turnstile and Mailgun', () => {
       methods(fetcher, store)
     );
     expect(response?.status).toBe(200);
-    expect(stored).toEqual(['startEmail']);
+    expect(stored).toEqual(['startEmail', 'settleEmailStart:true']);
     expect(calls.map(call => call.url)).toEqual([SITEVERIFY, MESSAGES]);
 
     const verify = calls[0].init?.body;
@@ -233,7 +237,7 @@ describe('email start with Turnstile and Mailgun', () => {
       signIn
     );
     expect(sent?.status).toBe(200);
-    expect(stored).toEqual(['startEmail']);
+    expect(stored).toEqual(['startEmail', 'settleEmailStart:true']);
   });
 
   it.each([
@@ -277,11 +281,11 @@ describe('email start with Turnstile and Mailgun', () => {
       fetcher,
       {
         ...store,
-        ssoDispatchOf: async domain => (domain === 'corp.example' ? 'sso' : 'none'),
         startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
       },
       { ...MAIL_ENV, SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }
     );
+    signIn.ssoDispatchOf = async domain => (domain === 'corp.example' ? 'sso' : 'none');
     const sso = await handleEmailRequest(
       start({ email: 'person@corp.example' }),
       '/signin/email/start',
@@ -300,10 +304,44 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(calls).toEqual([]);
   });
 
+  it('returns 503 without sending a code when SSO is on but domain dispatch is unavailable', async () => {
+    const { calls, fetcher } = standIns();
+    const { calls: stored, store } = storeRecording();
+    const signIn = methods(fetcher, store, {
+      ...MAIL_ENV,
+      SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+      SIGNIN_WORKOS_API_KEY: 'sk_test',
+    });
+    const response = await handleEmailRequest(
+      start({ email: 'person@example.com', 'cf-turnstile-response': TOKEN, return_to: '/device' }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    const html = await response?.text();
+    expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
+    expect(html).toContain('href="/device" class="back-link"');
+    expect(stored).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
   it.each([
     ['a 5xx', () => new Response('busy', { status: 503 })],
     ['internal-error', () => Response.json({ success: false, 'error-codes': ['internal-error'] })],
     ['an answer that is not JSON', () => new Response('<html>')],
+    [
+      'an oversized answer',
+      () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            hostname: 'localhost',
+            action: 'email-sign-in',
+            pad: 'x'.repeat(20_000),
+          })
+        ),
+    ],
   ])('answers 503 with Retry-After when siteverify gives %s', async (_case, siteverify) => {
     const { calls, fetcher } = standIns({ siteverify });
     const { calls: stored, store } = storeRecording();
@@ -366,7 +404,7 @@ describe('email start with Turnstile and Mailgun', () => {
         methods(fetcher, store)
       );
       expect(response?.status).toBe(page);
-      expect(stored).toEqual(['startEmail']);
+      expect(stored).toEqual(['startEmail', 'settleEmailStart:false']);
       expect(calls.map(call => call.url)).toEqual([SITEVERIFY, MESSAGES]);
     }
   });

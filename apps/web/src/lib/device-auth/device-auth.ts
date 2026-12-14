@@ -2,16 +2,20 @@ import 'server-only';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   device_auth_requests,
-  device_sessions,
   kilocode_users,
   legacy_device_auth_issuance,
 } from '@kilocode/db/schema';
 import { eq, and, gt, inArray, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { createHash, randomInt, randomBytes } from 'node:crypto';
-import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
+import {
+  closeEvictedSessions,
+  createDeviceSessionWithCredentialsInTransaction,
+} from '@/lib/auth/device-sessions';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
   requestingClientColumns,
   requestingClientOfRow,
@@ -264,10 +268,14 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
-  const hashOnly = process.env.DEVICE_AUTH_POLL_SECRET_STORAGE === 'hash_only';
+  // Hash-only writes, always: the row stores `code = null` and only the
+  // `v2:`-prefixed poll digest, so a table reader cannot poll or redeem an
+  // approved request. Rows written before this change keep their plaintext
+  // `code` and stay pollable through `legacyPollIdentity` until they expire
+  // (minutes), which bounds the dual-read window to the code lifetime.
   const deviceSecret = generateDeviceSecret();
-  const pollSecret = hashOnly ? derivePollSecret(deviceSecret) : generateDeviceSecret();
-  const deviceCodeHash = hashOnly ? hashPollSecret(pollSecret) : hashDeviceSecret(deviceSecret);
+  const pollSecret = derivePollSecret(deviceSecret);
+  const deviceCodeHash = hashPollSecret(pollSecret);
   const expiresAt = new Date(Date.now() + CODE_EXPIRATION_MINUTES * 60 * 1000);
 
   try {
@@ -317,7 +325,7 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
-            code: hashOnly ? null : pollSecret,
+            code: null,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',
@@ -647,6 +655,9 @@ type RedeemOutcome<TCredentials> =
       outcome: 'redeemed';
       credentials: TCredentials;
       request: DeviceAuthRequestRow;
+      userId: string;
+      /** The owner's peppers as locked at claim time, for the post-commit link guard. */
+      claimPeppers: { webSessionPepper: string | null; apiTokenPepper: string | null };
       pendingLink?: PendingLinkResult;
     }
   | { outcome: 'denied'; requestId: string; userId: string }
@@ -676,11 +687,19 @@ async function describeNotRedeemed(identity: SQL): Promise<RedeemOutcome<never>>
 }
 
 /**
- * The one redemption pipeline both redeemers use. It owns the atomic consume,
- * the current-status fallback, the user lookup, the blocked-account denial, the
- * restore on throw and the pending-link completion. Each caller supplies the
- * row it redeems, how it mints its credentials, and what to release if minting
- * throws.
+ * The one redemption pipeline both redeemers use. It owns the single atomic
+ * transaction both redeemers share: lock the account row `FOR UPDATE`, claim
+ * the request (`approved` → `consumed`), and mint the credentials the caller
+ * supplies, all in one commit. That order matches account recovery, which
+ * locks the account first and then denies its approved requests, so a
+ * recovery either commits first — the claim then finds the request denied,
+ * or the account blocked under the lock — or waits for this transaction and
+ * revokes the session it minted. No window lets a recovery epoch commit
+ * between the claim and the mint. A mint failure rolls the claim back with
+ * the transaction, leaving the request approved for a retry; a blocked owner
+ * denies the request inside the same transaction instead of restoring it.
+ * The pending link completes only after that commit, so a rolled-back mint
+ * never reports a link result for an attach that never happened.
  */
 async function redeemApprovedRequest<TCredentials>(params: {
   /** Identifies the single row this caller redeems: its device-code hash, or its poll secret. */
@@ -688,91 +707,203 @@ async function redeemApprovedRequest<TCredentials>(params: {
   /** Extra consume condition; the legacy poll redeems only a request that names its user. */
   consumeGuard?: SQL;
   mint: (context: {
+    tx: DrizzleTransaction;
     user: DeviceAuthUserRow;
     request: DeviceAuthRequestRow;
+    signingSecret: string;
   }) => Promise<TCredentials>;
-  /** Releases what the mint created, before the row becomes redeemable again. */
-  discard?: () => Promise<void>;
 }): Promise<RedeemOutcome<TCredentials>> {
-  const now = new Date().toISOString();
+  // Locate the candidate so its account can be locked first. The claim
+  // below, not this read, decides who redeems the row.
+  const [candidate] = await db
+    .select()
+    .from(device_auth_requests)
+    .where(and(params.identity, params.consumeGuard))
+    .limit(1);
 
-  // Atomic consume — UPDATE … RETURNING guarantees at most one caller succeeds.
-  const [consumed] = await db
-    .update(device_auth_requests)
-    .set({ status: 'consumed', consumed_at: now })
-    .where(
-      and(
-        params.identity,
-        params.consumeGuard,
-        eq(device_auth_requests.status, 'approved'),
-        requestIsLiveAt(now),
-        isNull(device_auth_requests.consumed_at)
-      )
-    )
-    .returning();
-
-  if (!consumed) {
+  if (!candidate) {
     return describeNotRedeemed(params.identity);
   }
 
-  try {
-    if (!consumed.kilo_user_id) {
-      throw new Error('Approved request has no user');
+  // A candidate that names no owner yet is still pending (or terminal
+  // without one): there is no account to lock and nothing to claim. Return
+  // its status now instead of waiting out the secret prefetch below — an
+  // approval landing during that wait would otherwise claim under a null
+  // owner and throw. The next poll re-reads the row and redeems it.
+  if (!candidate.kilo_user_id) {
+    if (isDeviceAuthRequestExpired(candidate)) {
+      return describeNotRedeemed(params.identity);
     }
+    return { outcome: 'not-redeemed', status: candidate.status, requestId: candidate.id };
+  }
+  const lockedUserId = candidate.kilo_user_id;
 
-    const [user] = await db
+  // Capture the owner's peppers before the transaction: a rotation that
+  // commits before the lock below is a new account epoch, and the locked
+  // re-read must refuse it exactly as device-session issuance refuses a
+  // stale owner read.
+  const [owner] = await db
+    .select({
+      webSessionPepper: kilocode_users.web_session_pepper,
+      apiTokenPepper: kilocode_users.api_token_pepper,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, lockedUserId))
+    .limit(1);
+  const expectedPeppers = owner;
+
+  // Prefetch the signing secret outside the transaction so its read never
+  // stalls under the account lock, while deferring any error until after the
+  // claim so a not-redeemed request still reports its status during an outage.
+  type PrefetchedSecret = { ok: true; value: string } | { ok: false; error: unknown };
+  const prefetchedSecret = await readNextAuthSecret().then<PrefetchedSecret, PrefetchedSecret>(
+    value => ({ ok: true, value }),
+    error => ({ ok: false, error })
+  );
+
+  const outcome = await db.transaction(async tx => {
+    // Lock order is the recovery lock order: account row first, request row
+    // second. Account recovery takes the same order, so the two transactions
+    // serialize on the account row with no deadlock and no epoch window.
+    const [user] = await tx
       .select()
       .from(kilocode_users)
-      .where(eq(kilocode_users.id, consumed.kilo_user_id))
+      .where(eq(kilocode_users.id, lockedUserId))
+      .for('update')
       .limit(1);
+
+    // Sample the database wall clock AFTER acquiring the owner lock: PostgreSQL
+    // `NOW()` is fixed at transaction start, so it cannot observe an approval
+    // expiring while waiting on the `FOR UPDATE` lock. One `clock_timestamp()`
+    // sample feeds both the expiry predicate and `consumed_at`.
+    const claimClock = await tx.execute<{ claim_at: string }>(
+      sql`SELECT clock_timestamp()::timestamptz::text AS claim_at`
+    );
+    const claimAt = claimClock.rows[0]?.claim_at;
+    if (!claimAt) {
+      throw new Error('Failed to read database claim timestamp');
+    }
+
+    // Atomic claim — UPDATE … RETURNING guarantees at most one caller succeeds.
+    const [claimed] = await tx
+      .update(device_auth_requests)
+      .set({ status: 'consumed', consumed_at: claimAt })
+      .where(
+        and(
+          eq(device_auth_requests.id, candidate.id),
+          eq(device_auth_requests.kilo_user_id, lockedUserId),
+          params.consumeGuard,
+          eq(device_auth_requests.status, 'approved'),
+          gt(device_auth_requests.expires_at, claimAt),
+          isNull(device_auth_requests.consumed_at)
+        )
+      )
+      .returning();
+
+    if (!claimed) {
+      const [current] = await tx
+        .select()
+        .from(device_auth_requests)
+        .where(eq(device_auth_requests.id, candidate.id))
+        .limit(1);
+      if (!current) return { outcome: 'not-redeemed', status: 'expired' } as const;
+      if (isDeviceAuthRequestExpired(current)) {
+        if (current.status !== 'expired') {
+          await tx
+            .update(device_auth_requests)
+            .set({ status: 'expired' })
+            .where(eq(device_auth_requests.id, current.id));
+        }
+        return { outcome: 'not-redeemed', status: 'expired', requestId: current.id } as const;
+      }
+      return { outcome: 'not-redeemed', status: current.status, requestId: current.id } as const;
+    }
 
     if (!user) {
       throw new Error('User not found');
     }
-
-    if (isBlockedAccount(user)) {
-      await db
+    const pepperRotated =
+      expectedPeppers !== undefined &&
+      (user.web_session_pepper !== expectedPeppers.webSessionPepper ||
+        user.api_token_pepper !== expectedPeppers.apiTokenPepper);
+    if (isBlockedAccount(user) || pepperRotated) {
+      await tx
         .update(device_auth_requests)
         .set({ status: 'denied' })
-        .where(eq(device_auth_requests.id, consumed.id));
-      return { outcome: 'denied', requestId: consumed.id, userId: user.id };
+        .where(eq(device_auth_requests.id, claimed.id));
+      return { outcome: 'denied', requestId: claimed.id, userId: user.id } as const;
     }
 
-    const credentials = await params.mint({ user, request: consumed });
+    // Recheck domain admission at redemption, under the account lock: a
+    // domain blacklisted after approval must not redeem the approval, the
+    // same refusal every other credential path applies at mint time.
+    if (await isUserBlacklistedByDomain(user)) {
+      await tx
+        .update(device_auth_requests)
+        .set({ status: 'denied' })
+        .where(eq(device_auth_requests.id, claimed.id));
+      return { outcome: 'denied', requestId: claimed.id, userId: user.id } as const;
+    }
 
-    // The pending link completes only after credentials exist, so a restored
-    // row never reports a link result for an attach that the retry would then
-    // find already consumed.
-    const pendingLink = await resolveStoredPendingLinkForUser(
-      consumed.pending_link_secret_hash,
-      user.id
-    );
+    if (!prefetchedSecret.ok) {
+      throw prefetchedSecret.error;
+    }
 
+    const credentials = await params.mint({
+      tx,
+      user,
+      request: claimed,
+      signingSecret: prefetchedSecret.value,
+    });
     return {
       outcome: 'redeemed',
       credentials,
-      request: consumed,
-      ...(pendingLink ? { pendingLink } : {}),
-    };
-  } catch (err) {
-    await params.discard?.();
-    // Restore the row so the request remains redeemable.
-    await db
-      .update(device_auth_requests)
-      .set({ status: 'approved', consumed_at: null })
-      .where(
-        and(eq(device_auth_requests.id, consumed.id), eq(device_auth_requests.status, 'consumed'))
+      request: claimed,
+      userId: user.id,
+      claimPeppers: {
+        webSessionPepper: user.web_session_pepper,
+        apiTokenPepper: user.api_token_pepper,
+      },
+    } as const;
+  });
+
+  if (outcome.outcome !== 'redeemed') return outcome;
+
+  // The pending link completes after the redemption commit, outside the
+  // account lock. If a recovery rotated the peppers in between, the claimed
+  // link belongs to the pre-reset account and must not attach now: recovery
+  // deletes the pending row, and this re-read refuses the completion even
+  // if the delete lands after this check would have read it live.
+  let pendingLink: PendingLinkResult | undefined;
+  if (outcome.request.pending_link_secret_hash) {
+    const [current] = await db
+      .select({
+        webSessionPepper: kilocode_users.web_session_pepper,
+        apiTokenPepper: kilocode_users.api_token_pepper,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, outcome.userId))
+      .limit(1);
+    const rotatedAfterClaim =
+      !current ||
+      current.webSessionPepper !== outcome.claimPeppers.webSessionPepper ||
+      current.apiTokenPepper !== outcome.claimPeppers.apiTokenPepper;
+    if (!rotatedAfterClaim) {
+      pendingLink = await resolveStoredPendingLinkForUser(
+        outcome.request.pending_link_secret_hash,
+        outcome.userId
       );
-    throw err;
+    }
   }
+  return { ...outcome, ...(pendingLink ? { pendingLink } : {}) };
 }
 
 /**
  * Atomically consume an approved request by device code.
  * Returns the appropriate status and mints a token only once per row.
  *
- * Redemption goes through the shared pipeline, so a failed mint restores the
- * row to `approved` and the request remains redeemable.
+ * A failed mint rolls the claim back to `approved` unless the owner is no
+ * longer authorized, in which case redemption is denied.
  */
 export async function consumeDeviceAuthByDeviceCode(
   deviceCode: string,
@@ -788,8 +919,8 @@ export async function consumeDeviceAuthByDeviceCode(
   userEmail?: string;
   pendingLink?: PendingLinkResult;
 }> {
-  let sessionId: string | undefined;
   const pollSecret = derivePollSecret(deviceCode);
+  let evictedSessionIds: string[] = [];
 
   const outcome = await redeemApprovedRequest<{
     token: string;
@@ -802,25 +933,26 @@ export async function consumeDeviceAuthByDeviceCode(
       hashDeviceSecret(deviceCode),
       hashPollSecret(pollSecret),
     ]),
-    mint: async ({ user, request }) => {
+    mint: async ({ tx, user, request, signingSecret }) => {
       if (!options?.supportsRefresh) {
         return {
           token: await generateApiToken(
             user,
             { deviceAuthRequestCode: request.code ?? pollSecret },
-            { expiresIn: TOKEN_EXPIRY.thirtyDays }
+            { expiresIn: TOKEN_EXPIRY.thirtyDays, secret: signingSecret }
           ),
           userId: user.id,
           userEmail: user.google_user_email,
         };
       }
-      const credentials = await createDeviceSessionWithCredentials({
+      const credentials = await createDeviceSessionWithCredentialsInTransaction(tx, {
         userId: user.id,
         userAgent: request.user_agent ?? undefined,
-        user: user,
+        user,
         deviceAuthRequestId: request.id,
+        signingSecret,
       });
-      sessionId = credentials.sessionId;
+      evictedSessionIds = credentials.evictedSessionIds;
       return {
         token: credentials.token,
         refreshToken: credentials.refreshToken,
@@ -829,15 +961,11 @@ export async function consumeDeviceAuthByDeviceCode(
         userEmail: user.google_user_email,
       };
     },
-    discard: async () => {
-      if (sessionId) {
-        await db.delete(device_sessions).where(eq(device_sessions.id, sessionId));
-      }
-    },
   });
 
   switch (outcome.outcome) {
     case 'redeemed':
+      await closeEvictedSessions(outcome.userId, evictedSessionIds);
       return {
         status: 'approved',
         requestId: outcome.request.id,
@@ -855,7 +983,7 @@ export async function consumeDeviceAuthByDeviceCode(
  * Poll for device authorization status and return token if approved.
  * Legacy path — matches the poll secret's digest or the raw `code` of an older row.
  * Redeems through the shared pipeline, which consumes atomically to prevent
- * double-spend and restores the row to `approved` when minting fails.
+ * double-spend. An unavailable owner denies the request instead of restoring it.
  */
 export async function pollDeviceAuthRequest(code: string): Promise<{
   status: 'pending' | 'approved' | 'denied' | 'expired';
@@ -878,11 +1006,11 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
   }>({
     identity: legacyPollIdentity(code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
-    mint: async ({ user }) => {
+    mint: async ({ user, signingSecret }) => {
       const token = await generateApiToken(
         user,
         { deviceAuthRequestCode: code },
-        { expiresIn: TOKEN_EXPIRY.thirtyDays }
+        { expiresIn: TOKEN_EXPIRY.thirtyDays, secret: signingSecret }
       );
       recordProvenance =
         process.env.UTS_DESKTOP_BRIDGE_PROVENANCE === 'on' &&

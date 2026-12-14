@@ -2,7 +2,9 @@ import { afterEach, expect, jest, test } from '@jest/globals';
 import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
 import {
   KILO_GATEWAY_ENDPOINT_PATHS,
+  KILO_GATEWAY_PROFILE_PATH,
   UTS_PROTECTED_RESOURCE_METADATA_PATH,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
 } from '@kilocode/uts-contracts';
 
 const environments = [
@@ -40,8 +42,9 @@ test.each(environments)(
       await expect(response.json()).resolves.toEqual({
         resource: origin,
         authorization_servers: [issuer],
-        scopes_supported: ['kilo-gateway:inference'],
+        scopes_supported: ['kilo-gateway:inference', 'kilo-gateway:profile.read'],
         bearer_methods_supported: ['header'],
+        resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
       });
     });
   }
@@ -69,8 +72,20 @@ test.each(environments)(
           authorization_servers: [issuer],
           scopes_supported: ['kilo-gateway:inference'],
           bearer_methods_supported: ['header'],
+          resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
         });
       }
+
+      const profileUrl = `${origin}${UTS_PROTECTED_RESOURCE_METADATA_PATH}${KILO_GATEWAY_PROFILE_PATH}`;
+      const profileResponse = GET(new Request(profileUrl));
+      expect(profileResponse.status).toBe(200);
+      await expect(profileResponse.json()).resolves.toEqual({
+        resource: `${origin}${KILO_GATEWAY_PROFILE_PATH}`,
+        authorization_servers: [issuer],
+        scopes_supported: ['kilo-gateway:profile.read'],
+        bearer_methods_supported: ['header'],
+        resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+      });
     });
   }
 );

@@ -177,6 +177,15 @@ export const EnvVarsSchema = z.object({
     .optional()
     .default(''),
   /**
+   * Dedicated `dev`-only Infisical machine identity for `/admin/secrets` DEV routes. Empty or
+   * absent: every dev secret-crud route answers `503 not_configured` while production routes keep
+   * working. Its Infisical role grants `environment == "dev"` only and denies `/ci/minting`.
+   */
+  DEV_CRUD_MANAGER_IDENTITY_ID: z
+    .union([z.literal(''), z.string().min(1)])
+    .optional()
+    .default(''),
+  /**
    * UTS subjects allowed to approve production secret changes (comma list). Empty: nobody can
    * approve (fail closed) until the allowlist is provisioned.
    */
@@ -241,7 +250,7 @@ export const EnvVarsSchema = z.object({
  * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
  * tokens").
  */
-export type ManagerPrincipal = 'refresher' | 'minting' | 'crud';
+export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
@@ -268,6 +277,8 @@ export type StsConfig = {
   minting: ManagerConfig;
   /** The secret-CRUD identity's login (production slug), or null when not provisioned. */
   crud: ManagerConfig | null;
+  /** The `dev`-only secret-CRUD identity's login, or null when not provisioned. */
+  devCrud: ManagerConfig | null;
   /** UTS subjects on the secret-CRUD super-admin approver allowlist. */
   secretCrudSuperAdmins: readonly string[];
   /** UTS subjects on the secret-CRUD staff allowlist (approvers are staff too). */
@@ -304,28 +315,8 @@ export type StsConfig = {
   buildAttribution: BuildAttribution;
 };
 
-export type Env = {
-  STS_ENVIRONMENT: string;
-  STS_ISSUER: string;
-  MANAGER_BASE_URL: string;
-  MANAGER_PROJECT_ID: string;
-  MANAGER_ENVIRONMENT_SLUG: string;
-  MANAGER_IDENTITY_ID: string;
-  MINTING_MANAGER_IDENTITY_ID: string;
-  CRUD_MANAGER_IDENTITY_ID?: string;
-  SECRET_CRUD_SUPER_ADMINS?: string;
-  SECRET_CRUD_STAFF?: string;
-  AXIOM_QUERY_TOKEN?: string;
-  AXIOM_EDGE_URL?: string;
-  AXIOM_AUDIT_DATASET?: string;
-  AXIOM_RELAY_SCRIPT?: string;
-  DO_JURISDICTION: string;
-  TOKEN_SIGNING_KIDS_REVOKED: string;
-  GITHUB_APP_RELAY_URL: string;
-  CF_DEPLOY_ACCOUNT_ID: string;
-  DB_MIGRATION_LEASE_TARGETS?: string;
-  JWKS_SNAPSHOT_KEY_VERSION?: string;
-  JWKS_SNAPSHOT_PUBLIC_KEY?: string;
+/** The plain vars as the runtime hands them in, before `readConfig` checks them. */
+export type Env = z.input<typeof EnvVarsSchema> & {
   /** Filled by the `version_metadata` binding when the platform provides it. */
   CF_VERSION_METADATA?: unknown;
   /** The deployed commit, set explicitly by the deploy workflow; `--tag` is a bundle fingerprint. */
@@ -375,10 +366,108 @@ function managerConfig(
   };
 }
 
+type EnvCacheSnapshot = {
+  STS_ENVIRONMENT: Env['STS_ENVIRONMENT'];
+  STS_ISSUER: Env['STS_ISSUER'];
+  MANAGER_BASE_URL: Env['MANAGER_BASE_URL'];
+  MANAGER_PROJECT_ID: Env['MANAGER_PROJECT_ID'];
+  MANAGER_ENVIRONMENT_SLUG: Env['MANAGER_ENVIRONMENT_SLUG'];
+  MANAGER_IDENTITY_ID: Env['MANAGER_IDENTITY_ID'];
+  MINTING_MANAGER_IDENTITY_ID: Env['MINTING_MANAGER_IDENTITY_ID'];
+  CRUD_MANAGER_IDENTITY_ID: Env['CRUD_MANAGER_IDENTITY_ID'];
+  DEV_CRUD_MANAGER_IDENTITY_ID: Env['DEV_CRUD_MANAGER_IDENTITY_ID'];
+  SECRET_CRUD_SUPER_ADMINS: Env['SECRET_CRUD_SUPER_ADMINS'];
+  SECRET_CRUD_STAFF: Env['SECRET_CRUD_STAFF'];
+  AXIOM_QUERY_TOKEN: Env['AXIOM_QUERY_TOKEN'];
+  AXIOM_EDGE_URL: Env['AXIOM_EDGE_URL'];
+  AXIOM_AUDIT_DATASET: Env['AXIOM_AUDIT_DATASET'];
+  AXIOM_RELAY_SCRIPT: Env['AXIOM_RELAY_SCRIPT'];
+  DO_JURISDICTION: Env['DO_JURISDICTION'];
+  TOKEN_SIGNING_KIDS_REVOKED: Env['TOKEN_SIGNING_KIDS_REVOKED'];
+  CF_DEPLOY_ACCOUNT_ID: Env['CF_DEPLOY_ACCOUNT_ID'];
+  DB_MIGRATION_LEASE_TARGETS: Env['DB_MIGRATION_LEASE_TARGETS'];
+  GITHUB_APP_RELAY_URL: Env['GITHUB_APP_RELAY_URL'];
+  JWKS_SNAPSHOT_KEY_VERSION: Env['JWKS_SNAPSHOT_KEY_VERSION'];
+  JWKS_SNAPSHOT_PUBLIC_KEY: Env['JWKS_SNAPSHOT_PUBLIC_KEY'];
+  STS_BUILD_GIT_SHA: Env['STS_BUILD_GIT_SHA'];
+  versionId: unknown;
+  versionTag: unknown;
+};
+
+let envConfigCache: { snapshot: EnvCacheSnapshot; config: StsConfig } | null = null;
+
+function envSnapshot(env: Env): EnvCacheSnapshot {
+  const metadata = env.CF_VERSION_METADATA;
+  const meta =
+    typeof metadata === 'object' && metadata !== null
+      ? (metadata as Record<string, unknown>)
+      : undefined;
+  return {
+    STS_ENVIRONMENT: env.STS_ENVIRONMENT,
+    STS_ISSUER: env.STS_ISSUER,
+    MANAGER_BASE_URL: env.MANAGER_BASE_URL,
+    MANAGER_PROJECT_ID: env.MANAGER_PROJECT_ID,
+    MANAGER_ENVIRONMENT_SLUG: env.MANAGER_ENVIRONMENT_SLUG,
+    MANAGER_IDENTITY_ID: env.MANAGER_IDENTITY_ID,
+    MINTING_MANAGER_IDENTITY_ID: env.MINTING_MANAGER_IDENTITY_ID,
+    CRUD_MANAGER_IDENTITY_ID: env.CRUD_MANAGER_IDENTITY_ID,
+    DEV_CRUD_MANAGER_IDENTITY_ID: env.DEV_CRUD_MANAGER_IDENTITY_ID,
+    SECRET_CRUD_SUPER_ADMINS: env.SECRET_CRUD_SUPER_ADMINS,
+    SECRET_CRUD_STAFF: env.SECRET_CRUD_STAFF,
+    AXIOM_QUERY_TOKEN: env.AXIOM_QUERY_TOKEN,
+    AXIOM_EDGE_URL: env.AXIOM_EDGE_URL,
+    AXIOM_AUDIT_DATASET: env.AXIOM_AUDIT_DATASET,
+    AXIOM_RELAY_SCRIPT: env.AXIOM_RELAY_SCRIPT,
+    DO_JURISDICTION: env.DO_JURISDICTION,
+    TOKEN_SIGNING_KIDS_REVOKED: env.TOKEN_SIGNING_KIDS_REVOKED,
+    CF_DEPLOY_ACCOUNT_ID: env.CF_DEPLOY_ACCOUNT_ID,
+    DB_MIGRATION_LEASE_TARGETS: env.DB_MIGRATION_LEASE_TARGETS,
+    GITHUB_APP_RELAY_URL: env.GITHUB_APP_RELAY_URL,
+    JWKS_SNAPSHOT_KEY_VERSION: env.JWKS_SNAPSHOT_KEY_VERSION,
+    JWKS_SNAPSHOT_PUBLIC_KEY: env.JWKS_SNAPSHOT_PUBLIC_KEY,
+    STS_BUILD_GIT_SHA: env.STS_BUILD_GIT_SHA,
+    versionId: meta?.id,
+    versionTag: meta?.tag,
+  };
+}
+
 /** Validates every plain configuration var. Called at the start of each entry. */
 export function readConfig(env: Env): StsConfig {
+  const cached = envConfigCache;
+  if (cached !== null) {
+    const s = cached.snapshot;
+    if (
+      env.STS_ENVIRONMENT === s.STS_ENVIRONMENT &&
+      env.STS_ISSUER === s.STS_ISSUER &&
+      env.MANAGER_BASE_URL === s.MANAGER_BASE_URL &&
+      env.MANAGER_PROJECT_ID === s.MANAGER_PROJECT_ID &&
+      env.MANAGER_ENVIRONMENT_SLUG === s.MANAGER_ENVIRONMENT_SLUG &&
+      env.MANAGER_IDENTITY_ID === s.MANAGER_IDENTITY_ID &&
+      env.MINTING_MANAGER_IDENTITY_ID === s.MINTING_MANAGER_IDENTITY_ID &&
+      env.CRUD_MANAGER_IDENTITY_ID === s.CRUD_MANAGER_IDENTITY_ID &&
+      env.DEV_CRUD_MANAGER_IDENTITY_ID === s.DEV_CRUD_MANAGER_IDENTITY_ID &&
+      env.SECRET_CRUD_SUPER_ADMINS === s.SECRET_CRUD_SUPER_ADMINS &&
+      env.SECRET_CRUD_STAFF === s.SECRET_CRUD_STAFF &&
+      env.AXIOM_QUERY_TOKEN === s.AXIOM_QUERY_TOKEN &&
+      env.AXIOM_EDGE_URL === s.AXIOM_EDGE_URL &&
+      env.AXIOM_AUDIT_DATASET === s.AXIOM_AUDIT_DATASET &&
+      env.AXIOM_RELAY_SCRIPT === s.AXIOM_RELAY_SCRIPT &&
+      env.DO_JURISDICTION === s.DO_JURISDICTION &&
+      env.TOKEN_SIGNING_KIDS_REVOKED === s.TOKEN_SIGNING_KIDS_REVOKED &&
+      env.CF_DEPLOY_ACCOUNT_ID === s.CF_DEPLOY_ACCOUNT_ID &&
+      env.DB_MIGRATION_LEASE_TARGETS === s.DB_MIGRATION_LEASE_TARGETS &&
+      env.GITHUB_APP_RELAY_URL === s.GITHUB_APP_RELAY_URL &&
+      env.JWKS_SNAPSHOT_KEY_VERSION === s.JWKS_SNAPSHOT_KEY_VERSION &&
+      env.JWKS_SNAPSHOT_PUBLIC_KEY === s.JWKS_SNAPSHOT_PUBLIC_KEY &&
+      env.STS_BUILD_GIT_SHA === s.STS_BUILD_GIT_SHA &&
+      envVersionId(env) === s.versionId &&
+      envVersionTag(env) === s.versionTag
+    ) {
+      return cached.config;
+    }
+  }
   const vars = EnvVarsSchema.parse(env);
-  return {
+  const config: StsConfig = {
     environment: vars.STS_ENVIRONMENT,
     issuer: vars.STS_ISSUER,
     jurisdiction: vars.DO_JURISDICTION,
@@ -388,6 +477,10 @@ export function readConfig(env: Env): StsConfig {
       vars.CRUD_MANAGER_IDENTITY_ID === ''
         ? null
         : managerConfig(vars, vars.CRUD_MANAGER_IDENTITY_ID, 'crud'),
+    devCrud:
+      vars.DEV_CRUD_MANAGER_IDENTITY_ID === ''
+        ? null
+        : managerConfig(vars, vars.DEV_CRUD_MANAGER_IDENTITY_ID, 'dev-crud'),
     secretCrudSuperAdmins: vars.SECRET_CRUD_SUPER_ADMINS,
     secretCrudStaff: vars.SECRET_CRUD_STAFF,
     axiomQueryToken: vars.AXIOM_QUERY_TOKEN === '' ? null : vars.AXIOM_QUERY_TOKEN,
@@ -405,6 +498,20 @@ export function readConfig(env: Env): StsConfig {
     jwksSnapshotPublicKey: vars.JWKS_SNAPSHOT_PUBLIC_KEY,
     buildAttribution: buildAttribution(env.CF_VERSION_METADATA, env.STS_BUILD_GIT_SHA),
   };
+  envConfigCache = { snapshot: envSnapshot(env), config };
+  return config;
+}
+
+function envVersionId(env: Env): unknown {
+  const metadata = env.CF_VERSION_METADATA;
+  if (typeof metadata !== 'object' || metadata === null) return undefined;
+  return (metadata as Record<string, unknown>).id;
+}
+
+function envVersionTag(env: Env): unknown {
+  const metadata = env.CF_VERSION_METADATA;
+  if (typeof metadata !== 'object' || metadata === null) return undefined;
+  return (metadata as Record<string, unknown>).tag;
 }
 
 /**

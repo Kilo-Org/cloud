@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeSingleStatementSql } from '../src/db/sql-sanitize';
+import { normalizeSingleStatementSql, redactSqlPreview } from '../src/db/sql-sanitize';
 
 describe('sql-sanitize catalog backing-function denylist', () => {
   it('rejects catalog backing functions and views by prefix or exact name', () => {
@@ -65,11 +65,112 @@ describe('sql-sanitize catalog backing-function denylist', () => {
   it('still allows harmless formatting helpers and ordinary queries', () => {
     for (const sql of [
       'SELECT pg_typeof(1)',
-      "SELECT pg_size_pretty(pg_table_size('t'))",
+      'SELECT pg_size_pretty(1024)',
       'SELECT pg_column_size(payload) FROM t',
       'SELECT id, label FROM items WHERE id = $1 ORDER BY id',
+      // Identity-helper names as plain columns stay readable; only call form is rejected.
+      'SELECT version, current_database FROM items',
     ]) {
       expect(normalizeSingleStatementSql(sql).ok, sql).toBe(true);
     }
+  });
+
+  it('rejects relation/database size helpers and server identity metadata routines', () => {
+    for (const sql of [
+      "SELECT pg_size_pretty(pg_table_size('t'))",
+      "SELECT pg_relation_size('t')",
+      "SELECT pg_total_relation_size('t')",
+      "SELECT pg_indexes_size('t')",
+      "SELECT pg_database_size('db')",
+      'SELECT version()',
+      'SELECT current_database()',
+      'SELECT current_schema()',
+      'SELECT inet_server_addr(), inet_server_port()',
+      'SELECT inet_client_addr(), inet_client_port()',
+      "SELECT nextval('seq')",
+      "SELECT setval('seq', 1)",
+      "SELECT currval('seq')",
+      'SELECT lastval()',
+      'SELECT system_user',
+      "SELECT has_table_privilege('t', 'select')",
+      "SELECT has_column_privilege('t', 'c', 'select')",
+      "SELECT to_regclass('t')",
+      "SELECT to_regrole('r')",
+      'SELECT obj_description(1)',
+      'SELECT col_description(1, 1)',
+      "SELECT shobj_description(1234, 'pg_database')",
+      'SELECT row_security_active()',
+      'SELECT current_user',
+      'SELECT session_user',
+      'SELECT current_schema',
+      'SELECT current_schema()',
+      'SELECT user',
+      'SELECT user FROM t',
+    ]) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('rejects reg* type casts and format_type catalog routines', () => {
+    for (const sql of [
+      "SELECT 'audit_secrets'::regclass",
+      'SELECT (10::oid::regrole)::text',
+      'SELECT 1::regnamespace',
+      'SELECT 1::regtype',
+      'SELECT 1::regproc',
+      'SELECT 1::regprocedure',
+      'SELECT 1::regoper',
+      'SELECT 1::regoperator',
+      'SELECT 1::regcollation',
+      'SELECT 1::regconfig',
+      'SELECT 1::regdictionary',
+      'SELECT format_type(23, -1)',
+      'SELECT format_type_be(23, -1)',
+    ]) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(false);
+    }
+  });
+
+  it('allows ordinary columns named users, qualified t.user, and quoted "user"', () => {
+    for (const sql of ['SELECT users FROM t', 'SELECT t.user FROM t', 'SELECT "user" FROM t']) {
+      expect(normalizeSingleStatementSql(sql).ok, sql).toBe(true);
+    }
+  });
+
+  it('makes audit previews shape-only: identifiers and literals never survive', () => {
+    expect(
+      redactSqlPreview(
+        'SELECT kilo_pat_secret_col, "weird name" FROM users WHERE email = $1 AND id = 42'
+      )
+    ).toBe('SELECT ?, ? FROM ? WHERE ? = $1 AND ? = ?');
+    const longPreview = redactSqlPreview(
+      `SELECT ${'some_column, '.repeat(200)}x FROM secret_table_name WHERE note = 'hidden'`
+    );
+    expect(longPreview).not.toContain('secret_table_name');
+    expect(longPreview).not.toContain('hidden');
+    expect(longPreview).toContain('[tables: 1]');
+    expect(longPreview.length).toBeLessThanOrEqual(512);
+  });
+
+  it('extracts relation counts from deeply nested FROMs without rescanning', () => {
+    const nested = `SELECT * FROM (${'SELECT * FROM (t0) UNION ALL '.repeat(50)}SELECT * FROM t_last)`;
+    const preview = redactSqlPreview(nested.repeat(4));
+    expect(preview).toContain('[tables:');
+    expect(preview).not.toContain('t_last');
+  });
+
+  it('rejects vertical-tab escape continuation smuggling, block comments in continuations, and pgsodium', () => {
+    expect(normalizeSingleStatementSql("SELECT E'a'\n\v'\\'', pg_sleep(5) -- '").ok).toBe(false);
+    expect(normalizeSingleStatementSql("SELECT E'a' /* c */\n'b\\'', pg_sleep(1) -- '").ok).toBe(
+      false
+    );
+    expect(normalizeSingleStatementSql("SELECT * FROM pgsodium.get_named_keys('')").ok).toBe(false);
+  });
+  it('redacts previews in linear time on long non-ASCII whitespace runs', () => {
+    const huge = `SELECT ${'\u3000'.repeat(10_000)} FROM items`;
+    const start = performance.now();
+    const preview = redactSqlPreview(huge);
+    expect(performance.now() - start).toBeLessThan(200);
+    expect(preview.length).toBeGreaterThan(0);
   });
 });

@@ -34,6 +34,29 @@ function refuse(actionClass: SupportActionClass): never {
 }
 
 /**
+ * The target id an approval proof names: the organization, the grant it approves, and the
+ * window it issues.
+ */
+export function supportApprovalTargetId(
+  organizationId: string,
+  approval: { grantId: string; durationSeconds: number }
+): string {
+  return `${organizationId}/grant/${approval.grantId}/${approval.durationSeconds}s`;
+}
+
+/**
+ * The target id an emergency-issue proof names: the organization and the exact
+ * effective window it issues. The privileged inventory derives this same id
+ * from the request input, so middleware-bound and resolver-bound proofs agree.
+ */
+export function supportEmergencyIssueTargetId(
+  organizationId: string,
+  durationSeconds: number
+): string {
+  return `${organizationId}/duration/${durationSeconds}s`;
+}
+
+/**
  * Step-up for support access changes.
  *
  * A support write needs a passkey proof minted for that one write against that
@@ -49,6 +72,9 @@ function refuse(actionClass: SupportActionClass): never {
  */
 export const supportStepUpPort: SupportStepUpPort = {
   async requireFresh(params) {
+    if (params.action === 'support_approval' && params.approval === undefined) {
+      throw new Error('A support approval proof must name the grant and its window');
+    }
     const enabled = isAdminStepUpEnabled();
     if (!enabled && isOperationStepUpClass(params.actionClass)) {
       refuse(params.actionClass);
@@ -61,7 +87,15 @@ export const supportStepUpPort: SupportStepUpPort = {
       webSessionId: params.webSessionId ?? null,
       utsPasskeyVerifiedAt: params.utsPasskeyVerifiedAt,
       actionClass: params.actionClass,
-      target: { kind: 'organization', id: params.organizationId },
+      target: {
+        kind: 'organization',
+        id:
+          params.approval !== undefined
+            ? supportApprovalTargetId(params.organizationId, params.approval)
+            : params.durationSeconds !== undefined
+              ? supportEmergencyIssueTargetId(params.organizationId, params.durationSeconds)
+              : params.organizationId,
+      },
       enabled: true,
       route: params.route ?? null,
       method: params.method ?? null,

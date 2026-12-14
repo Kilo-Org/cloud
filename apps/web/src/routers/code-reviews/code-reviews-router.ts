@@ -5,7 +5,7 @@
  * Supports both organization and personal user code reviews.
  */
 
-import { KILO_API_UTS_SCOPES, KWF_DISPATCH_GRANT } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationMemberProcedure,
@@ -579,7 +579,8 @@ export const codeReviewRouter = createTRPCRouter({
           const cancelResult = await codeReviewWorkerClient.cancelReview(
             input.reviewId,
             'Cancelled by user',
-            latestAttempt?.id
+            latestAttempt?.id,
+            'user_cancelled'
           );
           if (!cancelResult.success && review.status === 'queued' && !review.session_id) {
             logExceptInTest(
@@ -637,12 +638,7 @@ export const codeReviewRouter = createTRPCRouter({
       try {
         const review = await getCodeReviewById(input.reviewId);
 
-        if (
-          !review ||
-          (ctx.userBearerClientId === KWF_DISPATCH_GRANT.workload &&
-            ctx.signedOrganizationId !== undefined &&
-            review.owned_by_organization_id !== ctx.signedOrganizationId)
-        ) {
+        if (!review) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Code review not found',

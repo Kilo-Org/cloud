@@ -281,7 +281,7 @@ describe('POST /api/code-indexing/delete', () => {
               projectId: 'acme/app',
               filePaths: ['src/old.ts'],
             }),
-            ALLOWED_ADMIN_ADDRESS
+            { ...ALLOWED_ADMIN_ADDRESS, 'sec-fetch-site': 'same-origin' }
           )
         )
       )

@@ -1256,6 +1256,8 @@ describe('deployment lists', () => {
       workerBindingPolicy('other'),
       workerBindingPolicy('absent'),
       workerBindingPolicy('bouncer-watch', ['production']),
+      workerBindingPolicy('factory', ['production']),
+      workerBindingPolicy('factory-vault', ['production']),
       fly,
     ];
     const hint = 'list it in EXTERNAL_WORKLOADS if another repository holds its config';
@@ -1265,6 +1267,27 @@ describe('deployment lists', () => {
     ]);
     expect(workerBindingPolicyProblems([bound], [workerBindingPolicy('consumer')])).toEqual([
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
+      'EXTERNAL_WORKLOADS lists factory (Kilo-Org/factory), which has no worker-binding policy',
+      'EXTERNAL_WORKLOADS lists factory-vault (Kilo-Org/factory), which has no worker-binding policy',
     ]);
+  });
+
+  it('rejects foreign Durable Object and Hyperdrive bindings into internal-read-proxy', () => {
+    const foreignDo = parseWorkerConfig('services/rogue/wrangler.jsonc', {
+      name: 'rogue',
+      durable_objects: {
+        bindings: [
+          { name: 'LEDGER', class_name: 'TokenLedgerDO', script_name: 'internal-read-proxy' },
+        ],
+      },
+    });
+    const foreignHd = parseWorkerConfig('services/rogue2/wrangler.jsonc', {
+      name: 'rogue2',
+      hyperdrive: [{ binding: 'DB', id: '001d353b5f8241fa888b66056e674db1' }],
+    });
+    expect(workerConfigProblems([foreignDo], []).join('\n')).toContain('internal-read-proxy');
+    expect(workerConfigProblems([foreignHd], []).join('\n')).toContain(
+      '001d353b5f8241fa888b66056e674db1'
+    );
   });
 });

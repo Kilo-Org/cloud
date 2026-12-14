@@ -18,11 +18,11 @@ import type {
 import {
   type User,
   type Organization,
-  ai_gateway_config,
   auto_routing_custom_routers,
   modelsByProvider,
   organization_audit_logs,
   organization_group_memberships,
+  organization_group_policy_settings,
   organization_groups,
   organization_memberships,
   organizations,
@@ -234,6 +234,201 @@ describe('organizations settings trpc router', () => {
     for (const organization of [testOrganization, orgWithSettings, orgWithModelDenyList]) {
       await db.delete(organizations).where(eq(organizations.id, organization.id));
     }
+  });
+
+  describe('updateLocalSessionSync', () => {
+    let organizationId: string;
+    const originalFlag = process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+
+    beforeEach(async () => {
+      process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = 'true';
+      organizationId = (
+        await createTestOrganization(
+          'Local session sync policy',
+          owner.id,
+          0,
+          { data_collection: 'deny' },
+          true
+        )
+      ).id;
+    });
+
+    afterEach(async () => {
+      if (originalFlag === undefined) delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+      else process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = originalFlag;
+      await db.delete(organizations).where(eq(organizations.id, organizationId));
+    });
+
+    function auditRows() {
+      return db
+        .select({
+          action: organization_audit_logs.action,
+          actor: organization_audit_logs.actor_id,
+          message: organization_audit_logs.message,
+          transactionId: sql<string>`xmin::text`,
+        })
+        .from(organization_audit_logs)
+        .where(eq(organization_audit_logs.organization_id, organizationId));
+    }
+
+    async function policyRow() {
+      const [row] = await db
+        .select({ settings: organizations.settings, transactionId: sql<string>`xmin::text` })
+        .from(organizations)
+        .where(eq(organizations.id, organizationId));
+      return row;
+    }
+
+    it('treats absence as allow and audits concurrent owner requests exactly once in the settings transaction', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      const original = await policyRow();
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).resolves.toEqual({
+        localSessionSync: 'allow',
+      });
+      expect(await policyRow()).toEqual(original);
+      expect(await auditRows()).toEqual([]);
+
+      const disable = () => updateLocalSessionSync({ organizationId, localSessionSync: 'deny' });
+      await expect(Promise.all([disable(), disable()])).resolves.toEqual([
+        { localSessionSync: 'deny' },
+        { localSessionSync: 'deny' },
+      ]);
+      const disabled = await policyRow();
+      expect(disabled.settings).toEqual({ data_collection: 'deny', localSessionSync: 'deny' });
+      expect(await auditRows()).toEqual([
+        {
+          action: 'organization.settings.change',
+          actor: owner.id,
+          message: 'Local v2 session sync: denied',
+          transactionId: disabled.transactionId,
+        },
+      ]);
+
+      await addUserToOrganization(organizationId, member.id, 'admin');
+      const admin = await createCallerForUser(member.id);
+      await expect(
+        admin.organizations.settings.updateLocalSessionSync({
+          organizationId,
+          localSessionSync: 'allow',
+        })
+      ).resolves.toEqual({ localSessionSync: 'allow' });
+      const enabled = await policyRow();
+      expect(enabled.settings).toEqual({ data_collection: 'deny', localSessionSync: 'allow' });
+      expect(await auditRows()).toContainEqual({
+        action: 'organization.settings.change',
+        actor: member.id,
+        message: 'Local v2 session sync: allowed',
+        transactionId: enabled.transactionId,
+      });
+    });
+
+    it('refuses changes for an organization whose trial has expired', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      await db
+        .update(organizations)
+        .set({ free_trial_end_at: '2020-01-01T00:00:00Z' })
+        .where(eq(organizations.id, organizationId));
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+      expect(await auditRows()).toEqual([]);
+    });
+
+    it('rejects nonmembers, ordinary members and billing managers', async () => {
+      const caller = await createCallerForUser(member.id);
+      const disable = { organizationId, localSessionSync: 'deny' } as const;
+      await expect(
+        caller.organizations.settings.updateLocalSessionSync(disable)
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+      });
+      await addUserToOrganization(organizationId, member.id, 'member');
+      await addUserToOrganization(organizationId, billingManager.id, 'billing_manager');
+      const billing = await createCallerForUser(billingManager.id);
+      for (const unauthorized of [caller, billing]) {
+        await expect(
+          unauthorized.organizations.settings.updateLocalSessionSync(disable)
+        ).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+        });
+      }
+      expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+      expect(await auditRows()).toEqual([]);
+    });
+
+    it('rejects unsupported values and requires opt-in outside production', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      // Non-TypeScript callers can supply arbitrary policy values.
+      const unsupported = { organizationId, localSessionSync: 'off' } as unknown as Parameters<
+        typeof updateLocalSessionSync
+      >[0];
+      await expect(updateLocalSessionSync(unsupported)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'preview',
+      });
+      try {
+        delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+        await expect(
+          updateLocalSessionSync({ organizationId, localSessionSync: 'deny' })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect((await policyRow()).settings).not.toHaveProperty('localSessionSync');
+        expect(await auditRows()).toEqual([]);
+      } finally {
+        env.restore();
+      }
+    });
+
+    it('allows edits by default on the production target and honors an explicit opt-out', async () => {
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      const env = jest.replaceProperty(process, 'env', {
+        ...process.env,
+        VERCEL_ENV: 'production',
+        VERCEL_TARGET_ENV: 'production',
+      });
+      try {
+        delete process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED;
+        await updateLocalSessionSync({ organizationId, localSessionSync: 'deny' });
+        process.env.ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED = 'false';
+        await expect(
+          updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect((await policyRow()).settings.localSessionSync).toBe('deny');
+      } finally {
+        env.restore();
+      }
+    });
+
+    it('repairs an explicit JSON null stored in localSessionSync when saving allow', async () => {
+      await db.execute(
+        sql`UPDATE organizations SET settings = jsonb_set(settings, '{localSessionSync}', 'null'::jsonb) WHERE id = ${organizationId}`
+      );
+      const { updateLocalSessionSync } = (await createCallerForUser(owner.id)).organizations
+        .settings;
+      await expect(
+        updateLocalSessionSync({ organizationId, localSessionSync: 'allow' })
+      ).resolves.toEqual({ localSessionSync: 'allow' });
+      const repaired = await policyRow();
+      expect(repaired.settings).toEqual({ data_collection: 'deny', localSessionSync: 'allow' });
+      expect(await auditRows()).toEqual([
+        {
+          action: 'organization.settings.change',
+          actor: owner.id,
+          message: 'Local v2 session sync: allowed',
+          transactionId: repaired.transactionId,
+        },
+      ]);
+    });
   });
 
   describe('updateAllowLists procedure', () => {
@@ -456,10 +651,10 @@ describe('organizations settings trpc router', () => {
         const expected = ['anthropic/claude-3-opus', 'openai/gpt-4.1'];
         expect(result.settings.model_deny_list).toEqual(['openai/gpt-4o', 'not/in-catalog']);
         expect(result.settings.model_allow_list).toEqual(expected);
-        expect(result.settings.model_allow_list_version).toBe(1);
+        expect(result.settings).not.toHaveProperty('model_allow_list_version');
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings.model_allow_list).toEqual(expected);
-        expect(updatedOrg?.settings.model_allow_list_version).toBe(1);
+        expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list_version');
       });
 
       it('recomputes the allow list when models are removed from the deny list', async () => {
@@ -486,7 +681,6 @@ describe('organizations settings trpc router', () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_deny_list: ['openai/gpt-4o'],
           model_allow_list: ['openai/gpt-4.1'],
-          model_allow_list_version: 1,
         }));
         await storeCatalogSnapshot();
         const caller = await createCallerForUser(owner.id);
@@ -497,7 +691,6 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toEqual(['openai/gpt-4.1']);
-        expect(result.settings.model_allow_list_version).toBe(1);
       });
 
       it('takes an allow list sent alone and derives the deny list', async () => {
@@ -515,7 +708,6 @@ describe('organizations settings trpc router', () => {
         expect(result.settings).toMatchObject({
           model_deny_list: ['not/in-catalog', 'openai/gpt-4.1'],
           model_allow_list: ['anthropic/claude-3-opus', 'openai/gpt-4o'],
-          model_allow_list_version: 1,
         });
       });
 
@@ -524,7 +716,6 @@ describe('organizations settings trpc router', () => {
           disable_new_models: true,
           model_deny_list: ['anthropic/claude-3-opus'],
           model_allow_list: ['openai/gpt-4o'],
-          model_allow_list_version: 1 as const,
         };
 
         it('applies only the changes a form made', async () => {
@@ -543,7 +734,6 @@ describe('organizations settings trpc router', () => {
           expect(result.settings).toMatchObject({
             model_allow_list: ['anthropic/claude-3-opus'],
             model_deny_list: ['openai/gpt-4o', 'openai/gpt-4.1'],
-            model_allow_list_version: 1,
           });
         });
 
@@ -613,7 +803,6 @@ describe('organizations settings trpc router', () => {
       it('rejects a default model that is not on the allow list, even when it is not denied', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['anthropic/claude-3-opus'],
-          model_allow_list_version: 1,
         }));
         mockedGetProviderSlugsForModel.mockResolvedValue(new Set(['openai']));
         const caller = await createCallerForUser(owner.id);
@@ -639,10 +828,9 @@ describe('organizations settings trpc router', () => {
         ).rejects.toThrow('Model and provider catalog has not been synchronized.');
       });
 
-      it('clears the allow list and its marker when there is no snapshot', async () => {
+      it('clears the allow list when there is no snapshot', async () => {
         await mutateOrganizationSettings(allowListOrg.id, () => ({
           model_allow_list: ['stale/model'],
-          model_allow_list_version: 1,
         }));
         const caller = await createCallerForUser(owner.id);
 
@@ -652,10 +840,8 @@ describe('organizations settings trpc router', () => {
         });
 
         expect(result.settings.model_allow_list).toBeUndefined();
-        expect(result.settings.model_allow_list_version).toBeUndefined();
         const updatedOrg = await getOrganizationById(allowListOrg.id);
         expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list');
-        expect(updatedOrg?.settings).not.toHaveProperty('model_allow_list_version');
       });
     });
   });
@@ -914,6 +1100,101 @@ describe('organizations settings trpc router', () => {
       });
 
       expect(result.data.map(model => model.id)).toEqual(['openai/gpt-4o']);
+    });
+
+    describe('member-scoped provider metadata', () => {
+      const modelId = 'anthropic/test-model';
+      let organizationId: string;
+
+      beforeEach(() => {
+        const providers = ['anthropic', 'amazon-bedrock'];
+        mockedGetEnhancedOpenRouterModels.mockResolvedValue({
+          data: [{ ...makeOpenRouterModel(modelId), inference_provider_ids: providers }],
+        });
+        mockedGetProviderSlugsForModel.mockResolvedValue(new Set(providers));
+      });
+
+      afterEach(async () => {
+        await db.delete(organizations).where(eq(organizations.id, organizationId));
+      });
+
+      async function createOrganizationWithProviderGrant(
+        defaultMode: 'none' | 'all',
+        provider: string,
+        settings: Organization['settings'] = {}
+      ) {
+        const organization = await createTestOrganization(
+          'Member Provider Policy',
+          owner.id,
+          0,
+          settings,
+          false
+        );
+        organizationId = organization.id;
+        await addUserToOrganization(organizationId, member.id, 'member');
+        await db
+          .update(organization_group_policy_settings)
+          .set({ default_policies: [{ type: 'model_access', data: { mode: defaultMode } }] })
+          .where(eq(organization_group_policy_settings.organization_id, organizationId));
+        const [group] = await db
+          .insert(organization_groups)
+          .values({
+            organization_id: organizationId,
+            name: 'Provider Grant',
+            policies: [
+              {
+                type: 'model_access',
+                data: { mode: 'selected', model_allow_list: [], provider_allow_list: [provider] },
+              },
+            ],
+          })
+          .returning({ id: organization_groups.id });
+        await db.insert(organization_group_memberships).values({
+          organization_id: organizationId,
+          group_id: group.id,
+          kilo_user_id: member.id,
+        });
+      }
+
+      it('scopes providers to the group grant when default access is none', async () => {
+        await createOrganizationWithProviderGrant('none', 'anthropic');
+        const caller = await createCallerForUser(member.id);
+
+        const scoped = await caller.organizations.settings.listAvailableModels({
+          organizationId,
+          scopeProvidersToMember: true,
+        });
+        const unscoped = await caller.organizations.settings.listAvailableModels({
+          organizationId,
+        });
+
+        expect(scoped.data.find(model => model.id === modelId)?.inference_provider_ids).toEqual([
+          'anthropic',
+        ]);
+        expect(unscoped.data.find(model => model.id === modelId)?.inference_provider_ids).toEqual([
+          'anthropic',
+          'amazon-bedrock',
+        ]);
+      });
+
+      it('adds the group-granted provider to the organization baseline', async () => {
+        await createOrganizationWithProviderGrant('all', 'amazon-bedrock', {
+          provider_allow_list: ['anthropic'],
+        });
+        const memberCaller = await createCallerForUser(member.id);
+        const ownerCaller = await createCallerForUser(owner.id);
+        const input = { organizationId, scopeProvidersToMember: true };
+
+        const scopedMember = await memberCaller.organizations.settings.listAvailableModels(input);
+        const scopedOwner = await ownerCaller.organizations.settings.listAvailableModels(input);
+
+        expect(
+          scopedMember.data.find(model => model.id === modelId)?.inference_provider_ids?.toSorted()
+        ).toEqual(['amazon-bedrock', 'anthropic']);
+        expect(
+          scopedOwner.data.find(model => model.id === modelId)?.inference_provider_ids
+        ).toEqual(['anthropic']);
+      });
     });
 
     it('should include Organization Auto only for enabled enterprise organizations', async () => {
@@ -1719,14 +2000,6 @@ describe('organizations settings trpc router', () => {
   });
 
   describe('gateway settings', () => {
-    async function enableGatewaySettings(organizationIds: string[]) {
-      const config = { organization_features: { gateway_settings: organizationIds } };
-      await db
-        .insert(ai_gateway_config)
-        .values({ config })
-        .onConflictDoUpdate({ target: ai_gateway_config.id, set: { config } });
-    }
-
     async function setPlan(organizationId: string, plan: 'teams' | 'enterprise') {
       await db.update(organizations).set({ plan }).where(eq(organizations.id, organizationId));
     }
@@ -1736,13 +2009,11 @@ describe('organizations settings trpc router', () => {
     });
 
     afterEach(async () => {
-      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
       await mutateOrganizationSettings(testOrganization.id, () => ({}));
       await setPlan(testOrganization.id, 'teams');
     });
 
-    it('reports whether gateway settings are available', async () => {
-      await enableGatewaySettings([testOrganization.id]);
+    it('makes gateway settings available to enterprise members by default', async () => {
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -1756,7 +2027,6 @@ describe('organizations settings trpc router', () => {
     });
 
     it('saves gateway settings and records an audit log', async () => {
-      await enableGatewaySettings([testOrganization.id]);
       const caller = await createCallerForUser(owner.id);
 
       const result = await caller.organizations.settings.updateGatewaySettings({
@@ -1782,46 +2052,7 @@ describe('organizations settings trpc router', () => {
       );
     });
 
-    it('reports gateway settings as unavailable for a non-enterprise organization', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(member.id);
-
-      await expect(
-        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-      ).resolves.toMatchObject({ available: false });
-    });
-
-    it('rejects gateway settings for a non-enterprise organization in the feature', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(owner.id);
-
-      await expect(
-        caller.organizations.settings.updateGatewaySettings({
-          organizationId: testOrganization.id,
-          disable_openrouter: true,
-        })
-      ).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        message: 'Advanced policies are not available for this organization.',
-      });
-      expect((await getOrganizationById(testOrganization.id))?.settings.disable_openrouter).toBe(
-        undefined
-      );
-    });
-
-    it('reports gateway settings as unavailable for an enterprise organization outside the feature', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
-      const caller = await createCallerForUser(member.id);
-
-      await expect(
-        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-      ).resolves.toMatchObject({ available: false });
-    });
-
-    it('reports model gateway availability while the feature is enabled', async () => {
-      await enableGatewaySettings([testOrganization.id]);
+    it('reports model gateway availability to enterprise members', async () => {
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -1832,48 +2063,66 @@ describe('organizations settings trpc router', () => {
       ).resolves.toEqual({ gateways: [] });
     });
 
-    it('rejects model gateway availability while the feature is not enabled', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
-      const caller = await createCallerForUser(member.id);
+    it.each([
+      ['a Teams owner after downgrade', 'teams', 'FORBIDDEN'],
+      ['an individual outside the organization', 'enterprise', 'UNAUTHORIZED'],
+    ] as const)('denies gateway details and policy updates to %s', async (_name, plan, code) => {
+      const organizationId = testOrganization.id;
+      const saved = { disable_openrouter: true, data_region: 'eu' } as const;
+      await mutateOrganizationSettings(organizationId, () => saved);
+      await setPlan(organizationId, plan);
+      const user = plan === 'teams' ? owner : await insertTestUser();
+      const { settings } = (await createCallerForUser(user.id)).organizations;
 
       await expect(
-        caller.organizations.settings.getModelGatewayAvailability({
-          organizationId: testOrganization.id,
-          modelId: 'acme/unknown-model',
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    });
-
-    it('rejects model gateway availability for a non-enterprise organization in the feature', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(member.id);
-
+        settings.getModelGatewayAvailability({ organizationId, modelId: 'acme/unknown-model' })
+      ).rejects.toMatchObject({ code });
       await expect(
-        caller.organizations.settings.getModelGatewayAvailability({
-          organizationId: testOrganization.id,
-          modelId: 'acme/unknown-model',
+        settings.updateGatewaySettings({
+          organizationId,
+          disable_openrouter: false,
+          data_region: 'us',
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({ code });
+      expect((await getOrganizationById(organizationId))?.settings).toMatchObject(saved);
     });
 
-    it('rejects gateway settings while the feature is not enabled', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
+    it('denies policy reads to an individual outside the organization', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+      await expect(
+        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
+
+    it('reports policies as unavailable and hides stored values after a Teams downgrade', async () => {
+      const organizationId = testOrganization.id;
+      const saved = {
+        data_region: 'eu',
+        disable_openrouter: true,
+        disable_new_models: true,
+      } as const;
+      await mutateOrganizationSettings(organizationId, () => saved);
+      await setPlan(organizationId, 'teams');
       const caller = await createCallerForUser(owner.id);
 
       await expect(
-        caller.organizations.settings.updateGatewaySettings({
-          organizationId: testOrganization.id,
-          disable_openrouter: true,
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect((await getOrganizationById(testOrganization.id))?.settings.disable_openrouter).toBe(
-        undefined
-      );
+        caller.organizations.settings.getGatewaySettings({ organizationId })
+      ).resolves.toEqual({
+        available: false,
+        data_region: null,
+        disable_openrouter: false,
+        disable_new_models: false,
+      });
+      const result = await caller.organizations.settings.updateDataCollection({
+        organizationId,
+        dataCollection: 'deny',
+      });
+      expect(result.settings).toEqual({ data_collection: 'deny' });
+      expect((await getOrganizationById(organizationId))?.settings).toMatchObject(saved);
     });
 
     it('rejects gateway settings changes by members', async () => {
-      await enableGatewaySettings([testOrganization.id]);
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -1881,7 +2130,7 @@ describe('organizations settings trpc router', () => {
           organizationId: testOrganization.id,
           data_region: 'us',
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     });
 
     describe('new models policy', () => {
@@ -1905,19 +2154,6 @@ describe('organizations settings trpc router', () => {
       beforeEach(clearAuditLogs);
       afterEach(clearAuditLogs);
 
-      it('reports new models as enabled by default', async () => {
-        const caller = await createCallerForUser(member.id);
-
-        await expect(
-          caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toEqual({
-          available: false,
-          disable_openrouter: false,
-          data_region: null,
-          disable_new_models: false,
-        });
-      });
-
       it('reports disable_new_models after it is set', async () => {
         await mutateOrganizationSettings(testOrganization.id, settings => ({
           ...settings,
@@ -1927,11 +2163,10 @@ describe('organizations settings trpc router', () => {
 
         await expect(
           caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toMatchObject({ available: false, disable_new_models: true });
+        ).resolves.toMatchObject({ available: true, disable_new_models: true });
       });
 
-      it('saves the policy without the gateway_settings feature and records an audit log', async () => {
-        await enableGatewaySettings([orgWithSettings.id]);
+      it('saves the policy and records an audit log', async () => {
         const caller = await createCallerForUser(owner.id);
 
         const result = await caller.organizations.settings.updateNewModelsPolicy({
@@ -1945,7 +2180,7 @@ describe('organizations settings trpc router', () => {
         );
         await expect(
           caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toMatchObject({ available: false, disable_new_models: true });
+        ).resolves.toMatchObject({ available: true, disable_new_models: true });
         expect(await auditMessages(testOrganization.id)).toEqual([
           'Updated advanced policies: New models disabled by default',
         ]);
@@ -1993,7 +2228,6 @@ describe('organizations settings trpc router', () => {
         const settings = {
           model_deny_list: ['anthropic/claude-3-opus'],
           model_allow_list: ['openai/gpt-4o'],
-          model_allow_list_version: 1 as const,
         };
         await mutateOrganizationSettings(testOrganization.id, () => settings);
         const caller = await createCallerForUser(owner.id);

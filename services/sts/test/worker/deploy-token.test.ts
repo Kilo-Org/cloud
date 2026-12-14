@@ -26,6 +26,7 @@ import {
   DEPLOY_TOKEN_DELETES_PER_ALARM,
   DEPLOY_TOKEN_DELETE_RETRY_MS,
   DEPLOY_TOKEN_MINT_BUDGET_MS,
+  DEPLOY_TOKEN_PRUNE_INTERVAL_MS,
   DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
   DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX,
   DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK,
@@ -34,15 +35,21 @@ import {
   DEPLOY_TOKEN_SWEEP_PAGE_SIZE,
   DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK,
   DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK,
+  DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS,
   DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS,
   MINTING_FOLDER,
   type CloudflareDeployPins,
 } from '../../src/constants';
+import type { CloudflareTokenPolicy } from '../../src/cloudflare/client';
 import { serveDeployToken } from '../../src/deploy-tokens/serve';
 import {
   DeployTokenDO,
+  coalescedRowPruneAt,
+  deployGrantCoverageSource,
+  deployGrantFingerprintSource,
   deployTokenPolicies,
   returnedGrantProblem,
+  type DeployTokenMintRequest,
   type DeployTokenRevokeOutcome,
   type DeployTokenRevokeRequest,
 } from '../../src/dos/DeployTokenDO';
@@ -52,13 +59,13 @@ import { InfisicalClient } from '../../src/infisical/client';
 import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import { policyIndex } from '../../src/policy';
-import type { CloudflareDeployGrant, Policy } from '../../src/policy/schema';
+import type { CloudflareDeployGrant } from '../../src/policy/schema';
 import type { MintAuthority } from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { failManagerSigning } from './manager-signer-faults';
 import { resetDenialObject, resetDeployTokenObject } from './reset';
 import { createProvider, providerFetch, signToken, type TestProvider } from './support';
-import { config, env } from './test-env';
+import { config, env, fixtureIdentityDigest } from './test-env';
 
 const GITHUB_ISSUER = 'https://token.actions.githubusercontent.com';
 const DEPLOY_WORKFLOW = 'acme/bouncer/.github/workflows/deploy.yml@refs/heads/main';
@@ -76,6 +83,8 @@ const CONTAINERS_GROUP = 'b'.repeat(32);
 const ROUTES_GROUP = 'c'.repeat(32);
 const PER_WORKER_GROUP = 'e'.repeat(32);
 const PER_WORKER_NAME = 'Individual Workers Editor';
+/** Queues Write's pinned id (constants.ts); the pure per-script narrowing test grants it. */
+const QUEUES_GROUP = '366f57075ffc42689627bcf8242a1b6d';
 const SCRIPT_TAG = '3'.repeat(32);
 const OTHER_SCRIPT_TAG = '4'.repeat(32);
 const PAIRED_TAG = '5'.repeat(32);
@@ -134,6 +143,9 @@ dynamic:
     zones: ['${ZONE_ID}']
     intendedScripts: [bouncer, bouncer-watch]
     intendedRoutes: ['bouncer.example.invalid/*', 'watch.example.invalid/*']
+    intendedRoutesByScript:
+      bouncer: ['bouncer.example.invalid/*']
+      bouncer-watch: ['watch.example.invalid/*']
     maxActive: 2
     maxPerHour: 4
 `;
@@ -262,6 +274,8 @@ type FakeCloudflare = {
   scripts: FakeScript[];
   /** Each zone's Workers routes, as `GET /zones/<zone>/workers/routes` lists them (none: empty). */
   routes: Map<string, FakeRoute[]>;
+  /** The account's Workers Custom Domains, as `GET .../workers/domains` lists them. */
+  domains: { id: string; hostname: string; service: string }[];
   setCreateStatus: (status: number) => void;
   /** Queues custom responses for the next `POST /tokens` calls before falling back to `createStatus`. */
   queueCreateResponse: (...responses: (() => Response)[]) => void;
@@ -274,6 +288,8 @@ type FakeCloudflare = {
   setScriptsStatus: (status: number) => void;
   /** Answers every route list with this status. */
   setRoutesStatus: (status: number) => void;
+  /** Answers the Custom Domains list with this status. */
+  setDomainsStatus: (status: number) => void;
   /** Adds this permission group (named) to every token the fake makes. */
   addGroup: (group: { id: string; name: string } | null) => void;
   /** Changes the policies of every token the fake makes, as Cloudflare would return them. */
@@ -294,6 +310,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
   const tokens = new Map<string, { name: string; expiresOn: string }>();
   const scripts: FakeScript[] = [];
   const routes = new Map<string, FakeRoute[]>();
+  const domains: FakeCloudflare['domains'] = [];
   const reads: URL[] = [];
   const loginBodies: unknown[] = [];
   let createStatus = 200;
@@ -302,6 +319,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
   let listStatus = 200;
   let scriptsStatus = 200;
   let routesStatus = 200;
+  let domainsStatus = 200;
   let extraGroup: { id: string; name: string } | null = null;
   let editPolicies: ((policies: FakePolicy[]) => void) | null = null;
   let expirySkewMs = 0;
@@ -443,6 +461,10 @@ function installFakes(github: TestProvider): FakeCloudflare {
       if (scriptsStatus !== 200) return new Response('refused', { status: scriptsStatus });
       return Response.json({ success: true, errors: [], messages: [], result: scripts });
     }
+    if (method === 'GET' && path === `/accounts/${ACCOUNT_ID}/workers/domains`) {
+      if (domainsStatus !== 200) return new Response('refused', { status: domainsStatus });
+      return Response.json({ success: true, errors: [], messages: [], result: domains });
+    }
     const routesPath = /^\/zones\/([0-9a-f]{32})\/workers\/routes$/.exec(path);
     if (method === 'GET' && routesPath !== null) {
       if (routesStatus !== 200) return new Response('refused', { status: routesStatus });
@@ -465,6 +487,7 @@ function installFakes(github: TestProvider): FakeCloudflare {
     tokens,
     scripts,
     routes,
+    domains,
     setCreateStatus: status => {
       createStatus = status;
     },
@@ -491,6 +514,9 @@ function installFakes(github: TestProvider): FakeCloudflare {
     },
     setRoutesStatus: status => {
       routesStatus = status;
+    },
+    setDomainsStatus: status => {
+      domainsStatus = status;
     },
     addGroup: group => {
       extraGroup = group;
@@ -719,6 +745,17 @@ async function windowCheckOf(
   );
 }
 
+/** The route-evidence paging cursor held in KV, or undefined when none is held. */
+async function routeEvidenceCursor(): Promise<
+  { signature: string; offset: number; resets: number } | undefined
+> {
+  return await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+    state.storage.kv.get<{ signature: string; offset: number; resets: number }>(
+      'window_check_route_evidence_cursor'
+    )
+  );
+}
+
 /** A minted row's effective window intent, as the alarm reads it. */
 async function intendedScriptsOf(tokenId: string): Promise<string[]> {
   return await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) => {
@@ -790,10 +827,12 @@ function consoleText(spies: MockInstance[]): string {
 function grantIndex(grant: CloudflareDeployGrant): PolicyIndex {
   return {
     ...authority.policies,
-    get: (environment, workload) =>
-      workload === 'ci-deploy-bouncer'
-        ? ({ workload, dynamic: [grant] } as unknown as Policy)
-        : authority.policies.get(environment, workload),
+    get: (environment, workload) => {
+      const policy = authority.policies.get(environment, workload);
+      return policy !== null && workload === 'ci-deploy-bouncer'
+        ? { ...policy, dynamic: [grant] }
+        : policy;
+    },
   };
 }
 
@@ -1090,6 +1129,7 @@ describe('mint', () => {
       const { status, result } = await mint(claims, JSON.stringify({ script }));
       expect(status).toBe(403);
       expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+      await Promise.all(pending);
     }
     expect(cloudflare.calls).toEqual([]);
     const denials = (await flushedDenials()).map(event => event.data.attributes);
@@ -1136,6 +1176,43 @@ describe('mint', () => {
     ]);
   });
 
+  it('mints with omitted and matching policy identity digests but refuses a mismatch', async () => {
+    const cloudflare = installFakes(github);
+    const policy = authority.policies.get('development', 'ci-deploy-scripted');
+    const grant = policy?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const stub = getDeployTokenStub(env, config);
+    const request: DeployTokenMintRequest = {
+      environment: 'development',
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      script: 'bouncer',
+      requestedAt: Date.now(),
+    };
+    expect(await stub.mint({ ...request, policyIdentityDigest: 'A'.repeat(43) })).toMatchObject({
+      status: 'unavailable',
+    });
+    expect(cloudflare.calls).toEqual([]);
+    expect(await stub.mint(request)).toMatchObject({ status: 'minted' });
+    expect(
+      await stub.mint({
+        ...request,
+        caller: { ...request.caller, run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '2' } },
+        script: 'bouncer-watch',
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          'development',
+          'ci-deploy-scripted'
+        ),
+      })
+    ).toMatchObject({ status: 'minted' });
+  });
+
   it('the object itself refuses a scripted grant that names no script', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -1143,6 +1220,11 @@ describe('mint', () => {
     if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
     const result = await getDeployTokenStub(env, config).mint({
       environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        'ci-deploy-scripted'
+      ),
       caller: {
         workload: 'ci-deploy-scripted',
         identity: 'github',
@@ -1190,22 +1272,30 @@ describe('mint', () => {
     // This test reads the shipped production policies, not the synthetic development index.
     DeployTokenDO.policyIndexOverride = null;
     try {
-      const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
-        new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
-          environment: 'production',
-          caller: {
-            workload: 'ci-deploy-cloud',
-            identity: 'github',
-            channel: 'http',
-            run: {
-              jobWorkflowRef: 'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
-              runId: '1',
+      const result = await runInDurableObject(
+        getDeployTokenStub(env, config),
+        async (_instance, state) =>
+          new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
+            environment: 'production',
+            policyIdentityDigest: await fixtureIdentityDigest(
+              policyIndex,
+              'production',
+              'ci-deploy-cloud'
+            ),
+            caller: {
+              workload: 'ci-deploy-cloud',
+              identity: 'github',
+              channel: 'http',
+              run: {
+                jobWorkflowRef:
+                  'Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main',
+                runId: '1',
+              },
             },
-          },
-          grant: staleGrant,
-          script: 'bouncer',
-          requestedAt: Date.now(),
-        })
+            grant: staleGrant,
+            script: 'bouncer',
+            requestedAt: Date.now(),
+          })
       );
       expect(result).toEqual({ status: 'refused', reason: 'script_not_allowed' });
     } finally {
@@ -1223,9 +1313,10 @@ describe('mint', () => {
     DeployTokenDO.policyIndexOverride = null;
     try {
       const mint = (workload: string, script?: string) =>
-        runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+        runInDurableObject(getDeployTokenStub(env, config), async (_instance, state) =>
           new DeployTokenDO(state, { ...env, STS_ENVIRONMENT: 'production' }).mint({
             environment: 'production',
+            policyIdentityDigest: await fixtureIdentityDigest(policyIndex, 'production', workload),
             caller: {
               workload,
               identity: 'github',
@@ -1438,13 +1529,20 @@ describe('mint', () => {
       Object.assign(new Error('signer reply lost'), { retryable: true }),
       { failures: 1, timing: 'after-signing' }
     );
-    const result = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
-      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
-        environment: 'development',
-        caller: CALLER,
-        grant: bouncerGrant(),
-        requestedAt: Date.now(),
-      })
+    const result = await runInDurableObject(
+      getDeployTokenStub(env, config),
+      async (_instance, state) =>
+        new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+          environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            CALLER.workload
+          ),
+          caller: CALLER,
+          grant: bouncerGrant(),
+          requestedAt: Date.now(),
+        })
     );
 
     // One application attempt: the runtime owns retrying, so the lost reply fails the mint closed.
@@ -1473,17 +1571,24 @@ describe('mint', () => {
       { failures: 1, timing: 'before-dispatch' }
     );
     // Use a cold client so the existing minting-credential and login caches cannot mask the fault.
-    const failed = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
-      new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
-        environment: 'development',
-        caller: {
-          ...CALLER,
-          workload: 'ci-deploy-runs',
-          run: { jobWorkflowRef: RUNS_WORKFLOW, runId: '700', runAttempt: '1' },
-        },
-        grant,
-        requestedAt: Date.now(),
-      })
+    const failed = await runInDurableObject(
+      getDeployTokenStub(env, config),
+      async (_instance, state) =>
+        new DeployTokenDO(state, { ...env, STS_SIGNER_DO: namespace }).mint({
+          environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            'ci-deploy-runs'
+          ),
+          caller: {
+            ...CALLER,
+            workload: 'ci-deploy-runs',
+            run: { jobWorkflowRef: RUNS_WORKFLOW, runId: '700', runAttempt: '1' },
+          },
+          grant,
+          requestedAt: Date.now(),
+        })
     );
     // One application attempt, failed closed: an overloaded object is never retried.
     expect(failed).toEqual({
@@ -1516,14 +1621,16 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(3);
   });
 
-  it('lets a later job of a run that already minted this hour in while another run holds tokens', async () => {
+  it('uses a fresh active slot when a later job resumes after revoking its earlier token', async () => {
     installFakes(github);
     // An ordered path: the first job's token is revoked before the next job of the run starts.
     const first = issued((await mint(runsClaims('600'))).result);
     expect((await revoke(first.tokenId, runsClaims('600'))).status).toBe(200);
     issued((await mint(runsClaims('601'))).result);
-    // Run 601 holds an unexpired token (maxActive 1), yet run 600 was counted this hour.
-    expect((await mint(runsClaims('600'))).result).toMatchObject({ status: 'ok' });
+    expect((await mint(runsClaims('600'))).result).toMatchObject({
+      status: 'limited',
+      reason: 'too_many_active',
+    });
     // A run attempt that made no token this hour still waits.
     expect((await mint(runsClaims('602'))).result).toMatchObject({
       status: 'limited',
@@ -1550,6 +1657,11 @@ describe('mint', () => {
       async (_instance, state) =>
         new DeployTokenDO(state, { ...env, CF_DEPLOY_ACCOUNT_ID: '' }).mint({
           environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            'ci-deploy-bouncer'
+          ),
           caller: {
             workload: 'ci-deploy-bouncer',
             identity: 'github',
@@ -1611,6 +1723,11 @@ describe('mint', () => {
     if (grant === undefined || grant.grant !== 'cloudflare-deploy') throw new Error('no grant');
     const result = await getDeployTokenStub(env, config).mint({
       environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        'ci-deploy-bouncer'
+      ),
       caller: {
         workload: 'ci-deploy-bouncer',
         identity: 'github',
@@ -1811,6 +1928,11 @@ describe('mint', () => {
       async (_instance, state) =>
         await new PinnedDeployTokenDO(state, env).mint({
           environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            CALLER.workload
+          ),
           caller: CALLER,
           grant: bouncerGrant(),
           requestedAt: Date.now(),
@@ -1836,6 +1958,11 @@ describe('mint', () => {
     DeployTokenDO.policyIndexOverride = grantIndex(capped);
     const result = await getDeployTokenStub(env, config).mint({
       environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        CALLER.workload
+      ),
       caller: CALLER,
       grant: capped,
       requestedAt: Date.now(),
@@ -1972,6 +2099,65 @@ describe('mint', () => {
     expect(cloudflare.creates()).toHaveLength(1);
   });
 
+  it('retries a transient Cloudflare create timeout in a fresh slot while preserving the first slot for sweep and audit', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.queueCreateResponse(() => {
+      throw new DOMException('request timed out', 'TimeoutError');
+    });
+    const before = Date.now();
+    const minted = await mint();
+    expect(minted.status).toBe(200);
+    const token = issued(minted.result);
+    expect(cloudflare.creates()).toHaveLength(2);
+
+    const next = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ next_sweep_at: number }>('SELECT next_sweep_at FROM deploy_token_sweep')
+        .one()
+    );
+    expect(next.next_sweep_at).toBeLessThan(before + 2 * 3600_000);
+
+    const rows = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ slot: number; state: string; outcome_unknown: number; token_id: string | null }>(
+          'SELECT slot, state, outcome_unknown, token_id FROM deploy_token ORDER BY slot'
+        )
+        .toArray()
+    );
+    expect(rows).toEqual([
+      { slot: expect.any(Number), state: 'failed', outcome_unknown: 1, token_id: null },
+      { slot: expect.any(Number), state: 'active', outcome_unknown: 0, token_id: token.tokenId },
+    ]);
+    expect(rows[1].slot).not.toBe(rows[0].slot);
+
+    const events = await tokenEvents();
+    expect(events.map(event => [event.type, event.data.attributes.outcome ?? null])).toEqual([
+      ['ai.kilo.sts.deploy_token.mint_failed', 'unknown'],
+      ['ai.kilo.sts.deploy_token.minted', null],
+    ]);
+  });
+
+  it('retries a Cloudflare create transport error at most once and fails closed when the retry also fails', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.queueCreateResponse(() => {
+      throw new TypeError('network reset');
+    });
+    cloudflare.queueCreateResponse(() => {
+      throw new DOMException('request timed out', 'TimeoutError');
+    });
+    expect((await mint()).result).toMatchObject({ status: 'unavailable' });
+    expect(cloudflare.creates()).toHaveLength(2);
+
+    const rows = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ outcome_unknown: number }>('SELECT outcome_unknown FROM deploy_token ORDER BY slot')
+        .toArray()
+    );
+    expect(rows.map(row => row.outcome_unknown)).toEqual([1, 1]);
+  });
+
   it('does not exceed workload rate limits when retrying a Cloudflare 5xx and preserves its Retry-After', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2051,11 +2237,13 @@ describe('revoke', () => {
       event.data.attributes.reason,
       event.data.attributes.tokenId,
     ]);
+    // Revoke probes count as per-actor overflow: the caller-chosen token id never
+    // reaches the row, but the probing workload and reason still do.
     expect(denials).toEqual(
       expect.arrayContaining([
-        ['ci-deploy-other', 'not_owner', token.tokenId],
-        ['ci-deploy-bouncer', 'other_run', token.tokenId],
-        ['ci-deploy-bouncer', 'unknown_token', '1'.repeat(32)],
+        ['ci-deploy-other', 'not_owner', undefined],
+        ['ci-deploy-bouncer', 'other_run', undefined],
+        ['ci-deploy-bouncer', 'unknown_token', undefined],
       ])
     );
   });
@@ -2199,6 +2387,242 @@ describe('reaper', () => {
     issued((await mint()).result);
   });
 
+  it('deletes an outstanding token on the next alarm when its grant is narrowed', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    DeployTokenDO.policyIndexOverride = grantIndex({
+      ...bouncerGrant(),
+      permissionSet: 'narrowed-set',
+    });
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+  });
+
+  it('deletes an outstanding token when privileges narrow under the same permission-set name', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const token = issued((await mint()).result);
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    // The unchanged grant revokes nothing.
+    await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(true);
+    // Same permission-set name, narrower compiled coverage: no zones left.
+    DeployTokenDO.policyIndexOverride = grantIndex({ ...bouncerGrant(), zones: [] });
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+    expect(cloudflare.tokens.has(token.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+  });
+
+  it('encodes permission groups as JSON tuples so an embedding name cannot alias two groups', () => {
+    const base = bouncerGrant();
+    const one: CloudflareDeployGrant = {
+      ...base,
+      permissionGroups: [{ id: D1_GROUP, scope: 'account', name: `x+${ROUTES_GROUP}:zone:y` }],
+    };
+    const two: CloudflareDeployGrant = {
+      ...base,
+      permissionGroups: [
+        { id: D1_GROUP, scope: 'account', name: 'x' },
+        { id: ROUTES_GROUP, scope: 'zone', name: 'y' },
+      ],
+    };
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
+  });
+
+  it('omits a base group a script does not list in permissionGroupsByScript, and keeps base otherwise', () => {
+    const grant: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      permissionGroups: [
+        { id: QUEUES_GROUP, scope: 'account', name: 'Queues Write' },
+        { id: D1_GROUP, scope: 'account', name: 'D1 Write' },
+      ],
+      zones: [],
+      permissionGroupsByScript: { bouncer: [D1_GROUP] },
+    };
+    const idsOf = (policies: CloudflareTokenPolicy[]) =>
+      policies.flatMap(policy => policy.permission_groups.map(group => group.id));
+    // The named script lists no Queues Write: its token omits the group entirely.
+    expect(
+      idsOf(deployTokenPolicies(ACCOUNT_ID, grant, { pins: TEST_PINS, script: 'bouncer' }))
+    ).toEqual([D1_GROUP]);
+    // An unlisted script, and a mint naming no script, keep the base set unchanged.
+    expect(
+      idsOf(deployTokenPolicies(ACCOUNT_ID, grant, { pins: TEST_PINS, script: 'bouncer-watch' }))
+    ).toEqual(expect.arrayContaining([QUEUES_GROUP, D1_GROUP]));
+    expect(idsOf(deployTokenPolicies(ACCOUNT_ID, grant, { pins: TEST_PINS }))).toEqual(
+      expect.arrayContaining([QUEUES_GROUP, D1_GROUP])
+    );
+  });
+
+  it('fingerprints permissionGroupsByScript into the grant coverage and fingerprint', () => {
+    const base = bouncerGrant();
+    const one: CloudflareDeployGrant = {
+      ...base,
+      permissionGroupsByScript: { bouncer: [D1_GROUP] },
+    };
+    const two: CloudflareDeployGrant = {
+      ...base,
+      permissionGroupsByScript: { bouncer: [CONTAINERS_GROUP] },
+    };
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(base));
+    expect(deployGrantCoverageSource(one)).not.toBe(deployGrantCoverageSource(two));
+    expect(deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, undefined)).not.toBe(
+      deployGrantFingerprintSource(two, ACCOUNT_ID, TEST_PINS, undefined)
+    );
+    // A scoped fingerprint carries the minted script's narrowed policies.
+    expect(
+      deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG], 'bouncer')
+    ).not.toBe(deployGrantFingerprintSource(one, ACCOUNT_ID, TEST_PINS, [SCRIPT_TAG]));
+  });
+
+  it('mints a named script without the base groups permissionGroupsByScript omits for it', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const narrowed: CloudflareDeployGrant = {
+      ...grant,
+      permissionGroups: [
+        ...grant.permissionGroups,
+        { id: D1_GROUP, scope: 'account', name: 'D1 Write' },
+      ],
+      permissionGroupsByScript: { bouncer: [D1_GROUP] },
+    };
+    const scripted = authority.policies.get('development', 'ci-deploy-scripted');
+    if (scripted === null) throw new Error('no scripted policy');
+    DeployTokenDO.policyIndexOverride = {
+      ...authority.policies,
+      get: (environment, workload) =>
+        workload === 'ci-deploy-scripted' && environment === 'development'
+          ? { ...scripted, dynamic: [narrowed] }
+          : authority.policies.get(environment, workload),
+    };
+    try {
+      const minted = await getDeployTokenStub(env, config).mint({
+        environment: 'development',
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          'development',
+          'ci-deploy-scripted'
+        ),
+        caller: {
+          workload: 'ci-deploy-scripted',
+          identity: 'github',
+          channel: 'http',
+          run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+        },
+        grant: narrowed,
+        script: 'bouncer',
+        requestedAt: Date.now(),
+      });
+      if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+      const [create] = cloudflare.creates();
+      const body = create.body as { policies: CloudflareTokenPolicy[] };
+      const sentIds = body.policies.flatMap(policy =>
+        policy.permission_groups.map(group => group.id)
+      );
+      // Only D1 survives the narrowing: Containers, Workers Routes and the account-wide
+      // Workers Scripts Write group are all absent; the per-Worker editor still applies.
+      expect(sentIds).toEqual(expect.arrayContaining([D1_GROUP, PER_WORKER_GROUP]));
+      expect(sentIds).not.toContain(CONTAINERS_GROUP);
+      expect(sentIds).not.toContain(ROUTES_GROUP);
+      expect(sentIds).not.toContain(SCRIPTS_GROUP);
+      // The unchanged narrowed grant revokes nothing on the next alarm: the stored
+      // fingerprint recomputes with the row's script and matches.
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+      const deleteCauses = await runInDurableObject(
+        getDeployTokenStub(env, config),
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ delete_cause: string | null }>('SELECT delete_cause FROM deploy_token')
+            .toArray()
+            .map(row => row.delete_cause)
+      );
+      expect(deleteCauses).toEqual([null]);
+      // Changing that script's narrowed group list moves the fingerprint: the next alarm
+      // marks the token grant_withdrawn and deletes it.
+      const changed: CloudflareDeployGrant = {
+        ...narrowed,
+        permissionGroupsByScript: { bouncer: [CONTAINERS_GROUP] },
+      };
+      DeployTokenDO.policyIndexOverride = {
+        ...authority.policies,
+        get: (environment, workload) =>
+          workload === 'ci-deploy-scripted' && environment === 'development'
+            ? { ...scripted, dynamic: [changed] }
+            : authority.policies.get(environment, workload),
+      };
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+      expect(cloudflare.tokens.has(minted.tokenId)).toBe(false);
+      const revoked = (await tokenEvents()).filter(
+        event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+      );
+      expect(revoked.map(event => event.data.attributes.cause)).toEqual(['grant_withdrawn']);
+    } finally {
+      DeployTokenDO.policyIndexOverride = authority.policies;
+    }
+  });
+
+  it('deletes a scoped token when the per-worker pin narrows, and not before', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const grant = authority.policies.get('development', 'ci-deploy-scripted')?.dynamic[0];
+    if (grant?.grant !== 'cloudflare-deploy') throw new Error('no scripted grant');
+    const minted = await getDeployTokenStub(env, config).mint({
+      environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        'ci-deploy-scripted'
+      ),
+      caller: {
+        workload: 'ci-deploy-scripted',
+        identity: 'github',
+        channel: 'http',
+        run: { jobWorkflowRef: SCRIPTED_WORKFLOW, runId: '1' },
+      },
+      grant,
+      script: 'bouncer',
+      requestedAt: Date.now(),
+    });
+    if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+    // Unchanged pins: the recomputed fingerprint matches and nothing is owed.
+    await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    expect(cloudflare.tokens.has(minted.tokenId)).toBe(true);
+    DeployTokenDO.cloudflareDeployPins = {
+      ...TEST_PINS,
+      perWorkerScriptsGroup: { id: 'f'.repeat(32), name: PER_WORKER_NAME },
+    };
+    try {
+      await runDurableObjectAlarm(getDeployTokenStub(env, config));
+    } finally {
+      DeployTokenDO.cloudflareDeployPins = TEST_PINS;
+    }
+    expect(cloudflare.tokens.has(minted.tokenId)).toBe(false);
+    const revoked = (await tokenEvents()).filter(
+      event => event.type === 'ai.kilo.sts.deploy_token.revoked'
+    );
+    expect(revoked.map(event => event.data.attributes.cause)).toContain('grant_withdrawn');
+  });
+
   it('keeps retrying an expired token Cloudflare will not delete, at most a bounded number per alarm', async () => {
     const cloudflare = installFakes(github);
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -2313,8 +2737,9 @@ describe('reaper', () => {
           .at(0),
       }));
     await alarmNow();
-    // One delete with the cached credential; after its 403 no second delete, no new read, no sweep.
-    expect(cloudflare.deletes()).toHaveLength(1);
+    // Both owed deletions run concurrently on the cached credential and are refused;
+    // the episode sets one hold, and no new read and no sweep call follow it.
+    expect(cloudflare.deletes()).toHaveLength(2);
     expect(cloudflare.manager.reads.length - readsBefore).toBe(0);
     expect(cloudflare.calls.filter(call => call.method === 'GET')).toEqual([]);
     const first = await holdState();
@@ -2325,13 +2750,13 @@ describe('reaper', () => {
     );
     // The relay alarm a few seconds later reads nothing and calls nothing either.
     await alarmNow();
-    expect(cloudflare.deletes()).toHaveLength(1);
+    expect(cloudflare.deletes()).toHaveLength(2);
     expect(cloudflare.manager.reads.length - readsBefore).toBe(0);
 
-    // After the hold, one fresh read and one call; refused again, the hold doubles.
+    // After the hold, one fresh read and the deletes run again; refused again, the hold doubles.
     advanceClock(DEPLOY_TOKEN_CREDENTIAL_REFUSED_HOLD_MS + 1000);
     await alarmNow();
-    expect(cloudflare.deletes()).toHaveLength(2);
+    expect(cloudflare.deletes()).toHaveLength(4);
     expect(cloudflare.manager.reads.length - readsBefore).toBe(1);
     expect(cloudflare.calls.filter(call => call.method === 'GET')).toEqual([]);
     const second = await holdState();
@@ -2367,6 +2792,34 @@ describe('reaper', () => {
     const reaped = (await deployTokenEvents('reaped')).map(event => event.data.attributes.result);
     expect(reaped).toEqual(['delete_failed', 'delete_failed']);
     expect(cloudflare.tokens.size).toBe(2);
+  });
+
+  it('runs one alarm owed deletions concurrently', async () => {
+    const cloudflare = installFakes(github);
+    issued((await mint()).result);
+    issued((await mint()).result);
+    await sqlInObject(`UPDATE deploy_token SET expires_at = ${Date.now() - 1000}`);
+    const release = cloudflare.holdDeletes();
+    const alarm = alarmNow();
+    // Both deletes are in flight together behind the gate; a sequential alarm would
+    // show only the first until the gate opens.
+    await vi.waitFor(() => {
+      expect(cloudflare.deletes()).toHaveLength(2);
+    });
+    release();
+    await alarm;
+    expect(cloudflare.tokens.size).toBe(0);
+    const reaped = (await deployTokenEvents('reaped')).map(event => event.data.attributes.result);
+    expect(reaped).toEqual(['deleted', 'deleted']);
+  });
+
+  it('coalesces row-expiry pruning onto the prune cadence', async () => {
+    const interval = DEPLOY_TOKEN_PRUNE_INTERVAL_MS;
+    const boundary = 1_800_000_000_000 - (1_800_000_000_000 % interval);
+    expect(coalescedRowPruneAt(boundary)).toBe(boundary);
+    expect(coalescedRowPruneAt(boundary + 1)).toBe(boundary + interval);
+    expect(coalescedRowPruneAt(boundary + interval - 1)).toBe(boundary + interval);
+    expect(coalescedRowPruneAt(boundary - 1)).toBe(boundary);
   });
 
   it('passes over an orphan Cloudflare refuses with 403, sweeps a deletable one on a later page, and ends the sweep', async () => {
@@ -2633,9 +3086,9 @@ describe('window check', () => {
     expect(await deployTokenEvents('unexpected_script')).toHaveLength(1);
   });
 
-  it('logs how many listed scripts it dropped for a missing name or time', async () => {
+  it('leaves the window unchecked when the script list drops unreadable scripts', async () => {
     const cloudflare = installFakes(github);
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
     const token = issued((await mint()).result);
     expect((await revoke(token.tokenId)).status).toBe(200);
     cloudflare.scripts.push(
@@ -2645,7 +3098,16 @@ describe('window check', () => {
     );
     advanceClock(3 * 60_000);
     await alarmNow();
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('dropped'), { dropped: 2 });
+    // An incomplete list is no check: the window stays open for a later complete list.
+    expect(await windowCheckOf(token.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 1,
+    });
+    cloudflare.scripts.length = 0;
+    cloudflare.scripts.push({ id: 'bouncer', modified_on: cloudflareIso(Date.now()) });
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1000);
+    await alarmNow();
+    expect((await windowCheckOf(token.tokenId))?.window_check).toBe('checked');
   });
 
   it('audits a route that points at a script no token of its zone intended, against the previous list', async () => {
@@ -2660,10 +3122,17 @@ describe('window check', () => {
     expect((await revoke(first.tokenId)).status).toBe(200);
     advanceClock(3 * 60_000);
     await alarmNow();
-    // No earlier list of the zone: every route outside the intended scripts counts, once.
+    // No earlier list of the zone: every route outside the intended scripts counts, once —
+    // including the route that runs no Worker, which no token intended either.
     expect(
       (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes)
     ).toEqual([
+      expect.objectContaining({
+        routeId: 'route-off',
+        removed: false,
+        firstListOfZone: true,
+        tokenIds: [first.tokenId],
+      }),
       expect.objectContaining({
         routeId: 'route-site',
         script: 'site-worker',
@@ -2685,8 +3154,18 @@ describe('window check', () => {
     const flagged = (await deployTokenEvents('unexpected_route')).map(
       event => event.data.attributes
     );
-    expect(flagged).toHaveLength(2);
-    expect(flagged[1]).toEqual({
+    // The repointed route and the removed `route-off` both count in this check.
+    expect(flagged).toHaveLength(4);
+    expect(flagged[2]).toEqual(
+      expect.objectContaining({
+        routeId: 'route-off',
+        removed: true,
+        firstListOfZone: false,
+        tokenIds: [second.tokenId],
+        unexpectedInCheck: 2,
+      })
+    );
+    expect(flagged[3]).toEqual({
       environment: 'development',
       provider: 'cloudflare',
       zone: ZONE_ID,
@@ -2699,7 +3178,7 @@ describe('window check', () => {
       workloads: ['ci-deploy-bouncer'],
       runIds: ['9001'],
       intendedScripts: ['bouncer', 'bouncer-watch'],
-      unexpectedInCheck: 1,
+      unexpectedInCheck: 2,
     });
   });
 
@@ -2727,9 +3206,9 @@ describe('window check', () => {
     const flagged = (await deployTokenEvents('unexpected_route')).map(
       event => event.data.attributes
     );
-    expect(flagged.map(route => [route.routeId, route.pattern, route.script])).toEqual([
-      ['route-own', '*.example.invalid/*', 'bouncer'],
+    expect(flagged.map(route => [route.routeId, route.pattern, route.script]).sort()).toEqual([
       ['route-new', 'admin.example.invalid/*', 'bouncer'],
+      ['route-own', '*.example.invalid/*', 'bouncer'],
     ]);
   });
 
@@ -2745,10 +3224,16 @@ describe('window check', () => {
           ...grant,
           intendedScripts: [name],
           intendedRoutes: [`${name}.example.invalid/*`],
+          intendedRoutesByScript: { [name]: [`${name}.example.invalid/*`] },
         };
         DeployTokenDO.policyIndexOverride = grantIndex(tweaked);
         const minted = await instance.mint({
           environment: 'development',
+          policyIdentityDigest: await fixtureIdentityDigest(
+            authority.policies,
+            'development',
+            CALLER.workload
+          ),
           caller: CALLER,
           grant: tweaked,
           requestedAt: Date.now(),
@@ -2792,6 +3277,11 @@ describe('window check', () => {
     const flagged = await deployTokenEvents('unexpected_route');
     expect(flagged).toHaveLength(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
     expect(flagged.every(event => event.data.attributes.unexpectedInCheck === 25)).toBe(true);
+    // The remaining evidence is paged on the retry instead of dropped with the baseline.
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_route')).toHaveLength(25);
+    expect((await windowCheckOf(first.tokenId))?.window_check).toBe('checked');
 
     cloudflare.routes.set(ZONE_ID, strays(DEPLOY_TOKEN_ROUTES_PER_ZONE_MAX + 1));
     const second = issued((await mint()).result);
@@ -2802,9 +3292,133 @@ describe('window check', () => {
       window_check: null,
       window_check_attempts: 1,
     });
-    expect(await deployTokenEvents('unexpected_route')).toHaveLength(
-      DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK
+    expect(await deployTokenEvents('unexpected_route')).toHaveLength(25);
+  });
+
+  it('pages route evidence past the failure bound without failing the window or backing off', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // 85 unexpected routes = 5 pages at 20 rows: more than 3 attempts x 20 rows, so counting
+    // paging as failure would mark the window failed before the evidence ran out.
+    const total = 4 * DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK + 5;
+    cloudflare.routes.set(
+      ZONE_ID,
+      Array.from({ length: total }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }))
     );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 0,
+    });
+    // Each follow-up is prompt (1s), never the exponential failure retry.
+    for (let page = 1; page < 5; page += 1) {
+      advanceClock(1_000);
+      await alarmNow();
+      expect((await deployTokenEvents('unexpected_route')).length).toBeLessThanOrEqual(total);
+    }
+    expect(await deployTokenEvents('unexpected_route')).toHaveLength(total);
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: 'checked',
+      window_check_attempts: 0,
+    });
+    expect(await deployTokenEvents('script_check_failed')).toEqual([]);
+  });
+
+  it('stores a fixed-length route-evidence hash that changes when a tuple pattern changes', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const strays = (pattern: string) =>
+      Array.from({ length: 25 }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: index === 24 ? pattern : `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }));
+    cloudflare.routes.set(ZONE_ID, strays('first.example.invalid/*'));
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const before = await routeEvidenceCursor();
+    expect(before?.offset).toBe(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
+    // A 43-char base64url SHA-256, never the raw joined route list.
+    expect(before?.signature).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(before?.signature).not.toContain('stray-');
+    cloudflare.routes.set(ZONE_ID, strays('second.example.invalid/*'));
+    advanceClock(1_000);
+    await alarmNow();
+    const after = await routeEvidenceCursor();
+    expect(after?.signature).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(after?.signature).not.toBe(before?.signature);
+    expect(after?.resets).toBe(1);
+    expect(after?.offset).toBe(DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK);
+  });
+
+  it('clears the route-evidence cursor when a window check fails terminally', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.routes.set(
+      ZONE_ID,
+      Array.from({ length: 25 }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }))
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await routeEvidenceCursor()).toBeDefined();
+    cloudflare.setRoutesStatus(403);
+    advanceClock(1_000);
+    await alarmNow();
+    advanceClock(DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    advanceClock(2 * DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS + 1);
+    await alarmNow();
+    expect((await deployTokenEvents('script_check_failed')).length).toBeGreaterThanOrEqual(1);
+    expect(await routeEvidenceCursor()).toBeUndefined();
+  });
+
+  it('bounds route-evidence churn resets instead of livelocking on 1s retries', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const strays = (pattern: string) =>
+      Array.from({ length: 25 }, (_, index) => ({
+        id: `stray-${index}`,
+        pattern: index === 24 ? pattern : `stray-${index}.example.invalid/*`,
+        script: `stray-${index}`,
+      }));
+    cloudflare.routes.set(ZONE_ID, strays('churn-0.example.invalid/*'));
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await routeEvidenceCursor()).toBeDefined();
+    for (let churn = 1; churn <= DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS; churn += 1) {
+      cloudflare.routes.set(ZONE_ID, strays(`churn-${churn}.example.invalid/*`));
+      advanceClock(1_000);
+      await alarmNow();
+    }
+    // The churn spent a window-check attempt and cleared the cursor; the backoff retry,
+    // not a 1s paging retry, is now the only way forward, so the batch cannot spin.
+    expect(await routeEvidenceCursor()).toBeUndefined();
+    expect(await windowCheckOf(first.tokenId)).toEqual({
+      window_check: null,
+      window_check_attempts: 1,
+    });
+    const flagged = (await deployTokenEvents('unexpected_route')).length;
+    advanceClock(1_000);
+    await alarmNow();
+    expect((await deployTokenEvents('unexpected_route')).length).toBe(flagged);
+    expect((await windowCheckOf(first.tokenId))?.window_check_attempts).toBe(1);
   });
 
   it('lists at most 8 zones per check and leaves the windows with further zones for the next alarm', async () => {
@@ -2817,6 +3431,11 @@ describe('window check', () => {
       DeployTokenDO.policyIndexOverride = grantIndex(zoned);
       const minted = await stub.mint({
         environment: 'development',
+        policyIdentityDigest: await fixtureIdentityDigest(
+          authority.policies,
+          'development',
+          CALLER.workload
+        ),
         caller: CALLER,
         grant: zoned,
         requestedAt: Date.now(),
@@ -2926,6 +3545,229 @@ describe('window check', () => {
       'notifications-preview',
     ]);
     for (const attributes of flagged) expect(attributes).not.toHaveProperty('scriptEnvironment');
+  });
+
+  it('hashes which script a route belongs to, not the order of the mapping', async () => {
+    const name = 'ci-deploy-bouncer';
+    const source = deployPolicy(name, 'acme/bouncer', DEPLOY_WORKFLOW, ['321', '654']);
+    const hash = (yaml: string) =>
+      loadPolicies({ [`${name}.yaml`]: yaml }, { cloudflareDeployPins: TEST_PINS }).hash(
+        'development'
+      );
+    const bouncer = "      bouncer: ['bouncer.example.invalid/*']";
+    const watch = "      bouncer-watch: ['watch.example.invalid/*']";
+    expect(await hash(source.replace(`${bouncer}\n${watch}`, `${watch}\n${bouncer}`))).toBe(
+      await hash(source)
+    );
+    expect(
+      await hash(
+        source.replace(
+          `${bouncer}\n${watch}`,
+          `${bouncer.replace('bouncer.example', 'watch.example')}\n${watch.replace('watch.example', 'bouncer.example')}`
+        )
+      )
+    ).not.toBe(await hash(source));
+  });
+
+  it('audits Custom Domains added, repointed or removed since the previous list, and only warns when the list is refused', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    cloudflare.domains.push(
+      { id: 'domain-own', hostname: 'bouncer.example.invalid', service: 'bouncer' },
+      { id: 'domain-site', hostname: 'www.example.invalid', service: 'site-worker' },
+      { id: 'domain-movable', hostname: 'movable.example.invalid', service: 'bouncer' },
+      { id: 'domain-old', hostname: 'old.example.invalid', service: 'old-worker' }
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    // No earlier list: every domain outside the intended Workers counts, once.
+    expect(
+      (await deployTokenEvents('unexpected_domain')).map(event => event.data.attributes)
+    ).toEqual([
+      expect.objectContaining({ hostname: 'www.example.invalid', firstListOfDomains: true }),
+      expect.objectContaining({ hostname: 'old.example.invalid', firstListOfDomains: true }),
+    ]);
+
+    // The next deploy repoints a domain, removes one, and adds one to an intended Worker.
+    const second = issued((await mint()).result);
+    cloudflare.domains.splice(
+      0,
+      cloudflare.domains.length,
+      { id: 'domain-own', hostname: 'bouncer.example.invalid', service: 'evil-worker' },
+      { id: 'domain-site', hostname: 'www.example.invalid', service: 'site-worker' },
+      { id: 'domain-movable', hostname: 'movable.example.invalid', service: 'bouncer-watch' },
+      { id: 'domain-watch', hostname: 'watch.example.invalid', service: 'bouncer-watch' }
+    );
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_domain')).map(
+      event => event.data.attributes
+    );
+    expect(flagged.slice(2)).toEqual([
+      expect.objectContaining({
+        hostname: 'bouncer.example.invalid',
+        service: 'evil-worker',
+        previousService: 'bouncer',
+        firstListOfDomains: false,
+        // Only the token live since the previous list, not the one checked before it.
+        tokenIds: [second.tokenId],
+      }),
+      expect.objectContaining({
+        hostname: 'old.example.invalid',
+        removed: true,
+        previousService: 'old-worker',
+        tokenIds: [second.tokenId],
+      }),
+    ]);
+    expect(flagged[3]).not.toHaveProperty('service');
+
+    // A refused domain list leaves the script and route check whole: the window is checked, no
+    // credential hold starts, and the next list still compares against the last good one.
+    const third = issued((await mint()).result);
+    cloudflare.setDomainsStatus(403);
+    expect((await revoke(third.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(third.tokenId)).toMatchObject({ window_check: 'checked' });
+    expect(await credentialHold()).toBeUndefined();
+    expect(await deployTokenEvents('script_check_failed')).toEqual([]);
+    expect(await deployTokenEvents('unexpected_domain')).toHaveLength(4);
+    expect(warn).toHaveBeenCalledWith(
+      'sts: deploy token window check skipped Custom Domains',
+      expect.anything()
+    );
+
+    // Once Custom Domains recovers, the next list still compares against the last good snapshot
+    // (not treated as a first list).
+    cloudflare.setDomainsStatus(200);
+    const target = cloudflare.domains.find(d => d.hostname === 'bouncer.example.invalid');
+    if (target === undefined) throw new Error('missing domain fixture');
+    target.service = 'bouncer';
+    const fourth = issued((await mint()).result);
+    expect((await revoke(fourth.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const recovered = (await deployTokenEvents('unexpected_domain')).map(
+      event => event.data.attributes
+    );
+    expect(recovered).toHaveLength(5);
+    expect(recovered[4]).toMatchObject({
+      hostname: 'bouncer.example.invalid',
+      service: 'bouncer',
+      previousService: 'evil-worker',
+      firstListOfDomains: false,
+      tokenIds: [third.tokenId, fourth.tokenId],
+    });
+  });
+
+  it('audits a Worker deleted since the previous complete script list, but not from a list that dropped scripts', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const old = cloudflareIso(Date.now() - 10 * 60_000);
+    cloudflare.scripts.push(
+      { id: 'bouncer', modified_on: old },
+      { id: 'bouncer-watch', modified_on: old },
+      { id: 'stale-worker', modified_on: old }
+    );
+    const first = issued((await mint()).result);
+    expect((await revoke(first.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_script')).toEqual([]);
+
+    // Two Workers are gone, but the list dropped an unreadable script: no deletion is reported,
+    // and the complete list before it stays the baseline.
+    const second = issued((await mint()).result);
+    cloudflare.scripts.splice(
+      0,
+      cloudflare.scripts.length,
+      { id: 'bouncer', modified_on: old },
+      { modified_on: old }
+    );
+    expect((await revoke(second.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await deployTokenEvents('unexpected_script')).toEqual([]);
+
+    // A complete list: the deleted Worker no token intended counts; the intended one does not.
+    const third = issued((await mint()).result);
+    cloudflare.scripts.splice(0, cloudflare.scripts.length, { id: 'bouncer', modified_on: old });
+    expect((await revoke(third.tokenId)).status).toBe(200);
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    const flagged = (await deployTokenEvents('unexpected_script')).map(
+      event => event.data.attributes
+    );
+    expect(flagged).toEqual([
+      expect.objectContaining({
+        script: 'stale-worker',
+        // The tokens live since the baseline list, not the one checked before it.
+        tokenIds: [second.tokenId, third.tokenId],
+        unexpectedInCheck: 1,
+      }),
+    ]);
+  });
+
+  it('expects a route only for its own (script, pattern) tuple, reads a Worker named like an Object member safely, and drops the tuples with the row', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const tweaked: CloudflareDeployGrant = {
+      ...bouncerGrant(),
+      intendedScripts: ['constructor', 'beta'],
+      intendedRoutes: ['alpha.example.invalid/*', 'beta.example.invalid/*'],
+      intendedRoutesByScript: {
+        constructor: ['alpha.example.invalid/*'],
+        beta: ['beta.example.invalid/*'],
+      },
+    };
+    const stub = getDeployTokenStub(env, config);
+    DeployTokenDO.policyIndexOverride = grantIndex(tweaked);
+    const minted = await stub.mint({
+      environment: 'development',
+      policyIdentityDigest: await fixtureIdentityDigest(
+        authority.policies,
+        'development',
+        CALLER.workload
+      ),
+      caller: CALLER,
+      grant: tweaked,
+      requestedAt: Date.now(),
+    });
+    DeployTokenDO.policyIndexOverride = authority.policies;
+    if (minted.status !== 'minted') throw new Error(`expected a token, got ${minted.status}`);
+    const tupleKeys = async () =>
+      await runInDurableObject(stub, (_instance, state) =>
+        [...state.storage.kv.list({ prefix: 'slot_routes_by_script:' })].map(([key]) => key)
+      );
+    expect(await tupleKeys()).toHaveLength(1);
+
+    cloudflare.routes.set(ZONE_ID, [
+      { id: 'route-beta', pattern: 'beta.example.invalid/*', script: 'beta' },
+      { id: 'route-constructor', pattern: 'alpha.example.invalid/*', script: 'constructor' },
+      // Both halves are intended, but not as one tuple.
+      { id: 'route-crossed', pattern: 'alpha.example.invalid/*', script: 'beta' },
+      { id: 'route-proto', pattern: 'proto.example.invalid/*', script: '__proto__' },
+    ]);
+    expect(
+      await stub.revoke({ environment: 'development', caller: CALLER, tokenId: minted.tokenId })
+    ).toEqual({ status: 'revoked' });
+    advanceClock(3 * 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(minted.tokenId)).toMatchObject({ window_check: 'checked' });
+    expect(
+      (await deployTokenEvents('unexpected_route')).map(event => event.data.attributes.routeId)
+    ).toEqual(['route-crossed', 'route-proto']);
+
+    // The retention prune removes the row, and its tuples with it.
+    advanceClock(DEPLOY_TOKEN_ROW_RETENTION_MS + 60_000);
+    await alarmNow();
+    expect(await windowCheckOf(minted.tokenId)).toBeUndefined();
+    expect(await tupleKeys()).toEqual([]);
   });
 });
 

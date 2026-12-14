@@ -1,8 +1,19 @@
-import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { FolderCopySchema, type FolderCopy } from '../../bundle/resolve';
-import { openJson, sealJson, type SealedPayload } from '../../crypto/aes';
+import {
+  FolderCopySchema,
+  ReferenceRowSchema,
+  ServedEntrySchema,
+  type FolderCopy,
+} from '../../bundle/resolve';
+import {
+  openJson,
+  openJsonWithKey,
+  sealJson,
+  sealJsonWithKey,
+  type SealedPayload,
+} from '../../crypto/aes';
 import type { SnapshotFolder } from '../../db/refresher-schema';
+import { RetainedSinceMapSchema, type RetainedSinceMap } from '../../types';
 
 type Sidecar = SealedPayload | null | undefined;
 export type SealedCopy = { canonical: SealedPayload; sidecar: SealedPayload };
@@ -10,29 +21,8 @@ export type SealedCopy = { canonical: SealedPayload; sidecar: SealedPayload };
 const SidecarEnvelopeSchema = z.strictObject({ iv: z.string(), ciphertext: z.string() });
 const SidecarSchema = z.strictObject({
   snapshotIv: z.string(),
-  references: z
-    .array(
-      z.strictObject({
-        path: z.string(),
-        name: z.string(),
-        version: z.number().int().nonnegative(),
-        target: SecretNameSchema.nullable(),
-      })
-    )
-    .optional(),
-  aliases: z.array(
-    z.tuple([
-      z.number().int().nonnegative(),
-      z.strictObject({
-        path: z.string(),
-        name: z.string(),
-        version: z.number().int().nonnegative(),
-        id: z.string(),
-        value: z.string(),
-        sharedTarget: SecretNameSchema.optional(),
-      }),
-    ])
-  ),
+  references: z.array(ReferenceRowSchema).optional(),
+  aliases: z.array(z.tuple([z.number().int().nonnegative(), ServedEntrySchema])),
 });
 
 function sidecarKey(folder: SnapshotFolder): string {
@@ -59,6 +49,35 @@ export function pairSharedSidecar(kv: SyncKvStorage, pairedFolder: SnapshotFolde
   else kv.put(sidecarKey(pairedFolder), shared);
 }
 
+/**
+ * Retention stamps beside a folder snapshot, keyed by `path\nname`. Plain KV, additive:
+ * an older binary ignores the key outright, and a missing or malformed value reads as no
+ * retention (never as infinitely old), exactly like a snapshot sealed before tracking.
+ */
+function retainedSinceKey(folder: SnapshotFolder): string {
+  return `manager-folder-retained-since-v1:${folder}`;
+}
+
+export function readRetainedSince(kv: SyncKvStorage, folder: SnapshotFolder): RetainedSinceMap {
+  const parsed = RetainedSinceMapSchema.safeParse(kv.get(retainedSinceKey(folder)));
+  return parsed.success ? parsed.data : {};
+}
+
+export function writeRetainedSince(
+  kv: SyncKvStorage,
+  folder: SnapshotFolder,
+  retainedSince: RetainedSinceMap
+): void {
+  if (Object.keys(retainedSince).length === 0) kv.delete(retainedSinceKey(folder));
+  else kv.put(retainedSinceKey(folder), retainedSince);
+}
+
+export function pairSharedRetainedSince(kv: SyncKvStorage, pairedFolder: SnapshotFolder): void {
+  const shared: unknown = kv.get(retainedSinceKey('/shared'));
+  if (shared === undefined) kv.delete(retainedSinceKey(pairedFolder));
+  else kv.put(retainedSinceKey(pairedFolder), shared);
+}
+
 export function sameSidecar(left: Sidecar, right: Sidecar): boolean {
   return (
     left === right ||
@@ -66,7 +85,11 @@ export function sameSidecar(left: Sidecar, right: Sidecar): boolean {
   );
 }
 
-export async function sealCopy(key: string, copy: FolderCopy): Promise<SealedCopy> {
+export async function sealCopy(
+  key: string,
+  copy: FolderCopy,
+  cryptoKey?: CryptoKey
+): Promise<SealedCopy> {
   let approvalDependent: Set<string> | undefined;
   for (const reference of copy.references ?? []) {
     if (reference.target !== null) {
@@ -88,25 +111,33 @@ export async function sealCopy(key: string, copy: FolderCopy): Promise<SealedCop
   }
   // An old refresher can retain and reseal a plain last-good value without its provenance.
   // Keep both resolved aliases and last-good values that still require alias approval out of it.
-  const canonical = await sealJson(key, {
-    entries: plainEntries ?? copy.entries,
-    refused: copy.refused,
-  });
-  const sidecar = await sealJson(key, {
+  const canonicalPayload = { entries: plainEntries ?? copy.entries, refused: copy.refused };
+  const canonical =
+    cryptoKey !== undefined
+      ? await sealJsonWithKey(cryptoKey, canonicalPayload)
+      : await sealJson(key, canonicalPayload);
+  const sidecarPayload = {
     snapshotIv: canonical.iv,
     references: copy.references,
     aliases,
-  });
+  };
+  const sidecar =
+    cryptoKey !== undefined
+      ? await sealJsonWithKey(cryptoKey, sidecarPayload)
+      : await sealJson(key, sidecarPayload);
   return { canonical, sidecar };
 }
 
 export async function openCopy(
   key: string,
   canonical: SealedPayload,
-  sidecar: Sidecar
+  sidecar: Sidecar,
+  cryptoKey?: CryptoKey
 ): Promise<{ copy: FolderCopy; inline: boolean } | null> {
+  const open = (sealed: SealedPayload) =>
+    cryptoKey !== undefined ? openJsonWithKey(cryptoKey, sealed) : openJson(key, sealed);
   try {
-    const copy = FolderCopySchema.parse(await openJson(key, canonical));
+    const copy = FolderCopySchema.parse(await open(canonical));
     if (
       copy.references !== undefined ||
       copy.entries.some(entry => entry.sharedTarget !== undefined)
@@ -116,7 +147,7 @@ export async function openCopy(
     if (sidecar === undefined) return { copy, inline: false };
     if (sidecar === null) return null;
 
-    const metadata = SidecarSchema.parse(await openJson(key, sidecar));
+    const metadata = SidecarSchema.parse(await open(sidecar));
     // A pre-alias writer can replace the canonical row without touching the sidecar.
     if (metadata.snapshotIv !== canonical.iv) return { copy, inline: false };
     if (metadata.aliases.length > 0) {

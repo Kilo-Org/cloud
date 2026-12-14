@@ -1,6 +1,15 @@
 import '@/tests/setup/mock-device-session-realtime';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/config.server'),
+  APPLE_CLIENT_ID: 'web-client',
+  APPLE_APP_BUNDLE_ID: '',
+}));
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: jest.fn(),
+}));
 jest.mock('@/lib/auth/apple-jwks', () => ({
   ...jest.requireActual('@/lib/auth/apple-jwks'),
   verifyAppleJwtWithJwks: jest.fn(),
@@ -15,13 +24,17 @@ import { and, eq, sql } from 'drizzle-orm';
 import type jwt from 'jsonwebtoken';
 import {
   auth_audit_logs,
+  device_auth_requests,
   device_refresh_tokens,
   device_sessions,
   kilocode_users,
+  pending_auth_links,
   user_auth_provider,
 } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
 import { authAuditEmailHash } from '@/lib/auth/auth-audit';
+import { isDeviceSessionActive } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
@@ -32,7 +45,7 @@ const mockVerifyAppleJwtWithJwks = jest.mocked(verifyAppleJwtWithJwks);
 const mockRevokeWebSessions = jest.mocked(revokeWebSessions);
 const mockCaptureException = jest.mocked(captureException);
 
-type AppleEventType = 'consent-revoked' | 'account-delete';
+const linkCreatedAt = '2023-11-14T22:13:19.000Z';
 
 const SUB = 'apple-sub-001';
 
@@ -84,6 +97,7 @@ async function insertAppleProvider(userId: string, sub: string) {
     provider_account_id: sub,
     email: 'apple-user@example.com',
     avatar_url: 'https://example.com/apple-avatar.png',
+    created_at: linkCreatedAt,
   });
 }
 
@@ -121,9 +135,13 @@ describe('POST /api/auth/apple-notifications', () => {
     jest.clearAllMocks();
   });
 
-  it.each(['consent-revoked', 'account-delete'] as AppleEventType[])(
+  it.each([
+    ['consent-revoked', 1_700_000_000],
+    ['account-delete', 1_700_000_000],
+    ['account-deleted', 1_700_000_000_000],
+  ] as const)(
     'revokes provider, web, and device sessions for a %s event',
-    async type => {
+    async (type, event_time) => {
       const user = await insertTestUser({ web_session_pepper: 'old-web-pepper' });
       const other = await insertTestUser();
       await insertAppleProvider(user.id, SUB);
@@ -151,8 +169,19 @@ describe('POST /api/auth/apple-notifications', () => {
         consumed_at: new Date().toISOString(),
       });
 
+      const [approved] = await db
+        .insert(device_auth_requests)
+        .values({
+          kilo_user_id: user.id,
+          status: 'approved',
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+        })
+        .returning({ id: device_auth_requests.id });
+      const loadActive = async () => (await sessionRow(session.id))?.revoked_at === null;
+      await expect(isDeviceSessionActive(session.id, user.id, loadActive)).resolves.toBe(true);
+
       mockVerifyAppleJwtWithJwks.mockResolvedValue(
-        applePayload({ events: JSON.stringify({ type, sub: SUB, event_time: 1_700_000_000 }) })
+        applePayload({ events: JSON.stringify({ type, sub: SUB, event_time }) })
       );
 
       const response = await POST(applePost());
@@ -168,12 +197,81 @@ describe('POST /api/auth/apple-notifications', () => {
       const revoked = await sessionRow(session.id);
       expect(revoked?.revoked_at).not.toBeNull();
       expect(revoked?.revoked_reason).toBe('apple_provider_revoked');
+      await expect(isDeviceSessionActive(session.id, user.id, loadActive)).resolves.toBe(false);
+      expect(
+        await db.query.device_auth_requests.findFirst({
+          where: eq(device_auth_requests.id, approved.id),
+          columns: { status: true },
+        })
+      ).toEqual({ status: 'denied' });
+      expect(jest.mocked(logExceptInTest).mock.calls.flat().join(' ')).not.toContain(SUB);
 
       expect(await refreshTokenRow(tokenHash)).toBeUndefined();
       expect(await refreshTokenRow(consumedTokenHash)).toBeDefined();
 
       const untouched = await sessionRow(otherSession.id);
       expect(untouched?.revoked_at).toBeNull();
+    }
+  );
+
+  it('keeps a link created after the event and leaves its sessions active', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'old-web-pepper' });
+    await insertAppleProvider(user.id, SUB);
+    const [session] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id })
+      .returning({ id: device_sessions.id });
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        events: { type: 'consent-revoked', sub: SUB, event_time: Date.parse(linkCreatedAt) - 1 },
+      })
+    );
+
+    expect((await POST(applePost())).status).toBe(200);
+    expect(await providerRow(SUB)).toBeDefined();
+    expect(await userWebPepper(user.id)).toBe('old-web-pepper');
+    expect((await sessionRow(session.id))?.revoked_at).toBeNull();
+    expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+  });
+
+  it('deletes an unconsumed pending link for the revoked Apple identity', async () => {
+    const user = await insertTestUser();
+    await db.insert(pending_auth_links).values({
+      kilo_user_id: user.id,
+      kind: 'existing_account',
+      provider: 'apple',
+      provider_account_id: SUB,
+      email: 'apple-user@example.com',
+      avatar_url: '',
+      email_code_allowed: true,
+      secret_hash: 'apple-pending-link-secret-hash',
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      created_at: linkCreatedAt,
+    });
+    mockVerifyAppleJwtWithJwks.mockResolvedValue(
+      applePayload({
+        events: JSON.stringify({ type: 'consent-revoked', sub: SUB, event_time: 1_700_000_000 }),
+      })
+    );
+
+    expect((await POST(applePost())).status).toBe(200);
+    const rows = await db
+      .select()
+      .from(pending_auth_links)
+      .where(eq(pending_auth_links.provider_account_id, SUB));
+    expect(rows).toHaveLength(0);
+  });
+
+  it.each([undefined, '{', { type: 'consent-revoked', sub: SUB, event_time: 'soon' }])(
+    'rejects malformed or missing events (%p) as a client error',
+    async events => {
+      mockVerifyAppleJwtWithJwks.mockResolvedValue(applePayload({ events }));
+
+      const response = await POST(applePost());
+
+      expect(response.status).toBe(400);
+      expect(mockRevokeWebSessions).not.toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
     }
   );
 
@@ -435,7 +533,10 @@ describe('POST /api/auth/apple-notifications', () => {
       );
 
       expect(response.status).toBe(200);
-      expect(mockVerifyAppleJwtWithJwks).toHaveBeenCalledWith('fake-apple-jwt', expect.anything());
+      expect(mockVerifyAppleJwtWithJwks).toHaveBeenCalledWith('fake-apple-jwt', [
+        'web-client',
+        'com.kilocode.kiloapp',
+      ]);
       expect(mockCaptureException).not.toHaveBeenCalled();
     });
   });

@@ -45,6 +45,7 @@ jest.mock('@/hooks/useEnvironmentSetupRuns', () => ({
   useEnvironmentSetupRunBySession: () => ({ data: null }),
 }));
 
+let mockStreamTicketAuthRequired = false;
 let mockSessionId: string | null = 'ses_recent';
 let mockAtParam: string | null = null;
 let mockWorktreeId: string | null = 'worktree_shared';
@@ -123,6 +124,9 @@ const mockTrpc = {
 jest.mock('jotai', () => ({
   useAtomValue: (key: string) => mockAtomValues[key] ?? null,
   useSetAtom: () => mockSetAtom,
+}));
+jest.mock('./chat-stream-ticket', () => ({
+  useStreamTicketAuthRequired: () => mockStreamTicketAuthRequired,
 }));
 jest.mock('next/navigation', () => ({
   usePathname: () => '/cloud/chat',
@@ -386,9 +390,12 @@ jest.mock('@/components/SetPageTitle', () => ({
 jest.mock('./QuestionContext', () => ({
   QuestionContextProvider: ({ children }: { children: ReactNode }) => children,
 }));
+jest.mock('./QuestionToolCard', () => ({
+  QuestionToolCard: () => createElement('div', { 'data-question-pending': true }),
+}));
 jest.mock('./PermissionCard', () => ({
   PermissionContextProvider: ({ children }: { children: ReactNode }) => children,
-  PermissionCard: () => null,
+  PermissionCard: () => createElement('div', { 'data-permission-pending': true }),
 }));
 jest.mock('./SuggestionCard', () => ({
   SuggestionContextProvider: ({ children }: { children: ReactNode }) => children,
@@ -645,6 +652,7 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     mockRequestClosedHistory.mockClear();
     mockSessionId = 'ses_recent';
     mockAtParam = null;
+    mockStreamTicketAuthRequired = false;
     mockWorktreeId = 'worktree_shared';
     mockPagedChats = mockChats;
     mockClosedPtys.length = 0;
@@ -691,6 +699,74 @@ describe('CloudChatPage terminal ownership across navigation', () => {
     const { currentUserId = 'owner', ...rest } = props;
     act(() => root.render(createElement(CloudChatPage, { ...rest, currentUserId })));
   }
+
+  function signInNotice(): HTMLElement | null {
+    return (
+      Array.from(dom.container.querySelectorAll<HTMLElement>('[role="alert"]')).find(element =>
+        element.textContent?.includes('Your sign-in ended')
+      ) ?? null
+    );
+  }
+
+  it('keeps the sign-in action visible while a question is pending and returns to this chat', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.activeQuestion = {
+      requestId: 'question-1',
+      questions: [{ question: 'Continue?', header: 'Confirm' }],
+    };
+    render();
+
+    const notice = signInNotice();
+    expect(notice).not.toBeNull();
+    expect(dom.container.querySelector('[data-question-pending]')).not.toBeNull();
+    // The composer block is hidden while an interaction waits; the action must not be.
+    expect(notice?.closest('.hidden')).toBeNull();
+    expect(notice?.querySelector('a')?.getAttribute('href')).toBe(
+      `/users/sign_in?callbackPath=${encodeURIComponent('/cloud/chat?sessionId=ses_recent')}`
+    );
+  });
+
+  it('keeps the sign-in action visible while a permission is pending', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.activePermission = {
+      requestId: 'permission-1',
+      permission: 'bash',
+      patterns: ['ls'],
+      metadata: {},
+      always: [],
+    };
+    render();
+
+    const notice = signInNotice();
+    expect(notice).not.toBeNull();
+    expect(dom.container.querySelector('[data-permission-pending]')).not.toBeNull();
+    expect(notice?.closest('.hidden')).toBeNull();
+  });
+
+  it('shows one alert when the sign-in notice covers a retry-exhausted error', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.statusIndicator = {
+      type: 'error',
+      message: 'Connection lost. Please retry in a moment.',
+      timestamp: 0,
+    };
+    render();
+
+    const alerts = Array.from(dom.container.querySelectorAll('[role="alert"]'));
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.textContent).toContain('Your sign-in ended');
+  });
+
+  it('keeps the sign-in action visible on a read-only chat', () => {
+    mockStreamTicketAuthRequired = true;
+    mockAtomValues.isReadOnly = true;
+    render();
+
+    const notice = signInNotice();
+    expect(notice).not.toBeNull();
+    // The composer container is hidden for read-only chats; the action is outside it.
+    expect(notice?.closest('[hidden]')).toBeNull();
+  });
 
   it('keeps preview workspace-scoped across main, unregistered sibling and worktree-only views', () => {
     render();

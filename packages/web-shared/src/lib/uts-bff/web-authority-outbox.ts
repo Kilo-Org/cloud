@@ -1,21 +1,29 @@
 import 'server-only';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { eq, and, inArray, or, gt, sql } from 'drizzle-orm';
+import { eq, and, asc, inArray, isNull, ne, or, gt, sql } from 'drizzle-orm';
+import { UTS_MEMBERSHIP_NOTIFY_MAX } from '@kilocode/uts-contracts';
 import {
   internal_read_proxy_revocations,
   kilocode_users,
+  organization_memberships,
+  organizations,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
+import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
+import type { UtsImportSubject } from './account-import-key';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
+  fencedWebAuthorityWriters,
   invalidatesWebAccountCopy,
   legacyWebAuthorityEnabled,
   webAuthorityEnabled,
+  webAuthorityPayloads,
   type WebAuthorityEvent,
 } from './web-authority-events';
 
@@ -25,6 +33,11 @@ export type UserAuthorityEvent = WebAuthorityEvent & { invalidates?: boolean };
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 
 const copySubject = webCopySubject(sql`u.id`, sql`u.is_bot`);
+// Retired internal bots (`bot-internal-*` carrying the permanent retirement marker) are
+// provisioned directly in UTS rather than mirrored by account copy, so their terminal
+// `revoke` must enter the authority outbox in copy-only mode without creating copy markers
+// or emitting reversible tombstones for active fixed/CI bots.
+const retiredDirectUtsBotSubject = sql`u.is_bot AND starts_with(u.id, 'bot-internal-') AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -60,14 +73,18 @@ export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
   { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
 ): Promise<T> {
-  const legacy = legacyWebAuthorityEnabled();
+  const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
-  if (!legacy && !copy) return database.transaction(work);
+  if (!fenced && !copy) {
+    const value = await database.transaction(work);
+    bumpBrowserSessionReadEpoch();
+    return value;
+  }
   const deadline = signal ?? AbortSignal.timeout(30_000);
   for (;;) {
     deadline.throwIfAborted();
     const attempt = await database.transaction(async tx => {
-      if (legacy) {
+      if (fenced) {
         const waitMs = await writerFenceWaitMs(tx);
         if (waitMs > 0) return { kind: 'wait' as const, waitMs };
         deadline.throwIfAborted();
@@ -78,6 +95,9 @@ export async function withWebAuthorityWriter<T>(
       return { kind: 'written' as const, value: await work(tx), operations };
     });
     if (attempt.kind === 'written') {
+      // Invalidate any in-flight same-request auth reuse at the DB commit boundary, before
+      // foreground authority delivery can stall on remote I/O.
+      bumpBrowserSessionReadEpoch();
       await pushCommittedWebAuthority(attempt.operations);
       return attempt.value;
     }
@@ -177,34 +197,91 @@ export function primaryEmailAuthorityEvent(email: string, actor: string): UserAu
   };
 }
 
+export type MembershipRemoval = {
+  subject: string;
+  organizationId: string;
+  change: 'removed' | 'demoted';
+  actor: string;
+};
+
+/**
+ * The `membership-removed` event for a membership change, naming the organization's owners and
+ * admins UTS notifies: direct, unblocked, human members other than the subject, of a live
+ * organization. Read in the writer's transaction; the subject is never a recipient, so the read
+ * names the same accounts before and after the subject's own membership write.
+ */
+export async function membershipRemovedEvent(
+  tx: DrizzleTransaction,
+  { subject, organizationId, change, actor }: MembershipRemoval
+): Promise<UserAuthorityEvent> {
+  const recipients = await tx
+    .select({ id: organization_memberships.kilo_user_id })
+    .from(organization_memberships)
+    .innerJoin(kilocode_users, eq(kilocode_users.id, organization_memberships.kilo_user_id))
+    .innerJoin(organizations, eq(organizations.id, organization_memberships.organization_id))
+    .where(
+      and(
+        eq(organization_memberships.organization_id, organizationId),
+        inArray(organization_memberships.role, ['owner', 'admin']),
+        isNull(kilocode_users.blocked_at),
+        isNull(kilocode_users.blocked_reason),
+        eq(kilocode_users.is_bot, false),
+        ne(kilocode_users.id, subject),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .orderBy(asc(organization_memberships.kilo_user_id))
+    .limit(UTS_MEMBERSHIP_NOTIFY_MAX);
+  return {
+    kind: 'membership-removed',
+    body: webAuthorityPayloads['membership-removed'].parse({
+      actor,
+      org_id: organizationId,
+      change,
+      notify: recipients.map(row => row.id),
+    }),
+  };
+}
+
+/** Enqueues the subject's `membership-removed` event after its membership write committed in `tx`. */
+export async function enqueueMembershipRemoved(
+  tx: DrizzleTransaction,
+  removal: MembershipRemoval
+): Promise<void> {
+  if (!webAuthorityEnabled()) return;
+  await enqueueUserAuthority(tx, removal.subject, await membershipRemovedEvent(tx, removal));
+}
+
 export async function enqueueUserAuthority(
   tx: DrizzleTransaction,
   subject: string,
   ...events: (UserAuthorityEvent | undefined)[]
 ): Promise<void> {
-  if (!webAuthorityEnabled()) return;
-  await enqueue(
-    tx,
-    events.flatMap(event => (event ? [{ subject, ...event }] : []))
-  );
+  const input = events.flatMap(event => (event ? [{ subject, ...event }] : []));
+  // A read-proxy token outlives the UTS feed window, so its revocation never waits for the switch.
+  if (webAuthorityEnabled()) await enqueue(tx, input);
+  else await revokeInternalReadProxyOnAuthorityEvents(tx, input);
 }
 
 export async function enqueueUserAuthorities(
   tx: DrizzleTransaction,
   events: readonly UserAuthorityInput[]
 ): Promise<void> {
-  if (!webAuthorityEnabled()) return;
-  await enqueue(tx, events);
+  if (webAuthorityEnabled()) await enqueue(tx, events);
+  else await revokeInternalReadProxyOnAuthorityEvents(tx, events);
 }
 
 export async function advanceUserAuthorityVersion(
   tx: DrizzleTransaction,
   subject: string,
-  { invalidates = false }: { invalidates?: boolean } = {}
+  {
+    invalidates = false,
+    precomputedSubjectKey,
+  }: { invalidates?: boolean; precomputedSubjectKey?: UtsImportSubject } = {}
 ) {
   if (!webAuthorityEnabled()) return;
   const legacy = legacyWebAuthorityEnabled();
-  if (legacy) requireWebAuthorityWriter(tx);
+  if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const updated = await tx.execute<{
     subject: string;
@@ -239,9 +316,79 @@ export async function advanceUserAuthorityVersion(
   if (copy)
     await markUtsAccountCopy(
       tx,
-      updated.rows.filter(row => row.copy_subject)
+      updated.rows.filter(row => row.copy_subject),
+      precomputedSubjectKey === undefined ? undefined : [precomputedSubjectKey]
     );
 }
+/**
+ * The canonical organization id the version row is keyed by: Postgres accepts the hyphenated,
+ * hyphenless, and braced spellings of a UUID in any case, so every spelling must normalize to
+ * the lowercase hyphenated form Postgres stores. A caller holding any other spelling must
+ * advance or read that same row, never a second case-variant row a canonical read cannot fence.
+ */
+export function canonicalOrganizationUuid(organizationId: string): string {
+  const trimmed = organizationId.trim();
+  const unbraced =
+    trimmed.startsWith('{') && trimmed.endsWith('}') ? trimmed.slice(1, -1).trim() : trimmed;
+  const lower = unbraced.toLowerCase();
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(lower)) return lower;
+  if (/^[0-9a-f]{32}$/.test(lower)) {
+    return `${lower.slice(0, 8)}-${lower.slice(8, 12)}-${lower.slice(12, 16)}-${lower.slice(16, 20)}-${lower.slice(20)}`;
+  }
+  throw new Error('advanceOrganizationAuthorityVersion requires a canonical organization UUID');
+}
+
+/**
+ * Advances one organization's authority version in the writer's transaction, under the same
+ * monotonic rule as the user stream: `greatest(now_ms, previous + 1)`. Every write that can move
+ * an organization's SSO policy answer (its claimed domains, its WorkOS binding, or its parent)
+ * calls this in the same transaction, so a versioned live read can fence the policy snapshot it
+ * returns. The organization stream enqueues nothing and marks no account copy, so the advance is
+ * unconditional: the row must exist before any consumer starts enforcing on it.
+ */
+export async function advanceOrganizationAuthorityVersion(
+  tx: DrizzleTransaction,
+  organizationId: string
+): Promise<number> {
+  const subject = canonicalOrganizationUuid(organizationId);
+  const updated = await tx.execute<{ source_version: number }>(sql`
+    INSERT INTO ${uts_web_authority_versions} AS v (stream, subject, source_version)
+    VALUES ('organization', ${subject},
+      floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint)
+    ON CONFLICT (stream, subject) DO UPDATE
+      SET source_version = greatest(v.source_version + 1, excluded.source_version)
+    RETURNING source_version::float8 AS source_version
+  `);
+  return updated.rows[0].source_version;
+}
+
+/**
+ * One subject's stored authority version on one stream, read in the caller's transaction: `0`
+ * when the subject has no row. Unlike {@link readUserAuthorityVersions} this read is not gated
+ * on the authority feed, because a versioned live answer must report the row its own snapshot
+ * holds whether or not the outbox drain is enabled.
+ */
+export async function readAuthoritySourceVersion(
+  tx: DrizzleTransaction,
+  stream: 'user' | 'organization',
+  subject: string
+): Promise<number> {
+  // Organization rows are keyed by the canonical lowercase hyphenated id, the
+  // form Postgres stores. An uppercase, padded, braced, or hyphenless organization
+  // id must read that same row, never miss it and report 0.
+  const canonicalSubject = stream === 'organization' ? canonicalOrganizationUuid(subject) : subject;
+  const [row] = await tx
+    .select({ source_version: uts_web_authority_versions.source_version })
+    .from(uts_web_authority_versions)
+    .where(
+      and(
+        eq(uts_web_authority_versions.stream, stream),
+        eq(uts_web_authority_versions.subject, canonicalSubject)
+      )
+    );
+  return row?.source_version ?? 0;
+}
+
 /**
  * Whether the subject's authority row is enrolled in an operator-held mutation. Such a row belongs
  * to its prepared hold, so an ordinary authority mutation must not advance or enqueue for it.
@@ -266,7 +413,10 @@ export async function captureDeletedUserAuthority(
   actor: string
 ) {
   const event = { kind: 'revoke', subject, body: { actor, reason: 'account_deleted' } } as const;
-  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') return;
+  if (!webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_SCRUB !== 'on') {
+    await revokeInternalReadProxyOnAuthorityEvents(tx, [event]);
+    return;
+  }
   await enqueue(tx, [event]);
 }
 
@@ -280,44 +430,59 @@ const readProxyRevokedInTx = new WeakMap<object, Set<string>>();
 export async function revokeInternalReadProxyForSubjects(
   tx: DrizzleTransaction,
   subjects: readonly string[],
-  reason: 'account_blocked' | 'account_deleted' | 'permission_revoked'
-): Promise<void> {
-  if (subjects.length === 0) return;
+  reason: 'account_blocked' | 'account_deleted' | 'permission_revoked' | 'admin_demoted',
+  options?: { unconditional?: boolean }
+): Promise<Array<{ userId: string; generation: number; operationId: string }>> {
+  if (subjects.length === 0) return [];
   const existing = readProxyRevokedInTx.get(tx);
-  const pending = existing ? subjects.filter(s => !existing.has(s)) : [...subjects];
-  if (pending.length === 0) return;
+  const pending =
+    options?.unconditional || !existing ? [...subjects] : subjects.filter(s => !existing.has(s));
+  if (pending.length === 0) return [];
   const bumped = await tx
     .update(kilocode_users)
     .set({
       internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
     })
     .where(
-      and(
-        inArray(kilocode_users.id, pending),
-        or(
-          eq(kilocode_users.can_use_internal_read_proxy, true),
-          gt(kilocode_users.internal_read_proxy_generation, 1)
-        )
-      )
+      options?.unconditional
+        ? inArray(kilocode_users.id, pending)
+        : and(
+            inArray(kilocode_users.id, pending),
+            or(
+              eq(kilocode_users.can_use_internal_read_proxy, true),
+              gt(kilocode_users.internal_read_proxy_generation, 1)
+            )
+          )
     )
     .returning({
       id: kilocode_users.id,
       generation: kilocode_users.internal_read_proxy_generation,
     });
+  const result =
+    bumped.length > 0
+      ? await tx
+          .insert(internal_read_proxy_revocations)
+          .values(
+            bumped.map(row => ({
+              user_id: row.id,
+              target_generation: row.generation,
+              reason,
+            }))
+          )
+          .returning({
+            userId: internal_read_proxy_revocations.user_id,
+            generation: internal_read_proxy_revocations.target_generation,
+            operationId: internal_read_proxy_revocations.id,
+          })
+      : [];
   if (bumped.length > 0) {
-    await tx.insert(internal_read_proxy_revocations).values(
-      bumped.map(row => ({
-        user_id: row.id,
-        target_generation: row.generation,
-        reason,
-      }))
-    );
+    const seen = existing ?? new Set<string>();
+    if (!existing) readProxyRevokedInTx.set(tx, seen);
+    for (const row of bumped) {
+      seen.add(row.id);
+    }
   }
-  const seen = existing ?? new Set<string>();
-  if (!existing) readProxyRevokedInTx.set(tx, seen);
-  for (const subject of pending) {
-    seen.add(subject);
-  }
+  return result;
 }
 
 /**
@@ -339,7 +504,16 @@ export async function revokeInternalReadProxyOnAuthorityEvents(
     'account_blocked' | 'account_deleted' | 'permission_revoked'
   >();
   for (const ev of events) {
-    if (ev.kind !== 'revoke' && ev.kind !== 'credential-removal' && ev.kind !== 'email') continue;
+    // A staff API-credential reset is a permission revocation for read-proxy
+    // purposes in both branches: the generation advances with the event, not
+    // only when the legacy pepper path runs.
+    if (
+      ev.kind !== 'revoke' &&
+      ev.kind !== 'credential-removal' &&
+      ev.kind !== 'email' &&
+      ev.kind !== 'revoke-api-credentials'
+    )
+      continue;
     const reason =
       ev.kind === 'revoke' && ev.body.reason === 'account_deleted'
         ? 'account_deleted'
@@ -366,7 +540,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
   await revokeInternalReadProxyOnAuthorityEvents(tx, input);
   const events = input;
   const legacy = legacyWebAuthorityEnabled();
-  if (legacy) requireWebAuthorityWriter(tx);
+  if (fencedWebAuthorityWriters()) requireWebAuthorityWriter(tx);
   const copy = webAccountCopyEnabled();
   const rows = events.map(event => ({
     ...event,
@@ -382,6 +556,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     source_version: number;
     deleted: boolean;
     copy_subject: boolean;
+    direct_bot_op: boolean;
   }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
@@ -391,18 +566,28 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) WITH ORDINALITY AS data(e, ordinal)
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
-        bool_or(invalidates) AS invalidates FROM input GROUP BY subject
+        bool_or(invalidates) AS invalidates,
+        bool_and(kind = 'revoke') AS direct_bot_allowed,
+        -- A batch that unblocks reserves one further version for the mirror snapshot the copy
+        -- mark below queues: the snapshot carries versions.source_version, so the explicit
+        -- unblock subject operation always lands strictly before the blocked-to-active
+        -- snapshot it authorizes (unblock.source_version < snapshot.source_version).
+        count(*) + CASE WHEN bool_or(kind = 'unblock') THEN 1 ELSE 0 END AS span
+      FROM input GROUP BY subject
     ), mailbox AS (
       SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
       WHERE mailbox_unconfirmed IS NOT NULL ORDER BY subject, ordinal DESC
     ), seed AS (
-      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.size + greatest(
+      SELECT batch.*, mailbox.mailbox_unconfirmed, batch.span + greatest(
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
-      ) AS source_version, (${copySubject}) AS copy_subject FROM batch
+      ) AS source_version, (${copySubject}) AS copy_subject,
+        (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed) AS direct_bot_op
+      FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
       WHERE ${legacy || !copy} OR (${copySubject})
+        OR (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed)
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)
@@ -412,11 +597,11 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM seed
       ORDER BY seed.subject
       ON CONFLICT (stream, subject) DO UPDATE SET
-        source_version = greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
+        source_version = greatest(v.source_version + (SELECT span FROM seed WHERE seed.subject = excluded.subject), excluded.source_version),
         deleted = excluded.deleted,
         mailbox_unconfirmed = coalesce((SELECT s.mailbox_unconfirmed FROM seed s WHERE s.subject = excluded.subject), v.mailbox_unconfirmed),
         last_invalidating_version = CASE WHEN excluded.last_invalidating_version IS NOT NULL
-          THEN greatest(v.source_version + (SELECT size FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
+          THEN greatest(v.source_version + (SELECT span FROM seed WHERE seed.subject = excluded.subject), excluded.source_version)
           ELSE v.last_invalidating_version END
       WHERE NOT v.deleted AND NOT v.hold_required
       RETURNING subject, source_version, deleted
@@ -425,21 +610,24 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     ), operations AS (
       INSERT INTO ${uts_web_authority_outbox} (operation_id, stream, subject, source_version, kind, body)
       SELECT gen_random_uuid(), 'user', ordered.subject,
-        CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.size + ordered.item END,
+        CASE WHEN ordered.terminal THEN versions.source_version ELSE versions.source_version - batch.span + ordered.item END,
         ordered.kind, ordered.body
       FROM ordered JOIN versions USING (subject) JOIN batch USING (subject)
       WHERE NOT batch.terminal OR ordered.terminal
       RETURNING operation_id, subject, kind, body
     )
     SELECT operations.operation_id, operations.kind, versions.subject,
-      versions.source_version::float8 AS source_version, versions.deleted, seed.copy_subject
+      versions.source_version::float8 AS source_version, versions.deleted,
+      seed.copy_subject, seed.direct_bot_op
     FROM operations JOIN versions USING (subject) JOIN seed USING (subject)
   `);
   if (copy) {
     const copied = written.rows.filter(row => row.copy_subject);
     await markUtsAccountCopy(tx, [...new Map(copied.map(row => [row.subject, row])).values()]);
     const operations = committedEffects.get(tx);
-    for (const row of copied) operations?.push(row.operation_id);
+    for (const row of written.rows) {
+      if (row.copy_subject || row.direct_bot_op) operations?.push(row.operation_id);
+    }
   }
   const [held] = await tx
     .select({ subject: uts_web_authority_versions.subject })

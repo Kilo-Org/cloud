@@ -35,6 +35,7 @@ import {
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
@@ -384,18 +385,18 @@ async function persistAcceptedProof(
               receiptOrder: observed.receiptOrder,
               sourceEnvironment: observed.sourceEnvironment,
             };
-        const legacyGoogleMailbox =
-          !row.proof &&
-          method.provider === 'google' &&
-          googleEmailIsAuthoritative(
-            mailbox,
-            Boolean(
-              row.hostedDomain &&
-              row.hostedDomain !== hosted_domain_specials.non_workspace_google_account
-            )
-          );
-        const previousMailbox = legacyGoogleMailbox
-          ? mailbox
+        // A proofless legacy row carries the same verified-mailbox credit the
+        // export grants it (`verifiedProviderEmail`): Google-authoritative
+        // addresses and the providers whose writers always verified the
+        // stored address (Anaconda, email). Reconstructing only Google here
+        // missed Anaconda withdrawals, which then skipped the correction,
+        // invalidating-version advance, and read-proxy revocation below.
+        const previousMailbox = !row.proof
+          ? verifiedProviderEmail({
+              provider: method.provider,
+              email: row.email,
+              hosted_domain: row.hostedDomain,
+            })
           : effectiveMethodMailbox(previous, mailbox);
         const currentMailbox = effectiveMethodMailbox(current, mailbox);
         if (

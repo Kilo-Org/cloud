@@ -37,7 +37,11 @@ import {
   fetchGitLabRepositoriesForOrganization,
   validateGitLabRepoAccessForOrganization,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
-import { captureException } from '@sentry/nextjs';
+import {
+  GitLabRepositoriesFetchError,
+  isRetryableGitLabRepositoriesFailure,
+  sanitizeGitLabErrorName,
+} from '@/lib/cloud-agent/gitlab-repositories-failure';
 import { orderRepositoriesByUsage } from '@/lib/cloud-agent/order-repositories';
 import {
   listProviderRepositoryBranches,
@@ -164,7 +168,13 @@ import {
   WORKER_CALL_REPLAY_DEADLINE_MS,
   type WorkerCallBudget,
 } from '@/lib/cloud-agent-next/worker-call-scope';
-import { sessionReadNotRegisteredError, sessionReadTrpcError } from '@/lib/session-trpc-errors';
+import { WORKER_SESSION_NOT_FOUND_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { observeArtifactPathRefusal } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
+import {
+  sessionItemNotFoundError,
+  sessionReadNotRegisteredError,
+  sessionReadTrpcError,
+} from '@/lib/session-trpc-errors';
 
 /**
  * Retryable copy for a cloud-agent read that did not settle inside the mobile
@@ -175,8 +185,13 @@ const SESSION_MESSAGES_UNAVAILABLE_MESSAGE =
   'Session messages are temporarily unavailable. Try again.';
 const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
   'Workspace artifacts are temporarily unavailable. Try again.';
-const SESSION_NOT_FOUND_MESSAGE = 'Session not found';
+const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
+const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
 const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
+const GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE =
+  'GitLab is temporarily unavailable or rate limiting requests. Try again in a moment.';
+const GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE =
+  "Could not verify access to that GitLab project. Check this organization's GitLab connection and try again.";
 
 function buildTerminalUrl(params: {
   cloudAgentSessionId: string;
@@ -382,6 +397,12 @@ const ListBitbucketRepositoriesInput = z.object({
   forceRefresh: z.boolean().optional().default(false),
 });
 
+/** Counts a path refusal from the raw request, then lets the input parse refuse it. */
+const artifactProcedure = organizationMemberProcedure.use(async ({ getRawInput, next }) => {
+  observeArtifactPathRefusal(await getRawInput());
+  return next();
+});
+
 /**
  * Cloud Agent Next Router (Organization Context)
  *
@@ -569,16 +590,27 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             gitlabProject
           );
         } catch (error) {
-          captureException(error, {
-            tags: {
-              component: 'cloud-agent-next-router',
-              op: 'organization-gitlab-project-resolution',
-            },
-          });
+          // One failure, one report: the procedure throws the classified cause
+          // and the tRPC Sentry middleware captures that answer. An inner
+          // capture here would file the same request twice. The helper already
+          // wrote the one structured line that names the failure class.
+          //
+          // Only the classified error travels as the linked exception; a raw
+          // error here could carry transport details such as a self-managed
+          // instance hostname or certificate name into the Sentry report. An
+          // unclassified error keeps a name-only cause.
+          const classified = error instanceof GitLabRepositoriesFetchError;
+          const retryable = classified && isRetryableGitLabRepositoriesFailure(error.failure);
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
-            message:
-              "Could not verify access to that GitLab project. Check this organization's GitLab connection and try again.",
+            message: retryable
+              ? GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE
+              : GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE,
+            cause: classified
+              ? error
+              : new Error(
+                  `GitLab project validation failed with ${sanitizeGitLabErrorName(error)}`
+                ),
           });
         }
         if (!projectAvailable) {
@@ -712,7 +744,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         browser: {
           scopedUtsBrowserSession: ctx.scopedUtsBrowserSession,
           webSessionId: ctx.webSessionId,
-          webSessionPepper: ctx.webSessionPepper,
+          utsBrowserSession: ctx.utsBrowserSession,
         },
       })
     ),
@@ -1106,7 +1138,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
       }
     }),
 
-  getWorkspaceArtifactDownloadUrl: organizationMemberProcedure
+  getWorkspaceArtifactDownloadUrl: artifactProcedure
     .input(WorkspaceArtifactDownloadInput)
     .output(getWorkspaceArtifactDownloadUrlOutputSchema)
     .query(async ({ ctx, input }) => {
@@ -1121,14 +1153,38 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         input.organizationId
       );
       const client = createCloudAgentNextClient(authToken);
-      return await client.getWorkspaceArtifactDownloadUrl(
-        input.cloudAgentSessionId,
-        input.relativePath,
-        ctx.cloudAgentAuthority ? input.organizationId : undefined
-      );
+      const readStartedAt = performance.now();
+      try {
+        return await client.getWorkspaceArtifactDownloadUrl(
+          input.cloudAgentSessionId,
+          input.relativePath,
+          ctx.cloudAgentAuthority ? input.organizationId : undefined
+        );
+      } catch (error) {
+        const record = { path: ctx.trpcPath, startedAt: readStartedAt };
+        // A NOT_FOUND here is the Worker's session-absence answer for a session
+        // that is still registering, or a permanent refusal such as a missing
+        // artifact or a retired workspace. Only the session state is retryable;
+        // the others keep the Worker's own message with a 404.
+        throw (
+          sessionReadNotRegisteredError(error, WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE, record, {
+            workerMessage: WORKER_SESSION_NOT_FOUND_MESSAGE,
+          }) ??
+          sessionItemNotFoundError(error) ??
+          sessionReadTrpcError(
+            error,
+            {
+              notFound: WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE,
+              unavailable: WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE,
+            },
+            record
+          ) ??
+          error
+        );
+      }
     }),
 
-  deleteWorkspaceArtifact: organizationMemberProcedure
+  deleteWorkspaceArtifact: artifactProcedure
     .input(WorkspaceArtifactDeleteInput)
     .output(deleteWorkspaceArtifactOutputSchema)
     .mutation(async ({ ctx, input }) => {
@@ -2039,6 +2095,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               scopedUtsBrowserSession: true,
               webSessionId: ctx.webSessionId,
               webSessionPepper: ctx.webSessionPepper,
+              utsBrowserSession: ctx.utsBrowserSession,
             }
           : undefined;
       const result = await fetchBitbucketRepositoriesForOrganization(

@@ -120,9 +120,12 @@ export async function lockCredentialMailbox(tx: UtsDb, email: string) {
  * every tie rather than deciding the stricter policy does not apply.
  */
 export type RequiredSso =
-  | { kind: 'required'; orgId: string | null }
+  | { kind: 'required'; orgId: string | null; workosOrganizationId: string | null }
   | { kind: 'not_required' }
   | { kind: 'unavailable' };
+
+/** A requirement the caller resolved before its transaction: a failed read never gets this far. */
+export type SsoRequirement = Exclude<RequiredSso, { kind: 'unavailable' }>;
 
 /**
  * The organization whose policy requires SSO for `email`'s domain, asked live before a
@@ -137,23 +140,31 @@ export async function requiredSsoOrganization(
   if (sso === null) return { kind: 'unavailable' };
   const authority = await ssoAuthorityForDomain(sso, mailboxDomain(email));
   if (authority.kind === 'unavailable') return { kind: 'unavailable' };
-  if (authority.kind === 'misconfigured') return { kind: 'required', orgId: null };
+  if (authority.kind === 'misconfigured')
+    return { kind: 'required', orgId: null, workosOrganizationId: null };
   if (authority.kind !== 'ok' || authority.enforcement !== 'required')
     return { kind: 'not_required' };
-  return { kind: 'required', orgId: authority.appOrganizationId };
+  return {
+    kind: 'required',
+    orgId: authority.appOrganizationId,
+    workosOrganizationId: authority.workosOrganizationId,
+  };
 }
 
 /**
  * Whether the account keeps a usable way back in, from the account's own rows and the live
- * answers the caller resolved before its transaction.
+ * answers the caller resolved before its transaction. Under a required policy only a WorkOS
+ * method of the requiring organization proves SSO: another organization's connection covering its
+ * own domain is no way back into this one.
  */
 export async function remainingMethods(
   tx: UtsDb,
   subject: string,
   email: string,
-  ssoRequired: boolean,
+  required: SsoRequirement,
   unmirrored: UnmirroredWorkos = new Map()
 ) {
+  const ssoRequired = required.kind === 'required';
   const passkey = tx
     .select({ id: passkeyCredentials.id })
     .from(passkeyCredentials)
@@ -192,7 +203,12 @@ export async function remainingMethods(
     const domain = mailboxDomain(candidate.verifiedEmail ?? email);
     const authority = unmirrored.get(candidate.connectionId);
     if (authority === undefined || authority.kind === 'retry') sawRetry = true;
-    else if (authority.kind === 'ok' && domain !== '' && authority.verifiedDomains.has(domain))
+    else if (
+      authority.kind === 'ok' &&
+      domain !== '' &&
+      authority.verifiedDomains.has(domain) &&
+      (required.kind !== 'required' || authority.appOrganizationId === required.orgId)
+    )
       sso = true;
   }
   if (sso) return { ...found, ssoRequired, sso: true, ssoUnknown: false, usable: true };
@@ -212,7 +228,14 @@ export async function containCredentialRecovery(
   environment: string,
   feedMode: FeedMode = 'credential'
 ) {
-  await revokeEverything(tx, subject, reason, 70, { environment, auditPats: true }, feedMode);
+  await revokeEverything(
+    tx,
+    subject,
+    reason,
+    70,
+    { environment, auditPats: true, consumeEmailCodes: false },
+    feedMode
+  );
   await tx
     .update(accounts)
     .set({

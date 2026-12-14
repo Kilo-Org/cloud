@@ -2,18 +2,19 @@ import { randomUUID } from 'node:crypto';
 import {
   STS_SECRET_CRUD_APPROVE_SCOPE,
   isPersonalRuntimeControlScope,
+  type UtsDecisionBinding,
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, eq, exists, gt, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
-import { acceptClientAssertion, byteaParameter, webSessionState } from '../bff/session-queries';
+import { byteaParameter, webSessionStateWithAssertion } from '../bff/session-queries';
 import type { MintInput, MintResult } from '../bff/store';
 import type { UtsDb } from '../db/client';
-import { browserSessions, secretCrudConfirmations } from '../db/schema';
+import { browserSessions, secretCrudConfirmations, webauthnChallenges } from '../db/schema';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  browserSessionSatisfiesInheritedOrgSso,
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityIsMember,
@@ -30,7 +31,8 @@ const deadline = sql<string>`least(${session.idleExpiresAt}, ${session.expiresAt
 export async function mintBrowserToken(
   tx: UtsDb,
   input: MintInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<MintResult> {
   const { environment, scope, orgId, assertion, inheritedMembership } = input;
   // One snapshot classifies the session before the assertion is spent: an ended, expired or
@@ -39,17 +41,30 @@ export async function mintBrowserToken(
   // same statement carries the transaction `now()` and the freshness flags, so neither the mint
   // time nor a touch/step-up decision needs a second clock read.
   const hash = byteaParameter(input.handleHash);
-  const state = await webSessionState(tx, hash);
+  const { state, proofAccepted, connectionLive } = await webSessionStateWithAssertion(
+    tx,
+    hash,
+    assertion,
+    sessionSso
+  );
   if (state?.sessionLive && !state.accountActive && state.accountHeld) {
     return { outcome: 'temporarily_unavailable' };
   }
   if (state === undefined || !state.sessionLive || !state.accountActive) {
     return { outcome: 'invalid_session' };
   }
+  // A dead original connection is an invalid session, except that an organization-bound mint
+  // first classifies against the organization's live authority below: a proof that names
+  // another organization's authority is `org_denied` there, not a dead session. The check
+  // still refuses after that block when the organization admits the proof but the connection
+  // itself is gone.
+  if (!connectionLive && orgId === null) {
+    return { outcome: 'invalid_session' };
+  }
   const live = state.session;
   if (!live.handleAmr || !live.handleAuthTime) return { outcome: 'invalid_session' };
   const mintTime = new Date(state.at);
-  if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt))) {
+  if (!proofAccepted) {
     return { outcome: 'assertion_replay' };
   }
   // A staff-only scope is minted only for an account on the staff list; the passkey step-up below
@@ -84,28 +99,57 @@ export async function mintBrowserToken(
     if (!locked) return { outcome: 'invalid_session' };
     touch = locked.stale;
     sessionDeadline = new Date(locked.deadline);
+  } else {
+    // Even without a touch, lock the exact handle being minted from: a concurrent
+    // exchange rotating `handle_hash` on this session must not let a mint from the
+    // superseded handle complete.
+    const [current] = await tx
+      .select({ id: session.id })
+      .from(session)
+      .where(
+        and(eq(session.id, live.id), eq(session.handleHash, hash), eq(session.status, 'active'))
+      )
+      .for('share');
+    if (!current) return { outcome: 'invalid_session' };
   }
   let orgRole: UtsOrgRole | null = null;
-  if (inheritedMembership !== undefined) {
-    const { role } = inheritedMembership;
-    if (orgId === null || (role !== 'admin' && role !== 'owner')) return { outcome: 'org_denied' };
-    if (!browserSessionSatisfiesInheritedOrgSso(authority, live)) return { outcome: 'org_denied' };
-    orgRole = role;
-  } else if (orgId !== null) {
-    await lockSelectedOrgAuthority(tx, live.accountId, orgId);
+  if (inheritedMembership !== undefined && orgId === null) return { outcome: 'org_denied' };
+  if (orgId !== null) {
+    // Web's live answer already carries inherited memberships, so an asserted inherited role
+    // proves nothing on its own: the live membership, its SSO proof and its role decide.
+    authorityForBoundRow(orgId, authority);
+    await lockSelectedOrgAuthority(tx, live.accountId);
     if (!orgAuthorityIsMember(authority) || !browserSessionSatisfiesOrgSso(authority, live))
       return { outcome: 'org_denied' };
     orgRole = orgAuthorityRole(authority);
+    if (inheritedMembership !== undefined && orgRole !== 'admin' && orgRole !== 'owner')
+      return { outcome: 'org_denied' };
   }
+  if (!connectionLive) return { outcome: 'invalid_session' };
   const scopes = [scope];
   if (!roleAllowsScopes(scopes, orgRole)) return { outcome: 'org_denied' };
-  let decisionBinding:
-    | { action: 'secret_crud_approve' | 'secret_crud_reject'; request_id: string; nonce: string }
-    | undefined;
+  let decisionBinding: UtsDecisionBinding | undefined;
+  /** The token's proof: the session handle's, or for an approval its confirmation's own. */
+  let authTime = live.handleAuthTime;
+  let amr = live.handleAmr;
   if (scope === STS_SECRET_CRUD_APPROVE_SCOPE) {
     // The binding comes exclusively from the consumed UTS-origin confirmation record:
-    // the caller presents only the single-use code, never the binding fields.
+    // the caller presents only the single-use code, never the binding fields. The confirmation's
+    // passkey proof is its own spent step-up challenge, which never moved the session handle, so
+    // the token's `auth_time` is that challenge's verification and its `amr` names the passkey.
     if (input.confirmationCodeHash === undefined) return { outcome: 'step_up_required' };
+    const verified = tx
+      .select({ at: sql<string>`${webauthnChallenges.consumedAt}::text` })
+      .from(webauthnChallenges)
+      .where(
+        and(
+          eq(webauthnChallenges.challengeHash, secretCrudConfirmations.challengeHash),
+          eq(webauthnChallenges.ceremony, 'step_up'),
+          eq(webauthnChallenges.status, 'consumed'),
+          eq(webauthnChallenges.accountId, live.accountId),
+          eq(webauthnChallenges.browserSessionId, live.id)
+        )
+      );
     const [confirmation] = await tx
       .update(secretCrudConfirmations)
       .set({ status: 'redeemed', consumedAt: sql`now()` })
@@ -118,13 +162,15 @@ export async function mintBrowserToken(
           eq(secretCrudConfirmations.accountId, live.accountId),
           eq(secretCrudConfirmations.browserSessionId, live.id),
           eq(secretCrudConfirmations.status, 'confirmed'),
-          gt(secretCrudConfirmations.expiresAt, sql`now()`)
+          gt(secretCrudConfirmations.expiresAt, sql`now()`),
+          exists(verified)
         )
       )
       .returning({
         action: secretCrudConfirmations.action,
         requestId: secretCrudConfirmations.requestId,
         nonce: secretCrudConfirmations.nonce,
+        verifiedAt: sql<string>`(${verified})`,
       });
     if (!confirmation) return { outcome: 'step_up_required' };
     decisionBinding = {
@@ -132,7 +178,11 @@ export async function mintBrowserToken(
       request_id: confirmation.requestId,
       nonce: confirmation.nonce,
     };
-  } else if (input.stepUp && !fresh_passkey) {
+    authTime = confirmation.verifiedAt;
+    amr = amr.includes('passkey') ? amr : [...amr, 'passkey'];
+  } else if (input.stepUp && !(fresh_passkey && live.handleStepUpPurpose === 'staff')) {
+    // Only the staff step-up ceremony's own proof opens a step-up-gated staff scope: a generic
+    // step-up (device or consent page) or a secret-CRUD confirmation never does.
     return { outcome: 'step_up_required' };
   }
   if (touch) {
@@ -192,8 +242,8 @@ export async function mintBrowserToken(
     ssoOrganizationId: live.ssoOrganizationId,
     orgId,
     orgRole,
-    authTime: new Date(live.handleAuthTime),
-    amr: live.handleAmr,
+    authTime: new Date(authTime),
+    amr,
     tokenIds: [tokenId],
     scopes,
     ...(decisionBinding === undefined ? {} : { decisionBinding }),

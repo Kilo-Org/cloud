@@ -14,7 +14,7 @@ import {
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
-  UtsAccessTokenClaimsSchema,
+  UtsClientAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
 import { fetch } from 'expo/fetch';
 import { z } from 'zod';
@@ -213,7 +213,7 @@ function accessTokenClaims(token: string) {
   }
   const base64 = middle.replaceAll('-', '+').replaceAll('_', '/');
   const body: unknown = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
-  return UtsAccessTokenClaimsSchema.parse(body);
+  return UtsClientAccessTokenClaimsSchema.parse(body);
 }
 
 export function readScopedTokens(response: TokenResponse, expectedScopes: readonly string[]) {

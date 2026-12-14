@@ -44,6 +44,15 @@ jest.doMock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ),
   readBrowserAuthority: (cookieHeader: string | null, secure: boolean) =>
     mockReadBrowserAuthority(cookieHeader, secure),
+  readBrowserAuthorityWithUser: async (cookieHeader: string | null, secure: boolean) => {
+    const result = await mockReadBrowserAuthority(cookieHeader, secure);
+    if (result.kind !== 'current') return result;
+    const user =
+      result.authority.family === 'nextauth' || result.authority.user_id === null
+        ? null
+        : ((await mockFindUserById(result.authority.user_id, db)) ?? null);
+    return { ...result, user };
+  },
 }));
 
 // A static `import './server'` would evaluate the subject before these doMock factories are
@@ -122,6 +131,28 @@ test('an unknown binding fails closed and gives an unavailable status without le
     retryAfterSeconds: null,
   });
   expect(mockGetServerSession).not.toHaveBeenCalled();
+});
+
+test('stale authority cookies are signed out, not a retry', async () => {
+  mockHeaders.mockResolvedValue(
+    new Headers({
+      cookie: 'kilo-web-authority-00000000-0000-4000-8000-000000000001=fixture; ' + bindingOnly,
+    })
+  );
+  mockReadBrowserAuthority.mockResolvedValue({ kind: 'stale' });
+  expect(await server.getUserFromSession()).toBeNull();
+  expect(await server.getBrowserSessionState()).toEqual({ status: 'signed_out' });
+  expect(mockGetServerSession).not.toHaveBeenCalled();
+});
+
+test('an untagged stale binding falls back to the legacy read', async () => {
+  // Only the binding and the older NextAuth cookie: no scoped generation claims the browser, so
+  // the stale read must not refuse it before the unscoped session is read.
+  mockHeaders.mockResolvedValue(new Headers({ cookie: bindingOnly }));
+  mockReadBrowserAuthority.mockResolvedValue({ kind: 'stale' });
+  mockGetServerSession.mockResolvedValue({ kiloUserId: 'legacy-fixture' });
+  expect(await server.getUserFromSession()).toEqual({ id: 'legacy-fixture' });
+  expect(mockGetServerSession).toHaveBeenCalled();
 });
 
 test('a never-established untagged browser keeps the switch-off legacy read', async () => {

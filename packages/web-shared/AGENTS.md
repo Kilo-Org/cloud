@@ -88,7 +88,11 @@ work, work after the upstream request starts, and exceptional paths may use it.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
-  reads are local, but treat writes like database writes.
+  reads are local, but treat writes like database writes. The shared client uses
+  Read Your Writes, so after one of its writes a read waits for replication; reads
+  that tolerate staleness use `getReplicaReadRedisClient`. Per-session routing
+  memory (Auto Free stickiness, partner upstream errors) goes through
+  `ai-gateway/session-cache.ts`.
 - Where correctness needs the primary on a rare path (read-after-write, a row
   lock, or an optimistic write such as lazy credit expiry), comment why.
 - `readDb` falls back to the primary when `POSTGRES_REPLICA_US_URL` is unset, so
@@ -112,8 +116,8 @@ truth for which function regions actually run those deployments.
 ## Advanced gateway policies
 
 `disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
-apply only to enterprise organizations in the `gateway_settings` feature, and only to
-Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
+apply only to Kilo-paid routes for enterprise organizations. A region pins Kilo's
+Vercel route, refuses other routes, and implies
 OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
 
@@ -137,7 +141,8 @@ Deliberate limitations until users ask:
 loads. Off, a request that an enabled BYOK route (key, ChatGPT, Claude billing) was configured
 for but could not serve is refused; on, it continues on Kilo's route. Auto-model requests always
 may fall back. Routes the owner turned off do not count, and failover between the owner's own
-routes ignores the setting.
+routes ignores the setting. Only the owner turns a route off: a terminal ChatGPT failure marks
+the connection errored and leaves `is_enabled` alone, so the setting still governs it.
 
 ## Providers Kilo does not route to
 

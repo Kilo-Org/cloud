@@ -21,6 +21,7 @@ import {
 } from '@/app/device-auth/device-auth-url';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { callerAddressOrNull } from '@/lib/auth/caller-address';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { getPendingLinkBySecret } from '@/lib/auth/pending-link';
 import {
   auditAuthRoute,
@@ -42,7 +43,10 @@ const CreateCodesBodySchema = z.object({
 
 type ReadRequestBodyResult =
   | { ok: true; client: RequestingClient | null; pendingLinkToken?: string }
-  | { ok: false; code: DeviceAuthRefusalCode };
+  | { ok: false; code: DeviceAuthRefusalCode }
+  | { ok: false; tooLarge: true };
+
+const MAX_PAIRING_BODY_BYTES = 8 * 1024;
 
 /**
  * The pairing request a caller sent: the client it names, the pending link it
@@ -54,9 +58,23 @@ type ReadRequestBodyResult =
  * decides which refusal names it.
  */
 async function readPairingBody(request: Request): Promise<ReadRequestBodyResult> {
+  const contentLength = request.headers.get('content-length');
+  if (
+    contentLength !== null &&
+    /^\d+$/.test(contentLength) &&
+    Number(contentLength) > MAX_PAIRING_BODY_BYTES
+  ) {
+    return { ok: false, tooLarge: true };
+  }
   let rawBody: string;
   try {
-    rawBody = await request.text();
+    if (!request.body) {
+      rawBody = '';
+    } else {
+      const read = await readBoundedStream(request.body, MAX_PAIRING_BODY_BYTES);
+      if (!read.ok) return { ok: false, tooLarge: true };
+      rawBody = new TextDecoder().decode(read.bytes);
+    }
   } catch {
     return { ok: false, code: DEVICE_AUTH_REFUSAL_CODES.invalidRequestBody };
   }
@@ -117,6 +135,10 @@ async function createPairing(
 
   const pairingBody = await readPairingBody(request);
   if (!pairingBody.ok) {
+    if ('tooLarge' in pairingBody) {
+      attempt.failureReason = 'payload_too_large';
+      return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+    }
     return NextResponse.json(
       {
         error: pairingBody.code,

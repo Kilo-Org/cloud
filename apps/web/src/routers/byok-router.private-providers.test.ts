@@ -84,7 +84,6 @@ const DEFINITION: DefinitionOf<'standard'> = {
   name: 'Internal gateway',
   base_url: 'https://llm.example.com/v1',
   api_kinds: ['chat_completions'],
-  client_api: 'chat_completions',
   reasoning_format: 'reasoning-details',
   send_prompt_cache_key: false,
   send_max_completion_tokens: false,
@@ -119,7 +118,7 @@ const BEDROCK: DefinitionOf<'bedrock'> = {
       internal_id: 'global.anthropic.claude-sonnet-5',
       context_length: 200000,
       max_completion_tokens: 64000,
-      endpoint: 'runtime-anthropic',
+      endpoint: 'runtime-messages',
     },
     {
       id: 'glm',
@@ -395,9 +394,12 @@ describe('BYOK private providers', () => {
       ).rejects.toThrow('You do not have the required organizational role to access this feature');
     });
 
-    test('rejects a definition whose client API is not supported', async () => {
+    test('rejects a model API the provider does not support', async () => {
       await expect(
-        createPrivateProvider({ ...DEFINITION, client_api: 'responses' })
+        createPrivateProvider({
+          ...DEFINITION,
+          models: [{ ...DEFINITION.models[0], api_kinds: ['responses'] }],
+        })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
@@ -996,7 +998,6 @@ describe('BYOK private providers', () => {
           name: 'Anthropic',
           base_url: 'https://api.anthropic.com/v1',
           api_kinds: ['messages'],
-          client_api: 'messages',
           reasoning_format: 'reasoning-content',
           send_max_completion_tokens: false,
           models: [
@@ -1390,13 +1391,40 @@ describe('BYOK private providers', () => {
       expect(upstream.calls).toEqual([]);
     });
 
+    test('tests a model over its first API, including native Gemini', async () => {
+      const created = await createPrivateProvider({
+        ...DEFINITION,
+        base_url: 'https://llm.example.com/v1beta',
+        api_kinds: ['chat_completions', 'generate_content'],
+        models: [
+          {
+            ...DEFINITION.models[0],
+            internal_id: 'gemini-flash',
+            api_kinds: ['generate_content', 'chat_completions'],
+          },
+        ],
+      });
+      const upstream = mockUpstream(() => Response.json({ candidates: [] }));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+      await expect(
+        caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
+      ).resolves.toMatchObject({ outcome: 'ok' });
+      expect(upstream.calls[0].url).toBe(
+        'https://llm.example.com/v1beta/models/gemini-flash:generateContent'
+      );
+      expect(bodyOf(upstream.calls[0])).toMatchObject({
+        contents: [{ role: 'user', parts: [{ text: 'Say hi' }] }],
+      });
+      expect(bodyOf(upstream.calls[0])).not.toHaveProperty('model');
+    });
+
     test('sends a Messages request to a chosen model', async () => {
       const created = await createPrivateProvider({
         ...DEFINITION,
         name: 'Anthropic gateway',
         base_url: 'https://llm.example.com/models',
         api_kinds: ['messages'],
-        client_api: 'messages',
         models: [
           ...DEFINITION.models,
           {
@@ -1426,20 +1454,20 @@ describe('BYOK private providers', () => {
 
     test.each([
       [
-        'claude',
+        'raw-predict-messages',
         'global',
         'claude-sonnet-4-5@20250929',
         'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/publishers/anthropic/models/claude-sonnet-4-5@20250929:rawPredict',
       ],
       [
-        'mistral',
+        'raw-predict-chat',
         'us-central1',
         'mistral-medium-3',
         'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/publishers/mistralai/models/mistral-medium-3:rawPredict',
       ],
     ] as const)(
       'sends a Vertex AI %s model to its rawPredict URL',
-      async (family, location, internal_id, url) => {
+      async (endpoint, location, internal_id, url) => {
         const created = await createPrivateProvider(
           {
             type: 'vertex',
@@ -1453,7 +1481,7 @@ describe('BYOK private providers', () => {
                 internal_id,
                 context_length: 200000,
                 max_completion_tokens: 64000,
-                family,
+                endpoint,
               },
             ],
           },
@@ -1471,7 +1499,7 @@ describe('BYOK private providers', () => {
           'Bearer vertex-access-token'
         );
         const body = bodyOf(upstream.calls[0]);
-        if (family === 'claude') {
+        if (endpoint === 'raw-predict-messages') {
           expect(body).not.toHaveProperty('model');
           expect(body).toMatchObject({ anthropic_version: 'vertex-2023-10-16', max_tokens: 256 });
         } else {
@@ -1485,6 +1513,38 @@ describe('BYOK private providers', () => {
         }
       }
     );
+
+    test('does not request thoughts for a Vertex model without reasoning', async () => {
+      const created = await createPrivateProvider(
+        {
+          type: 'vertex',
+          credentials_type: 'service_account',
+          name: 'Vertex',
+          project: 'my-project',
+          location: 'global',
+          models: [
+            {
+              id: 'chat',
+              internal_id: 'gemini-2.5-flash-lite',
+              endpoint: 'openapi-chat-and-generate-content',
+              context_length: 1000,
+              max_completion_tokens: 500,
+            },
+          ],
+          extra_headers: { 'X-Deployment': 'engineering' },
+        },
+        SERVICE_ACCOUNT
+      );
+      const upstream = mockUpstream(() => Response.json({ choices: [] }));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+      await caller.byok.testApiKey({ organizationId: organization.id, id: created.id });
+      const body = bodyOf(upstream.calls[0]);
+      expect(body.model).toBe('google/gemini-2.5-flash-lite');
+      expect(body).not.toHaveProperty('google');
+      expect(body).not.toHaveProperty('reasoning_effort');
+      expect(headersOf(upstream.calls[0]).get('x-deployment')).toBe('engineering');
+    });
 
     test('applies the request URL, headers and body options as the gateway does', async () => {
       const created = await createPrivateProvider({
@@ -1500,7 +1560,7 @@ describe('BYOK private providers', () => {
             internal_id: 'gpt',
             context_length: 1000,
             max_completion_tokens: 100,
-            extra_headers: { 'x-title': 'Acme' },
+            extra_headers: { 'openai-organization': 'org-2' },
           },
         ],
       });
@@ -1525,7 +1585,7 @@ describe('BYOK private providers', () => {
       expect(bodyOf(upstream.calls[0])).toMatchObject({ temperature: 0.2 });
       expect(bodyOf(upstream.calls[0])).not.toHaveProperty('max_tokens');
       const second = headersOf(upstream.calls[1]);
-      expect(second.get('x-title')).toBe('Acme');
+      expect(second.get('openai-organization')).toBe('org-2');
       expect(second.get('openai-project')).toBeNull();
     });
 

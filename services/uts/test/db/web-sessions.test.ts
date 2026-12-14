@@ -21,6 +21,8 @@ import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { type TicketStore, identityStoreTickets } from '../../src/tickets/store';
 import { accessTokenClaims } from '../../src/token/mint';
+import { identityStoreWorkflowGrants } from '../../src/workflow-grants/store';
+import { workSources } from '../../src/workflow-grants/work-source-store';
 import {
   TestDatabase,
   insertAccount,
@@ -400,6 +402,43 @@ async function abortCredentialRemoval(
     })
   ).toMatchObject({ outcome: 'aborted' });
 }
+
+it.each(['plain', 'source-bound'] as const)(
+  'leaves a %s workflow assertion reusable during a hold',
+  async kind => {
+    const { accountId, handle } = await webSession();
+    const input = {
+      ...handleInput(handle),
+      purpose: 'code-review',
+      requestingWorkload: 'kilo-code-review-worker',
+      scopes: ['cloud-agent-next:review-session.start'],
+      orgId: null,
+    };
+    const create =
+      kind === 'plain'
+        ? () =>
+            identityStoreWorkflowGrants(new IdentityStore(app), authorityFixture.ports).create(
+              input
+            )
+        : () =>
+            workSources(
+              db.url('uts_app_a'),
+              { waitUntil: () => undefined },
+              authorityFixture.ports
+            ).create({
+              ...input,
+              source: 'installation',
+              subjectAudience: 'code-review',
+              target: 'installation/example',
+              principal: 'session',
+            });
+    const held = await prepareCredentialRemoval(accountId);
+    expect(await create()).toEqual({ outcome: 'account_held' });
+    await abortCredentialRemoval(accountId, held);
+    expect(await create()).toMatchObject({ outcome: 'created' });
+    expect(await create()).toEqual({ outcome: 'assertion_replay' });
+  }
+);
 
 it('keeps invalid_session for an ended or expired session during a prepared hold', async () => {
   for (const ending of ['revoked', 'expired'] as const) {
@@ -837,8 +876,8 @@ describe('kilo-web code exchange', () => {
   it('keeps a handle proof newer than the folded step-up when a later code exchanges', async () => {
     const { accountId, sessionId } = await webSession();
     const passkeyId = await insertStepUpPasskey(accountId, sessionId);
-    // The secret-CRUD confirmation wrote the step-up in one statement and the session's handle
-    // proof in another, 50 ms later. A code issued after both folds the older step-up.
+    // The handle holds a passkey proof 50 ms newer than the step-up row a later code folds:
+    // that code must not replace the newer pair with the older candidate.
     const {
       rows: [{ id: stepUpId }],
     } = await owner.query<{ id: string }>(
@@ -913,6 +952,63 @@ describe('kilo-web code exchange', () => {
     );
     expect(stored.rows[0]?.auth_time).toBe(proofAuthTime);
     expect(stored.rows[0]?.amr).toContain('passkey');
+  });
+
+  it('B3-33: keeps the staff purpose when a later code rewrites the exact same handle proof', async () => {
+    const { accountId, sessionId } = await webSession();
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() - interval '1 minute', now() + interval '8 minutes')
+       RETURNING id`,
+      [accountId, sessionId, passkeyId]
+    );
+    // The staff ceremony wrote this proof: the step-up's own time and the session's methods
+    // with the passkey.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+       WHERE id = $1`,
+      [sessionId, stepUpId]
+    );
+    const before = await owner.query<{ auth_time: string }>(
+      'SELECT handle_auth_time::text AS auth_time FROM uts.browser_sessions WHERE id = $1',
+      [sessionId]
+    );
+    const issued = await exchange(await issueWebCode(accountId, sessionId), token());
+    expect(issued.outcome).toBe('issued');
+    const after = await owner.query<{ auth_time: string; amr: string; purpose: string | null }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr,
+              handle_step_up_purpose AS purpose
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual([
+      { auth_time: before.rows[0]?.auth_time, amr: '{oauth,passkey}', purpose: 'staff' },
+    ]);
+  });
+
+  it('B3-33: clears the staff purpose when a later code writes a newer handle proof', async () => {
+    const { accountId, sessionId } = await webSession();
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_auth_time = now() - interval '5 minutes',
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const authTime = new Date(Date.now() - 60_000);
+    const issued = await exchange(await issueWebCode(accountId, sessionId, { authTime }), token());
+    expect(issued).toMatchObject({ outcome: 'issued', session: { amr: ['oauth'] } });
+    const after = await owner.query<{ amr: string; purpose: string | null }>(
+      `SELECT handle_amr::text AS amr, handle_step_up_purpose AS purpose
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual([{ amr: '{oauth}', purpose: null }]);
   });
 
   it('refuses a per-session-only runtime control scope before consuming the code or rotating the handle', async () => {
@@ -1283,6 +1379,7 @@ describe('an organization-bound token from the browser session', () => {
       workosConnectionId: connection,
       workosOrganizationId: organization,
     });
+    authorityFixture.domain(orgId, `${orgId.slice(0, 8)}.example.test`);
     return {
       orgId,
       proof: { connection, organization, activation: selectedSsoActivation },
@@ -1321,9 +1418,10 @@ describe('an organization-bound token from the browser session', () => {
     });
   });
 
-  it('mints and audits an asserted inherited role for the child without a direct membership', async () => {
+  it('mints and audits an asserted inherited role that Web’s live answer carries', async () => {
     const { accountId, sessionId, handle } = await webSession();
     const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'owner');
     await owner.query(
       "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}' WHERE id = $1",
       [sessionId]
@@ -1335,7 +1433,6 @@ describe('an organization-bound token from the browser session', () => {
       orgId,
       inheritedMembership: { source: 'inherited', role: 'owner' },
     } as const;
-    expect((await mint(handle, ROLE_SCOPE, orgId)).outcome).toBe('org_denied');
     expect(await sessions.mint(inherited)).toMatchObject({
       outcome: 'issued',
       sessionId,
@@ -1350,9 +1447,29 @@ describe('an organization-bound token from the browser session', () => {
     });
   });
 
-  it('refuses an asserted inherited role outside the scope’s roles without issuing', async () => {
+  it('refuses an asserted inherited role when Web answers no membership', async () => {
     const { accountId, handle } = await webSession();
     const orgId = randomUUID();
+    authorityFixture.organization(orgId);
+    const before = await auditRows(accountId);
+    for (const role of ['owner', 'admin'] as const) {
+      expect(
+        await sessions.mint({
+          ...handleInput(handle),
+          scope: ROLE_SCOPE,
+          stepUp: false,
+          orgId,
+          inheritedMembership: { source: 'inherited', role },
+        })
+      ).toEqual({ outcome: 'org_denied' });
+    }
+    expect(await auditRows(accountId)).toEqual(before);
+  });
+
+  it('gates an asserted inherited role on the live role, not the asserted one', async () => {
+    const { accountId, handle } = await webSession();
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'admin');
     const before = await auditRows(accountId);
     const scopedMint = (role: 'owner' | 'admin') =>
       sessions.mint({
@@ -1363,8 +1480,10 @@ describe('an organization-bound token from the browser session', () => {
         inheritedMembership: { source: 'inherited', role },
       });
     expect(await scopedMint('admin')).toEqual({ outcome: 'org_denied' });
+    expect(await scopedMint('owner')).toEqual({ outcome: 'org_denied' });
     expect(await auditRows(accountId)).toEqual(before);
-    expect(await scopedMint('owner')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
+    authorityFixture.role(accountId, orgId, 'owner');
+    expect(await scopedMint('admin')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
   });
 
   it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(
@@ -1836,13 +1955,14 @@ describe('end, end-all and device revoke', () => {
 
     // A prepared authority hold masks the active account as retryable temporarily_unavailable for both list and revoke.
     const held = await prepareCredentialRemoval(accountId);
-    expect(await sessions.listDevices(handleInput(handle))).toEqual({
-      outcome: 'temporarily_unavailable',
-    });
+    const heldList = handleInput(handle);
+    expect(await sessions.listDevices(heldList)).toEqual({ outcome: 'temporarily_unavailable' });
     expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toEqual({
       outcome: 'temporarily_unavailable',
     });
     await abortCredentialRemoval(accountId, held);
+    expect(await sessions.listDevices(heldList)).toMatchObject({ outcome: 'listed' });
+    expect(await sessions.listDevices(heldList)).toEqual({ outcome: 'assertion_replay' });
 
     // A subject revocation feed row rejects an active browser session handle.
     await owner.query(

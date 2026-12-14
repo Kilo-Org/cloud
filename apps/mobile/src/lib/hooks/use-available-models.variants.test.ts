@@ -35,18 +35,29 @@ describe('toModelOptions variants', () => {
     expect(option?.variantEfforts).toEqual({ low: 'low', high: 'high' });
   });
 
-  it('derives instant and thinking from a lone toggle option', () => {
+  it('derives none and thinking from a lone toggle option', () => {
     const [option] = toModelOptions(
       {
         data: [{ id: 'a/model', name: 'A', opencode: { reasoning_options: [{ type: 'toggle' }] } }],
       },
       'en'
     );
-    expect(option?.variants).toEqual(['instant', 'thinking']);
-    expect(option?.variantEfforts).toEqual({ instant: 'none', thinking: 'high' });
+    expect(option?.variants).toEqual(['none', 'thinking']);
+    expect(option?.variantEfforts).toEqual({ none: 'none', thinking: 'high' });
   });
 
-  it('prefers explicit variants over reasoning_options', () => {
+  it('has no variants for reasoning that is always on', () => {
+    const [option] = toModelOptions(
+      {
+        data: [{ id: 'a/model', name: 'A', opencode: { reasoning_options: [] } }],
+      },
+      'en'
+    );
+    expect(option?.variants).toEqual([]);
+    expect(option?.variantEfforts).toEqual({});
+  });
+
+  it('prefers reasoning_options over explicit variants, as Kilo v2 does', () => {
     const [option] = toModelOptions(
       {
         data: [
@@ -62,8 +73,8 @@ describe('toModelOptions variants', () => {
       },
       'en'
     );
-    expect(option?.variants).toEqual(['deep']);
-    expect(option?.variantEfforts).toEqual({ deep: 'low' });
+    expect(option?.variants).toEqual(['medium']);
+    expect(option?.variantEfforts).toEqual({ medium: 'medium' });
   });
 
   it('keeps the efforts of explicit variants when a model has no reasoning_options', () => {

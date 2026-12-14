@@ -11,6 +11,7 @@ import { adminUtsSigningKeysRouter } from './admin/uts-signing-keys-router';
 import {
   enqueueUserAuthority,
   primaryEmailAuthorityEvent,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -31,7 +32,6 @@ import { insertKiloClawSubscriptionChangeLog, type KiloClawSubscription } from '
 import {
   user_admin_notes,
   kilocode_users,
-  internal_read_proxy_revocations,
   stytch_fingerprints,
   enrichment_data,
   user_auth_provider,
@@ -49,7 +49,10 @@ import {
   ai_gateway_sync_providers_state,
   ai_gateway_metadata_cache,
 } from '@kilocode/db/schema';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  isGoneOrDeletingBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
@@ -110,7 +113,10 @@ import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
 import { adminSecretsRouter } from '@/routers/admin-secrets-router';
 import { adminReadProxyRouter } from '@/routers/admin-read-proxy-router';
-import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
+import {
+  deliverReadProxyRevocationRow,
+  type ReadProxyRevocationRow,
+} from '@/lib/internal-read-proxy/revocation-outbox';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
 import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
@@ -144,6 +150,8 @@ import {
   inferRowlessAuthProviders,
 } from '@/lib/user';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
+import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { blockUser } from '@/lib/user/block';
 import {
   isRetryableRecoveryError,
@@ -167,18 +175,12 @@ import {
 import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
-  utsSignOutEnvironment,
 } from '@/lib/auth/uts-sign-out-everywhere';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
-import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
-import {
-  kilo_pass_issuances,
-  kilo_pass_issuance_items,
-  microdollar_usage,
-  type User,
-} from '@kilocode/db/schema';
+import { kilo_pass_issuances, kilo_pass_issuance_items, type User } from '@kilocode/db/schema';
 import { KiloPassIssuanceItemKind } from '@kilocode/web-shared/lib/kilo-pass/enums';
-import { sum } from 'drizzle-orm';
+import { readAdminKiloPassUsageMicrodollars } from '@/lib/kilo-pass/admin-period-usage';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { revalidatePath } from 'next/cache';
@@ -605,37 +607,6 @@ function adminRoleSnapshot(user: User) {
   };
 }
 
-/**
- * Bumps the user's internal read proxy generation and enqueues the revocation in the caller's
- * transaction, so proxy tokens minted under an earlier generation stop working.
- */
-async function revokeInternalReadProxyAccess(
-  tx: DrizzleTransaction,
-  userId: string,
-  reason: 'admin_demoted' | 'permission_revoked' | 'account_blocked' | 'account_deleted'
-) {
-  const [bumped] = await tx
-    .update(kilocode_users)
-    .set({
-      internal_read_proxy_generation: sql`${kilocode_users.internal_read_proxy_generation} + 1`,
-    })
-    .where(eq(kilocode_users.id, userId))
-    .returning({ generation: kilocode_users.internal_read_proxy_generation });
-
-  if (!bumped) {
-    throw new TRPCError({
-      code: 'INTERNAL_SERVER_ERROR',
-      message: 'Failed to revoke internal read proxy access',
-    });
-  }
-
-  await tx.insert(internal_read_proxy_revocations).values({
-    user_id: userId,
-    target_generation: bumped.generation,
-    reason,
-  });
-}
-
 // A reason is operator-typed text that every platform admin can read in the
 // audit table. NUL, C0 controls and lone surrogates break a text round trip and
 // have no place in it; an email address is redacted before the value is stored.
@@ -733,21 +704,13 @@ async function recordSessionContentView(
 }
 
 export const adminRouter = createTRPCRouter({
-  getPermissions: adminProcedure.query(async ({ ctx }) => {
-    const currentUser = await db.query.kilocode_users.findFirst({
-      where: eq(kilocode_users.id, ctx.user.id),
-    });
-
-    if (!currentUser || isBlockedAccount(currentUser) || !currentUser.is_admin) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Admin access required' });
-    }
-
+  getPermissions: adminProcedure.query(({ ctx }) => {
     return {
-      isSuperadmin: userIsSuperadmin(currentUser),
-      canViewSessions: userCanViewSessions(currentUser),
-      canManageCredits: userCanManageCredits(currentUser),
-      canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
-      canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
+      isSuperadmin: userIsSuperadmin(ctx.user),
+      canViewSessions: userCanViewSessions(ctx.user),
+      canManageCredits: userCanManageCredits(ctx.user),
+      canExportApiRequestLogs: userCanExportApiRequestLogs(ctx.user),
+      canUseInternalReadProxy: userCanUseInternalReadProxy(ctx.user),
     };
   }),
   utsAccount: adminUtsAccountRouter,
@@ -904,17 +867,45 @@ export const adminRouter = createTRPCRouter({
               id: kilocode_users.id,
               google_user_email: kilocode_users.google_user_email,
             });
+        // The pepper rotation evicts local device sessions in the same
+        // transaction: a refresh credential minted under the old pepper must
+        // not survive the reset on this service.
+        let revokedDeviceSessionIds: string[] = [];
         const target = webAuthorityEnabled()
           ? await withWebAuthorityWriter(async tx => {
               const [updated] = await update(tx);
-              if (updated)
+              if (updated) {
+                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+                  stepUp: 'staff_api_reset',
+                  deviceSession: 'staff_pepper_rotation',
+                });
                 await enqueueUserAuthority(tx, input.userId, {
                   kind: 'revoke-api-credentials',
                   body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
                 });
+              }
               return updated;
             })
-          : (await update(db))[0];
+          : await db.transaction(async tx => {
+              const [updated] = await update(tx);
+              if (updated) {
+                revokedDeviceSessionIds = await revokeUserSessions(tx, input.userId, {
+                  stepUp: 'staff_api_reset',
+                  deviceSession: 'staff_pepper_rotation',
+                });
+                // Disabled-authority branch: enqueueing only advances the
+                // read-proxy generation for this event kind.
+                await enqueueUserAuthority(tx, input.userId, {
+                  kind: 'revoke-api-credentials',
+                  body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+                });
+              }
+              return updated;
+            });
+        for (const sessionId of revokedDeviceSessionIds) invalidateDeviceSession(sessionId);
+        if (revokedDeviceSessionIds.length > 0) {
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+        }
 
         // The owner learns that support reset the token, never from where.
         if (target) {
@@ -962,7 +953,7 @@ export const adminRouter = createTRPCRouter({
           // A copy, an authority or any registered deployment this sign-out can reach still holds
           // UTS sessions to end, so only a deployment with none skips the confirmation.
           if (requiresUtsSignOutConfirmation()) {
-            const environment = utsSignOutEnvironment();
+            const environment = utsBrowserSessionServingEnvironment();
             const endedSession =
               attemptKey ??
               `staff:${ctx.user.id}:pepper:${(await readWebSessionPepper(input.userId)) ?? 'none'}`;
@@ -1311,6 +1302,12 @@ export const adminRouter = createTRPCRouter({
             .limit(1);
 
           if (input.blocked_reason) {
+            if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason prefix is reserved for internal bot retirement',
+              });
+            }
             didTransition = await blockUser({
               kiloUserId: input.userId,
               reason: input.blocked_reason,
@@ -1323,6 +1320,12 @@ export const adminRouter = createTRPCRouter({
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Cannot unblock a user that is being deleted or already deleted',
+              });
+            }
+            if (isRetiredInternalBotBlockedReason(current?.blocked_reason ?? null)) {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot unblock a retired internal bot user',
               });
             }
             await tx
@@ -1518,20 +1521,15 @@ export const adminRouter = createTRPCRouter({
 
         let currentPeriodUsageUsd: number | null = null;
         if (latestBaseIssuance) {
-          const result = await db
-            .select({
-              totalCost_mUsd: sql<unknown>`COALESCE(${sum(microdollar_usage.cost)}, 0)`,
-            })
-            .from(microdollar_usage)
-            .where(
-              and(
-                eq(microdollar_usage.kilo_user_id, input.userId),
-                isNull(microdollar_usage.organization_id),
-                sql`${microdollar_usage.created_at} >= ${latestBaseIssuance.itemCreatedAt}`,
-                sql`${microdollar_usage.created_at} < now()`
-              )
-            );
-          const raw = Number(result[0]?.totalCost_mUsd);
+          const raw = await db.transaction(
+            tx =>
+              readAdminKiloPassUsageMicrodollars(
+                tx,
+                input.userId,
+                latestBaseIssuance.itemCreatedAt
+              ),
+            { isolationLevel: 'repeatable read', accessMode: 'read only' }
+          );
           currentPeriodUsageUsd = isNaN(raw) ? 0 : Math.round(fromMicrodollars(raw) * 100) / 100;
         }
 
@@ -2493,19 +2491,38 @@ export const adminRouter = createTRPCRouter({
               });
             }
 
-            let revokedReadProxy = false;
+            let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
             if (!input.isAdmin) {
               await revokeOpenSupportGrants(tx, {
                 actorKiloUserId: target.id,
                 reason: 'platform admin access revoked',
                 performedByKiloUserId: actor.id,
               });
-              await revokeInternalReadProxyAccess(tx, target.id, 'admin_demoted');
-              revokedReadProxy = true;
+              const revoked = await revokeInternalReadProxyForSubjects(
+                tx,
+                [target.id],
+                'admin_demoted',
+                {
+                  unconditional: true,
+                }
+              );
+              const inserted = revoked[0];
+              if (inserted) {
+                revokedReadProxyRow = {
+                  id: inserted.operationId,
+                  user_id: inserted.userId,
+                  target_generation: inserted.generation,
+                  reason: 'admin_demoted',
+                };
+              }
             }
             // The session pepper and API pepper rotated above, so every step-up
-            // proof bound to the old credentials is no longer usable.
-            await revokeStepUpProofs(target.id, 'role_change', tx);
+            // proof bound to the old credentials is no longer usable, and the
+            // local device sessions minted under them are evicted with it.
+            const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+              stepUp: 'role_change',
+              deviceSession: 'staff_pepper_rotation',
+            });
             await enqueueUserAuthority(
               tx,
               target.id,
@@ -2531,7 +2548,8 @@ export const adminRouter = createTRPCRouter({
               retryWithMembershipLock: false as const,
               result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
               previous: adminRoleSnapshot(target),
-              revokedReadProxy,
+              revokedReadProxyRow,
+              revokedDeviceSessionIds,
             };
           });
 
@@ -2545,10 +2563,22 @@ export const adminRouter = createTRPCRouter({
             message: 'Failed to serialize superadmin revocation',
           });
         }
-        if (attempt.result.changed && 'revokedReadProxy' in attempt && attempt.revokedReadProxy) {
+        const revokedRow =
+          'revokedReadProxyRow' in attempt ? attempt.revokedReadProxyRow : undefined;
+        const attemptRevokedSessions =
+          'revokedDeviceSessionIds' in attempt ? (attempt.revokedDeviceSessionIds ?? []) : [];
+        if (attempt.result.changed && attemptRevokedSessions.length > 0) {
+          for (const sessionId of attemptRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+        if (attempt.result.changed && revokedRow) {
           try {
             after(async () => {
-              await drainPendingReadProxyRevocations(20).catch(() => undefined);
+              await deliverReadProxyRevocationRow(revokedRow, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
             });
           } catch {
             // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.
@@ -2643,12 +2673,52 @@ export const adminRouter = createTRPCRouter({
             return {
               result: { changed: false as const, user: toPlatformAdminUser(target) },
               audit: null,
+              revokedReadProxyRow: undefined,
             };
           }
 
           if (changes.is_super_admin === false) {
             await assertNotLastUnblockedSuperadmin(tx, target);
           }
+
+          // The direct revocation and the authority enqueue run BEFORE the
+          // user update flips `can_use_internal_read_proxy`: the enqueue's
+          // read-proxy bump judges the pre-change entitlement, so granting
+          // proxy access enqueues no revocation (and bumps no generation),
+          // while revoking still bumps exactly once via the direct call
+          // (the enqueue's own bump then dedupes on this transaction).
+          let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
+          if (changes.can_use_internal_read_proxy === false) {
+            const revoked = await revokeInternalReadProxyForSubjects(
+              tx,
+              [target.id],
+              'permission_revoked',
+              {
+                unconditional: true,
+              }
+            );
+            const inserted = revoked[0];
+            if (inserted) {
+              revokedReadProxyRow = {
+                id: inserted.operationId,
+                user_id: inserted.userId,
+                target_generation: inserted.generation,
+                reason: 'permission_revoked',
+              };
+            }
+          }
+          await enqueueUserAuthority(
+            tx,
+            target.id,
+            {
+              kind: 'end-browser-sessions',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
+            },
+            {
+              kind: 'revoke-api-credentials',
+              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
+            }
+          );
 
           const [updatedTarget] = await tx
             .update(kilocode_users)
@@ -2667,23 +2737,19 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
-          if (changes.can_use_internal_read_proxy === false) {
-            await revokeInternalReadProxyAccess(tx, target.id, 'permission_revoked');
+          // An emergency grant is self-issued super-admin authority, so it ends with the role.
+          if (changes.is_super_admin === false) {
+            await revokeOpenSupportGrants(tx, {
+              actorKiloUserId: target.id,
+              reason: 'superadmin access revoked',
+              performedByKiloUserId: actor.id,
+              grantKind: 'emergency',
+            });
           }
-          await revokeStepUpProofs(target.id, 'permission_change', tx);
-          await enqueueUserAuthority(
-            tx,
-            target.id,
-            {
-              kind: 'end-browser-sessions',
-              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_signout' },
-            },
-            {
-              kind: 'revoke-api-credentials',
-              body: { actor: `admin:${ctx.user.id}`, reason: 'staff_api_reset' },
-            }
-          );
-
+          const revokedDeviceSessionIds = await revokeUserSessions(tx, target.id, {
+            stepUp: 'permission_change',
+            deviceSession: 'staff_pepper_rotation',
+          });
           const notes = [
             changes.is_super_admin !== undefined &&
               (changes.is_super_admin
@@ -2718,15 +2784,29 @@ export const adminRouter = createTRPCRouter({
           return {
             result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
             audit: { notes, changes, previous: adminRoleSnapshot(target) },
+            revokedReadProxyRow,
+            revokedDeviceSessionIds,
           };
         });
+        const outcomeRevokedSessions =
+          'revokedDeviceSessionIds' in outcome ? (outcome.revokedDeviceSessionIds ?? []) : [];
+        if (outcome.result.changed && outcomeRevokedSessions.length > 0) {
+          for (const sessionId of outcomeRevokedSessions) {
+            invalidateDeviceSession(sessionId);
+          }
+          await scheduleDeviceSessionRealtimeClose({ kiloUserId: targetId });
+        }
+        const revokedRow = outcome.revokedReadProxyRow;
         if (
           outcome.result.changed &&
-          outcome.audit?.changes.can_use_internal_read_proxy === false
+          outcome.audit?.changes.can_use_internal_read_proxy === false &&
+          revokedRow
         ) {
           try {
             after(async () => {
-              await drainPendingReadProxyRevocations(20).catch(() => undefined);
+              await deliverReadProxyRevocationRow(revokedRow, {
+                deadlineMs: Date.now() + 8_000,
+              }).catch(() => undefined);
             });
           } catch {
             // Outside a Next.js request scope (e.g. direct tRPC caller in tests); recurring cron drains outbox.

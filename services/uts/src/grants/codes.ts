@@ -23,6 +23,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
@@ -309,6 +310,54 @@ export async function exchangeCode(
     );
   if (!row) return { outcome: 'invalid_grant', feedEntries: [] };
   const { code, fresh } = row;
+  // Reuse detection runs before the authority checks: a consumed code replayed after the org's
+  // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
+  const retry = code.status === 'consumed';
+  // The binding alone, without the code's remaining lifetime: it is what proves the caller
+  // holds the verifier (and, for a first-party code, the DPoP key) the code was issued to.
+  const bindingMatches =
+    code.clientId === clientId &&
+    code.redirectUri === input.redirectUri &&
+    code.codeChallenge === input.codeChallenge &&
+    code.clientKind === binding.kind &&
+    (binding.kind === 'first_party'
+      ? code.dpopJkt?.equals(binding.proof.jkt) === true
+      : code.dpopJkt === null);
+  const same = fresh && bindingMatches;
+  const codeRef = base64url(codeHash.subarray(0, 6));
+  // A replay whose binding does not match proves nothing about the legitimate exchange: the
+  // code string alone (a redirect URL in a log or a browser history) must not let a stranger
+  // revoke the victim's grant. Only a replay that fully matches the binding — the caller
+  // demonstrably held the verifier and key — yet is no legitimate retry (the code expired,
+  // the derived grant differs, or a third-party code, which has no retry) ends the grant.
+  if (retry && !bindingMatches) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (retry && (!fresh || code.grantId !== grantId || code.clientKind !== 'first_party')) {
+    if (
+      code.grantId !== null &&
+      (await endGrant(tx, code.clientKind, code.grantId, 'reuse_detected')) !== null
+    ) {
+      await writeAuditEvent(tx, {
+        environment: input.environment,
+        type: 'ai.kilo.uts.authorization_code.reused',
+        classUid: 6003,
+        activityId: 99,
+        outcome: 'denied',
+        outcomeDetail: 'grant revoked',
+        accountId: code.accountId,
+        attributes: {
+          clientId: await auditClientId(code.clientId),
+          codeRef,
+          grantId: code.grantId,
+        },
+      });
+      return {
+        outcome: 'invalid_grant',
+        feedEntries: await feedEntriesOfTransaction(tx),
+        deniedAudited: true,
+      };
+    }
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   if (
     binding.kind === 'third_party' &&
     code.clientId === clientId &&
@@ -347,45 +396,25 @@ export async function exchangeCode(
         });
     if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
   }
-  const retry = code.status === 'consumed';
-  const same =
-    fresh &&
-    code.clientId === clientId &&
-    code.redirectUri === input.redirectUri &&
-    code.codeChallenge === input.codeChallenge &&
-    code.clientKind === binding.kind &&
-    (binding.kind === 'first_party'
-      ? code.dpopJkt?.equals(binding.proof.jkt) === true
-      : code.dpopJkt === null);
-  const codeRef = base64url(codeHash.subarray(0, 6));
-  if (retry && (!same || code.grantId !== grantId || code.clientKind !== 'first_party')) {
-    if (
-      code.grantId !== null &&
-      (await endGrant(tx, code.clientKind, code.grantId, 'reuse_detected')) !== null
-    ) {
-      await writeAuditEvent(tx, {
-        environment: input.environment,
-        type: 'ai.kilo.uts.authorization_code.reused',
-        classUid: 6003,
-        activityId: 99,
-        outcome: 'denied',
-        outcomeDetail: 'grant revoked',
-        accountId: code.accountId,
-        attributes: {
-          clientId: await auditClientId(code.clientId),
-          codeRef,
-          grantId: code.grantId,
-        },
-      });
-      return {
-        outcome: 'invalid_grant',
-        feedEntries: await feedEntriesOfTransaction(tx),
-        deniedAudited: true,
-      };
-    }
-    return { outcome: 'invalid_grant', feedEntries: [] };
-  }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
+  // A code issued just before its browser session ended (sign-out, Apple consent revocation)
+  // must not redeem into a new long-lived grant: the issuing session must still be live.
+  if (!retry && code.browserSessionId !== null) {
+    const [liveSession] = await tx
+      .select({ id: browserSessions.id })
+      .from(browserSessions)
+      .where(
+        and(
+          eq(browserSessions.id, code.browserSessionId),
+          eq(browserSessions.status, 'active'),
+          gt(browserSessions.expiresAt, sql`now()`),
+          gt(browserSessions.idleExpiresAt, sql`now()`)
+        )
+      )
+      .for('share');
+    if (!liveSession) return { outcome: 'invalid_grant', feedEntries: [] };
+  }
+  authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&
     code.orgId !== null &&
@@ -454,22 +483,27 @@ export async function exchangeCode(
       if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
       // Withdrawal updates this row before enumerating families; hold the lock through the insert.
       const consent = alias(thirdPartyConsents, 'consent');
+      // `FOR SHARE OF` takes unqualified names, so the client is an alias too; it keeps the table
+      // name because `allowsRefreshGrant` refers to the client's columns by that name.
+      const client = alias(thirdPartyClients, 'third_party_clients');
       const [activeConsent] = await tx
         .select({
           id: consent.id,
           refreshToken: allowsRefreshGrant,
         })
         .from(consent)
-        .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, consent.clientId))
+        .innerJoin(client, eq(client.clientId, consent.clientId))
         .where(
           and(
             eq(consent.id, code.consentId),
             eq(consent.status, 'active'),
-            eq(thirdPartyClients.status, 'active'),
+            eq(client.status, 'active'),
             sql`${consent.scopes} @> ${sql.param(code.scopes)}::text[]`
           )
         )
-        .for('share', { of: consent });
+        // FOR SHARE on the client too: a concurrent block conflicts with it, and EvalPlanQual
+        // re-reads the blocked status, so no family survives under a blocked client.
+        .for('share', { of: [consent, client] });
       if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
       if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
         return { outcome: 'grant_limit', feedEntries: [] };
@@ -482,6 +516,14 @@ export async function exchangeCode(
         code.browserSessionId !== null &&
         code.selectedSsoConnection !== null &&
         code.selectedSsoOrganization !== null;
+      // Emit the session's real SSO organization even without a selected-org proof, so a
+      // cross-organization token carries true provenance instead of an `amr`-only admission.
+      ssoOrganizationId =
+        codeOrgSso && code.orgId !== null
+          ? code.selectedSsoOrganization
+          : code.browserSessionId === null
+            ? null
+            : await browserSessionSsoOrganization(tx, code.browserSessionId);
       await createThirdPartyFamily(tx, {
         refreshable: activeConsent.refreshToken,
         id: grantId,
@@ -495,12 +537,16 @@ export async function exchangeCode(
         selectedSsoBrowserSessionId: codeOrgSso ? code.browserSessionId : null,
         selectedSsoConnection: codeOrgSso ? code.selectedSsoConnection : null,
         selectedSsoOrganization: codeOrgSso ? code.selectedSsoOrganization : null,
+        ssoOrganizationId,
       });
       deadline = activeConsent.refreshToken
         ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)
         : null;
     }
   } else {
+    // Lock the grant row (subject, then code, then grant, as every revocation locks it), so a
+    // revocation committing while this retry decides cannot be followed by fresh tokens: the
+    // retry waits, then re-reads the row the revocation left and refuses.
     const [grant] = await tx
       .select({
         deadline: sql<string>`least(${refreshGrants.idleExpiresAt}, ${refreshGrants.expiresAt})`,
@@ -512,7 +558,8 @@ export async function exchangeCode(
           eq(refreshGrants.status, 'active'),
           sql`${refreshGrants.tokenHash} = ${refreshTokenHash}`
         )
-      );
+      )
+      .for('update');
     if (!grant) return { outcome: 'invalid_grant', feedEntries: [] };
     deadline = grant.deadline;
     if (binding.kind === 'first_party') {

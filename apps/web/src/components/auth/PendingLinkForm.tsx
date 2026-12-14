@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { signIn } from 'next-auth/react';
 import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
@@ -12,6 +12,7 @@ import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButt
 import { TurnstileView } from '@/components/auth/sign-in/TurnstileView';
 import {
   SignInMethodCodeDialog,
+  SignInMethodCodeStepError,
   type SignInMethodChallenge,
 } from '@/components/profile/SignInMethodCodeDialog';
 import {
@@ -22,17 +23,31 @@ import {
 } from '@/lib/auth/sign-in-method-change-codes';
 
 const COMPLETE_URL = '/api/auth/pending-link/complete';
+/** A sign-in that returns to the completion route, which then confirms the pending link. */
+const SIGN_IN_TO_COMPLETE_URL = `/users/sign_in?callbackPath=${encodeURIComponent(COMPLETE_URL)}`;
+/** The page code for a session the server could not check: the link is kept for a retry. */
+const SESSION_UNAVAILABLE = 'SESSION_UNAVAILABLE';
 
-const summarySchema = z.object({
+const summaryBaseShape = {
   provider: AuthProviderIdSchema,
   email: z.string(),
   displayName: z.string().nullable(),
-  accountEmail: z.string(),
   kind: z.enum(['existing_account', 'explicit_link']),
-  methods: z.array(AuthProviderIdSchema),
   emailCode: z.boolean(),
   expiresAt: z.string(),
-});
+};
+
+// Pre-proof summaries carry no accountEmail/methods: the server sends them
+// only to a session that already proved it is the target account.
+const summarySchema = z.discriminatedUnion('proven', [
+  z.object({ proven: z.literal(false), ...summaryBaseShape }),
+  z.object({
+    proven: z.literal(true),
+    ...summaryBaseShape,
+    accountEmail: z.string(),
+    methods: z.array(AuthProviderIdSchema),
+  }),
+]);
 
 const verifyResponseSchema = z.object({
   token: z.string(),
@@ -55,6 +70,8 @@ export function pendingLinkErrorMessage(error: string): string {
   switch (error) {
     case 'SESSION_REQUIRED':
       return 'Sign in first, then come back to finish adding this method.';
+    case SESSION_UNAVAILABLE:
+      return 'Your sign-in could not be checked. Nothing changed and this request is kept. Try again.';
     case 'WRONG_ACCOUNT':
       return 'You signed in with a different account.';
     case 'LINKING-FAILED':
@@ -124,6 +141,9 @@ export function PendingLinkForm({
   const [busy, setBusy] = useState(false);
   const [pendingProvider, setPendingProvider] = useState<AuthProviderId | null>(null);
   const [turnstileAttemptId, setTurnstileAttemptId] = useState(0);
+  // The one Turnstile attempt that may still act. Back and Retry move it on, so a widget or a
+  // verification that answers late cannot start a sign-in the person already left.
+  const activeTurnstileAttempt = useRef(0);
   const [turnstileError, setTurnstileError] = useState(false);
   const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
   const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
@@ -154,6 +174,12 @@ export function PendingLinkForm({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    return () => {
+      activeTurnstileAttempt.current += 1;
+    };
+  }, []);
 
   const sendCode = useCallback(async () => {
     setBusy(true);
@@ -267,11 +293,13 @@ export function PendingLinkForm({
           : { method: 'POST' }
       );
       if (response.ok) {
-        const parsed = completeResponseSchema.safeParse(await response.json());
+        const parsed = completeResponseSchema.safeParse(await response.json().catch(() => null));
         if (!parsed.success) return 'LINKING-FAILED';
         window.location.assign(parsed.data.redirectTo);
         return null;
       }
+      // The server could not check the session; it kept the link and its cookie for a retry.
+      if (response.status === 503) return SESSION_UNAVAILABLE;
       const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
       return parsed.success ? parsed.data.error : 'UNKNOWN';
     },
@@ -293,12 +321,24 @@ export function PendingLinkForm({
 
   // An existing-account link is confirmed with the code emailed to the
   // account, like a link from Connected accounts. A refusal of the code goes
-  // back to the dialog, which shows it there or hands it to `onError`.
+  // back to the dialog, which shows it there or hands it to `onError`. A failure
+  // that did not refuse the code (a dropped request, an unchecked session) keeps
+  // the dialog open with the code intact, so the person can confirm again.
   const completeWithCode = useCallback(
     async (code: string, challengeId: string) => {
       setRetryableError(null);
-      const error = await postComplete({ code, challengeId });
+      let error: string | null;
+      try {
+        error = await postComplete({ code, challengeId });
+      } catch {
+        throw new SignInMethodCodeStepError(
+          'The change could not be confirmed. Check your connection and try again.'
+        );
+      }
       if (!error) return;
+      if (error === SESSION_UNAVAILABLE) {
+        throw new SignInMethodCodeStepError(pendingLinkErrorMessage(error));
+      }
       if (isSignInMethodChangeRefusalCode(error)) throw new SignInMethodChangeRefusedError(error);
       showCompleteError(error);
     },
@@ -315,9 +355,18 @@ export function PendingLinkForm({
     );
   }, []);
 
+  /** Starts a fresh Turnstile attempt; every earlier one becomes stale. */
+  const startTurnstileAttempt = useCallback(() => {
+    activeTurnstileAttempt.current += 1;
+    setTurnstileAttemptId(activeTurnstileAttempt.current);
+    setTurnstileError(false);
+  }, []);
+
   const handleTurnstileSuccess = useCallback(
-    async (token: string) => {
-      if (!pendingProvider) return;
+    async (token: string, attemptId: number) => {
+      const provider = pendingProvider;
+      const isActive = () => attemptId === activeTurnstileAttempt.current;
+      if (!provider || !isActive()) return;
       setBusy(true);
       try {
         const verifyResponse = await fetch('/api/auth/verify-turnstile', {
@@ -328,15 +377,16 @@ export function PendingLinkForm({
         const verifyResult = z
           .object({ success: z.boolean() })
           .safeParse(await verifyResponse.json().catch(() => null));
+        if (!isActive()) return;
         if (!verifyResponse.ok || !verifyResult.success || !verifyResult.data.success) {
           setTurnstileError(true);
           return;
         }
-        await signIn(pendingProvider, { callbackUrl: COMPLETE_URL });
+        await signIn(provider, { callbackUrl: COMPLETE_URL });
       } catch {
-        setTurnstileError(true);
+        if (isActive()) setTurnstileError(true);
       } finally {
-        setBusy(false);
+        if (isActive()) setBusy(false);
       }
     },
     [pendingProvider]
@@ -348,14 +398,19 @@ export function PendingLinkForm({
         turnstileError={turnstileError}
         isVerifying={busy}
         attemptId={turnstileAttemptId}
-        onSuccess={token => void handleTurnstileSuccess(token)}
-        onError={() => setTurnstileError(true)}
-        onRetry={() => {
-          setTurnstileError(false);
-          setTurnstileAttemptId(id => id + 1);
+        onSuccess={(token, attemptId) => void handleTurnstileSuccess(token, attemptId)}
+        onError={attemptId => {
+          if (attemptId === activeTurnstileAttempt.current) setTurnstileError(true);
         }}
+        onRetry={startTurnstileAttempt}
         pendingSignIn={pendingProvider}
-        onBack={() => setPendingProvider(null)}
+        onBack={() => {
+          // Leaving cancels the attempt: a verification still in flight cannot sign in.
+          activeTurnstileAttempt.current += 1;
+          setBusy(false);
+          setTurnstileError(false);
+          setPendingProvider(null);
+        }}
         backButtonText="account linking"
       />
     );
@@ -432,19 +487,23 @@ export function PendingLinkForm({
   const { summary } = view;
   const providerName = getProviderById(summary.provider).name;
   const identityLabel = summary.displayName || summary.email;
-  const oauthMethods = summary.methods.filter(
-    method => method !== 'email' && method !== 'passkey' && method !== 'fake-login'
-  );
-  const hasPasskey = summary.methods.includes('passkey');
+  const oauthMethods = summary.proven
+    ? summary.methods.filter(
+        method => method !== 'email' && method !== 'passkey' && method !== 'fake-login'
+      )
+    : [];
+  const hasPasskey = summary.proven && summary.methods.includes('passkey');
   const hasPageOnlyMethod =
-    summary.methods.includes('fake-login') ||
-    (summary.methods.includes('email') && !summary.emailCode);
+    summary.proven &&
+    (summary.methods.includes('fake-login') ||
+      (summary.methods.includes('email') && !summary.emailCode));
 
   const wrongAccountBanner = bannerError === 'WRONG_ACCOUNT' && (
     <div role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
       <p className="mb-3">
-        You signed in with a different account. Sign out, then sign in with the account that uses{' '}
-        {summary.accountEmail}.
+        {summary.proven
+          ? `You signed in with a different account. Sign out, then sign in with the account that uses ${summary.accountEmail}.`
+          : 'You signed in with a different account. Sign out, then sign in with the account this request belongs to.'}
       </p>
       <button
         type="button"
@@ -459,7 +518,7 @@ export function PendingLinkForm({
     <div role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
       <p className="mb-3">{pendingLinkErrorMessage('SESSION_REQUIRED')}</p>
       <Link
-        href="/users/sign_in"
+        href={SIGN_IN_TO_COMPLETE_URL}
         className="underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
       >
         Go to sign in
@@ -480,7 +539,10 @@ export function PendingLinkForm({
   );
   const needsEmailedCode = summary.kind === 'existing_account';
 
-  if (confirm) {
+  // The confirmation screen names the target account, so it renders only for a
+  // proven summary. A confirm arrival without proof falls through to the
+  // pre-proof view below.
+  if (confirm && summary.proven) {
     return (
       <div className="w-full max-w-sm">
         <h1 className="text-foreground mb-4 text-center text-2xl font-semibold">
@@ -542,9 +604,11 @@ export function PendingLinkForm({
         Add {providerName} to your account
       </h1>
       <p className="text-muted-foreground mb-8 text-center text-sm">
-        {summary.kind === 'explicit_link'
-          ? `Finish adding ${providerName} (${identityLabel}) as a sign-in method for ${summary.accountEmail}.`
-          : `An account already uses ${summary.accountEmail}. Prove the account is yours and ${providerName} is added as a sign-in method.`}
+        {!summary.proven
+          ? 'An account already uses this email address. Prove the account is yours to finish linking.'
+          : summary.kind === 'explicit_link'
+            ? `Finish adding ${providerName} (${identityLabel}) as a sign-in method for ${summary.accountEmail}.`
+            : `An account already uses ${summary.accountEmail}. Prove the account is yours and ${providerName} is added as a sign-in method.`}
       </p>
 
       {wrongAccountBanner}
@@ -608,7 +672,18 @@ export function PendingLinkForm({
         </div>
       )}
 
-      {(oauthMethods.length > 0 || hasPasskey || hasPageOnlyMethod) && (
+      {!summary.proven && (
+        <div className="space-y-3">
+          <Link
+            href={SIGN_IN_TO_COMPLETE_URL}
+            className="bg-primary text-primary-foreground hover:bg-primary-hover focus-visible:ring-ring inline-block w-full rounded-md px-4 py-2 text-center text-sm font-medium focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:content-center"
+          >
+            Sign in with an existing method
+          </Link>
+        </div>
+      )}
+
+      {summary.proven && (oauthMethods.length > 0 || hasPasskey || hasPageOnlyMethod) && (
         <div className="space-y-3">
           <p className="text-muted-foreground text-center text-sm">
             Or sign in with a method this account already has
@@ -619,8 +694,7 @@ export function PendingLinkForm({
               <SignInButton
                 key={method}
                 onClick={() => {
-                  setTurnstileError(false);
-                  setTurnstileAttemptId(id => id + 1);
+                  startTurnstileAttempt();
                   setPendingProvider(method);
                 }}
               >
@@ -632,7 +706,7 @@ export function PendingLinkForm({
           {hasPasskey && <PasskeySignInButton callbackUrl={COMPLETE_URL} />}
           {hasPageOnlyMethod && (
             <Link
-              href={`/users/sign_in?callbackPath=${encodeURIComponent(COMPLETE_URL)}`}
+              href={SIGN_IN_TO_COMPLETE_URL}
               className="text-muted-foreground block text-center text-sm underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
             >
               Continue on the sign-in page
@@ -641,7 +715,7 @@ export function PendingLinkForm({
         </div>
       )}
 
-      {!summary.emailCode && summary.methods.length === 0 && (
+      {summary.proven && !summary.emailCode && summary.methods.length === 0 && (
         <p role="alert" className="rounded-md bg-red-950 p-4 text-sm text-red-300">
           No sign-in method is available to prove this account. Contact support for help.
         </p>

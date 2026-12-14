@@ -3,6 +3,7 @@ import type {
   UtsOrgsListItem,
   UtsOrgsListRequest,
   UtsOrgsListResponse,
+  UtsSignInAdmission,
   UtsSsoMisconfiguredReason,
   UtsSsoResolveRequest,
   UtsSsoResolveResponse,
@@ -17,6 +18,18 @@ export type SsoAuthority = (input: UtsSsoResolveRequest) => Promise<UtsSsoResolv
 
 /** The organizations a Web account acts in, as the consent picker needs them. */
 export type OrgsDirectory = (input: UtsOrgsListRequest) => Promise<UtsOrgsListResponse>;
+
+/**
+ * Whether an imported account may complete a WorkOS sign-in for one organization, as the explicit
+ * verdict Web answers: `member` holds an active membership, `invited` holds a live, unexpired
+ * WorkOS restoration invitation newer than any removal tombstone so the browser can reach
+ * `/users/accept-invite/[token]`, `denied` refuses it outright, and `unavailable` refuses and
+ * retries.
+ */
+export type SignInOrgAdmission = (input: {
+  appUserId: string;
+  appOrganizationId: string;
+}) => Promise<UtsSignInAdmission>;
 
 /**
  * One normalized answer. `ok` carries the whole authority so a caller binds a session without a

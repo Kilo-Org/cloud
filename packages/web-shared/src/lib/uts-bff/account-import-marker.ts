@@ -2,7 +2,7 @@ import 'server-only';
 import { sql, type SQLWrapper } from 'drizzle-orm';
 import { uts_account_import_outbox as outbox } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { keyUtsImportSubjects } from './account-import-key';
+import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 
 const clock = sql`clock_timestamp()`;
 
@@ -14,10 +14,23 @@ export function webCopySubject(id: SQLWrapper, isBot: SQLWrapper) {
 /** Replace only an older marker. A claimed row retains its lease until settlement. */
 export async function markUtsAccountCopy(
   tx: DrizzleTransaction,
-  versions: readonly { subject: string; source_version: number; deleted: boolean }[]
+  versions: readonly { subject: string; source_version: number; deleted: boolean }[],
+  precomputedKeys?: readonly UtsImportSubject[]
 ): Promise<void> {
   if (versions.length === 0) return;
-  const keys = await keyUtsImportSubjects(versions.map(row => row.subject));
+  // A caller that already keyed a subject outside its transaction supplies that key, so the
+  // secret read never runs under a row lock; any subject it did not key is keyed here.
+  const keyByUser = new Map((precomputedKeys ?? []).map(key => [key.user_id, key.subject_key]));
+  const missing = versions.map(row => row.subject).filter(subject => !keyByUser.has(subject));
+  if (missing.length > 0) {
+    for (const key of await keyUtsImportSubjects(missing))
+      keyByUser.set(key.user_id, key.subject_key);
+  }
+  const keys = versions.map(row => {
+    const subject_key = keyByUser.get(row.subject);
+    if (subject_key === undefined) throw new Error('UTS import subject key unavailable');
+    return { user_id: row.subject, subject_key };
+  });
   const values = versions.map(({ source_version, deleted }, index) => ({
     ...keys[index],
     user_id: deleted ? null : keys[index].user_id,

@@ -17,7 +17,6 @@ import type { AnonymousUserContext } from '@kilocode/web-shared/lib/anonymous';
 import type {
   MicrodollarUsageContext,
   MicrodollarUsageStats,
-  PromptInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { BYOKResult, Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { ByokKeysUnreadable } from '@kilocode/web-shared/lib/ai-gateway/byok';
@@ -56,11 +55,9 @@ import {
   paidUsageRejection,
   readGatewayBalance,
   resolveGatewayCaller,
-  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
+  getOrganizationGatewaySettings,
   getRouteInferenceRegion,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
@@ -95,7 +92,6 @@ export type ParsedUsageRequest<Body> = {
   model: string;
   /** The request's validated provider preferences. */
   requestProvider: RequestProviderPrivacy | undefined;
-  promptInfo: PromptInfo;
 };
 
 type UsageEndpointUpstreamBodyInput<Body> = {
@@ -277,19 +273,11 @@ export async function handleUsageEndpointRequest<Body>(
           organizationBot: isOrganizationBot(caller.botId),
         })
       : undefined;
-  let gatewaySettings;
-  try {
-    gatewaySettings = await resolveOrganizationGatewaySettings({
-      organizationId,
-      plan: account?.plan,
-      settings: account?.settings,
-    });
-  } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError) {
-      return temporarilyUnavailableResponse();
-    }
-    throw error;
-  }
+  const gatewaySettings = getOrganizationGatewaySettings({
+    id: organizationId,
+    plan: account?.plan,
+    settings: account?.settings,
+  });
 
   const resolved = await endpoint.resolveProvider({
     requestedModelLowerCased,
@@ -335,7 +323,6 @@ export async function handleUsageEndpointRequest<Body>(
     provider: provider.type,
     requested_model: requestedModelLowerCased,
     is_free: isFree,
-    promptInfo: parsed.promptInfo,
     isStreaming: false,
     user_byok: !!userByok,
     has_tools: false,

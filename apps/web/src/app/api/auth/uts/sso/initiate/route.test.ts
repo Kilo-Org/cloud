@@ -112,7 +112,7 @@ beforeEach(() => {
   recover.mockReset();
   recover.mockResolvedValue(undefined);
   store.mockReset();
-  store.mockResolvedValue(undefined);
+  store.mockResolvedValue(true);
 });
 
 function initiate(

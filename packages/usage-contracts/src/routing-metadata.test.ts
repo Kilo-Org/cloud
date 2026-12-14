@@ -60,6 +60,14 @@ describe('stable routing codes', () => {
   test('SWITCH_REASON keeps its published mapping', () => {
     expect(routing.SWITCH_REASON_CODES).toEqual({ threshold: 1, cost: 2, capability: 3 });
   });
+  test('task and subtask labels list every code in code order', () => {
+    expect(routing.TASK_TYPE_LABELS.map(label => routing.TASK_TYPE_CODES[label])).toEqual([
+      1, 2, 3, 4, 5, 6,
+    ]);
+    expect(routing.SUBTASK_TYPE_LABELS.map(label => routing.SUBTASK_TYPE_CODES[label])).toEqual(
+      Array.from({ length: 18 }, (_, index) => index + 1)
+    );
+  });
 });
 
 describe('routing metadata', () => {

@@ -417,7 +417,8 @@ const AFTER_RESPONSE_DISPATCH_BUDGET_MS = 20_000;
 const CLAIM_SUB_BATCH_SIZE = 25;
 
 export async function scheduleDeviceSessionRealtimeClose(
-  params: Revocation | Revocation[]
+  params: Revocation | Revocation[],
+  options?: { persist?: boolean }
 ): Promise<void> {
   const requests = Array.isArray(params) ? params : [params];
   if (requests.length === 0) return;
@@ -430,6 +431,34 @@ export async function scheduleDeviceSessionRealtimeClose(
       })
     );
   };
+  const runDirectFallback = async () => {
+    await runAfterResponse(async () => {
+      const deadlineAt = Date.now() + AFTER_RESPONSE_DISPATCH_BUDGET_MS;
+      for (let offset = 0; offset < requests.length; offset += CLAIMED_CLOSE_DISPATCH_CONCURRENCY) {
+        if (Date.now() >= deadlineAt) {
+          console.error(
+            JSON.stringify({
+              event: 'device_session_realtime_close_fallback_budget_exceeded',
+              dropped: requests.length - offset,
+              total: requests.length,
+            })
+          );
+          break;
+        }
+        await Promise.all(
+          requests
+            .slice(offset, offset + CLAIMED_CLOSE_DISPATCH_CONCURRENCY)
+            .map(request => closeDeviceSessionRealtimeConnections(request))
+        );
+      }
+    }, onSchedulingFailure);
+  };
+  // Account erasure calls this post-commit after deleting all outbox rows for
+  // the user; persisting new rows would re-store the erased user id.
+  if (options?.persist === false) {
+    await runDirectFallback();
+    return;
+  }
   // Enqueue first so the close is durable even when the after-response
   // attempt never runs; the immediate attempt below then claims and sends
   // due rows (its own included) and marks them delivered/retry.
@@ -447,17 +476,7 @@ export async function scheduleDeviceSessionRealtimeClose(
     // so no outbox row will ever deliver this close. Fall back to the direct
     // HTTP attempt, which does not depend on the DB, rather than silently
     // dropping a security-relevant socket close.
-    await runAfterResponse(async () => {
-      const deadlineAt = Date.now() + AFTER_RESPONSE_DISPATCH_BUDGET_MS;
-      for (let offset = 0; offset < requests.length; offset += CLAIMED_CLOSE_DISPATCH_CONCURRENCY) {
-        if (Date.now() >= deadlineAt) break;
-        await Promise.all(
-          requests
-            .slice(offset, offset + CLAIMED_CLOSE_DISPATCH_CONCURRENCY)
-            .map(request => closeDeviceSessionRealtimeConnections(request))
-        );
-      }
-    }, onSchedulingFailure);
+    await runDirectFallback();
     return;
   }
   await runAfterResponse(async () => {

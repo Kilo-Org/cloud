@@ -65,6 +65,9 @@ export async function dispatchQueuedDeviceSessionRealtimeCloses(params?: {
     counts.failed += batchCounts.failed;
   }
 
-  const purged = await purgeTerminalDeviceSessionRealtimeCloses(db);
+  const purged =
+    Date.now() < deadlineAt
+      ? await purgeTerminalDeviceSessionRealtimeCloses(db)
+      : { deliveredPurged: 0, failedPurged: 0 };
   return { reclaimed: reclaimed.length, claimed: claimedTotal, ...counts, ...purged };
 }

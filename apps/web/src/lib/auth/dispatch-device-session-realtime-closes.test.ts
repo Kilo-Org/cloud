@@ -64,18 +64,19 @@ it('claims in bounded sub-batches and purges terminal rows each pass', async () 
   expect(mockPurge).toHaveBeenCalledTimes(1);
 });
 
-it('claims nothing once the pass budget is exhausted, so no rows strand in sending', async () => {
+it('claims and purges nothing once the pass budget is exhausted, so no rows strand in sending', async () => {
   await expect(dispatchQueuedDeviceSessionRealtimeCloses({ budgetMs: 0 })).resolves.toEqual({
     reclaimed: 0,
     claimed: 0,
     delivered: 0,
     retried: 0,
     failed: 0,
-    deliveredPurged: 2,
-    failedPurged: 1,
+    deliveredPurged: 0,
+    failedPurged: 0,
   });
   expect(mockClaim).not.toHaveBeenCalled();
   expect(mockDispatch).not.toHaveBeenCalled();
+  expect(mockPurge).not.toHaveBeenCalled();
 });
 
 it('bounds the first sub-batch by an explicit smaller limit', async () => {

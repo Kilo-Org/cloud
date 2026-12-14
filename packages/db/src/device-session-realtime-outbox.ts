@@ -40,9 +40,15 @@ export const DEVICE_SESSION_REALTIME_CLOSE_STALE_SENDING_WINDOW_MS = 5 * 60 * 10
 export const DEVICE_SESSION_REALTIME_CLOSE_INITIAL_RETRY_BACKOFF_MS = 60 * 1000;
 export const DEVICE_SESSION_REALTIME_CLOSE_MAX_RETRY_BACKOFF_MS = 60 * 60 * 1000;
 
-/** Retention windows for terminal rows, enforced by the cron drainer purge. */
-export const DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS = 14;
+/**
+ * Retention windows for terminal rows, enforced by the cron drainer purge.
+ * Both terminal statuses share the same 30-day window so a later delivered retry
+ * is never purged while an older superseded failed row for the same tuple still
+ * exists (which would otherwise resurrect the failed row as the latest status).
+ */
+export const DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS = 30;
 export const DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS = 30;
+export const DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT = 5_000;
 
 /** Receivers a realtime close is delivered to. Mirrors the CHECK constraint. */
 export const DEVICE_SESSION_REALTIME_CLOSE_RECEIVERS = ['session-ingest', 'event-service'] as const;
@@ -266,24 +272,32 @@ export async function markDeviceSessionRealtimeCloseFailed(
  * Without this the outbox retains user and session identifiers indefinitely.
  */
 export async function purgeTerminalDeviceSessionRealtimeCloses(
-  database: LedgerDatabase
+  database: LedgerDatabase,
+  limit = DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT
 ): Promise<{ deliveredPurged: number; failedPurged: number }> {
+  const safeLimit = Math.max(1, Math.min(limit, DEVICE_SESSION_REALTIME_CLOSE_PURGE_LIMIT));
   const delivered = await database
     .delete(device_session_realtime_closes)
     .where(
-      and(
-        eq(device_session_realtime_closes.status, 'delivered'),
-        sql`${device_session_realtime_closes.delivered_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})`
-      )
+      sql`${device_session_realtime_closes.id} IN (
+        SELECT id FROM ${device_session_realtime_closes}
+        WHERE ${device_session_realtime_closes.status} = 'delivered'
+          AND ${device_session_realtime_closes.delivered_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_DELIVERED_RETENTION_DAYS})
+        ORDER BY ${device_session_realtime_closes.delivered_at} ASC
+        LIMIT ${safeLimit}
+      )`
     )
     .returning({ id: device_session_realtime_closes.id });
   const failed = await database
     .delete(device_session_realtime_closes)
     .where(
-      and(
-        eq(device_session_realtime_closes.status, 'failed'),
-        sql`${device_session_realtime_closes.created_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})`
-      )
+      sql`${device_session_realtime_closes.id} IN (
+        SELECT id FROM ${device_session_realtime_closes}
+        WHERE ${device_session_realtime_closes.status} = 'failed'
+          AND ${device_session_realtime_closes.created_at} < now() - make_interval(days => ${DEVICE_SESSION_REALTIME_CLOSE_FAILED_RETENTION_DAYS})
+        ORDER BY ${device_session_realtime_closes.created_at} ASC
+        LIMIT ${safeLimit}
+      )`
     )
     .returning({ id: device_session_realtime_closes.id });
   return { deliveredPurged: delivered.length, failedPurged: failed.length };

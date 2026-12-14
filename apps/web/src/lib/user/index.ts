@@ -3065,11 +3065,11 @@ export async function anonymizeCloudUserData(
   return { deletedDeviceSessionIds };
 }
 
-/** Drops the device sessions an erasure deleted and closes their realtime channels. */
+/** Drops the device sessions an erasure deleted and closes their realtime channels without re-inserting outbox rows for the erased user. */
 async function releaseErasedDeviceSessions(userId: string, sessionIds: string[]): Promise<void> {
   if (sessionIds.length === 0) return;
   for (const sessionId of sessionIds) invalidateDeviceSession(sessionId);
-  await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId });
+  await scheduleDeviceSessionRealtimeClose({ kiloUserId: userId }, { persist: false });
 }
 
 export async function softDeleteUser(userId: string) {

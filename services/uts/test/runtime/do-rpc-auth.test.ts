@@ -93,7 +93,7 @@ describe('do rpc auth: signer', () => {
   it('accepts a valid token, and mintDoRpcAuth builds the documented token', async () => {
     const target = signerTarget('signMany');
     const now = Date.now();
-    const minted = await mintDoRpcAuth(env, config, undefined, target, now);
+    const minted = await mintDoRpcAuth(env, config, undefined, target, { nowMs: now });
     expect(minted).toEqual({ status: 'token', token: token(PRIMARY, target, 0, now) });
     if (minted.status !== 'token') throw new Error('minted no token');
     const result = await signer().signMany([claims()], minted.token);
@@ -383,7 +383,7 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: WRONG }));
     const directEnv = { STS: binding, UTS_DO_RPC_HMAC_KEY: PRIMARY };
     const now = midBucketNow();
-    const minted = await mintDoRpcAuth(directEnv, dual, undefined, prodTarget, now);
+    const minted = await mintDoRpcAuth(directEnv, dual, undefined, prodTarget, { nowMs: now });
     expect(minted).toEqual({ status: 'token', token: token(PRIMARY, prodTarget, 0, now) });
     await expect(
       verifyDoRpcAuth(
@@ -449,8 +449,24 @@ describe('do rpc auth: direct verify and mint against a fake STS bundle', () => 
     const binding = stsBinding(okBundle({ UTS_DO_RPC_HMAC_KEY: PRIMARY }));
     const now = midBucketNow();
     await expect(
-      mintDoRpcAuth({ STS: binding }, dual, undefined, prodTarget, now)
+      mintDoRpcAuth({ STS: binding }, dual, undefined, prodTarget, { nowMs: now })
     ).resolves.toEqual({ status: 'token', token: token(PRIMARY, prodTarget, 0, now) });
     expect(binding.getBundle).toHaveBeenCalled();
+  });
+
+  it('honours a shorter bundle budget for a caller with a bounded window', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const pending: BundleBinding = {
+      getBundle: vi.fn<BundleBinding['getBundle']>(
+        () => new Promise<BundleResult>(() => undefined)
+      ),
+    };
+    const startedAt = Date.now();
+    await expect(
+      mintDoRpcAuth({ STS: pending }, dual, undefined, prodTarget, { bundleTimeoutMs: 50 })
+    ).resolves.toEqual({ status: 'absent' });
+    // The default cap is 500 ms; the 50 ms budget must end the wait, not the old cap.
+    expect(Date.now() - startedAt).toBeLessThan(400);
   });
 });

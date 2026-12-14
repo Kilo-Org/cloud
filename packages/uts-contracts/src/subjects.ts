@@ -147,6 +147,19 @@ export const SubjectOperationAnswerSchema = z.discriminatedUnion('outcome', [
 export type SubjectOperationAnswer = z.infer<typeof SubjectOperationAnswerSchema>;
 
 const ProviderSchema = z.enum([...UTS_OAUTH_PROVIDERS, 'workos', 'email']);
+
+/**
+ * The providers the bulk import admits without an additional-provider setting: the Web fallback
+ * list and the UTS eligibility check name this one list. Deployment approvals, continuity
+ * evidence, and Web fallback timing stay with their callers.
+ */
+export const UTS_BASE_IMPORT_PROVIDERS = ['google', 'github', 'gitlab', 'discord', 'email'] as const;
+export type UtsBaseImportProvider = (typeof UTS_BASE_IMPORT_PROVIDERS)[number];
+
+/** Whether `provider` is one the bulk import admits without an additional-provider setting. */
+export function isUtsBaseImportProvider(provider: string): boolean {
+  return UTS_BASE_IMPORT_PROVIDERS.some(base => base === provider);
+}
 const ProviderSubjectSchema = z.string().min(1).max(512);
 const PastTimeSchema = z.iso.datetime({ offset: true });
 const Base64UrlSchema = z.string().regex(/^[A-Za-z0-9_-]+$/);
@@ -223,6 +236,11 @@ const SsoAuthorityIds = {
 };
 export const SsoAuthoritySchema = z.strictObject({ ...SsoAuthorityIds, role: OrgRoleSchema });
 
+/** The method ceiling of the legacy (pre-mirror) import; the mirror cap below stays separate. */
+export const UTS_LEGACY_IMPORT_METHOD_LIMIT = 32;
+/** The passkey ceiling of the legacy (pre-mirror) import; the mirror cap below stays separate. */
+export const UTS_LEGACY_IMPORT_PASSKEY_LIMIT = 16;
+
 const AccountImportSnapshotSchema = z
   .strictObject({
     app_user_id: SubjectSchema.refine(
@@ -231,8 +249,8 @@ const AccountImportSnapshotSchema = z
     ),
     primary_email: EmailSchema,
     status: z.enum(['active', 'blocked']),
-    verified_identities: z.array(ImportedIdentitySchema).max(32),
-    passkeys: z.array(ImportedPasskeySchema).max(16),
+    verified_identities: z.array(ImportedIdentitySchema).max(UTS_LEGACY_IMPORT_METHOD_LIMIT),
+    passkeys: z.array(ImportedPasskeySchema).max(UTS_LEGACY_IMPORT_PASSKEY_LIMIT),
     source_version: SourceVersionSchema,
   })
   .refine(

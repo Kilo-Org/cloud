@@ -52,6 +52,40 @@ function hasSsoIdentity(request: ImportInput['request']) {
   );
 }
 
+/**
+ * The missing-account replacement decision after a credential removal: with removal fences on
+ * record, a snapshot carrying no methods and no passkeys — or no passkeys when a passkey was
+ * removed — does not satisfy the strength the removal proved. Method normalization, locks,
+ * version checks, and writes stay with each caller.
+ */
+export function absentAccountLacksReplacement(
+  fenceClasses: readonly string[],
+  identityCount: number,
+  passkeyCount: number
+): boolean {
+  return (
+    fenceClasses.length !== 0 &&
+    ((identityCount === 0 && passkeyCount === 0) ||
+      (passkeyCount === 0 && fenceClasses.some(legacyClass => legacyClass === 'passkey')))
+  );
+}
+
+/**
+ * Whether an SSO removal fence on an absent account still needs a qualified SSO replacement:
+ * only when no passkey carries the account, or the snapshot requires SSO. The caller's own
+ * qualification check decides the rest.
+ */
+export function absentAccountSsoReplacementNeeded(
+  fenceClasses: readonly string[],
+  passkeyCount: number,
+  ssoRequired: boolean
+): boolean {
+  return (
+    fenceClasses.some(legacyClass => legacyClass === 'sso') &&
+    (passkeyCount === 0 || ssoRequired)
+  );
+}
+
 async function lockImportAuthority(tx: UtsDb, domain: string, subject: string) {
   await lockSsoDomain(tx, domain, 'shared');
   const h = authorityHolds;
@@ -225,16 +259,10 @@ async function coreImport(
   const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
-  if (
-    fences.length !== 0 &&
-    ((identities.length === 0 && passkeys.length === 0) ||
-      (passkeys.length === 0 && fences.some(fence => fence.class === 'passkey')))
-  )
+  const fenceClasses = fences.map(fence => fence.class);
+  if (absentAccountLacksReplacement(fenceClasses, identities.length, passkeys.length))
     return recovery;
-  if (
-    fences.some(fence => fence.class === 'sso') &&
-    (passkeys.length === 0 || required !== undefined)
-  ) {
+  if (absentAccountSsoReplacementNeeded(fenceClasses, passkeys.length, required !== undefined)) {
     const qualified = identities.filter(identity => {
       const domain = mailboxDomain(identity.verified_email ?? email);
       return (

@@ -583,6 +583,81 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
     });
   });
 
+  describe('standard model overrides', () => {
+    const overrides = {
+      client_api: 'responses',
+      reasoning_format: 'reasoning-content',
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: false,
+    };
+
+    it('keeps valid overrides, including false, without changing the provider settings', () => {
+      const saved = ByokPrivateProviderDefinitionSchema.parse(
+        definition({
+          api_kinds: ['chat_completions', 'responses'],
+          send_prompt_cache_key: true,
+          send_max_completion_tokens: true,
+          models: [model(overrides)],
+        })
+      );
+
+      expect(saved).toMatchObject({
+        client_api: 'chat_completions',
+        reasoning_format: 'reasoning-details',
+        send_prompt_cache_key: true,
+        send_max_completion_tokens: true,
+        models: [model(overrides)],
+      });
+    });
+
+    it.each([
+      ['client_api', 'responses'],
+      ['client_api', 'generate_content'],
+      ['reasoning_format', 'other'],
+      ['send_prompt_cache_key', 'false'],
+      ['send_max_completion_tokens', 'false'],
+    ])('rejects %s = %s on the model', (field, value) => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        definition({
+          api_kinds: ['chat_completions', 'generate_content'],
+          models: [model({ [field]: value })],
+        })
+      );
+
+      expect(result.error?.issues).toContainEqual(
+        expect.objectContaining({ path: ['models', 0, field] })
+      );
+    });
+
+    it('keeps connection settings provider-wide', () => {
+      const saved = ByokPrivateProviderDefinitionSchema.parse(
+        withModel({
+          base_url: 'https://other.acme.example/v1',
+          api_kinds: ['responses'],
+          credentials_type: 'x-api-key',
+        })
+      );
+
+      expect(saved.models).toEqual([model()]);
+    });
+
+    it('does not keep these overrides on Bedrock or Vertex models', () => {
+      const bedrockModel = model({ endpoint: 'mantle-chat' });
+      const vertexModel = model({ family: 'gemini' });
+
+      expect(
+        ByokPrivateProviderDefinitionSchema.parse(
+          bedrockDefinition({ models: [{ ...bedrockModel, ...overrides }] })
+        ).models
+      ).toEqual([bedrockModel]);
+      expect(
+        ByokPrivateProviderDefinitionSchema.parse(
+          vertexDefinition({ models: [{ ...vertexModel, ...overrides }] })
+        ).models
+      ).toEqual([vertexModel]);
+    });
+  });
+
   describe('reasoning_format', () => {
     it.each([
       'reasoning-details',

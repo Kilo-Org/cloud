@@ -283,6 +283,40 @@ describe('createByokPrivateProviderDirectProvider', () => {
     });
   });
 
+  it('uses the model reasoning format and publishes the model client API without narrowing the served APIs', async () => {
+    const privateProvider = definition({
+      api_kinds: ['chat_completions', 'responses', 'messages'],
+      client_api: 'responses',
+      models: [
+        {
+          id: 'override',
+          internal_id: 'upstream/override',
+          ...MODEL_SIZE,
+          client_api: 'messages',
+          reasoning_format: 'reasoning',
+        },
+        { id: 'inherit', internal_id: 'upstream/inherit', ...MODEL_SIZE },
+      ],
+    });
+    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+
+    expect(provider.getModelChatApi?.(await modelOf(privateProvider, 'override'))).toBe('messages');
+    await expect(resolve(privateProvider, API_KEY, { id: 'override' })).resolves.toMatchObject({
+      supportedChatApis: privateProvider.api_kinds,
+      responseTransforms: 'reasoning',
+    });
+    await expect(resolve(privateProvider, API_KEY, { id: 'inherit' })).resolves.toMatchObject({
+      responseTransforms: 'reasoning-content',
+    });
+
+    await expect(
+      getDirectByokModels([{ providerId: PROVIDER_ID, serveCatalogModels: false, privateProvider }])
+    ).resolves.toMatchObject([
+      { id: `${PROVIDER_ID}/override`, opencode: { ai_sdk_provider: 'anthropic' } },
+      { id: `${PROVIDER_ID}/inherit`, opencode: { ai_sdk_provider: 'openai' } },
+    ]);
+  });
+
   it('serves every model of a Messages-only standard provider over Messages', async () => {
     const privateProvider = anthropicDefinition();
     const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
@@ -492,6 +526,38 @@ describe('createByokPrivateProviderDirectProvider', () => {
     const { body } = await transform(definition({ send_prompt_cache_key: true }), request);
 
     expect(body).not.toHaveProperty('prompt_cache_key');
+  });
+
+  it.each([true, false])('applies model-level request switches set to %s', async enabled => {
+    const privateProvider = chatDefinition({
+      send_prompt_cache_key: !enabled,
+      send_max_completion_tokens: !enabled,
+      models: [
+        {
+          id: 'acme/coder',
+          internal_id: 'upstream/coder',
+          ...MODEL_SIZE,
+          send_prompt_cache_key: enabled,
+          send_max_completion_tokens: enabled,
+        },
+      ],
+    });
+    const request = chatRequest();
+    Object.assign(request.body, { max_tokens: 256 });
+
+    const { body } = await transform(privateProvider, request);
+
+    if (enabled) {
+      expect(body).toMatchObject({
+        prompt_cache_key: expect.any(String),
+        max_completion_tokens: 256,
+      });
+      expect(body).not.toHaveProperty('max_tokens');
+    } else {
+      expect(body).toMatchObject({ max_tokens: 256 });
+      expect(body).not.toHaveProperty('prompt_cache_key');
+      expect(body).not.toHaveProperty('max_completion_tokens');
+    }
   });
 
   it('drops metadata.user_id and the metadata it leaves empty', async () => {

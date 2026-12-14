@@ -333,8 +333,7 @@ export function ByokPrivateProviderForm({
         />
 
         <ModelList
-          rows={form.models}
-          type={form.type}
+          form={form}
           keyCatalogMode={keyCatalogMode}
           catalogModelIds={catalogModelIds}
           sources={{

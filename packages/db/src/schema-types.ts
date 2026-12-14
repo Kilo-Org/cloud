@@ -3692,7 +3692,7 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
 >;
 
 /**
- * The request headers a private provider may set, lowercase. The definition is stored
+ * The request headers offered for private providers, lowercase. The definition is stored
  * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
  * credentials:
  * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
@@ -3700,7 +3700,6 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
  * - `openai-beta`: OpenAI beta feature flags.
  * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
  *   `anthropic-beta` is added to the flags the gateway sets.
- * - `http-referer`, `x-title`: OpenRouter's app attribution, replacing Kilo's.
  * - `x-goog-user-project`: the Google Cloud project billed for quota.
  * Configured headers are applied after the gateway's own and never include the auth headers
  * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
@@ -3711,14 +3710,15 @@ export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
   'openai-beta',
   'anthropic-version',
   'anthropic-beta',
-  'http-referer',
-  'x-title',
   'x-goog-user-project',
 ] as const;
 
-const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set(
-  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES
-);
+const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set([
+  ...BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
+  // Existing definitions with OpenRouter attribution headers must still load and route.
+  'http-referer',
+  'x-title',
+]);
 
 /** Whether a private provider may set header `name`; header names are case-insensitive. */
 export function isAllowedByokPrivateProviderHeaderName(name: string): boolean {
@@ -3988,11 +3988,6 @@ export const ByokPrivateVertexModelSchema = ByokPrivateModelBaseSchema.extend({
   family: ByokPrivateVertexModelFamilySchema,
 });
 
-export type ByokPrivateModel =
-  | z.infer<typeof ByokPrivateModelBaseSchema>
-  | z.infer<typeof ByokPrivateBedrockModelSchema>
-  | z.infer<typeof ByokPrivateVertexModelSchema>;
-
 export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
 
 function modelsSchema<T extends z.ZodType>(model: T) {
@@ -4068,6 +4063,23 @@ export const ByokPrivateProviderConnectionSchemas = {
 } as const satisfies Record<ByokPrivateProviderType, z.ZodObject>;
 
 const connections = ByokPrivateProviderConnectionSchemas;
+const standardProviderFields = connections.standard.shape;
+
+/** Standard models may override request behavior without changing the provider's connection. */
+export const ByokPrivateStandardModelSchema = ByokPrivateModelBaseSchema.extend({
+  /** The API clients use for this model; one of the provider's `api_kinds`. */
+  client_api: standardProviderFields.client_api.exclude(['generate_content']).optional(),
+  reasoning_format: standardProviderFields.reasoning_format.optional(),
+  send_prompt_cache_key: standardProviderFields.send_prompt_cache_key.optional(),
+  send_max_completion_tokens: standardProviderFields.send_max_completion_tokens.optional(),
+});
+
+export type ByokPrivateStandardModel = z.infer<typeof ByokPrivateStandardModelSchema>;
+
+export type ByokPrivateModel =
+  | ByokPrivateStandardModel
+  | z.infer<typeof ByokPrivateBedrockModelSchema>
+  | z.infer<typeof ByokPrivateVertexModelSchema>;
 
 export const ByokPrivateProviderConnectionSchema = z.discriminatedUnion('type', [
   connections.standard,
@@ -4088,7 +4100,7 @@ export const BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS: ReadonlySet<ByokP
 const ByokPrivateProviderDefinitionUnionSchema = z.discriminatedUnion('type', [
   connections.standard.extend({
     ...ByokPrivateProviderCommonFields,
-    models: modelsSchema(ByokPrivateModelBaseSchema),
+    models: modelsSchema(ByokPrivateStandardModelSchema),
   }),
   connections.bedrock.extend({
     ...ByokPrivateProviderCommonFields,
@@ -4114,6 +4126,18 @@ export const ByokPrivateProviderDefinitionSchema =
       }
       seen.add(model.id);
       if (model.extra_body) extraBodyBytes += jsonByteLength(model.extra_body);
+      if (
+        definition.type === 'standard' &&
+        'client_api' in model &&
+        model.client_api !== undefined &&
+        !definition.api_kinds.includes(model.client_api)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['models', index, 'client_api'],
+          message: `The supported APIs must include ${model.client_api}, the API clients use for this model`,
+        });
+      }
       if (model.reasoning_options && !model.flags?.includes('reasoning')) {
         ctx.addIssue({
           code: 'custom',

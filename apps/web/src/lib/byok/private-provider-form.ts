@@ -12,7 +12,7 @@ import {
   type ByokPrivateProviderCredentialsType,
   type ByokPrivateProviderDefinition,
   type ByokPrivateProviderReasoningFormat,
-  type ByokPrivateProviderType,
+  type ByokPrivateStandardModel,
   type DirectByokModelFlag,
   type ReasoningEffort,
   type ReasoningEffortMap,
@@ -33,10 +33,12 @@ import type {
 } from '@/lib/byok/private-provider-form-types';
 import {
   DEFAULT_PRIVATE_PROVIDER_REASONING_FORMAT,
+  countModelOverrides,
   getClientApiKinds,
   getModelBedrockEndpoint,
   getModelVertexFamily,
   sendsPromptCacheKeyOver,
+  standardModelOverrides,
 } from '@/lib/byok/private-provider-kind';
 
 export type { ByokPrivateProviderCredentialsType };
@@ -144,6 +146,7 @@ export function toPrivateModelRow(
   model?: ByokPrivateModel | ImportedByokPrivateModel
 ): PrivateModelRow {
   nextRowKey += 1;
+  const standard: ByokPrivateStandardModel | undefined = model;
   return {
     rowKey: `model-${nextRowKey}`,
     id: model?.id ?? '',
@@ -155,6 +158,10 @@ export function toPrivateModelRow(
     endpoint: (model && 'endpoint' in model && model.endpoint) || null,
     family: (model && 'family' in model && model.family) || null,
     serve_catalog_models: model?.serve_catalog_models ?? null,
+    client_api: standard?.client_api ?? null,
+    reasoning_format: standard?.reasoning_format ?? null,
+    send_prompt_cache_key: standard?.send_prompt_cache_key ?? null,
+    send_max_completion_tokens: standard?.send_max_completion_tokens ?? null,
     extra_headers: optional(model?.extra_headers, toHeaderRows),
     extra_body: optional(model?.extra_body, toExtraBodyText),
     remove_from_body: optional(model?.remove_from_body, paths => paths.join('\n')),
@@ -359,7 +366,7 @@ function buildEffortMap(rows: readonly EffortMapRow[], fail: Fail): ReasoningEff
 /** A model as saved; only Amazon Bedrock and Google Vertex AI models have an endpoint or family. */
 function toPrivateModel(
   row: PrivateModelRow,
-  type: ByokPrivateProviderType,
+  form: PrivateProviderForm,
   fail: Fail
 ): Record<string, unknown> {
   const extraHeaders = row.extra_headers && buildHeaders(row.extra_headers, fail);
@@ -382,8 +389,9 @@ function toPrivateModel(
     context_length: toNumber(row.context_length),
     max_completion_tokens: toNumber(row.max_completion_tokens),
     ...(row.flags.length > 0 && { flags: row.flags }),
-    ...(type === 'bedrock' && { endpoint: getModelBedrockEndpoint(row) }),
-    ...(type === 'vertex' && { family: getModelVertexFamily(row) }),
+    ...(form.type === 'bedrock' && { endpoint: getModelBedrockEndpoint(row) }),
+    ...(form.type === 'vertex' && { family: getModelVertexFamily(row) }),
+    ...standardModelOverrides(row, form),
     ...(row.serve_catalog_models !== null && { serve_catalog_models: row.serve_catalog_models }),
     ...(extraHeaders && { extra_headers: extraHeaders }),
     ...(extraBody && { extra_body: extraBody }),
@@ -538,7 +546,7 @@ export function buildPrivateProviderDefinition(
   const effortMap = buildEffortMap(form.reasoning_effort_map, failProvider);
   const removeFromBody = parseRemoveFromBody(form.remove_from_body);
   const models = form.models.map((row, index) =>
-    toPrivateModel(row, form.type, (field, message) =>
+    toPrivateModel(row, form, (field, message) =>
       localErrors.push(`${describeModel(form, index)}, ${FIELD_LABELS[field]}: ${message}`)
     )
   );
@@ -618,11 +626,7 @@ function isUntouchedRow(row: PrivateModelRow): boolean {
     row.flags.length === 0 &&
     row.endpoint === null &&
     row.family === null &&
-    row.serve_catalog_models === null &&
-    row.extra_headers === null &&
-    row.extra_body === null &&
-    row.remove_from_body === null &&
-    row.reasoning_effort_map === null &&
+    countModelOverrides(row) === 0 &&
     row.reasoning_options === null
   );
 }

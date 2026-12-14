@@ -21,10 +21,12 @@ import {
   REMOVE_FROM_BODY_PLACEHOLDER,
 } from './fields';
 
-const REASONING_FORMAT_OPTIONS = ByokPrivateProviderReasoningFormatSchema.options.map(value => ({
-  value,
-  label: PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[value],
-}));
+export const REASONING_FORMAT_OPTIONS = ByokPrivateProviderReasoningFormatSchema.options.map(
+  value => ({
+    value,
+    label: PRIVATE_PROVIDER_REASONING_FORMAT_LABELS[value],
+  })
+);
 
 function CheckboxField({
   id,
@@ -65,7 +67,7 @@ export function ProviderAdvancedSettings({
   return (
     <AdvancedSection
       setCount={setCount}
-      description="Every model uses these settings; a model can replace its request options."
+      description="These defaults apply to all models. Edit a model to override individual settings."
     >
       {visible.clientApi || visible.reasoningFormat ? (
         <div className="grid gap-4 sm:grid-cols-2">
@@ -148,10 +150,8 @@ export function ProviderAdvancedSettings({
         <HeaderRowsEditor
           idPrefix="private-provider-header"
           rows={form.extra_headers}
-          names={visible.extraHeaderNames}
           onChange={extra_headers => onChange({ extra_headers })}
         />
-        <FieldHint>Only non-secret headers. Put keys in the credentials.</FieldHint>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         <div className="space-y-2">

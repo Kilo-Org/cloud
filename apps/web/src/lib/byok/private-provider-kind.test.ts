@@ -19,8 +19,6 @@ import {
   credentialsTypeForType,
   formatTokenCount,
   getClientApiKinds,
-  getExtraHeaderNames,
-  getModelApiKinds,
   getModelFieldVisibility,
   getProviderFieldVisibility,
   hasVertexMistralInGlobalLocation,
@@ -207,17 +205,6 @@ describe('getProviderFieldVisibility', () => {
     expect(visibility(['chat_completions', 'responses', 'generate_content']).clientApi).toBe(true);
   });
 
-  test('offers the OpenAI extra headers to the OpenAI APIs only', () => {
-    expect(getExtraHeaderNames('standard', ['generate_content'])).not.toContain('openai-beta');
-    expect(getExtraHeaderNames('standard', ['messages', 'generate_content'])).not.toContain(
-      'openai-beta'
-    );
-    expect(getExtraHeaderNames('standard', ['chat_completions', 'generate_content'])).toContain(
-      'openai-beta'
-    );
-    expect(getExtraHeaderNames('standard', ['responses'])).toContain('openai-beta');
-  });
-
   test('offers a credentials type choice only where there is one', () => {
     expect(getProviderFieldVisibility(formOf('vertex')).credentialsTypes).toBeNull();
     expect(getProviderFieldVisibility(formOf('standard')).credentialsTypes).toEqual([
@@ -229,29 +216,6 @@ describe('getProviderFieldVisibility', () => {
       'aws_bedrock',
       'api_key',
     ]);
-  });
-
-  test('names the extra headers that mean something to the models', () => {
-    const anthropic = getProviderFieldVisibility(
-      formOf('standard', { api_kinds: ['messages'], client_api: 'messages' })
-    ).extraHeaderNames;
-    const bedrock = getProviderFieldVisibility(
-      formOf('bedrock', {
-        models: [toPrivateModelRow({ ...MODEL, endpoint: 'runtime-anthropic' })],
-      })
-    ).extraHeaderNames;
-    const vertex = getProviderFieldVisibility(
-      formOf('vertex', { models: [toPrivateModelRow({ ...MODEL, family: 'claude' })] })
-    ).extraHeaderNames;
-
-    expect(anthropic).toContain('anthropic-beta');
-    expect(anthropic).not.toContain('openai-beta');
-    // A standard provider may be a Google Cloud API; Bedrock is not.
-    expect(anthropic).toContain('x-goog-user-project');
-    expect(bedrock).toContain('anthropic-beta');
-    expect(bedrock).not.toContain('x-goog-user-project');
-    expect(vertex).toEqual(expect.arrayContaining(['anthropic-beta', 'x-goog-user-project']));
-    expect(vertex).not.toContain('openai-beta');
   });
 });
 
@@ -308,23 +272,6 @@ describe('model defaults', () => {
     expect(suggestVertexFamily('zai-org/glm-5-maas')).toBe('other');
   });
 
-  test('serves a model over the API of its type, endpoint or family', () => {
-    const row = (change: object) => ({ ...toPrivateModelRow(MODEL), ...change });
-
-    expect(
-      getModelApiKinds(row({}), formOf('standard', { api_kinds: ['messages', 'responses'] }))
-    ).toEqual(['messages', 'responses']);
-    expect(getModelApiKinds(row({ endpoint: 'mantle-openai' }), formOf('bedrock'))).toEqual([
-      'responses',
-    ]);
-    expect(getModelApiKinds(row({ internal_id: 'anthropic.claude' }), formOf('bedrock'))).toEqual([
-      'messages',
-    ]);
-    expect(getModelApiKinds(row({ family: 'other-responses' }), formOf('vertex'))).toEqual([
-      'responses',
-    ]);
-  });
-
   test('flags Mistral models in the global Vertex AI location', () => {
     const mistral = toPrivateModelRow({ ...MODEL, internal_id: 'mistral-medium-3' });
 
@@ -371,6 +318,25 @@ describe('getModelFieldVisibility', () => {
 });
 
 describe('counting settings', () => {
+  test('counts only overrides that can be saved for the current provider and APIs', () => {
+    const row = toPrivateModelRow({
+      ...MODEL,
+      client_api: 'responses',
+      send_prompt_cache_key: false,
+      send_max_completion_tokens: true,
+      reasoning_format: 'reasoning',
+      extra_headers: {},
+    });
+    expect(
+      countModelOverrides(row, formOf('standard', { api_kinds: ['chat_completions', 'responses'] }))
+    ).toBe(5);
+    expect(countModelOverrides(row, formOf('standard', { api_kinds: ['responses'] }))).toBe(2);
+    expect(
+      countModelOverrides(row, formOf('standard', { api_kinds: ['chat_completions', 'messages'] }))
+    ).toBe(4);
+    expect(countModelOverrides(row, formOf('vertex'))).toBe(1);
+  });
+
   test('counts the advanced provider settings that apply and differ from their defaults', () => {
     expect(countAdvancedProviderSettings(formOf('standard'))).toBe(0);
     expect(

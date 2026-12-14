@@ -210,6 +210,16 @@ describe('getByokPrivateModelRoute', () => {
 
         expect(route).toMatchObject({ renameMaxTokens: true, dropsReasoning: true });
       });
+
+      it('uses the effective reasoning format to decide whether to drop reasoning', () => {
+        const model = { id: 'plain', internal_id: 'mistral-small-latest', ...SIZE };
+        expect(
+          routeOf(standard({ models: [{ ...model, reasoning_format: 'mistral-thinking' }] }))
+        ).toMatchObject({ responseTransforms: 'reasoning-content', dropsReasoning: true });
+        expect(
+          routeOf({ ...definition, models: [{ ...model, reasoning_format: 'reasoning-details' }] })
+        ).toMatchObject({ responseTransforms: null, dropsReasoning: false });
+      });
     });
   });
 

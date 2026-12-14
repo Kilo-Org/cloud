@@ -6,6 +6,7 @@ import {
 } from '@kilocode/db/schema-types';
 import {
   EMPTY_PRIVATE_PROVIDER_CREDENTIALS_FORM,
+  PRIVATE_PROVIDER_EXTRA_HEADER_NAMES,
   addToImportSelection,
   applyModelsDevProposal,
   buildPrivateProviderConnection,
@@ -412,6 +413,41 @@ describe('request options', () => {
     expect(result.success && Object.keys(result.data.models[0]).sort()).toEqual(
       ['context_length', 'flags', 'id', 'internal_id', 'max_completion_tokens', 'name'].sort()
     );
+  });
+
+  test('keeps old attribution headers editable without offering them for new rows', () => {
+    expect(PRIVATE_PROVIDER_EXTRA_HEADER_NAMES).not.toContain('x-title');
+    expect(PRIVATE_PROVIDER_EXTRA_HEADER_NAMES).not.toContain('http-referer');
+    const definition = {
+      ...STANDARD,
+      extra_headers: { 'HTTP-Referer': 'https://example.com', 'X-Title': 'Example' },
+    };
+    expect(build(toPrivateProviderForm(definition))).toEqual({ success: true, data: definition });
+  });
+
+  test('round-trips per-model API and request options, including explicit false and inheritance', () => {
+    const definition: ByokPrivateProviderDefinition = {
+      ...STANDARD,
+      api_kinds: ['chat_completions', 'responses'],
+      send_prompt_cache_key: true,
+      send_max_completion_tokens: true,
+      models: [
+        MODEL,
+        {
+          ...MODEL,
+          id: 'custom',
+          client_api: 'responses',
+          reasoning_format: 'reasoning',
+          send_prompt_cache_key: false,
+          send_max_completion_tokens: false,
+        },
+      ],
+    };
+    const form = toPrivateProviderForm(definition);
+    expect(build(form)).toEqual({ success: true, data: definition });
+    const changed = build({ ...form, api_kinds: ['messages'] });
+    if (!changed.success) throw new Error(changed.errors.join('\n'));
+    expect(changed.data.models[1]).toEqual({ ...MODEL, id: 'custom' });
   });
 
   test('round-trips provider-level request options', () => {

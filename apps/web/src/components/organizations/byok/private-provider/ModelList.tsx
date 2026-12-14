@@ -18,6 +18,7 @@ import { Input } from '@/components/ui/input';
 import {
   isPrivateModelInCatalogMode,
   type PrivateModelRow,
+  type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
 import {
   PRIVATE_PROVIDER_BEDROCK_ENDPOINT_LABELS,
@@ -102,14 +103,14 @@ function routeLabel(row: PrivateModelRow, type: ByokPrivateProviderType): string
 
 function ModelRow({
   row,
-  type,
+  form,
   index,
   catalogWarning,
   onEdit,
   onRemove,
 }: {
   row: PrivateModelRow;
-  type: ByokPrivateProviderType;
+  form: PrivateProviderForm;
   index: number;
   catalogWarning: boolean;
   onEdit: () => void;
@@ -120,8 +121,8 @@ function ModelRow({
   const label = id || `model ${index + 1}`;
   const context = formatTokenCount(row.context_length);
   const output = formatTokenCount(row.max_completion_tokens);
-  const overrides = countModelOverrides(row);
-  const route = routeLabel(row, type);
+  const overrides = countModelOverrides(row, form);
+  const route = routeLabel(row, form.type);
   return (
     <li className="flex items-center gap-3 px-3 py-2">
       <div className="min-w-0 flex-1">
@@ -175,16 +176,14 @@ function ModelRow({
 }
 
 export function ModelList({
-  rows,
-  type,
+  form,
   keyCatalogMode,
   catalogModelIds,
   sources,
   onEdit,
   onRemove,
 }: {
-  rows: PrivateModelRow[];
-  type: ByokPrivateProviderType;
+  form: PrivateProviderForm;
   /** Whether the key serves Kilo catalog model IDs; a model without a setting follows it. */
   keyCatalogMode: boolean;
   catalogModelIds: PrivateProviderCatalogModelIds | null;
@@ -193,6 +192,7 @@ export function ModelList({
   onRemove: (rowKey: string) => void;
 }) {
   const [search, setSearch] = useState('');
+  const rows = form.models;
   const visible = rows.filter(row => matches(row, search));
   const full = rows.length >= BYOK_PRIVATE_PROVIDER_MAX_MODELS;
 
@@ -266,7 +266,7 @@ export function ModelList({
                   <ModelRow
                     key={row.rowKey}
                     row={row}
-                    type={type}
+                    form={form}
                     index={rows.indexOf(row)}
                     catalogWarning={
                       isPrivateModelInCatalogMode(row, keyCatalogMode) &&

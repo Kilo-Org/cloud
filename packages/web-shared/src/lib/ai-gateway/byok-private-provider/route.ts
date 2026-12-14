@@ -6,6 +6,7 @@ import {
   type ByokPrivateProviderConnection,
   type ByokPrivateProviderDefinition,
   type ByokPrivateProviderReasoningFormat,
+  type ByokPrivateStandardModel,
   type CustomLlmApiKind,
 } from '@kilocode/db/schema-types';
 import {
@@ -53,7 +54,7 @@ export type ByokPrivateModelRoute = {
   renameMaxTokens: boolean;
   /**
    * Chat Completions requests drop the reasoning a client asks for: the model has no `reasoning`
-   * flag, and the provider's reasoning format turns reasoning on, which such models reject or
+   * flag, and its effective reasoning format turns reasoning on, which such models reject or
    * answer in a shape only that format maps.
    */
   dropsReasoning: boolean;
@@ -120,22 +121,24 @@ function getRouteConnection(
   });
   switch (definition.type) {
     case 'standard': {
-      const enablesReasoning = BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS.has(
-        definition.reasoning_format
-      );
+      const standardModel: ByokPrivateStandardModel = model;
+      const reasoningFormat = standardModel.reasoning_format ?? definition.reasoning_format;
+      const enablesReasoning =
+        BYOK_PRIVATE_PROVIDER_REASONING_ENABLING_FORMATS.has(reasoningFormat);
       const skipsReasoning = enablesReasoning && model.flags?.includes('reasoning') !== true;
       return {
         baseUrl: definition.base_url,
         requestFormat: definition.disable_url_suffix ? 'full-url' : 'standard',
         apiKinds: definition.api_kinds,
-        clientApiKind: definition.client_api,
+        clientApiKind: standardModel.client_api ?? definition.client_api,
         upstreamModelId: model.internal_id,
         // Models without reasoning get the common `reasoning_content` handling instead.
         responseTransforms: skipsReasoning
           ? ReasoningDetailsTransform.ReasoningContent
-          : toResponseTransforms(definition.reasoning_format),
-        sendPromptCacheKey: definition.send_prompt_cache_key,
-        renameMaxTokens: definition.send_max_completion_tokens,
+          : toResponseTransforms(reasoningFormat),
+        sendPromptCacheKey: standardModel.send_prompt_cache_key ?? definition.send_prompt_cache_key,
+        renameMaxTokens:
+          standardModel.send_max_completion_tokens ?? definition.send_max_completion_tokens,
         dropsReasoning: skipsReasoning,
         generateContent: definition.api_kinds.includes('generate_content')
           ? { baseUrl: definition.base_url, model: model.internal_id }

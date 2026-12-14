@@ -659,6 +659,21 @@ describe('parseRoutingDetails for the Kilo credits fallback', () => {
     expect(parseRoutingDetails(fallbackRecord({ steps: [step] }))?.steps).toEqual([step]);
   });
 
+  test('reads an unsupported ChatGPT API kind on the routing step and fallback reason', () => {
+    const steps = [
+      { step: 'chatgpt', outcome: 'skipped', reason: 'unsupported-api-kind' },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'fell-back',
+        reasons: [{ route: 'chatgpt', reason: 'unsupported-api-kind' }],
+      },
+    ];
+
+    expect(
+      parseRoutingDetails(fallbackRecord({ api_kind: 'chat_completions', steps }))
+    ).toMatchObject({ api_kind: 'chat_completions', steps });
+  });
+
   test('drops malformed reasons and keeps the valid ones', () => {
     const parsed = parseRoutingDetails(
       fallbackRecord({

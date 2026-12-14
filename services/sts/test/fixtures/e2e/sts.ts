@@ -34,6 +34,9 @@ const E2E_PINS: CloudflareDeployPins = {
     id: 'e2e0000000000000000000000000a009',
     name: 'Individual Workers Editor',
   },
+  reservedScriptTags: {
+    e2e0000000000000000000000000b001: { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
+  },
 };
 
 const E2E_POLICIES = loadPolicies(

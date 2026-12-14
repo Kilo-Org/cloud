@@ -1,3 +1,4 @@
+import { STS_WEB_UTS_ORGS_LIST } from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UTS_SIGNIN_ADMISSIONS_SETTLED, type UtsSignInAdmission } from './signin-admission';
 import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from './subjects';
@@ -8,7 +9,7 @@ import { OrgRoleSchema, SsoEnforcementSchema, UtsOrganizationNameSchema } from '
  * it holds no membership mirror and asks here.
  */
 
-export const UTS_ORGS_LIST_SCOPE = 'web:uts-orgs.list';
+export const UTS_ORGS_LIST_SCOPE = STS_WEB_UTS_ORGS_LIST.scope;
 export const UTS_ORGS_LIST_PATH = '/api/internal/uts/orgs/list';
 
 /** The most organizations one answer carries; a picker beyond this lists the first names. */

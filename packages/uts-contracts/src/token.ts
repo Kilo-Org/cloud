@@ -1,3 +1,9 @@
+import {
+  SECRET_CRUD_APPROVAL_ACTIONS,
+  SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH,
+  SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH,
+  STS_SECRET_CRUD_APPROVE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { UtsEnvironmentSchema } from './environment';
 import {
@@ -140,9 +146,12 @@ const UtsAccessTokenClaimShape = {
   /** The signed STS secret-CRUD approval binding; only on an approve-scope token. */
   decision_binding: z
     .strictObject({
-      action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+      action: z.enum(SECRET_CRUD_APPROVAL_ACTIONS),
       request_id: z.uuid(),
-      nonce: z.string().min(32).max(128),
+      nonce: z
+        .string()
+        .min(SECRET_CRUD_APPROVAL_NONCE_MIN_LENGTH)
+        .max(SECRET_CRUD_APPROVAL_NONCE_MAX_LENGTH),
     })
     .optional(),
   auth_time: NumericDateSchema.optional(),
@@ -194,7 +203,8 @@ function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTok
     .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
     .refine(
       claims =>
-        (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
+        (claims.scope === STS_SECRET_CRUD_APPROVE.scope) ===
+        (claims.decision_binding !== undefined),
       'a decision binding belongs exactly to the secret-crud approve scope'
     )
     .refine(

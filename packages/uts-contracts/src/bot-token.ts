@@ -1,3 +1,7 @@
+import {
+  STS_UTS_BOT_TOKEN_MINT,
+  STS_UTS_CI_BOT_ACCOUNT_PROVISION,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 import { GATEWAY_CI_BOT_SLUGS, isGatewayCiBotAccountId } from './ci';
 import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './token';
@@ -24,9 +28,9 @@ import { UtsAudienceSchema, UtsScopeSchema, type UtsAccessTokenClaims } from './
 export const UTS_BOT_TOKEN_PATH = '/internal/bot-tokens';
 
 /** The STS scope (audience `uts`) a caller's service token must carry. */
-export const UTS_BOT_TOKEN_MINT_SCOPE = 'uts:bot-token.mint';
+export const UTS_BOT_TOKEN_MINT_SCOPE = STS_UTS_BOT_TOKEN_MINT.scope;
 
-export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = 'uts:ci-bot-account.provision';
+export const UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE = STS_UTS_CI_BOT_ACCOUNT_PROVISION.scope;
 
 /** Design 5.3: a bot token lives at most 1 hour; each policy sets its own lifetime up to it. */
 export const UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS = 3600;

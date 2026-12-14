@@ -1,3 +1,7 @@
+import {
+  STS_WEB_UTS_SIGN_IN_CREATE,
+  STS_WEB_UTS_SIGN_IN_RESOLVE,
+} from '@kilocode/sts-contracts/service-names';
 import { z } from 'zod';
 
 /**
@@ -99,7 +103,7 @@ export const UTS_SIGNUP_PATH = '/signin/create';
 export const UTS_SIGNIN_MODE_PARAM = 'mode';
 export const UTS_SIGNIN_MODE_SIGNUP = 'signup';
 
-export const UTS_SIGN_IN_RESOLVE_SCOPE = 'web:uts-sign-in.resolve';
+export const UTS_SIGN_IN_RESOLVE_SCOPE = STS_WEB_UTS_SIGN_IN_RESOLVE.scope;
 export const UTS_SIGN_IN_RESOLVE_PATH = '/api/internal/uts/sign-in/resolve';
 
 /**
@@ -114,7 +118,7 @@ export const UTS_PROVIDER_CLIENT_HEADER = 'x-uts-provider-client';
 export const UTS_PROVIDER_OBSERVED_AT_HEADER = 'x-uts-provider-observed-at';
 
 /** The first-time Web account creation a sign-up asks UTS to run before it signs the user in. */
-export const UTS_SIGN_IN_CREATE_SCOPE = 'web:uts-sign-in.create';
+export const UTS_SIGN_IN_CREATE_SCOPE = STS_WEB_UTS_SIGN_IN_CREATE.scope;
 export const UTS_SIGN_IN_CREATE_PATH = '/api/internal/uts/sign-in/create';
 
 const ExactSubject = z.string().min(1).max(1024);

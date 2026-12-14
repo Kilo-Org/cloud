@@ -34,6 +34,7 @@ import { captureException } from '@sentry/nextjs';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import { cleanupModelAllowListSettings } from '@/lib/organizations/model-allow-list-cleanup';
 import {
   getCatalogModelIds,
   lockSnapshotPublication,
@@ -549,6 +550,12 @@ export async function applySnapshotChangesAndAudit(params: {
   } catch (err) {
     console.error('[sync-providers] model allow list reconcile failed', err);
     captureException(err, { tags: { component: 'sync-providers-model-allow-list' } });
+  }
+
+  try {
+    await cleanupModelAllowListSettings(reconcileDeadline);
+  } catch (err) {
+    captureException(err, { tags: { component: 'sync-providers-model-allow-list-cleanup' } });
   }
 
   return { id: row.id, data: row.data, previousSnapshot };

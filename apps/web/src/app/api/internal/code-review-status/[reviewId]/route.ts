@@ -2013,14 +2013,25 @@ export async function POST(
     );
 
     let terminalOwnerResolution: TerminalOwnerResolution | undefined;
-    // After an owner lookup fails for this callback, later lookups answer undefined
-    // instead of retrying the failing dependency. The callers already handle a
-    // missing resolution, and the callback must still reach the gate and check
-    // publication rather than throw and be treated as a stale redelivery.
+    // Any owner lookup that fails for this callback makes every later lookup in
+    // the same callback answer undefined instead of retrying the failing
+    // dependency. The callers already handle a missing resolution, and the
+    // callback must still reach the gate and check publication rather than throw
+    // and be treated as a stale redelivery.
     let terminalOwnerResolutionUnavailable = false;
     const getTerminalOwnerResolution = async () => {
       if (terminalOwnerResolutionUnavailable) return undefined;
-      terminalOwnerResolution ??= await resolveTerminalOwner(review, reviewId);
+      try {
+        terminalOwnerResolution ??= await resolveTerminalOwner(review, reviewId);
+      } catch (error) {
+        terminalOwnerResolutionUnavailable = true;
+        warnExceptInTest('[code-review-status] Terminal owner lookup failed', {
+          event: 'code_review.terminal_owner_lookup_failed',
+          reviewId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return undefined;
+      }
       return terminalOwnerResolution;
     };
 

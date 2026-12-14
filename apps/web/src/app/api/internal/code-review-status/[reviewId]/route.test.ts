@@ -4464,6 +4464,80 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('still publishes the failed check when the owner lookup fails after the retry owner resolved', async () => {
+      const retryFlow = mockCreatedInfraRetryFlow({
+        sessionId: 'agent-terminal-owner',
+        cliSessionId: 'ses_terminal_owner',
+      });
+      mockGetCodeReviewById.mockResolvedValue(
+        makeReview({
+          status: 'running',
+          session_id: retryFlow.sessionId,
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+      mockGetSessionUsageFromBilling.mockResolvedValue({
+        model: 'test/model',
+        totalTokensIn: 1_000,
+        totalTokensOut: 100,
+        tokensIn: 1_000,
+        tokensOut: 100,
+        cachedTokens: 0,
+        totalCostMusd: 0,
+      });
+      // The retry resolves the bot user, then the token mint fails and the
+      // callback continues to its terminal handling. The later terminal owner
+      // lookup rejects, which must not throw after the parent is terminalized.
+      mockGetBotUserId
+        .mockResolvedValueOnce('bot-1')
+        .mockRejectedValue(new Error('bot lookup unavailable'));
+      mockMintRetryWorkflowToken.mockResolvedValue(null);
+      mockGetIntegrationById.mockResolvedValue(
+        makeIntegration({
+          owned_by_user_id: null,
+          owned_by_organization_id: '123e4567-e89b-12d3-a456-426614174099',
+        })
+      );
+
+      const response = await POST(
+        makeRequest({
+          status: 'failed',
+          cloudAgentSessionId: retryFlow.sessionId,
+          kiloSessionId: retryFlow.cliSessionId,
+          errorMessage: 'Wrapper failed',
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockWarnExceptInTest).toHaveBeenCalledWith(
+        '[code-review-status] Terminal owner lookup failed',
+        expect.objectContaining({
+          event: 'code_review.terminal_owner_lookup_failed',
+          reviewId: REVIEW_ID,
+        })
+      );
+      // The callback carried no terminal reason; the review must not end with NULL.
+      expect(mockUpdateCodeReviewStatusIfNonTerminal).toHaveBeenCalledWith(
+        REVIEW_ID,
+        'failed',
+        expect.objectContaining({ terminalReason: 'sandbox_error' })
+      );
+      // The failing lookup must not stop the check publication.
+      expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+        'inst-1',
+        'owner',
+        'repo',
+        12345,
+        expect.objectContaining({
+          conclusion: 'failure',
+          output: expect.objectContaining({ title: 'Kilo Code Review failed' }),
+        }),
+        'standard'
+      );
+    });
+
     it('mints the retry token for the integration requester when the organization has no bot', async () => {
       const retryFlow = mockCreatedInfraRetryFlow({
         sessionId: 'agent-requester-retry',

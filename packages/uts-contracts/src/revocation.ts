@@ -179,7 +179,10 @@ export type FeedHeadOptions = { list?: boolean };
 
 /** The list text of one of the object's recent lists, by hash, or `not_found`. */
 export const FeedReadsListSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('ok'), list: z.string().min(1) }),
+  z.strictObject({
+    status: z.literal('ok'),
+    list: z.string().min(1).max(FEED_READS_LIST_MAX_LENGTH),
+  }),
   z.strictObject({ status: z.literal('not_found') }),
   z.strictObject({ status: z.literal('unavailable') }),
   z.strictObject({ status: z.literal('misconfigured') }),

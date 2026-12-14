@@ -296,9 +296,11 @@ export async function postStsWithIdentityRetry<Answer>(options: {
   freshToken: () => Promise<string>;
   secondRefusalPendingOnDrop?: boolean;
   /**
-   * Fires synchronously when the first verified `identity_rejected` lands, before invalidation
+   * Fires synchronously when each verified `identity_rejected` lands, before invalidation
    * or the retry: a holder of cached answers (the secrets client) suspends them at once instead
-   * of serving them while the retry runs. A throw from it never changes the retry outcome.
+   * of serving them while the retry runs. The second refusal fires it again, so an answer a
+   * concurrent attempt landed under the first identity during the retry drops too. A throw
+   * from it never changes the retry outcome.
    */
   onIdentityRejected?: () => void;
 }): Promise<Answer> {
@@ -326,6 +328,11 @@ export async function postStsWithIdentityRetry<Answer>(options: {
       throw new PendingIdentityDenialError(secondKind.retryAfterSeconds);
     }
     if (secondKind.kind === 'identity_rejected') {
+      try {
+        options.onIdentityRejected?.();
+      } catch {
+        // A suspension hook must never turn a verified refusal into a different outcome.
+      }
       const secondInvalidation = await invalidateWithin(identity, fresh, deadline);
       if (
         secondInvalidation !== 'refused' &&

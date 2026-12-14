@@ -29,7 +29,6 @@ import {
   applyLatestAliasTargets,
   getLatestAliasTargets,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/latest-alias-targets';
-import { legacyOpenRouterAliases } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
 const TTL_MS = 300_000;
@@ -266,9 +265,6 @@ export const getOpenRouterSystemOneModelIdsFromDatabase = createModelIdsFetcher(
 let warnedMissingOpenRouterModelMetadataFor: ReadonlySet<string> | null = null;
 
 export async function isValidOpenRouterModelId(modelId: string): Promise<boolean> {
-  if (legacyOpenRouterAliases.has(modelId)) {
-    return true;
-  }
   const openRouterModelIds = await getOpenRouterChatModelIdsFromDatabase();
   if (openRouterModelIds.size === 0) {
     if (warnedMissingOpenRouterModelMetadataFor !== openRouterModelIds) {

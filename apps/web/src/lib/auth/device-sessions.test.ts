@@ -624,7 +624,7 @@ describe('device-sessions', () => {
       expect((await readSession(sessionId)).revoked_at).toBeNull();
     });
 
-    test('a slow secret prefetch crossing the 24-hour grace cutoff still recovers a lost rotation', async () => {
+    test('a slow secret prefetch crossing the grace cutoff still recovers a lost rotation', async () => {
       const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
         userId: testUserId,
         user: fakeUser,
@@ -633,9 +633,9 @@ describe('device-sessions', () => {
       const lost = await rotateRefreshToken(refreshToken);
       expect(lost.ok).toBe(true);
 
-      // Position consumed_at 500 ms before the 24-hour grace cutoff.
+      // Position consumed_at 500 ms before the ten-minute grace cutoff.
       const baseNow = Date.now();
-      const consumedAt = new Date(baseNow - 24 * 60 * 60 * 1000 + 500).toISOString();
+      const consumedAt = new Date(baseNow - 10 * 60 * 1000 + 500).toISOString();
       await db
         .update(device_refresh_tokens)
         .set({ consumed_at: consumedAt })
@@ -650,7 +650,7 @@ describe('device-sessions', () => {
       const nowSpy = jest.spyOn(Date, 'now').mockImplementation(() => simulatedNow);
       mockReadNextAuthSecret.mockImplementationOnce(async () => {
         const secret = await actualWebSharedTokens.readNextAuthSecret();
-        // Advance the clock 2 s past the 24-hour cutoff while the secret prefetch runs.
+        // Advance the clock 2 s past the grace cutoff while the secret prefetch runs.
         simulatedNow = baseNow + 2_000;
         return secret;
       });
@@ -841,10 +841,11 @@ describe('device-sessions', () => {
       const lost = await rotateRefreshToken(refreshToken);
       expect(lost.ok).toBe(true);
 
-      // Move the consume outside the 24-hour grace.
+      // Move the consume outside the ten-minute grace: under the former
+      // 24-hour window this replay minted a fresh pair instead of revoking.
       await db
         .update(device_refresh_tokens)
-        .set({ consumed_at: new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString() })
+        .set({ consumed_at: new Date(Date.now() - 11 * 60 * 1000).toISOString() })
         .where(
           and(
             eq(device_refresh_tokens.device_session_id, sessionId),

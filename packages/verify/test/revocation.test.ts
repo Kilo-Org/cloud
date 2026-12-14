@@ -11,7 +11,7 @@ import {
   createVerifier,
   type VerifyResult,
 } from '../src/index';
-import { newCallScope } from '../src/flight';
+import { MAX_WAITERS_PER_DEPENDENCY, newCallScope } from '../src/flight';
 import { importKeySet } from '../src/jwks';
 import { createRevocationFeed } from '../src/revocation';
 import {
@@ -604,6 +604,31 @@ describe('a list carried inline beside the head', () => {
     } finally {
       digest.mockRestore();
     }
+  });
+});
+
+describe('bounded feed waiters', () => {
+  it('bounds non-owner waiters on one in-flight refresh and refuses the excess', async () => {
+    const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const keys = await importKeySet({ keys: [tokenSigner.jwk, signer.jwk] }, 'uts');
+    const feed = fakeFeed(signer);
+    const hold = gate();
+    feed.gate = hold;
+    const revocation = createRevocationFeed(feed.source, kid => keys.feedKeys.get(kid) ?? null);
+    const owner = revocation.read(newCallScope());
+    await vi.waitFor(() => expect(feed.calls).toBe(1));
+    const waiters = Array.from({ length: MAX_WAITERS_PER_DEPENDENCY + 2 }, () =>
+      revocation.read(newCallScope())
+    );
+    for (const pendingExcess of waiters.slice(MAX_WAITERS_PER_DEPENDENCY)) {
+      expect(await pendingExcess).toEqual({ status: 'unavailable', retryAfterSeconds: 1 });
+    }
+    hold.release();
+    expect(await owner).toMatchObject({ status: 'ok' });
+    const admitted = await Promise.all(waiters.slice(0, MAX_WAITERS_PER_DEPENDENCY));
+    expect(admitted.every(answer => answer.status === 'ok')).toBe(true);
+    expect(feed.calls).toBe(1);
   });
 });
 

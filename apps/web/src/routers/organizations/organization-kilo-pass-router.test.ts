@@ -186,6 +186,9 @@ describe('organization Kilo Pass router', () => {
       agreement: null,
     });
     await expect(
+      billingCaller.organizations.kiloPass.eligibleSeatPurchase({ organizationId: parent.id })
+    ).resolves.toBeNull();
+    await expect(
       billingCaller.organizations.kiloPass.detail({ organizationId: parent.id })
     ).resolves.toMatchObject({
       state: 'active',
@@ -221,6 +224,9 @@ describe('organization Kilo Pass router', () => {
     const caller = await createCallerForUser(userId());
     await expect(
       caller.organizations.kiloPass.summary({ organizationId: organizationId() })
+    ).rejects.toThrow(message);
+    await expect(
+      caller.organizations.kiloPass.eligibleSeatPurchase({ organizationId: organizationId() })
     ).rejects.toThrow(message);
   });
 

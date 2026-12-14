@@ -16,7 +16,6 @@ import type {
   GatewayRequest,
   OpenRouterProviderConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { legacyOpenRouterAliases } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import type * as MapModelIdToVercelModule from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import type * as RoutingConfigModule from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 
@@ -1093,9 +1092,9 @@ describe('isValidVercelModelId', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', () => ({
       getVercelLanguageModelIdsFromDatabase: jest.fn(async () => new Set(vercelModelIds)),
-      isValidOpenRouterModelId: jest.fn(
-        async (modelId: string) =>
-          legacyOpenRouterAliases.has(modelId) || openRouterModelIds.includes(modelId)
+      getOpenRouterChatModelIdsFromDatabase: jest.fn(async () => new Set(openRouterModelIds)),
+      isValidOpenRouterModelId: jest.fn(async (modelId: string) =>
+        openRouterModelIds.includes(modelId)
       ),
     }));
     jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel', () => {
@@ -1145,12 +1144,20 @@ describe('isValidVercelModelId', () => {
 
   it('accepts a Vercel-only model under its OpenRouter-style id only', async () => {
     const isValidVercelModelId = await loadIsValidVercelModelId({
-      vercelModelIds: ['zai/glm-vercel-only', 'reflection/beta'],
+      vercelModelIds: [
+        'zai/glm-vercel-only',
+        'reflection/beta',
+        'alibaba/qwen3.8-max',
+        'inclusionai/ling-3.0-flash-fin',
+      ],
     });
 
     await expect(isValidVercelModelId('z-ai/glm-vercel-only')).resolves.toBe(true);
     await expect(isValidVercelModelId('zai/glm-vercel-only')).resolves.toBe(false);
     await expect(isValidVercelModelId('reflection/beta')).resolves.toBe(true);
+    await expect(isValidVercelModelId('qwen/qwen3.8-max')).resolves.toBe(true);
+    await expect(isValidVercelModelId('alibaba/qwen3.8-max')).resolves.toBe(false);
+    await expect(isValidVercelModelId('inclusionai/ling-3.0-flash-fin')).resolves.toBe(true);
   });
 
   it('rejects the Vercel id an override maps to', async () => {
@@ -1164,18 +1171,31 @@ describe('isValidVercelModelId', () => {
     await expect(isValidVercelModelId('meta/muse-wonder-1.0')).resolves.toBe(false);
   });
 
-  it('accepts every Kilo id that shares a Vercel model', async () => {
+  it.each([
+    ['claude-sonnet-5', 'anthropic/claude-sonnet-5', 'anthropic/claude-sonnet-5'],
+    ['deepseek-v4-flash', 'deepseek/deepseek-v4-flash', 'deepseek/deepseek-v4-flash'],
+    ['glm-5', 'z-ai/glm-5', 'zai/glm-5'],
+  ])('does not let a stale override revive %s', async (alias, id, vercelId) => {
     const isValidVercelModelId = await loadIsValidVercelModelId({
-      vercelModelIds: ['anthropic/claude-sonnet-5'],
-      openRouterModelIds: ['anthropic/claude-sonnet-5'],
-      overrides: [['claude-sonnet-5', 'anthropic/claude-sonnet-5']],
+      vercelModelIds: [vercelId],
+      openRouterModelIds: [id],
+      overrides: [[alias, vercelId]],
     });
 
-    await expect(isValidVercelModelId('claude-sonnet-5')).resolves.toBe(true);
-    await expect(isValidVercelModelId('anthropic/claude-sonnet-5')).resolves.toBe(true);
+    await expect(isValidVercelModelId(alias)).resolves.toBe(false);
+    await expect(isValidVercelModelId(id)).resolves.toBe(true);
   });
 
-  it('accepts a retained legacy alias that an override also targets', async () => {
+  it('keeps an override whose target is genuinely Vercel-only', async () => {
+    const isValidVercelModelId = await loadIsValidVercelModelId({
+      vercelModelIds: ['zai/glm-5'],
+      openRouterModelIds: ['vendor/other'],
+      overrides: [['glm-5', 'zai/glm-5']],
+    });
+    await expect(isValidVercelModelId('glm-5')).resolves.toBe(true);
+  });
+
+  it('accepts the catalog free ID but not the Vercel ID it maps to', async () => {
     const isValidVercelModelId = await loadIsValidVercelModelId({
       vercelModelIds: ['nvidia/nemotron-3.5-lightning-free'],
       openRouterModelIds: ['nvidia/nemotron-3.5-lightning:free'],
@@ -1183,7 +1203,7 @@ describe('isValidVercelModelId', () => {
     });
 
     await expect(isValidVercelModelId('nvidia/nemotron-3.5-lightning:free')).resolves.toBe(true);
-    await expect(isValidVercelModelId('nvidia/nemotron-3.5-lightning-free')).resolves.toBe(true);
+    await expect(isValidVercelModelId('nvidia/nemotron-3.5-lightning-free')).resolves.toBe(false);
   });
 
   it('accepts a latest alias that resolves to a model Vercel serves', async () => {

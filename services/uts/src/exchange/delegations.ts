@@ -18,6 +18,7 @@ import { liveFeedEntries } from '../revocation/store';
 import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
+  ssoAuthorityForConnection,
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
@@ -86,9 +87,13 @@ export function runtimeDelegations(
   return {
     create: input =>
       withIdentityStore(connectionString, context, async store => {
-        const authority = await authorityOf(
-          await store.drizzle(db => grantBinding(db, input.grantId))
-        );
+        const binding = await store.drizzle(db => grantBinding(db, input.grantId));
+        const [authority, sessionSso] = await Promise.all([
+          authorityOf(binding),
+          binding?.ssoConnectionId == null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+        ]);
         return store.transaction(async tx => {
           if (
             input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
@@ -124,7 +129,7 @@ export function runtimeDelegations(
           ) {
             return { outcome: 'invalid_grant' };
           }
-          const issuance = await exchangeDelegated(tx, input, authority);
+          const issuance = await exchangeDelegated(tx, input, authority, sessionSso);
           if (issuance.outcome !== 'issued') return issuance;
           await tx.insert(leases).values({
             id: input.id,
@@ -150,7 +155,12 @@ export function runtimeDelegations(
       withIdentityStore(connectionString, context, async store => {
         const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
         if (binding === null) return null;
-        const authority = await authorityOf(binding);
+        const [authority, sessionSso] = await Promise.all([
+          authorityOf(binding),
+          binding.ssoConnectionId == null
+            ? Promise.resolve(null)
+            : ssoAuthorityForConnection(ports.sso, binding.ssoConnectionId),
+        ]);
         return store.transaction(async tx => {
           // Subject lock before the lease row: renewal used to lock the lease, then the
           // parent grant inside `exchangeDelegated`, while a membership removal holds the
@@ -220,7 +230,8 @@ export function runtimeDelegations(
               clientKind: 'first_party',
               subjectIssuedAt: new Date(lease.subjectIssuedAt),
             },
-            authority
+            authority,
+            sessionSso
           );
           if (issuance.outcome !== 'issued') return null;
           return RenewedSchema.parse({

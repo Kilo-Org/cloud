@@ -24,6 +24,7 @@ import {
 } from '../../src/subjects/operations';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
+import { applySubjectOperation } from '../../src/subjects/revoke-store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
 import {
@@ -381,6 +382,35 @@ describe('credential removal authority', () => {
       await importAccount({
         ...base,
         verified_identities: [imported(replacement, legacy.provider_subject)],
+      })
+    ).toEqual({ outcome: 'refused', error: 'stale' });
+  });
+
+  it('attests already_imported only when the email, identities and passkeys all match', async () => {
+    const request = importRequest();
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    expect(await importAccount(request)).toEqual({ outcome: 'already_imported' });
+    // A replay naming a passkey UTS never imported must not be attested as complete.
+    expect(await importAccount({ ...request, passkeys: [passkey()] })).toEqual({
+      outcome: 'refused',
+      error: 'stale',
+    });
+    expect(
+      await importAccount({ ...request, primary_email: `other-${request.primary_email}` })
+    ).toEqual({ outcome: 'refused', error: 'stale' });
+    expect(
+      await importAccount({
+        ...request,
+        verified_identities: [
+          ...request.verified_identities,
+          {
+            provider: 'github',
+            provider_subject: randomUUID(),
+            verified_email: null,
+            workos_connection_id: null,
+            linked_at: '2025-01-02T03:04:05Z',
+          },
+        ],
       })
     ).toEqual({ outcome: 'refused', error: 'stale' });
   });
@@ -1825,6 +1855,53 @@ describe('uts.apply_subject_operation', () => {
     expect(
       (await operation('end-device-sessions', subject, 'apple_consent_revoked', 2)).outcome
     ).toBe('already_applied');
+  });
+
+  it('reports applied when ending device sessions only deleted authorization codes', async () => {
+    const subject = await insertAccount(owner);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+       (code_hash, client_id, client_kind, account_id, redirect_uri, scopes, code_challenge,
+         dpop_jkt, auth_time, amr, expires_at)
+       VALUES ($1, 'kilo-cli', 'first_party', $2, 'http://127.0.0.1/callback',
+         ARRAY['gateway:models.read'], $3, $4, now(), '{passkey}', now() + interval '60 seconds')`,
+      [randomBytes(32), subject, randomBytes(32).toString('base64url'), randomBytes(32)]
+    );
+    expect(
+      (await operation('end-device-sessions', subject, 'apple_consent_revoked', 1)).outcome
+    ).toBe('applied');
+    expect(
+      (await owner.query('SELECT 1 FROM uts.authorization_codes WHERE account_id = $1', [subject]))
+        .rowCount
+    ).toBe(0);
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.audit_events WHERE account_id = $1
+             AND event_type = 'ai.kilo.uts.device_sessions.ended'`,
+          [subject]
+        )
+      ).rowCount
+    ).toBe(1);
+  });
+
+  it('re-flags a kept bot key when its creator is later blocked', async () => {
+    const subject = await insertAccount(owner);
+    const keeper = await insertAccount(owner);
+    const botKey = await insertBotKey(owner, subject);
+    await owner.query(
+      `UPDATE uts.org_bot_keys
+       SET status = 'kept', flagged_at = now() - interval '2 days',
+           kept_at = now() - interval '1 day', kept_by = $2
+       WHERE id = $1`,
+      [botKey, keeper]
+    );
+    expect((await operation('revoke', subject, 'access_block', 1)).outcome).toBe('applied');
+    const { rows } = await owner.query(
+      'SELECT status::text, kept_at FROM uts.org_bot_keys WHERE id = $1',
+      [botKey]
+    );
+    expect(rows).toEqual([{ status: 'flagged', kept_at: null }]);
   });
 
   it("ends a user's browser sessions for their own sign out everywhere, and no other reason", async () => {
@@ -3328,5 +3405,46 @@ describe('pending credentials a revocation must also end', () => {
         { id: bystander, status: 'pending' },
       ])
     );
+  });
+
+  it('consumes sign-in codes when the reset runs under uts_import', async () => {
+    const accountId = await insertAccount(owner);
+    const {
+      rows: [{ primary_email: email }],
+    } = await owner.query<{ primary_email: string }>(
+      'SELECT primary_email FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
+    const { rows } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.email_codes (purpose, email_hash, email, link_hash, code_hash, binder_hash,
+         return_to, expires_at, attempts, status)
+       VALUES ('sign_in', $1, $2, $3, $4, $5, '/', now() + interval '10 minutes', 0, 'pending')
+       RETURNING id`,
+      [randomBytes(32), email, randomBytes(32), randomBytes(32), randomBytes(32)]
+    );
+    // Mirror reconciliation runs `applySubjectOperation` directly under `uts_import`
+    // (without `store.applyOperation`'s `uts_app`-only `web_invalidation_floors` write).
+    const importerStore = new IdentityStore(await db.connect('uts_import'));
+    expect(
+      (
+        await importerStore.transaction(tx =>
+          applySubjectOperation(tx, {
+            environment,
+            workload,
+            operation: 'revoke',
+            operationId: randomUUID(),
+            subject: accountId,
+            reason: 'account_reset',
+            actor,
+            sourceVersion: 1,
+          })
+        )
+      ).outcome
+    ).toBe('applied');
+    const { rows: after } = await owner.query<{ status: string }>(
+      'SELECT status::text FROM uts.email_codes WHERE id = $1',
+      [rows[0].id]
+    );
+    expect(after).toEqual([{ status: 'consumed' }]);
   });
 });

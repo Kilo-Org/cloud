@@ -49,6 +49,7 @@ import {
 } from '@kilocode/web-shared/lib/email-address';
 import {
   addSsoUserToOrganization,
+  hasPendingWorkosRestorationInvite,
   lockOrganizationMembershipMutation,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
@@ -244,6 +245,7 @@ async function enrollMailbox(
       auth_hold_required: boolean | null;
       pending_authority: boolean;
       correction_pending: boolean;
+      handoff_hold: boolean;
       existing_method: { kilo_user_id: string; email: string } | null;
     }>(sql`
       SELECT
@@ -267,6 +269,12 @@ async function enrollMailbox(
           SELECT 1 FROM ${uts_mailbox_proof_corrections}
           WHERE ${uts_mailbox_proof_corrections.user_id} = ${id}
         ) AS correction_pending,
+        EXISTS (
+          SELECT 1 FROM ${uts_auth_import_handoffs}
+          WHERE ${uts_auth_import_handoffs.user_id} = ${id}
+            AND ${uts_auth_import_handoffs.cancelled} = false
+            AND ${uts_auth_import_handoffs.hold_until} > now()
+        ) AS handoff_hold,
         (
           SELECT jsonb_build_object(
             'kilo_user_id', ${methods.kilo_user_id},
@@ -305,11 +313,37 @@ async function enrollMailbox(
     const existing = enrollState?.existing_method ?? undefined;
     if (existing) return matches(existing) ? { id } : refused;
     if (enrollState?.auth_hold_required) return refused;
+    // The mailbox-proof quarantine every sibling settlement path enforces: a
+    // new email method never enrolls while an import handoff hold is live.
+    // The caller retries after the hold, exactly as the WorkOS fence answers.
+    if (enrollState?.handoff_hold) return retry;
     const signInMethods = await tx.query.user_auth_provider.findMany({
       where: eq(methods.kilo_user_id, id),
-      columns: { provider: true, email: true, hosted_domain: true },
+      columns: {
+        provider: true,
+        email: true,
+        hosted_domain: true,
+        provider_account_id: true,
+        uts_import_proof: true,
+      },
     });
-    if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, signInMethods))
+    // A method whose import observation is not a full proof of this mailbox
+    // (a receipt-only withdrawal, or a proof of a different address) does not
+    // verify the primary address, whatever its provider row claims. Legacy
+    // rows carry no observation and keep the provider-semantics rule.
+    const provenMethods = signInMethods.filter(method => {
+      if (method.uts_import_proof === null) return true;
+      const observation = utsAuthMethodObservationSchema.safeParse(method.uts_import_proof);
+      if (!observation.success) return true;
+      const proof = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
+      return (
+        proof.success &&
+        proof.data.providerAccountId === method.provider_account_id &&
+        proof.data.verifiedEmail !== null &&
+        getDeliveredEmailAddress(proof.data.verifiedEmail) === email
+      );
+    });
+    if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, provenMethods))
       return refused;
 
     const inserted = await tx
@@ -399,7 +433,7 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
     },
     undefined,
     false,
-    input.clientIp ? new Headers({ 'x-forwarded-for': input.clientIp }) : undefined,
+    input.clientIp ? new Headers({ 'x-vercel-forwarded-for': input.clientIp }) : undefined,
     undefined,
     undefined,
     undefined,
@@ -488,7 +522,7 @@ async function reconcileWorkosSignIn(
   proof: UtsAuthMethodProof,
   exactId: string | undefined
 ): Promise<
-  | { outcome: 'account'; id: string }
+  | { outcome: 'account'; id: string; pendingRestorationInvite?: boolean }
   | { outcome: 'refused'; reason: string }
   | typeof retry
   | typeof emailInUse
@@ -665,8 +699,25 @@ async function reconcileWorkosSignIn(
       if (lockFence?.has_correction)
         return { outcome: 'refused', reason: 'mailbox_proof_correction' } as const;
       if (lockFence?.has_handoff) return retry;
-      if (lockFence?.has_removal)
-        return { outcome: 'refused', reason: 'organization_removed' } as const;
+      // An active membership supersedes any leftover removal tombstone. A removed non-member is
+      // refused unless an explicitly authorized, newer WorkOS restoration invitation is waiting;
+      // that invitation restores membership only upon acceptance, never during sign-in.
+      let pendingRestorationInvite = false;
+      if (!memberBefore && lockFence?.has_removal) {
+        pendingRestorationInvite = await hasPendingWorkosRestorationInvite(
+          input.appOrganizationId,
+          {
+            id: locked.id,
+            email: locked.google_user_email,
+            normalizedEmail: locked.normalized_email,
+          },
+          tx
+        );
+
+        if (!pendingRestorationInvite) {
+          return { outcome: 'refused', reason: 'organization_removed' } as const;
+        }
+      }
 
       // Every write below commits together or not at all. An already-linked account refreshes its
       // proof instead of replacing its methods again, which would end the other callback's session.
@@ -713,21 +764,23 @@ async function reconcileWorkosSignIn(
             .where(eq(users.id, locked.id));
         }
       }
-      await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
-        isNewUser: false,
-        tx,
-      });
-      if (!memberBefore) {
-        const membership = await tx.query.organization_memberships.findFirst({
-          where: and(
-            eq(organization_memberships.organization_id, input.appOrganizationId),
-            eq(organization_memberships.kilo_user_id, locked.id)
-          ),
-          columns: { role: true },
+      if (!pendingRestorationInvite) {
+        await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
+          isNewUser: false,
+          tx,
         });
-        if (!membership) throw new WorkosMembershipMissingError();
+        if (!memberBefore) {
+          const membership = await tx.query.organization_memberships.findFirst({
+            where: and(
+              eq(organization_memberships.organization_id, input.appOrganizationId),
+              eq(organization_memberships.kilo_user_id, locked.id)
+            ),
+            columns: { role: true },
+          });
+          if (!membership) throw new WorkosMembershipMissingError();
+        }
       }
-      return { outcome: 'settled', id: locked.id, linked } as const;
+      return { outcome: 'settled', id: locked.id, linked, pendingRestorationInvite } as const;
     });
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;
@@ -738,7 +791,11 @@ async function reconcileWorkosSignIn(
         settled.linked
       );
     }
-    return { outcome: 'account', id: settled.id };
+    return {
+      outcome: 'account',
+      id: settled.id,
+      ...(settled.pendingRestorationInvite ? { pendingRestorationInvite: true } : {}),
+    };
   } catch (error) {
     if (error instanceof WorkosMembershipMissingError)
       return { outcome: 'refused', reason: 'membership_missing' };
@@ -893,6 +950,7 @@ async function resolve(
     return outcome;
   };
   let id: string | undefined;
+  let allowPendingWorkosRestorationInvite = false;
   if (input.provider === 'email') {
     const enrolled = await enrollMailbox(getDeliveredEmailAddress(input.subject));
     if ('outcome' in enrolled) return enrolled;
@@ -918,6 +976,7 @@ async function resolve(
       if (settled.outcome === 'refused') return refuse(settled.reason);
       if (settled.outcome !== 'account') return settled;
       id = settled.id;
+      allowPendingWorkosRestorationInvite = settled.pendingRestorationInvite === true;
     } else {
       // Provider e-mail is only a collision hint when the exact key is absent. It never names an owner.
       const method = await db.query.user_auth_provider.findFirst({
@@ -954,10 +1013,18 @@ async function resolve(
     // A resolved SSO redirect answers before the copy: its provider-registration lookup can stall
     // for the whole outer deadline, and no copy state can change that answer.
     sso: input.provider !== 'workos' && input.provider !== 'passkey',
+    allowPendingWorkosRestorationInvite,
     // The copy already accepts what it can (a hold-enrolled account among them) in one read. Only a
     // refusal this live sign-in can improve is worth the write and the second read.
     load: async () => {
-      let source = await loadWebAccountMirror(subject);
+      let source = await loadWebAccountMirror(
+        subject,
+        undefined,
+        undefined,
+        allowPendingWorkosRestorationInvite
+          ? { allowPendingWorkosRestorationInvite: true }
+          : undefined
+      );
       if (
         input.provider !== 'email' &&
         input.provider !== 'passkey' &&

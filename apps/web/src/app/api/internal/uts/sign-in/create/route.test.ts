@@ -1133,3 +1133,21 @@ it('requires the STS create scope and the copy switch, and rejects a malformed b
   expect(await malformed.json()).toEqual({ error: 'invalid_request' });
   expect(mockSend).not.toHaveBeenCalled();
 });
+
+it('forwards clientIp as x-vercel-forwarded-for so production sign-ups resolve signup_ip', async () => {
+  const originalEnv = process.env.NODE_ENV;
+  (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+  try {
+    const email = uniqueEmail('gmail.com');
+    const body = oauthCreate(email);
+    const result = await callJson(body);
+    expect(result).toMatchObject({ outcome: 'ready' });
+    const [created] = await db
+      .select({ signup_ip: kilocode_users.signup_ip })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.google_user_email, email));
+    expect(created?.signup_ip).toBe(body.clientIp);
+  } finally {
+    (process.env as Record<string, string | undefined>).NODE_ENV = originalEnv;
+  }
+});

@@ -14,7 +14,6 @@ import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
-import { generateCloudAgentWorkflowToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
   generateGitHubInstallationToken,
   findKiloReviewComment,
@@ -98,7 +97,7 @@ import {
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
 import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
-import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
+import { mintCodeReviewWorkflowToken } from '../workflow-token';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import type { CodeReviewThreadResolutionBinding } from '@kilocode/db/schema-types';
@@ -375,15 +374,7 @@ export async function prepareReviewPayload(
             expectedHeadSha: expectedHeadSha.data,
           }
         );
-        const authToken = await generateCloudAgentWorkflowToken(
-          await prepareCloudAgentWorkflowUser(user),
-          {
-            organizationId: owner.type === 'org' ? owner.id : undefined,
-            tokenSource: 'code-review',
-            botId: 'reviewer',
-            expiresIn: TOKEN_EXPIRY.oneHour,
-          }
-        );
+        const authToken = await mintCodeReviewWorkflowToken(user, owner);
         // Single source for the standard reviewer's model so the session input and the
         // forward-shaped `reviewAgents[0]` can never drift apart.
         const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
@@ -879,15 +870,7 @@ export async function prepareReviewPayload(
       }),
     ]);
 
-    const authToken = await generateCloudAgentWorkflowToken(
-      await prepareCloudAgentWorkflowUser(user),
-      {
-        organizationId: owner.type === 'org' ? owner.id : undefined,
-        tokenSource: 'code-review',
-        botId: 'reviewer',
-        expiresIn: TOKEN_EXPIRY.oneHour,
-      }
-    );
+    const authToken = await mintCodeReviewWorkflowToken(user, owner);
 
     // A council run replaces the standard sub-agent sharding policy with a coordinator
     // contract (one sub-agent per specialist, no self-review), so the base prompt must OMIT

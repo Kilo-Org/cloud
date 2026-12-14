@@ -39,7 +39,9 @@ jest.mock('@/lib/device-auth/device-auth-viewer-token', () => ({
 }));
 
 jest.mock('@vercel/firewall', () => ({
-  checkRateLimit: jest.fn(),
+  // `checkFirewallRateLimit` destructures the verdict, so the mock must
+  // answer an allowed verdict instead of undefined.
+  checkRateLimit: jest.fn(async () => ({ rateLimited: false })),
 }));
 
 jest.mock('@sentry/nextjs', () => ({

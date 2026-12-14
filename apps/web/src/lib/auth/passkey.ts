@@ -17,6 +17,7 @@ import {
   kilocode_users,
   passkey_challenges,
   passkey_credentials,
+  passkey_management_authorizations,
   passkey_sign_in_tickets,
   type PasskeyChallenge,
   type PasskeyCredential,
@@ -660,13 +661,19 @@ export async function verifyAuthentication(
   return { ticket };
 }
 
-/** Verify the owner for an existing Web session, without issuing a sign-in ticket. */
-export async function verifyAuthenticationOwner(
+/**
+ * Verify the owner for an existing Web session, without issuing a sign-in
+ * ticket, and name the credential that verified. A caller that parks the
+ * result (a browser continuation) stores the credential id beside the owner
+ * and rechecks {@link passkeyCredentialExists} before it finishes, so a
+ * passkey deleted after verification cannot complete the parked flow.
+ */
+export async function verifyAuthenticationOwnerCredential(
   challengeId: string,
   response: AuthenticationResponseJSON,
   appOrigin: string,
   onCredentialOwner?: (kiloUserId: string) => void
-): Promise<string> {
+): Promise<{ userId: string; credentialId: string }> {
   const { credential, newCounter } = await verifyAuthenticationAssertion(
     challengeId,
     response,
@@ -674,7 +681,41 @@ export async function verifyAuthenticationOwner(
     appOrigin
   );
   await commitAuthenticationCounter(credential, newCounter, db);
-  return credential.kilo_user_id;
+  return { userId: credential.kilo_user_id, credentialId: credential.credential_id };
+}
+
+/** Verify the owner for an existing Web session, without issuing a sign-in ticket. */
+export async function verifyAuthenticationOwner(
+  challengeId: string,
+  response: AuthenticationResponseJSON,
+  appOrigin: string,
+  onCredentialOwner?: (kiloUserId: string) => void
+): Promise<string> {
+  const { userId } = await verifyAuthenticationOwnerCredential(
+    challengeId,
+    response,
+    appOrigin,
+    onCredentialOwner
+  );
+  return userId;
+}
+
+/** Whether the named credential still belongs to the user. */
+export async function passkeyCredentialExists(
+  kiloUserId: string,
+  credentialId: string
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: passkey_credentials.id })
+    .from(passkey_credentials)
+    .where(
+      and(
+        eq(passkey_credentials.kilo_user_id, kiloUserId),
+        eq(passkey_credentials.credential_id, credentialId)
+      )
+    )
+    .limit(1);
+  return row !== undefined;
 }
 
 /**
@@ -864,6 +905,28 @@ async function deletePasskeyRow(tx: DrizzleConnection, userId: string, credentia
       )
     )
     .returning({ id: passkey_credentials.id, name: passkey_credentials.name });
+  if (row) {
+    // Proofs store no credential id, so a deleted (compromised) passkey's
+    // unconsumed tickets and management grants would stay redeemable until
+    // expiry. Deleting the user's live proofs in the same transaction keeps
+    // the invariant deleteUserPasskeys already applies to every credential.
+    await tx
+      .delete(passkey_sign_in_tickets)
+      .where(
+        and(
+          eq(passkey_sign_in_tickets.kilo_user_id, userId),
+          isNull(passkey_sign_in_tickets.consumed_at)
+        )
+      );
+    await tx
+      .delete(passkey_management_authorizations)
+      .where(
+        and(
+          eq(passkey_management_authorizations.kilo_user_id, userId),
+          isNull(passkey_management_authorizations.consumed_at)
+        )
+      );
+  }
   return row ?? null;
 }
 

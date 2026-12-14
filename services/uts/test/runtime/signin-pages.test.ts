@@ -1423,6 +1423,34 @@ describe('lazy import refusal', () => {
     expect(await response.text()).toContain('requires single sign-on');
   });
 
+  it('shows an SSO access-denied message instead of link_required when a WorkOS sign-in is refused', async () => {
+    const workos = lazyImportRefusal(
+      'refused',
+      returnTo,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true,
+      'workos'
+    );
+    expect(workos.status).toBe(403);
+    const workosHtml = await workos.text();
+    expect(workosHtml).toContain('organization single sign-on account cannot sign in right now');
+    expect(workosHtml).not.toContain('already exists');
+
+    const google = lazyImportRefusal(
+      'refused',
+      returnTo,
+      'person@example.test',
+      true,
+      'signup_unavailable',
+      true,
+      'google'
+    );
+    expect(google.status).toBe(409);
+    expect(await google.text()).toContain('already exists');
+  });
+
   describe('styled surfaces and next steps', () => {
     it('hides the empty passkey step-up dataset marker', async () => {
       const html = await passkeyStepUpPage(

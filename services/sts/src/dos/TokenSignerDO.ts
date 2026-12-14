@@ -47,9 +47,11 @@ import {
   keepLatestSignedExp,
   publishedKeys,
   readStoredKeyRing,
+  readStoredTombstones,
   recordSignedExp,
   type GeneratedKey,
   type KeyRing,
+  type KeyTombstone,
   type TokenJwk,
   type TokenKey,
 } from '../tokens/key-ring';
@@ -58,6 +60,8 @@ import { getTokenKeySetStub, getTokenSignerId } from './stubs';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
 const KEY_RING_NAME = 'token-key-ring';
+/** Pruned-key tombstones live apart from the ring value, whose shape a rollback must still parse. */
+const KEY_TOMBSTONES_NAME = 'token-key-tombstones';
 
 /** What STS asks the signer for, after its policy check allowed every listed token. */
 export type TokenSignRequest = {
@@ -132,6 +136,7 @@ export class TokenSignerDO extends DurableObject<Env> {
   readonly #stream: string;
   readonly #shard: number;
   #ring: KeyRing = { keys: [] };
+  #tombstones: KeyTombstone[] = [];
   /** Non-extractable signing keys by kid, imported once per instance. */
   readonly #signingKeys = new Map<string, CryptoKey>();
   #advancing: Promise<void> | null = null;
@@ -174,6 +179,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       if (cleaned) ctx.storage.kv.put(KEY_RING_NAME, ring);
       this.#ring = ring;
     }
+    this.#tombstones = readStoredTombstones(ctx.storage.kv.get(KEY_TOMBSTONES_NAME));
     void ctx.blockConcurrencyWhile(async () => {
       await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
         migrate(drizzle(ctx.storage, { schema }), migrations)
@@ -363,7 +369,8 @@ export class TokenSignerDO extends DurableObject<Env> {
     for (;;) {
       if (this.#advancing === null) {
         const now = Date.now();
-        if (keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now) > now) return;
+        if (keyRingDueAt(this.#ring, this.#config.revokedTokenKids, now, this.#tombstones) > now)
+          return;
         this.#advancing = this.#advance(now).finally(() => {
           this.#advancing = null;
         });
@@ -413,6 +420,7 @@ export class TokenSignerDO extends DurableObject<Env> {
       now,
       revokedKids: this.#config.revokedTokenKids,
       generate: generateTokenKey,
+      tombstones: this.#tombstones,
     });
     if (result.changes.length === 0 && result.revocations.length === 0) return;
     const { environment } = this.#config;
@@ -435,8 +443,10 @@ export class TokenSignerDO extends DurableObject<Env> {
     this.ctx.storage.transactionSync(() => {
       append();
       this.ctx.storage.kv.put(KEY_RING_NAME, result.ring);
+      this.ctx.storage.kv.put(KEY_TOMBSTONES_NAME, result.tombstones);
     });
     this.#ring = result.ring;
+    this.#tombstones = result.tombstones;
     this.#needsAlarm = true;
     for (const kid of this.#signingKeys.keys()) {
       if (!result.ring.keys.some(key => key.kid === kid && key.pkcs8 !== null)) {
@@ -470,7 +480,7 @@ export class TokenSignerDO extends DurableObject<Env> {
   async #scheduleAlarm(now: number, relayFailed: boolean, fromAlarm = false): Promise<void> {
     const ring = this.#ring;
     const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
-    const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
+    const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now, this.#tombstones);
     const at = Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000);
     if (fromAlarm) await this.#alarm.replaceAt(at);
     else await this.#alarm.scheduleAt(at);

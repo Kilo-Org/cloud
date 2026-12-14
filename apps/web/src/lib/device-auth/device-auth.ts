@@ -15,6 +15,7 @@ import {
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import {
   requestingClientColumns,
   requestingClientOfRow,
@@ -267,10 +268,14 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
-  const hashOnly = process.env.DEVICE_AUTH_POLL_SECRET_STORAGE === 'hash_only';
+  // Hash-only writes, always: the row stores `code = null` and only the
+  // `v2:`-prefixed poll digest, so a table reader cannot poll or redeem an
+  // approved request. Rows written before this change keep their plaintext
+  // `code` and stay pollable through `legacyPollIdentity` until they expire
+  // (minutes), which bounds the dual-read window to the code lifetime.
   const deviceSecret = generateDeviceSecret();
-  const pollSecret = hashOnly ? derivePollSecret(deviceSecret) : generateDeviceSecret();
-  const deviceCodeHash = hashOnly ? hashPollSecret(pollSecret) : hashDeviceSecret(deviceSecret);
+  const pollSecret = derivePollSecret(deviceSecret);
+  const deviceCodeHash = hashPollSecret(pollSecret);
   const expiresAt = new Date(Date.now() + CODE_EXPIRATION_MINUTES * 60 * 1000);
 
   try {
@@ -320,7 +325,7 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
-            code: hashOnly ? null : pollSecret,
+            code: null,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',
@@ -651,6 +656,8 @@ type RedeemOutcome<TCredentials> =
       credentials: TCredentials;
       request: DeviceAuthRequestRow;
       userId: string;
+      /** The owner's peppers as locked at claim time, for the post-commit link guard. */
+      claimPeppers: { webSessionPepper: string | null; apiTokenPepper: string | null };
       pendingLink?: PendingLinkResult;
     }
   | { outcome: 'denied'; requestId: string; userId: string }
@@ -827,6 +834,17 @@ async function redeemApprovedRequest<TCredentials>(params: {
       return { outcome: 'denied', requestId: claimed.id, userId: user.id } as const;
     }
 
+    // Recheck domain admission at redemption, under the account lock: a
+    // domain blacklisted after approval must not redeem the approval, the
+    // same refusal every other credential path applies at mint time.
+    if (await isUserBlacklistedByDomain(user)) {
+      await tx
+        .update(device_auth_requests)
+        .set({ status: 'denied' })
+        .where(eq(device_auth_requests.id, claimed.id));
+      return { outcome: 'denied', requestId: claimed.id, userId: user.id } as const;
+    }
+
     if (!prefetchedSecret.ok) {
       throw prefetchedSecret.error;
     }
@@ -837,15 +855,46 @@ async function redeemApprovedRequest<TCredentials>(params: {
       request: claimed,
       signingSecret: prefetchedSecret.value,
     });
-    return { outcome: 'redeemed', credentials, request: claimed, userId: user.id } as const;
+    return {
+      outcome: 'redeemed',
+      credentials,
+      request: claimed,
+      userId: user.id,
+      claimPeppers: {
+        webSessionPepper: user.web_session_pepper,
+        apiTokenPepper: user.api_token_pepper,
+      },
+    } as const;
   });
 
   if (outcome.outcome !== 'redeemed') return outcome;
 
-  const pendingLink = await resolveStoredPendingLinkForUser(
-    outcome.request.pending_link_secret_hash,
-    outcome.userId
-  );
+  // The pending link completes after the redemption commit, outside the
+  // account lock. If a recovery rotated the peppers in between, the claimed
+  // link belongs to the pre-reset account and must not attach now: recovery
+  // deletes the pending row, and this re-read refuses the completion even
+  // if the delete lands after this check would have read it live.
+  let pendingLink: PendingLinkResult | undefined;
+  if (outcome.request.pending_link_secret_hash) {
+    const [current] = await db
+      .select({
+        webSessionPepper: kilocode_users.web_session_pepper,
+        apiTokenPepper: kilocode_users.api_token_pepper,
+      })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, outcome.userId))
+      .limit(1);
+    const rotatedAfterClaim =
+      !current ||
+      current.webSessionPepper !== outcome.claimPeppers.webSessionPepper ||
+      current.apiTokenPepper !== outcome.claimPeppers.apiTokenPepper;
+    if (!rotatedAfterClaim) {
+      pendingLink = await resolveStoredPendingLinkForUser(
+        outcome.request.pending_link_secret_hash,
+        outcome.userId
+      );
+    }
+  }
   return { ...outcome, ...(pendingLink ? { pendingLink } : {}) };
 }
 

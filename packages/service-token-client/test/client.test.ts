@@ -500,6 +500,68 @@ describe('failures', () => {
     await vi.advanceTimersByTimeAsync(3_000);
     expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#2');
   });
+
+  it('a pending identity denial for one scope drops every other held scope too', async () => {
+    const issue = issueAll();
+    const { transport } = scripted(
+      issue,
+      issue,
+      () => {
+        throw new PendingIdentityDenialError();
+      },
+      issue
+    );
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+
+    // INGEST mints 100 s later, so its token is still fresh when WEB renews at 245 s.
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#2');
+    await vi.advanceTimersByTimeAsync(145_000);
+    await settle(tokens.get(WEB).catch(() => undefined));
+    expect(transport).toHaveBeenCalledTimes(3);
+
+    // The rejected identity also minted the INGEST token: it is not served again.
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#3');
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  it('a whole-call identity refusal drops other held scopes without denying them', async () => {
+    const issue = issueAll();
+    const { transport } = scripted(issue, issue, () => ({ status: 'identity_rejected' }), issue);
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#2');
+
+    await vi.advanceTimersByTimeAsync(145_000);
+    const error = await settleError(tokens.get(WEB));
+    expect(error).toMatchObject({ reason: 'denied', deniedReason: 'identity_rejected' });
+
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#3');
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
+
+  it('the identity-rejected hook drops other scopes at once, and the retry token still lands', async () => {
+    const issue = issueAll();
+    let calls = 0;
+    const transport = vi.fn<MintTransport>(async (request, hooks) => {
+      calls += 1;
+      // The HTTP transport fires this on the first refused try, then its retry under the
+      // fresh identity answers inside the same attempt.
+      if (calls === 3) hooks?.onIdentityRejected?.();
+      return issue(request);
+    });
+    const tokens = client(transport);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
+    await vi.advanceTimersByTimeAsync(100_000);
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#2');
+
+    await vi.advanceTimersByTimeAsync(145_000);
+    expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#3');
+    expect(await settle(tokens.get(INGEST))).toBe('usage-ingest:sts.canary#4');
+    expect(transport).toHaveBeenCalledTimes(4);
+  });
 });
 
 describe('denials', () => {

@@ -11,7 +11,7 @@ const AuthorizationHeader = /\b(?:proxy-)?authorization[ \t]*:[^\r\n]+/gi;
 // Every pattern below (`CookieHeader`, `CredentialHeader`, `AuthorizationHeader`, and every
 // `SECRET_KEY_NAMES` alternative) contains one of these substrings, so a text without a hint
 // cannot match any of them.
-const SECRET_HINT = /key|token|secret|passw|cookie|authori/i;
+const SECRET_HINT = /key|token|secret|passw|cookie|authori|session|jwt/i;
 // The enum contains no redaction placeholder (`[secret]`, `[email]`, `[ip]`, `[redacted-header]`),
 // so a raw key: projectText(enum value) is the identity on every member, and no non-enum raw key
 // can be redacted INTO an enum member (redaction only inserts bracketed placeholders).
@@ -23,14 +23,26 @@ const ALLOWED_TAG_KEYS: ReadonlyMap<string, SentryTagKey> = new Map(
 function secretValueEnd(text: string, start: number): number {
   const first = text[start];
   if (first === undefined) return start;
+  // The scan is a single linear pass over an already byte-capped upstream string, and it must
+  // cross newlines inside quoted/bracketed values so multiline secrets cannot leak line 2+.
+  const scanLimit = text.length;
+  if (first === '\\' && (text[start + 1] === '"' || text[start + 1] === "'")) {
+    const quote = text[start + 1];
+    for (let cursor = start + 2; cursor < scanLimit; cursor++) {
+      if (text[cursor] === '\\') {
+        if (text[cursor + 1] === quote) return cursor + 2;
+        cursor++;
+      }
+    }
+    return scanLimit;
+  }
   if (first === '[' || first === '{' || first === '(' || first === '"' || first === "'") {
     let quote: string | undefined;
     const closers: string[] = [];
-    for (let cursor = start; cursor < text.length; cursor++) {
+    for (let cursor = start; cursor < scanLimit; cursor++) {
       const char = text[cursor];
       if (quote !== undefined) {
-        if (char === '\r' || char === '\n') return cursor;
-        if (char === '\\' && text[cursor + 1] !== '\r' && text[cursor + 1] !== '\n') cursor++;
+        if (char === '\\') cursor++;
         else if (char === quote) {
           if (closers.length === 0) return cursor + 1;
           quote = undefined;
@@ -48,11 +60,9 @@ function secretValueEnd(text: string, start: number): number {
           while (end < text.length && /[A-Za-z0-9_-]/.test(text[end])) end++;
           return end;
         }
-      } else if (char === '\r' || char === '\n') {
-        return cursor;
       }
     }
-    return text.length;
+    return scanLimit;
   }
   // Unquoted scalar credential value (e.g. `token: abc123`, `token: Bearer abc123`, or `('cookie', raw)`).
   const scanToken = (from: number): number => {
@@ -97,7 +107,7 @@ function secretValueEnd(text: string, start: number): number {
 }
 
 const SECRET_KEY_NAMES =
-  '[a-z0-9_-]{0,32}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token)[a-z0-9_-]{0,32}';
+  '[a-z0-9_-]{0,32}(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|private[_-]?key|auth[_-]?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token|session[_-]?id|session|jwt)[a-z0-9_-]{0,32}';
 
 const SECRET_KEY_RE = new RegExp(
   `([\\[(]\\s*)?(?:(\\\\?["'])(${SECRET_KEY_NAMES})\\2|\\b(${SECRET_KEY_NAMES})\\b)\\s*([:,=])\\s*`,
@@ -160,8 +170,43 @@ function scrubSentryHeaders(value: string): string {
     .replace(AuthorizationHeader, 'Authorization: [secret]');
 }
 
+function stripPrivateKeyBlocks(value: string): string {
+  // One linear pass over the original text: kept spans are collected once and joined, so a text
+  // with many PEM blocks costs O(n) instead of rebuilding the whole string per block.
+  const chunks: string[] = [];
+  let copiedUntil = 0;
+  let searchFrom = 0;
+  for (;;) {
+    const begin = value.indexOf('-----BEGIN', searchFrom);
+    if (begin === -1) break;
+    const headerEnd = value.indexOf('-----', begin + 10);
+    const lineEnd = value.indexOf('\n', begin);
+    if (headerEnd === -1 || (lineEnd !== -1 && headerEnd > lineEnd)) {
+      searchFrom = begin + 10;
+      continue;
+    }
+    if (!value.slice(begin, headerEnd).includes('PRIVATE KEY')) {
+      searchFrom = headerEnd + 5;
+      continue;
+    }
+    const endMarker = value.indexOf('-----END', headerEnd);
+    const endClose = endMarker === -1 ? -1 : value.indexOf('-----', endMarker + 8);
+    chunks.push(value.slice(copiedUntil, begin), '[secret]');
+    if (endMarker === -1 || endClose === -1) {
+      copiedUntil = value.length;
+      searchFrom = value.length;
+      break;
+    }
+    copiedUntil = endClose + 5;
+    searchFrom = copiedUntil;
+  }
+  if (chunks.length === 0) return value;
+  chunks.push(value.slice(copiedUntil));
+  return chunks.join('');
+}
+
 function projectText(value: string): string {
-  const scrubbed = scrubSentryHeaders(value);
+  const scrubbed = scrubSentryHeaders(stripPrivateKeyBlocks(value));
   const first = redactSensitive(scrubbed);
   const quoted = redactQuotedSecrets(first);
   // Skip the second pass ONLY when neither `redactSensitive` nor `redactQuotedSecrets` changed the
@@ -276,11 +321,17 @@ export function createSentryProjections() {
           .optional()
           .catch(undefined),
       })
-      .superRefine((release, ctx) => {
-        if (release.projects?.some(project => isAllowedSentryProjectSlug(project.slug))) return;
-        ctx.addIssue({ code: 'custom', message: 'release project scope is not allowed' });
-      })
-      .transform(({ projects: _projects, ...release }) => release);
+      .transform(({ projects, ...release }) => {
+        const inScope =
+          projects?.some(project => isAllowedSentryProjectSlug(project.slug)) ?? false;
+        const mixedScope =
+          projects?.some(project => !isAllowedSentryProjectSlug(project.slug)) ?? false;
+        return {
+          ...release,
+          lastCommit: mixedScope ? undefined : release.lastCommit,
+          inScope,
+        };
+      });
 
   const buildEvent = () => {
     const Frame = z.object({

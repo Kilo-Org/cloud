@@ -332,12 +332,17 @@ describe('org bot key verification', () => {
         },
       });
       // Warm issuer JWKS and revocation feed so the burst exercises MAX_PENDING_LOOKUPS rather
-      // than the cold-dependency WaiterGate.
+      // than the cold-dependency WaiterGate (`warm()` only prefetches JWKS without bootstrap).
       h.verifier.warm({
         waitUntil: p => {
           h.background.push(p);
         },
       });
+      await Promise.all(h.background.splice(0));
+      await h.verifier.checkUtsPatRecord(
+        { sub: 'warm-user', patId: 'warm-pat' },
+        { waitUntil: p => h.background.push(p) }
+      );
       await Promise.all(h.background.splice(0));
       const settled: VerifyResult[] = [];
       const requests = Array.from({ length: MAX_PENDING_LOOKUPS + 1 }, (_, i) =>

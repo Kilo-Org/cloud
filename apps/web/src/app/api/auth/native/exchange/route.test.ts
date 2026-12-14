@@ -20,6 +20,10 @@ jest.mock('@/lib/auth/native-admission', () => ({
 }));
 jest.mock('@/lib/auth/native-token-rate-limit', () => ({
   isNativeTokenAddressRateLimited: jest.fn(),
+  checkNativeTokenUserRateLimit: jest.fn(),
+}));
+jest.mock('@/lib/auth/email-signin-eligibility', () => ({
+  checkDomainSignInEligibility: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
@@ -48,7 +52,11 @@ import {
   resetAdmissionCountersForTests,
 } from '@/lib/auth/native-admission';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
+import {
+  checkNativeTokenUserRateLimit,
+  isNativeTokenAddressRateLimited,
+} from '@/lib/auth/native-token-rate-limit';
+import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
 import { captureMessage } from '@sentry/nextjs';
 import { auth_audit_logs, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -66,9 +74,15 @@ const mockCreateDeviceSessionWithCredentials = jest.mocked(createDeviceSessionWi
 const mockRequireAdmissionPayload = jest.mocked(requireAdmissionPayload);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockAddressRateLimited = jest.mocked(isNativeTokenAddressRateLimited);
+const mockUserRateLimit = jest.mocked(checkNativeTokenUserRateLimit);
+const mockEligibility = jest.mocked(checkDomainSignInEligibility);
 const mockCaptureMessage = jest.mocked(captureMessage);
 
-const fakeUser = { id: 'user-1', api_token_pepper: 'pepper' } as User;
+const fakeUser = {
+  id: 'user-1',
+  api_token_pepper: 'pepper',
+  google_user_email: 'user@example.com',
+} as User;
 
 /** The aggregate telemetry line the counter writes once per closed window. */
 type AggregateLine = {
@@ -108,6 +122,8 @@ describe('POST /api/auth/native/exchange', () => {
     });
     mockVerifyAdmissionAsync.mockResolvedValue({ ok: true, platform: 'android' });
     mockAddressRateLimited.mockResolvedValue(false);
+    mockUserRateLimit.mockResolvedValue('allowed');
+    mockEligibility.mockResolvedValue({ ok: true, existingUser: true });
   });
 
   it('answers 429 to a limited address before the admission gate and any credential read', async () => {
@@ -177,6 +193,35 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
     expect(mockGetUserFromBearer).not.toHaveBeenCalled();
+  });
+
+  it('refuses an SSO-required domain account and writes no session', async () => {
+    mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
+    mockEligibility.mockResolvedValue({
+      ok: false,
+      status: 403,
+      errorCode: 'SSO_ERROR',
+      ssoOrganizationId: 'org-1',
+    });
+
+    const response = await POST(createRequest(bearerHeaders));
+
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'SSO_ERROR', ssoOrganizationId: 'org-1' });
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+    expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
+  });
+
+  it('refuses a per-account limited exchange and writes no session', async () => {
+    mockGetUserFromBearer.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
+    mockUserRateLimit.mockResolvedValue('limited');
+
+    const response = await POST(createRequest(bearerHeaders));
+
+    expect(response.status).toBe(429);
+    expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
+    expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
+    expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
   });
 
   it('returns 200 with short-lived pair when authenticated', async () => {

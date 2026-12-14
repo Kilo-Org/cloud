@@ -14,6 +14,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { getResourceDelegationAuthority } from './resource-delegation';
 import { authenticateUtsHomeWidget, type HomeWidgetPrincipal } from './home-widget-uts-receiver';
+import { checkDomainSignInEligibility } from './email-signin-eligibility';
 
 export const HOME_WIDGET_AUDIENCE = 'kilo-home-widget';
 export const HOME_WIDGET_CREDENTIAL_SECONDS = 30 * 24 * 60 * 60;
@@ -86,6 +87,15 @@ async function assertCurrentPrincipal(
     // the SSO method the credential was minted under.
     const policy = await resolveEffectiveOrganizationSsoPolicy(claims.organizationId);
     if (policy.status !== 'not_required') unauthorized();
+  } else {
+    // A personal legacy credential carries no SSO provenance, so it answers
+    // to the account domain's live sign-in eligibility exactly as a device
+    // session renewal does: a domain that became SSO-required (or blocked)
+    // after minting refuses it.
+    const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
+      knownExistingUser: { google_user_email: user.google_user_email },
+    });
+    if (!eligibility.ok) unauthorized();
   }
 }
 

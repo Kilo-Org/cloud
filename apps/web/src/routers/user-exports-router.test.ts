@@ -848,7 +848,10 @@ describe('user exports router guards and serialization', () => {
         browserSessionFamily: 'uts' as const,
         ...(scoped ? { scopedUtsBrowserSession: true as const } : {}),
         webSessionId: crypto.randomUUID(),
-        headersList: new Headers({ cookie: 'fixture=browser' }),
+        headersList: new Headers({
+          cookie: 'fixture=browser',
+          'sec-fetch-site': 'same-origin',
+        }),
         webSessionPepper: null,
       };
       const caller = userExportsRouter.createCaller({ user: owner, ...session });
@@ -877,14 +880,20 @@ describe('user exports router guards and serialization', () => {
           ? {
               browserSessionFamily: 'uts' as const,
               webSessionId: crypto.randomUUID(),
-              headersList: new Headers({ cookie: 'fixture=browser' }),
+              headersList: new Headers({
+                cookie: 'fixture=browser',
+                'sec-fetch-site': 'same-origin',
+              }),
               webSessionPepper: null,
             }
           : {
               browserSessionFamily: 'uts' as const,
               scopedUtsBrowserSession: true as const,
               webSessionId: crypto.randomUUID(),
-              headersList: new Headers({ cookie: 'fixture=browser' }),
+              headersList: new Headers({
+                cookie: 'fixture=browser',
+                'sec-fetch-site': 'same-origin',
+              }),
               webSessionPepper: null,
             };
       const caller = userExportsRouter.createCaller({ user: owner, ...session });

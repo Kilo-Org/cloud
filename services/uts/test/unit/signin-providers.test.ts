@@ -413,6 +413,23 @@ describe('OpenID Connect identity', () => {
     }
   });
 
+  it('answers retryable when the token endpoint sends an oversized body', async () => {
+    const spec = testSpec();
+    const token = await idToken({ sub: 'user-1', nonce: 'n-1', email: 'person@gmail.com' });
+    standIn({
+      [spec.endpoints.token]: () =>
+        new Response(
+          JSON.stringify({ id_token: token, access_token: 'at', pad: 'x'.repeat(70_000) }),
+          { status: 200 }
+        ),
+      [spec.endpoints.jwks]: () => Response.json({ keys: [publicJwk] }),
+    });
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'failed',
+      failure: { kind: 'retryable' },
+    });
+  });
+
   it('keeps a valid name when the picture is unusable', async () => {
     const spec = testSpec();
     oidcStandIn(

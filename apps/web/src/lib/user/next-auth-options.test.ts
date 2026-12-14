@@ -72,6 +72,7 @@ import {
   parseLinkedInProfileName,
   parseAnacondaProfile,
   parseOpenAiProfile,
+  parseWorkOsProfile,
   profileProvesEmailOwnership,
   githubEmailsProveOwnership,
   readAuthOptions,
@@ -1349,14 +1350,18 @@ describe('passkey provider', () => {
 
   test('a ticket authorizes its owner and a replayed ticket mints no session', async () => {
     const authorize = getPasskeyAuthorize();
-    const user = await insertTestUser({ google_user_name: 'Passkey Owner' });
+    const user = await insertTestUser({
+      google_user_name: 'Passkey Owner',
+      web_session_pepper: 'passkey-owner-pepper',
+    });
     const ticket = await createSignInTicket(user.id);
 
-    await expect(authorize({ ticket })).resolves.toEqual({
+    await expect(authorize({ ticket })).resolves.toMatchObject({
       id: user.id,
       email: user.google_user_email,
       name: 'Passkey Owner',
       image: user.google_user_image_url,
+      webSessionPepperAtConsume: user.web_session_pepper,
     });
 
     // A ticket is single-use: the atomic redemption consumed the row, so the
@@ -1385,6 +1390,34 @@ describe('passkey provider', () => {
     await expect(authorize({ ticket })).resolves.toBeNull();
   });
 
+  test('the jwt callback refuses a ticket consumed before a recovery rotated the pepper', async () => {
+    const user = await insertTestUser({
+      google_user_name: 'Recovery Race User',
+      web_session_pepper: 'pre-recovery-pepper',
+    });
+    const ticket = await createSignInTicket(user.id);
+    const authorized = await getPasskeyAuthorize()({ ticket });
+    if (!authorized) throw new Error('ticket did not authorize');
+
+    // Account recovery lands between ticket consumption and JWT issuance.
+    await db
+      .update(kilocode_users)
+      .set({ web_session_pepper: 'post-recovery-pepper' })
+      .where(eq(kilocode_users.id, user.id));
+
+    await expect(
+      authOptions.callbacks!.jwt!({
+        token: {},
+        account: { provider: 'passkey', providerAccountId: user.id, type: 'credentials' },
+        user: authorized,
+        trigger: 'signIn',
+        profile: undefined,
+        isNewUser: false,
+        session: undefined,
+      } as never)
+    ).rejects.toThrow('Sign-in superseded by account recovery');
+  });
+
   test('the jwt callback resolves a passkey by user id and sets the session claims', async () => {
     const user = await insertTestUser({
       google_user_name: 'Passkey Jwt User',
@@ -1407,6 +1440,33 @@ describe('passkey provider', () => {
     expect(token.webSessionPepper).toBe('passkey-web-session-pepper');
     // 32 random bytes, base64url, minted only on the sign-in trigger.
     expect(token.webSessionId).toMatch(/^[A-Za-z0-9_-]{43}$/);
+  });
+
+  describe('parseWorkOsProfile', () => {
+    test('IdP raw attributes cannot supply the organization or connection ids', () => {
+      const profile = parseWorkOsProfile({
+        id: 'user-1',
+        email: 'victim@example.com',
+        raw_attributes: {
+          organization_id: 'org_evil',
+          connection_id: 'conn_evil',
+        },
+      });
+      expect(profile.organization_id).toBeNull();
+      expect(profile.connection_id).toBeNull();
+    });
+
+    test('top-level WorkOS exchange fields supply the organization and connection ids', () => {
+      const profile = parseWorkOsProfile({
+        id: 'user-1',
+        email: 'user@example.com',
+        organization_id: 'org_1',
+        connection_id: 'conn_1',
+        raw_attributes: { organization_id: 'org_evil', connection_id: 'conn_evil' },
+      });
+      expect(profile.organization_id).toBe('org_1');
+      expect(profile.connection_id).toBe('conn_1');
+    });
   });
 
   async function signInRows(userId: string) {

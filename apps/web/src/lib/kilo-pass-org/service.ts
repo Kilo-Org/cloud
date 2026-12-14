@@ -12,7 +12,6 @@ import {
   kilo_pass_org_supplements,
   kilo_pass_org_term_versions,
   organization_memberships,
-  organization_seats_purchases,
   organizations,
 } from '@kilocode/db/schema';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
@@ -26,6 +25,7 @@ import {
   KiloPassCadence,
   KiloPassTier,
 } from '@kilocode/db/schema-types';
+import { TRPCError } from '@trpc/server';
 import { and, asc, desc, eq, inArray, isNull, lte, ne, sql } from 'drizzle-orm';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { reconcileCreditExpirationsInTransaction } from '@kilocode/db/credit-expiration';
@@ -45,6 +45,7 @@ import {
   type IssuanceWindow,
   validateAllocation,
 } from './calculations';
+import { getActiveKiloPassSeatSubscription } from './seat-subscription';
 
 export type OrganizationKiloPassState =
   | 'unavailable'
@@ -1535,33 +1536,21 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
         };
   },
   async getSetup({ organizationId }) {
-    const [org] = await db
-      .select({ seats: organizations.seat_count })
-      .from(organizations)
-      .where(eq(organizations.id, organizationId));
-    if (!org) throw new Error('organization not found');
     const row = await nonEndedAgreement(organizationId);
-    const [seatPurchase] = row
-      ? []
-      : await db
-          .select({
-            billingCycle: organization_seats_purchases.billing_cycle,
-            expiresAt: organization_seats_purchases.expires_at,
-            seatCount: organization_seats_purchases.seat_count,
-          })
-          .from(organization_seats_purchases)
-          .where(
-            and(
-              eq(organization_seats_purchases.organization_id, organizationId),
-              eq(organization_seats_purchases.subscription_status, 'active')
-            )
-          )
-          .orderBy(desc(organization_seats_purchases.created_at))
-          .limit(1);
-    if (!row && !seatPurchase) throw new Error('active organization seat subscription required');
-    const renewalAt = row
-      ? (row.agreement.paid_until ?? row.agreement.issuance_anchor_at)
-      : seatPurchase.expiresAt;
+    const billing = row
+      ? {
+          cadence: row.agreement.cadence,
+          renewalAt: row.agreement.paid_until ?? row.agreement.issuance_anchor_at,
+          paidSeatCount: row.agreement.purchased_pass_capacity,
+        }
+      : (await getActiveKiloPassSeatSubscription(organizationId))?.purchase;
+    if (!billing) {
+      throw new TRPCError({
+        code: 'PRECONDITION_FAILED',
+        message:
+          'Kilo Pass for Organizations is added to a paid seat subscription. Subscribe to seats first, then add Kilo Pass.',
+      });
+    }
     const children = await db
       .select({ id: organizations.id, name: organizations.name })
       .from(organizations)
@@ -1571,12 +1560,11 @@ export const organizationKiloPassService: OrganizationKiloPassService = {
           isNull(organizations.deleted_at)
         )
       );
-    const cadence =
-      (row?.agreement.cadence ?? seatPurchase?.billingCycle) === 'yearly' ? 'yearly' : 'monthly';
+    const cadence = billing.cadence === 'yearly' ? 'yearly' : 'monthly';
     return {
-      paidSeatCount: row?.agreement.purchased_pass_capacity ?? seatPurchase?.seatCount ?? org.seats,
+      paidSeatCount: billing.paidSeatCount,
       cadence,
-      renewalAt: requiredIso(renewalAt),
+      renewalAt: requiredIso(billing.renewalAt),
       planVersion: row ? await planVersion(row.agreement.id) : 0,
       children,
       terms: standardDisplayTerms(cadence),

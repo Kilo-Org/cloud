@@ -97,7 +97,8 @@ const ingest = 'http://localhost:8821';
 
 const handle = 'A'.repeat(43);
 const sid = randomUUID();
-const headers = { cookie: 'fixture=browser-authority' };
+// A browser-session mutation must prove app origin, like a real page request.
+const headers = { cookie: 'fixture=browser-authority', 'sec-fetch-site': 'same-origin' };
 const personal = 'ses_00000000000000000000000001';
 const organization = 'ses_00000000000000000000000002';
 const foreign = 'ses_00000000000000000000000003';

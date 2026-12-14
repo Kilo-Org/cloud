@@ -22,7 +22,7 @@ import {
   selectedOrgMcpGrantIsCurrent,
 } from '../grants/third-party-refresh';
 import { roleAllowsScopes } from '../grants/refresh-queries';
-import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import type { OrgAuthority, OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
@@ -30,6 +30,7 @@ import {
   isCliOrgPermissionPolicy,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
+  originalConnectionLive,
   selectedOrgAuthorityIsCurrent,
 } from '../subjects/selected-sso';
 import { claimDeniedAudit } from './denied-audit';
@@ -129,7 +130,8 @@ type DelegatedGrantState = {
 export async function exchangeDelegated(
   tx: UtsDb,
   input: DelegatedExchangeInput,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  sessionSso?: OrgAuthority | null
 ): Promise<DelegatedExchangeResult> {
   const { environment, accountId, clientKind, grantId, actor, scope, subjectScope } = input;
   // The shared subject lock comes before every grant/family row lock below: membership
@@ -200,6 +202,10 @@ export async function exchangeDelegated(
     }
     if (refusal === undefined) {
       if (!grantState?.live) {
+        refusal = 'invalid_grant';
+      } else if (!originalConnectionLive(sessionSso, grantState)) {
+        // The grant's original WorkOS connection died: a personal (org-free) exchange never
+        // reaches the org-authority check above, so enforce liveness here when resolved.
         refusal = 'invalid_grant';
       } else {
         const [revoked] = await tx

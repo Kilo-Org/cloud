@@ -27,6 +27,8 @@ describe('proxy matcher', () => {
     ['/admin/users/x.png', true],
     ['/admin/api/users/avatar.webp', true],
     ['/logo.png', false],
+    ['/%61dmin/users/x.png', true],
+    ['/foo%20bar.png', true],
     ['/favicon.ico', false],
     ['/_next/static/chunk.js', false],
     ['/_next/image?url=%2Flogo.png', false],

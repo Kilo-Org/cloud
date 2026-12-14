@@ -7,6 +7,10 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 jest.mock('@vercel/firewall', () => ({
   checkRateLimit: jest.fn(async () => ({ rateLimited: false })),
 }));
+jest.mock('@sentry/nextjs', () => ({
+  captureException: jest.fn(),
+  captureMessage: jest.fn(),
+}));
 
 import { and, eq, sql } from 'drizzle-orm';
 import { checkRateLimit } from '@vercel/firewall';
@@ -40,6 +44,7 @@ import { POST as redeem } from './token/route';
 
 const mockSession = jest.mocked(getUserFromSessionForCredentialIssuance);
 const mockAuth = jest.mocked(getUserFromAuth);
+const mockCheckRateLimit = jest.mocked(checkRateLimit);
 
 let events: AuthActionEvent[];
 
@@ -566,5 +571,86 @@ describe('device authorization audit rows', () => {
       }),
     ]);
     expect(JSON.stringify(events)).not.toContain(pairing.code);
+  });
+
+  it('fails a legacy device poll closed when the firewall limiter cannot answer', async () => {
+    const pairing = await createDeviceAuthRequest({ ipAddress: '198.51.100.25' });
+    const pollFromDevice = () =>
+      poll(
+        new Request(`${APP_URL}/api/device-auth/codes/${pairing.code}`, {
+          headers: { authorization: 'Bearer poll-secret', cookie: 'session=poll-secret' },
+        }),
+        { params: Promise.resolve({ code: pairing.code }) }
+      );
+
+    mockCheckRateLimit.mockRejectedValueOnce(new Error('firewall unavailable'));
+    const refused = await pollFromDevice();
+
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    // The refused poll never reached the lookup, so an allowed poll still
+    // finds the request pending instead of consumed.
+    expect((await pollFromDevice()).status).toBe(202);
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.device_auth.redeem',
+        method: 'legacy_poll',
+        outcome: 'failure',
+        failureReason: 'rate_limit_unavailable',
+      }),
+    ]);
+  });
+
+  it('never forwards credential headers to the firewall on a device token poll', async () => {
+    const pairing = await createDeviceAuthRequest({ ipAddress: '198.51.100.26' });
+    mockCheckRateLimit.mockClear();
+
+    const response = await redeem(
+      new Request(`${APP_URL}/api/device-auth/token`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          authorization: 'Bearer super-secret-token',
+          cookie: 'session=super-secret-cookie',
+          'x-real-ip': '203.0.113.9',
+        },
+        body: JSON.stringify({ deviceCode: pairing.deviceCode }),
+      })
+    );
+
+    expect(response.status).toBe(202);
+    expect(mockCheckRateLimit).toHaveBeenCalledTimes(1);
+    const call = mockCheckRateLimit.mock.calls[0];
+    const options = call?.[1] as unknown as Record<string, unknown> | undefined;
+    expect(call?.[0]).toBe('device-auth-deny');
+    expect(options).not.toHaveProperty('request');
+    expect(options?.headers).toEqual({
+      host: new URL(APP_URL).host,
+      'x-real-ip': '203.0.113.9',
+      'x-forwarded-for': '',
+    });
+    expect(JSON.stringify(options)).not.toContain('super-secret-token');
+    expect(JSON.stringify(options)).not.toContain('super-secret-cookie');
+  });
+
+  it('fails a device approval closed when the firewall limiter cannot answer', async () => {
+    const user = await signedInUser();
+    const pairing = await createDeviceAuthRequest({ ipAddress: '198.51.100.27' });
+
+    mockCheckRateLimit.mockRejectedValueOnce(new Error('firewall unavailable'));
+    const refused = await approve(approveRequest(pairing.userCode));
+
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toEqual({ error: 'RATE_LIMIT_UNAVAILABLE' });
+    expect(events).toEqual([
+      expect.objectContaining({
+        action: 'auth.device_auth.approve',
+        outcome: 'failure',
+        userId: user.id,
+        failureReason: 'rate_limit_unavailable',
+      }),
+    ]);
+    // The refused approval never reached the request, so it can still approve.
+    expect((await approve(approveRequest(pairing.userCode))).status).toBe(200);
   });
 });

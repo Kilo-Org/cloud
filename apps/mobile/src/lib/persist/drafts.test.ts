@@ -9,7 +9,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const kvStore = new Map<string, { scope: string; k: string; v: string; updatedAt: number }>();
 let nextUpdatedAt = 1;
 
+function isMockStorageEnvironmentError(value: unknown): boolean {
+  const signals = ['SQLITE_FULL', 'database or disk is full', 'SQLITE_READONLY'];
+  let current: unknown = value;
+  for (let depth = 0; current instanceof Error && depth < 4; depth += 1) {
+    const candidate = current;
+    if (signals.some(signal => candidate.message.includes(signal))) {
+      return true;
+    }
+    current = candidate.cause;
+  }
+  return false;
+}
+
 const kvMock = vi.hoisted(() => ({
+  isStorageEnvironmentError: vi.fn(isMockStorageEnvironmentError),
   getItem: vi.fn(async (_scope: string, _k: string): Promise<string | null> => null),
   setItem: vi.fn(async (_scope: string, _k: string, _v: string): Promise<void> => undefined),
   removeItem: vi.fn(async (_scope: string, _k: string): Promise<void> => undefined),
@@ -53,6 +67,7 @@ import { forgetShapeMismatchesForTests } from './draft-read-report';
 import { isMergeDraft } from './merge-draft';
 import { bumpAuthEpoch } from '@/lib/auth/auth-epoch';
 import { inFlightSaveCount } from '@/lib/hooks/save-chain';
+import { setBreadcrumbSink, type TelemetryBreadcrumb } from '@/lib/telemetry/error-sink';
 /* eslint-enable import/first */
 
 // Local structural guard for the pending-review draft shape (the real guard
@@ -95,8 +110,14 @@ function seedStoredValue(scope: string, k: string, v: string): void {
   nextUpdatedAt += 1;
 }
 
+let breadcrumbs: TelemetryBreadcrumb[] = [];
+
 beforeEach(() => {
   vi.clearAllMocks();
+  breadcrumbs = [];
+  setBreadcrumbSink(breadcrumb => {
+    breadcrumbs.push(breadcrumb);
+  });
   kvStore.clear();
   nextUpdatedAt = 1;
   resetDraftTimersForTests();
@@ -127,6 +148,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  setBreadcrumbSink(null);
 });
 
 describe('draft scope and entity keys', () => {
@@ -701,6 +723,56 @@ describe('unloadable entry handling', () => {
       level: 'warning',
       tags: { 'error.subsystem': 'drafts', 'error.operation': 'clear' },
     });
+  });
+});
+
+describe('storage-limit failures', () => {
+  it.each([
+    ['a SQLITE_FULL code', new Error('SQLITE_FULL: database or disk is full')],
+    ['an Error code 13 message', new Error('Error code 13: database or disk is full')],
+    [
+      'a full-disk cause',
+      new Error('statement failed', {
+        cause: new Error('Error code 13: database or disk is full'),
+      }),
+    ],
+  ])('records only a breadcrumb for %s on write', async (_label, failure) => {
+    kvMock.setItem.mockRejectedValueOnce(failure);
+    saveDraft('u1', 'k', 'v');
+    await expect(flushDraft('u1', 'k')).resolves.toBeUndefined();
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      {
+        category: 'drafts',
+        level: 'warning',
+        message: 'draft storage skipped for device storage limit',
+        data: { operation: 'write' },
+      },
+    ]);
+  });
+
+  it('records only a breadcrumb for a storage limit on read', async () => {
+    kvMock.getItem.mockRejectedValueOnce(new Error('SQLITE_FULL'));
+    await expect(loadDraft('u1', 'k', isStringDraft)).resolves.toBeNull();
+
+    expect(Sentry.captureException).not.toHaveBeenCalled();
+    expect(breadcrumbs).toEqual([
+      expect.objectContaining({
+        category: 'drafts',
+        message: 'draft storage skipped for device storage limit',
+        data: { operation: 'read' },
+      }),
+    ]);
+  });
+
+  it('still reports a generic write failure to Sentry with no breadcrumb', async () => {
+    kvMock.setItem.mockRejectedValueOnce(new Error('kv down'));
+    saveDraft('u1', 'k', 'v');
+    await flushDraft('u1', 'k');
+
+    expect(breadcrumbs).toHaveLength(0);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
   });
 });
 

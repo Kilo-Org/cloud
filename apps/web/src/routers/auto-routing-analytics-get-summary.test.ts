@@ -1,6 +1,7 @@
 /**
  * `autoRoutingAnalytics.getSummary`: the Auto, manual, unknown and classifier
- * split of the Usage totals, its access rules, and the rows it reads in
+ * split of the Usage totals, the distinct users of each selection, its access
+ * rules, and the rows it reads in
  * rollup, mixed, live, fallback and sales demo windows.
  */
 import { randomUUID } from 'node:crypto';
@@ -9,13 +10,16 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { eq, sql } from 'drizzle-orm';
 
 import {
+  api_kind,
   auto_routing_usage_hourly_hours,
+  kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
   organization_memberships,
   organizations,
   usage_hourly_hours,
 } from '@kilocode/db/schema';
+import { SOFT_DELETED_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { TASK_TYPE_CODES } from '@kilocode/usage-contracts';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
@@ -96,6 +100,12 @@ function splitOf(summary: AutoRoutingSummaryOutput) {
 }
 
 const EMPTY_BUCKET = [0, 0, 0];
+
+/** The distinct users of the Auto, manual and unknown selections, then of the totals. */
+function usersOf(summary: AutoRoutingSummaryOutput) {
+  const { auto, manual, unknown } = summary.usageSelection;
+  return [auto.distinctUsers, manual.distinctUsers, unknown.distinctUsers, summary.distinctUsers];
+}
 
 /**
  * Asserts the buckets add up to the totals, and the totals equal the Usage
@@ -231,8 +241,17 @@ describe('selection split', () => {
       errorCount: 1,
       costPerRequest: 160,
       requestsWithoutErrors: 4,
+      distinctUsers: 1,
+    });
+    expect(summary.usageSelection.classifier).toEqual({
+      requestCount: 15,
+      costMicrodollars: 15,
+      errorCount: 0,
+      costPerRequest: 1,
+      requestsWithoutErrors: 15,
     });
     expect(summary).toMatchObject({ requestCount: 36, costMicrodollars: 1_025, errorCount: 4 });
+    expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
   });
 
   test('classifies the same way when the hour reads the routing rollup', async () => {
@@ -245,6 +264,7 @@ describe('selection split', () => {
     `);
     const summary = await summaryOf();
     expect(splitOf(summary)).toEqual(split);
+    expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
   });
 
   test('reports cost in the requested cost source', async () => {
@@ -281,6 +301,7 @@ describe('selection split', () => {
       classifier: EMPTY_BUCKET,
     });
     expect(empty.usageSelection.auto.costPerRequest).toBe(0);
+    expect(usersOf(empty)).toEqual([0, 0, 0, 0]);
 
     const beforeHistory = await summaryOf({
       startDate: '2026-09-01T00:00:00.000Z',
@@ -371,6 +392,70 @@ describe('scopes and access', () => {
     await expect(autoAndManual({ organizationId: orgA.id }, other)).resolves.toEqual([8, 0]);
   });
 
+  test.each([
+    { name: 'personal', as: () => user, input: () => ({}), users: [0, 1, 0, 1] },
+    {
+      name: 'personal with organizations',
+      as: () => user,
+      input: () => ({ personalScope: 'include-orgs' }),
+      users: [1, 1, 0, 1],
+    },
+    { name: 'personal of another user', as: () => other, input: () => ({}), users: [1, 0, 0, 1] },
+    {
+      name: 'owner organization-wide, without anonymous usage',
+      as: () => user,
+      input: () => ({ organizationId: orgA.id, viewAs: 'org-wide' }),
+      users: [2, 0, 0, 2],
+    },
+    {
+      name: 'owner of several organizations',
+      as: () => user,
+      input: () => ({ organizationIds: [orgA.id, orgB.id] }),
+      users: [2, 1, 0, 2],
+    },
+    {
+      name: 'member self view with manual usage only',
+      as: () => user,
+      input: () => ({ organizationId: orgC.id }),
+      users: [0, 1, 0, 1],
+    },
+    {
+      name: 'member self view with Auto usage only',
+      as: () => other,
+      input: () => ({ organizationId: orgA.id }),
+      users: [1, 0, 0, 1],
+    },
+  ])('counts distinct users per selection: $name', async ({ as, input, users }) => {
+    expect(usersOf(await expectReconciles(input(), as()))).toEqual(users);
+  });
+
+  test.each(['admin', 'billing_manager'] as const)(
+    'a %s counts distinct users organization-wide',
+    async role => {
+      await db
+        .update(organization_memberships)
+        .set({ role })
+        .where(sql`kilo_user_id = ${other.id} AND organization_id = ${orgA.id}`);
+      const input = { organizationId: orgA.id, viewAs: 'org-wide' };
+      expect(usersOf(await expectReconciles(input, other))).toEqual([2, 0, 0, 2]);
+    }
+  );
+
+  test('counts a deleted user in their selections, like the Usage summary', async () => {
+    await db
+      .update(kilocode_users)
+      .set({
+        google_user_email: `deleted+${other.id}@deleted.invalid`,
+        blocked_reason: `${SOFT_DELETED_BLOCK_REASON_PREFIX}2026-11-12T00:00:00.000Z`,
+      })
+      .where(eq(kilocode_users.id, other.id));
+    const input = { organizationId: orgA.id, viewAs: 'org-wide' };
+    expect(usersOf(await expectReconciles(input))).toEqual([2, 0, 0, 2]);
+    expect(usersOf(await expectReconciles({ ...input, excludedUserIds: [other.id] }))).toEqual([
+      1, 0, 0, 1,
+    ]);
+  });
+
   test('an organization read never counts another organization', async () => {
     for (const scope of [
       { organizationId: orgB.id, viewAs: 'org-wide' as const },
@@ -385,6 +470,7 @@ describe('scopes and access', () => {
         unknown: EMPTY_BUCKET,
         classifier: EMPTY_BUCKET,
       });
+      expect(usersOf(summary)).toEqual([0, 1, 0, 1]);
     }
   });
 
@@ -452,10 +538,21 @@ type RawUsage = {
   organizationId?: string | null;
   model?: string;
   autoModel?: string | null;
+  apiKind?: (typeof api_kind.$inferInsert)['api_kind'];
   hasError?: boolean;
   cost: number;
   marketCost?: number;
 };
+
+async function apiKindId(name: RawUsage['apiKind']): Promise<number | null> {
+  if (!name) return null;
+  await db.insert(api_kind).values({ api_kind: name }).onConflictDoNothing();
+  const [row] = await db
+    .select({ id: api_kind.api_kind_id })
+    .from(api_kind)
+    .where(eq(api_kind.api_kind, name));
+  return row.id;
+}
 
 async function insertRawUsage(raw: RawUsage): Promise<void> {
   const id = randomUUID();
@@ -480,6 +577,7 @@ async function insertRawUsage(raw: RawUsage): Promise<void> {
     id,
     created_at: raw.createdAt,
     auto_model_id: await lookupId('autoModel', raw.autoModel),
+    api_kind_id: await apiKindId(raw.apiKind),
     is_user_byok: false,
     is_free: false,
     cancelled: false,
@@ -537,6 +635,7 @@ describe('row sources', () => {
       granularity: 'hour',
     });
     expect(splitOf(rollup)).toEqual(expectedSplit(10));
+    expect(usersOf(rollup)).toEqual([1, 1, 1, 1]);
 
     const live = await expectReconciles({
       startDate: BUILT_UNTIL,
@@ -544,9 +643,12 @@ describe('row sources', () => {
       granularity: 'hour',
     });
     expect(splitOf(live)).toEqual(expectedSplit(100));
+    expect(usersOf(live)).toEqual([1, 1, 1, 1]);
 
     const mixed = await expectReconciles(today);
     expect(splitOf(mixed)).toEqual(expectedSplit(10, 100));
+    // The same user in two hours, one built and one live, counts once.
+    expect(usersOf(mixed)).toEqual([1, 1, 1, 1]);
     expect(await expectReconciles({ ...today, costSource: 'market' })).toMatchObject({
       requestCount: 8,
     });
@@ -597,19 +699,20 @@ describe('row sources', () => {
       viewAs: 'org-wide',
     });
     expect(splitOf(summary)).toEqual(expectedSplit(1, 1));
+    expect(usersOf(summary)).toEqual([1, 1, 1, 1]);
     await expect(
       summaryOf({ ...today, organizationId: outside.id, viewAs: 'org-wide' })
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
-  test('counts distinct users over all selections and row sources, for the totals only', async () => {
+  test('counts each user once per selection and once in the totals, over all row sources', async () => {
     const team = await createTestOrganization('Distinct users', user.id, 0);
     const third = await insertTestUser();
     const teamCall = (call: Omit<RawUsage, 'organizationId'>) =>
       insertRawUsage({ ...call, organizationId: team.id });
-    // Each user is in one row source only and no selection holds every user:
-    // `user` is Auto in the routing rollup, `other` manual in the general
-    // rollup, and `third` Auto and manual live.
+    // `user` is Auto in the routing rollup and again live, `other` manual in
+    // the general rollup, and `third` Auto and manual live. So two Auto and
+    // two manual users, with `third` in both.
     await teamCall({ createdAt: builtCall, autoModel: 'kilo-auto/frontier', cost: 1 });
     await teamCall({ createdAt: builtCall, userId: other.id, cost: 2 });
     await teamCall({
@@ -619,6 +722,7 @@ describe('row sources', () => {
       cost: 4,
     });
     await teamCall({ createdAt: liveCall, userId: third.id, cost: 8 });
+    await teamCall({ createdAt: liveCall, autoModel: 'kilo-auto/efficient', cost: 16 });
     await buildHour(builtHour);
 
     const summary = await expectReconciles({
@@ -627,15 +731,73 @@ describe('row sources', () => {
       viewAs: 'org-wide',
     });
     expect(splitOf(summary)).toEqual({
-      auto: [2, 5, 0],
+      auto: [3, 21, 0],
       manual: [2, 10, 0],
       unknown: EMPTY_BUCKET,
       classifier: EMPTY_BUCKET,
     });
-    expect(summary.distinctUsers).toBe(3);
-    for (const bucket of Object.values(summary.usageSelection)) {
-      expect(bucket).not.toHaveProperty('distinctUsers');
+    expect(usersOf(summary)).toEqual([2, 2, 0, 3]);
+    expect(summary.usageSelection.classifier).not.toHaveProperty('distinctUsers');
+  });
+
+  test('counts users whose only usage is embeddings or audio transcriptions', async () => {
+    const team = await createTestOrganization('Embeddings and audio', user.id, 0);
+    const third = await insertTestUser();
+    await insertRawUsage({
+      createdAt: builtCall,
+      userId: other.id,
+      organizationId: team.id,
+      apiKind: 'embeddings',
+      cost: 1,
+    });
+    await insertRawUsage({
+      createdAt: liveCall,
+      userId: third.id,
+      organizationId: team.id,
+      apiKind: 'audio_transcriptions',
+      autoModel: 'kilo-auto/efficient',
+      cost: 2,
+    });
+    await buildHour(builtHour);
+
+    const input = { organizationId: team.id, viewAs: 'org-wide' };
+    const mixed = await expectReconciles({ ...today, ...input });
+    expect(usersOf(mixed)).toEqual([1, 1, 0, 2]);
+    const rollup = await expectReconciles({
+      ...input,
+      startDate: builtHour,
+      endDate: '2026-12-15T11:00:00.000Z',
+      granularity: 'hour',
+    });
+    expect(usersOf(rollup)).toEqual([0, 1, 0, 1]);
+  });
+
+  test('counts a Balanced-only user in unknown, not Auto', async () => {
+    const team = await createTestOrganization('Balanced', user.id, 0);
+    for (const createdAt of [builtCall, liveCall]) {
+      await insertRawUsage({
+        createdAt,
+        userId: other.id,
+        organizationId: team.id,
+        autoModel: 'kilo-auto/balanced',
+        model: 'served/a',
+        cost: 1,
+      });
     }
+    await buildHour(builtHour);
+
+    const summary = await expectReconciles({
+      ...today,
+      organizationId: team.id,
+      viewAs: 'org-wide',
+    });
+    expect(splitOf(summary)).toEqual({
+      auto: EMPTY_BUCKET,
+      manual: EMPTY_BUCKET,
+      unknown: [2, 2, 0],
+      classifier: EMPTY_BUCKET,
+    });
+    expect(usersOf(summary)).toEqual([0, 0, 1, 1]);
   });
 
   test('falls back to the built hours when the live read runs out of time', async () => {

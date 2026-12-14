@@ -678,7 +678,7 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
           const until =
             attempt.startedAt + (held === undefined ? JWKS_FETCH_TIMEOUT_MS : JWKS_STALE_WAIT_MS);
           if (held !== undefined && now >= until) return held;
-          if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+          if (attempt.owner !== scope.id && !waiters.acquire(scope, until, now)) {
             return unavailable(now);
           }
           await sleep(scope, until);
@@ -701,10 +701,11 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       // keeps answering the retryable failure through its cooldown instead.
       if (attempt !== null) {
         refreshFor ??= attempt.id;
-        if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+        const deadlineAt = attempt.startedAt + JWKS_FETCH_TIMEOUT_MS;
+        if (attempt.owner !== scope.id && !waiters.acquire(scope, deadlineAt, now)) {
           return unavailable(now);
         }
-        await sleep(scope, attempt.startedAt + JWKS_FETCH_TIMEOUT_MS);
+        await sleep(scope, deadlineAt);
         continue;
       }
       const unknownKidNextRefreshAt =

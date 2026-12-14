@@ -89,6 +89,39 @@ async function gatePassSsoOrganization(
 }
 
 /**
+ * Whether the browser session behind the approving gate pass is still live, as
+ * `grants/codes.ts` asks of an authorization code's issuing session: a code approved just
+ * before that session ended (sign-out, Apple consent revocation) must not redeem into a new
+ * long-lived grant. A pass with no browser session (a device-session approval) has no session
+ * to lose. The share lock is taken after the subject lock and the code row, exactly where
+ * `grants/codes.ts` takes its issuing-session share lock, before any grant row is written.
+ */
+async function gatePassBrowserSessionIsLive(
+  tx: UtsDb,
+  gatePassId: string | null
+): Promise<boolean> {
+  if (gatePassId === null) return true;
+  const [pass] = await tx
+    .select({ browserSessionId: gatePasses.browserSessionId })
+    .from(gatePasses)
+    .where(eq(gatePasses.id, gatePassId));
+  if (pass === undefined || pass.browserSessionId === null) return true;
+  const [liveSession] = await tx
+    .select({ id: browserSessions.id })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.id, pass.browserSessionId),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.expiresAt, sql`now()`),
+        gt(browserSessions.idleExpiresAt, sql`now()`)
+      )
+    )
+    .for('share');
+  return liveSession !== undefined;
+}
+
+/**
  * The device-exchange statement found an organization the pre-read could not answer for: the
  * approval committed after it. The caller rolls back, resolves the authority outside the
  * transaction and retries once, so a missing pre-read is never read as a personal grant.
@@ -199,7 +232,12 @@ export async function exchangeDeviceCode(
   }
   const { clientClass, device, grantId, proof } = firstParty;
   const jkt = bytes(proof.jkt);
-  if (retry && (!stored.live || stored.grantId !== grantId || !stored.jkt?.equals(jkt))) {
+  // A replay under another DPoP key proves nothing about the legitimate exchange: whoever
+  // learned the device code string alone must not revoke the victim's grant with it. Only a
+  // replay by the key the grant was bound to, yet no legitimate retry (the code expired or
+  // the derived grant differs), ends the grant.
+  if (retry && !stored.jkt?.equals(jkt)) return { outcome: 'invalid_grant', feedEntries: [] };
+  if (retry && (!stored.live || stored.grantId !== grantId)) {
     const revoked =
       stored.grantId === null
         ? null
@@ -228,6 +266,11 @@ export async function exchangeDeviceCode(
     };
   }
 
+  // The first exchange mints a long-lived grant, so the approving browser session must still
+  // be live; a retry of an exchange that already created its grant does not ask again.
+  if (!retry && !(await gatePassBrowserSessionIsLive(tx, stored.gatePassId))) {
+    return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   if (!(await consumeProof(tx, proof))) return { outcome: 'dpop_replay', feedEntries: [] };
   const { accountId, authTime, amr } = DeviceAuthoritySchema.parse(stored);
   // The approval must still stand as of its own sign-in: a reset that committed after it refuses

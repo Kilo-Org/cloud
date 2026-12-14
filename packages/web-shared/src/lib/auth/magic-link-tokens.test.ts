@@ -13,7 +13,8 @@ import {
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { sql, eq, and, isNull } from 'drizzle-orm';
-import { magic_link_tokens } from '@kilocode/db/schema';
+import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createHash, createHmac } from 'crypto';
 import { SecretUnavailableError } from '@kilocode/secrets-client';
 
@@ -241,6 +242,34 @@ describe('Magic Link Tokens', () => {
       // Second consumption should fail
       const secondVerify = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
       expect(secondVerify).toBeNull();
+    });
+
+    it('captures the web-session pepper in force at consume', async () => {
+      const user = await insertTestUser({
+        google_user_email: testEmail,
+        web_session_pepper: 'pepper-at-consume',
+      });
+      try {
+        const created = await createMagicLinkToken(testEmail);
+        const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
+        expect(verified?.webSessionPepperAtConsume).toBe('pepper-at-consume');
+
+        // A later rotation (an account recovery) does not change the capture:
+        // the issuer compares it against the current pepper and refuses.
+        await db
+          .update(kilocode_users)
+          .set({ web_session_pepper: 'pepper-after-recovery' })
+          .where(eq(kilocode_users.id, user.id));
+        expect(verified?.webSessionPepperAtConsume).toBe('pepper-at-consume');
+      } finally {
+        await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+      }
+    });
+
+    it('captures null when no account row exists for the mailbox', async () => {
+      const created = await createMagicLinkToken(testEmail);
+      const verified = await verifyAndConsumeMagicLinkToken(created.plaintext_token);
+      expect(verified?.webSessionPepperAtConsume).toBeNull();
     });
 
     it('should not verify expired tokens', async () => {

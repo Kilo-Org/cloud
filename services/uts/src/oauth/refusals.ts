@@ -8,12 +8,31 @@ import { classifyFailure } from './errors';
 /**
  * The denied row of a refused token grant (src/oauth/token-endpoint.ts). The row names the client
  * and the refusal, never a token, a code or a subject: a refusal of the token endpoint names no
- * account, so the row's actor is UTS itself. One row per kind per minute in each isolate bounds
- * a caller that repeats a refusal.
+ * account, so the row's actor is UTS itself. One row per client and refusal kind per minute in
+ * each isolate bounds a caller that repeats a refusal, without one client's refusals ever
+ * suppressing another client's denied row.
  */
 
 /** How long one refusal kind writes no second denied row in one isolate. */
 export const REFUSAL_AUDIT_INTERVAL_MS = 60_000;
+
+/** How many per-client refusal windows one isolate holds at most. */
+export const REFUSAL_AUDIT_WINDOWS_MAX = 1024;
+
+/**
+ * Whether a token endpoint answer keeps its reserved refusal slot: every 4xx refusal does,
+ * including the ones a grant statement already ran for (`access_denied`, `invalid_scope`,
+ * `invalid_target`, `invalid_dpop_proof`), except the expected device-polling and retry
+ * outcomes, which are not refusals of a grant at all.
+ */
+export function tokenErrorKeepsRefusalSlot(status: number, error: unknown): boolean {
+  if (status < 400 || status >= 500) return false;
+  return (
+    error !== 'authorization_pending' &&
+    error !== 'slow_down' &&
+    error !== 'temporarily_unavailable'
+  );
+}
 
 export type TokenRefusal = {
   grantType: string;
@@ -89,10 +108,24 @@ export function auditTokenRefusal(
   environment: UtsEnvironment,
   refusal: TokenRefusal
 ): void {
-  const key = `${refusal.grantType} ${refusal.clientKind} ${refusal.reason}`;
+  // The client id stands in the in-isolate window key only, so one client's refusals never
+  // suppress another's row; the written row still carries only its hashed reference. The
+  // window is taken synchronously before the write, so concurrent refusals write one row.
+  const key = `${refusal.grantType} ${refusal.clientKind} ${refusal.reason} ${refusal.clientId}`;
   const now = refusals.now();
   const last = refusals.windows.get(key);
   if (last !== undefined && now - last < REFUSAL_AUDIT_INTERVAL_MS) return;
+  if (last === undefined && refusals.windows.size >= REFUSAL_AUDIT_WINDOWS_MAX) {
+    for (const [held, heldAt] of refusals.windows) {
+      if (now - heldAt >= REFUSAL_AUDIT_INTERVAL_MS) refusals.windows.delete(held);
+    }
+    // Still full of live windows: the oldest-held client loses its suppression, never its row.
+    while (refusals.windows.size >= REFUSAL_AUDIT_WINDOWS_MAX) {
+      const oldest = refusals.windows.keys().next().value;
+      if (oldest === undefined) break;
+      refusals.windows.delete(oldest);
+    }
+  }
   refusals.windows.set(key, now);
   refusals.background(
     refusals.write(environment, refusal).catch(error => classifyFailure(error, 'token_refusal'))

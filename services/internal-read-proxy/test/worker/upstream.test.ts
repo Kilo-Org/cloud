@@ -9,6 +9,7 @@ import {
   readBoundedBody,
   readBoundedResponse,
   readRequiredProxySecret,
+  redactEmailAddresses,
   redactLiteralPreview,
   redactSensitive,
   redactSensitiveDeep,
@@ -150,6 +151,11 @@ describe('redactSensitive', () => {
     ['ops%40alerts%40123', '[email]%40123'],
     ['user@host@example.com', 'user@[email]'],
     ['a@b@c@example.com', 'a@b@[email]'],
+    ['{"session_id":"abc-opaque"}', '{"session_id":"[secret]"}'],
+    ['Cookie: a=1; session=abc-opaque; theme=dark', '[secret]'],
+    ['set-cookie: sid=abc-opaque; Path=/; HttpOnly', '[secret]'],
+    ['Authorization: Token abc-opaque-value', 'Authorization: [secret]'],
+    ['Proxy-Authorization: Digest username=x response=abc', 'Proxy-Authorization: [secret]'],
   ])('redacts %s', (input, expected) => {
     expect(redactSensitive(input)).toBe(expected);
   });
@@ -245,6 +251,22 @@ describe('redactSensitive', () => {
       'prefix access_token=[secret]\napi_key=[secret]'
     );
     expect(redactSensitiveDeep({ token: longJwt })).toEqual({ token: '[secret]' });
+  });
+
+  it('redacts numeric and boolean values under sensitive keys in deep redaction', () => {
+    expect(redactSensitiveDeep({ session_id: 123456, token_count: 42, password: true })).toEqual({
+      session_id: '[secret]',
+      token_count: 42,
+      password: '[secret]',
+    });
+  });
+
+  it('stays linear on crafted bare-key, quoted-email, and APL-comment shaped runs', () => {
+    const started = performance.now();
+    redactSensitive(`${'a-'.repeat(40_000)}: value token: x`);
+    redactSensitive(`"${'\\\\"'.repeat(20_000)}"@example.com `);
+    redactEmailAddresses(`"${'x\\"'.repeat(20_000)}"@example.com`);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it('keeps a __proto__ key as an own property without changing the prototype', () => {

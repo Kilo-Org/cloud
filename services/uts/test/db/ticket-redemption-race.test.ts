@@ -194,3 +194,106 @@ it('answers an unknown ticket without opening a transaction', async () => {
   ).toEqual({ outcome: 'unknown' });
   expect(counts.transactions).toBe(0);
 });
+
+async function personalTicket() {
+  const user = await insertAccount(owner);
+  const hash = randomHash();
+  const {
+    rows: [browser],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.browser_sessions
+    (account_id, auth_time, amr, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
+      expires_at, idle_expires_at)
+    VALUES ($1, now(), '{passkey}', $2, now(), now(), '{passkey}',
+      now() + interval '20 minutes', now() + interval '20 minutes') RETURNING id`,
+    [user, randomHash()]
+  );
+  await owner.query(
+    `INSERT INTO uts.tickets
+    (ticket_hash, purpose, audience, account_id, resource, expires_at, client_id, web_session_id)
+    VALUES ($1, 'preview', 'cloud-agent-preview', $2, '/fixture', now() + interval '1 minute', 'kilo-web', $3)`,
+    [hash, user, browser.id]
+  );
+  return { user, hash };
+}
+
+it('fences a personal ticket behind the subject hold lock', async () => {
+  const { user, hash } = await personalTicket();
+  await racers[1].query('BEGIN');
+  try {
+    await racers[1].query(
+      `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+      [user]
+    );
+    await expect(
+      identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports).redeem(
+        'development',
+        hash,
+        'cloud-agent-preview',
+        'preview',
+        '/fixture'
+      )
+    ).rejects.toMatchObject({ sqlState: '40001' });
+  } finally {
+    await racers[1].query('ROLLBACK');
+  }
+  const { rows } = await owner.query(
+    'SELECT status::text FROM uts.tickets WHERE ticket_hash = $1',
+    [hash]
+  );
+  expect(rows).toEqual([{ status: 'issued' }]);
+});
+
+it('refuses a ticket that expires while its redemption waits on the row lock', async () => {
+  const { hash } = await personalTicket();
+  const {
+    rows: [row],
+  } = await racers[0].query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+  await owner.query('BEGIN');
+  await owner.query('SELECT ticket_hash FROM uts.tickets WHERE ticket_hash = $1 FOR UPDATE', [
+    hash,
+  ]);
+  const redemption = identityStoreTickets(
+    new IdentityStore(racers[0]),
+    authorityFixture.ports
+  ).redeem('development', hash, 'cloud-agent-preview', 'preview', '/fixture');
+  try {
+    const deadline = performance.now() + 5000;
+    for (;;) {
+      const {
+        rows: [waiting],
+      } = await owner.query<{ waiting: boolean }>(
+        'SELECT cardinality(pg_blocking_pids($1)) > 0 AS waiting',
+        [row.pid]
+      );
+      if (waiting.waiting) break;
+      if (performance.now() > deadline) throw new Error('redemption did not wait on the ticket');
+    }
+    // The ticket must read unexpired at the redemption's transaction-start `now()` yet be
+    // expired by consume time: that gap exists only in real DB clock time, so wait on the
+    // expiry condition itself rather than a guessed duration.
+    await owner.query(
+      `UPDATE uts.tickets SET expires_at = clock_timestamp() + interval '300 milliseconds'
+       WHERE ticket_hash = $1`,
+      [hash]
+    );
+    for (;;) {
+      const {
+        rows: [expired],
+      } = await owner.query<{ expired: boolean }>(
+        'SELECT clock_timestamp() > expires_at AS expired FROM uts.tickets WHERE ticket_hash = $1',
+        [hash]
+      );
+      if (expired.expired) break;
+      if (performance.now() > deadline) throw new Error('ticket did not expire');
+    }
+  } finally {
+    await owner.query('COMMIT');
+  }
+  expect(await redemption).toEqual({ outcome: 'unknown' });
+  const { rows } = await owner.query(
+    'SELECT status::text FROM uts.tickets WHERE ticket_hash = $1',
+    [hash]
+  );
+  expect(rows).toEqual([{ status: 'issued' }]);
+});

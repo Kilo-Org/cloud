@@ -3097,6 +3097,11 @@ export const auto_routing_usage_hourly = pgTable(
     ...hourlyUsageColumns(),
     task_type: smallint(),
     subtask_type: smallint(),
+    // Confirmed built-in or routed Org Auto answers billed to the caller at a positive cost (no
+    // custom pool, fallback, BYOK, free or classifier usage and no zero-output error), and their
+    // billed cost. Hours built before build version 2 hold 0.
+    auto_answer_count: integer().notNull().default(0),
+    auto_answer_cost_microdollars: bigint({ mode: 'number' }).notNull().default(0),
   },
   table => [
     index('IDX_auto_routing_usage_hourly_hour').using('brin', table.hour),
@@ -3114,6 +3119,9 @@ export const auto_routing_usage_hourly_hours = pgTable('auto_routing_usage_hourl
   // The general generation compared with this routing build, if one existed.
   general_usage_built_at: timestamp({ withTimezone: true, mode: 'string' }),
   general_usage_matches: boolean().notNull().default(false),
+  // The writer's build version. Hours built before versioning carry 1. Each report reads only
+  // hours at or above the minimum version it needs.
+  build_version: integer().notNull().default(1),
 });
 
 // `usage_hourly` summed per UTC day, with the same dimensions and measures. Built from

@@ -105,6 +105,7 @@ import {
   requireStaffAuthorityForRequest,
   resetFreshStaffSessionReadsForTest,
 } from './server';
+import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
 const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
 const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
@@ -768,6 +769,58 @@ describe('staff authority', () => {
     await expect(staffRequest(cookie).then(c => c.ping())).rejects.toMatchObject({
       code: 'UNAUTHORIZED',
     });
+  });
+
+  test('a read-only confirmation does not survive a session-read epoch bump', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    await expect((await staffRequest(cookie)).ping()).resolves.toBe('ok');
+
+    fetchSpy.mockClear();
+    // A local sign-out or hold bumps the epoch: the five-second confirmation
+    // from before the bump must not answer this read, so the admission asks
+    // the issuer again (and still admits the live session).
+    bumpBrowserSessionReadEpoch();
+
+    await expect((await staffRequest(cookie)).ping()).resolves.toBe('ok');
+    expect(issuerReads()).toBeGreaterThan(0);
+  });
+
+  test('an epoch bump while the issuer check is in flight is not cached as a fresh confirmation', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    const caller = await staffRequest(cookie);
+
+    const readGate = Promise.withResolvers<void>();
+    const readEntered = Promise.withResolvers<void>();
+    fetchSpy.mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname.endsWith(READ_PATH)) {
+        readEntered.resolve();
+        await readGate.promise;
+      }
+      return uts.fetch(input, init);
+    });
+
+    const pending = caller.ping();
+    // The issuer read is in flight and the epoch was already captured; a
+    // revocation landing now must stop this confirmation from being cached.
+    await readEntered.promise;
+    bumpBrowserSessionReadEpoch();
+    readGate.resolve();
+    await expect(pending).resolves.toBe('ok');
+
+    for (const session of uts.sessions.values()) session.ended = true;
+    fetchSpy.mockClear();
+
+    await expect((await staffRequest(cookie)).ping()).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+    expect(issuerReads()).toBeGreaterThan(0);
   });
 
   test('stepUp.getStatus refuses an ended session but answers while the issuer is unreachable', async () => {

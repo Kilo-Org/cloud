@@ -807,6 +807,16 @@ describe('passkey', () => {
       expect(remaining).toHaveLength(1);
     });
 
+    it('retires live sign-in tickets when a passkey is deleted', async () => {
+      const mine = createTestAuthenticator();
+      await insertCredential(mine, { kiloUserId: userId });
+      const ticket = await createSignInTicket(userId);
+
+      await deletePasskey(userId, mine.credentialId);
+
+      expect(await consumeSignInTicket(ticket)).toBeNull();
+    });
+
     it('renames only a credential that belongs to the user', async () => {
       const mine = createTestAuthenticator();
       const theirs = createTestAuthenticator();

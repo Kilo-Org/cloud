@@ -29,11 +29,11 @@ async function liveSourceExpiry(
   sessionSso?: OrgAuthority | null
 ) {
   // The ticket names its organization: a pre-read that found none proves nothing, and a prepared
-  // subject hold fences the redemption of a grant ticket as it does a browser-session one.
-  if (ticket.orgId !== null) {
-    authorityForBoundRow(ticket.orgId, authority);
-    await lockSelectedOrgAuthority(tx, ticket.accountId);
-  }
+  // subject hold fences the redemption of a grant ticket as it does a browser-session one. The
+  // hold fence applies to personal tickets too: lock order stays subject before grant/session
+  // rows, exactly as the discord stream redemption does.
+  if (ticket.orgId !== null) authorityForBoundRow(ticket.orgId, authority);
+  await lockSelectedOrgAuthority(tx, ticket.accountId);
   if (ticket.grantId !== null) {
     const [live] = await tx
       .select({
@@ -188,10 +188,14 @@ export async function redeemTicket(
   const sourceExpiresAt = await liveSourceExpiry(tx, ticket, authority, sessionSso);
   if (sourceExpiresAt === null) return { outcome: 'unknown' };
   if (grantId === null || ticket.clientId === null) throw new Error('incomplete ticket binding');
-  await tx
+  // `unexpired` read transaction-start `now()` before the row-lock wait, so re-check expiry at
+  // consume time with `clock_timestamp()`: a ticket that expired while waiting never redeems.
+  const [consumed] = await tx
     .update(tickets)
     .set({ status: 'consumed', consumedAt: sql`now()` })
-    .where(match);
+    .where(and(match, eq(tickets.status, 'issued'), gt(tickets.expiresAt, sql`clock_timestamp()`)))
+    .returning({ status: tickets.status });
+  if (consumed === undefined) return { outcome: 'unknown' };
   await audit('redeemed', null);
   return {
     outcome: 'redeemed',

@@ -4,7 +4,6 @@ import {
 } from '@kilocode/db/schema-types';
 import { mapResolvedModelIdToVercelWithoutOverrides } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
-import { LEGACY_OPENROUTER_MODEL_ID_OVERRIDES } from '@kilocode/web-shared/lib/ai-gateway/providers/legacy-openrouter-model-ids';
 import {
   ModelsDevProviderSchema,
   type ModelsDevCatalog,
@@ -80,24 +79,12 @@ export async function buildVercelModelIdOverrides(params: {
     vercelModelIds
   );
 
-  const legacyOverrides = Object.entries(LEGACY_OPENROUTER_MODEL_ID_OVERRIDES).flatMap(
-    ([openrouter_model_id, vercel_model_id]) => {
-      if (openrouter_model_id === vercel_model_id) return [];
-      if (mapResolvedModelIdToVercelWithoutOverrides(openrouter_model_id) === vercel_model_id) {
-        return [];
-      }
-      return [{ openrouter_model_id, vercel_model_id }];
-    }
-  );
-  const legacyOpenRouterModelIds = new Set(Object.keys(LEGACY_OPENROUTER_MODEL_ID_OVERRIDES));
-
   const generatedOverrides: VercelModelIdOverride[] = [];
   for (const [indexKey, openrouterModelId] of openrouterByCanonicalId) {
     const vercelModelId = vercelByCanonicalId.get(indexKey);
     if (!vercelModelId) continue;
     if (openrouterModelId === vercelModelId) continue;
     if (mapResolvedModelIdToVercelWithoutOverrides(openrouterModelId) === vercelModelId) continue;
-    if (legacyOpenRouterModelIds.has(openrouterModelId)) continue;
     generatedOverrides.push({
       openrouter_model_id: openrouterModelId,
       vercel_model_id: vercelModelId,
@@ -105,16 +92,12 @@ export async function buildVercelModelIdOverrides(params: {
   }
   generatedOverrides.sort(compareByOpenRouterModelId);
 
-  const generatedCapacity = Math.max(
-    0,
-    VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT - legacyOverrides.length
-  );
-  if (generatedOverrides.length > generatedCapacity) {
+  if (generatedOverrides.length > VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT) {
     console.warn(
-      `[vercel-model-id-overrides] dropping ${generatedOverrides.length - generatedCapacity} overrides beyond the ${VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT} limit`
+      `[vercel-model-id-overrides] dropping ${generatedOverrides.length - VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT} overrides beyond the ${VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT} limit`
     );
-    generatedOverrides.length = generatedCapacity;
+    generatedOverrides.length = VERCEL_MODEL_ID_OVERRIDES_MAX_COUNT;
   }
 
-  return [...legacyOverrides, ...generatedOverrides].sort(compareByOpenRouterModelId);
+  return generatedOverrides;
 }

@@ -135,7 +135,7 @@ export const AUTO_SELECTION_MODELS = ['kilo-auto/efficient', 'kilo-auto/frontier
  * callers see it.
  */
 export const USAGE_SELECTION_DESCRIPTION =
-  'Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. Tokens, latency and distinct users are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads.';
+  'Usage is split by the Auto alias recorded with it. `auto` is usage whose saved Auto alias is the Efficient or Frontier strategy (`kilo-auto/efficient`, `kilo-auto/frontier`). `manual` is usage with no Auto alias recorded (no alias or the empty alias); it is not proof that the caller chose the model. Proven manual selection is tracked in AISAGE-1560 and AISAGE-1561. FIM and Edit requests are included, and count as `manual` unless an Auto alias was saved. `unknown` is usage with any other saved alias, such as a custom pool, the organization alias or another `kilo-auto/` value. Custom-pool usage stays in `unknown` until custom pools are reported separately. The Balanced alias (`kilo-auto/balanced`) stays in `unknown` too, including its distinct users; Auto routing savings counts Balanced as Efficient, so Auto figures here can differ from the savings ones. `classifier` is the charges of the Auto routing classifier itself, which belong to no selection. Each bucket carries cost, requests and errors, and figures derived from them (`costPerRequest`, `requestsWithoutErrors`). The cost, requests and errors of the four buckets add up to the totals. The `auto`, `manual` and `unknown` buckets also carry `distinctUsers`, the users with usage in the bucket during the period. A user with usage in more than one bucket counts in each, so these counts do not add up to the total `distinctUsers`. Tokens and latency are reported for the totals only. The totals equal `usageAnalytics.getSummary` for the same filters; for the usage of deleted users this requires routing hours rebuilt since AISAGE-1556. The summary reads hourly rollups, never daily ones, so long ranges are slower than general usage reads.';
 
 export const UsageSelectionBucketSchema = z.object({
   requestCount: z.number(),
@@ -148,14 +148,24 @@ export const UsageSelectionBucketSchema = z.object({
 });
 export type UsageSelectionBucket = z.infer<typeof UsageSelectionBucketSchema>;
 
+/** A bucket with its distinct users: the Auto, manual and unknown buckets. */
+export const UsageSelectionUserBucketSchema = UsageSelectionBucketSchema.extend({
+  distinctUsers: z
+    .number()
+    .describe(
+      'Users with usage in this bucket during the period, each counted once however many hours they were active. A user with usage in more than one bucket counts in each, so the bucket counts do not add up to the total `distinctUsers`; divide by that total for a share of users.'
+    ),
+});
+export type UsageSelectionUserBucket = z.infer<typeof UsageSelectionUserBucketSchema>;
+
 export const USAGE_SELECTIONS = ['auto', 'manual', 'unknown', 'classifier'] as const;
 export type UsageSelection = (typeof USAGE_SELECTIONS)[number];
 
 export const UsageSelectionBreakdownSchema = z
   .object({
-    auto: UsageSelectionBucketSchema,
-    manual: UsageSelectionBucketSchema,
-    unknown: UsageSelectionBucketSchema,
+    auto: UsageSelectionUserBucketSchema,
+    manual: UsageSelectionUserBucketSchema,
+    unknown: UsageSelectionUserBucketSchema,
     classifier: UsageSelectionBucketSchema,
   })
   .describe(USAGE_SELECTION_DESCRIPTION);

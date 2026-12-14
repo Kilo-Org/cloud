@@ -19,6 +19,7 @@ import { maintainRows } from '../../src/audit/outbox';
 import {
   type DeviceContext,
   type ExchangeCodeInput,
+  type ExchangeResult,
   type FirstPartyRefreshInput,
   type GrantStore,
   type IssueCodeInput,
@@ -889,9 +890,20 @@ describe('code exchange', () => {
       }),
     ],
     ['another client', (input: ExchangeCodeInput) => ({ ...input, clientId: 'kilo-other' })],
-  ])('revokes the grant when a retry comes with %s', async (_name, change) => {
+    [
+      'another redirect',
+      (input: ExchangeCodeInput) => ({
+        ...input,
+        redirectUri: 'https://another.example.test/callback',
+      }),
+    ],
+  ])('refuses a retry that comes with %s and leaves the grant active', async (_name, change) => {
+    // A mismatched binding proves the caller never held the verifier or key the code was
+    // issued to: whoever learned only the code string (a redirect URL in a log or a history)
+    // must not revoke the victim's grant by replaying it wrong.
     const accountId = await insertAccount(owner);
     const first = await firstPartyGrant(accountId);
+    const rowsBefore = (await auditRows(accountId)).length;
     const retry = change({
       ...first,
       binding: { kind: 'first_party', proof: proofOf(first.jkt), clientClass: 'desktop', device },
@@ -899,17 +911,18 @@ describe('code exchange', () => {
     });
     expect(await grants.exchangeCode(retry)).toEqual({
       outcome: 'invalid_grant',
-      feedEntries: [feedEntry('grant', first.grantId)],
-      deniedAudited: true,
+      feedEntries: [],
     });
     const stored = await owner.query(
       'SELECT status, revoke_reason, token_hash FROM uts.refresh_grants WHERE id = $1',
       [first.grantId]
     );
     expect(stored.rows).toEqual([
-      { status: 'revoked', revoke_reason: 'reuse_detected', token_hash: first.refreshTokenHash },
+      { status: 'active', revoke_reason: null, token_hash: first.refreshTokenHash },
     ]);
-    expect((await auditRows(accountId)).at(-1)?.type).toBe('ai.kilo.uts.authorization_code.reused');
+    const rows = await auditRows(accountId);
+    expect(rows).toHaveLength(rowsBefore);
+    expect(rows.map(row => row.type)).not.toContain('ai.kilo.uts.authorization_code.reused');
   });
 
   it('revokes the grant when the same request comes again after the code lifetime', async () => {
@@ -1658,6 +1671,73 @@ describe('first-party refresh', () => {
     }
     // The same token answers issued once the hold transaction ends.
     expect(await refresh()).toMatchObject({ outcome: 'issued' });
+  });
+
+  it('reads a personal grant under its row lock, so a concurrent revocation cannot be outrun', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+      });
+    const blocker = await db.connectAsOwner();
+    await blocker.query('BEGIN');
+    try {
+      // A revocation in flight holds the grant row; a personal refresh (no organization
+      // authority) must meet that lock, not mint from the pre-revocation snapshot.
+      await blocker.query(
+        `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'admin_revoke' WHERE id = $1`,
+        [grant.grantId]
+      );
+      await expect(refresh()).rejects.toMatchObject({
+        failure: 'retryable',
+        sqlState: '55P03',
+      });
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    // Once the revocation commits, the same token is terminally refused.
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+  });
+
+  it('locks the grant on a code retry, so a revocation committing first refuses the retry', async () => {
+    const accountId = await insertAccount(owner);
+    const first = await firstPartyGrant(accountId);
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    let retried: Promise<ExchangeResult> | undefined;
+    try {
+      await blocker.query(
+        `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'admin_revoke' WHERE id = $1`,
+        [first.grantId]
+      );
+      retried = grants.exchangeCode({
+        ...first,
+        binding: {
+          kind: 'first_party',
+          proof: proofOf(first.jkt),
+          clientClass: 'desktop',
+          device,
+        },
+      });
+      // The retry's grant lock waits for the uncommitted revocation.
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    if (retried === undefined) throw new Error('the retry never started');
+    expect(await retried).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
   });
 
   it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
@@ -3020,5 +3100,47 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
       resources: ['kilo-api'],
     });
     expect(otherOrgRefresh).toEqual({ outcome: 'invalid_request' });
+  });
+
+  it('refuses optional-SSO delegated exchange once the grant original WorkOS connection becomes inactive', async () => {
+    const accountId = await insertAccount(owner);
+    const org = randomUUID();
+    const connectionId = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, org, 'member');
+    authorityFixture.policy(org, 'optional');
+    authorityFixture.domain(org, `${org}.example`);
+    const seeded = authorityFixture.connection(org, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrg,
+    });
+    const code = await issueFirstPartyCode(accountId, { orgId: org }, [
+      'kilo-api:cloud-agent.sessions.write',
+    ]);
+    const exchanged = exchangeInput(code);
+    expect((await grants.exchangeCode(exchanged)).outcome).toBe('issued');
+    await owner.query(
+      'UPDATE uts.refresh_grants SET selected_sso_connection = $2, selected_sso_organization = $3, selected_sso_activation = $4 WHERE id = $1',
+      [exchanged.grantId, connectionId, workosOrg, seeded.selectedSsoActivation]
+    );
+    const attempt = () =>
+      grants.exchangeDelegated({
+        environment,
+        actor: 'cloud-agent-next',
+        accountId,
+        clientKind: 'first_party',
+        clientId: 'kilo-cli',
+        grantId: exchanged.grantId,
+        orgId: org,
+        subjectScope: 'kilo-api:cloud-agent.sessions.write',
+        scope: 'kilo-gateway:inference',
+        lifetimeSeconds: 60,
+        subjectIssuedAt: new Date(),
+        subjectTokenId: randomUUID(),
+        subjectKid: 'uts-test-kid-1',
+      });
+    expect((await attempt()).outcome).toBe('issued');
+    authorityFixture.connectionStatus(connectionId, 'inactive');
+    expect((await attempt()).outcome).toBe('invalid_grant');
   });
 });

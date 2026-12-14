@@ -18,13 +18,25 @@ const environment = z
 const client = new pg.Client(operatorClientConfig(environment.UTS_MIGRATION_DATABASE_URL));
 await client.connect();
 try {
+  // The check only reads catalogs and fully-qualified uts.* objects: pin the path to the
+  // catalog inside a read-only transaction, so no pooler-default schema can shadow a name.
+  await client.query('BEGIN READ ONLY');
+  await client.query('SET LOCAL search_path = pg_catalog, pg_temp');
   const report = await checkPlatformAccess(client);
+  await client.query('COMMIT');
   for (const { role, member } of report.dataRoleMembers) console.log(`${role} member: ${member}`);
   console.log(`platform roles present: ${report.presentRoles.join(', ') || 'none'}`);
   for (const { role, privilege } of report.findings) console.log(`FAIL ${role}: ${privilege}`);
   for (const { partition, grantee, privilege } of report.auditPartitionGrants)
     console.log(`FAIL uts.${partition}: ${privilege} granted to ${grantee}`);
-  if (report.findings.length > 0 || report.auditPartitionGrants.length > 0) process.exitCode = 1;
+  for (const { partition, owner } of report.auditPartitionOwners)
+    console.log(`FAIL uts.${partition}: owned by ${owner}, not by the audit_events owner`);
+  if (
+    report.findings.length > 0 ||
+    report.auditPartitionGrants.length > 0 ||
+    report.auditPartitionOwners.length > 0
+  )
+    process.exitCode = 1;
   else console.log('no platform role holds a privilege on the identity store');
 } finally {
   await client.end();

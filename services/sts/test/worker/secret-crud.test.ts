@@ -789,6 +789,26 @@ describe('secret-crud approval state machine', () => {
     });
   });
 
+  it('expires a legacy delete approval 8 hours after its approval when it stores no slot expiry', () => {
+    const legacyDelete = baseRow({
+      operation: 'delete',
+      status: 'approved_awaiting_write',
+      approver1Sub: 'admin-1',
+      approver1At: now,
+      slotExpiresAt: null,
+    });
+    const deadline = now + 8 * 60 * 60 * 1000;
+    expect(expireIfStale(legacyDelete, deadline - 1).status).toBe('approved_awaiting_write');
+    expect(expireIfStale(legacyDelete, deadline).status).toBe('expired');
+    expect(applyClaimDelete(legacyDelete, 'requester', deadline, 'attempt-1', ADMINS)).toEqual({
+      ok: false,
+      reason: 'slot_expired',
+    });
+    // A stored slot expiry later than the approval window never extends it either.
+    const extended = { ...legacyDelete, slotExpiresAt: deadline + 60_000 };
+    expect(expireIfStale(extended, deadline).status).toBe('expired');
+  });
+
   it('expires exactly at the shared boundary (slotExpiresAt === now)', () => {
     const awaiting = baseRow({
       status: 'approved_awaiting_write',
@@ -5172,6 +5192,35 @@ environmentGrants:
       return forged;
     });
     expect(disabled).toMatch(/not_configured/);
+  });
+
+  it('caps refusal audit rows per subject per minute without refusing the caller', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const auditCount = (): Promise<number> =>
+      runInDurableObject(
+        stub,
+        (_instance, state) =>
+          state.storage.sql
+            .exec<{ count: number }>('SELECT count(*) AS count FROM audit_event')
+            .one().count
+      );
+    const before = await auditCount();
+    SecretCrudDO.maxRefusalRowsPerMinute = 2;
+    try {
+      for (let index = 0; index < 4; index += 1) {
+        await stub.recordAudit({
+          action: 'denied',
+          actorSub: 'ordinary-customer',
+          outcome: 'denied',
+          attemptedAction: 'dev_write',
+          targetEnvironment: 'dev',
+          refusalReason: 'not_staff',
+        });
+      }
+    } finally {
+      SecretCrudDO.maxRefusalRowsPerMinute = 20;
+    }
+    expect(await auditCount()).toBe(before + 2);
   });
 
   it('audits a frozen ledger dev refusal as denied not_configured when a stale isolate calls serve', async () => {

@@ -205,6 +205,16 @@ describe('ManagerClient', () => {
     expect(movedLogin.calls.every(call => call.redirect === 'manual')).toBe(true);
   });
 
+  it('refuses an oversized login answer instead of buffering it whole', async () => {
+    const huge = standIn(
+      () => Response.json({ secret: { id: 'secret-1' } }),
+      () => new Response('x'.repeat(65 * 1024))
+    );
+    expect(
+      await new ManagerClient(CONFIG, signed, huge.fetcher).createIdentityStoreSecret(NAME, VALUE)
+    ).toEqual({ status: 'refused', detail: 'manager login response did not match' });
+  });
+
   it('refuses a malformed create answer', async () => {
     const odd = standIn(() => Response.json({ unexpected: true }));
     expect(

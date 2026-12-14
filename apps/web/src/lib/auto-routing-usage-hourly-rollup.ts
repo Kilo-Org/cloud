@@ -1,6 +1,7 @@
 import { and, eq, gte, lt, sql, type SQL } from 'drizzle-orm';
 
 import {
+  auto_model,
   auto_routing_usage_hourly,
   auto_routing_usage_hourly_hours,
   usage_hourly,
@@ -8,7 +9,15 @@ import {
 } from '@kilocode/db/schema';
 import type { DrizzleDatabase } from '@kilocode/web-shared/lib/drizzle';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import {
+  KILO_AUTO_BALANCED_MODEL,
+  KILO_AUTO_EFFICIENT_MODEL,
+  KILO_AUTO_FRONTIER_MODEL,
+  ORG_AUTO_MODEL,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model';
+import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { isSalesDemoSettings } from '@/lib/organizations/sales-demo-settings';
+import type { UsageCoverage } from '@/lib/usage-analytics/coverage';
 import { resolveLookupIds } from '@/lib/usage-analytics/lookup-ids';
 import { usageHourlyRequestSource } from '@/lib/usage-analytics/request-source';
 import {
@@ -26,7 +35,9 @@ import {
 } from '@/lib/usage-hourly-rollup';
 
 const HOUR_MS = 60 * 60 * 1000;
-const MAX_BACKFILL_HOURS = 30 * 24;
+/** The longest explicit backfill range. */
+export const MAX_BACKFILL_DAYS = 30;
+const MAX_BACKFILL_HOURS = MAX_BACKFILL_DAYS * 24;
 const UTC_HOUR_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:00:00(?:\.000)?(?:Z|\+00:00)$/;
 const INSERT_BATCH_SIZE = 1_000;
 const STATEMENT_TIMEOUT_MS = 60_000;
@@ -64,11 +75,70 @@ const BIGINT_MEASURES = [
   'latency_ms_sum',
   'generation_time_ms_sum',
 ] as const;
-type BigintMeasure = (typeof BIGINT_MEASURES)[number];
+
+// Routing-only measures. General usage has no counterpart, so the parity check skips them.
+const ROUTING_COUNT_MEASURES = [...COUNT_MEASURES, 'auto_answer_count'] as const;
+const ROUTING_BIGINT_MEASURES = [...BIGINT_MEASURES, 'auto_answer_cost_microdollars'] as const;
+type BigintMeasure = (typeof ROUTING_BIGINT_MEASURES)[number];
+
+/**
+ * Recorded on each hour the writer completes. Increase it whenever a rebuild
+ * changes what a stored measure means, so readers can tell older hours apart.
+ */
+export const AUTO_ROUTING_USAGE_BUILD_VERSION = 2;
+
+/**
+ * The oldest build version whose hours carry the Auto answer count and cost.
+ * Savings reads use hours at or above it, so a later, unrelated version
+ * increase does not discard their history.
+ */
+export const AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION = 2;
+
+/** Savings history never starts before this hour, whatever routing coverage exists. */
+export const AUTO_ROUTING_SAVINGS_START = '2026-12-04T00:00:00.000Z';
+
+/**
+ * Where savings reads start: the later of the savings cutoff and the start of
+ * routing coverage from `getAutoRoutingUsageCoverage()`. Null when coverage is
+ * missing or ends by the cutoff.
+ */
+export function autoRoutingSavingsStart(coverage: UsageCoverage | null): string | null {
+  if (!coverage || Date.parse(coverage.endDate) <= Date.parse(AUTO_ROUTING_SAVINGS_START)) {
+    return null;
+  }
+  return Date.parse(coverage.startDate) > Date.parse(AUTO_ROUTING_SAVINGS_START)
+    ? coverage.startDate
+    : AUTO_ROUTING_SAVINGS_START;
+}
+
+// Aliases whose confirmed answers count toward savings. Org Auto qualifies only when it routed
+// through a built-in tier, which records an `auto` outcome. Custom pools never qualify.
+const SAVINGS_AUTO_MODELS = [
+  KILO_AUTO_EFFICIENT_MODEL.id,
+  KILO_AUTO_FRONTIER_MODEL.id,
+  KILO_AUTO_BALANCED_MODEL.id,
+  ORG_AUTO_MODEL.id,
+];
+
+// A confirmed Auto answer with a positive cost billed to the caller, over request source rows
+// `r`. A failed call still counts once it produced output.
+const IS_AUTO_ANSWER = sql`(
+  NOT r.is_classifier
+  AND r.routing_outcome = ${ROUTING_OUTCOME_CODES.auto}
+  AND r.auto_model_id IN (
+    SELECT auto_model_id FROM ${auto_model}
+    WHERE auto_model = ANY(${sql.param(SAVINGS_AUTO_MODELS)}::text[])
+  )
+  AND NOT r.is_user_byok
+  AND NOT r.is_free
+  AND r.cost_microdollars > 0
+  AND NOT (r.has_error AND r.output_tokens = 0)
+)`;
 
 type SliceAggregate = Omit<
   typeof auto_routing_usage_hourly.$inferInsert,
   | BigintMeasure
+  | 'auto_answer_count'
   | 'hour'
   | 'model_id'
   | 'requested_model_id'
@@ -81,6 +151,7 @@ type SliceAggregate = Omit<
   provider: string | null;
   inference_provider: string | null;
   project: string | null;
+  auto_answer_count: number;
 } & Record<BigintMeasure, string>;
 
 type Aggregate = Omit<SliceAggregate, BigintMeasure> & Record<BigintMeasure, bigint>;
@@ -121,7 +192,10 @@ function aggregateRoutingSlice(
       COALESCE(SUM(round(r.latency)::bigint), 0)::bigint AS latency_ms_sum,
       COUNT(r.latency)::integer AS latency_count,
       COALESCE(SUM(round(r.generation_time)::bigint), 0)::bigint AS generation_time_ms_sum,
-      COUNT(r.generation_time)::integer AS generation_time_count
+      COUNT(r.generation_time)::integer AS generation_time_count,
+      (COUNT(*) FILTER (WHERE ${IS_AUTO_ANSWER}))::integer AS auto_answer_count,
+      COALESCE(SUM(r.cost_microdollars) FILTER (WHERE ${IS_AUTO_ANSWER}), 0)::bigint
+        AS auto_answer_cost_microdollars
     FROM requests r
     LEFT JOIN kilocode_users u ON u.id = r.kilo_user_id
     LEFT JOIN organizations o ON o.id = r.organization_id
@@ -136,12 +210,12 @@ function mergeRoutingSlice(hour: Map<string, Aggregate>, slice: SliceAggregate[]
     const key = JSON.stringify(ROUTING_DIMENSIONS.map(dimension => row[dimension]));
     const existing = hour.get(key);
     if (existing) {
-      for (const measure of COUNT_MEASURES) existing[measure] += row[measure];
-      for (const measure of BIGINT_MEASURES) existing[measure] += BigInt(row[measure]);
+      for (const measure of ROUTING_COUNT_MEASURES) existing[measure] += row[measure];
+      for (const measure of ROUTING_BIGINT_MEASURES) existing[measure] += BigInt(row[measure]);
       continue;
     }
     const bigintMeasures = Object.fromEntries(
-      BIGINT_MEASURES.map(measure => [measure, BigInt(row[measure])])
+      ROUTING_BIGINT_MEASURES.map(measure => [measure, BigInt(row[measure])])
     ) as Record<BigintMeasure, bigint>;
     hour.set(key, { ...row, ...bigintMeasures });
   }
@@ -149,7 +223,7 @@ function mergeRoutingSlice(hour: Map<string, Aggregate>, slice: SliceAggregate[]
 
 function routingBigintValues(row: Record<BigintMeasure, bigint>) {
   return Object.fromEntries(
-    BIGINT_MEASURES.map(name => [name, sql`${row[name].toString()}::bigint`])
+    ROUTING_BIGINT_MEASURES.map(name => [name, sql`${row[name].toString()}::bigint`])
   ) as Record<BigintMeasure, SQL>;
 }
 
@@ -207,14 +281,15 @@ function recordRoutingHour(tx: Transaction, hour: string, rows: number) {
         ) ELSE false END AS general_usage_matches
     )
     INSERT INTO ${auto_routing_usage_hourly_hours}
-      (hour, rows, built_at, general_usage_built_at, general_usage_matches)
+      (hour, rows, built_at, general_usage_built_at, general_usage_matches, build_version)
     SELECT ${hour}::timestamptz, ${rows}::integer, built_at, general_usage_built_at,
-      general_usage_matches FROM stamp
+      general_usage_matches, ${AUTO_ROUTING_USAGE_BUILD_VERSION}::integer FROM stamp
     ON CONFLICT (hour) DO UPDATE SET
       rows = excluded.rows,
       built_at = excluded.built_at,
       general_usage_built_at = excluded.general_usage_built_at,
-      general_usage_matches = excluded.general_usage_matches
+      general_usage_matches = excluded.general_usage_matches,
+      build_version = excluded.build_version
     RETURNING general_usage_matches AS compatible,
       general_usage_built_at IS NOT NULL AS compared
   `);
@@ -345,32 +420,43 @@ function isTimedOut(error: unknown): boolean {
   return false;
 }
 
-export async function buildAutoRoutingUsageHours({
+function settledEnd(now: Date): number {
+  return Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
+}
+
+type RoutingHourInventory = {
+  /** Hours to build, newest first. */
+  pending: string[];
+  /** Hours without a completion marker, newest first. */
+  missing: string[];
+  /** Hours selected only because their marker predates the savings measures, newest first. */
+  stale: string[];
+  withoutTaskCoverage: Set<string>;
+};
+
+/**
+ * The settled hours in [start, end) that need a build: those without a marker or compared
+ * with a general build that has since been replaced. `includeStale` also selects hours whose
+ * marker is below the savings build version, and `retryUnmatched` hours whose last comparison
+ * disagreed.
+ */
+async function inventoryRoutingHours({
   db,
   now,
+  start,
+  end,
   deadline,
-  window,
+  includeStale,
+  retryUnmatched,
 }: {
   db: DrizzleDatabase;
   now: Date;
+  start: number;
+  end: number;
   deadline: number;
-  window?: { start: string; end: string; retryUnmatched?: boolean };
-}) {
-  // Normal runs resume recent gaps without starting an implicit full-history backfill.
-  const latestEnd = Math.floor((now.getTime() - HOUR_SETTLE_MS) / HOUR_MS) * HOUR_MS;
-  const start = window ? parseRoutingHour(window.start) : latestEnd - MAX_BACKFILL_HOURS * HOUR_MS;
-  const end = window ? parseRoutingHour(window.end) : latestEnd;
-  if (
-    window &&
-    (start < Date.parse(USAGE_HOURLY_START) ||
-      end > latestEnd ||
-      end <= start ||
-      end - start > MAX_BACKFILL_HOURS * HOUR_MS)
-  ) {
-    throw new Error(
-      'Routing usage backfill requires a range of at most 30 days of settled UTC hours'
-    );
-  }
+  includeStale: boolean;
+  retryUnmatched: boolean;
+}): Promise<RoutingHourInventory> {
   const hours = eligibleUsageHourlyHours(now).filter(hour => {
     const ms = Date.parse(hour);
     return start <= ms && ms < end;
@@ -380,6 +466,7 @@ export async function buildAutoRoutingUsageHours({
     return tx
       .select({
         hour: auto_routing_usage_hourly_hours.hour,
+        buildVersion: auto_routing_usage_hourly_hours.build_version,
         hasGeneralBuild: sql<boolean>`${usage_hourly_hours.hour} IS NOT NULL`,
         compared: sql<boolean>`(${auto_routing_usage_hourly_hours.general_usage_built_at} = ${usage_hourly_hours.built_at}) IS TRUE`,
         matches: auto_routing_usage_hourly_hours.general_usage_matches,
@@ -396,21 +483,42 @@ export async function buildAutoRoutingUsageHours({
         )
       );
   });
-  const complete = new Set<number>();
+  const states = new Map<number, 'complete' | 'stale' | 'outdated'>();
   const withoutTaskCoverage = new Set<string>();
   for (const row of recorded) {
     const hour = new Date(row.hour).toISOString();
     if (!(row.compared && row.matches)) withoutTaskCoverage.add(hour);
-    if (!row.hasGeneralBuild || (row.compared && (row.matches || !window?.retryUnmatched))) {
-      complete.add(Date.parse(hour));
-    }
+    const current = !row.hasGeneralBuild || (row.compared && (row.matches || !retryUnmatched));
+    states.set(
+      Date.parse(hour),
+      !current
+        ? 'outdated'
+        : includeStale && row.buildVersion < AUTO_ROUTING_SAVINGS_MIN_BUILD_VERSION
+          ? 'stale'
+          : 'complete'
+    );
   }
-  const pending = hours.filter(hour => !complete.has(Date.parse(hour)));
+  const state = (hour: string) => states.get(Date.parse(hour));
+  return {
+    pending: hours.filter(hour => state(hour) !== 'complete'),
+    missing: hours.filter(hour => state(hour) === undefined),
+    stale: hours.filter(hour => state(hour) === 'stale'),
+    withoutTaskCoverage,
+  };
+}
+
+/** Builds `hours` in order until one would start without its minimum budget. */
+async function buildRoutingHours(
+  db: DrizzleDatabase,
+  hours: string[],
+  deadline: number,
+  withoutTaskCoverage: Set<string>
+) {
   const built: string[] = [];
   const failed: string[] = [];
   const overBudget: string[] = [];
   let attempted = 0;
-  for (const hour of pending) {
+  for (const hour of hours) {
     if (deadline - Date.now() < MIN_HOUR_START_BUDGET_MS) break;
     attempted++;
     try {
@@ -439,7 +547,50 @@ export async function buildAutoRoutingUsageHours({
       );
     }
   }
-  const remaining = pending.slice(attempted);
+  return { built, failed, overBudget, attempted };
+}
+
+/** Builds an explicit backfill range of at most 30 days, newest hour first. */
+export async function buildAutoRoutingUsageHours({
+  db,
+  now,
+  deadline,
+  window,
+}: {
+  db: DrizzleDatabase;
+  now: Date;
+  deadline: number;
+  window: { start: string; end: string; retryUnmatched?: boolean };
+}) {
+  const latestEnd = settledEnd(now);
+  const start = parseRoutingHour(window.start);
+  const end = parseRoutingHour(window.end);
+  if (
+    start < Date.parse(USAGE_HOURLY_START) ||
+    end > latestEnd ||
+    end <= start ||
+    end - start > MAX_BACKFILL_HOURS * HOUR_MS
+  ) {
+    throw new Error(
+      'Routing usage backfill requires a range of at most 30 days of settled UTC hours'
+    );
+  }
+  const inventory = await inventoryRoutingHours({
+    db,
+    now,
+    start,
+    end,
+    deadline,
+    includeStale: false,
+    retryUnmatched: window.retryUnmatched ?? false,
+  });
+  const { built, failed, overBudget, attempted } = await buildRoutingHours(
+    db,
+    inventory.pending,
+    deadline,
+    inventory.withoutTaskCoverage
+  );
+  const remaining = inventory.pending.slice(attempted);
   return {
     built,
     failed,
@@ -447,6 +598,81 @@ export async function buildAutoRoutingUsageHours({
     remaining,
     resumeEnd:
       remaining.length > 0 ? new Date(Date.parse(remaining[0]) + HOUR_MS).toISOString() : null,
-    withoutTaskCoverage: [...withoutTaskCoverage].sort(),
+    withoutTaskCoverage: [...inventory.withoutTaskCoverage].sort(),
+  };
+}
+
+/** Routing capture began on this hour, so scheduled builds never look earlier. */
+export const AUTO_ROUTING_USAGE_CAPTURE_START = '2026-12-03T00:00:00.000Z';
+/** How far back scheduled builds look for missing or stale hours. */
+export const SCHEDULED_HISTORY_HOURS = 90 * 24;
+/** The most hours one scheduled run builds. */
+export const MAX_SCHEDULED_HOURS = 4;
+
+export type ScheduledRoutingUsageBuild = {
+  window: { start: string; end: string };
+  pending: number;
+  missing: string[];
+  stale: string[];
+  selected: string[];
+  built: string[];
+  failed: string[];
+  overBudget: string[];
+  remaining: number;
+  withoutTaskCoverage: string[];
+};
+
+/**
+ * One scheduled pass over the rolling history window, from `SCHEDULED_HISTORY_HOURS` back
+ * but never before routing capture began. Builds at most `MAX_SCHEDULED_HOURS` missing or
+ * stale settled hours, newest first, within `deadline`.
+ */
+export async function buildScheduledAutoRoutingUsageHours({
+  db,
+  now,
+  deadline,
+}: {
+  db: DrizzleDatabase;
+  now: Date;
+  deadline: number;
+}): Promise<ScheduledRoutingUsageBuild> {
+  const end = settledEnd(now);
+  const start = Math.max(
+    end - SCHEDULED_HISTORY_HOURS * HOUR_MS,
+    Date.parse(AUTO_ROUTING_USAGE_CAPTURE_START)
+  );
+  const inventory =
+    end > start
+      ? await inventoryRoutingHours({
+          db,
+          now,
+          start,
+          end,
+          deadline,
+          includeStale: true,
+          retryUnmatched: false,
+        })
+      : { pending: [], missing: [], stale: [], withoutTaskCoverage: new Set<string>() };
+  const selected = inventory.pending.slice(0, MAX_SCHEDULED_HOURS);
+  const { built, failed, overBudget, attempted } = await buildRoutingHours(
+    db,
+    selected,
+    deadline,
+    inventory.withoutTaskCoverage
+  );
+  return {
+    window: {
+      start: new Date(start).toISOString(),
+      end: new Date(Math.max(start, end)).toISOString(),
+    },
+    pending: inventory.pending.length,
+    missing: inventory.missing,
+    stale: inventory.stale,
+    selected,
+    built,
+    failed,
+    overBudget,
+    remaining: inventory.pending.length - attempted,
+    withoutTaskCoverage: [...inventory.withoutTaskCoverage].sort(),
   };
 }

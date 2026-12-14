@@ -1,4 +1,5 @@
 import {
+  base64url,
   exportJWK,
   generateKeyPair,
   SignJWT,
@@ -234,6 +235,31 @@ describe('Google service-account identity', () => {
     expect(fetcher.mock.calls).toEqual([
       [GOOGLE_JWKS, expect.objectContaining({ redirect: 'manual' })],
     ]);
+  });
+
+  it('answers unavailable, never verified, for an oversized JWKS body', async () => {
+    const { fetcher, verify, sign, provider } = await googleFixture();
+    fetcher.mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ keys: provider.jwks.keys, pad: 'x'.repeat(300 * 1024) }), {
+          headers: { 'content-type': 'application/json' },
+        })
+    );
+    expect(await verify(await sign())).toMatchObject({ status: 'unavailable' });
+  });
+
+  it('refuses a wrong-algorithm token without any provider fetch', async () => {
+    const { fetcher, verify, sign } = await googleFixture();
+    const token = await sign();
+    const [, payload, signature] = token.split('.');
+    const header = base64url.encode(
+      new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
+    );
+    expect(await verify(`${header}.${payload}.${signature}`)).toEqual({
+      status: 'denied',
+      reason: 'identity_rejected',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
   });
 
   it.each([

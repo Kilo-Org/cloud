@@ -81,6 +81,10 @@
 -- between its per-request sessions.
 BEGIN;
 
+-- Pin name resolution to the system catalog: this script runs as `postgres` on a database
+-- whose `public` schema migration leases can write, so no call may resolve through it. App
+-- objects are named with an explicit schema; temp tables resolve through `pg_temp`.
+SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
@@ -654,7 +658,7 @@ $$;
 
 -- 4. Internal validation and session termination helpers (not callable directly by issuer).
 CREATE OR REPLACE FUNCTION kilo_mig_lease.check_username(username text) RETURNS void
-LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog AS $$
 BEGIN
   IF username IS NULL OR username !~ '^kilo_(mig|ro|op)_[0-9]{1,20}_[a-z0-9]{12}$' THEN
     RAISE EXCEPTION 'invalid lease role name: %', coalesce(username, '<null>');
@@ -663,7 +667,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.end_sessions(username text) RETURNS integer
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   ended int := 0;
   pid int;
@@ -716,7 +720,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.provision_lease_role(
   password_verifier text,
   valid_until timestamptz
 ) RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   cfg record;
@@ -778,7 +782,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.finalize_lease_role(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   tracked record;
@@ -838,7 +842,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.create_lease(
   password_verifier text,
   valid_until timestamptz
 ) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
   mig_role text;
 BEGIN
@@ -865,7 +869,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.create_operator_lease(
   access_mode text,
   statement_timeout_ms integer
 ) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   cfg record;
@@ -992,7 +996,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.block_lease(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   tracked record;
 BEGIN
@@ -1023,7 +1027,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.drop_lease(username text) RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   tracked record;

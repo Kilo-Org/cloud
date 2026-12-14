@@ -58,6 +58,7 @@ import {
 import {
   admitStaff,
   differentOperationError,
+  isAppOriginMutationRequest,
   staffRefusalTrpcError,
   type StaffAdmission,
   type StaffAuthorization,
@@ -764,7 +765,24 @@ const cloudAgentAuthorityMiddleware = t.middleware(
     return next();
   }
 );
+// A cookie-authenticated mutation must prove the app's own pages sent it:
+// `SameSite=Lax` still carries the session cookie on a simple POST from a
+// sibling origin under the same site, so the cookie alone is not that proof
+// (the same rule the staff admission applies). Bearer credentials (CLI,
+// mobile, internal STS and delegated callers) and in-process server callers
+// carry no ambient cookie authority and are exempt, as are queries.
+const csrfOriginMiddleware = t.middleware(({ ctx, type, next }) => {
+  if (type !== 'mutation' || ctx.headersList === undefined) return next();
+  const credential = ctx.credential ?? deriveContextCredential(ctx);
+  if (!isBrowserSessionCredential(credential)) return next();
+  if (!isAppOriginMutationRequest(ctx.headersList)) {
+    throw staffRefusalTrpcError({ kind: 'cross_origin' });
+  }
+  return next();
+});
+
 export const baseProcedure = t.procedure
+  .use(csrfOriginMiddleware)
   .use(cloudAgentAuthorityMiddleware)
   .use(timingMiddleware)
   .use(controlPlaneBudgetMiddleware)

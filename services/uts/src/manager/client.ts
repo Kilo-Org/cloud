@@ -212,7 +212,14 @@ export class ManagerClient {
         retryAfterMs: null,
       });
     }
-    if (signed.status === 'misconfigured') {
+    if (signed.status === 'unavailable') {
+      throw new ManagerError({
+        status: 'unreachable',
+        detail: 'login key object unavailable',
+        retryAfterMs: null,
+      });
+    }
+    if (signed.status === 'misconfigured' || signed.status === 'refused') {
       throw new ManagerError({ status: 'refused', detail: 'login key object refused its name' });
     }
     // https://infisical.com/docs/api-reference/endpoints/jwt-auth/login

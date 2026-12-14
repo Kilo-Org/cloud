@@ -105,6 +105,12 @@ const EnvVarsSchema = z
       .optional(),
     LOGIN_ROTATION: z.enum(['on', 'off']).optional(),
     /**
+     * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts): `dual-accept` (the default
+     * when absent) still serves tokenless legacy callers; `enforce` refuses them once Axiom
+     * confirms `legacy = 0`.
+     */
+    UTS_DO_RPC_AUTH_MODE: z.enum(['dual-accept', 'enforce']).optional(),
+    /**
      * Emits the SSO sign-in's WorkOS organization as the `sso_org` access-token claim. Off unless
      * `on`, so a rollout never hands an older `@kilocode/verify` a claim it would refuse.
      */
@@ -182,6 +188,11 @@ export type UtsConfig = {
   environment: UtsEnvironment;
   endpoints: UtsEndpoints;
   jurisdiction: 'eu' | 'none';
+  /**
+   * The DO RPC caller-auth rollout phase (src/dos/rpc-auth.ts); `readConfig` always sets it,
+   * and an absent value on a hand-built config reads as `dual-accept`.
+   */
+  doRpcAuthMode?: 'dual-accept' | 'enforce';
   relyingParty: RelyingParty;
   extensionRedirectUris?: readonly string[];
   /** Serves the native email sign-in; the start proves the app and caps its network (design 5.5). */
@@ -248,6 +259,8 @@ export type Env = {
   UTS_LOCAL_ROTATION_SECRETS?: string;
   /** `on` runs the login rotation job from the cron; absent or `off` keeps it off. */
   LOGIN_ROTATION?: string;
+  /** The DO RPC caller-auth rollout phase; absent means `dual-accept`. */
+  UTS_DO_RPC_AUTH_MODE?: string;
   /** `on` emits the `sso_org` access-token claim; absent or `off` keeps it out. */
   UTS_EMIT_SSO_ORG_CLAIM?: string;
   /** `on` admits the MCP organization pending-interactions scopes; absent keeps them unserved. */
@@ -353,6 +366,7 @@ export function readConfig(env: Env): UtsConfig {
     environment: vars.UTS_ENVIRONMENT,
     endpoints: UTS_ENDPOINTS[vars.UTS_ENVIRONMENT],
     jurisdiction: vars.DO_JURISDICTION,
+    doRpcAuthMode: vars.UTS_DO_RPC_AUTH_MODE ?? 'dual-accept',
     relyingParty: {
       rpId: vars.WEBAUTHN_RP_ID,
       origins: vars.WEBAUTHN_ORIGINS,

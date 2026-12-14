@@ -198,7 +198,9 @@ describe('the local bundle of a development run', () => {
 
   it('reads no values while UTS_LOCAL_SECRETS is unset, never the Worker secrets', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const { STS: _sts, ...local } = sourcesEnv(stsBinding(UNAVAILABLE).binding);
+    // The test pool sets UTS_LOCAL_SECRETS (the DO RPC auth fixtures); unset it explicitly here.
+    const { STS: _sts, ...rest } = sourcesEnv(stsBinding(UNAVAILABLE).binding);
+    const local = { ...rest, UTS_LOCAL_SECRETS: undefined };
     expect(await readUtsSecrets(local, config, lifetime())).toEqual({
       status: 'read',
       values: {},

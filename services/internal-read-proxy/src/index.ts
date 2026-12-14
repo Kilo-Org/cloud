@@ -337,6 +337,9 @@ export async function handleRequest(
             ...(parsed.data.allowedBuckets === undefined
               ? {}
               : { allowedBuckets: parsed.data.allowedBuckets }),
+            ...(parsed.data.allowedGrants === undefined
+              ? {}
+              : { allowedGrants: parsed.data.allowedGrants }),
           })
         );
         return manageResponse(res);

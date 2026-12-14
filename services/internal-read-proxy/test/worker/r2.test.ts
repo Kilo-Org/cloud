@@ -19,7 +19,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
-import { awsClientForCredentials } from '../../src/r2/client';
+import { awsClientForCredentials, connectR2, isKeyAllowedByPrefixes } from '../../src/r2/client';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -97,6 +97,18 @@ function nextSubject(): string {
 
 async function mint(allowedBuckets: string[], subject = nextSubject()) {
   const result = await post(PATHS.tokensMint, { ...mintInput, allowedBuckets }, { subject });
+
+  expect(result.status).toBe(201);
+  const data = InternalReadProxyManageResultSchema.parse(result.body);
+  if (data.status !== 'minted') throw new Error(`expected minted, got ${data.status}`);
+  return data;
+}
+
+async function mintGrants(
+  allowedGrants: { bucket: string; prefixes: string[] }[],
+  subject = nextSubject()
+) {
+  const result = await post(PATHS.tokensMint, { ...mintInput, allowedGrants }, { subject });
 
   expect(result.status).toBe(201);
   const data = InternalReadProxyManageResultSchema.parse(result.body);
@@ -221,6 +233,186 @@ describe('R2 read proxy', () => {
       },
     ]);
     expect(events.some(event => event.type.endsWith('.query.admitted'))).toBe(false);
+  });
+
+  it('matches keys against granted prefixes, with the whole-bucket prefix admitting every key', () => {
+    expect(isKeyAllowedByPrefixes('sessions/org-1/a.json', ['sessions/org-1/'])).toBe(true);
+    expect(isKeyAllowedByPrefixes('sessions/org-1/', ['sessions/org-1/'])).toBe(true);
+    expect(isKeyAllowedByPrefixes('sessions/org-2/a.json', ['sessions/org-1/'])).toBe(false);
+    expect(isKeyAllowedByPrefixes('sessions/', ['sessions/org-1/'])).toBe(false);
+    expect(isKeyAllowedByPrefixes('', ['sessions/org-1/'])).toBe(false);
+    expect(isKeyAllowedByPrefixes('sessions/org-1', ['sessions/org-1/'])).toBe(false);
+    expect(isKeyAllowedByPrefixes('anything/at/all', [''])).toBe(true);
+    expect(isKeyAllowedByPrefixes('anything/at/all', [])).toBe(false);
+  });
+
+  it('fails closed in connectR2 when the token carries no grants for the bucket', async () => {
+    const fetchImpl = vi.fn();
+    const secretReadsBefore = getBundle.mock.calls.length;
+    for (const allowedGrants of [
+      undefined,
+      [{ bucket: 'cloud-agent-runtime' as const, prefixes: [''] }],
+    ]) {
+      expect(
+        await connectR2(configuredEnv, fetchImpl, ARCHIVE, allowedGrants, {
+          waitUntil: () => undefined,
+        })
+      ).toEqual({ status: 'forbidden', reason: 'bucket_not_allowed', target: ARCHIVE });
+    }
+    expect(getBundle.mock.calls.length).toBe(secretReadsBefore);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('enforces v2 prefix grants on get, head, and list before any upstream fetch', async () => {
+    const { token, summary } = await mintGrants([
+      { bucket: ARCHIVE, prefixes: ['sessions/org-1/'] },
+    ]);
+    expect(summary.allowedBuckets).toEqual([ARCHIVE]);
+    expect(summary.allowedGrants).toEqual([{ bucket: ARCHIVE, prefixes: ['sessions/org-1/'] }]);
+    const objectXml = (key: string) =>
+      `<Contents><Key>${key}</Key><Size>1</Size><ETag>"e1"</ETag><LastModified>${SAMPLE_TIME}</LastModified></Contents>`;
+    const upstream = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const request = input as Request;
+      const url = new URL(request.url);
+      if (url.searchParams.has('list-type')) {
+        return listResponse(`
+          <IsTruncated>false</IsTruncated>
+          ${objectXml('sessions/org-1/sub/a.json')}
+          ${objectXml('sessions/org-2/evil.json')}
+          <CommonPrefixes><Prefix>sessions/org-1/sub/deep/</Prefix></CommonPrefixes>
+          <CommonPrefixes><Prefix>sessions/org-2/</Prefix></CommonPrefixes>
+        `);
+      }
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          headers: {
+            'content-length': '5',
+            etag: '"object-etag"',
+            'last-modified': 'Thu, 10 Dec 2026 00:00:00 GMT',
+            'content-type': 'text/plain',
+          },
+        });
+      }
+      return new Response('hello', {
+        headers: { 'content-length': '5', 'content-type': 'text/plain' },
+      });
+    });
+
+    const allowedGet = await post(
+      PATHS.r2Get,
+      { bucket: ARCHIVE, key: 'sessions/org-1/a.json' },
+      { token, fetchImpl: upstream }
+    );
+    expect(allowedGet.status).toBe(200);
+    expect(InternalReadProxyR2GetResultSchema.parse(allowedGet.body)).toMatchObject({
+      status: 'ok',
+      bucket: ARCHIVE,
+      key: 'sessions/org-1/a.json',
+      bodyBase64: 'aGVsbG8=',
+    });
+    expect(upstream).toHaveBeenCalledTimes(1);
+    upstream.mockClear();
+
+    const forbidden = { status: 'forbidden', reason: 'prefix_not_allowed' };
+    expect(
+      await post(
+        PATHS.r2Get,
+        { bucket: ARCHIVE, key: 'sessions/org-2/a.json' },
+        { token, fetchImpl: upstream }
+      )
+    ).toEqual({ status: 403, body: forbidden });
+    expect(
+      await post(
+        PATHS.r2Head,
+        { bucket: ARCHIVE, key: 'other/a.json' },
+        { token, fetchImpl: upstream }
+      )
+    ).toEqual({ status: 403, body: forbidden });
+    expect(await post(PATHS.r2List, { bucket: ARCHIVE }, { token, fetchImpl: upstream })).toEqual({
+      status: 403,
+      body: forbidden,
+    });
+    expect(
+      await post(
+        PATHS.r2List,
+        { bucket: ARCHIVE, prefix: 'sessions/' },
+        { token, fetchImpl: upstream }
+      )
+    ).toEqual({ status: 403, body: forbidden });
+    expect(
+      await post(
+        PATHS.r2List,
+        { bucket: ARCHIVE, prefix: 'sessions/org-2/' },
+        { token, fetchImpl: upstream }
+      )
+    ).toEqual({ status: 403, body: forbidden });
+    expect(upstream).not.toHaveBeenCalled();
+
+    const allowedHead = await post(
+      PATHS.r2Head,
+      { bucket: ARCHIVE, key: 'sessions/org-1/a.json' },
+      { token, fetchImpl: upstream }
+    );
+    expect(allowedHead.status).toBe(200);
+    expect(InternalReadProxyR2HeadResultSchema.parse(allowedHead.body)).toMatchObject({
+      status: 'ok',
+      bucket: ARCHIVE,
+      key: 'sessions/org-1/a.json',
+      size: 5,
+    });
+    upstream.mockClear();
+
+    const allowedList = await post(
+      PATHS.r2List,
+      { bucket: ARCHIVE, prefix: 'sessions/org-1/sub/' },
+      { token, fetchImpl: upstream }
+    );
+    expect(allowedList.status).toBe(200);
+    expect(InternalReadProxyR2ListResultSchema.parse(allowedList.body)).toMatchObject({
+      status: 'ok',
+      bucket: ARCHIVE,
+      objects: [{ key: 'sessions/org-1/sub/a.json' }],
+      prefixes: ['sessions/org-1/sub/deep/'],
+    });
+    expect(upstream).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps legacy whole-bucket tokens working across every prefix', async () => {
+    const { token } = await mint([ARCHIVE]);
+    const upstream = vi.fn(async (input: Parameters<typeof fetch>[0]) => {
+      const request = input as Request;
+      const url = new URL(request.url);
+      if (url.searchParams.has('list-type')) {
+        return listResponse(`
+          <IsTruncated>false</IsTruncated>
+          <Contents><Key>other/a.json</Key><Size>1</Size><ETag>"e1"</ETag><LastModified>${SAMPLE_TIME}</LastModified></Contents>
+          <CommonPrefixes><Prefix>sessions/</Prefix></CommonPrefixes>
+        `);
+      }
+      return new Response('hello', {
+        headers: { 'content-length': '5', 'content-type': 'text/plain' },
+      });
+    });
+    const get = await post(
+      PATHS.r2Get,
+      { bucket: ARCHIVE, key: 'other/a.json' },
+      { token, fetchImpl: upstream }
+    );
+    expect(get.status).toBe(200);
+    expect(InternalReadProxyR2GetResultSchema.parse(get.body)).toMatchObject({
+      status: 'ok',
+      key: 'other/a.json',
+    });
+    for (const body of [{ bucket: ARCHIVE }, { bucket: ARCHIVE, prefix: 'sessions/' }]) {
+      const list = await post(PATHS.r2List, body, { token, fetchImpl: upstream });
+      expect(list.status).toBe(200);
+      expect(InternalReadProxyR2ListResultSchema.parse(list.body)).toMatchObject({
+        status: 'ok',
+        objects: [{ key: 'other/a.json' }],
+        prefixes: ['sessions/'],
+      });
+    }
+    expect(upstream).toHaveBeenCalledTimes(3);
   });
 
   it('denies restricted export and audit buckets at mint, request, and legacy-token lookup', async () => {

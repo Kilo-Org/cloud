@@ -47,8 +47,8 @@ import type { NormalizedOpenRouterResponse } from '@kilocode/web-shared/lib/ai-g
  * - Each provider sync first applies its catalog change (`logAutoModelChangesForAllOrgs`): for an
  *   organization with the policy that gains models it audits as disabled, the same row-locked write
  *   records them on the deny list and drops removed models (`modelAccessListsAfterSync`).
- * - Then it reconciles every enterprise organization in batched, set-based updates
- *   (`reconcileModelAllowLists`) with the same rules: models that left the catalog are dropped from
+ * - Then `reconcileModelAllowLists` clears legacy arrays on Teams and deleted rows and reconciles
+ *   active enterprise organizations in batches. Models that left the catalog are dropped from
  *   the allow list and the models the organization has not seen are classified. An unmarked list
  *   is initialized from the catalog minus the deny list; with the policy, the models new to the
  *   catalog this cycle are left out, so a model the cycle should have disabled stays off.
@@ -407,21 +407,27 @@ function reconcileSql(settings: SQL) {
       AND NOT ${isDenied(sql`catalog_model.id`)}
   ), '[]'::jsonb) ELSE '[]'::jsonb END)`;
 
+  const activeEnterprise = sql`(${organizations.plan} = 'enterprise' AND ${organizations.deleted_at} IS NULL)`;
   return {
     owned: sql`(
-      ${organizations.plan} = 'enterprise'
-      AND ${organizations.deleted_at} IS NULL
+      ${activeEnterprise}
+      OR (jsonb_typeof(${storedModelAllowList}) = 'array' AND NOT ${hasMarkedModelAllowList})
     )`,
     needsWrite: sql`(
       NOT ${hasMarkedModelAllowList}
       OR ${storedModelAllowList} IS DISTINCT FROM ${target}
       OR ${unseenDenials} <> '[]'::jsonb
     )`,
-    settingsUpdate: sql`jsonb_build_object(
-      'model_allow_list', ${target},
-      'model_allow_list_version', ${MODEL_ALLOW_LIST_VERSION}::int
-    ) || (CASE WHEN ${unseenDenials} = '[]'::jsonb THEN '{}'::jsonb
-      ELSE jsonb_build_object('model_deny_list', ${modelDenyArray} || ${unseenDenials}) END)`,
+    // Teams and deleted rows won't be reconciled again until upgrade or restore. Leave them
+    // uninitialized so they don't start enforcing a stale snapshot when that happens.
+    nextSettings: sql`CASE WHEN ${activeEnterprise} THEN
+      ${settings} || jsonb_build_object(
+        'model_allow_list', ${target},
+        'model_allow_list_version', ${MODEL_ALLOW_LIST_VERSION}::int
+      ) || (CASE WHEN ${unseenDenials} = '[]'::jsonb THEN '{}'::jsonb
+        ELSE jsonb_build_object('model_deny_list', ${modelDenyArray} || ${unseenDenials}) END)
+      ELSE ${settings} - 'model_allow_list'
+    END`,
   };
 }
 
@@ -435,8 +441,7 @@ export type ReconcileModelAllowListsResult = {
 };
 
 /**
- * Brings `model_allow_list`, with its marker, in line for every non-deleted enterprise
- * organization whose stored list or marker differs (see the header for the rules): models that
+ * Clears unmarked arrays on inactive rows. For active enterprise organizations, models that
  * left the catalog are dropped, and the catalog models the organization has not seen are added to
  * the allow list, or with `disable_new_models` appended to the deny list. An organization with the
  * policy whose list is unmarked starts from the catalog without `newModelIds`, the models new to
@@ -530,7 +535,7 @@ export async function reconcileModelAllowLists(params: {
         const { rows } = await tx.execute<{ id: string }>(sql`
       WITH ${paramsCte}
       UPDATE ${organizations}
-      SET settings = ${organizations.settings} || ${update.settingsUpdate},
+      SET settings = ${update.nextSettings},
           updated_at = now()
       FROM params
       WHERE ${inArray(organizations.id, candidateIds)}

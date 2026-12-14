@@ -10,7 +10,9 @@ import {
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { getOrganizationById } from '@kilocode/web-shared/lib/organizations/organizations';
+import { createAllowPredicateFromRestrictions } from '@kilocode/web-shared/lib/model-allow.server';
 import { logAutoModelChangesForAllOrgs } from '@/lib/organizations/auto-model-change-log';
+import { getEffectiveModelRestrictions } from '@/lib/organizations/model-restrictions';
 import { applySnapshotChangesAndAudit } from '@/lib/providers/openrouter/sync-providers';
 import type {
   NormalizedOpenRouterResponse,
@@ -792,18 +794,97 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
     });
   });
 
-  test('leaves teams-plan and soft-deleted orgs alone', async () => {
+  test('clears only legacy arrays on Teams and deleted orgs even without a catalog change', async () => {
+    const owner = await insertTestUser();
+    const settings = {
+      model_deny_list: ['z-ai/glm-5:free', 'gone/model'],
+      provider_allow_list: ['other'],
+      disable_new_models: true,
+    };
+    const teams = await createTestOrganization(
+      'Legacy Teams',
+      owner.id,
+      0,
+      { ...settings, model_allow_list: [] },
+      true
+    );
+    const deleted = await createTestOrganization('Legacy Deleted', owner.id, 0, {
+      ...settings,
+      model_allow_list: ['legacy/model'],
+    });
+    await db
+      .update(organizations)
+      .set({ deleted_at: new Date().toISOString() })
+      .where(eq(organizations.id, deleted.id));
+
+    await db.insert(modelsByProvider).values({ data: newSnapshot });
+    await applySnapshotChangesAndAudit({ providers: newSnapshot });
+
+    for (const org of [teams, deleted]) {
+      const [row] = await db.select().from(organizations).where(eq(organizations.id, org.id));
+      expect(row.settings).toEqual(settings);
+      expect(await fetchAutoChangeLogs(org.id)).toHaveLength(0);
+    }
+  });
+
+  test.each([false, true])(
+    'uses the current catalog on upgrade after repair (disable_new_models=%s)',
+    async disableNewModels => {
+      const owner = await insertTestUser();
+      const org = await createTestOrganization(
+        'Legacy upgrade',
+        owner.id,
+        0,
+        {
+          model_allow_list: ['legacy/model'],
+          model_deny_list: ['z-ai/glm-5'],
+          disable_new_models: disableNewModels,
+        },
+        true
+      );
+      await applySnapshotChangesAndAudit({ providers: oldSnapshot });
+      // glm-5.1 arrives after repair but before the upgrade, so it is not new to Enterprise.
+      await applySnapshotChangesAndAudit({ providers: newSnapshot });
+      await db
+        .update(organizations)
+        .set({ plan: 'enterprise' })
+        .where(eq(organizations.id, org.id));
+
+      async function checkAccess() {
+        const [row] = await db.select().from(organizations).where(eq(organizations.id, org.id));
+        const allowed = createAllowPredicateFromRestrictions(
+          getEffectiveModelRestrictions(row),
+          async () => new Set(['z-ai'])
+        );
+        await expect(allowed('z-ai/glm-5.1')).resolves.toBe(true);
+        await expect(allowed('z-ai/glm-5')).resolves.toBe(false);
+        return row.settings;
+      }
+
+      expect(await checkAccess()).not.toHaveProperty('model_allow_list');
+      await applySnapshotChangesAndAudit({ providers: newSnapshot });
+      expect(await checkAccess()).toMatchObject({
+        ...marked(['z-ai/glm-5.1']),
+        model_deny_list: ['z-ai/glm-5'],
+      });
+    }
+  );
+
+  test('leaves initialized lists on Teams and soft-deleted orgs alone', async () => {
     const owner = await insertTestUser();
     const teamsOrg = await createTestOrganization(
       'Allow List Teams Org',
       owner.id,
       0,
-      { model_allow_list: ['z-ai/glm-5'] },
+      marked([]),
       true
     );
-    const deletedOrg = await createTestOrganization('Allow List Deleted Org', owner.id, 0, {
-      model_allow_list: ['z-ai/glm-5'],
-    });
+    const deletedOrg = await createTestOrganization(
+      'Allow List Deleted Org',
+      owner.id,
+      0,
+      marked([])
+    );
     await db
       .update(organizations)
       .set({ deleted_at: new Date().toISOString() })
@@ -813,7 +894,7 @@ describe('logAutoModelChangesForAllOrgs model_allow_list maintenance', () => {
 
     for (const org of [teamsOrg, deletedOrg]) {
       const [row] = await db.select().from(organizations).where(eq(organizations.id, org.id));
-      expect(row.settings).toEqual({ model_allow_list: ['z-ai/glm-5'] });
+      expect(row.settings).toEqual(marked([]));
     }
   });
 

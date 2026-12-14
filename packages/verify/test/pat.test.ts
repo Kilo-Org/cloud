@@ -319,10 +319,7 @@ describe('offline check', () => {
       reason: 'audience',
     });
     const missingScope = createPatString();
-    lookup.records.set(
-      await hashPat(missingScope),
-      record({ scopes: [OTHER_SCOPE] })
-    );
+    lookup.records.set(await hashPat(missingScope), record({ scopes: [OTHER_SCOPE] }));
     expect(await verify(missingScope, { scope: SCOPE })).toMatchObject({
       ok: false,
       status: 403,

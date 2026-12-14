@@ -71,9 +71,7 @@ export const PatRecordSchema = z.strictObject({
 export type PatRecord = z.infer<typeof PatRecordSchema>;
 
 /** Effective scopes carried by a PAT record, normalizing legacy single-scope records. */
-export function patRecordScopes(
-  record: Pick<PatRecord, 'scope' | 'scopes'>
-): readonly string[] {
+export function patRecordScopes(record: Pick<PatRecord, 'scope' | 'scopes'>): readonly string[] {
   return record.scopes ?? [record.scope];
 }
 

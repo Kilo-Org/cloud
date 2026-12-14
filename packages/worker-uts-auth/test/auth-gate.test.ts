@@ -6,11 +6,7 @@ import {
   type UtsAuthOrgDecision,
   type UtsAuthOrgProof,
 } from '../src/index';
-import {
-  FIXTURE_CLIENT,
-  createUtsFixture,
-  fixtureScopeRegistry,
-} from '../src/testing';
+import { FIXTURE_CLIENT, createUtsFixture, fixtureScopeRegistry } from '../src/testing';
 
 const AUDIENCE = 'cloud-agent-next';
 const READ = `${AUDIENCE}:sandboxes.v1.read`;
@@ -299,7 +295,11 @@ describe('createUtsAuthGate', () => {
 
     expect(
       await gate.decide(
-        { authorization: `Bearer ${pat}`, organizationHeader: 'not-a-uuid', clientAddress: '1.1.1.1' },
+        {
+          authorization: `Bearer ${pat}`,
+          organizationHeader: 'not-a-uuid',
+          clientAddress: '1.1.1.1',
+        },
         'create',
         env,
         waitUntil

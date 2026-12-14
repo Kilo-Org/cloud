@@ -408,10 +408,16 @@ describe('admitsSsoPolicy', () => {
     }
     // Pre-SSO PAT (no stamped WorkOS org) must fail closed.
     expect(
-      admitsSsoPolicy(required, patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: null }))
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: null })
+      )
     ).toBe(false);
     expect(
-      admitsSsoPolicy(required, patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: '' }))
+      admitsSsoPolicy(
+        required,
+        patSsoProof({ tokenOrganizationId: CHILD_ID, workosOrganizationId: '' })
+      )
     ).toBe(false);
     // Rotated WorkOS org must fail closed.
     expect(
@@ -430,7 +436,10 @@ describe('admitsSsoPolicy', () => {
     expect(
       admitsSsoPolicy(
         required,
-        patSsoProof({ tokenOrganizationId: ORGANIZATION_ID, workosOrganizationId: 'org_workos_parent' })
+        patSsoProof({
+          tokenOrganizationId: ORGANIZATION_ID,
+          workosOrganizationId: 'org_workos_parent',
+        })
       )
     ).toBe(false);
     // Policy without a WorkOS org binding admits no PAT.

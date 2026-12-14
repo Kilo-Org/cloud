@@ -218,7 +218,8 @@ function challenged(
 function refusalFromFailure(failure: VerifyFailure): Extract<UtsAuthDecision, { kind: 'refused' }> {
   const retryHeader = failure.headers['retry-after'];
   const retry = retryHeader === undefined ? undefined : Number(retryHeader);
-  const retryAfterSeconds = retry !== undefined && Number.isFinite(retry) && retry > 0 ? retry : undefined;
+  const retryAfterSeconds =
+    retry !== undefined && Number.isFinite(retry) && retry > 0 ? retry : undefined;
   return {
     kind: 'refused',
     status: failure.status,
@@ -235,7 +236,9 @@ function parseOrganizationHeader(raw: string | null | undefined): {
 } {
   if (raw === undefined || raw === null || raw === '') return { orgId: null, invalid: false };
   const canonical = raw.trim().toLowerCase();
-  return UUID_RE.test(canonical) ? { orgId: canonical, invalid: false } : { orgId: null, invalid: true };
+  return UUID_RE.test(canonical)
+    ? { orgId: canonical, invalid: false }
+    : { orgId: null, invalid: true };
 }
 
 function resolveAudience(
@@ -333,7 +336,9 @@ export function createUtsAuthGate<
     tenant: UtsAuthRoute['tenant'],
     tokenOrg: string | null,
     requestOrg: string | null
-  ): { ok: true; orgId: string | null } | { ok: false; refusal: Extract<UtsAuthDecision, { kind: 'refused' }> } {
+  ):
+    | { ok: true; orgId: string | null }
+    | { ok: false; refusal: Extract<UtsAuthDecision, { kind: 'refused' }> } {
     const canonicalTokenOrg = tokenOrg === null ? null : tokenOrg.toLowerCase();
     // Uniform context rule: an org-bound token defaults its org when the header is omitted and
     // refuses any different org; a personal token stays personal and refuses any org header.

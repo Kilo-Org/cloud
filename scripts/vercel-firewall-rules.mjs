@@ -119,7 +119,12 @@ function ruleMatchesBaseApiId(liveRule, apiId, exemptKeyPrefixes = []) {
     if (!hasPositiveApiId) return false;
     const seenExemptions = new Set();
     const allValid = conditions.every(c => {
-      if (c?.type === 'rate_limit_api_id' && c?.op === 'eq' && c?.value === apiId && c?.neg !== true) {
+      if (
+        c?.type === 'rate_limit_api_id' &&
+        c?.op === 'eq' &&
+        c?.value === apiId &&
+        c?.neg !== true
+      ) {
         return true;
       }
       if (

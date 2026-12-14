@@ -53,6 +53,8 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
   readInteractiveOrganizationAccess: (...args: unknown[]) =>
     mockReadInteractiveOrganizationAccess(...args),
+  readOrganizationCredentialAccess: (...args: unknown[]) =>
+    mockReadInteractiveOrganizationAccess(...args),
   findEffectiveOrganizationSsoStatus: jest.fn(),
 }));
 

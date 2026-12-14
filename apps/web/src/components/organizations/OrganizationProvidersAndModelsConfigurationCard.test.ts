@@ -15,8 +15,10 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: undefined,
-      availableModelIds: ['anthropic/claude-3-opus', 'anthropic/claude-3-sonnet'],
+      availableModels: [
+        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['anthropic'] },
+        { id: 'anthropic/claude-3-sonnet', inference_provider_ids: ['anthropic'] },
+      ],
     });
 
     expect(selections).toEqual([
@@ -34,29 +36,48 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: undefined,
-      availableModelIds: [],
+      availableModels: [],
     });
 
     expect(selections).toEqual([]);
   });
 
-  test('providerAllowList excludes newly synced providers not listed', () => {
+  test('a group provider grant does not admit other providers serving the same model', () => {
     const openRouterProviders = [
       {
-        slug: 'openai',
-        models: [{ slug: 'openai/gpt-4', endpoint: 'chat' }],
+        slug: 'anthropic',
+        models: [{ slug: 'anthropic/claude', endpoint: 'chat' }],
       },
       {
-        slug: 'baidu-qianfan',
-        models: [{ slug: 'baidu/ernie', endpoint: 'chat' }],
+        slug: 'amazon-bedrock',
+        models: [{ slug: 'anthropic/claude', endpoint: 'chat' }],
       },
     ];
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: ['openai'],
-      availableModelIds: ['openai/gpt-4'],
+      availableModels: [{ id: 'anthropic/claude', inference_provider_ids: ['anthropic'] }],
+    });
+
+    expect(selections).toEqual([
+      {
+        slug: 'anthropic',
+        models: ['anthropic/claude'],
+      },
+    ]);
+  });
+
+  test('matches a mixed-case eligible provider slug to the catalog slug', () => {
+    const openRouterProviders = [
+      {
+        slug: 'openai',
+        models: [{ slug: 'openai/gpt-4', endpoint: 'chat' }],
+      },
+    ];
+
+    const selections = computeProviderSelectionsForSummaryCard({
+      openRouterProviders,
+      availableModels: [{ id: 'openai/gpt-4', inference_provider_ids: ['OpenAI'] }],
     });
 
     expect(selections).toEqual([
@@ -67,29 +88,7 @@ describe('computeProviderSelectionsForSummaryCard', () => {
     ]);
   });
 
-  test('matches a stored mixed-case provider slug to the catalog slug', () => {
-    const openRouterProviders = [
-      {
-        slug: 'openai',
-        models: [{ slug: 'openai/gpt-4', endpoint: 'chat' }],
-      },
-    ];
-
-    const selections = computeProviderSelectionsForSummaryCard({
-      openRouterProviders,
-      providerAllowList: ['OpenAI'],
-      availableModelIds: ['openai/gpt-4'],
-    });
-
-    expect(selections).toEqual([
-      {
-        slug: 'openai',
-        models: ['openai/gpt-4'],
-      },
-    ]);
-  });
-
-  test('lists only models in the available model list', () => {
+  test('applies provider eligibility per model rather than across the whole catalog', () => {
     const openRouterProviders = [
       {
         slug: 'anthropic',
@@ -102,8 +101,10 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: undefined,
-      availableModelIds: ['anthropic/claude-3-sonnet'],
+      availableModels: [
+        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['amazon-bedrock'] },
+        { id: 'anthropic/claude-3-sonnet', inference_provider_ids: ['anthropic'] },
+      ],
     });
 
     expect(selections).toEqual([
@@ -131,8 +132,10 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: ['elevenlabs', 'openai'],
-      availableModelIds: ['openai/gpt-4', 'kilo-auto/balanced'],
+      availableModels: [
+        { id: 'openai/gpt-4', inference_provider_ids: ['openai'] },
+        { id: 'kilo-auto/balanced' },
+      ],
     });
 
     expect(selections).toEqual([{ slug: 'openai', models: ['openai/gpt-4'] }]);
@@ -146,8 +149,9 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: ['anthropic', 'amazon-bedrock'],
-      availableModelIds: ['anthropic/claude-3-opus'],
+      availableModels: [
+        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['anthropic', 'amazon-bedrock'] },
+      ],
     });
 
     expect(selections).toEqual([
@@ -163,14 +167,13 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: ['nvidia'],
-      availableModelIds: ['nvidia/nemotron:free'],
+      availableModels: [{ id: 'nvidia/nemotron:free', inference_provider_ids: ['nvidia'] }],
     });
 
     expect(selections).toEqual([{ slug: 'nvidia', models: ['nvidia/nemotron'] }]);
   });
 
-  test('an explicitly empty provider allowlist excludes every provider', () => {
+  test('a model available only through a private key adds no public provider rows', () => {
     const openRouterProviders = [
       {
         slug: 'openai',
@@ -180,8 +183,7 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: [],
-      availableModelIds: ['openai/gpt-4'],
+      availableModels: [{ id: 'openai/gpt-4', inference_provider_ids: [] }],
     });
 
     expect(selections).toEqual([]);
@@ -200,8 +202,10 @@ describe('computeProviderSelectionsForSummaryCard', () => {
 
     const selections = computeProviderSelectionsForSummaryCard({
       openRouterProviders,
-      providerAllowList: ['anthropic'],
-      availableModelIds: ['anthropic/claude-3-opus', 'anthropic/disabled-model'],
+      availableModels: [
+        { id: 'anthropic/claude-3-opus', inference_provider_ids: ['anthropic'] },
+        { id: 'anthropic/disabled-model', inference_provider_ids: ['anthropic'] },
+      ],
     });
 
     expect(selections).toEqual([

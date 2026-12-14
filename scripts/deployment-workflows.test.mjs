@@ -2652,7 +2652,7 @@ test('audit-relay deploys from its own workflow and STS identity outside the sha
   });
   const runs = inputs => jobRuns(job, { vars: {}, target_environment: 'production', inputs });
   assert.equal(runs({ deploy_audit_relay: 'true' }), true);
-  assert.equal(runs({ worker: 'services/audit-relay' }), true);
+  assert.equal(runs({ deploy_audit_relay: 'false', worker: 'services/audit-relay' }), true);
   assert.equal(runs({ deploy_audit_relay: 'false' }), false);
 
   const deploy = workflow('deploy-audit-relay').jobs.deploy;

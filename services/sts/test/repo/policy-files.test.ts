@@ -431,6 +431,42 @@ describe('lazy policy index', () => {
       )
     ).toThrow(/maps the sts script tag; only ci-deploy-sts may/);
 
+    // 2b. Non-dedicated workload claiming audit-relay under another tag, or its tag under
+    // another script name: both directions stay exclusive to ci-deploy-audit-relay.
+    const auditRelayDoc = documents['ci-deploy-audit-relay.yaml'];
+    expect(auditRelayDoc).toBeDefined();
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'rogue-audit-relay.yaml': {
+            ...auditRelayDoc,
+            workload: 'rogue-audit-relay',
+            identity: { kind: 'worker-binding' },
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/maps the audit-relay script tag; only ci-deploy-audit-relay may/);
+    expect(() =>
+      loadPolicyDocuments(
+        {
+          'ci-deploy-rogue.yaml': {
+            ...auditRelayDoc,
+            workload: 'ci-deploy-rogue',
+            identity: { kind: 'worker-binding' },
+            dynamic: [
+              {
+                grant: 'cloudflare-deploy',
+                maxActive: 1,
+                scriptTags: { 'innocent-worker': '154c59e51d944e0bbd17e07a3eb5e334' },
+              },
+            ],
+          },
+        },
+        { lazy: true }
+      )
+    ).toThrow(/reserved for ci-deploy-audit-relay/);
+
     // 3. Duplicate Cloudflare script tag across two policies
     const o11yDoc = documents['o11y.yaml'];
     expect(o11yDoc).toBeDefined();

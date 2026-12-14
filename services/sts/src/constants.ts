@@ -346,9 +346,9 @@ export const CLOUDFLARE_WORKERS_ROUTES_WRITE_GROUP_ID = '28f4b596e7d643029c52498
  * - `reservedScriptTags`: immutable script tags owned by one dedicated `ci-deploy-*` workload
  *   each, keyed by tag. The loader refuses a grant that maps a reserved tag under any other
  *   workload or script name, and the deploy-token object refuses (and the reaper withdraws)
- *   a mint that selects one outside its owner, so a policy or a direct stub call cannot deploy
- *   STS, UTS or UTS-Feed from another workload's scoped token. The object also refuses and
- *   withdraws an account-wide Workers Scripts Write grant (`scriptsWriteGroupId` with no
+ * a mint that selects one outside its owner, so a policy or a direct stub call cannot deploy
+ * STS, UTS, UTS-Feed or audit-relay from another workload's scoped token. The object also
+ * refuses and withdraws an account-wide Workers Scripts Write grant (`scriptsWriteGroupId` with no
  *   `scriptTags`, or with no tags selected) for every workload except the sole two
  *   `ACCOUNT_WIDE_SCRIPTS_WORKLOADS` exceptions below: `ci-deploy-o11y` (Cloudflare 10164 on
  *   Pipelines bindings) and `ci-deploy-kilo-bench` (cross-repo deploy whose second Worker has
@@ -433,14 +433,18 @@ export const CLOUDFLARE_DEPLOY_PINS: CloudflareDeployPins = {
     id: '7e79ec33834341f28dd431ab73884400', // Individual Workers Editor
     name: 'Individual Workers Editor',
   },
-  // The immutable production script tags of the three dedicated deploy policies
-  // (`policy/ci-deploy-{sts,uts,uts-feed}.yaml`). No staging deploy policies exist.
+  // The immutable production script tags of the four dedicated deploy policies
+  // (`policy/ci-deploy-{sts,uts,uts-feed,audit-relay}.yaml`). No staging deploy policies exist.
   reservedScriptTags: {
     '1c85818c62ee49379f27b2592db9330a': { script: 'sts', ownerWorkload: 'ci-deploy-sts' },
     b9f7077af4ae4addbe235d82385fe75f: { script: 'uts', ownerWorkload: 'ci-deploy-uts' },
     '944c7e786101476f93d024c78517d17b': {
       script: 'uts-feed',
       ownerWorkload: 'ci-deploy-uts-feed',
+    },
+    '154c59e51d944e0bbd17e07a3eb5e334': {
+      script: 'audit-relay',
+      ownerWorkload: 'ci-deploy-audit-relay',
     },
   },
 };

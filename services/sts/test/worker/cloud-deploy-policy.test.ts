@@ -390,10 +390,19 @@ describe('Kilo-Org/cloud deploy policies', () => {
         script: 'uts-feed',
         ownerWorkload: 'ci-deploy-uts-feed',
       },
+      '154c59e51d944e0bbd17e07a3eb5e334': {
+        script: 'audit-relay',
+        ownerWorkload: 'ci-deploy-audit-relay',
+      },
     });
     // The dedicated owners still load cleanly under those pins (policyIndex itself is built
     // by the loader, so a reserved-tag refusal would have failed this file's import).
-    for (const workload of ['ci-deploy-sts', 'ci-deploy-uts', 'ci-deploy-uts-feed']) {
+    for (const workload of [
+      'ci-deploy-sts',
+      'ci-deploy-uts',
+      'ci-deploy-uts-feed',
+      'ci-deploy-audit-relay',
+    ]) {
       const policy = policyIndex.get('production', workload);
       if (policy === null) throw new Error(`no ${workload} policy`);
       expect(policyFileProblems(policy).join('\n'), workload).not.toContain('reserved script tag');
@@ -414,6 +423,7 @@ describe('Kilo-Org/cloud deploy policies', () => {
     ['sts', '1c85818c62ee49379f27b2592db9330a', 'sts', 'ci-deploy-sts'],
     ['innocent-worker', 'b9f7077af4ae4addbe235d82385fe75f', 'uts', 'ci-deploy-uts'],
     ['innocent-worker', '944c7e786101476f93d024c78517d17b', 'uts-feed', 'ci-deploy-uts-feed'],
+    ['innocent-worker', '154c59e51d944e0bbd17e07a3eb5e334', 'audit-relay', 'ci-deploy-audit-relay'],
   ])(
     'refuses a non-owner grant mapping %s to the reserved tag of %s at load',
     (script, tag, reservedScript, owner) => {
@@ -436,6 +446,26 @@ dynamic:
       );
     }
   );
+
+  it('refuses a non-owner grant mapping the audit-relay script name to another tag at load', () => {
+    const source = deployPolicy({
+      rest: `secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: x
+    permissionGroups:
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+    intendedScripts: [audit-relay]
+    scriptTags: { audit-relay: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' }
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40
+`,
+    });
+    expect(() => load(source)).toThrow(
+      'workload ci-deploy-x maps the audit-relay script tag; only ci-deploy-audit-relay may'
+    );
+  });
 
   it('refuses the owner workload mapping its reserved tag under a wrong script name at load', () => {
     const owner = policyIndex.get('production', 'ci-deploy-sts');

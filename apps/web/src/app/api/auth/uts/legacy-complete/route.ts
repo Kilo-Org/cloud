@@ -156,7 +156,7 @@ export async function POST(request: NextRequest): Promise<Response> {
     const existing = existingId ? await findUserById(existingId, db) : null;
     const cookieUts = cookieValues(cookieHeader, setup.cookies.session).length > 0;
     const browserState = reauth
-      ? ({ status: 'signed_out' } as const)
+      ? ({ status: 'signed_out', retirement: 'none' } as const)
       : await getBrowserSessionState();
     if (browserState.status === 'unavailable') return unavailable(browserState.retryAfterSeconds);
     if (browserState.status === 'refused') return refused(403, 'browser_session_refused');

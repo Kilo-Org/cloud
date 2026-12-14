@@ -1050,7 +1050,10 @@ describe('SSO enforcement per credential family in getResourceDelegationAuthorit
     // Browser session check outage returns retryable 503.
     jest.mocked(getUserFromSessionForCredentialIssuance).mockResolvedValueOnce({
       user: null,
-      authFailedResponse: NextResponse.json({ error: 'unavailable' }, { status: 503 }),
+      authFailedResponse: NextResponse.json(
+        { success: false as const, error: 'unavailable' },
+        { status: 503 }
+      ),
       sessionCheckUnavailable: { retryAfterSeconds: 5 },
     });
     await expect(

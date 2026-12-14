@@ -755,11 +755,12 @@ describe('explicit sign-in admission on negotiating sign-in checks', () => {
     const userId = await seedUser();
     await seedOrganization({ name: 'Picker SSO' });
 
-    for (const extraHeaders of [
+    const cases: (Record<string, string> | undefined)[] = [
       undefined,
       { 'x-uts-signin-admission': 'explicit-v1' },
       { 'x-uts-orgs-purpose': 'signin', 'x-uts-signin-admission': 'explicit-v1' },
-    ]) {
+    ];
+    for (const extraHeaders of cases) {
       const picker = await call({ appUserId: userId }, extraHeaders);
       expect(picker.headers.get('x-uts-pending-workos-invite')).toBeNull();
       const json = await picker.json();

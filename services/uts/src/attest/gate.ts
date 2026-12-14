@@ -30,13 +30,13 @@ import type { AttestationAccess, SettleInput } from './store';
  * DPoP check and the exchange statement:
  *
  * 1. Read the attestation parameters; a malformed one ends the request before any statement.
- * 2. Claim the code's attestation (`uts.claim_code_attestation`), which first checks the code
+ * 2. Claim the code's attestation (`claimCodeAttestation` in `src/attest/statements.ts`), which first checks the code
  *    against the request, so a request without a valid code reaches no verifier and no Google
  *    call. An attested code skips the verification: an exchange retry decodes nothing again.
  * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
  *    after one decode of the code's account and of the whole exchange is reserved for today's
  *    Pacific day (a spent budget answers `slow_down` and releases the claim).
- * 4. Settle the claim (`uts.settle_code_attestation`): attested, refused (the code is then
+ * 4. Settle the claim (`settleCodeAttestation` in `src/attest/statements.ts`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *
  * Within an isolate a second request for the same code waits for nothing: it is refused before

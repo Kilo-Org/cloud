@@ -12,7 +12,12 @@ import { TRPCError } from '@trpc/server';
 import { headers as nextHeaders } from 'next/headers';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
-import { resolveEffectiveOrganizationSsoPolicy } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  admitsBrowserSsoOrganizationPolicy,
+  resolveEffectiveOrganizationSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { admitsInteractiveOrganizationPolicy } from '@kilocode/worker-utils/organization-sso';
 import {
   CLOUD_AGENT_NEXT_AUDIENCE,
   KILO_API_AUDIENCE,
@@ -22,6 +27,7 @@ import {
   BFF_ORG_RESOURCE_SCOPES,
   BFF_PERSONAL_RESOURCE_SCOPES,
   bffAttributionResourceScopes,
+  isInteractiveUserUtsGrant,
   resourceOriginOf,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -232,6 +238,7 @@ async function assertCurrentOrganizationMembership(
   organizationId?: string
 ): Promise<void> {
   if (!organizationId) return;
+  const canonicalOrganizationId = organizationId.toLowerCase();
   const membership = await db
     .select({ id: organization_memberships.id })
     .from(organization_memberships)
@@ -239,18 +246,34 @@ async function assertCurrentOrganizationMembership(
     .where(
       and(
         eq(organization_memberships.kilo_user_id, userId),
-        eq(organization_memberships.organization_id, organizationId),
+        eq(organization_memberships.organization_id, canonicalOrganizationId),
         isNull(organizations.deleted_at)
       )
     )
     .limit(1);
   if (!membership[0]) unauthorized();
-  // Membership alone is not sufficient where the organization requires SSO:
-  // legacy bearers and sessions reaching this target carry no verified SSO
-  // provenance for the organization, so a required (or misconfigured) policy
-  // refuses here instead of admitting on the membership row.
-  const policy = await resolveEffectiveOrganizationSsoPolicy(organizationId);
-  if (policy.status !== 'not_required') unauthorized();
+}
+
+async function resolveOrganizationSsoPolicyOrUnavailable(
+  organizationId: string
+): Promise<EffectiveOrganizationSsoPolicy> {
+  try {
+    return await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+  } catch {
+    throw new TypedResourceDelegationError(
+      503,
+      'MIGRATION_UNAVAILABLE',
+      'Organization SSO policy is unavailable'
+    );
+  }
+}
+
+async function assertNonSsoOrganization(organizationId?: string): Promise<void> {
+  if (!organizationId) return;
+  const policy = await resolveOrganizationSsoPolicyOrUnavailable(organizationId);
+  if (policy.status !== 'not_required') {
+    forbidden('This organization requires SSO sign-in');
+  }
 }
 
 function hasRestrictedPrincipalClaims(claimNames: readonly string[]): boolean {
@@ -284,8 +307,29 @@ export async function getResourceDelegationAuthority(
       unauthorized();
     }
     const session = await getUserFromSessionForCredentialIssuance({ requestHeaders });
+    if (session.sessionCheckUnavailable) {
+      throw new TypedResourceDelegationError(
+        503,
+        'MIGRATION_UNAVAILABLE',
+        'Browser session could not be verified'
+      );
+    }
     if (!session.user || session.user.id !== expectedUser.id) {
       unauthorized();
+    }
+    if (options?.organizationId !== undefined) {
+      const policy = await resolveOrganizationSsoPolicyOrUnavailable(options.organizationId);
+      const browserSso = {
+        ...(session.ssoSourceOrganizationId !== undefined && {
+          ssoOrganizationId: session.ssoSourceOrganizationId.toLowerCase(),
+        }),
+        ...(session.browserSessionSsoOrganization !== undefined && {
+          workosOrganizationId: session.browserSessionSsoOrganization,
+        }),
+      };
+      if (!admitsBrowserSsoOrganizationPolicy(policy, browserSso)) {
+        forbidden('This organization requires SSO sign-in');
+      }
     }
     return {
       user,
@@ -323,6 +367,9 @@ export async function getResourceDelegationAuthority(
     ) {
       forbidden('Delegated credentials cannot mint resource control tokens');
     }
+    // Web-minted HS256 bearers carry no verified SSO provenance, so they never
+    // admit an organization whose live policy requires SSO (or is misconfigured).
+    await assertNonSsoOrganization(options?.organizationId);
     return {
       user,
       credentialKind: claims.tokenPurpose,
@@ -348,6 +395,8 @@ export async function getResourceDelegationAuthority(
   } else if (!isKiloCredentialExchangeEligible(verified, { legacy: 'five-year-api' })) {
     forbidden('Unsupported legacy credential context');
   }
+  // Legacy HS256 bearers carry no verified SSO provenance.
+  await assertNonSsoOrganization(options?.organizationId);
   return {
     user,
     credentialKind: isLegacyDevice ? 'device-access' : 'human-api',
@@ -464,14 +513,34 @@ async function forwardUtsControlToken(
   if (verified.credential !== 'access_token' || verified.caller.kind !== 'user') unauthorized();
   if (verified.caller.subject !== user.id) unauthorized();
 
-  const tokenOrganizationId = verified.caller.org ?? undefined;
-  if (tokenOrganizationId !== undefined && tokenOrganizationId !== options?.organizationId) {
+  const tokenOrganizationId = verified.caller.org?.toLowerCase();
+  const targetOrganizationId = options?.organizationId?.toLowerCase();
+  if (tokenOrganizationId !== undefined && tokenOrganizationId !== targetOrganizationId) {
     forbidden('Cloud Agent authority cannot broaden its resource or organization');
   }
-  if (tokenOrganizationId === undefined && options?.organizationId !== undefined) {
-    // The extension and mobile hold personal grants. A server-named organization (a session row)
-    // is reachable only through a current membership, never a client header.
-    await assertCurrentOrganizationMembership(user.id, options.organizationId);
+  if (targetOrganizationId !== undefined) {
+    if (tokenOrganizationId === undefined) {
+      // The extension and mobile hold personal grants. A server-named organization (a session row)
+      // is reachable only through a current membership, never a client header.
+      await assertCurrentOrganizationMembership(user.id, targetOrganizationId);
+    }
+    if (
+      tokenOrganizationId === undefined ||
+      (verified.caller.actor === null && isInteractiveUserUtsGrant(verified.claims))
+    ) {
+      const policy = await resolveOrganizationSsoPolicyOrUnavailable(targetOrganizationId);
+      if (
+        !admitsInteractiveOrganizationPolicy(policy, {
+          amr: verified.claims.amr,
+          ...(tokenOrganizationId !== undefined && { tokenOrganizationId }),
+          ...(verified.claims.sso_org !== undefined && {
+            ssoOrganizationId: verified.claims.sso_org,
+          }),
+        })
+      ) {
+        forbidden('This organization requires SSO sign-in');
+      }
+    }
   }
   return {
     token: bearer,
@@ -503,10 +572,12 @@ export async function createControlTokenForRequest(
     if (scope !== undefined) {
       if (
         resource !== 'cloud-agent-next' ||
-        (options?.organizationId ?? null) !== scope.organizationId
+        (options?.organizationId?.toLowerCase() ?? null) !==
+          (scope.organizationId?.toLowerCase() ?? null)
       ) {
         forbidden('Cloud Agent authority cannot broaden its resource or organization');
       }
+
       const current = await currentUser(user);
       if (!bearerBoundToUser(verified, current.id, current.api_token_pepper)) {
         unauthorized();

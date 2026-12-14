@@ -458,14 +458,21 @@ describe('scope-preserving control token exchange', () => {
       createControlTokenForRequest(user, 'cloud-agent-next', { headers, organizationId })
     ).rejects.toMatchObject({ status: 401 });
   });
-  it('refuses a control token when the live organization SSO policy requires SSO', async () => {
+  it('admits a delegated cloudAgentAuthority control token for an SSO-required organization based on live membership', async () => {
     const orgScope = { ...scope, organizationId };
     const headers = bearer(scopedClaims({ organizationId, cloudAgentAuthority: orgScope }));
     mockSsoPolicy.mockResolvedValue({ status: 'required', organizationId });
-    await expect(
-      createControlTokenForRequest(user, 'cloud-agent-next', { headers, organizationId })
-    ).rejects.toMatchObject({ status: 401 });
+    const issued = await createControlTokenForRequest(user, 'cloud-agent-next', {
+      headers,
+      organizationId,
+    });
+    expect(jwt.verify(issued.token, secret)).toMatchObject({
+      organizationId,
+      cloudAgentAuthority: orgScope,
+    });
+    expect(mockSsoPolicy).not.toHaveBeenCalled();
   });
+
   it('keeps ordinary human control exchange and rejects non-spawn delegated credentials', async () => {
     const claims = scopedClaims();
     delete claims.cloudAgentAuthority;

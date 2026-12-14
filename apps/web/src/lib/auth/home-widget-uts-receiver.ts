@@ -104,15 +104,17 @@ export async function authenticateUtsHomeWidget(
     // live parent accepts exactly where the picker offered it, and a lost role still denies.
     const memberships = await loadEffectiveMembershipRows(userId, organizationId);
     if (memberships.length === 0) throw new TRPCError({ code: 'UNAUTHORIZED' });
-    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId);
-    // `amr` alone only says some SSO happened: where the policy names the
-    // WorkOS organization it binds, the token must have signed in through
-    // that organization, not a foreign IdP the user also belongs to.
+    const sso = await resolveEffectiveOrganizationSsoPolicy(organizationId.toLowerCase());
+    // `amr` alone only says some SSO happened: where the token carries `sso_org`
+    // (emitted once `UTS_EMIT_SSO_ORG_CLAIM` is enabled), it must match the
+    // policy's bound WorkOS organization, not a foreign IdP the user also belongs to.
+    // Tokens minted while `UTS_EMIT_SSO_ORG_CLAIM` is off omit `sso_org` and keep
+    // `amr`-only admission, matching `admitsInteractiveOrganizationPolicy`.
     if (
       sso.status === 'misconfigured' ||
       (sso.status === 'required' &&
         (!amrSatisfiesSso(parsed.data.amr) ||
-          (sso.workosOrganizationId !== undefined &&
+          (parsed.data.sso_org !== undefined &&
             parsed.data.sso_org !== sso.workosOrganizationId)))
     ) {
       throw new TRPCError({ code: 'UNAUTHORIZED' });
@@ -120,7 +122,7 @@ export async function authenticateUtsHomeWidget(
   } else {
     // A personal widget still answers to the account domain's sign-in policy:
     // a domain that became SSO-required refuses a non-SSO personal token, and
-    // an SSO token must name that domain's WorkOS organization.
+    // an SSO token that carries `sso_org` must name that domain's WorkOS organization.
     const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
       knownExistingUser: { google_user_email: user.google_user_email },
     });
@@ -131,11 +133,13 @@ export async function authenticateUtsHomeWidget(
         eligibility.errorCode === 'SSO_ERROR' &&
         authority?.status === 'required' &&
         amrSatisfiesSso(parsed.data.amr) &&
-        authority.workosOrganizationId !== null &&
-        parsed.data.sso_org === authority.workosOrganizationId;
+        (parsed.data.sso_org === undefined ||
+          (authority.workosOrganizationId !== null &&
+            parsed.data.sso_org === authority.workosOrganizationId));
       if (!ssoProven) throw new TRPCError({ code: 'UNAUTHORIZED' });
     }
   }
+
   return {
     userId,
     organizationId,

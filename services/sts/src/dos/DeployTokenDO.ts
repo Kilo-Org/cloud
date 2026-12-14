@@ -550,9 +550,9 @@ export class DeployTokenDO extends DurableObject<Env> {
   /**
    * Mints one token. The budget runs from when STS called this object. The pending row taken
    * before the Cloudflare call holds the workload's slot, so concurrent requests cannot pass the
-   * limits together. A Cloudflare HTTP 5xx is retried at most once in a fresh slot while the
-   * failed slot stays recorded as `outcomeUnknown` (counted against limits and swept); timeouts,
-   * transport errors, and unreadable 200 answers are never retried.
+   * limits together. A Cloudflare HTTP 5xx, timeout, or transport error is retried at most once in
+   * a fresh slot while the failed slot stays recorded as `outcomeUnknown` (counted against limits
+   * and swept); unreadable 200 and 3xx answers are never retried.
    */
   async mint(raw: DeployTokenMintRequest): Promise<DeployTokenMintResult> {
     const input = DeployTokenMintRequestSchema.parse(raw);

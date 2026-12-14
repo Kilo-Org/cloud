@@ -264,11 +264,11 @@ export async function decideGatewayUtsAccess(
       // (defaulting the payer when the header is omitted) and answers to live SSO via `ssoOrg`.
       boundOrganizationId: boundOrg,
       interactiveSso: {
-        kind: 'pat' as const,
+        kind: 'pat',
         tokenOrganizationId: boundOrg,
         ssoOrganizationId: result.caller.ssoOrg ?? null,
       },
-    };
+    } as const;
   }
   if (result.credential !== 'access_token' || result.caller.kind !== 'user') {
     return { kind: 'refused', status: 401, error: 'invalid_token', reason: 'caller_kind' } as const;

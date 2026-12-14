@@ -25,6 +25,7 @@ import {
   clearOpenAiChatGptConnection,
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
+  OpenAiChatGptAuthorizationError,
   openAiChatGptOwnerKey,
   openAiChatGptPersonalOwner,
   readOpenAiChatGptStoredConnection,
@@ -191,6 +192,36 @@ describe('openai-chatgpt connection store', () => {
     expect(JSON.stringify(rows[0].encrypted_connection_envelope)).not.toContain('access-token-1');
 
     await expect(getOpenAiChatGptConnection(USER_OWNER)).resolves.toEqual(connection);
+  });
+
+  it('rolls back without writing a credential when authorization is revoked at the write boundary', async () => {
+    activeOwner = ORG_OWNER;
+    const assertAuthorized = jest.fn(async (_tx: unknown) => false);
+
+    await expect(
+      saveOpenAiChatGptConnection(ORG_OWNER, buildConnection(), TEST_USER_ID, {
+        assertAuthorized,
+      })
+    ).rejects.toBeInstanceOf(OpenAiChatGptAuthorizationError);
+
+    // The recheck ran on the transaction executor, before any upsert.
+    expect(assertAuthorized).toHaveBeenCalledTimes(1);
+    expect(assertAuthorized.mock.calls[0]?.[0]).toBe(mockDb);
+    expect(rows).toEqual([]);
+  });
+
+  it('writes the credential when the in-transaction authorization recheck passes', async () => {
+    activeOwner = ORG_OWNER;
+
+    await saveOpenAiChatGptConnection(ORG_OWNER, buildConnection(), TEST_USER_ID, {
+      assertAuthorized: async tx => {
+        expect(tx).toBe(mockDb);
+        return true;
+      },
+    });
+
+    expect(rows).toHaveLength(1);
+    await expect(getOpenAiChatGptConnection(ORG_OWNER)).resolves.toEqual(buildConnection());
   });
 
   it('stores an organization connection for the member who connected it', async () => {

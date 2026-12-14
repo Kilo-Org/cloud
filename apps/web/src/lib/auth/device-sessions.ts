@@ -293,7 +293,7 @@ async function insertDeviceSession(
 /**
  * Drop the cached auth of evicted sessions. Must run after the transaction commits.
  */
-async function closeEvictedSessions(
+export async function closeEvictedSessions(
   kiloUserId: string,
   evictedSessionIds: string[]
 ): Promise<void> {
@@ -849,6 +849,40 @@ export async function createDeviceSessionWithCredentials(
   await closeEvictedSessions(params.user.id, evictedSessionIds);
 
   return credentials;
+}
+
+/**
+ * Create a device session and mint its credential pair inside the caller's
+ * transaction, for a caller that already holds the owner row lock there (the
+ * device-auth redemption pipeline locks `kilocode_users` before claiming the
+ * request, in the same lock order account recovery takes). The signing
+ * secret is already read, so no credential read stalls inside the caller's
+ * transaction. Evicted sessions are returned for the caller to close after
+ * its transaction commits.
+ */
+export async function createDeviceSessionWithCredentialsInTransaction(
+  tx: DrizzleTransaction,
+  params: {
+    userId: string;
+    userAgent?: string;
+    user: User;
+    deviceAuthRequestId?: string;
+    signingSecret: string;
+  }
+): Promise<SessionCredentialPair & { sessionId: string; evictedSessionIds: string[] }> {
+  const { sessionId, evictedSessionIds } = await insertDeviceSession(tx, {
+    userId: params.userId,
+    userAgent: params.userAgent,
+    deviceAuthRequestId: params.deviceAuthRequestId,
+    skipOwnerLock: true,
+  });
+  const credentials = await mintSessionCredentials(
+    tx,
+    params.user,
+    sessionId,
+    params.signingSecret
+  );
+  return { ...credentials, sessionId, evictedSessionIds };
 }
 
 /**

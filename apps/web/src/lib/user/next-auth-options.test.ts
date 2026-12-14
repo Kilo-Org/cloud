@@ -17,7 +17,13 @@ jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
 }));
 
 jest.mock('next/headers', () => ({ cookies: jest.fn(), headers: jest.fn() }));
-jest.mock('@/lib/user/sso', () => ({ processSSOUserLogin: jest.fn() }));
+jest.mock('@/lib/user/sso', () => ({
+  processSSOUserLogin: jest.fn(),
+  verifyWorkOsSignInAuthority: jest.fn(async () => ({
+    organizationId: 'org-local',
+    workOSOrganizationId: 'workos-org',
+  })),
+}));
 jest.mock('@/lib/user', () => ({
   ...jest.requireActual<typeof userModule>('@/lib/user'),
   findAndSyncExistingUser: jest.fn(
@@ -56,7 +62,7 @@ import { recordSignInContext } from '@/lib/auth/sign-in-context';
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { scheduleSecurityNotice } from '@/lib/security-notices';
 import { cookies, headers } from 'next/headers';
-import { processSSOUserLogin } from '@/lib/user/sso';
+import { processSSOUserLogin, verifyWorkOsSignInAuthority } from '@/lib/user/sso';
 import { getAccountLinkingSession } from '@/lib/account-linking-session';
 import * as userServer from '@kilocode/web-shared/lib/user/server';
 import * as domainGates from '@kilocode/web-shared/lib/user/domain-gates';
@@ -952,6 +958,47 @@ describe('WorkOS sign-in callback', () => {
       expect.objectContaining({ locale: 'en-US', countryCode: 'US' }),
       'invite-token'
     );
+  });
+
+  test('refuses a foreign-tenant WorkOS callback before parking any continuation', async () => {
+    // Parked proofs run only where UTS browser sign-ins are served.
+    const previousUts = process.env.UTS_BROWSER_SESSIONS;
+    const previousTarget = process.env.VERCEL_TARGET_ENV;
+    const previousVercel = process.env.VERCEL;
+    const previousEnv = process.env.VERCEL_ENV;
+    process.env.UTS_BROWSER_SESSIONS = 'on';
+    delete process.env.VERCEL_TARGET_ENV;
+    delete process.env.VERCEL;
+    delete process.env.VERCEL_ENV;
+    jest
+      .mocked(verifyWorkOsSignInAuthority)
+      .mockRejectedValueOnce(new Error('SSO sign-in organization does not match'));
+    try {
+      const result = await authOptions.callbacks!.signIn!({
+        ...signInArgs,
+        user: { ...signInArgs.user, email: 'user@foreign.example.com' },
+        profile: { organization_id: 'other-tenant-org', connection_id: 'conn-other' },
+      } as never);
+      expect(typeof result === 'string' && result).toContain('error=OAUTH_ERROR');
+      expect(result).not.toContain('/users/sign_in/finish');
+    } finally {
+      if (previousUts === undefined) delete process.env.UTS_BROWSER_SESSIONS;
+      else process.env.UTS_BROWSER_SESSIONS = previousUts;
+      if (previousTarget === undefined) delete process.env.VERCEL_TARGET_ENV;
+      else process.env.VERCEL_TARGET_ENV = previousTarget;
+      if (previousVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = previousVercel;
+      if (previousEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = previousEnv;
+    }
+    expect(verifyWorkOsSignInAuthority).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'workos',
+        organization_id: 'other-tenant-org',
+        connection_id: 'conn-other',
+      })
+    );
+    expect(processSSOUserLogin).not.toHaveBeenCalled();
   });
 
   test('preserves the invitation callback on an SSO error redirect', async () => {

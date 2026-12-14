@@ -886,6 +886,78 @@ describe('Device Auth', () => {
       expect(second.token).toBeUndefined();
     });
 
+    // Account recovery's epoch commit, in its lock order: rotate the account
+    // peppers under the account row lock, then deny approved requests and
+    // revoke live device sessions (resetAccountToMagicLink +
+    // revokeUserSessions). A redemption racing it must either lose to the
+    // denied request or have its minted session revoked by the recovery.
+    async function simulateAccountRecovery(): Promise<void> {
+      await db.transaction(async tx => {
+        await tx
+          .update(kilocode_users)
+          .set({
+            web_session_pepper: crypto.randomUUID(),
+            api_token_pepper: crypto.randomUUID(),
+          })
+          .where(eq(kilocode_users.id, testUserId));
+        await tx
+          .update(device_auth_requests)
+          .set({ status: 'denied' })
+          .where(
+            and(
+              eq(device_auth_requests.kilo_user_id, testUserId),
+              eq(device_auth_requests.status, 'approved')
+            )
+          );
+        await tx
+          .update(device_sessions)
+          .set({ revoked_at: new Date().toISOString(), revoked_reason: 'account_recovery' })
+          .where(
+            and(
+              eq(device_sessions.kilo_user_id, testUserId),
+              sql`${device_sessions.revoked_at} IS NULL`
+            )
+          );
+      });
+    }
+
+    test('a recovery committing before redemption denies the request and mints no session', async () => {
+      const { userCode, deviceCode } = await createDeviceAuthRequest({});
+      await approveDeviceAuthRequest(userCode, testUserId);
+      const requestId = (await getDeviceAuthRequest(userCode))?.id;
+
+      await simulateAccountRecovery();
+      const result = await consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh: true });
+
+      expect(result.status).toBe('denied');
+      expect(result.token).toBeUndefined();
+      expect(result.refreshToken).toBeUndefined();
+      const sessions = await db
+        .select()
+        .from(device_sessions)
+        .where(eq(device_sessions.device_auth_request_id, requestId as string));
+      expect(sessions).toEqual([]);
+    });
+
+    test('a recovery racing redemption never leaves a live device session', async () => {
+      for (let i = 0; i < 20; i++) {
+        const { userCode, deviceCode } = await createDeviceAuthRequest({});
+        await approveDeviceAuthRequest(userCode, testUserId);
+        const requestId = (await getDeviceAuthRequest(userCode))?.id as string;
+
+        await Promise.all([
+          consumeDeviceAuthByDeviceCode(deviceCode, { supportsRefresh: true }),
+          simulateAccountRecovery(),
+        ]);
+
+        const sessions = await db
+          .select({ revoked_at: device_sessions.revoked_at })
+          .from(device_sessions)
+          .where(eq(device_sessions.device_auth_request_id, requestId));
+        expect(sessions.filter(session => session.revoked_at === null)).toEqual([]);
+      }
+    });
+
     test('rejects the user code (display code) — device secret is not the user code', async () => {
       const { userCode, deviceCode } = await createDeviceAuthRequest({});
       await approveDeviceAuthRequest(userCode, testUserId);
@@ -1435,7 +1507,7 @@ describe('Device Auth', () => {
       expect(mockedGenerateApiToken).toHaveBeenLastCalledWith(
         expect.objectContaining({ id: testUserId }),
         { deviceAuthRequestCode: pollSecret },
-        { expiresIn: THIRTY_DAYS_SECONDS }
+        { expiresIn: THIRTY_DAYS_SECONDS, secret: expect.any(String) }
       );
       const auth = await verifyKiloTokenForPolicy(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: 'kilo-api',

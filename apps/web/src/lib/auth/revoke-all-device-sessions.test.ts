@@ -10,6 +10,7 @@ import {
 import { rotateRefreshToken } from './device-sessions';
 import {
   SECRET_ROTATION_REVOKED_REASON,
+  closeSecretRotationRevokedDeviceSessions,
   countLiveDeviceSessions,
   countSecretRotationRevokedSessions,
   revokeAllLiveDeviceSessions,
@@ -236,6 +237,42 @@ describe('revokeAllLiveDeviceSessions', () => {
       revoked: 5,
       batches: 3,
       unconfirmedRealtimeClosures: { 'session-ingest': 5, 'event-service': 1 },
+    });
+  });
+
+  test('retries realtime closes for already-revoked secret-rotation sessions only', async () => {
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
+    jest.clearAllMocks();
+    mockCloseRealtime.mockReset().mockResolvedValue(emptyUnconfirmedDeviceClosures());
+
+    const result = await closeSecretRotationRevokedDeviceSessions({
+      createdBefore: cutoff,
+      batchSize: 2,
+    });
+
+    expect(result).toEqual({
+      scanned: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 0, 'event-service': 0 },
+    });
+    const closedSessionIds = mockCloseRealtime.mock.calls
+      .map(([arg]) => arg.deviceSessionId)
+      .sort();
+    // The logout-revoked session and the after-cutoff live session are excluded.
+    expect(closedSessionIds).toEqual([...fixture.liveApp, fixture.liveDeviceAuth].sort());
+    expect(await countLiveDeviceSessions(cutoff)).toEqual({ app: 0, deviceAuth: 0, total: 0 });
+  });
+
+  test('counts unconfirmed closes when retrying already-revoked sessions', async () => {
+    await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
+    mockCloseRealtime.mockReset().mockResolvedValue({ 'session-ingest': 1, 'event-service': 0 });
+
+    await expect(
+      closeSecretRotationRevokedDeviceSessions({ createdBefore: cutoff, batchSize: 2 })
+    ).resolves.toEqual({
+      scanned: 5,
+      batches: 3,
+      unconfirmedRealtimeClosures: { 'session-ingest': 5, 'event-service': 0 },
     });
   });
 

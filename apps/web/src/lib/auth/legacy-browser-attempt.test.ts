@@ -8,6 +8,7 @@ import {
   LEGACY_BROWSER_CONFIRM_PATH,
   LEGACY_OAUTH_PKCE_COOKIE,
   legacyBrowserAttempt,
+  legacyBrowserFactsSchema,
   legacyOAuthAttemptOptions,
   parkLegacyBrowserVerification,
   pendingLegacyBrowserProof,
@@ -471,6 +472,49 @@ test.each([
     expect([...stored.values()][0]?.facts).toMatchObject({ scopedReauth: true, returnPath });
   }
 );
+
+test('a parked WorkOS proof carries only the merge-base account keys', async () => {
+  const state = 'workos-parked-keys-state';
+  const started = await start('workos', state, '/users/after-sign-in');
+  const cookieHeader = [
+    'binding-marker=fixture',
+    ...started.headers.getSetCookie().map(value => value.split(';')[0]),
+  ].join('; ');
+  const facts = verifiedFacts('workos');
+  const params = new URLSearchParams({ state, code: 'synthetic-code' });
+  const response = await withLegacyBrowserAttempt(
+    request(`callback/workos?${params}`, { cookie: cookieHeader }),
+    ['callback', 'workos'],
+    async () => {
+      const location = await parkLegacyBrowserVerification(
+        {
+          ...facts,
+          account: {
+            ...facts.account,
+            organization_id: 'workos-org',
+            connection_id: 'conn-123',
+          },
+        },
+        null,
+        null
+      );
+      return new Response(null, { status: 302, headers: location === null ? {} : { location } });
+    }
+  );
+  expect(response.headers.get('location')).toMatch(/^\/users\/sign_in\/finish\?attempt=/);
+  const parked = [...stored.values()].find(row => row.kind === 'legacy_sign_in');
+  const parkedAccount = legacyBrowserFactsSchema.parse(parked?.facts).account;
+  expect(parkedAccount).toEqual({
+    provider: 'workos',
+    provider_account_id: 'provider-subject-fixture',
+    google_user_email: 'fixture@example.test',
+    google_user_name: 'Fixture',
+    google_user_image_url: '',
+    hosted_domain: null,
+  });
+  expect(parkedAccount).not.toHaveProperty('organization_id');
+  expect(parkedAccount).not.toHaveProperty('connection_id');
+});
 
 test('switch-off accepts only an ended generation and its own Apple attempt', async () => {
   const handle = jest.fn(async () => Response.redirect(authorization));

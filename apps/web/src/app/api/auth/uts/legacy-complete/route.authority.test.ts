@@ -34,6 +34,7 @@ import {
   recordAcceptedUtsAccountImport,
 } from '@/lib/auth/uts-account-import';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import { processSSOUserLogin } from '@/lib/user/sso';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
   readBrowserAuthority,
@@ -412,6 +413,50 @@ test.each([false, true])(
       ...chatGptProof.facts.account,
       email_verified: true,
     });
+  }
+);
+
+test.each([
+  ['absent', undefined, { allowPreverifiedParkedProof: true }],
+  ['present', { organization_id: 'workos-org', connection_id: 'conn-123' }, undefined],
+] as const)(
+  'WorkOS completion passes %s ids through the strict-or-preverified settlement',
+  async (_label, ids, expectedOption) => {
+    const workosProof = {
+      ...proof,
+      facts: {
+        ...proof.facts,
+        account: {
+          ...proof.facts.account,
+          provider: 'workos',
+          provider_account_id: 'workos-fixture',
+          google_user_email: 'fixture@example.test',
+          ...ids,
+        },
+      },
+    };
+    jest.mocked(readBrowserContinuation).mockResolvedValue(workosProof);
+    jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+    jest.mocked(processSSOUserLogin).mockResolvedValue(true);
+    jest.mocked(resolveSsoAuthorityForDomain).mockResolvedValue({
+      status: 'required',
+      domain: 'gmail.com',
+      sourceOrganizationId: authority.generation,
+      workosOrganizationId: null,
+    });
+
+    const response = await complete();
+
+    expect(response.status).toBe(200);
+    expect(processSSOUserLogin).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'workos', provider_account_id: 'workos-fixture' }),
+      expect.anything(),
+      null,
+      {},
+      undefined,
+      expectedOption
+    );
+    expect(createOrUpdateUser).not.toHaveBeenCalled();
   }
 );
 

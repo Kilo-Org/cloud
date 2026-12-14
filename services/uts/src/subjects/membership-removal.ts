@@ -12,6 +12,7 @@ import {
   revocations,
   runtimeDelegations,
   sandboxGrants,
+  sessionIngestRuntimeParents,
   subjectOperations,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
@@ -116,6 +117,7 @@ export async function syncMembershipRemoval(
     revokedWorkflowGrants: 0,
     endedSandboxGrants: 0,
     endedRuntimeDelegations: 0,
+    endedSessionIngestRuntimeParents: 0,
     flaggedKeys: 0,
     revokedConsents: 0,
     revokedCiTrustPolicies: 0,
@@ -268,6 +270,24 @@ export async function syncMembershipRemoval(
         ON CONFLICT (kind, subject_id) DO NOTHING
       `);
     counts.endedRuntimeDelegations = leases.length;
+
+    // Session-ingest runtime parents bound to this organization end with the membership,
+    // under this exclusive subject lock: a mint that prefetched live membership and queued
+    // on the shared subject lock re-reads `ended_at` under the lock after the removal
+    // commits and must be refused, never issued a token for the removed member.
+    const runtimeParents = sessionIngestRuntimeParents;
+    const endedParents = await tx
+      .update(runtimeParents)
+      .set({ endedAt: sql`now()` })
+      .where(
+        and(
+          eq(runtimeParents.accountId, subject),
+          eq(runtimeParents.orgId, orgId),
+          isNull(runtimeParents.endedAt)
+        )
+      )
+      .returning({ id: runtimeParents.id });
+    counts.endedSessionIngestRuntimeParents = endedParents.length;
 
     // Worktree runtime grants retire through their tombstone table (its trigger publishes
     // the feed entry), and sidebar grants end in place; both die with the membership.

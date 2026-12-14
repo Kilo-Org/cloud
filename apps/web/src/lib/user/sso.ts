@@ -17,20 +17,41 @@ import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizat
 import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 
-async function processSSOInternal(
-  args: CreateOrUpdateUserArgs,
-  requestHeaders?: Headers,
-  affiliateTrackingId?: string | null,
-  trackingContext?: CreateOrUpdateUserTrackingContext,
-  invitationToken?: string
-): Promise<string | true> {
-  if (args.provider !== 'workos') {
-    throw new Error('Only SSO logins supported');
-  }
+/**
+ * Proves a WorkOS profile belongs to the organization its email domain maps
+ * to: the profile's WorkOS organization must be that domain's WorkOS
+ * organization, and its connection must belong to that organization live.
+ * Another tenant's IdP can assert the same mailbox, so settlement never
+ * binds to the asserted address alone.
+ *
+ * Returns the local organization id the WorkOS organization links to.
+ *
+ * `allowPreverifiedParkedProof` is the Step-1 expand-and-contract release
+ * valve: a proof parked before the organization and connection ids were
+ * persisted carries neither, but the callback verified them live before
+ * parking. With it, absent ids settle on the domain's active SSO authority
+ * alone; exactly one present id is still refused, and present ids are
+ * always verified strictly. Step 2 persists the ids and removes this path.
+ */
+export async function verifyWorkOsSignInAuthority(
+  args: Pick<CreateOrUpdateUserArgs, 'google_user_email' | 'organization_id' | 'connection_id'>,
+  options: { allowPreverifiedParkedProof?: boolean } = {}
+): Promise<{ organizationId: string; workOSOrganizationId: string | null }> {
   const userDomain = args.google_user_email.split('@').pop();
   if (!userDomain) {
     throw new Error('Invalid email address ' + args.google_user_email);
   }
+
+  if (options.allowPreverifiedParkedProof && !args.organization_id && !args.connection_id) {
+    const authority = await resolveSsoAuthorityForDomain(userDomain);
+    if (authority.status !== 'required') {
+      throw new Error(
+        `WorkOS organization does not match the active SSO authority for ${userDomain}`
+      );
+    }
+    return { organizationId: authority.sourceOrganizationId, workOSOrganizationId: null };
+  }
+
   const orgs = await (
     await getWorkOsClient()
   ).organizations.listOrganizations({
@@ -58,10 +79,6 @@ async function processSSOInternal(
     );
   }
 
-  // Settlement binds to the sign-in's authenticated WorkOS organization and
-  // connection, never to the asserted mailbox: another tenant's IdP can
-  // assert the same address, so the profile's organization must be the
-  // domain's WorkOS organization and its connection must belong to it live.
   if (!args.organization_id || args.organization_id !== workOSOrg.id) {
     throw new Error('SSO sign-in organization does not match the domain organization');
   }
@@ -75,10 +92,31 @@ async function processSSOInternal(
     throw new Error('SSO sign-in connection does not belong to the domain organization');
   }
 
+  return { organizationId: orgExternalId, workOSOrganizationId: workOSOrg.id };
+}
+
+async function processSSOInternal(
+  args: CreateOrUpdateUserArgs,
+  requestHeaders?: Headers,
+  affiliateTrackingId?: string | null,
+  trackingContext?: CreateOrUpdateUserTrackingContext,
+  invitationToken?: string,
+  options: { allowPreverifiedParkedProof?: boolean } = {}
+): Promise<string | true> {
+  if (args.provider !== 'workos') {
+    throw new Error('Only SSO logins supported');
+  }
+  // Direct sign-ins require the ids by default; only a Step-1 parked proof
+  // that was verified before parking may omit them.
+  const { organizationId: orgExternalId, workOSOrganizationId } = await verifyWorkOsSignInAuthority(
+    args,
+    options
+  );
+
   const kiloOrg = await getOrganizationById(orgExternalId);
   if (!kiloOrg) {
     throw new Error(
-      `No local organization found for WorkOS organization ${workOSOrg.name} (${workOSOrg.id} - ${orgExternalId})`
+      `No local organization found for WorkOS organization ${workOSOrganizationId ?? 'preverified parked proof'} (${orgExternalId})`
     );
   }
 
@@ -160,7 +198,8 @@ export async function processSSOUserLogin(
   requestHeaders?: Headers,
   affiliateTrackingId?: string | null,
   trackingContext?: CreateOrUpdateUserTrackingContext,
-  invitationToken?: string
+  invitationToken?: string,
+  options: { allowPreverifiedParkedProof?: boolean } = {}
 ) {
   try {
     return await processSSOInternal(
@@ -168,7 +207,8 @@ export async function processSSOUserLogin(
       requestHeaders,
       affiliateTrackingId,
       trackingContext,
-      invitationToken
+      invitationToken,
+      options
     );
   } catch {
     // Fixed diagnostics only: the raw error and args carry the user's email,

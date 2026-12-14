@@ -105,6 +105,10 @@ export const legacyBrowserFactsSchema = z.strictObject({
     provider: providerSchema,
     provider_account_id: z.string(),
     display_name: z.string().nullable().optional(),
+    // Step 1 (expand): tolerant reader only. Parked proofs never carry these
+    // ids yet (see parkLegacyBrowserVerification), so an older build's strict
+    // schema still parses every parked proof during rollback. Step 2
+    // persists them once this reader is past the rollback floor.
     organization_id: z.string().nullable().optional(),
     connection_id: z.string().nullable().optional(),
   }),
@@ -186,8 +190,18 @@ export async function parkLegacyBrowserVerification(
   if (original === null) return null;
   const proof = randomBytes(32).toString('base64url');
   const attemptId = crypto.randomUUID();
+  // Step 1: the parked payload carries only the keys the merge-base strict
+  // schema accepts, so rollback to an older build still parses it. The
+  // WorkOS authority was verified live before parking; Step 2 persists
+  // organization_id/connection_id here once the rollback floor has passed.
+  const {
+    organization_id: _organizationId,
+    connection_id: _connectionId,
+    ...parkedAccount
+  } = facts.account;
   const verifiedFacts = {
     ...facts,
+    account: parkedAccount,
     returnPath: attempt.returnPath ?? facts.returnPath,
     ...(attempt.mode === 'reauth' ? { scopedReauth: true as const } : {}),
   } satisfies LegacyBrowserFacts;

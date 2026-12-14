@@ -274,12 +274,18 @@ export async function POST(request: NextRequest): Promise<Response> {
       request.headers
     );
     if (provider === 'workos') {
+      // Present ids are enforced strictly. Absent ids mean a Step-1 parked
+      // proof, whose callback verified the WorkOS authority live before
+      // parking; Step 2 persists the ids and removes this allowance.
       const result = await processSSOUserLogin(
         account,
         request.headers,
         affiliateTrackingId,
         trackingContext,
-        getInvitationTokenFromCallbackPath(location)
+        getInvitationTokenFromCallbackPath(location),
+        account.organization_id || account.connection_id
+          ? undefined
+          : { allowPreverifiedParkedProof: true }
       );
       if (typeof result === 'string')
         return refused(403, 'SSO-REFUSED', legacyBrowserReturnPath(result, setup.appOrigin));

@@ -52,16 +52,15 @@ import { secondsInDay } from 'date-fns/constants';
 import type { AdapterUser } from 'next-auth/adapters';
 import assert from 'node:assert';
 import { createHash, randomBytes } from 'node:crypto';
-import type { User } from '@kilocode/db/schema';
+import { organization_memberships, organizations } from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import { eq } from 'drizzle-orm';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 import { captureException } from '@sentry/nextjs';
-import {
-  getOrganizationById,
-  getUserOrgMemberships,
-} from '@kilocode/web-shared/lib/organizations/organizations';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import type { AccountLinkingSession } from '@/lib/account-linking-session';
 import {
   getAccountLinkingSession,
@@ -115,6 +114,7 @@ import {
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
   markOpenAiChatGptNotEligible,
+  OpenAiChatGptAuthorizationError,
   openAiChatGptPersonalOwner,
   openAiChatGptSharedServicesOwner,
   saveOpenAiChatGptConnection,
@@ -146,7 +146,7 @@ import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { processSSOUserLogin } from '@/lib/user/sso';
+import { processSSOUserLogin, verifyWorkOsSignInAuthority } from '@/lib/user/sso';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { z } from 'zod';
 import {
@@ -155,7 +155,10 @@ import {
 } from '@kilocode/web-shared/lib/user/server';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  effectiveMembershipRole,
+  ensureMemberOrganizationAccess,
+} from '@kilocode/web-shared/routers/organizations/utils';
 import { logScopedOpenAiNextAuth } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 
 const turnstileFailureCode = {
@@ -409,6 +412,12 @@ async function persistOpenAiChatGptConnection(
     // link authorization and live membership recheck established. Provider
     // profile fields never select a shared or organization row.
     const owner: OpenAiChatGptOwner = scopedOwner ?? openAiChatGptPersonalOwner(userId);
+    // Every organization-scoped connect re-authorizes at the credential write
+    // boundary, inside the save transaction: a membership or role revoked
+    // after the callback preflight makes the write roll back unwritten.
+    const organizationId = owner.organizationId;
+    const requiredRoles =
+      owner.scope === 'shared_services' ? (['owner', 'admin'] as const) : undefined;
     const { credentialKeyId } = await saveOpenAiChatGptConnection(
       owner,
       {
@@ -424,7 +433,13 @@ async function persistOpenAiChatGptConnection(
         connected_at: new Date().toISOString(),
         status: 'connected',
       },
-      userId
+      userId,
+      organizationId
+        ? {
+            assertAuthorized: (tx: DrizzleTransaction) =>
+              assertOpenAiOrganizationConnectAuthorized(tx, userId, organizationId, requiredRoles),
+          }
+        : undefined
     );
     // OpenAI refuses some accounts and workspaces outright. The probe finds
     // that now, so the card explains it instead of the first request failing.
@@ -437,6 +452,9 @@ async function persistOpenAiChatGptConnection(
       });
     }
   } catch (error) {
+    // A revocation at the write boundary is a refusal, not a persistence
+    // fault: callers return the connect refusal and write no credential.
+    if (error instanceof OpenAiChatGptAuthorizationError) throw error;
     if (scopedOwner !== undefined) {
       warnInSentry('Scoped ChatGPT connection could not be persisted');
       return;
@@ -448,28 +466,33 @@ async function persistOpenAiChatGptConnection(
 }
 
 /**
- * Whether the person completing a shared-services authorization may still
- * connect the organization's connection. The link start authorized the role,
- * but the consent round-trip can outlive it, so the callback re-reads the
- * current membership: an owner or admin of the organization, or an owner or
- * admin of the parent organization whose access it inherits, may persist the
- * connection. The Kilo platform-admin flag never stands in for that role: the
- * connection is an organization credential. `canManageOrganization` is the
- * rule every other organization management surface uses.
+ * Re-verifies the connector's live effective membership inside the credential
+ * write transaction. Locking the organization and the connector's membership
+ * rows `FOR SHARE` serializes against a concurrent demotion or removal: that
+ * transaction's row update waits for the write to commit, or commits first
+ * and this recheck reads the revoked role. Inherited parent-organization
+ * roles count exactly as the link-start helper reads them; the Kilo
+ * platform-admin flag never stands in for the role, because the connection
+ * is an organization credential.
  */
-async function mayConnectOpenAiChatGptSharedServices(
-  user: Pick<User, 'id'>,
-  organizationId: string
+async function assertOpenAiOrganizationConnectAuthorized(
+  tx: DrizzleTransaction,
+  userId: string,
+  organizationId: string,
+  requiredRoles: readonly OrganizationRole[] | undefined
 ): Promise<boolean> {
-  const memberships = await getUserOrgMemberships(user.id);
-  const organization = await getOrganizationById(organizationId);
-  const roleIn = (id: string | null | undefined) =>
-    memberships.find(membership => membership.orgId === id)?.role;
-
-  return (
-    canManageOrganization(roleIn(organizationId)) ||
-    canManageOrganization(roleIn(organization?.parent_organization_id))
-  );
+  await tx
+    .select({ id: organizations.id })
+    .from(organizations)
+    .where(eq(organizations.id, organizationId))
+    .for('share');
+  await tx
+    .select({ id: organization_memberships.id })
+    .from(organization_memberships)
+    .where(eq(organization_memberships.kilo_user_id, userId))
+    .for('share');
+  const rows = await loadEffectiveMembershipRows(userId, organizationId, tx);
+  return effectiveMembershipRole(rows, requiredRoles) !== null;
 }
 
 /**
@@ -1710,13 +1733,17 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
           if (!scopedOpenAi && account.provider === 'openai' && linkingSession.organizationId) {
             const { organizationId, chatGptScope } = linkingSession;
-            const allowed =
-              chatGptScope === 'shared_services'
-                ? await mayConnectOpenAiChatGptSharedServices(linkingPrincipal, organizationId)
-                : (await getUserOrgMemberships(linkingPrincipal.id)).some(
-                    membership => membership.orgId === organizationId
-                  );
-            if (!allowed) return openAiConnectRefusal(organizationId, 'LINKING-FAILED');
+            // The same effective-membership helper the link start and the
+            // scoped callback use: a direct member passes, and a parent
+            // organization's owner or admin inherits access to the child. A
+            // direct-only membership read refused inherited managers the
+            // link start had admitted.
+            const allowed = await ensureMemberOrganizationAccess(
+              linkingPrincipal,
+              organizationId,
+              chatGptScope === 'shared_services' ? ['owner', 'admin'] : undefined
+            ).catch(() => null);
+            if (allowed === null) return openAiConnectRefusal(organizationId, 'LINKING-FAILED');
           }
         }
         if (account.provider === 'claude' && !isAccountLinking) {
@@ -1741,6 +1768,18 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           (account.provider !== 'openai' || scopedOpenAi) &&
           (browserAttempt !== undefined || utsBrowserSignIn)
         ) {
+          if (account.provider === 'workos') {
+            // Verify the domain WorkOS authority live before any continuation
+            // row is written, so a foreign tenant's IdP is refused here and
+            // never parked. The parked proof then strips the ids (Step 1);
+            // completion settles it as a preverified parked proof.
+            try {
+              await verifyWorkOsSignInAuthority(accountInfo);
+            } catch {
+              refuse('sso_refused');
+              return `${SSO_SIGNIN_PATH}?error=OAUTH_ERROR`;
+            }
+          }
           const attempt = browserAttempt;
           if (attempt === undefined || (!attempt.original && !attempt.savedStart)) {
             refuse('legacy_authority_unavailable');
@@ -2166,14 +2205,28 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
                   : organizationId
                     ? { kiloUserId: result.user.id, organizationId }
                     : openAiChatGptPersonalOwner(result.user.id);
-              await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
+              try {
+                await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
+              } catch (error) {
+                if (error instanceof OpenAiChatGptAuthorizationError && organizationId) {
+                  return openAiConnectRefusal(organizationId, 'LINKING-FAILED');
+                }
+                throw error;
+              }
             } else if (openAiLink?.kind === 'connect' && linkingSession) {
               const { organizationId, chatGptScope } = linkingSession;
               const owner =
                 organizationId && chatGptScope === 'shared_services'
                   ? openAiChatGptSharedServicesOwner(organizationId)
                   : { kiloUserId: result.user.id, organizationId: organizationId ?? null };
-              await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
+              try {
+                await persistOpenAiChatGptConnection(result.user.id, account, profile, owner);
+              } catch (error) {
+                if (error instanceof OpenAiChatGptAuthorizationError && organizationId) {
+                  return redirectUrlForCode('LINKING-FAILED');
+                }
+                throw error;
+              }
             }
           }
           await recordAcceptedUtsAccountImport(

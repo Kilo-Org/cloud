@@ -851,4 +851,124 @@ describe('TokenLedgerDO', () => {
     expect(listed.tokens[0]?.name).toBe('Fresh R2');
     expect(listed.tokens[0]?.allowedBuckets).toEqual(['cloud-agent-runtime']);
   });
+
+  it('returns a valid older history row behind null-summary rows at limit 1 via cursor pagination', async () => {
+    const stub = ledgerStub('test-ledger-history-cursor-limit1');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        tokenId: string,
+        service: string,
+        createdAt: number,
+        allowedResources: string | null
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'cursor-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1,
+          allowedResources
+        );
+      };
+      insert('valid-older', 'db', now - 10_000, null);
+      for (let i = 0; i < 3; i += 1) {
+        insert(`null-${i}`, 'r2', now - i * 1000, '["kilo-audit-archive"]');
+      }
+    });
+    const listed = await stub.list({ subject: 'cursor-user', limit: 1 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens.map(token => token.tokenId)).toEqual(['valid-older']);
+  });
+
+  it('paginates createdAt ties deterministically by tokenId across cursor batches without duplicates or skips', async () => {
+    const stub = ledgerStub('test-ledger-history-cursor-ties');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (tokenId: string, service: string, allowedResources: string | null) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'tie-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          now,
+          now + 30 * 24 * 60 * 60 * 1000,
+          now + 1,
+          allowedResources
+        );
+      };
+      // 150 rows share one createdAt, so the 100-row cursor batches split inside the tie
+      // group and only the tokenId cursor predicate can carry the scan across without
+      // duplicating or skipping a row.
+      for (let i = 0; i < 120; i += 1) {
+        insert(`tie-valid-${String(i).padStart(3, '0')}`, 'db', null);
+      }
+      for (let i = 0; i < 30; i += 1) {
+        insert(`tie-null-${String(i).padStart(3, '0')}`, 'r2', '["kilo-audit-archive"]');
+      }
+    });
+    const listed = await stub.list({ subject: 'tie-user', limit: 200 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    const expected = Array.from(
+      { length: 120 },
+      (_, i) => `tie-valid-${String(119 - i).padStart(3, '0')}`
+    );
+    expect(listed.tokens.map(token => token.tokenId)).toEqual(expected);
+    expect(new Set(listed.tokens.map(token => token.tokenId)).size).toBe(120);
+  });
+
+  it('stops scanning at the history scan budget instead of scanning unbounded null-summary rows', async () => {
+    const stub = ledgerStub('test-ledger-history-scan-budget');
+    const now = Date.now();
+    await runInDurableObject(stub, (_instance, state) => {
+      const insert = (
+        tokenId: string,
+        service: string,
+        createdAt: number,
+        allowedResources: string | null
+      ) => {
+        state.storage.sql.exec(
+          `INSERT INTO read_proxy_token
+             (token_id, token_hash, subject, service, name, last_four, permission_generation,
+              created_at, expires_at, last_used_at, revoked_at, revoked_reason, allowed_resources)
+           VALUES (?, ?, 'budget-user', ?, ?, 'abcd', 1, ?, ?, NULL, ?, NULL, ?)`,
+          tokenId,
+          `hash-${tokenId}`,
+          service,
+          tokenId,
+          createdAt,
+          now + 30 * 24 * 60 * 60 * 1000,
+          createdAt + 1,
+          allowedResources
+        );
+      };
+      // 850 null-summary rows sit ahead of the one valid row: the 800-row scan budget
+      // (MAX_HISTORY_SCAN_ROWS) stops the scan cleanly before reaching it.
+      for (let i = 0; i < 850; i += 1) {
+        insert(
+          `budget-null-${String(i).padStart(3, '0')}`,
+          'r2',
+          now - i * 10,
+          '["kilo-audit-archive"]'
+        );
+      }
+      insert('valid-beyond-budget', 'db', now - 100_000, null);
+    });
+    const listed = await stub.list({ subject: 'budget-user', limit: 1 });
+    expect(listed.status).toBe('listed');
+    if (listed.status !== 'listed') throw new Error('expected listed');
+    expect(listed.tokens).toEqual([]);
+  });
 });

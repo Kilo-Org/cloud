@@ -208,7 +208,7 @@ export const SCRIPTS = {
     description: 'Count (dry-run) or revoke device sessions for a secret rotation.',
     build: (args, mode, context) => {
       const { flags } = scanArgs(args, {
-        booleans: ['--execute', '--yes'],
+        booleans: ['--execute', '--yes', '--retry-realtime-closes', '--require-realtime-close'],
         values: ['--created-before', '--batch-size'],
       });
       const createdBefore = assertIso(required(flags, '--created-before'));
@@ -222,6 +222,8 @@ export const SCRIPTS = {
         ...webScript('src/scripts/d2026-11-25_revoke-device-sessions-for-secret-rotation.ts'),
         `--created-before=${createdBefore}`,
         ...(batchSize === undefined ? [] : [`--batch-size=${assertInteger(batchSize, 1, 10_000)}`]),
+        ...(flags.has('--retry-realtime-closes') ? ['--retry-realtime-closes'] : []),
+        ...(flags.has('--require-realtime-close') ? ['--require-realtime-close'] : []),
         ...(mode === 'apply' ? ['--execute', '--yes'] : []),
       ];
     },
@@ -236,6 +238,10 @@ export const SCRIPTS = {
       const revoked = /^Revoked: (\d+) in (\d+) batches$/m.exec(stdout);
       const remaining = /^Live device sessions remaining before cutoff: (\d+)$/m.exec(stdout);
       const total = /^Sessions with reason secret_rotation: (\d+)$/m.exec(stdout);
+      const unconfirmed =
+        /^Unconfirmed realtime device-session closes: session-ingest (\d+), event-service (\d+)$/m.exec(
+          stdout
+        );
       return {
         mode: mode === 'execute' ? 'apply' : 'dry-run',
         createdBefore,
@@ -246,6 +252,10 @@ export const SCRIPTS = {
         batches: revoked === null ? null : Number(revoked[2]),
         liveSessionsRemaining: remaining === null ? null : Number(remaining[1]),
         totalSecretRotationRevoked: total === null ? null : Number(total[1]),
+        unconfirmedRealtimeClosures:
+          unconfirmed === null
+            ? null
+            : { sessionIngest: Number(unconfirmed[1]), eventService: Number(unconfirmed[2]) },
       };
     },
   },

@@ -105,6 +105,8 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auth_audit_logs,
   openai_chatgpt_connections,
+  organization_memberships,
+  organizations,
   user_auth_provider,
   type User,
 } from '@kilocode/db/schema';
@@ -132,9 +134,6 @@ beforeAll(async () => {
 });
 const signIn: NonNullable<NonNullable<NextAuthOptions['callbacks']>['signIn']> = params =>
   authOptions.callbacks!.signIn!(params);
-
-/** The organization a shared-services linking session targets. */
-const SHARED_SERVICES_ORGANIZATION_ID = '00000000-0000-4000-8000-000000000002';
 
 function setValidTurnstileCookie() {
   cookieStore.set('turnstile_jwt', {
@@ -719,10 +718,11 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
   });
 
   it('sends a refused organization connect back to its BYOK card', async () => {
+    const sharedServicesOrgId = '00000000-0000-4000-8000-000000000002';
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: 'existing-user',
       targetProvider: 'openai',
-      organizationId: SHARED_SERVICES_ORGANIZATION_ID,
+      organizationId: sharedServicesOrgId,
       chatGptScope: 'shared_services',
     } as never);
     await setSessionCookie('other-user');
@@ -742,9 +742,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
 
     // The organization's BYOK card reads `openai_error`, so a refused
     // organization connect returns there, like the shared-services re-check.
-    expect(result).toBe(
-      `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
-    );
+    expect(result).toBe(`/organizations/${sharedServicesOrgId}/byok?openai_error=LINKING-FAILED`);
     expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 
@@ -835,14 +833,16 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
   });
 
   // The link start authorized the connect, but the OpenAI consent round-trip
-  // can outlive that role, so the callback re-reads the current membership
-  // before it stores the organization's shared-services connection.
-  async function openAiSharedServicesSignIn() {
-    const owner = await insertLinkOwner();
+  // can outlive that role, so the callback re-reads the current effective
+  // membership — direct or inherited from the parent — before it stores the
+  // organization's shared-services connection, and re-authorizes again inside
+  // the credential write transaction.
+  async function openAiSharedServicesSignIn(organizationId: string, connector?: User) {
+    const owner = connector ?? (await insertLinkOwner());
     mockGetAccountLinkingSession.mockResolvedValueOnce({
       existingUserId: owner.id,
       targetProvider: 'openai',
-      organizationId: SHARED_SERVICES_ORGANIZATION_ID,
+      organizationId,
       chatGptScope: 'shared_services',
       webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
     } as never);
@@ -854,41 +854,105 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     );
   }
 
+  /** A child organization whose parent is `parentId`, created by someone else. */
+  async function insertChildOrganization(parentId: string) {
+    const creator = await insertLinkOwner();
+    const child = await createTestOrganization('OpenAI BYOK child org', creator.id, 0);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parentId })
+      .where(eq(organizations.id, child.id));
+    return child;
+  }
+
   it('refuses the shared-services connect before linking when the connector role was revoked', async () => {
-    mockGetUserOrgMemberships.mockResolvedValueOnce([
-      { orgId: SHARED_SERVICES_ORGANIZATION_ID, role: 'member' },
-    ]);
-    mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'member',
+    });
 
-    const result = await openAiSharedServicesSignIn();
+    const result = await openAiSharedServicesSignIn(org.id, connector);
 
-    expect(result).toBe(
-      `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
-    );
+    expect(result).toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
     expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
+    const rows = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(rows).toEqual([]);
   });
 
   it('admits the shared-services connect while the connector still manages the organization', async () => {
-    mockGetUserOrgMemberships.mockResolvedValueOnce([
-      { orgId: SHARED_SERVICES_ORGANIZATION_ID, role: 'admin' },
-    ]);
-    mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'admin',
+    });
 
-    await expect(openAiSharedServicesSignIn()).resolves.toBe('/connected-accounts?linked=openai');
+    await expect(openAiSharedServicesSignIn(org.id, connector)).resolves.toBe(
+      '/connected-accounts?linked=openai'
+    );
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(row?.is_shared_services).toBe(true);
+    expect(row?.created_by).toBe(connector.id);
   });
 
   it('admits the shared-services connect for a manager of the parent organization', async () => {
     // The link start grants this through the organization-access helper, which
     // inherits parent-organization management roles, so the callback must not
     // refuse a connect the start admitted.
-    mockGetUserOrgMemberships.mockResolvedValueOnce([
-      { orgId: '00000000-0000-4000-8000-000000000003', role: 'owner' },
-    ]);
-    mockGetOrganizationById.mockResolvedValueOnce({
-      parent_organization_id: '00000000-0000-4000-8000-000000000003',
-    } as never);
+    const connector = await insertLinkOwner();
+    const parent = await createTestOrganization('OpenAI BYOK parent org', connector.id, 0);
+    const child = await insertChildOrganization(parent.id);
 
-    await expect(openAiSharedServicesSignIn()).resolves.toBe('/connected-accounts?linked=openai');
+    await expect(openAiSharedServicesSignIn(child.id, connector)).resolves.toBe(
+      '/connected-accounts?linked=openai'
+    );
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, child.id));
+    expect(row?.is_shared_services).toBe(true);
+    expect(row?.created_by).toBe(connector.id);
+  });
+
+  it('admits a non-scoped per-member connect for a parent-organization manager with no direct child row', async () => {
+    const connector = await insertLinkOwner();
+    const parent = await createTestOrganization('OpenAI BYOK parent org', connector.id, 0);
+    const child = await insertChildOrganization(parent.id);
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: connector.id,
+      targetProvider: 'openai',
+      organizationId: child.id,
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockResolvedValueOnce({
+      success: true,
+      user: connector,
+    } as never);
+    await setOwnerSessionCookie(connector);
+
+    const result = await signIn(
+      openAiLinkCallback('inherited-manager@example.com', 'openai-inherited-manager-sub') as never
+    );
+
+    expect(result).toBe('/connected-accounts?linked=openai');
+    const [row] = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, child.id));
+    expect(row?.kilo_user_id).toBe(connector.id);
+    expect(row?.is_shared_services).toBe(false);
   });
 
   it('refuses the shared-services connect for a platform admin without a managing membership', async () => {
@@ -897,23 +961,13 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
       web_session_pepper: randomUUID(),
       is_admin: true,
     });
-    mockGetAccountLinkingSession.mockResolvedValueOnce({
-      existingUserId: admin.id,
-      targetProvider: 'openai',
-      organizationId: SHARED_SERVICES_ORGANIZATION_ID,
-      chatGptScope: 'shared_services',
-      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
-    } as never);
-    mockLinkAccountToExistingUser.mockResolvedValueOnce({ success: true, user: admin } as never);
-    mockGetUserOrgMemberships.mockResolvedValueOnce([]);
-    mockGetOrganizationById.mockResolvedValueOnce({ parent_organization_id: null } as never);
-    await setOwnerSessionCookie(admin);
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK org', creator.id, 0);
 
-    await expect(
-      signIn(openAiLinkCallback('shared-admin@example.com', 'openai-shared-admin-sub') as never)
-    ).resolves.toBe(
-      `/organizations/${SHARED_SERVICES_ORGANIZATION_ID}/byok?openai_error=LINKING-FAILED`
+    await expect(openAiSharedServicesSignIn(org.id, admin)).resolves.toBe(
+      `/organizations/${org.id}/byok?openai_error=LINKING-FAILED`
     );
+    expect(mockLinkAccountToExistingUser).not.toHaveBeenCalled();
   });
 });
 

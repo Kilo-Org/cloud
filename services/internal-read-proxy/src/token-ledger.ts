@@ -16,7 +16,7 @@ import {
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, lte, or } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../drizzle.token-ledger/migrations';
@@ -37,6 +37,10 @@ const SERVICE_KEY = 'ledger-service';
 const SCHEMA_MIGRATION_COUNT_KEY = 'schema-migration-count';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
 const WATERMARK_PRUNE_BATCH_SIZE = 500;
+const HISTORY_SCAN_BATCH_SIZE = 100;
+// A ledger full of obsolete null-summary rows must not turn one list() into an unbounded
+// history scan: at most this many history rows are scanned per list() call (8 queries).
+const MAX_HISTORY_SCAN_ROWS = INTERNAL_READ_PROXY_MAX_TOKEN_HISTORY * 4;
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
 // saturate the shared 5-connection Hyperdrive origin pool.
 // 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
@@ -358,27 +362,44 @@ export class TokenLedgerDO extends DurableObject<Env> {
       return summary === null ? [] : [summary];
     });
     const tokens = activeSummaries.slice(0, limit);
-    // Page through history in batches until the page fills or a batch comes back short:
-    // a single newest-first batch would let null-summary rows (unknown service, legacy
-    // restricted R2) crowd valid older history out of the page.
-    let offset = 0;
-    while (tokens.length < limit) {
-      const historyRows = this.#db
+    // Page through history by keyset cursor in fixed-size batches until the page fills, a
+    // batch comes back short, or the total scan budget runs out: a single newest-first
+    // batch would let null-summary rows (unknown service, legacy restricted R2) crowd
+    // valid older history out of the page, while OFFSET paging with a caller-sized limit
+    // re-sorts the whole history on every iteration. The cursor orders by
+    // (createdAt, tokenId) descending, so tied timestamps paginate deterministically.
+    let scanned = 0;
+    let cursor: { createdAt: number; tokenId: string } | null = null;
+    while (tokens.length < limit && scanned < MAX_HISTORY_SCAN_ROWS) {
+      const batchSize = Math.min(HISTORY_SCAN_BATCH_SIZE, MAX_HISTORY_SCAN_ROWS - scanned);
+      const historyRows: TokenRow[] = this.#db
         .select()
         .from(t)
-        .where(and(scoped, or(isNotNull(t.revokedAt), lte(t.expiresAt, now))))
-        .orderBy(desc(t.createdAt))
-        .limit(limit)
-        .offset(offset)
+        .where(
+          and(
+            scoped,
+            or(isNotNull(t.revokedAt), lte(t.expiresAt, now)),
+            cursor === null
+              ? undefined
+              : or(
+                  lt(t.createdAt, cursor.createdAt),
+                  and(eq(t.createdAt, cursor.createdAt), lt(t.tokenId, cursor.tokenId))
+                )
+          )
+        )
+        .orderBy(desc(t.createdAt), desc(t.tokenId))
+        .limit(batchSize)
         .all();
       if (historyRows.length === 0) break;
+      scanned += historyRows.length;
       for (const row of historyRows) {
         if (tokens.length >= limit) break;
         const summary = toSummary(row);
         if (summary !== null) tokens.push(summary);
       }
-      if (historyRows.length < limit) break;
-      offset += historyRows.length;
+      const last = historyRows[historyRows.length - 1];
+      cursor = { createdAt: last.createdAt, tokenId: last.tokenId };
+      if (historyRows.length < batchSize) break;
     }
     return { status: 'listed', tokens };
   }

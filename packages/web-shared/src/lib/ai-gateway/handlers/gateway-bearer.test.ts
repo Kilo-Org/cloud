@@ -36,7 +36,7 @@ jest.mock('@kilocode/worker-utils/organization-membership', () => ({
 }));
 
 jest.mock('@kilocode/worker-utils/organization-sso', () => ({
-  readInteractiveOrganizationAccess: jest.fn(),
+  readOrganizationCredentialAccess: jest.fn(),
   findEffectiveOrganizationSsoStatus: jest.fn(),
 }));
 
@@ -53,7 +53,7 @@ import { after, NextResponse } from 'next/server';
 import { setImmediate } from 'node:timers/promises';
 import {
   findEffectiveOrganizationSsoStatus,
-  readInteractiveOrganizationAccess,
+  readOrganizationCredentialAccess,
 } from '@kilocode/worker-utils/organization-sso';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -85,7 +85,7 @@ import {
 const ORG = '11111111-1111-4111-8111-111111111111';
 const SUBJECT = 'gateway-sso-user';
 
-const access = jest.mocked(readInteractiveOrganizationAccess);
+const access = jest.mocked(readOrganizationCredentialAccess);
 
 function organizationHeaders(organizationId = ORG): Headers {
   return new Headers({ [ORGANIZATION_ID_HEADER]: organizationId });
@@ -128,8 +128,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: undefined,
-      tokenOrganizationId: ORG,
+      proof: { kind: 'none' },
     });
   });
 
@@ -156,8 +155,7 @@ describe('gateway interactive organization SSO', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      tokenOrganizationId: ORG,
+      proof: { kind: 'interactive_sso', organizationId: ORG },
     });
   });
 
@@ -412,8 +410,7 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      tokenOrganizationId: ORG,
+      proof: { kind: 'interactive_sso', organizationId: ORG },
     });
   });
 
@@ -421,7 +418,7 @@ describe('gateway payer pinning', () => {
     // A first-party client's own SSO sign-in proves the method the policy asks for: the token
     // binds no organization, so the organization it names decides from its live policy.
     access.mockImplementation(async (_db, params) =>
-      params.amr?.includes('sso') === true ? 'admitted' : 'sso_required'
+      params.proof.kind === 'interactive_sso' ? 'admitted' : 'sso_required'
     );
 
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
@@ -435,13 +432,15 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
+      proof: { kind: 'interactive_sso', organizationId: null },
     });
   });
 
   test('carries the token WorkOS provenance into the policy decision', async () => {
     access.mockImplementation(async (_db, params) =>
-      params.ssoOrganizationId === 'org_target' ? 'admitted' : 'sso_required'
+      params.proof.kind === 'interactive_sso' && params.proof.workosOrganizationId === 'org_target'
+        ? 'admitted'
+        : 'sso_required'
     );
 
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
@@ -454,14 +453,19 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      ssoOrganizationId: 'org_target',
+      proof: {
+        kind: 'interactive_sso',
+        organizationId: null,
+        workosOrganizationId: 'org_target',
+      },
     });
   });
 
   test('refuses a token whose provenance names another WorkOS organization', async () => {
     access.mockImplementation(async (_db, params) =>
-      params.ssoOrganizationId === 'org_target' ? 'admitted' : 'sso_required'
+      params.proof.kind === 'interactive_sso' && params.proof.workosOrganizationId === 'org_target'
+        ? 'admitted'
+        : 'sso_required'
     );
 
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
@@ -475,18 +479,32 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: ['sso'],
-      ssoOrganizationId: 'org_other',
+      proof: {
+        kind: 'interactive_sso',
+        organizationId: null,
+        workosOrganizationId: 'org_other',
+      },
     });
   });
 
-  test('admits a personal PAT to an organization without an SSO policy', async () => {
-    access.mockResolvedValue('admitted');
+  test('admits an organization-bound PAT with matching WorkOS SSO provenance', async () => {
+    access.mockImplementation(async (_db, params) =>
+      params.proof.kind === 'pat_sso' &&
+      params.proof.organizationId === ORG &&
+      params.proof.workosOrganizationId === 'org_target'
+        ? 'admitted'
+        : 'sso_required'
+    );
 
-    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+    const auth = await getGatewayUserFromAuth(new Headers(), {
       kind: 'uts',
       subject: SUBJECT,
-      interactiveSso: { amr: undefined },
+      boundOrganizationId: ORG,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: 'org_target',
+      },
     });
 
     expect(auth.user?.id).toBe(SUBJECT);
@@ -494,16 +512,25 @@ describe('gateway payer pinning', () => {
     expect(access).toHaveBeenCalledWith(expect.anything(), {
       kiloUserId: SUBJECT,
       organizationId: ORG,
-      amr: undefined,
+      proof: {
+        kind: 'pat_sso',
+        organizationId: ORG,
+        workosOrganizationId: 'org_target',
+      },
     });
   });
 
-  test('refuses a personal PAT for an SSO-required organization', async () => {
+  test('refuses an organization-bound PAT without SSO provenance for an SSO-required organization', async () => {
     access.mockResolvedValue('sso_required');
     const auth = await getGatewayUserFromAuth(organizationHeaders(), {
       kind: 'uts',
       subject: SUBJECT,
-      interactiveSso: { amr: undefined },
+      boundOrganizationId: ORG,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: ORG,
+        ssoOrganizationId: null,
+      },
     });
 
     expect(auth.user).toBeNull();
@@ -512,6 +539,32 @@ describe('gateway payer pinning', () => {
       success: false,
       error: 'access_denied',
     });
+    expect(access).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: SUBJECT,
+      organizationId: ORG,
+      proof: { kind: 'none' },
+    });
+  });
+
+  test('refuses a personal PAT when an organization header is sent', async () => {
+    const auth = await getGatewayUserFromAuth(organizationHeaders(), {
+      kind: 'uts',
+      subject: SUBJECT,
+      boundOrganizationId: null,
+      interactiveSso: {
+        kind: 'pat',
+        tokenOrganizationId: null,
+        ssoOrganizationId: null,
+      },
+    });
+
+    expect(auth.user).toBeNull();
+    expect(auth.authFailedResponse?.status).toBe(403);
+    await expect(auth.authFailedResponse?.json()).resolves.toEqual({
+      success: false,
+      error: 'org_mismatch',
+    });
+    expect(access).not.toHaveBeenCalled();
   });
 
   test('treats a blank organization header as naming no organization', async () => {

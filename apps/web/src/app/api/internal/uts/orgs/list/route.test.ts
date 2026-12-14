@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { inArray } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_invitations,
+  organization_membership_removals,
   organization_memberships,
   organization_sso_domains,
   organizations,
@@ -35,10 +37,11 @@ const development = {
   issuer: 'http://localhost:3000',
   origin: 'http://localhost:3000',
 } as const;
-const call = (body: object) =>
+const call = (body: object, extraHeaders?: Record<string, string>) =>
   POST(
     new Request('http://localhost:3000/api/internal/uts/orgs/list', {
       method: 'POST',
+      headers: extraHeaders,
       body: JSON.stringify(body),
     })
   );
@@ -73,6 +76,12 @@ afterEach(async () => {
     userIds.length = 0;
   }
   if (organizationIds.length > 0) {
+    await db
+      .delete(organization_invitations)
+      .where(inArray(organization_invitations.organization_id, organizationIds));
+    await db
+      .delete(organization_membership_removals)
+      .where(inArray(organization_membership_removals.organization_id, organizationIds));
     // A child's `parent_organization_id` is a RESTRICT reference, so break the links first.
     await db
       .update(organizations)
@@ -497,3 +506,95 @@ describe('the route itself', () => {
     }
   });
 });
+
+describe('pending WorkOS restoration invitation header on sign-in checks', () => {
+  it('sets x-uts-pending-workos-invite only for signin purpose when a newer live WorkOS invite exists', async () => {
+    const domain = `restore-${randomUUID().slice(0, 8)}.example.test`;
+    const userId = `user-${randomUUID()}`;
+    const email = `member@${domain}`;
+    userIds.push(userId);
+    await db.insert(kilocode_users).values(
+      defineTestUserInsert({
+        id: userId,
+        google_user_email: email,
+      })
+    );
+    const organizationId = await seedOrganization({ name: 'Restore SSO', domains: [domain] });
+    await db.insert(organization_membership_removals).values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      previous_role: 'member',
+      removed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await db.insert(organization_invitations).values({
+      organization_id: organizationId,
+      email,
+      role: 'member',
+      token: `tok-${randomUUID()}`,
+      created_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'workos',
+      sso_source_organization_id: organizationId,
+    });
+
+    // Without the signin purpose header, no restoration header is emitted and organizations stays empty.
+    const picker = await call({ appUserId: userId, appOrganizationId: organizationId });
+    expect(picker.status).toBe(200);
+    expect(picker.headers.get('x-uts-pending-workos-invite')).toBeNull();
+    expect(UtsOrgsListResponseSchema.parse(await picker.json())).toEqual({
+      outcome: 'ok',
+      organizations: [],
+    });
+
+    // With x-uts-orgs-purpose: signin, the strict JSON stays unchanged and the header attests the invite.
+    const signin = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      { 'x-uts-orgs-purpose': 'signin' }
+    );
+    expect(signin.status).toBe(200);
+    expect(signin.headers.get('x-uts-pending-workos-invite')).toBe('1');
+    expect(UtsOrgsListResponseSchema.parse(await signin.json())).toEqual({
+      outcome: 'ok',
+      organizations: [],
+    });
+  });
+
+  it('omits x-uts-pending-workos-invite when the invitation predates the removal tombstone', async () => {
+    const domain = `stale-${randomUUID().slice(0, 8)}.example.test`;
+    const userId = `user-${randomUUID()}`;
+    const email = `member@${domain}`;
+    userIds.push(userId);
+    await db.insert(kilocode_users).values(
+      defineTestUserInsert({
+        id: userId,
+        google_user_email: email,
+      })
+    );
+    const organizationId = await seedOrganization({ name: 'Stale SSO', domains: [domain] });
+    await db.insert(organization_membership_removals).values({
+      organization_id: organizationId,
+      kilo_user_id: userId,
+      previous_role: 'member',
+      removed_at: new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await db.insert(organization_invitations).values({
+      organization_id: organizationId,
+      email,
+      role: 'member',
+      token: `tok-${randomUUID()}`,
+      created_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'workos',
+      sso_source_organization_id: organizationId,
+    });
+
+    const signin = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      { 'x-uts-orgs-purpose': 'signin' }
+    );
+    expect(signin.status).toBe(200);
+    expect(signin.headers.get('x-uts-pending-workos-invite')).toBeNull();
+    expect(await signin.json()).toEqual({ outcome: 'ok', organizations: [] });
+  });
+});
+

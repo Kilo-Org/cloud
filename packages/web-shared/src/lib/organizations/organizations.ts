@@ -471,6 +471,74 @@ export async function addUserToOrganization(
   );
 }
 
+export async function clearOrganizationMembershipRemoval(
+  tx: DrizzleTransaction,
+  organizationId: Organization['id'],
+  userId: User['id']
+): Promise<void> {
+  await tx
+    .delete(organization_membership_removals)
+    .where(
+      and(
+        eq(organization_membership_removals.organization_id, organizationId),
+        eq(organization_membership_removals.kilo_user_id, userId)
+      )
+    );
+}
+
+/**
+ * Whether `user` holds a live, unexpired, unaccepted WorkOS-required invitation to `organizationId`
+ * that is strictly newer than any removal tombstone for that organization. Allows WorkOS sign-in to
+ * complete so the browser can reach `/users/accept-invite/[token]` and accept the restoration
+ * invitation, without granting membership or clearing the tombstone early.
+ */
+export async function hasPendingWorkosRestorationInvite(
+  executor: DrizzleConnection,
+  organizationId: Organization['id'],
+  user: { id: User['id']; email: string; normalizedEmail: string | null }
+): Promise<boolean> {
+  const ssoPolicy = await resolveEffectiveOrganizationSsoPolicy(organizationId, executor);
+  if (ssoPolicy.status !== 'required' || ssoPolicy.sourceOrganizationId !== organizationId) {
+    return false;
+  }
+  const userDomain = getLowerDomainFromEmail(user.email);
+  if (userDomain === null || !ssoPolicy.domains.includes(userDomain)) {
+    return false;
+  }
+
+  const [removal] = await executor
+    .select({ removedAt: organization_membership_removals.removed_at })
+    .from(organization_membership_removals)
+    .where(
+      and(
+        eq(organization_membership_removals.organization_id, organizationId),
+        eq(organization_membership_removals.kilo_user_id, user.id)
+      )
+    )
+    .limit(1);
+
+  const candidates = await executor
+    .select({ email: organization_invitations.email })
+    .from(organization_invitations)
+    .where(
+      and(
+        eq(organization_invitations.organization_id, organizationId),
+        eq(organization_invitations.authentication_requirement, 'workos'),
+        eq(organization_invitations.sso_source_organization_id, organizationId),
+        isNull(organization_invitations.accepted_at),
+        gt(organization_invitations.expires_at, sql`NOW()`),
+        ...(removal ? [gt(organization_invitations.created_at, removal.removedAt)] : [])
+      )
+    );
+
+  return candidates.some(candidate =>
+    invitationAddressesAccount(candidate.email, {
+      email: user.email,
+      normalizedEmail: user.normalizedEmail,
+    })
+  );
+}
+
 export async function lockOrganizationMembershipMutation(
   tx: DrizzleTransaction,
   organizationId: Organization['id'],
@@ -1486,14 +1554,8 @@ export async function acceptOrganizationInvite(
 
       // Clear any previous removal record so the user isn't treated as "removed"
       // by subsequent webhook events (Subscription Lifecycle 2)
-      await tx
-        .delete(organization_membership_removals)
-        .where(
-          and(
-            eq(organization_membership_removals.organization_id, invitation.organization_id),
-            eq(organization_membership_removals.kilo_user_id, userId)
-          )
-        );
+      await clearOrganizationMembershipRemoval(tx, invitation.organization_id, userId);
+
 
       const [updatedInvitation] = await tx
         .update(organization_invitations)

@@ -1502,6 +1502,85 @@ describe('WorkOS SSO', () => {
     expect(await sessionSso(removed.sessionToken)).toBeUndefined();
   });
 
+  it('admits a removed imported WorkOS account only when Web attests a pending restoration invite', async () => {
+    const organization = randomUUID();
+    const workosOrganization = `org_${randomUUID()}`;
+    const importedConnection = `conn_${randomBytes(6).toString('hex')}`;
+    const importedDomain = `${randomBytes(4).toString('hex')}.example.org`;
+    const email = `restore-${randomUUID()}@${importedDomain}`;
+    authorityFixture.connection(organization, {
+      workosConnectionId: importedConnection,
+      workosOrganizationId: workosOrganization,
+    });
+    authorityFixture.domain(organization, importedDomain);
+    authorityFixture.policy(organization, 'required');
+    const accountId = `oauth/imported-restore-${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.accounts (id, primary_email, imported_at) VALUES ($1, $2, now())`,
+      [accountId, email]
+    );
+    const subject = randomUUID();
+    await seedMethod(accountId, 'workos', subject, undefined, importedConnection);
+
+    let admission: 'member' | 'pending_workos_invite' | 'not_member' | 'unavailable' = 'not_member';
+    const restoreStore = identityStoreProviderSignIn(new IdentityStore(app), authorityFixture.sso, {
+      freshSso: authorityFixture.sso,
+      orgs: authorityFixture.orgs,
+      signInOrgAdmission: async () => admission,
+    });
+    const runAttempt = async () => {
+      const state = token();
+      const binder = token();
+      const started = await restoreStore.startFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(state),
+        binderHash: sha256(binder),
+        pkceVerifier: 'verifier',
+        returnTo: '/authorize?client_id=kilo-web',
+        intent: { kind: 'sign_in' },
+        ssoDomain: importedDomain,
+        ssoConnectionId: null,
+        confirmedConnection: null,
+        network,
+      });
+      expect(started.outcome).toBe('started');
+      const sessionToken = token();
+      const result = await restoreStore.completeFlow({
+        environment,
+        provider: 'workos',
+        stateHash: sha256(state),
+        binderHash: sha256(binder),
+        identity: {
+          subject,
+          email,
+          emailProven: true,
+          workosConnectionId: importedConnection,
+          workosOrganizationId: workosOrganization,
+        },
+        sessionTokenHash: sha256(sessionToken),
+        network,
+      });
+      return { result, sessionToken };
+    };
+
+    const refused = await runAttempt();
+    expect(refused.result.outcome).toBe('sso_required');
+    expect(await sessionSso(refused.sessionToken)).toBeUndefined();
+
+    admission = 'pending_workos_invite';
+    const admitted = await runAttempt();
+    expect(admitted.result).toMatchObject({ outcome: 'signed_in', signedIn: { accountId } });
+    const audit = await owner.query<{ payload: { attributes?: { restorationInvite?: boolean } } }>(
+      `SELECT payload FROM uts.audit_events
+       WHERE type = 'ai.kilo.uts.session.created' AND actor_id = $1
+       ORDER BY seq DESC LIMIT 1`,
+      [accountId]
+    );
+    expect(audit.rows[0]?.payload.attributes?.restorationInvite).toBe(true);
+  });
+
+
   it('reads the live authority between a card and its POST, never the memoized answer', async () => {
     resetSsoAuthorityCache();
     const organization = randomUUID();

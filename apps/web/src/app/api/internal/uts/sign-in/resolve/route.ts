@@ -49,6 +49,7 @@ import {
 } from '@kilocode/web-shared/lib/email-address';
 import {
   addSsoUserToOrganization,
+  hasPendingWorkosRestorationInvite,
   lockOrganizationMembershipMutation,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { lockOrganizationGroupPolicy } from '@kilocode/web-shared/lib/organizations/group-policies/organization-group-policies.server';
@@ -665,8 +666,24 @@ async function reconcileWorkosSignIn(
       if (lockFence?.has_correction)
         return { outcome: 'refused', reason: 'mailbox_proof_correction' } as const;
       if (lockFence?.has_handoff) return retry;
-      if (lockFence?.has_removal)
-        return { outcome: 'refused', reason: 'organization_removed' } as const;
+      // An active membership supersedes any leftover removal tombstone. A removed non-member is
+      // refused unless an explicitly authorized, newer WorkOS restoration invitation is waiting;
+      // that invitation restores membership only upon acceptance, never during sign-in.
+      let pendingRestorationInvite = false;
+      if (!memberBefore && lockFence?.has_removal) {
+        pendingRestorationInvite = await hasPendingWorkosRestorationInvite(
+          tx,
+          input.appOrganizationId,
+          {
+            id: locked.id,
+            email: locked.google_user_email,
+            normalizedEmail: locked.normalized_email,
+          }
+        );
+        if (!pendingRestorationInvite) {
+          return { outcome: 'refused', reason: 'organization_removed' } as const;
+        }
+      }
 
       // Every write below commits together or not at all. An already-linked account refreshes its
       // proof instead of replacing its methods again, which would end the other callback's session.
@@ -713,21 +730,24 @@ async function reconcileWorkosSignIn(
             .where(eq(users.id, locked.id));
         }
       }
-      await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
-        isNewUser: false,
-        tx,
-      });
-      if (!memberBefore) {
-        const membership = await tx.query.organization_memberships.findFirst({
-          where: and(
-            eq(organization_memberships.organization_id, input.appOrganizationId),
-            eq(organization_memberships.kilo_user_id, locked.id)
-          ),
-          columns: { role: true },
+      if (!pendingRestorationInvite) {
+        await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
+          isNewUser: false,
+          tx,
         });
-        if (!membership) throw new WorkosMembershipMissingError();
+        if (!memberBefore) {
+          const membership = await tx.query.organization_memberships.findFirst({
+            where: and(
+              eq(organization_memberships.organization_id, input.appOrganizationId),
+              eq(organization_memberships.kilo_user_id, locked.id)
+            ),
+            columns: { role: true },
+          });
+          if (!membership) throw new WorkosMembershipMissingError();
+        }
       }
       return { outcome: 'settled', id: locked.id, linked } as const;
+
     });
     if (settled.outcome === 'refused') return settled;
     if (settled.outcome === 'retry') return retry;

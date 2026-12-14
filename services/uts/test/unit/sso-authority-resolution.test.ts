@@ -1,5 +1,6 @@
 import type { UtsOrgsListItem, UtsSsoResolveResponse } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { stsSignInOrgAdmission } from '../../src/sso-authority/sts';
 import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
@@ -190,5 +191,56 @@ describe('selected-organization proof predicates', () => {
     expect(cliOrgAuthorityIsCurrent(two, proof)).toBe(false);
     const noDomain = { ...answer, sso: { ...answer.sso, verifiedDomains: [] } };
     expect(cliOrgAuthorityIsCurrent(noDomain, proof)).toBe(false);
+  });
+});
+
+describe('stsSignInOrgAdmission', () => {
+  const config = { environment: 'production' } as Parameters<typeof stsSignInOrgAdmission>[1];
+  const ctx = { waitUntil: () => undefined };
+  const stsBinding = {
+    mintTokens: vi.fn(async () => ({
+      ok: true as const,
+      tokens: [
+        {
+          audience: 'web',
+          scope: 'web:uts-orgs.list',
+          token: 'sts-test-token',
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        },
+      ],
+    })),
+  };
+
+  it('sends x-uts-orgs-purpose: signin and maps membership, pending invite header, and absence', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    try {
+      const admission = stsSignInOrgAdmission(
+        stsBinding as unknown as Parameters<typeof stsSignInOrgAdmission>[0],
+        config,
+        ctx
+      );
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json(
+          { outcome: 'ok', organizations: [] },
+          { headers: { 'x-uts-pending-workos-invite': '1' } }
+        )
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe(
+        'pending_workos_invite'
+      );
+      const firstInit = fetchSpy.mock.calls[0]?.[1];
+      expect(new Headers(firstInit?.headers).get('x-uts-orgs-purpose')).toBe('signin');
+
+      fetchSpy.mockResolvedValueOnce(Response.json({ outcome: 'ok', organizations: [] }));
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('not_member');
+
+      fetchSpy.mockResolvedValueOnce(
+        Response.json({ outcome: 'ok', organizations: [listed('required')] })
+      );
+      expect(await admission({ appUserId: 'user-1', appOrganizationId: ORG })).toBe('member');
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

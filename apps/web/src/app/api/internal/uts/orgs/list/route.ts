@@ -11,6 +11,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { loadEffectiveMembershipNames } from '@kilocode/web-shared/lib/organizations/effective-membership';
+import { hasPendingWorkosRestorationInvite } from '@kilocode/web-shared/lib/organizations/organizations';
 import { resolveEffectiveOrganizationSsoPolicies } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
@@ -22,6 +23,8 @@ import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
  */
 
 const headers = { 'Cache-Control': 'no-store' };
+const ORGS_PURPOSE_HEADER = 'x-uts-orgs-purpose';
+const PENDING_WORKOS_INVITE_HEADER = 'x-uts-pending-workos-invite';
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
 
 type Membership = Omit<UtsOrgsListItem, 'ssoEnforcement'>;
@@ -34,17 +37,38 @@ function byNameAndId(a: Membership, b: Membership): number {
 
 async function listOrganizations(
   appUserId: string,
-  appOrganizationId?: string
-): Promise<UtsOrgsListResponse> {
+  appOrganizationId?: string,
+  checkPendingWorkosInvite = false
+): Promise<{ body: UtsOrgsListResponse; pendingWorkosInvite: boolean }> {
   const user = await db.query.kilocode_users.findFirst({
     where: eq(users.id, appUserId),
-    columns: { blocked_at: true, blocked_reason: true },
+    columns: {
+      blocked_at: true,
+      blocked_reason: true,
+      is_bot: true,
+      google_user_email: true,
+      normalized_email: true,
+    },
   });
-  if (!user || isBlockedAccount(user)) return { outcome: 'not_found' };
+  if (!user || isBlockedAccount(user)) {
+    return { body: { outcome: 'not_found' }, pendingWorkosInvite: false };
+  }
+  const normalizedOrgId = appOrganizationId?.toLowerCase();
   // A named organization is looked up by key, independent of the picker limit. The same read
   // handles direct and inherited memberships; if both apply, keep the higher-priority role.
-  const rows = await loadEffectiveMembershipNames(appUserId, appOrganizationId?.toLowerCase());
-  if (rows.length === 0) return { outcome: 'ok', organizations: [] };
+  const rows = await loadEffectiveMembershipNames(appUserId, normalizedOrgId);
+  if (rows.length === 0) {
+    const pendingWorkosInvite =
+      checkPendingWorkosInvite &&
+      normalizedOrgId !== undefined &&
+      !user.is_bot &&
+      (await hasPendingWorkosRestorationInvite(db, normalizedOrgId, {
+        id: appUserId,
+        email: user.google_user_email,
+        normalizedEmail: user.normalized_email,
+      }));
+    return { body: { outcome: 'ok', organizations: [] }, pendingWorkosInvite };
+  }
   const memberships = new Map<string, Membership>();
   for (const row of rows) {
     const current = memberships.get(row.organizationId);
@@ -74,11 +98,14 @@ async function listOrganizations(
   // sign-in than the organization demands. UTS asks WorkOS through `sso/resolve` only about
   // the organization the person picks.
   return {
-    outcome: 'ok',
-    organizations: list.map(membership => ({
-      ...membership,
-      ssoEnforcement: policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
-    })),
+    body: {
+      outcome: 'ok',
+      organizations: list.map(membership => ({
+        ...membership,
+        ssoEnforcement: policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
+      })),
+    },
+    pendingWorkosInvite: false,
   };
 }
 
@@ -87,12 +114,20 @@ export async function POST(request: Request): Promise<Response> {
   if (!admission.ok) return admission.response;
   const parsed = UtsOrgsListRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
+  const checkPendingWorkosInvite = request.headers.get(ORGS_PURPOSE_HEADER) === 'signin';
   try {
-    return Response.json(
-      await listOrganizations(parsed.data.appUserId, parsed.data.appOrganizationId),
-      { headers }
+    const result = await listOrganizations(
+      parsed.data.appUserId,
+      parsed.data.appOrganizationId,
+      checkPendingWorkosInvite
     );
+    return Response.json(result.body, {
+      headers: result.pendingWorkosInvite
+        ? { ...headers, [PENDING_WORKOS_INVITE_HEADER]: '1' }
+        : headers,
+    });
   } catch {
     return Response.json({ outcome: 'retry' }, { status: 503, headers });
   }
 }
+

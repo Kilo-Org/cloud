@@ -248,9 +248,20 @@ describe.skipIf(!PG15_SUPER_URL)(
               created_at timestamptz NOT NULL
             )
           `);
+        await admin.query(`
+            CREATE TABLE public.organization_membership_removals (
+              id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+              organization_id uuid NOT NULL,
+              kilo_user_id text NOT NULL,
+              removed_at timestamptz NOT NULL,
+              previous_role text NOT NULL DEFAULT 'member'
+            )
+          `);
 
         await admin.query(
-          "INSERT INTO public.kilocode_users (id, google_user_email) VALUES ('user-legacy', 'ops@example.test')"
+          `INSERT INTO public.kilocode_users (id, google_user_email)
+             VALUES ('user-legacy', 'ops@example.test'),
+                    ('user-removed', 'removed@example.test')`
         );
         const organizationId = randomUUID();
         const backfillOrganizationId = randomUUID();
@@ -264,6 +275,19 @@ describe.skipIf(!PG15_SUPER_URL)(
           `INSERT INTO public.organization_memberships (organization_id, kilo_user_id, role)
              VALUES ($1, 'user-legacy', 'owner')`,
           [organizationId]
+        );
+        await admin.query(
+          `INSERT INTO public.organization_membership_removals
+               (organization_id, kilo_user_id, removed_at, previous_role)
+             VALUES ($1, 'user-legacy', $3, 'member'),
+                    ($1, 'user-removed', $3, 'member'),
+                    ($2, 'user-legacy', $4, 'member')`,
+          [organizationId, backfillOrganizationId, PRE_CUTOFF, POST_CUTOFF]
+        );
+        await admin.query(
+          `INSERT INTO public.organization_memberships (organization_id, kilo_user_id, role)
+             VALUES ($1, 'user-legacy', 'member')`,
+          [backfillOrganizationId]
         );
         await admin.query(
           `INSERT INTO public.auto_routing_custom_routers
@@ -525,6 +549,50 @@ describe.skipIf(!PG15_SUPER_URL)(
           const untouched = rows.rows.find(row => row.name === 'Backfill Already Set');
           expect(backfilled?.free_trial_end_at?.toISOString()).toBe('2026-01-15T00:00:00.000Z');
           expect(untouched?.free_trial_end_at?.toISOString()).toBe('2026-02-01T00:00:00.000Z');
+        });
+
+        // 5. Stale membership-removal tombstone cleanup: dry-run counts only, apply deletes only
+        // pre-cutoff rows that have an active membership, keeping genuine removals and post-cutoff rows.
+        const cleanupArgs = (mode: 'dry-run' | 'apply', lane: 'read' | 'write') =>
+          operatorArgs(
+            'cleanup-stale-membership-removals',
+            mode,
+            lane,
+            JSON.stringify([`--removed-before=${CUTOFF}`]),
+            120_000,
+            900
+          );
+        const cleanupDry = runOperator(cleanupArgs('dry-run', 'read'), leaseEnv(readLease, 900));
+        expect(cleanupDry.status, cleanupDry.stderr).toBe(0);
+        expect(cleanupDry.summary?.result).toEqual({
+          mode: 'dry-run',
+          removedBefore: CUTOFF,
+          staleRemovalsBefore: 1,
+          affectedOrganizationsBefore: 1,
+          deletedTotal: null,
+          staleRemovalsRemaining: null,
+        });
+
+        const cleanupApply = runOperator(cleanupArgs('apply', 'write'), leaseEnv(writeLease, 900));
+        expect(cleanupApply.status, cleanupApply.stderr).toBe(0);
+        expect(cleanupApply.summary?.result).toEqual({
+          mode: 'apply',
+          removedBefore: CUTOFF,
+          staleRemovalsBefore: 1,
+          affectedOrganizationsBefore: 1,
+          deletedTotal: 1,
+          staleRemovalsRemaining: 0,
+        });
+
+        await withClient(appPgUrl, async admin => {
+          const remaining = await admin.query<{ kilo_user_id: string; removed_at: Date }>(
+            'SELECT kilo_user_id, removed_at FROM public.organization_membership_removals ORDER BY removed_at'
+          );
+          expect(remaining.rows.map(row => row.kilo_user_id)).toEqual([
+            'user-removed',
+            'user-legacy',
+          ]);
+          expect(remaining.rows[1]?.removed_at.toISOString()).toBe(POST_CUTOFF);
         });
 
         expect(stepSummary.length).toBeGreaterThan(0);

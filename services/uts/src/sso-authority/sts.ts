@@ -9,7 +9,10 @@ import {
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { postWeb } from '../web-internal';
-import type { OrgsDirectory, SsoAuthority } from './ports';
+import type { OrgsDirectory, SignInOrgAdmission, SsoAuthority } from './ports';
+
+const ORGS_PURPOSE_HEADER = 'x-uts-orgs-purpose';
+const PENDING_WORKOS_INVITE_HEADER = 'x-uts-pending-workos-invite';
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
 type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
@@ -54,9 +57,9 @@ async function readWebAnswer(
   binding: Env['STS'],
   config: UtsConfig,
   context: WaitUntil,
-  call: { scope: string; path: string; body: unknown },
+  call: { scope: string; path: string; body: unknown; headers?: Record<string, string> },
   event: 'uts.sso_authority.failed' | 'uts.orgs_directory.failed'
-): Promise<unknown> {
+): Promise<{ body: unknown; headers: Headers } | null> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
   const posted = await postWeb(binding, config, context, call);
@@ -110,7 +113,7 @@ async function readWebAnswer(
     });
     return null;
   }
-  return body;
+  return { body, headers: response.headers };
 }
 
 /**
@@ -124,14 +127,14 @@ export function stsSsoAuthority(
   context: WaitUntil
 ): SsoAuthority {
   return async input => {
-    const body = await readWebAnswer(
+    const answer = await readWebAnswer(
       binding,
       config,
       context,
       { scope: UTS_SSO_RESOLVE_SCOPE, path: UTS_SSO_RESOLVE_PATH, body: input },
       'uts.sso_authority.failed'
     );
-    const parsed = UtsSsoResolveResponseSchema.safeParse(body);
+    const parsed = UtsSsoResolveResponseSchema.safeParse(answer?.body);
     if (!parsed.success) return { outcome: 'retry' };
     if (parsed.data.outcome === 'misconfigured')
       console.warn(
@@ -152,14 +155,52 @@ export function stsOrgsDirectory(
   context: WaitUntil
 ): OrgsDirectory {
   return async input => {
-    const body = await readWebAnswer(
+    const answer = await readWebAnswer(
       binding,
       config,
       context,
       { scope: UTS_ORGS_LIST_SCOPE, path: UTS_ORGS_LIST_PATH, body: input },
       'uts.orgs_directory.failed'
     );
-    const parsed = UtsOrgsListResponseSchema.safeParse(body);
+    const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
     return parsed.success ? parsed.data : { outcome: 'retry' };
   };
 }
+
+/**
+ * Live WorkOS sign-in admission for one imported account in one organization, read from Web's
+ * `/api/internal/uts/orgs/list` with `x-uts-orgs-purpose: signin`. Keeps the strict JSON body
+ * unchanged for rolling deploys and reads `x-uts-pending-workos-invite: 1` only for sign-in, never
+ * for consent pickers or token exchanges.
+ */
+export function stsSignInOrgAdmission(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: WaitUntil
+): SignInOrgAdmission {
+  return async input => {
+    const answer = await readWebAnswer(
+      binding,
+      config,
+      context,
+      {
+        scope: UTS_ORGS_LIST_SCOPE,
+        path: UTS_ORGS_LIST_PATH,
+        body: input,
+        headers: { [ORGS_PURPOSE_HEADER]: 'signin' },
+      },
+      'uts.orgs_directory.failed'
+    );
+    const parsed = UtsOrgsListResponseSchema.safeParse(answer?.body);
+    if (!parsed.success || parsed.data.outcome === 'retry') return 'unavailable';
+    if (parsed.data.outcome === 'not_found') return 'not_member';
+    const isMember = parsed.data.organizations.some(
+      item => item.id.toLowerCase() === input.appOrganizationId.toLowerCase()
+    );
+    if (isMember) return 'member';
+    return answer?.headers.get(PENDING_WORKOS_INVITE_HEADER) === '1'
+      ? 'pending_workos_invite'
+      : 'not_member';
+  };
+}
+

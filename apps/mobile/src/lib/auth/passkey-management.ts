@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
-import { resolveAdmission, type ResolvedAdmission } from '@/lib/auth/resolve-admission';
+import { resolveAdmission } from '@/lib/auth/resolve-admission';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
 
@@ -173,10 +173,8 @@ async function mintAuthorization(
  * one attempt budget for both signing in and managing passkeys.
  */
 export async function requestManagementCode(email: string): Promise<ManagementCodeRequestResult> {
-  let admissionBody: ResolvedAdmission;
-  try {
-    admissionBody = await resolveAdmission();
-  } catch {
+  const admissionBody = await resolveAdmission().catch(() => null);
+  if (!admissionBody) {
     // resolveAdmission has already shown the retryable admission message.
     return { status: 'error', failure: 'retryable', reported: true };
   }

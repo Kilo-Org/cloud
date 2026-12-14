@@ -3,7 +3,7 @@ import * as z from 'zod';
 import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
-import { resolveAdmission } from '@/lib/auth/resolve-admission';
+import { resolveAdmission, type ResolvedAdmission } from '@/lib/auth/resolve-admission';
 import { kiloApiAccessToken } from '@/lib/auth/uts-api';
 import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
 
@@ -77,7 +77,12 @@ export type ManagementAuthorizationResult =
 
 export type ManagementCodeRequestResult =
   | { status: 'sent'; challengeId: string }
-  | { status: 'error'; failure: ManagementProofFailure };
+  | {
+      status: 'error';
+      failure: ManagementProofFailure;
+      /** The failure already showed its own message; the panel must not repeat it. */
+      reported?: boolean;
+    };
 
 function proofFailure(
   errorCode: string | undefined,
@@ -168,17 +173,38 @@ async function mintAuthorization(
  * one attempt budget for both signing in and managing passkeys.
  */
 export async function requestManagementCode(email: string): Promise<ManagementCodeRequestResult> {
-  const result = await postAuth('/api/auth/native/otp', { email });
+  let admissionBody: ResolvedAdmission;
+  try {
+    admissionBody = await resolveAdmission();
+  } catch {
+    // resolveAdmission has already shown the retryable admission message.
+    return { status: 'error', failure: 'retryable', reported: true };
+  }
+  if (!admissionBody.admission) {
+    // The OTP route still accepts a proofless legacy request during the
+    // admission rollout, so an incapable device must stop here with the
+    // terminal admission refusal instead of silently sending one.
+    return { status: 'error', failure: 'admission-required' };
+  }
+  const result = await postAuth('/api/auth/native/otp', {
+    email,
+    admission: admissionBody.admission,
+  });
   if (!result.ok) {
     if (result.errorCode === 'TOO_MANY_ATTEMPTS' || result.errorCode === 'RATE_LIMITED') {
       return { status: 'error', failure: 'too-many-attempts' };
     }
-    // A send failure has two answers the panel acts on: the domain needs the
-    // browser approval, or nothing changed and the same choice can be repeated.
+    // A send failure has three answers the panel acts on: the domain needs the
+    // browser approval, the device proof was refused (retrying the same proof
+    // cannot succeed, so the admission copy must stop and explain), or nothing
+    // changed and the same choice can be repeated.
     const failure = proofFailure(result.errorCode, result.httpStatus, result.ssoOrganizationId);
     return {
       status: 'error',
-      failure: failure === 'sso-required' || failure === 'failed' ? failure : 'retryable',
+      failure:
+        failure === 'sso-required' || failure === 'failed' || failure === 'admission-required'
+          ? failure
+          : 'retryable',
     };
   }
   const parsed = parseEmailCodeResponse(result.data);

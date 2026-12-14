@@ -620,6 +620,56 @@ test('a no-account parked proof whose pepper rotates during settlement is refuse
   expect(publishBrowserAuthority).not.toHaveBeenCalled();
 });
 
+test('a named-account parked proof whose pepper rotates during settlement is refused before publishing', async () => {
+  // The park named `account`, so the sibling receipt binding passes the
+  // pre-settlement fresh read (first two reads carry the parked pepper).
+  // Settlement then rotates the pepper: the post-settlement re-read must
+  // refuse and publish nothing, even though settlement itself ran.
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(createOrUpdateUser).toHaveBeenCalledTimes(1);
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
+test('a named-account WorkOS proof whose pepper rotates during settlement is refused before publishing', async () => {
+  const workosProof = workosMainProof({
+    organization_id: 'workos-org',
+    connection_id: 'conn-123',
+  });
+  mockWorkosSettlement(workosProof);
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
+  // Existing-account read and the pre-settlement sibling-binding read pass
+  // with the parked pepper; the primary re-read after `processSSOUserLogin`
+  // (the exact row handed to publication) carries the rotated pepper.
+  jest
+    .mocked(findUserById)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValueOnce(account)
+    .mockResolvedValue({ ...account, web_session_pepper: 'rotated-during-settlement' });
+
+  const response = await complete();
+
+  expect(response.status).toBe(409);
+  expect(await response.json()).toMatchObject({
+    status: 'refused',
+    error: 'fresh_sign_in_required',
+  });
+  expect(processSSOUserLogin).toHaveBeenCalledTimes(1);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+  expect(publishBrowserAuthority).not.toHaveBeenCalled();
+});
+
 test('an unmarked pre-cutover WorkOS continuation is refused fresh_sign_in_required', async () => {
   const workosProof = workosMainProof();
   mockWorkosSettlement(workosProof);

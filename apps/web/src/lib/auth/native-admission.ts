@@ -185,12 +185,22 @@ export function canonicalAttestedKeyId(keyId: string): string | null {
   return canonical.length === 43 ? canonical : null;
 }
 
-/** Every stored spelling a key id may still be found under: canonical first, then the legacy padded standard spelling. */
-function attestedKeyIdAliases(keyId: string): string[] {
+/**
+ * Every stored spelling a key id may still be found under, deduplicated:
+ * canonical unpadded base64url first, then padded base64url, padded standard
+ * base64, and unpadded standard base64. Rows written before canonicalization
+ * may carry any of the four, so a lookup must ask for all of them — asking
+ * for only two would let the same key bytes settle under a second account
+ * through a spelling nobody queried.
+ */
+export function attestedKeyIdAliases(keyId: string): string[] {
   const canonical = canonicalAttestedKeyId(keyId);
   if (canonical === null) return [keyId];
-  const padded = Buffer.from(canonical, 'base64url').toString('base64');
-  return padded === canonical ? [canonical] : [canonical, padded];
+  const bytes = Buffer.from(canonical, 'base64url');
+  const paddedStandard = bytes.toString('base64');
+  return [
+    ...new Set([canonical, `${canonical}=`, paddedStandard, paddedStandard.replace(/=+$/, '')]),
+  ];
 }
 
 /**
@@ -495,39 +505,129 @@ export async function verifyAdmissionAsync(
 
 type AttestedKeyExecutor = typeof db | DrizzleTransaction;
 
+type AttestedKeyRow = typeof native_attested_keys.$inferSelect;
+
 /**
- * The attested-key row for one key id on one platform, read through the
- * supplied executor so a caller inside a transaction sees its own writes.
+ * Every row stored under any spelling of one key id, resolved to a single
+ * deterministic owner row. Rows are read with `findMany` over every alias
+ * spelling because `findFirst` would silently pick an arbitrary spelling:
  *
- * Ownership is not implied: the row may belong to another account, and each
- * caller applies its own ownership predicate.
+ * - rows owned by different accounts are a cross-user collision and throw
+ *   `KeyCollisionError` immediately, whichever spelling a caller presented;
+ * - rows owned by one account resolve to the canonical-spelling row when
+ *   present, else the first row sorted by `key_id`, and `maxSignCount` is
+ *   the watermark across all of them, so no spelling can replay a count a
+ *   sibling row already spent.
+ *
+ * `row` carries `sign_count` overwritten with that watermark. Callers that
+ * advance the counter or persist the key migrate the duplicate spellings
+ * onto the picked row (see the assertion path and `persistAttestedKey`).
  */
-async function findAttestedKey(
+async function findAttestedKeyResolution(
   executor: AttestedKeyExecutor,
   keyId: string,
   platform: AdmissionPlatform
-) {
-  // Look up by every stored spelling (canonical, then the legacy padded one)
-  // so a row written before canonicalization still resolves its key.
+): Promise<
+  | {
+      row: AttestedKeyRow;
+      rows: AttestedKeyRow[];
+      maxSignCount: number;
+      canonicalKeyId: string;
+    }
+  | undefined
+> {
+  // Look up by every stored spelling so a row written before
+  // canonicalization still resolves its key.
   // Materialize a single native Promise: Drizzle's QueryPromise invokes execute() on every
   // .then()/.catch(), so returning it directly would run the query twice when overlapped.
-  return await executor.query.native_attested_keys.findFirst({
+  const rows = await executor.query.native_attested_keys.findMany({
     where: and(
       inArray(native_attested_keys.key_id, attestedKeyIdAliases(keyId)),
       eq(native_attested_keys.platform, platform)
     ),
   });
+  if (rows.length === 0) return undefined;
+  if (new Set(rows.map(row => row.kilo_user_id)).size > 1) {
+    throw new KeyCollisionError();
+  }
+  const sorted = [...rows].sort((a, b) => (a.key_id < b.key_id ? -1 : a.key_id > b.key_id ? 1 : 0));
+  const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
+  const picked =
+    sorted.find(row => row.key_id === canonicalKeyId) ??
+    sorted.reduce((a, b) => (a.key_id <= b.key_id ? a : b));
+  const maxSignCount = Math.max(...sorted.map(row => row.sign_count));
+  return {
+    row: { ...picked, sign_count: maxSignCount },
+    rows: sorted,
+    maxSignCount,
+    canonicalKeyId,
+  };
 }
 
-/** The attested-key row stored under exactly this key id spelling. */
-async function findAttestedKeyExact(
+/**
+ * Delete every resolved row except `keepKeyId`. Runs only after the kept
+ * row's conditional sign-count update (or consolidation update) has landed,
+ * so the watermark sits on the surviving row before its duplicates go.
+ */
+async function deleteAttestedKeyDuplicates(
   executor: AttestedKeyExecutor,
-  keyId: string,
+  rows: AttestedKeyRow[],
+  keepKeyId: string,
   platform: AdmissionPlatform
-) {
-  return await executor.query.native_attested_keys.findFirst({
-    where: and(eq(native_attested_keys.key_id, keyId), eq(native_attested_keys.platform, platform)),
-  });
+): Promise<void> {
+  for (const row of rows) {
+    if (row.key_id === keepKeyId) continue;
+    await executor
+      .delete(native_attested_keys)
+      .where(
+        and(
+          eq(native_attested_keys.key_id, row.key_id),
+          eq(native_attested_keys.platform, platform),
+          eq(native_attested_keys.kilo_user_id, row.kilo_user_id)
+        )
+      );
+  }
+}
+
+/**
+ * Consolidate every resolved row onto one canonical row: the canonical
+ * row when present, else the deterministically picked row renamed to the
+ * canonical spelling in the same update. The kept row takes
+ * `maxSignCount` across all of them, then the duplicate spellings are
+ * deleted. Returns the surviving row's `key_id` (the canonical spelling
+ * whenever one exists). A single canonical row needs no writes.
+ */
+async function consolidateAttestedKeyRows(
+  executor: AttestedKeyExecutor,
+  resolution: {
+    rows: AttestedKeyRow[];
+    maxSignCount: number;
+    canonicalKeyId: string;
+  },
+  platform: AdmissionPlatform
+): Promise<string> {
+  const { rows, maxSignCount, canonicalKeyId } = resolution;
+  const target =
+    rows.find(row => row.key_id === canonicalKeyId) ??
+    rows.reduce((a, b) => (a.key_id <= b.key_id ? a : b));
+  if (rows.length === 1 && target.key_id === canonicalKeyId) return target.key_id;
+  const monotonicSignCount = sql`GREATEST(${native_attested_keys.sign_count}, ${maxSignCount})`;
+  await executor
+    .update(native_attested_keys)
+    .set(
+      target.key_id === canonicalKeyId
+        ? { sign_count: monotonicSignCount }
+        : { key_id: canonicalKeyId, sign_count: monotonicSignCount }
+    )
+    .where(
+      and(
+        eq(native_attested_keys.key_id, target.key_id),
+        eq(native_attested_keys.platform, platform),
+        eq(native_attested_keys.kilo_user_id, target.kilo_user_id)
+      )
+    );
+  await deleteAttestedKeyDuplicates(executor, rows, target.key_id, platform);
+  return canonicalKeyId;
 }
 
 /** Whether `error` (or a cause it wraps) is a Postgres unique violation. */
@@ -579,7 +679,9 @@ async function verifyAppleAdmission(
   if (kind === 'attestation') {
     // Start the lazy query before crypto. An invalid attestation still answers
     // before an ownership lookup failure, and never needs the lookup result.
-    const existingKey = findAttestedKey(db, canonicalKeyId, 'ios');
+    const existingKey = findAttestedKeyResolution(db, canonicalKeyId, 'ios').then(
+      resolution => resolution?.row
+    );
     void existingKey.catch(() => undefined);
     const result = await verifyAppleAttestation(payload, challenge, canonicalKeyId);
 
@@ -609,8 +711,12 @@ async function verifyAppleAdmission(
   }
 
   // kind === 'assertion': verify against existing key
-  // Must have an existing attested key (under either spelling)
-  const existingKey = await findAttestedKey(db, canonicalKeyId, 'ios');
+  // Must have an existing attested key (under any spelling). The resolution
+  // throws `KeyCollisionError` when spellings of these bytes are owned by
+  // different accounts, and otherwise picks one deterministic row plus the
+  // `max(sign_count)` watermark across every spelling.
+  const resolution = await findAttestedKeyResolution(db, canonicalKeyId, 'ios');
+  const existingKey = resolution?.row;
 
   if (!existingKey) {
     // The device holds a key id this database has never seen — the usual shape
@@ -632,8 +738,8 @@ async function verifyAppleAdmission(
     };
   }
 
-  // Cross-user key collision: the caller must check ownership after settlement
-  // (we return the existing user id for that check)
+  // Cross-user key collision already threw above; the caller still checks
+  // ownership after settlement (we return the existing user id for that check).
 
   const assertionResult = await verifyAppleAssertion(
     appAttestClientDataHash(challenge),
@@ -655,30 +761,32 @@ async function verifyAppleAdmission(
     };
   }
 
-  // A legacy-spelled row self-migrates to the canonical spelling in the same
-  // conditional sign-count update below. A canonical row for another user
-  // already holding these key bytes is a cross-user collision; a canonical
-  // row for this same user means both spellings were stored, so the legacy
-  // row goes and the canonical row carries the count from here.
-  let storedKeyId = existingKey.key_id;
-  if (existingKey.key_id !== canonicalKeyId) {
-    const canonicalRow = await findAttestedKeyExact(db, canonicalKeyId, 'ios');
-    if (canonicalRow && canonicalRow.kilo_user_id !== existingKey.kilo_user_id) {
-      throw new KeyCollisionError();
-    }
-    if (canonicalRow) {
-      await db
-        .delete(native_attested_keys)
-        .where(
-          and(
-            eq(native_attested_keys.key_id, existingKey.key_id),
-            eq(native_attested_keys.platform, 'ios'),
-            eq(native_attested_keys.kilo_user_id, existingKey.kilo_user_id)
-          )
-        );
-      storedKeyId = canonicalRow.key_id;
-    }
+  // Watermark first, when duplicates exist: an asserted count at or below
+  // the highest count any spelling already spent is stale or replayed,
+  // whatever the surviving row's own count is. Refuse before any migration
+  // or delete runs. A single row needs no pre-check — the conditional
+  // UPDATE below is its atomic gate.
+  if (resolution.rows.length > 1 && assertionResult.signCount <= resolution.maxSignCount) {
+    countAdmissionCondition('apple_assertion_stale_or_replayed');
+    return {
+      ok: false,
+      errorCode: ADMISSION_REQUIRED,
+      detail: {
+        reason: 'assertion_stale_or_replayed',
+        source: 'apple',
+        proofPlatform: admission.platform,
+        proofKind: kind,
+      },
+    };
   }
+
+  // The surviving row is the canonical row when one spelling already holds
+  // it, else the deterministically picked row, which this same conditional
+  // update renames to the canonical spelling. Duplicate spellings are
+  // deleted only after that update lands (below), so the asserted count is
+  // on the surviving row before any duplicate goes.
+  const targetRow = resolution.rows.find(row => row.key_id === canonicalKeyId) ?? existingKey;
+  const storedKeyId = targetRow.key_id;
 
   // Atomic monotonic sign-count gate. The check and the update are a single
   // conditional UPDATE requiring sign_count < assertion count, so two
@@ -723,6 +831,11 @@ async function verifyAppleAdmission(
       },
     };
   }
+
+  // The asserted count now sits on the surviving row (renamed to the
+  // canonical spelling in that same update when it was legacy); every
+  // other spelling of these bytes for this account goes.
+  await deleteAttestedKeyDuplicates(db, resolution.rows, targetRow.key_id, 'ios');
 
   return {
     ok: true,
@@ -882,16 +995,27 @@ export async function persistAttestedKey(
   const canonicalKeyId = canonicalAttestedKeyId(keyId) ?? keyId;
 
   if (verification.publicKey !== undefined) {
-    // A row under either spelling already holds these key bytes: this sign-in
-    // proceeds only when it belongs to this user, and inserts nothing (an
-    // assertion against a legacy row rewrites its spelling there).
-    const existing = await findAttestedKey(executor, canonicalKeyId, verification.platform);
+    // A row under any spelling already holds these key bytes: this sign-in
+    // proceeds only when every such row belongs to this user, and inserts
+    // nothing. The resolution throws on a cross-user collision; same-user
+    // duplicate spellings consolidate onto the canonical row here.
+    const existing = await findAttestedKeyResolution(
+      executor,
+      canonicalKeyId,
+      verification.platform
+    );
     if (existing) {
-      if (existing.kilo_user_id !== userId) {
+      if (existing.row.kilo_user_id !== userId) {
         // The caller is the single reporting point: the route that catches this
         // error counts the refusal and sends one throttled per-event report
         // through reportAttestedKeyCollision, so reporting here would duplicate it.
         throw new KeyCollisionError();
+      }
+      try {
+        await consolidateAttestedKeyRows(executor, existing, verification.platform);
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KeyCollisionError();
+        throw error;
       }
       return;
     }
@@ -913,19 +1037,67 @@ export async function persistAttestedKey(
 
     if (inserted === undefined) {
       // The key id already exists: this sign-in proceeds only when the
-      // existing row belongs to this user (cross-user collision check).
-      const raced = await findAttestedKey(executor, canonicalKeyId, verification.platform);
+      // existing rows belong to this user (cross-user collision check in the
+      // resolution throws first).
+      const raced = await findAttestedKeyResolution(
+        executor,
+        canonicalKeyId,
+        verification.platform
+      );
 
-      if (!raced || raced.kilo_user_id !== userId) {
+      if (!raced || raced.row.kilo_user_id !== userId) {
         throw new KeyCollisionError();
+      }
+      try {
+        await consolidateAttestedKeyRows(executor, raced, verification.platform);
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KeyCollisionError();
+        throw error;
       }
     }
   } else if (verification.signCount !== undefined) {
     // Assertion: refresh last_used_at only. The sign count was already bumped
     // atomically during verification; never rewrite it here so a stale
-    // assertion cannot regress a newer count. The ownership predicate is
-    // preserved. Either spelling resolves, in case verification ran elsewhere.
+    // assertion cannot regress a newer count beyond the consolidation max
+    // below. The ownership predicate is preserved.
     const now = new Date().toISOString();
+    const resolution = await findAttestedKeyResolution(
+      executor,
+      canonicalKeyId,
+      verification.platform
+    );
+    if (resolution) {
+      if (resolution.row.kilo_user_id !== userId) {
+        throw new KeyCollisionError();
+      }
+      // Verification already consolidated in the normal flow; this makes a
+      // direct caller consolidate duplicate spellings onto the canonical
+      // row at the cross-spelling max before refreshing it.
+      let survivingKeyId: string;
+      try {
+        survivingKeyId = await consolidateAttestedKeyRows(
+          executor,
+          resolution,
+          verification.platform
+        );
+      } catch (error) {
+        if (isUniqueViolation(error)) throw new KeyCollisionError();
+        throw error;
+      }
+      await executor
+        .update(native_attested_keys)
+        .set({ last_used_at: now })
+        .where(
+          and(
+            eq(native_attested_keys.key_id, survivingKeyId),
+            eq(native_attested_keys.platform, verification.platform),
+            eq(native_attested_keys.kilo_user_id, userId)
+          )
+        );
+      return;
+    }
+    // No row resolved (verification ran elsewhere): fall back to refreshing
+    // every spelling for this user, as before.
     await executor
       .update(native_attested_keys)
       .set({

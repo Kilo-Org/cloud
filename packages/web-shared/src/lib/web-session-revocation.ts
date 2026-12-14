@@ -6,7 +6,7 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { and, eq, gt, lt } from 'drizzle-orm';
+import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { hashWebSessionId, revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
@@ -69,8 +69,9 @@ export async function hasWebSessionSignOutAttempt(
  * must stop resolving while the account's other sessions stay live. The row
  * stores the session id's SHA-256 hash, never the raw id, and expires with
  * the caller-supplied bound (a legacy JWT cannot outlive it). Idempotent:
- * revoking the same session twice keeps the first row. Safe inside a caller's
- * transaction, where a failure aborts the whole revocation.
+ * revoking the same session again only extends the expiry, never shortens
+ * it. Safe inside a caller's transaction, where a failure aborts the whole
+ * revocation.
  */
 export async function revokeWebSessionById(
   userId: User['id'],
@@ -78,6 +79,21 @@ export async function revokeWebSessionById(
   expiresAt: Date,
   fromDb: DrizzleConnection = db
 ): Promise<void> {
+  // Lock the account row first, exactly as
+  // `claimAttemptAndRotateWebSessionPepper` does: anonymization takes the
+  // same row `FOR UPDATE` before deleting the account's revocation rows, so
+  // a local sign-out serializes with erasure instead of recreating a row for
+  // an erased account after erasure deleted it. Ordinary blocked accounts
+  // remain revocable; a missing or soft-deleted account records nothing.
+  const [account] = await fromDb
+    .select({
+      id: kilocode_users.id,
+      blocked_reason: kilocode_users.blocked_reason,
+    })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId))
+    .for('update');
+  if (!account || isSoftDeletedBlockedReason(account.blocked_reason)) return;
   await fromDb
     .insert(web_session_revoked_sessions)
     .values({
@@ -85,7 +101,12 @@ export async function revokeWebSessionById(
       kilo_user_id: userId,
       expires_at: expiresAt.toISOString(),
     })
-    .onConflictDoNothing();
+    .onConflictDoUpdate({
+      target: web_session_revoked_sessions.session_id_hash,
+      set: {
+        expires_at: sql`GREATEST(${web_session_revoked_sessions.expires_at}, excluded.expires_at)`,
+      },
+    });
 }
 
 /**

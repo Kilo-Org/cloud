@@ -4,7 +4,9 @@ import { captureMessage } from '@sentry/nextjs';
 import {
   ADMISSION_REQUIRED,
   countAdmissionCondition,
+  KeyCollisionError,
   PlayIntegrityDecodeBudgetExhaustedError,
+  reportAttestedKeyCollision,
   requireAdmissionPayload,
   verifyAdmissionAsync,
   type VerifyAdmissionOk,
@@ -75,6 +77,19 @@ export async function verifyNativeAdmissionOrRefuse(
     telemetry?.admissionPassed(verified.platform);
     return { ok: true, verification: verified };
   } catch (error) {
+    if (error instanceof KeyCollisionError) {
+      // The attested key bytes already belong to another account (or are
+      // stored under spellings owned by different accounts): a refusal of
+      // this device, never a provider fault. `reportAttestedKeyCollision`
+      // is the single reporting point every route that catches this error
+      // uses — it counts `native_admission_refused` and sends the throttled
+      // per-event report — so the refusal is counted exactly once here.
+      reportAttestedKeyCollision();
+      return {
+        ok: false,
+        response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),
+      };
+    }
     if (error instanceof PlayIntegrityDecodeBudgetExhaustedError) {
       // The daily Play Integrity decode budget is spent: a retryable 503
       // until the Pacific day rolls over, never a refusal of this device.

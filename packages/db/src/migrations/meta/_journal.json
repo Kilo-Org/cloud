@@ -3312,6 +3312,13 @@
       "when": 1797089071996,
       "tag": "0472_kilocode_users_lower_google_user_email_index",
       "breakpoints": true
+    },
+    {
+      "idx": 473,
+      "version": "7",
+      "when": 1797238191644,
+      "tag": "0473_drop_legacy_microdollar_usage_daily",
+      "breakpoints": true
     }
   ]
 }

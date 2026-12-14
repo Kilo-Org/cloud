@@ -29,6 +29,7 @@ const PENDING_STATE_KEY = 'pending_state';
 const PENDING_CURSOR_KEY = 'pending_cursor';
 const PENDING_COUNTERS_KEY = 'pending_counters';
 const PENDING_PREFIX = 'pending:';
+const PENDING_PARKED_PREFIX = 'pending_parked:';
 const LEGACY_CURSOR_KEY = 'legacy_cursor';
 const LEGACY_STREAM_KEY = 'legacy_stream';
 const LEGACY_DRAINED_KEY = 'legacy_drained';
@@ -108,7 +109,8 @@ type LegacyDrained = { stream: string; at: number };
  * or `resumeLegacyDrain`.
  *
  * Quarantined old evidence is never disposed of here: an invalid held row, a `hot_copy_parked:`
- * row and a parked dead-letter backup row keep their exact retained bytes. The one-time
+ * row, a `pending_parked:` row and a parked dead-letter backup row keep their exact retained
+ * bytes. The one-time
  * `legacy_drained` marker therefore means only that no deliverable legacy work remains — while
  * any parked retained bytes remain in an actor, they bar removing this class (and its storage)
  * until an operator has dealt with them.
@@ -341,6 +343,37 @@ export class StreamDO extends DurableObject<Env> {
       );
       return true;
     } catch (error) {
+      if (error instanceof AckConflictError || errorName(error) === 'AckConflictError') {
+        // This range was already acked with different content: re-delivering it on every
+        // alarm can never reconcile the digests. Park the row exactly as stored under
+        // `pending_parked:` (never resent, keeper of its evidence) and remove it from the
+        // live pending lane with its accounting in `removePendingRow`, so the alarm stops
+        // retrying it forever.
+        try {
+          await this.ctx.storage.put(pendingParkedKey(row.fromSeq), row);
+          await this.removePendingRow(key, row);
+        } catch (parkError) {
+          console.error(
+            JSON.stringify({
+              event: 'audit_relay.legacy_pending_failed',
+              stream: row.stream,
+              fromSeq: row.fromSeq,
+              toSeq: row.toSeq,
+              error: errorName(parkError),
+            })
+          );
+          return false;
+        }
+        console.error(
+          JSON.stringify({
+            event: 'audit_relay.legacy_pending_ack_conflict_parked',
+            stream: row.stream,
+            fromSeq: row.fromSeq,
+            toSeq: row.toSeq,
+          })
+        );
+        return true;
+      }
       console.error(
         JSON.stringify({
           event: 'audit_relay.legacy_pending_failed',
@@ -588,14 +621,17 @@ export class StreamDO extends DurableObject<Env> {
    */
   custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
     return this.serialised(async () => {
-      const [parked, hot, pending, counters] = await Promise.all([
+      const [parked, pendingParked, hot, pending, counters] = await Promise.all([
         this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
+        this.ctx.storage.list({ prefix: PENDING_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
         this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: CUSTODY_COUNT_CAP }),
         this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: CUSTODY_COUNT_CAP }),
         this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
       ]);
       return {
-        hotCopyParked: parked.size,
+        // Both parked lanes are retained evidence barring class removal; the field name is
+        // the pre-existing gate total over parked rows.
+        hotCopyParked: parked.size + pendingParked.size,
         axiomOwed: hot.size + pending.size + (counters?.rows ?? 0),
       };
     });
@@ -631,6 +667,7 @@ export class StreamDO extends DurableObject<Env> {
     if (noted !== undefined && this.ownsStream(noted)) return this.registerCustody(noted);
     for (const prefix of [
       PENDING_PREFIX,
+      PENDING_PARKED_PREFIX,
       HOT_COPY_PREFIX,
       HOT_COPY_PARKED_PREFIX,
       backup.CONFLICT_PREFIX,
@@ -707,6 +744,11 @@ export class StreamDO extends DurableObject<Env> {
 /** One held row's key: zero-padded so a listing is sequence order, as the previous build wrote it. */
 function pendingKey(fromSeq: number): string {
   return `${PENDING_PREFIX}${String(fromSeq).padStart(12, '0')}`;
+}
+
+/** One parked held row's key, keyed by its `fromSeq` like the live row it replaces. */
+function pendingParkedKey(fromSeq: number): string {
+  return `${PENDING_PARKED_PREFIX}${String(fromSeq).padStart(12, '0')}`;
 }
 
 /** One owed hot-copy row's key, keyed by its `toSeq` as the previous build wrote it. */

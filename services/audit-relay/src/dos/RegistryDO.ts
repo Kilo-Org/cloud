@@ -258,13 +258,17 @@ export class RegistryDO extends DurableObject<Env> {
         const prefix = `axiom_receipt:${stream}:`;
         const cursorKey = `axiom_receipt_prune_cursor:${stream}`;
         const cursor = kv.get<string>(cursorKey);
-        const scanned = [
+        // One extra entry proves whether a next page exists: a scan landing exactly on
+        // the lexicographically last key must not leave a stale cursor behind.
+        const listed = [
           ...kv.list<AxiomAckReceipt>({
             prefix,
-            limit: RECEIPT_PRUNE_SCAN_LIMIT,
+            limit: RECEIPT_PRUNE_SCAN_LIMIT + 1,
             ...(cursor === undefined ? {} : { startAfter: cursor }),
           }),
         ];
+        const hasMore = listed.length > RECEIPT_PRUNE_SCAN_LIMIT;
+        const scanned = hasMore ? listed.slice(0, RECEIPT_PRUNE_SCAN_LIMIT) : listed;
         if (scanned.length === 0) {
           // The cursor sits on (or past) the lexicographically last receipt key:
           // clear it so the next call rescans from the beginning instead of stalling.
@@ -285,7 +289,7 @@ export class RegistryDO extends DurableObject<Env> {
           }
         }
         const lastScanned = scanned[scanned.length - 1]?.[0];
-        if (lastScanned !== undefined && scanned.length >= RECEIPT_PRUNE_SCAN_LIMIT) {
+        if (hasMore && lastScanned !== undefined) {
           kv.put(cursorKey, lastScanned);
         } else {
           kv.delete(cursorKey);

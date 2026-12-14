@@ -300,19 +300,20 @@ it('wraps the receipt prune cursor past the lexicographically last key instead o
   const ackedAt = 10_000;
   const digest = 'e'.repeat(64);
   const cursorKey = `axiom_receipt_prune_cursor:${stream}`;
-  // Exactly one full 64-entry scan page. Keys `1:1`..`64:64` sort lexicographically,
-  // so `9:9` is the last key a full scan lands its cursor on.
+  // One entry past a full 64-entry scan page. Keys `1:1`..`65:65` sort lexicographically,
+  // so `9:9` is the last key overall and `8:8` is the last key of the first page: the
+  // `limit + 1` lookahead must report a next page there and set the cursor on `8:8`.
   await runInDurableObject(registry, async (_instance, state) => {
     const rows: Record<string, unknown> = {
       [`axiom_acked:${stream}`]: {
-        through: 64,
+        through: 65,
         ahead: [],
         baselineSeq: 0,
         baselineAt: 0,
         baselineSeeded: false,
       },
     };
-    for (let seq = 1; seq <= 64; seq += 1) {
+    for (let seq = 1; seq <= 65; seq += 1) {
       rows[`axiom_receipt:${stream}:${seq}:${seq}`] = { digest, key: `k${seq}`, ackedAt };
     }
     await state.storage.put(rows);
@@ -325,21 +326,28 @@ it('wraps the receipt prune cursor past the lexicographically last key instead o
       receiptCount: (await state.storage.list({ prefix: `axiom_receipt:${stream}:` })).size,
     }));
 
-  // Recent receipts: a full page is scanned, nothing is pruned, and the cursor
-  // lands on the lexicographically last key.
+  // Recent receipts: a full page is scanned, nothing is pruned, and the lookahead
+  // sees the one remaining key, so the cursor lands on the page's last key, `8:8`.
   await ack(ackedAt + 1_000);
   await expect(readPruneState()).resolves.toEqual({
-    cursor: `axiom_receipt:${stream}:9:9`,
-    receiptCount: 64,
+    cursor: `axiom_receipt:${stream}:8:8`,
+    receiptCount: 65,
   });
 
-  // The next scan starts after `9:9` and is empty: the cursor is cleared (wraps)
-  // instead of stalling there forever, and still nothing recent is pruned.
+  // The next scan starts after `8:8`, reaches the lexicographically last key `9:9`,
+  // and finds nothing past it: the cursor is cleared (wraps) instead of stalling on
+  // `9:9` forever, and still nothing recent is pruned.
   await ack(ackedAt + 1_000);
-  await expect(readPruneState()).resolves.toEqual({ cursor: undefined, receiptCount: 64 });
+  await expect(readPruneState()).resolves.toEqual({ cursor: undefined, receiptCount: 65 });
 
   // Once the receipts age past retention, the wrapped cursor rescans from the
-  // beginning and prunes them all.
+  // beginning and prunes the first page; the follow-up call prunes the last key and
+  // clears the cursor instead of leaving a stale one on `9:9`.
+  await ack(ackedAt + RECEIPT_RETENTION_MS + 1_000);
+  await expect(readPruneState()).resolves.toEqual({
+    cursor: `axiom_receipt:${stream}:8:8`,
+    receiptCount: 1,
+  });
   await ack(ackedAt + RECEIPT_RETENTION_MS + 1_000);
   await expect(readPruneState()).resolves.toEqual({ cursor: undefined, receiptCount: 0 });
 });

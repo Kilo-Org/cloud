@@ -23,7 +23,7 @@ import {
   type SharedPatCache,
   type VerifyResult,
 } from '../src/index';
-import { MAX_WAITERS_PER_DEPENDENCY, newCallScope } from '../src/flight';
+import { MAX_WAITERS_PER_DEPENDENCY, WaiterGate, newCallScope } from '../src/flight';
 import {
   MAX_INSTANCE_ENTRIES,
   MAX_TRACKED_ADDRESSES,
@@ -1024,5 +1024,19 @@ describe('bounded bookkeeping', () => {
       await resolver.resolve(`hash-${i}`, request(`a-${i}`), null);
     }
     expect(resolver.sizes().addresses).toBe(MAX_TRACKED_ADDRESSES);
+  });
+
+  it('reclaims expired WaiterGate slots when cancelled waiters never run release()', () => {
+    const gate = new WaiterGate(2);
+    const t0 = 1_000_000;
+    const s1 = newCallScope();
+    const s2 = newCallScope();
+    const s3 = newCallScope();
+    expect(gate.acquire(s1, t0 + 5_000, t0)).toBe(true);
+    expect(gate.acquire(s2, t0 + 5_000, t0)).toBe(true);
+    expect(gate.acquire(s3, t0 + 5_000, t0 + 1_000)).toBe(false);
+    // Past the cancelled waiters' deadline, the next acquire sweeps and admits cleanly.
+    expect(gate.acquire(s3, t0 + 10_000, t0 + 5_000)).toBe(true);
+    expect(gate.active).toBe(1);
   });
 });

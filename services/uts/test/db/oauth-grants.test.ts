@@ -3101,4 +3101,46 @@ describe('kilo-cli silent org mint on refreshFirstParty', () => {
     });
     expect(otherOrgRefresh).toEqual({ outcome: 'invalid_request' });
   });
+
+  it('refuses optional-SSO delegated exchange once the grant original WorkOS connection becomes inactive', async () => {
+    const accountId = await insertAccount(owner);
+    const org = randomUUID();
+    const connectionId = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, org, 'member');
+    authorityFixture.policy(org, 'optional');
+    authorityFixture.domain(org, `${org}.example`);
+    const seeded = authorityFixture.connection(org, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrg,
+    });
+    const code = await issueFirstPartyCode(accountId, { orgId: org }, [
+      'kilo-api:cloud-agent.sessions.write',
+    ]);
+    const exchanged = exchangeInput(code);
+    expect((await grants.exchangeCode(exchanged)).outcome).toBe('issued');
+    await owner.query(
+      'UPDATE uts.refresh_grants SET selected_sso_connection = $2, selected_sso_organization = $3, selected_sso_activation = $4 WHERE id = $1',
+      [exchanged.grantId, connectionId, workosOrg, seeded.selectedSsoActivation]
+    );
+    const attempt = () =>
+      grants.exchangeDelegated({
+        environment,
+        actor: 'cloud-agent-next',
+        accountId,
+        clientKind: 'first_party',
+        clientId: 'kilo-cli',
+        grantId: exchanged.grantId,
+        orgId: org,
+        subjectScope: 'kilo-api:cloud-agent.sessions.write',
+        scope: 'kilo-gateway:inference',
+        lifetimeSeconds: 60,
+        subjectIssuedAt: new Date(),
+        subjectTokenId: randomUUID(),
+        subjectKid: 'uts-test-kid-1',
+      });
+    expect((await attempt()).outcome).toBe('issued');
+    authorityFixture.connectionStatus(connectionId, 'inactive');
+    expect((await attempt()).outcome).toBe('invalid_grant');
+  });
 });

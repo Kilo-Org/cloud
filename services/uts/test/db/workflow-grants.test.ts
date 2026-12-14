@@ -441,6 +441,7 @@ describe('uts.mint_workflow_token', () => {
     authorityFixture.member(accountId, org, 'owner');
     const workosOrganization = `org_${randomUUID()}`;
     const connectionId = `conn_${randomUUID()}`;
+    authorityFixture.domain(org, `${org}.example`);
     const connection = authorityFixture.connection(org, {
       workosConnectionId: connectionId,
       workosOrganizationId: workosOrganization,

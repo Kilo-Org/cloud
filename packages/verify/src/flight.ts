@@ -43,19 +43,35 @@ export const MAX_WAITERS_PER_DEPENDENCY = 128;
  * request holds at most one slot per dependency however often it polls. Plain isolate data;
  * `release` must run on every exit path of the waiting call.
  */
+/** Fallback slot lifetime when a caller omits an explicit attempt deadline. */
+const DEFAULT_WAITER_TTL_MS = 30_000;
+
 export class WaiterGate {
   readonly #limit: number;
-  readonly #held = new Set<object>();
+  readonly #held = new Map<object, number>();
 
   constructor(limit: number = MAX_WAITERS_PER_DEPENDENCY) {
     this.#limit = limit;
   }
 
-  /** Admits `key` (idempotently); false when the gate is full and `key` holds no slot. */
-  acquire(key: object): boolean {
-    if (this.#held.has(key)) return true;
-    if (this.#held.size >= this.#limit) return false;
-    this.#held.add(key);
+  /**
+   * Admits `key` (idempotently) until `deadlineAt`; false when the gate is full and `key` holds
+   * no slot. Sweeps slots whose deadline has passed when full, so a workerd request cancelled
+   * mid-wait without running `finally` cannot permanently occupy a slot.
+   */
+  acquire(key: object, deadlineAt?: number, now = Date.now()): boolean {
+    const expiresAt = deadlineAt ?? now + DEFAULT_WAITER_TTL_MS;
+    if (this.#held.has(key)) {
+      this.#held.set(key, expiresAt);
+      return true;
+    }
+    if (this.#held.size >= this.#limit) {
+      for (const [heldKey, heldUntil] of this.#held) {
+        if (heldUntil <= now) this.#held.delete(heldKey);
+      }
+      if (this.#held.size >= this.#limit) return false;
+    }
+    this.#held.set(key, expiresAt);
     return true;
   }
 

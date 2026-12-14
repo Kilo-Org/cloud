@@ -975,6 +975,21 @@ export async function createOrUpdateUser(
   }
   const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
+    if (options.forbidSsoRequiredDomain) {
+      const domain = getLowerDomainFromEmail(existingUser.google_user_email);
+      if (!domain) return failureResult('SYSTEM_ERROR');
+      const domainCheck = await db.transaction(async tx => {
+        await lockSsoDomainAuthorities(tx, [domain]);
+        try {
+          return await resolveSsoAuthorityForDomain(domain, tx);
+        } catch {
+          return null;
+        }
+      });
+      if (domainCheck === null) return failureResult('SIGNUP-UNAVAILABLE');
+      if (domainCheck.status === 'required') throw new SsoRequiredDomainError();
+      if (domainCheck.status !== 'not_required') return failureResult('SIGNUP-UNAVAILABLE');
+    }
     if (deferSignInAnalytics) {
       return successResult({
         user: existingUser,

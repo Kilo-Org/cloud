@@ -331,7 +331,7 @@ export function createRevocationFeed(
 
       if (needsRefresh || headAge > FEED_WAIT_AFTER_MS) {
         if (attempt !== null) {
-          if (attempt.owner !== scope.id && !waiters.acquire(scope)) {
+          if (attempt.owner !== scope.id && !waiters.acquire(scope, attempt.deadlineAt, now)) {
             return unavailable(now);
           }
           waited = true;

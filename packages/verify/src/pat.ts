@@ -579,10 +579,14 @@ export function createCredentialResolver<R>(
 
       if (attempt !== undefined) {
         awaited ??= attempt;
-        if (attempt.owner !== request.scope.id && !waiters.acquire(request.scope)) {
+        const deadlineAt = attempt.startedAt + PAT_LOOKUP_TIMEOUT_MS;
+        if (
+          attempt.owner !== request.scope.id &&
+          !waiters.acquire(request.scope, deadlineAt, now)
+        ) {
           return { status: 'unavailable', retryAfterSeconds: 1 };
         }
-        await sleep(request.scope, attempt.startedAt + PAT_LOOKUP_TIMEOUT_MS);
+        await sleep(request.scope, deadlineAt);
         continue;
       }
       if (failure !== undefined && (failure.attemptId === awaited?.id || backingOff)) {

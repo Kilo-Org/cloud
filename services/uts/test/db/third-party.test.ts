@@ -2096,6 +2096,7 @@ describe('the broker exchange statement', () => {
     const workosOrganizationId = `org_${randomUUID()}`;
     authorityFixture.member(accountId, orgId, 'member');
     authorityFixture.policy(orgId, 'required');
+    authorityFixture.domain(orgId, `${orgId}.example`);
     const seeded = authorityFixture.connection(orgId, {
       workosConnectionId,
       workosOrganizationId,

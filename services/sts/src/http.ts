@@ -255,11 +255,10 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
     if (filled !== null) return filled;
     // Allow at most one follower to take over when an earlier request was cancelled mid-fill
     // (Workers tear down a cancelled request without running its `finally`); every other
-    // follower answers retryable 503 instead of fanning out.
-    if (keySetInFlight === inFlight) {
-      if (inFlight.takeover) return unavailableResponse();
-      inFlight.takeover = true;
-    }
+    // follower in the polling cohort (including those waking after the takeover replaced
+    // `keySetInFlight`) answers retryable 503 instead of fanning out.
+    if (keySetInFlight !== inFlight || inFlight.takeover) return unavailableResponse();
+    inFlight.takeover = true;
   }
   const marker = { key: markerKey, startedAt: Date.now(), takeover: false };
   keySetInFlight = marker;
@@ -319,9 +318,14 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
       // unavailable rather than each fanning out to the key-set object.
       if (await pollForFill(() => cachedKeys() !== null)) {
         keys = cachedKeys();
-      } else if (tokenKeySetInFlight === inFlight) {
-        if (inFlight.takeover) return null;
-        inFlight.takeover = true;
+      } else {
+        const filled = cachedKeys();
+        if (filled !== null) {
+          keys = filled;
+        } else {
+          if (tokenKeySetInFlight !== inFlight || inFlight.takeover) return null;
+          inFlight.takeover = true;
+        }
       }
     }
   }

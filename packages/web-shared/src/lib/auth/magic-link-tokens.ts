@@ -174,6 +174,40 @@ export async function verifyAndConsumeMagicLinkToken(
   const token_hash = hashMagicLinkToken(plaintextToken);
 
   return db.transaction(async tx => {
+    // Lock order must match `resetAccountToMagicLink` (`account -> token`) so
+    // a concurrent magic-link sign-in and account recovery serialize instead of
+    // deadlocking (40P01). Peek the token's email without locking first, lock
+    // the account row `FOR UPDATE`, then execute the conditional consume.
+    const [candidate] = await tx
+      .select({ email: magic_link_tokens.email })
+      .from(magic_link_tokens)
+      .where(
+        and(
+          eq(magic_link_tokens.token_hash, token_hash),
+          eq(magic_link_tokens.purpose, 'magic_link'),
+          isNull(magic_link_tokens.consumed_at),
+          sql`${magic_link_tokens.expires_at} > NOW()`
+        )
+      )
+      .limit(1);
+
+    if (!candidate) {
+      return null;
+    }
+
+    // The token names a delivered mailbox; the account row carries that
+    // address in some case spelling, so lock it by its lowercased form —
+    // one indexed row, never a whole mail domain. An alias spelling
+    // (`+tag`, Gmail dots) of an existing account captures `null` like a
+    // first sign-up: the issuer must then apply no pepper comparison, so
+    // the pre-existing behaviour for those spellings is unchanged.
+    const [account] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .for('update')
+      .where(eq(sql`lower(${kilocode_users.google_user_email})`, candidate.email.toLowerCase()))
+      .limit(1);
+
     const result = await tx
       .update(magic_link_tokens)
       .set({ consumed_at: sql`NOW()` })
@@ -191,19 +225,6 @@ export async function verifyAndConsumeMagicLinkToken(
       return null;
     }
     const token = MagicLinkToken.parse(result[0]);
-
-    // The token names a delivered mailbox; the account row carries that
-    // address in some case spelling, so lock it by its lowercased form —
-    // one indexed row, never a whole mail domain. An alias spelling
-    // (`+tag`, Gmail dots) of an existing account captures `null` like a
-    // first sign-up: the issuer must then apply no pepper comparison, so
-    // the pre-existing behaviour for those spellings is unchanged.
-    const [account] = await tx
-      .select({ web_session_pepper: kilocode_users.web_session_pepper })
-      .from(kilocode_users)
-      .for('update')
-      .where(eq(sql`lower(${kilocode_users.google_user_email})`, token.email.toLowerCase()))
-      .limit(1);
 
     return { ...token, webSessionPepperAtConsume: account?.web_session_pepper ?? null };
   });

@@ -59,14 +59,14 @@ function hasSsoIdentity(request: ImportInput['request']) {
  * version checks, and writes stay with each caller.
  */
 export function absentAccountLacksReplacement(
-  fenceClasses: readonly string[],
+  fences: readonly { legacyClass: string | null }[],
   identityCount: number,
   passkeyCount: number
 ): boolean {
   return (
-    fenceClasses.length !== 0 &&
-    ((identityCount === 0 && passkeyCount === 0) ||
-      (passkeyCount === 0 && fenceClasses.some(legacyClass => legacyClass === 'passkey')))
+    passkeyCount === 0 &&
+    fences.length !== 0 &&
+    (identityCount === 0 || fences.some(fence => fence.legacyClass === 'passkey'))
   );
 }
 
@@ -76,12 +76,12 @@ export function absentAccountLacksReplacement(
  * qualification check decides the rest.
  */
 export function absentAccountSsoReplacementNeeded(
-  fenceClasses: readonly string[],
+  fences: readonly { legacyClass: string | null }[],
   passkeyCount: number,
   ssoRequired: boolean
 ): boolean {
   return (
-    fenceClasses.some(legacyClass => legacyClass === 'sso') && (passkeyCount === 0 || ssoRequired)
+    (passkeyCount === 0 || ssoRequired) && fences.some(fence => fence.legacyClass === 'sso')
   );
 }
 
@@ -234,7 +234,7 @@ async function coreImport(
   const fences = await tx
     .select({
       version: credentialRemovalFences.sourceVersion,
-      class: credentialRemovalFences.legacyClass,
+      legacyClass: credentialRemovalFences.legacyClass,
       ref: credentialRemovalFences.targetRef,
       effectiveRef: credentialRemovalFences.effectiveRef,
     })
@@ -258,10 +258,9 @@ async function coreImport(
   const [holder] = await tx.select({ id: a.id }).from(a).where(eq(a.primaryEmail, email));
   const ssoIds = new Set(identities.flatMap(identity => identity.workos_connection_id ?? []));
   if (sso !== null) ssoIds.add(sso.workos_connection_id);
-  const fenceClasses = fences.map(fence => fence.class);
-  if (absentAccountLacksReplacement(fenceClasses, identities.length, passkeys.length))
+  if (absentAccountLacksReplacement(fences, identities.length, passkeys.length))
     return recovery;
-  if (absentAccountSsoReplacementNeeded(fenceClasses, passkeys.length, required !== undefined)) {
+  if (absentAccountSsoReplacementNeeded(fences, passkeys.length, required !== undefined)) {
     const qualified = identities.filter(identity => {
       const domain = mailboxDomain(identity.verified_email ?? email);
       return (

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it } from '@jest/globals';
 import { invalidatesWebAccountCopy, type WebAuthorityEvent } from './web-authority-events';
 
 const actor = 'system:test';

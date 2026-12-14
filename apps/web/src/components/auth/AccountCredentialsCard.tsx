@@ -308,10 +308,12 @@ export function AccountCredentialsCard({
             ? { org: sandboxAccount }
             : {}),
         });
-        if (!nameResult.success || !result.success) {
+        if (!result.success || !nameResult.success) {
           setChangeState({
             status: 'failed',
-            message: `Enter a name and an expiry between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`,
+            message: result.success
+              ? 'Remove control characters from the token name.'
+              : `Enter a name and an expiry between 1 and ${UTS_CREDENTIAL_MAX_LIFETIME_DAYS} days.`,
           });
           return;
         }

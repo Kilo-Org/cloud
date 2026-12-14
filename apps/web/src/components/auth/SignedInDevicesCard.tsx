@@ -221,8 +221,8 @@ export function SignedInDevicesCard({
           Signed-in apps and devices
         </CardTitle>
         <CardDescription>
-          Apps and devices signed in to your Kilo account. Each app can hold up to{' '}
-          {UTS_DEVICE_GRANTS_PER_CLIENT_MAX} active sign-ins; disconnect one you no longer use.
+          Apps and devices using the newer sign-in method. Each app can have up to{' '}
+          {UTS_DEVICE_GRANTS_PER_CLIENT_MAX} active sign-ins.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -260,7 +260,7 @@ export function SignedInDevicesCard({
 
         {load.status === 'empty' && (
           <p role="status" className="text-muted-foreground text-sm">
-            No apps or devices are signed in.
+            No apps or devices use the newer sign-in method.
           </p>
         )}
 

@@ -400,9 +400,9 @@ describe('AccountCredentialsCard create panel', () => {
     act(() => reactProps(field).onChange?.({ target: { value } }));
   }
 
-  async function submit(container: HTMLElement) {
+  async function submit(container: HTMLElement, value = 'CI') {
     const name = container.querySelector<HTMLInputElement>('input[name="name"]');
-    act(() => reactProps(name!).onChange?.({ target: { value: 'CI' } }));
+    act(() => reactProps(name!).onChange?.({ target: { value } }));
     const form = container.querySelector('form');
     act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
     await flush();
@@ -411,17 +411,9 @@ describe('AccountCredentialsCard create panel', () => {
   it('refuses a name with control characters before any request', async () => {
     const mounted = mountCard();
     try {
-      const name = mounted.container.querySelector<HTMLInputElement>('input[name="name"]');
-      act(() =>
-        reactProps(name!).onChange?.({ target: { value: `CI${String.fromCharCode(7)}runner` } })
-      );
-      const form = mounted.container.querySelector('form');
-      act(() => reactProps(form!).onSubmit?.({ preventDefault() {} }));
-      await flush();
+      await submit(mounted.container, `CI${String.fromCharCode(7)}runner`);
       expect(mockFetch).not.toHaveBeenCalled();
-      expect(mounted.container.textContent).toContain(
-        'Enter a name and an expiry between 1 and 365 days.'
-      );
+      expect(mounted.container.textContent).toContain('Remove control characters from the token name.');
     } finally {
       mounted.cleanup();
     }

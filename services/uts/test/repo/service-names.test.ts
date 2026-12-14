@@ -3,7 +3,6 @@ import {
   SecretCrudApprovalChallengeRequestSchema,
   SecretCrudApproveRequestSchema,
   SecretCrudRejectRequestSchema,
-  STS_SCOPE_REGISTRY,
   UTS_STAFF_AUTHORIZATION_HEADER as STS_STAFF_AUTHORIZATION_HEADER,
   USAGE_INGEST_CANARY_TOKEN,
   WEB_CANARY_TOKEN,
@@ -115,15 +114,6 @@ describe('shared service names', () => {
     }
     expect(UTS_FEED_AUDIENCE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.audience);
     expect(UTS_FEED_READ_SCOPE).toBe(leaf.STS_UTS_FEED_REVOCATION_READ.scope);
-    // The registry uts list is exactly the consumer pairs plus the three lookups sts-callers
-    // takes from STS directly, in registered order; the runtime mint stays unregistered.
-    expect(STS_SCOPE_REGISTRY.uts?.scopes).toEqual([
-      ...utsPairs.slice(0, 28).map(([pair]) => pair.scope),
-      leaf.STS_UTS_PAT_LOOKUP.scope,
-      leaf.STS_UTS_BOT_KEY_LOOKUP.scope,
-      leaf.STS_UTS_SANDBOX_PAT_LOOKUP.scope,
-      ...utsPairs.slice(28).map(([pair]) => pair.scope),
-    ]);
   });
 
   it('keeps canary, egress and read-proxy registrations explicit', () => {

@@ -1266,11 +1266,7 @@ describe('client metadata cache', () => {
         metadata: {
           client_id: clientId,
           client_name: 'Example MCP client',
-          redirect_uris:
-            grantTypes?.includes(UTS_GRANT_TYPES.authorizationCode) === false &&
-            grantTypes !== undefined
-              ? []
-              : ['https://client.example.com/callback'],
+          redirect_uris: authorizationCode ? ['https://client.example.com/callback'] : [],
           ...(grantTypes !== undefined ? { grant_types: [...grantTypes] } : {}),
         },
         etag: '"v1"',

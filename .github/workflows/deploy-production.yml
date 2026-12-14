@@ -132,12 +132,15 @@ jobs:
   # candidate manifest is active and properly keyed in Vercel Firewall before
   # promoting kilocode-app or kilocode-ai-gateway.
   firewall-gate:
-    needs: check-changes
-    # Guard: privileged workflow — only the canonical repo on main may run it.
+    needs: [check-changes, decide-apps]
+    # Guard: privileged workflow — only the canonical repo on main may run it,
+    # and skip on Worker-only releases when neither Vercel app stages.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
-      needs.check-changes.outputs.should_deploy == 'true'
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      (needs.decide-apps.outputs.app != 'false' || needs.decide-apps.outputs.ai_gateway != 'false')
     permissions:
       contents: read
       id-token: write

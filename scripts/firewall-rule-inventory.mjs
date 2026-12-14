@@ -20,19 +20,30 @@ const SOURCE_FILE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|mdx)$/;
 const NON_PROD_FILE =
   /(?:^|\/)(?:test|tests|__tests__|__mocks__|fixtures|stories)\/|\.(?:test|spec|stories|d)\.[^/]+$/;
 
-// Whole-file patterns (after stripping comments) catch multiline static imports,
-// re-exports, dynamic `import()`, CommonJS `require()`, and direct calls.
-const DIRECT_FIREWALL_PATTERNS = [
-  /\bfrom\s*['"]@vercel\/firewall['"]/g,
-  /\bimport\s*\(\s*['"`]@vercel\/firewall['"`]\s*\)/g,
-  /\brequire\s*\(\s*['"`]@vercel\/firewall['"`]\s*\)/g,
-  /\bcheckRateLimit\s*\(/g,
-];
+// Match any string/template literal in `from`, `import(...)`, or `require(...)`,
+// then decode JS string escapes so escaped specifiers cannot bypass the guard.
+const MODULE_SPECIFIER_RE =
+  /\b(?:from\s*|(?:import|require)\s*\(\s*)(['"`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
+const DIRECT_CALL_RE = /\bcheckRateLimit\s*\(/g;
 
+function decodeJsStringLiteral(raw) {
+  try {
+    return JSON.parse(`"${raw.replace(/\\'/g, "'").replace(/(?<!\\)"/g, '\\"')}"`);
+  } catch {
+    return raw;
+  }
+}
+
+// Strips // and /* */ comments while preserving string literals and line numbers.
 function stripCommentsPreservingLines(source) {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, match => match.replace(/[^\n]/g, ' '))
-    .replace(/\/\/[^\n]*/g, '');
+  return source.replace(
+    /(['"`])(?:\\.|(?!\1)[^\\\n])*\1|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+    match => {
+      if (match.startsWith('/*')) return match.replace(/[^\n]/g, ' ');
+      if (match.startsWith('//')) return '';
+      return match;
+    }
+  );
 }
 
 export function listTrackedProductionFiles(repoRoot) {
@@ -55,13 +66,18 @@ export function listTrackedProductionFiles(repoRoot) {
 export function scanSourceForDirectFirewallUsage(file, source) {
   const cleaned = stripCommentsPreservingLines(source);
   const violations = [];
-  for (const pattern of DIRECT_FIREWALL_PATTERNS) {
-    pattern.lastIndex = 0;
-    let match;
-    while ((match = pattern.exec(cleaned)) !== null) {
+  MODULE_SPECIFIER_RE.lastIndex = 0;
+  let match;
+  while ((match = MODULE_SPECIFIER_RE.exec(cleaned)) !== null) {
+    if (decodeJsStringLiteral(match[2]) === '@vercel/firewall') {
       const line = cleaned.slice(0, match.index).split('\n').length;
       violations.push({ file, line, text: match[0].replace(/\s+/g, ' ').trim() });
     }
+  }
+  DIRECT_CALL_RE.lastIndex = 0;
+  while ((match = DIRECT_CALL_RE.exec(cleaned)) !== null) {
+    const line = cleaned.slice(0, match.index).split('\n').length;
+    violations.push({ file, line, text: match[0].replace(/\s+/g, ' ').trim() });
   }
   return violations;
 }

@@ -2,7 +2,7 @@ SET LOCAL ROLE uts_owner;
 --> statement-breakpoint
 -- Acquire ACCESS EXCLUSIVE on personal_access_tokens with bounded NOWAIT retries so live PAT
 -- lookups and creates never queue behind DDL. Plain `text[]` avoids a PG 17 domain-coercion heap
--- rewrite; the CHECK constraints are added NOT VALID here and validated in 0082 under SHARE UPDATE
+-- rewrite; the CHECK constraints are added NOT VALID here and validated in 0083 under SHARE UPDATE
 -- EXCLUSIVE.
 DO $$
 DECLARE

@@ -62,8 +62,9 @@ type LookupDeps = {
    */
   targetsByWorkload: Readonly<Record<string, PatLookupTarget>>;
   /**
-   * A local run reaches its own UTS over plain loopback HTTP. Only the bot-key and sandbox PAT
-   * lookups set it, and only in development; a deployed route keeps the HTTPS-only boundary.
+   * A local run reaches its own UTS over plain loopback HTTP. The bot-key, unified PAT, and
+   * legacy sandbox PAT lookup routes set it in development only; a deployed route keeps the
+   * HTTPS-only boundary.
    */
   allowLocalDevelopment?: boolean;
   /** Schedules the display-only `last_used_at` touch; it must not delay or fail the answer. */

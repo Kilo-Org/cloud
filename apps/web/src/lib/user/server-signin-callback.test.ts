@@ -220,7 +220,7 @@ afterEach(() => {
 });
 
 describe('authOptions.callbacks.signIn auto-link wiring', () => {
-  useFakeByokKms();
+  const kms = useFakeByokKms();
   beforeEach(() => {
     cookieStore.clear();
     mockCreateOrUpdateUser.mockReset().mockResolvedValue({
@@ -919,6 +919,46 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
 
     const result = await signIn(
       openAiLinkCallback('shared-services@example.com', 'openai-shared-services-blocked') as never
+    );
+
+    expect(result).toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);
+    const connections = await db
+      .select()
+      .from(openai_chatgpt_connections)
+      .where(eq(openai_chatgpt_connections.organization_id, org.id));
+    expect(connections).toEqual([]);
+    const links = await db
+      .select()
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, connector.id));
+    expect(links.filter(row => row.provider === 'openai')).toEqual([]);
+  });
+
+  it('aborts an organization connect without committing a provider link when KMS sealing fails', async () => {
+    const { linkAccountToExistingUser: realLink } =
+      jest.requireActual<typeof UserModule>('@/lib/user');
+    const connector = await insertLinkOwner();
+    const creator = await insertLinkOwner();
+    const org = await createTestOrganization('OpenAI BYOK KMS-fail org', creator.id, 0);
+    await db.insert(organization_memberships).values({
+      organization_id: org.id,
+      kilo_user_id: connector.id,
+      role: 'admin',
+    });
+    kms.fail('/data-key');
+
+    mockGetAccountLinkingSession.mockResolvedValueOnce({
+      existingUserId: connector.id,
+      targetProvider: 'openai',
+      organizationId: org.id,
+      chatGptScope: 'shared_services',
+      webSessionIdHash: OWNER_WEB_SESSION_ID_HASH,
+    } as never);
+    mockLinkAccountToExistingUser.mockImplementationOnce(realLink);
+    await setOwnerSessionCookie(connector);
+
+    const result = await signIn(
+      openAiLinkCallback('shared-services@example.com', 'openai-shared-services-kms-fail') as never
     );
 
     expect(result).toBe(`/organizations/${org.id}/byok?openai_error=LINKING-FAILED`);

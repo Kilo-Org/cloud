@@ -18,7 +18,7 @@ import {
   type LegacyBrowserFacts,
 } from './legacy-browser-attempt';
 import {
-  consumeBrowserContinuation,
+  deleteBrowserContinuation,
   readBrowserAuthority,
   readBrowserContinuation,
   recoverBrowserAuthority,
@@ -38,6 +38,7 @@ jest.mock('@/lib/auth/web-sign-in-device', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   consumeBrowserContinuation: jest.fn(),
+  deleteBrowserContinuation: jest.fn(),
   readBrowserAuthority: jest.fn(),
   readBrowserContinuation: jest.fn(),
   recoverBrowserAuthority: jest.fn(),
@@ -551,34 +552,31 @@ test('consumeWorkOsProvenanceReceipt returns the verified ids only for the bound
     facts: { organizationId: 'workos-org', connectionId: 'conn-123' },
     expires_at: new Date(Date.now() + 120_000).toISOString(),
   } satisfies BrowserContinuation;
-  jest.mocked(consumeBrowserContinuation).mockResolvedValue(sibling);
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue(sibling);
 
   await expect(
     consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
   ).resolves.toEqual({ organizationId: 'workos-org', connectionId: 'conn-123' });
-  expect(consumeBrowserContinuation).toHaveBeenCalledWith(
+  expect(deleteBrowserContinuation).toHaveBeenCalledWith(
     workosProvenanceProofHash(proofHash),
-    expect.objectContaining({
-      binding_hash: authority.binding_hash,
-      generation: authority.generation,
-    }),
-    'legacy_sign_in',
-    null
+    authority.binding_hash,
+    authority.generation,
+    'legacy_sign_in'
   );
 
   // The row guard rejects a receipt bound to another generation.
-  jest.mocked(consumeBrowserContinuation).mockResolvedValue({
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue({
     ...sibling,
     generation: 'd1d235bd-0ca4-46b0-bc85-074fcacbb2f4',
   });
   await expect(
     consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
   ).resolves.toBeNull();
-  jest.mocked(consumeBrowserContinuation).mockResolvedValue({ ...sibling, facts: { nope: 1 } });
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue({ ...sibling, facts: { nope: 1 } });
   await expect(
     consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
   ).resolves.toBeNull();
-  jest.mocked(consumeBrowserContinuation).mockResolvedValue(undefined);
+  jest.mocked(deleteBrowserContinuation).mockResolvedValue(undefined);
   await expect(
     consumeWorkOsProvenanceReceipt(proofHash, authority.binding_hash, authority.generation)
   ).resolves.toBeNull();

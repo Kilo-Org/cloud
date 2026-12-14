@@ -118,13 +118,17 @@ import {
   isOpenAiTokenSharingGrant,
 } from '@kilocode/web-shared/lib/auth/openai/config';
 import {
+  createOpenAiChatGptConnectionSealingKey,
   markOpenAiChatGptNotEligible,
   OpenAiChatGptAuthorizationError,
   openAiChatGptPersonalOwner,
   openAiChatGptSharedServicesOwner,
   saveOpenAiChatGptConnection,
 } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
-import type { OpenAiChatGptOwner } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
+import type {
+  OpenAiChatGptOwner,
+  OpenAiChatGptSealingKey,
+} from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import {
   OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
   probeOpenAiChatGptEligibility,
@@ -407,6 +411,7 @@ async function saveOpenAiChatGptConnectionInCallback(
   options: {
     providerAccountId?: string;
     executor?: DrizzleTransaction;
+    sealingKey?: OpenAiChatGptSealingKey;
     skipAssertAuthorized?: boolean;
   } = {}
 ): Promise<{ owner: OpenAiChatGptOwner; accessToken: string; credentialKeyId: string } | null> {
@@ -436,9 +441,10 @@ async function saveOpenAiChatGptConnectionInCallback(
       status: 'connected',
     },
     userId,
-    organizationId || options.executor
+    organizationId || options.executor || options.sealingKey
       ? {
           ...(options.executor ? { executor: options.executor } : {}),
+          ...(options.sealingKey ? { sealingKey: options.sealingKey } : {}),
           ...(organizationId && !options.skipAssertAuthorized
             ? {
                 assertAuthorized: (tx: DrizzleTransaction) =>
@@ -557,13 +563,20 @@ async function assertOpenAiOrganizationConnectAuthorized(
   const parentId = target.parentId;
   const organizationIds = [...new Set([organizationId, ...(parentId ? [parentId] : [])])].sort();
   const orgRows = await tx
-    .select({ id: organizations.id, deletedAt: organizations.deleted_at })
+    .select({
+      id: organizations.id,
+      deletedAt: organizations.deleted_at,
+      parentId: organizations.parent_organization_id,
+    })
     .from(organizations)
     .where(inArray(organizations.id, organizationIds))
     .orderBy(organizations.id)
     .for('share');
   const targetRow = orgRows.find(row => row.id === organizationId);
-  if (!targetRow || targetRow.deletedAt !== null) return false;
+  // Confirm the child's parent did not change between the pre-lock read and
+  // locking the hierarchy rows: a concurrent reparent could otherwise leave the
+  // new parent unlocked.
+  if (!targetRow || targetRow.deletedAt !== null || targetRow.parentId !== parentId) return false;
 
   const membershipRows = await tx
     .select({
@@ -2256,8 +2269,17 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
                       },
               }
             : null;
+        let preparedOrgSealingKey: OpenAiChatGptSealingKey | undefined;
         const linkTxHooks = orgOpenAiConnect
           ? {
+              beforeTx: async () => {
+                if (isOpenAiTokenSharingGrant(account)) {
+                  preparedOrgSealingKey = await createOpenAiChatGptConnectionSealingKey(
+                    orgOpenAiConnect.owner,
+                    orgOpenAiConnect.userId
+                  );
+                }
+              },
               assertAuthorized: (tx: DrizzleTransaction) =>
                 assertOpenAiOrganizationConnectAuthorized(
                   tx,
@@ -2267,50 +2289,62 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
                   orgOpenAiConnect.providerAccountId,
                   { userAlreadyLocked: true }
                 ),
+              // Propagate every credential-write error so Postgres rolls back
+              // both `user_auth_provider` and `openai_chatgpt_connections`
+              // atomically instead of committing a partial link.
               afterLinkInTx: async (tx: DrizzleTransaction) => {
-                try {
-                  savedOrganizationConnection = await saveOpenAiChatGptConnectionInCallback(
-                    orgOpenAiConnect.userId,
-                    account,
-                    profile,
-                    orgOpenAiConnect.owner,
-                    {
-                      providerAccountId: orgOpenAiConnect.providerAccountId,
-                      executor: tx,
-                      skipAssertAuthorized: true,
-                    }
-                  );
-                  organizationConnectionPersisted = true;
-                } catch (error) {
-                  if (error instanceof OpenAiChatGptAuthorizationError) throw error;
-                  warnInSentry('Scoped ChatGPT connection could not be persisted');
-                }
+                savedOrganizationConnection = await saveOpenAiChatGptConnectionInCallback(
+                  orgOpenAiConnect.userId,
+                  account,
+                  profile,
+                  orgOpenAiConnect.owner,
+                  {
+                    providerAccountId: orgOpenAiConnect.providerAccountId,
+                    executor: tx,
+                    sealingKey: preparedOrgSealingKey,
+                    skipAssertAuthorized: true,
+                  }
+                );
+                organizationConnectionPersisted = true;
               },
             }
           : undefined;
-        const result =
-          isAccountLinking && linkingSession
-            ? whenOk(
-                linkTxHooks
-                  ? await linkAccountToExistingUser(
-                      linkingSession.existingUserId,
-                      accountInfo,
-                      linkTxHooks
-                    )
-                  : await linkAccountToExistingUser(linkingSession.existingUserId, accountInfo),
-                v => ({ ...v, isNew: false })
-              )
-            : await createOrUpdateUser(
-                accountInfo,
-                verifiedToken?.guid,
-                autoLinkToExistingUser,
-                requestHeaders,
-                affiliateTrackingId,
-                trackingContext,
-                false,
-                undefined,
-                githubEmailProof ? { resolveEmailProof: githubEmailProof } : {}
-              );
+        let result;
+        try {
+          result =
+            isAccountLinking && linkingSession
+              ? whenOk(
+                  linkTxHooks
+                    ? await linkAccountToExistingUser(
+                        linkingSession.existingUserId,
+                        accountInfo,
+                        linkTxHooks
+                      )
+                    : await linkAccountToExistingUser(linkingSession.existingUserId, accountInfo),
+                  v => ({ ...v, isNew: false })
+                )
+              : await createOrUpdateUser(
+                  accountInfo,
+                  verifiedToken?.guid,
+                  autoLinkToExistingUser,
+                  requestHeaders,
+                  affiliateTrackingId,
+                  trackingContext,
+                  false,
+                  undefined,
+                  githubEmailProof ? { resolveEmailProof: githubEmailProof } : {}
+                );
+        } catch (error) {
+          if (orgOpenAiConnect) {
+            if (!(error instanceof OpenAiChatGptAuthorizationError)) {
+              warnInSentry('Scoped ChatGPT connection could not be persisted');
+            }
+            return scopedOpenAi
+              ? redirectUrlForCode('LINKING-FAILED')
+              : openAiConnectRefusal(orgOpenAiConnect.organizationId, 'LINKING-FAILED');
+          }
+          throw error;
+        }
 
         if (result.success === false) {
           if (

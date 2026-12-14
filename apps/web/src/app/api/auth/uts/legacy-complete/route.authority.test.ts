@@ -40,6 +40,7 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   consumeBrowserContinuation,
+  deleteBrowserContinuation,
   ownsBrowserReservation,
   releaseBrowserAuthority,
   reserveBrowserAuthority,
@@ -127,6 +128,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ownsBrowserReservation: jest.fn(),
   reserveBrowserAuthority: jest.fn(),
   consumeBrowserContinuation: jest.fn(),
+  deleteBrowserContinuation: jest.fn(),
   publishBrowserAuthority: jest.fn(),
   releaseBrowserAuthority: jest.fn(),
   replaceOAuthStartWithVerification: jest.fn(),
@@ -466,7 +468,7 @@ test('WorkOS completion with ids on the account settles strictly with those ids'
   expect(createOrUpdateUser).not.toHaveBeenCalled();
 });
 
-test('WorkOS completion restores ids from the sibling provenance receipt', async () => {
+test('WorkOS completion restores ids from the sibling provenance receipt and survives a retryable retirement 503', async () => {
   const workosProof = workosMainProof();
   mockWorkosSettlement(workosProof);
   const provenanceProof = workosProvenanceProofHash(workosProof.proof_hash);
@@ -475,16 +477,58 @@ test('WorkOS completion restores ids from the sibling provenance receipt', async
     proof_hash: provenanceProof,
     facts: { organizationId: 'workos-org', connectionId: 'conn-123' },
   };
+  let siblingPresent = true;
   jest
-    .mocked(consumeBrowserContinuation)
-    .mockImplementation(async (key: string) => (key === provenanceProof ? sibling : workosProof));
+    .mocked(readBrowserContinuation)
+    .mockImplementation(async (key: string) =>
+      key === provenanceProof ? (siblingPresent ? sibling : undefined) : workosProof
+    );
+  jest.mocked(deleteBrowserContinuation).mockImplementation(async (key: string) => {
+    if (key !== provenanceProof || !siblingPresent) return undefined;
+    siblingPresent = false;
+    return sibling;
+  });
+  jest.mocked(consumeBrowserContinuation).mockResolvedValue(workosProof);
 
-  const response = await complete();
+  // First attempt hits a retryable retirement failure: sibling receipt must NOT be deleted.
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({
+    kind: 'current',
+    authority: { ...authority, family: 'uts', state: 'live', user_id: account.id },
+    credential: 'prior-uts-session',
+  });
+  jest.mocked(getBrowserSessionState).mockResolvedValueOnce({
+    status: 'ended',
+    retirement: 'pending',
+  } as never);
+  jest
+    .mocked(endBrowserSession)
+    .mockResolvedValueOnce({ kind: 'unavailable', retryAfterSeconds: 5 } as never);
+  const first = await complete();
+  expect(first.status).toBe(503);
+  expect(siblingPresent).toBe(true);
+  expect(deleteBrowserContinuation).not.toHaveBeenCalled();
 
-  expect(response.status).toBe(200);
-  expect(
-    jest.mocked(consumeBrowserContinuation).mock.calls.some(([key]) => key === provenanceProof)
-  ).toBe(true);
+  // Retry succeeds after retirement recovers, consuming the sibling receipt exactly once.
+  jest.mocked(readBrowserAuthority).mockResolvedValueOnce({
+    kind: 'current',
+    authority: { ...authority, family: 'uts', state: 'live', user_id: account.id },
+    credential: 'prior-uts-session',
+  });
+  jest.mocked(getBrowserSessionState).mockResolvedValueOnce({
+    status: 'ended',
+    retirement: 'pending',
+  } as never);
+  jest.mocked(endBrowserSession).mockResolvedValueOnce({ kind: 'ended' } as never);
+  const second = await complete();
+
+  expect(second.status).toBe(200);
+  expect(siblingPresent).toBe(false);
+  expect(deleteBrowserContinuation).toHaveBeenCalledWith(
+    provenanceProof,
+    authority.binding_hash,
+    authority.generation,
+    'legacy_sign_in'
+  );
   expect(jest.mocked(processSSOUserLogin).mock.calls[0]).toHaveLength(5);
   expect(jest.mocked(processSSOUserLogin).mock.calls[0]?.[0]).toMatchObject({
     organization_id: 'workos-org',
@@ -497,7 +541,7 @@ test('an unmarked pre-cutover WorkOS continuation is refused fresh_sign_in_requi
   mockWorkosSettlement(workosProof);
   const provenanceProof = workosProvenanceProofHash(workosProof.proof_hash);
   jest
-    .mocked(consumeBrowserContinuation)
+    .mocked(readBrowserContinuation)
     .mockImplementation(async (key: string) => (key === provenanceProof ? undefined : workosProof));
 
   const response = await complete();

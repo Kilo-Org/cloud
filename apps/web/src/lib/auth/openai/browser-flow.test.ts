@@ -455,6 +455,7 @@ test.each([undefined, org])(
       ...(organizationId
         ? [
             expect.objectContaining({
+              beforeTx: expect.any(Function),
               assertAuthorized: expect.any(Function),
               afterLinkInTx: expect.any(Function),
             }),

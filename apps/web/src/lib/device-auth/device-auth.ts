@@ -765,21 +765,29 @@ async function redeemApprovedRequest<TCredentials>(params: {
       .for('update')
       .limit(1);
 
+    // Sample the database wall clock AFTER acquiring the owner lock: PostgreSQL
+    // `NOW()` is fixed at transaction start, so it cannot observe an approval
+    // expiring while waiting on the `FOR UPDATE` lock. One `clock_timestamp()`
+    // sample feeds both the expiry predicate and `consumed_at`.
+    const claimClock = await tx.execute<{ claim_at: string }>(
+      sql`SELECT clock_timestamp()::timestamptz::text AS claim_at`
+    );
+    const claimAt = claimClock.rows[0]?.claim_at;
+    if (!claimAt) {
+      throw new Error('Failed to read database claim timestamp');
+    }
+
     // Atomic claim — UPDATE … RETURNING guarantees at most one caller succeeds.
-    // The claim binds to the locked owner and compares expiry against the
-    // database clock at claim time (`NOW()`), never a JS instant captured
-    // before the secret prefetch and lock waits: an approval that expires
-    // during those waits is refused here instead of redeemed stale.
     const [claimed] = await tx
       .update(device_auth_requests)
-      .set({ status: 'consumed', consumed_at: sql`NOW()` })
+      .set({ status: 'consumed', consumed_at: claimAt })
       .where(
         and(
           eq(device_auth_requests.id, candidate.id),
           eq(device_auth_requests.kilo_user_id, lockedUserId),
           params.consumeGuard,
           eq(device_auth_requests.status, 'approved'),
-          gt(device_auth_requests.expires_at, sql`NOW()`),
+          gt(device_auth_requests.expires_at, claimAt),
           isNull(device_auth_requests.consumed_at)
         )
       )

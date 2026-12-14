@@ -18,6 +18,7 @@ import {
   consumeOpenAiConnectIntent,
   createBrowserBinding,
   createLegacyBrowserBinding,
+  deleteBrowserContinuation,
   readBrowserAuthority,
   readBrowserContinuation,
   readOpenAiConnectIntent,
@@ -157,34 +158,32 @@ export function workosProvenanceProofHash(proofHash: string): string {
  * Returns null when the receipt is absent, already spent, mismatched, or
  * carries anything other than the two verified ids.
  */
+/**
+ * Non-destructively reads the sibling provenance receipt for a parked WorkOS
+ * proof so retryable pre-claim steps (such as retiring a prior browser session)
+ * do not burn the receipt on a transient 503.
+ */
+export async function readWorkOsProvenanceReceipt(
+  proofHash: string,
+  bindingHash: string,
+  generation: string
+): Promise<WorkosProvenance | null> {
+  const row = await readBrowserContinuation(workosProvenanceProofHash(proofHash), 'legacy_sign_in');
+  if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
+  const parsed = workosProvenanceSchema.safeParse(row.facts);
+  return parsed.success ? parsed.data : null;
+}
+
 export async function consumeWorkOsProvenanceReceipt(
   proofHash: string,
   bindingHash: string,
   generation: string
 ): Promise<WorkosProvenance | null> {
-  // `consumeBrowserContinuation` reads only the binding and generation from
-  // its expected authority for a `legacy_sign_in` claim with no reservation
-  // action; the remaining fields are inert and never read from this object.
-  const expected: BrowserAuthority = {
-    binding_hash: bindingHash,
-    generation,
-    state: 'initial',
-    family: null,
-    credential_hash: null,
-    user_id: null,
-    expires_at: '1970-01-01T00:00:00.000Z',
-    binding_expires_at: '1970-01-01T00:00:00.000Z',
-    reservation_hash: null,
-    reservation_action: null,
-    reservation_rotated: false,
-    reservation_expires_at: null,
-    last_end_hash: null,
-  };
-  const row = await consumeBrowserContinuation(
+  const row = await deleteBrowserContinuation(
     workosProvenanceProofHash(proofHash),
-    expected,
-    'legacy_sign_in',
-    null
+    bindingHash,
+    generation,
+    'legacy_sign_in'
   );
   if (!row || row.binding_hash !== bindingHash || row.generation !== generation) return null;
   const parsed = workosProvenanceSchema.safeParse(row.facts);

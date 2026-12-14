@@ -988,6 +988,32 @@ export async function readBrowserContinuation(
   return row;
 }
 
+/**
+ * Deletes a single-use auxiliary continuation bound to an existing authority
+ * generation without touching `web_browser_authorities` reservations (which
+ * belong to the main continuation's claim).
+ */
+export async function deleteBrowserContinuation(
+  proof: string,
+  bindingHash: string,
+  generation: string,
+  kind: BrowserContinuation['kind']
+): Promise<BrowserContinuation | undefined> {
+  const [row] = await db
+    .delete(web_browser_continuations)
+    .where(
+      and(
+        eq(web_browser_continuations.proof_hash, hash(proof)),
+        eq(web_browser_continuations.binding_hash, bindingHash),
+        eq(web_browser_continuations.generation, generation),
+        eq(web_browser_continuations.kind, kind),
+        gt(web_browser_continuations.expires_at, sql`now()`)
+      )
+    )
+    .returning();
+  return row;
+}
+
 export function browserReservation(authority: BrowserAuthority): BrowserReservation {
   const {
     reservation_hash: hash,

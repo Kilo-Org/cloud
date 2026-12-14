@@ -1508,6 +1508,12 @@ export async function createOrUpdateUser(
 
 export type LinkAccountTransactionHooks = {
   /**
+   * Optional pre-transaction preparation (such as KMS sealing key creation)
+   * executed after pre-lock ownership checks and before any database row lock
+   * is acquired. Throwing aborts linking before any row is written.
+   */
+  beforeTx?: () => Promise<void>;
+  /**
    * Optional authorization predicate evaluated inside the linking transaction
    * after `kilocode_users` is locked `FOR UPDATE` and before `user_auth_provider`
    * is inserted. Returning `false` aborts the transaction with `LINKING-FAILED`.
@@ -3353,9 +3359,10 @@ export async function linkAuthProviderToUser(
     ...authProviderData,
     avatar_url: validHttpsImageUrl(authProviderData.avatar_url) ?? '',
   };
-  // Precompute the deletion HMAC outside the locked writer so STS secret
-  // revalidation cannot stall the row lock.
+  // Precompute the deletion HMAC and any caller preparation (e.g., KMS sealing
+  // key) outside the locked writer so network calls never hold DB row locks.
   const precomputedHmac = await precomputeDeletionEmailHmac(authProviderData.email);
+  if (txHooks?.beforeTx) await txHooks.beforeTx();
   const insert = (executor: typeof db | DrizzleTransaction) =>
     executor.insert(user_auth_provider).values(sanitizedAuthProviderData).returning();
   // Lock the account row and recheck blocked/deleting state plus the deletion

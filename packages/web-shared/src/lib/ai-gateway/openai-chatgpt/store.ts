@@ -20,6 +20,7 @@ import {
   type OpenAiChatGptKmsOwner,
   type OpenAiChatGptSealingKey,
 } from './connection-encryption';
+export type { OpenAiChatGptSealingKey } from './connection-encryption';
 import type { OpenAiChatGptConnection } from './types';
 import { isChatGptUsageLimitCurrent, type ChatGptUsageLimit } from './usage-limit';
 
@@ -486,9 +487,11 @@ export async function saveOpenAiChatGptConnection(
   options: {
     assertAuthorized?: (tx: DrizzleTransaction) => Promise<boolean>;
     executor?: DrizzleTransaction;
+    sealingKey?: OpenAiChatGptSealingKey;
   } = {}
 ): Promise<{ credentialKeyId: string }> {
-  const sealingKey = await createOpenAiChatGptConnectionSealingKey(owner, createdBy);
+  const sealingKey =
+    options.sealingKey ?? (await createOpenAiChatGptConnectionSealingKey(owner, createdBy));
   const columns = connectionWriteColumns(connection, sealingKey);
   const shape = openAiChatGptOwnerShape(owner);
   // The shared-services row records the connecting person in `created_by`; its

@@ -372,7 +372,14 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
       it.each([
         ['Responses', requestInput.request, rejected, 'rate_limit_exceeded'],
         ['Chat Completions', chat, chatRefusal, 'rate_limit_exceeded'],
+        [
+          'Chat Completions with keep-alives',
+          chat,
+          ': OPENROUTER PROCESSING\n\n: ping\r\n\r\n' + chatRefusal,
+          'rate_limit_exceeded',
+        ],
         ['Messages', messages, messagesRefusal, 'rate_limit_error'],
+        ['Messages with keep-alives', messages, ': ping\n\n' + messagesRefusal, 'rate_limit_error'],
       ] as const)(
         'uses the next configured key on a %s admission refusal outside ChatGPT',
         async (_, request, body, code) => {
@@ -397,6 +404,7 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
 
       it.each([
         [chat, 'data: {"choices":[{"delta":{"content":"x"}}]}\n\n' + chatRefusal],
+        [chat, ': ping\ndata: {"usage":{"prompt_tokens":1}}\n\n' + chatRefusal],
         [chat, chatRefusal + 'data: {"usage":{"prompt_tokens":1}}\n\n'],
         [chat, chatRefusal.replace('{"error":', '{"usage":{"prompt_tokens":1},"error":')],
         [
@@ -589,20 +597,23 @@ describe('sendUpstreamAttemptWithByokFailover attempts', () => {
         expect(routes[0]).not.toHaveBeenCalled();
       });
 
-      it('stops waiting for EOF and lets the caller continue a slow stream', async () => {
-        jest.useFakeTimers({ doNotFake: ['performance'] });
-        const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-        const writer = writable.getWriter();
-        const response = streamAttempt(readable);
-        const routes = failoverTo(kiloRoute());
-        const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
-        await writer.write(new TextEncoder().encode(rejected));
-        await jest.advanceTimersByTimeAsync(1000);
-        expect((await pending).providerContext).toBe(chatGpt);
-        expect(routes[0]).not.toHaveBeenCalled();
-        await writer.close();
-        expect(await response.text()).toBe(rejected);
-      });
+      it.each([created + progress, rejected])(
+        'releases a slow stream within 250 ms (case %#)',
+        async prefix => {
+          jest.useFakeTimers({ doNotFake: ['performance'] });
+          const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+          const writer = writable.getWriter();
+          const response = streamAttempt(readable);
+          const routes = failoverTo(kiloRoute());
+          const pending = sendUpstreamAttemptWithByokFailover(requestInput, routes);
+          await writer.write(new TextEncoder().encode(prefix));
+          await jest.advanceTimersByTimeAsync(250);
+          expect((await pending).providerContext).toBe(chatGpt);
+          expect(routes[0]).not.toHaveBeenCalled();
+          await writer.close();
+          expect(await response.text()).toBe(prefix);
+        }
+      );
     });
 
     it('flags the Kilo attempt that follows failed BYOK attempts, leaving the key attempts unflagged', async () => {

@@ -6,7 +6,7 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 // the original response and the wait before handing a normal stream to the caller.
 const MAX_PROBE_BYTES = 128 * 1024;
 const MAX_PROBE_CHUNKS = 512;
-const MAX_PROBE_MS = 1_000;
+const MAX_PROBE_MS = 250;
 
 function onlyZeroCounters(value: unknown): boolean {
   return value === 0 || (isRecord(value) && Object.values(value).every(onlyZeroCounters));
@@ -146,6 +146,9 @@ export async function readStreamRateLimit(
       const frames = (pending + decoder.decode(value, { stream: true })).split(/\r?\n\r?\n/);
       pending = frames.pop() ?? '';
       for (const frame of frames) {
+        // A keep-alive can precede the refusal. Never skip a frame that also has data lines.
+        if (frame.startsWith(':') && frame.split(/\r\n|\r|\n/).every(line => line.startsWith(':')))
+          continue;
         const match = /^(?:event: ([\w.]+)\r?\n)?data: ([^\r\n]+)$/.exec(frame);
         if (!match) return undefined;
         const payload: unknown = JSON.parse(match[2]);

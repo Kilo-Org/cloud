@@ -16,6 +16,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import { errorName } from '../dos/common';
+import { mintDoCapability } from '../dos/capability-auth';
 import { getDenialStub } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 
@@ -582,7 +583,14 @@ export function recordDenial(
     );
     buffers.set(config.environment, buffer);
   }
-  const hop = buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  const hop = buffer.add(
+    async counts =>
+      await getDenialStub(env, config).record(
+        counts,
+        await mintDoCapability(env, 'DenialDO', 'record', config.environment)
+      ),
+    ...recordable
+  );
   if (hop !== null) waitUntil(hop);
 }
 

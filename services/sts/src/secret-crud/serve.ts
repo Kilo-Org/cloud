@@ -118,6 +118,11 @@ export type SecretCrudDeps = {
   > | null;
   ledger: SecretCrudLedger;
   /**
+   * Mints the internal DO capability token for one ledger method (`dos/capability-auth.ts`).
+   * Omitted (tests, pre-provisioning): ledger calls carry no token and run the legacy path.
+   */
+  ledgerCapability?: (method: string) => Promise<string | undefined>;
+  /**
    * A newly created ledger stub for settlement retries after a transport failure: Cloudflare
    * advises recreating a Durable Object stub once an RPC throws, because the cached stub may
    * keep failing. Omitted: the original ledger is reused.
@@ -156,25 +161,102 @@ export type SecretCrudDeps = {
 };
 
 /** Every ledger method with its RPC result disposed exactly once, at settlement. */
-function disposingLedger(ledger: SecretCrudLedger): SecretCrudLedger {
+function disposingLedger(
+  ledger: SecretCrudLedger,
+  capability?: SecretCrudDeps['ledgerCapability']
+): SecretCrudLedger {
+  const call1 = async <P, R>(
+    method: Parameters<NonNullable<SecretCrudDeps['ledgerCapability']>>[0],
+    fn: (params: P, cap?: string) => Promise<R>,
+    params: P
+  ): Promise<R> => {
+    const cap = await capability?.(method);
+    return plainRpcResult(cap === undefined ? fn(params) : fn(params, cap));
+  };
   return {
-    submit: params => plainRpcResult(ledger.submit(params)),
-    list: params => plainRpcResult(ledger.list(params)),
-    issueChallenge: params => plainRpcResult(ledger.issueChallenge(params)),
-    approve: params => plainRpcResult(ledger.approve(params)),
-    reject: params => plainRpcResult(ledger.reject(params)),
-    openSlot: params => plainRpcResult(ledger.openSlot(params)),
-    consumeSlot: params => plainRpcResult(ledger.consumeSlot(params)),
-    claimDelete: params => plainRpcResult(ledger.claimDelete(params)),
-    stillEntitled: params => plainRpcResult(ledger.stillEntitled(params)),
-    releaseDeleteClaim: params => plainRpcResult(ledger.releaseDeleteClaim(params)),
-    releaseExecution: params => plainRpcResult(ledger.releaseExecution(params)),
-    target: params => plainRpcResult(ledger.target(params)),
-    markExecuted: params => plainRpcResult(ledger.markExecuted(params)),
-    markFailed: params => plainRpcResult(ledger.markFailed(params)),
-    recordAudit: (record, reportRefusal) =>
-      plainRpcResult(ledger.recordAudit(record, reportRefusal)),
-    authorizeDev: params => plainRpcResult(ledger.authorizeDev(params)),
+    submit: params =>
+      call1('submit', (p, c) => (c === undefined ? ledger.submit(p) : ledger.submit(p, c)), params),
+    list: params =>
+      call1('list', (p, c) => (c === undefined ? ledger.list(p) : ledger.list(p, c)), params),
+    issueChallenge: params =>
+      call1(
+        'issueChallenge',
+        (p, c) => (c === undefined ? ledger.issueChallenge(p) : ledger.issueChallenge(p, c)),
+        params
+      ),
+    approve: params =>
+      call1(
+        'approve',
+        (p, c) => (c === undefined ? ledger.approve(p) : ledger.approve(p, c)),
+        params
+      ),
+    reject: params =>
+      call1('reject', (p, c) => (c === undefined ? ledger.reject(p) : ledger.reject(p, c)), params),
+    openSlot: params =>
+      call1(
+        'openSlot',
+        (p, c) => (c === undefined ? ledger.openSlot(p) : ledger.openSlot(p, c)),
+        params
+      ),
+    consumeSlot: params =>
+      call1(
+        'consumeSlot',
+        (p, c) => (c === undefined ? ledger.consumeSlot(p) : ledger.consumeSlot(p, c)),
+        params
+      ),
+    claimDelete: params =>
+      call1(
+        'claimDelete',
+        (p, c) => (c === undefined ? ledger.claimDelete(p) : ledger.claimDelete(p, c)),
+        params
+      ),
+    stillEntitled: params =>
+      call1(
+        'stillEntitled',
+        (p, c) => (c === undefined ? ledger.stillEntitled(p) : ledger.stillEntitled(p, c)),
+        params
+      ),
+    releaseDeleteClaim: params =>
+      call1(
+        'releaseDeleteClaim',
+        (p, c) =>
+          c === undefined ? ledger.releaseDeleteClaim(p) : ledger.releaseDeleteClaim(p, c),
+        params
+      ),
+    releaseExecution: params =>
+      call1(
+        'releaseExecution',
+        (p, c) => (c === undefined ? ledger.releaseExecution(p) : ledger.releaseExecution(p, c)),
+        params
+      ),
+    target: params =>
+      call1('target', (p, c) => (c === undefined ? ledger.target(p) : ledger.target(p, c)), params),
+    markExecuted: params =>
+      call1(
+        'markExecuted',
+        (p, c) => (c === undefined ? ledger.markExecuted(p) : ledger.markExecuted(p, c)),
+        params
+      ),
+    markFailed: params =>
+      call1(
+        'markFailed',
+        (p, c) => (c === undefined ? ledger.markFailed(p) : ledger.markFailed(p, c)),
+        params
+      ),
+    recordAudit: async (record, reportRefusal) => {
+      const cap = await capability?.('recordAudit');
+      return plainRpcResult(
+        cap === undefined
+          ? ledger.recordAudit(record, reportRefusal)
+          : ledger.recordAudit(record, reportRefusal, cap)
+      );
+    },
+    authorizeDev: params =>
+      call1(
+        'authorizeDev',
+        (p, c) => (c === undefined ? ledger.authorizeDev(p) : ledger.authorizeDev(p, c)),
+        params
+      ),
   };
 }
 
@@ -548,8 +630,10 @@ export async function serveSecretCrud(
   const freshLedger = deps.freshLedger;
   const ledgerDeps: SecretCrudDeps = {
     ...deps,
-    ledger: disposingLedger(deps.ledger),
-    ...(freshLedger === undefined ? {} : { freshLedger: () => disposingLedger(freshLedger()) }),
+    ledger: disposingLedger(deps.ledger, deps.ledgerCapability),
+    ...(freshLedger === undefined
+      ? {}
+      : { freshLedger: () => disposingLedger(freshLedger(), deps.ledgerCapability) }),
   };
   const auditCtx: ServeAuditContext = { devAttempted: false, ledger: ledgerDeps.ledger };
   const result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);

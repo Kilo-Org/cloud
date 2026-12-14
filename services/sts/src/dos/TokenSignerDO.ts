@@ -55,8 +55,9 @@ import {
   type TokenJwk,
   type TokenKey,
 } from '../tokens/key-ring';
+import { doCapabilityRefused, mintDoCapability } from './capability-auth';
 import { ensureSchemaVersion, errorName } from './common';
-import { getTokenKeySetStub, getTokenSignerId } from './stubs';
+import { getTokenKeySetStub, getTokenSignerId, tokenSignerObjectName } from './stubs';
 
 /** KV storage key of the key ring (see `crypto/key-store.ts`). */
 const KEY_RING_NAME = 'token-key-ring';
@@ -196,7 +197,18 @@ export class TokenSignerDO extends DurableObject<Env> {
    */
   static maxUnrelayedRows = 250_000;
 
-  async mint(raw: TokenSignRequest): Promise<TokenSignResult> {
+  async mint(raw: TokenSignRequest, capability?: string): Promise<TokenSignResult> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenSignerDO',
+        'mint',
+        tokenSignerObjectName(this.#config, this.#shard),
+        capability
+      )
+    ) {
+      return { status: 'unavailable' };
+    }
     const input = TokenSignRequestSchema.parse(raw);
     if (input.environment !== this.#config.environment) {
       // Meant for another environment: refuse rather than sign for it.
@@ -314,7 +326,18 @@ export class TokenSignerDO extends DurableObject<Env> {
    * in-flight change note first, so the key-set object counts a change of this shard before it
    * sees an answer that holds it (its build-race check relies on that order).
    */
-  async getJwks(): Promise<TokenJwks> {
+  async getJwks(capability?: string): Promise<TokenJwks> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'TokenSignerDO',
+        'getJwks',
+        tokenSignerObjectName(this.#config, this.#shard),
+        capability
+      )
+    ) {
+      throw new Error('sts do capability refused');
+    }
     await this.#advanceIfDue();
     if (this.#needsAlarm && !this.#servicingAlarm) await this.#scheduleAlarm(Date.now(), false);
     while (this.#notifying !== null) await this.#notifying;
@@ -400,7 +423,10 @@ export class TokenSignerDO extends DurableObject<Env> {
       await withCallScope({ deadlineAt }, async () => {
         await getTokenKeySetStub(this.env, this.#config, {
           retry: stubRetryForDeadline(deadlineAt),
-        }).invalidate(this.#shard);
+        }).invalidate(
+          this.#shard,
+          await mintDoCapability(this.env, 'TokenKeySetDO', 'invalidate', this.#config.environment)
+        );
       });
     } catch (error) {
       const deadline = isDurableObjectRetryDeadline(error);

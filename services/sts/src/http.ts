@@ -55,6 +55,7 @@ import {
   serveDeployTokenRevoke,
 } from './deploy-tokens/serve';
 import { recordGithubAppTokenDenial, serveGithubAppToken } from './github-app-tokens/serve';
+import { mintDoCapability } from './dos/capability-auth';
 import { getRefresherStub, getSignerStub, getTokenKeySetStub } from './dos/stubs';
 import { errorName } from './dos/common';
 import type { ManagerJwks } from './dos/SignerDO';
@@ -264,7 +265,10 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
   keySetInFlight = marker;
   try {
     const outcome = await callWithDeadline(
-      async () => await getSignerStub(env, config).getJwks(),
+      async () =>
+        await getSignerStub(env, config).getJwks(
+          await mintDoCapability(env, 'SignerDO', 'getJwks', config.environment)
+        ),
       TOKEN_KEY_SET_DEADLINE_MS
     );
     if (outcome.status !== 'answered') return unavailableResponse();
@@ -339,7 +343,10 @@ async function tokenKeySetKeys(env: Env, config: StsConfig): Promise<TokenJwk[] 
     try {
       const outcome = await callWithDeadline(
         async (): Promise<TokenKeySetRead> =>
-          await getTokenKeySetStub(env, config).read(config.revokedTokenKids),
+          await getTokenKeySetStub(env, config).read(
+            config.revokedTokenKids,
+            await mintDoCapability(env, 'TokenKeySetDO', 'read', config.environment)
+          ),
         TOKEN_KEY_SET_DEADLINE_MS
       );
       if (outcome.status !== 'answered' || outcome.value.status !== 'ok') {
@@ -463,7 +470,12 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   signedSnapshotInFlight = marker;
   try {
     const result = await callWithDeadline(
-      () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
+      async () =>
+        await getTokenKeySetStub(env, config).signSnapshot(
+          keyVersion,
+          config.revokedTokenKids,
+          await mintDoCapability(env, 'TokenKeySetDO', 'signSnapshot', config.environment)
+        ),
       TOKEN_KEY_SET_DEADLINE_MS
     );
     if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
@@ -793,7 +805,10 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   let outcome: WebhookOutcome;
   try {
     outcome = await webhookGate(config).verify(body.text, signature, {
-      loadSecret: () => getRefresherStub(env, config).webhookSecret(),
+      loadSecret: async () =>
+        await getRefresherStub(env, config).webhookSecret(
+          await mintDoCapability(env, 'RefresherDO', 'webhookSecret', config.environment)
+        ),
       projectId: config.manager.projectId,
       environmentSlug: config.manager.environmentSlug,
     });
@@ -808,7 +823,9 @@ async function managerWebhook(request: Request, env: Env, config: StsConfig): Pr
   }
   if (outcome.status === 'refresh') {
     try {
-      await getRefresherStub(env, config).requestWebhookRefresh();
+      await getRefresherStub(env, config).requestWebhookRefresh(
+        await mintDoCapability(env, 'RefresherDO', 'requestWebhookRefresh', config.environment)
+      );
     } catch (error) {
       console.warn('sts: manager webhook refresh request failed', {
         reason: errorName(error),

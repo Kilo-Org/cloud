@@ -20,6 +20,7 @@ import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { doCapabilityRefused } from './capability-auth';
 import { ensureSchemaVersion, errorName } from './common';
 
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
@@ -82,7 +83,18 @@ export class DenialDO extends DurableObject<Env> {
   }
 
   /** Adds counts merged in one isolate; identical denials merge again here per minute. */
-  async record(raw: DenialCount[]): Promise<void> {
+  async record(raw: DenialCount[], capability?: string): Promise<void> {
+    if (
+      await doCapabilityRefused(
+        this.env,
+        'DenialDO',
+        'record',
+        this.#config.environment,
+        capability
+      )
+    ) {
+      return;
+    }
     const counts = DenialCountsSchema.parse(raw);
     const now = Date.now();
     for (const { denial, count, overflow, minute: claimed } of counts) {

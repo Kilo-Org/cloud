@@ -12,7 +12,14 @@ import {
 import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
-import { getBundleStub, getRefresherStub, getSecretCrudStub } from '../dos/stubs';
+import { mintDoCapability } from '../dos/capability-auth';
+import {
+  bundleObjectName,
+  getBundleStub,
+  getRefresherStub,
+  getSecretCrudStub,
+  secretCrudObjectName,
+} from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
@@ -152,15 +159,19 @@ export async function handleSecretCrudRequest(params: {
   // Both credentials verified above: only now is the body read. An oversized, stalled or
   // unparsable body is an authenticated refusal, audited with the staff subject and path
   // alone — the unparsed body itself never enters the record.
-  const auditInvalidRequest = () =>
-    getSecretCrudStub(env, config).recordAudit({
-      action: 'denied',
-      actorSub: staffResult.staff.sub,
-      outcome: 'denied',
-      attemptedAction: secretCrudAttemptedAction(pathname),
-      targetEnvironment: secretCrudTargetEnvironment(pathname),
-      refusalReason: 'invalid_request',
-    });
+  const auditInvalidRequest = async () =>
+    await getSecretCrudStub(env, config).recordAudit(
+      {
+        action: 'denied',
+        actorSub: staffResult.staff.sub,
+        outcome: 'denied',
+        attemptedAction: secretCrudAttemptedAction(pathname),
+        targetEnvironment: secretCrudTargetEnvironment(pathname),
+        refusalReason: 'invalid_request',
+      },
+      undefined,
+      await mintDoCapability(env, 'SecretCrudDO', 'recordAudit', secretCrudObjectName(config))
+    );
   const read = await params.readBody();
   if (read.status !== 'ok') {
     await auditInvalidRequest();
@@ -179,11 +190,23 @@ export async function handleSecretCrudRequest(params: {
     client: crudClientFor(env, config, 'crud'),
     devClient: crudClientFor(env, config, 'dev-crud'),
     ledger: getSecretCrudStub(env, config),
+    ledgerCapability: async method =>
+      await mintDoCapability(env, 'SecretCrudDO', method, secretCrudObjectName(config)),
     freshLedger: () => getSecretCrudStub(env, config),
     deliveryTail: async (workload, key, sinceMs, ownFolderOnly) => {
       try {
         return await plainRpcResult(
-          getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs, ownFolderOnly)
+          getBundleStub(env, config, workload).secretCrudDeliveryTail(
+            key,
+            sinceMs,
+            ownFolderOnly,
+            await mintDoCapability(
+              env,
+              'BundleDO',
+              'secretCrudDeliveryTail',
+              bundleObjectName(config.environment, workload)
+            )
+          )
         );
       } catch {
         return null;
@@ -191,7 +214,11 @@ export async function handleSecretCrudRequest(params: {
     },
     knownWorkloads: async () => {
       try {
-        return await plainRpcResult(getRefresherStub(env, config).knownWorkloads());
+        return await plainRpcResult(
+          getRefresherStub(env, config).knownWorkloads(
+            await mintDoCapability(env, 'RefresherDO', 'knownWorkloads', config.environment)
+          )
+        );
       } catch {
         return null;
       }

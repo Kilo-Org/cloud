@@ -230,6 +230,8 @@ export async function listHash(bytes: Uint8Array<ArrayBuffer>): Promise<string> 
 export type FakeFeed = {
   list: RevocationList;
   signer: Issuer;
+  /** Signed `rev` in each head; null omits it, as a pre-`rev` feed does. */
+  rev: number | null;
   headAgeMs: number;
   headIssuedAt: number | null;
   header: Record<string, unknown>;
@@ -250,6 +252,7 @@ export function fakeFeed(signer: Issuer): FakeFeed {
   const fake: FakeFeed = {
     list: emptyList(),
     signer,
+    rev: null,
     headAgeMs: 0,
     headIssuedAt: null,
     header: {},
@@ -266,7 +269,11 @@ export function fakeFeed(signer: Issuer): FakeFeed {
       const head = await signCompact(
         fake.signer.privateKey,
         { alg: 'EdDSA', typ: FEED_HEAD_TYPE, kid: fake.signer.kid, ...fake.header },
-        { iat: Math.floor(issuedAtMs / 1000), list_hash: hash }
+        {
+          iat: Math.floor(issuedAtMs / 1000),
+          list_hash: hash,
+          ...(fake.rev === null ? {} : { rev: fake.rev }),
+        }
       );
       return { head, list: bytes };
     },

@@ -948,6 +948,7 @@ describe('relation privileges', () => {
         app(`uts.sign_in_signup_ja4(${column})`, 'SELECT')
       ),
       app('uts.refresh_grants_widget_revision_seq', 'USAGE'),
+      app('uts.revocation_feed_seq', 'USAGE'),
       app('uts.ci_trust_policies', 'DELETE'),
       app('uts.ci_trust_policies', 'SELECT'),
       ...ciPolicyUpdates.map(column => app(`uts.ci_trust_policies(${column})`, 'UPDATE')),
@@ -1726,6 +1727,7 @@ describe('functions', () => {
       'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',
+      'uts.stamp_revocation_feed_seq()',
       'uts.tier_b_checks(text,uuid,uuid)',
     ]);
   });

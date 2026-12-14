@@ -16,7 +16,7 @@ import { FEED_MAX_ENTRIES, type FeedEntry, StoredFeedEntrySchema } from './entri
 export type FeedEntriesRead = { kind: 'recent'; since: Date } | { kind: 'all' };
 
 export type FeedEntriesResult =
-  | { status: 'read'; entries: FeedEntry[] }
+  | { status: 'read'; entries: FeedEntry[]; rev: number }
   | { status: 'too_many'; limit: number };
 
 function epochMillis(column: SQLWrapper) {
@@ -95,16 +95,22 @@ export async function readFeedEntries(
   read: FeedEntriesRead
 ): Promise<FeedEntriesResult> {
   const limit = FEED_MAX_ENTRIES + 1;
-  const rows = await store.drizzle(db =>
-    selectEntries(db)
+  // Read `rev` first: entries committed after it can ride in the list (a superset is safe),
+  // while the signed `rev` never claims an entry the read below did not see.
+  const { rows, rev } = await store.drizzle(async db => {
+    const maxRows = await db
+      .select({ rev: sql<number>`coalesce(max(${revocations.feedSeq}), 0)::float8` })
+      .from(revocations);
+    const entryRows = await selectEntries(db)
       .where(
         and(
           gt(revocations.feedExpiresAt, sql`now()`),
           read.kind === 'recent' ? gte(revocations.revokedAt, read.since.toISOString()) : undefined
         )
       )
-      .limit(limit)
-  );
+      .limit(limit);
+    return { rows: entryRows, rev: maxRows[0]?.rev ?? 0 };
+  });
   if (rows.length > FEED_MAX_ENTRIES) return { status: 'too_many', limit: FEED_MAX_ENTRIES };
-  return { status: 'read', entries: rows.map(row => StoredFeedEntrySchema.parse(row)) };
+  return { status: 'read', entries: rows.map(row => StoredFeedEntrySchema.parse(row)), rev };
 }

@@ -126,6 +126,41 @@ describe('the stamp trigger', () => {
   });
 });
 
+describe('feed_seq revision', () => {
+  it('assigns a rising feed_seq on insert and update, read back as rev', async () => {
+    const id = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, feed_expires_at)
+       VALUES ('grant', $1, now() + interval '20 minutes')`,
+      [id]
+    );
+    const seqOf = async () =>
+      Number(
+        (
+          await owner.query<{ feed_seq: string }>(
+            'SELECT feed_seq::text AS feed_seq FROM uts.revocations WHERE subject_id = $1',
+            [id]
+          )
+        ).rows[0]?.feed_seq
+      );
+    const first = await seqOf();
+    expect(first).toBeGreaterThan(0);
+    const firstRead = await readFeedEntries(store, { kind: 'all' });
+    if (firstRead.status !== 'read') throw new Error(firstRead.status);
+    expect(firstRead.rev).toBe(first);
+    await owner.query(
+      `UPDATE uts.revocations SET feed_expires_at = now() + interval '30 minutes'
+       WHERE subject_id = $1`,
+      [id]
+    );
+    const second = await seqOf();
+    expect(second).toBeGreaterThan(first);
+    const secondRead = await readFeedEntries(store, { kind: 'all' });
+    if (secondRead.status !== 'read') throw new Error(secondRead.status);
+    expect(secondRead.rev).toBe(second);
+  });
+});
+
 describe('backfill reads', () => {
   const ids = {
     subject: randomUUID(),

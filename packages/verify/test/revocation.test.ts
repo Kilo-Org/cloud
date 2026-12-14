@@ -607,6 +607,74 @@ describe('a list carried inline beside the head', () => {
   });
 });
 
+describe('signed feed revision (rev)', () => {
+  async function revFeed() {
+    const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);
+    const signer = await createIssuer(UTS_ISSUER, UTS_FEED_KID);
+    const keys = await importKeySet({ keys: [tokenSigner.jwk, signer.jwk] }, 'uts');
+    const feed = fakeFeed(signer);
+    const revocation = createRevocationFeed(feed.source, kid => keys.feedKeys.get(kid) ?? null);
+    return { feed, revocation };
+  }
+
+  it('refuses a fresher-iat head at a lower rev and keeps the rev-10 list', async () => {
+    const { feed, revocation } = await revFeed();
+    feed.rev = 10;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    const first = await revocation.read(newCallScope(), true);
+    if (first.status !== 'ok') throw new Error(first.status);
+    expect(first.list.revokedSids.has('grant-1')).toBe(true);
+    // A lagging replica fails over and signs a later head over the older, emptier list.
+    advance(2_000);
+    feed.rev = 9;
+    feed.list = emptyList();
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({
+      status: 'unavailable',
+    });
+    const held = revocation.held();
+    if (held.status !== 'ok') throw new Error(held.status);
+    expect(held.list.revokedSids.has('grant-1')).toBe(true);
+  });
+
+  it('dual-accepts a fresher head that omits rev while a rev head is held', async () => {
+    const { feed, revocation } = await revFeed();
+    feed.rev = 10;
+    feed.list = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(await revocation.read(newCallScope(), true)).toMatchObject({ status: 'ok' });
+    advance(2_000);
+    feed.rev = null;
+    feed.list = emptyList();
+    const read = await revocation.read(newCallScope(), true);
+    if (read.status !== 'ok') throw new Error(read.status);
+    expect(read.list.revokedSids.size).toBe(0);
+  });
+
+  it('at equal rev accepts only the same list or a strictly later iat', () => {
+    const revocation = createRevocationFeed(h.feed.source, () => null);
+    const at = Date.now();
+    const issuedAt = Math.floor(at / 1000);
+    const heldList = { ...emptyList(), revokedSids: new Set(['grant-1']) };
+    expect(
+      revocation.install(
+        { head: { issuedAt, listHash: 'A'.repeat(43), rev: 10 }, list: heldList },
+        at
+      )
+    ).toBe(true);
+    expect(
+      revocation.install(
+        { head: { issuedAt, listHash: 'B'.repeat(43), rev: 10 }, list: emptyList() },
+        at
+      )
+    ).toBe(false);
+    expect(
+      revocation.install(
+        { head: { issuedAt: issuedAt + 1, listHash: 'B'.repeat(43), rev: 10 }, list: emptyList() },
+        at + 1000
+      )
+    ).toBe(true);
+  });
+});
+
 describe('bounded feed waiters', () => {
   it('bounds non-owner waiters on one in-flight refresh and refuses the excess', async () => {
     const tokenSigner = await createIssuer(UTS_ISSUER, UTS_TOKEN_KID);

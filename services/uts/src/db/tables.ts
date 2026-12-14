@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
 import {
+  bigint,
   boolean,
   check,
   date,
@@ -199,6 +200,15 @@ export const webauthnCeremony = uts.enum('webauthn_ceremony', [
   'sign_in',
   'step_up',
 ]);
+
+export const revocationFeedSeq = uts.sequence('revocation_feed_seq', {
+  startWith: '1',
+  increment: '1',
+  minValue: '1',
+  maxValue: '9223372036854775807',
+  cache: '1',
+  cycle: false,
+});
 
 export const refreshGrantsWidgetRevisionSeq = uts.sequence('refresh_grants_widget_revision_seq', {
   startWith: '1',
@@ -1220,8 +1230,10 @@ export const revocations = uts.table(
       .notNull()
       .defaultNow(),
     feedExpiresAt: timestamp('feed_expires_at', { withTimezone: true, mode: 'string' }).notNull(),
+    feedSeq: bigint('feed_seq', { mode: 'number' }),
   },
   table => [
+    index('revocations_feed_seq_idx').using('btree', table.feedSeq),
     index('revocations_feed_expires_idx').using('btree', table.feedExpiresAt),
     index('revocations_revoked_at_idx').using('btree', table.revokedAt),
     unique('revocations_kind_subject_key').on(table.kind, table.subjectId),

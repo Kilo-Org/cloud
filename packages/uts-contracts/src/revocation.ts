@@ -25,6 +25,7 @@ export const FeedListHashSchema = Base64Url32Schema;
 export const FeedHeadPayloadSchema = z.strictObject({
   iat: z.number().int().nonnegative(),
   list_hash: FeedListHashSchema,
+  rev: z.number().int().nonnegative().optional(),
 });
 export type FeedHeadPayload = z.infer<typeof FeedHeadPayloadSchema>;
 

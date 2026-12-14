@@ -535,6 +535,17 @@ describe('revocation feed shapes', () => {
       list_hash: THUMBPRINT,
     });
     expect(FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: 'x' }).success).toBe(false);
+    expect(FeedHeadPayloadSchema.parse({ iat: 1, list_hash: THUMBPRINT, rev: 10 })).toEqual({
+      iat: 1,
+      list_hash: THUMBPRINT,
+      rev: 10,
+    });
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, rev: -1 }).success
+    ).toBe(false);
+    expect(
+      FeedHeadPayloadSchema.safeParse({ iat: 1, list_hash: THUMBPRINT, rev: 1.5 }).success
+    ).toBe(false);
     expect(RevocationListWireSchema.parse(list)).toEqual(list);
     expect(RevocationListWireSchema.safeParse({ ...list, revoked_sids: [''] }).success).toBe(false);
   });

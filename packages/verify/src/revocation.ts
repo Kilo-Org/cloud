@@ -56,6 +56,7 @@ export const FEED_INLINE_LIST_MAX_BYTES = 512 * 1024;
 export const FeedHeadPayloadSchema = z.looseObject({
   iat: z.number().int().nonnegative(),
   list_hash: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  rev: z.number().int().nonnegative().optional(),
 });
 
 /** The list as UTS serves it: UTF-8 JSON. Times are JWT NumericDates in seconds. */
@@ -73,8 +74,8 @@ export const RevocationListWireSchema = z.looseObject({
 });
 export type RevocationListWire = z.infer<typeof RevocationListWireSchema>;
 
-/** A verified head. `issuedAt` is a JWT NumericDate in seconds. */
-export type FeedHead = { issuedAt: number; listHash: string };
+/** A verified head. `issuedAt` is a JWT NumericDate in seconds; `rev` is the signed monotonic feed revision when present. */
+export type FeedHead = { issuedAt: number; listHash: string; rev?: number };
 
 /** The parsed revocation list, held in memory. Times are JWT NumericDates in seconds. */
 export type RevocationList = {
@@ -133,7 +134,11 @@ export async function verifyFeedHead(
   if (key === null) throw new Error('feed head signed under an unknown feed key');
   if (!(await verifyEd25519(key, jws))) throw new Error('feed head signature does not verify');
   const payload = FeedHeadPayloadSchema.parse(jws.payload);
-  return { issuedAt: payload.iat, listHash: payload.list_hash };
+  return {
+    issuedAt: payload.iat,
+    listHash: payload.list_hash,
+    ...(payload.rev === undefined ? {} : { rev: payload.rev }),
+  };
 }
 
 /** Checks list bytes against the head's hash and parses them; throws on any mismatch. */
@@ -222,14 +227,28 @@ export function createRevocationFeed(
    */
   function adopt(opened: OpenedFeed, at: number): boolean {
     const signedAt = opened.head.issuedAt * 1000;
-    const counts =
-      at - signedAt <= FEED_MAX_FETCHED_HEAD_AGE_MS &&
-      signedAt - at <= FEED_MAX_FUTURE_MS &&
-      (copy === null ||
-        opened.head.issuedAt > copy.head.issuedAt ||
-        (opened.head.issuedAt === copy.head.issuedAt &&
-          opened.head.listHash === copy.head.listHash));
-    if (!counts) return false;
+    if (at - signedAt > FEED_MAX_FETCHED_HEAD_AGE_MS || signedAt - at > FEED_MAX_FUTURE_MS) {
+      return false;
+    }
+    if (copy !== null) {
+      const heldRev = copy.head.rev;
+      const candidateRev = opened.head.rev;
+      if (heldRev !== undefined && candidateRev !== undefined) {
+        if (candidateRev < heldRev) return false;
+        if (
+          candidateRev === heldRev &&
+          opened.head.listHash !== copy.head.listHash &&
+          opened.head.issuedAt <= copy.head.issuedAt
+        ) {
+          return false;
+        }
+      } else if (
+        opened.head.issuedAt < copy.head.issuedAt ||
+        (opened.head.issuedAt === copy.head.issuedAt && opened.head.listHash !== copy.head.listHash)
+      ) {
+        return false;
+      }
+    }
     copy = { ...opened, fetchedAt: at, headAt: Math.min(signedAt, at) };
     return true;
   }

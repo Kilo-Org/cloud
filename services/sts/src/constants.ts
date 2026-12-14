@@ -439,8 +439,10 @@ export const DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES = 1024;
 export const DEPLOY_TOKEN_MINT_BUDGET_MS = 30_000;
 
 /**
- * At most one server-side retry inside `DeployTokenDO.mint` when Cloudflare answers 5xx to token
- * creation: the failed slot stays recorded as `outcomeUnknown` (counted against limits and swept),
+ * At most one server-side retry inside `DeployTokenDO.mint` when Cloudflare answers 5xx or a
+ * timeout/transport error to token creation: the failed slot stays recorded as `outcomeUnknown`
+ * (counted against limits and swept),
+
  * and the retry runs in a fresh slot only if limits and remaining mint budget reserve enough time
  * for one Cloudflare create call (assuming a warm credential cache; `#create` re-checks `deadline`
  * after `#credential.get()` and releases the slot without calling Cloudflare if an uncached

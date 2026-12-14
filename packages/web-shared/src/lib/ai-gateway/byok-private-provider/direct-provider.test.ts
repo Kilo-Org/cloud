@@ -135,11 +135,11 @@ function bedrockDefinition(
       {
         id: 'claude',
         internal_id: 'global.anthropic.claude-sonnet-4-6',
-        endpoint: 'runtime-anthropic',
+        endpoint: 'runtime-messages',
         ...MODEL_SIZE,
       },
       { id: 'glm', internal_id: 'zai.glm-5', endpoint: 'mantle-chat', ...MODEL_SIZE },
-      { id: 'gpt', internal_id: 'openai.gpt-5.5', endpoint: 'mantle-openai', ...MODEL_SIZE },
+      { id: 'gpt', internal_id: 'openai.gpt-5.5', endpoint: 'mantle-responses', ...MODEL_SIZE },
     ],
     ...overrides,
   };
@@ -159,13 +159,23 @@ function vertexDefinition(overrides: Partial<DefinitionOf<'vertex'>> = {}): Defi
       {
         id: 'claude-sonnet',
         internal_id: 'claude-sonnet-5-5@default',
-        family: 'claude',
+        endpoint: 'raw-predict-messages',
         ...MODEL_SIZE,
       },
-      { id: 'mistral-medium', internal_id: 'mistral-medium-3', family: 'mistral', ...MODEL_SIZE },
-      { id: 'gemini', internal_id: 'gemini-2.5-flash', family: 'gemini', ...MODEL_SIZE },
-      { id: 'glm', internal_id: 'zai-org/glm-5.2-maas', family: 'other', ...MODEL_SIZE },
-      { id: 'grok', internal_id: 'xai/grok-4', family: 'other-responses', ...MODEL_SIZE },
+      {
+        id: 'mistral-medium',
+        internal_id: 'mistral-medium-3',
+        endpoint: 'raw-predict-chat',
+        ...MODEL_SIZE,
+      },
+      {
+        id: 'gemini',
+        internal_id: 'gemini-2.5-flash',
+        endpoint: 'openapi-chat-and-generate-content',
+        ...MODEL_SIZE,
+      },
+      { id: 'glm', internal_id: 'zai-org/glm-5.2-maas', endpoint: 'openapi-chat', ...MODEL_SIZE },
+      { id: 'grok', internal_id: 'xai/grok-4', endpoint: 'openapi-responses', ...MODEL_SIZE },
     ],
     ...overrides,
   };
@@ -1064,35 +1074,39 @@ describe('private provider request options', () => {
     });
   });
 
-  it('adds configured anthropic-beta flags to the ones the gateway set', async () => {
-    const privateProvider = definition({ extra_headers: { 'anthropic-beta': 'context-1m' } });
-    const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
-    const extraHeaders: Record<string, string> = { 'anthropic-beta': 'gateway-flag' };
-    provider.transformRequest({
-      provider: { type: 'direct-byok', apiKey: 'k' } as Provider & { apiKey: string },
-      model: `${PROVIDER_ID}/acme/coder`,
-      request: chatRequest(),
-      originalHeaders: EmptyFraudDetectionHeaders,
-      extraHeaders,
-      userByok: null,
-      kilo_user_id: 'user-1',
-      organization_id: 'org-1',
-      session_id: null,
-      directByokModel: await modelOf(privateProvider),
-    });
+  it.each(['anthropic-beta', 'x-anthropic-beta'])(
+    'adds configured %s flags to the ones the gateway set',
+    async header => {
+      const privateProvider = definition({ extra_headers: { [header]: 'context-1m' } });
+      const provider = createByokPrivateProviderDirectProvider(PROVIDER_ID, privateProvider);
+      const extraHeaders: Record<string, string> = { [header]: 'gateway-flag' };
+      provider.transformRequest({
+        provider: { type: 'direct-byok', apiKey: 'k' } as Provider & { apiKey: string },
+        model: `${PROVIDER_ID}/acme/coder`,
+        request: chatRequest(),
+        originalHeaders: EmptyFraudDetectionHeaders,
+        extraHeaders,
+        userByok: null,
+        kilo_user_id: 'user-1',
+        organization_id: 'org-1',
+        session_id: null,
+        directByokModel: await modelOf(privateProvider),
+      });
 
-    expect(extraHeaders['anthropic-beta']).toBe('gateway-flag,context-1m');
-    // Only the configured header name is sent.
-    expect(extraHeaders).not.toHaveProperty('x-anthropic-beta');
-  });
+      expect(extraHeaders).toEqual({ [header]: 'gateway-flag,context-1m' });
+    }
+  );
 
-  it('never sets a header outside the allow-list, even from an unvalidated definition', async () => {
+  it('sends custom metadata but skips reserved headers even from an unvalidated definition', async () => {
     const { extraHeaders } = await transform(
       definition({
         extra_headers: {
           Authorization: 'Bearer stolen',
           'x-api-key': 'stolen',
           'x-title': 'Acme',
+          Host: 'other.example.com',
+          'Content-Length': '123',
+          'X-Deployment': 'blue',
           'HTTP-Referer': 'https://example.com',
           'openai-project': 'ok',
         },
@@ -1100,7 +1114,7 @@ describe('private provider request options', () => {
       chatRequest()
     );
 
-    expect(extraHeaders).toEqual({ 'openai-project': 'ok' });
+    expect(extraHeaders).toEqual({ 'openai-project': 'ok', 'x-deployment': 'blue' });
   });
 
   it("uses a model's headers instead of the private provider's", async () => {
@@ -1276,7 +1290,7 @@ describe('max_tokens of Chat Completions requests to a private provider', () => 
         credentials: AWS_KEYS,
       },
       vertex: {
-        privateProvider: vertexDefinition({ models: [{ ...model, family: 'other' }] }),
+        privateProvider: vertexDefinition({ models: [{ ...model, endpoint: 'openapi-chat' }] }),
         credentials: SERVICE_ACCOUNT,
       },
     };

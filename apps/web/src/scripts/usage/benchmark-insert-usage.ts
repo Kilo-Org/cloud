@@ -137,15 +137,6 @@ function generateRandomRecord(
       pickRandom(uniquePools.ja4Digests, Math.random()),
       metaStats.ja4_digest_id_null_pct
     ),
-    system_prompt_length: maybeNull(
-      randomInt(
-        metaStats.system_prompt_length_avg,
-        metaStats.system_prompt_length_min,
-        metaStats.system_prompt_length_max
-      ),
-      metaStats.system_prompt_length_null_pct
-    ),
-    max_tokens: maybeNull(randomInt(metaStats.max_tokens_avg), metaStats.max_tokens_null_pct),
     status_code: maybeNull(200, 10),
     finish_reason: maybeNull('stop', 20),
     latency: maybeNull(Math.random() * 5000, 30),

@@ -29,8 +29,6 @@ import {
   supportsCatalogMode,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { gatewaySettingsIneligibleCandidates } from '@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
-import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import type * as ByokOnlyProvidersModule from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
@@ -97,10 +95,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/gateway-settings-candidates', () 
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/non-trial-enterprise', () => ({
   isNonTrialEnterpriseOrganization: jest.fn(async () => false),
-}));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/organization-features', () => ({
-  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/organization-features'),
-  getRuntimeOrganizationFeatures: jest.fn(),
 }));
 jest.mock(
   '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server',
@@ -910,15 +904,7 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
   const regionDenied = ['openai/gpt-5'];
   const modelIds = ['anthropic/claude', 'openai/gpt-5', 'kilo-auto/frontier'];
 
-  async function setUp({
-    settings,
-    teams = false,
-    featureEnabled = true,
-  }: {
-    settings: object;
-    teams?: boolean;
-    featureEnabled?: boolean;
-  }) {
+  async function setUp({ settings, teams = false }: { settings: object; teams?: boolean }) {
     const user = await insertTestUser();
     const organization = await createTestOrganization(
       `inference-region-${user.id}`,
@@ -927,10 +913,6 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
       settings,
       teams
     );
-    jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue({
-      ...DEFAULT_ORGANIZATION_FEATURES,
-      gateway_settings: featureEnabled ? [organization.id] : [],
-    });
     return { userId: user.id, organizationId: organization.id };
   }
 
@@ -960,7 +942,7 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
     return routing;
   }
 
-  it('denies candidates outside the region of an enterprise organization with the feature', async () => {
+  it('denies candidates outside the region of an enterprise organization', async () => {
     const member = await setUp({ settings: { data_region: 'eu' } });
     const memberPolicy = policy({ policyRevision: 7 });
     jest.mocked(resolveOrganizationMemberModelPolicy).mockResolvedValue(memberPolicy);
@@ -1147,14 +1129,6 @@ describe('deniedAutoRoutingModelIdsForMember with organization gateway settings'
     [
       'the organization explicitly leaves OpenRouter on',
       { settings: { disable_openrouter: false } },
-    ],
-    [
-      'the gateway settings feature is off',
-      { settings: { data_region: 'eu' }, featureEnabled: false },
-    ],
-    [
-      'the gateway settings feature is off and OpenRouter is disabled',
-      { settings: { disable_openrouter: true }, featureEnabled: false },
     ],
     [
       'the organization is not on the enterprise plan',

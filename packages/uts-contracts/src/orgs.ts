@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { UtsSignInAdmission } from './signin-admission';
 import {
   OrgRoleSchema,
   SourceVersionSchema,
@@ -61,14 +62,61 @@ export type UtsOrgsListItem = z.output<typeof UtsOrgsListItemSchema>;
  * field is omitted entirely and the answer keeps its legacy shape. `not_found` is an account that
  * does not exist or is blocked, which is never an error. `retry` means the live read failed and
  * the same question may succeed later.
+ *
+ * `signInAdmission` is the explicit sign-in verdict for the one organization the request named.
+ * It is present only on a sign-in read whose reader negotiated the explicit contract (see
+ * `signin-admission.ts`): `member` only on an `ok` that lists that organization, `invited` and
+ * `denied` only on an `ok` that does not, `denied` on `not_found`, and `unavailable` on
+ * `retry`. A legacy answer omits the field entirely, so a reader holding the old strict schema
+ * still parses it.
  */
 export const UtsOrgsListResponseSchema = z.discriminatedUnion('outcome', [
   z.strictObject({
     outcome: z.literal('ok'),
     organizations: z.array(UtsOrgsListItemSchema).max(UTS_ORGS_LIST_MAX),
     authority_version: SourceVersionSchema.optional(),
+    signInAdmission: z.enum(['member', 'invited', 'denied']).optional(),
   }),
-  z.strictObject({ outcome: z.literal('not_found') }),
-  z.strictObject({ outcome: z.literal('retry') }),
+  z.strictObject({
+    outcome: z.literal('not_found'),
+    signInAdmission: z.literal('denied').optional(),
+  }),
+  z.strictObject({
+    outcome: z.literal('retry'),
+    signInAdmission: z.literal('unavailable').optional(),
+  }),
 ]);
 export type UtsOrgsListResponse = z.output<typeof UtsOrgsListResponseSchema>;
+
+/**
+ * The sign-in admission a reader acts on for `appOrganizationId`: the body's explicit verdict
+ * when it carries one, re-checked against the list it arrived with, and otherwise the legacy
+ * translation — a listed membership is `member`, the pending-invite header is `invited`,
+ * anything else this answer settles is `denied`, and a `retry` is `unavailable`. An explicit
+ * verdict that contradicts its own body (a `member` the list does not hold, an `invited` or
+ * `denied` for an organization the list does hold) proves the writer cannot be told apart
+ * from broken, so it answers `unavailable` and the caller refuses and retries, never admits.
+ */
+export function signInAdmissionOf(
+  response: UtsOrgsListResponse,
+  appOrganizationId: string,
+  legacyPendingWorkosInvite: boolean
+): UtsSignInAdmission {
+  switch (response.outcome) {
+    case 'retry':
+      return 'unavailable';
+    case 'not_found':
+      return 'denied';
+    case 'ok': {
+      const isMember = response.organizations.some(
+        item => item.id.toLowerCase() === appOrganizationId.toLowerCase()
+      );
+      if (response.signInAdmission !== undefined) {
+        if (response.signInAdmission === 'member') return isMember ? 'member' : 'unavailable';
+        return isMember ? 'unavailable' : response.signInAdmission;
+      }
+      if (isMember) return 'member';
+      return legacyPendingWorkosInvite ? 'invited' : 'denied';
+    }
+  }
+}

@@ -536,14 +536,14 @@ describe('getProvider for a private provider model id', () => {
               {
                 id: 'claude',
                 internal_id: 'claude-sonnet-4-5@20250929',
-                family: 'claude',
+                endpoint: 'raw-predict-messages',
                 context_length: 1000,
                 max_completion_tokens: 10,
               },
               {
                 id: 'gemini',
                 internal_id: 'gemini-3.5-flash',
-                family: 'gemini',
+                endpoint: 'openapi-chat-and-generate-content',
                 context_length: 1000,
                 max_completion_tokens: 10,
               },
@@ -611,7 +611,7 @@ describe('getProvider for a private provider model id', () => {
             {
               id: 'claude',
               internal_id: 'global.anthropic.claude-sonnet-4-6',
-              endpoint: 'runtime-anthropic',
+              endpoint: 'runtime-messages',
               context_length: 1000,
               max_completion_tokens: 10,
             },

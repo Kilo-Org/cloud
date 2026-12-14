@@ -30,8 +30,10 @@ export function buildUtsPasskeyStepUpUrl(
 
 export function currentAdminReturnPath(pathname?: string | null): string {
   if (typeof window !== 'undefined') {
-    const path = safeAdminReturnPath(`${window.location.pathname}${window.location.search}`);
-    if (path !== null) return path;
+    const withSearch = safeAdminReturnPath(`${window.location.pathname}${window.location.search}`);
+    if (withSearch !== null) return withSearch;
+    const pathOnly = safeAdminReturnPath(window.location.pathname ?? '');
+    if (pathOnly !== null) return pathOnly;
   }
   return resolveStepUpCallbackPath(undefined, pathname);
 }

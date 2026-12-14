@@ -526,16 +526,17 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       {
         id: 'global.anthropic.claude-sonnet-5',
         internal_id: 'global.anthropic.claude-sonnet-5',
-        endpoint: 'runtime-anthropic',
+        endpoint: 'runtime-messages',
       },
-      { id: 'openai.gpt-6', internal_id: 'openai.gpt-6', endpoint: 'mantle-openai' },
+      { id: 'openai.gpt-6', internal_id: 'openai.gpt-6', endpoint: 'mantle-responses' },
     ]);
 
     const saved = toValidDefinition(proposal);
     const claude = modelById(saved.models, 'global.anthropic.claude-sonnet-5');
-    expect(getByokPrivateModelRoute(saved, claude).baseUrl).toBe(
-      'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1'
-    );
+    expect(getByokPrivateModelRoute(saved, claude)).toMatchObject({
+      baseUrl: 'https://bedrock-runtime.eu-west-1.amazonaws.com/anthropic/v1',
+      apiKinds: ['messages'],
+    });
   });
 
   test('proposes Claude, Gemini, Mistral and open models in one Google Vertex AI provider', async () => {
@@ -550,19 +551,23 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     });
     expect(proposal.placeholders).toEqual([]);
     expect(
-      definition.models.map(({ id, internal_id, family }) => ({ id, internal_id, family }))
+      definition.models.map(({ id, internal_id, endpoint }) => ({ id, internal_id, endpoint }))
     ).toEqual([
       // The gateway gives Gemini its publisher.
-      { id: 'gemini-3-pro', internal_id: 'gemini-3-pro', family: 'gemini' },
-      { id: 'zai-org/glm-5-maas', internal_id: 'zai-org/glm-5-maas', family: 'other' },
-      { id: 'claude-sonnet-5', internal_id: 'claude-sonnet-5', family: 'claude' },
+      {
+        id: 'gemini-3-pro',
+        internal_id: 'gemini-3-pro',
+        endpoint: 'openapi-chat-and-generate-content',
+      },
+      { id: 'zai-org/glm-5-maas', internal_id: 'zai-org/glm-5-maas', endpoint: 'openapi-chat' },
+      { id: 'claude-sonnet-5', internal_id: 'claude-sonnet-5', endpoint: 'raw-predict-messages' },
       {
         id: 'claude-sonnet-4-5-20250929',
         internal_id: 'claude-sonnet-4-5@20250929',
-        family: 'claude',
+        endpoint: 'raw-predict-messages',
       },
       // Vertex AI does not serve Mistral in `global`; the form says so.
-      { id: 'mistral-large', internal_id: 'mistral-large', family: 'mistral' },
+      { id: 'mistral-large', internal_id: 'mistral-large', endpoint: 'raw-predict-chat' },
     ]);
 
     const saved = toValidDefinition(proposal);
@@ -570,6 +575,7 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       baseUrl:
         'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/endpoints/openapi',
       upstreamModelId: 'google/gemini-3-pro',
+      apiKinds: ['chat_completions', 'generate_content'],
     });
     expect(
       getByokPrivateModelRoute(saved, modelById(saved.models, 'claude-sonnet-5')).requestFormat
@@ -594,10 +600,10 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     );
 
     expect(
-      proposal?.definition.models.map(({ internal_id, family }) => ({ internal_id, family }))
+      proposal?.definition.models.map(({ internal_id, endpoint }) => ({ internal_id, endpoint }))
     ).toEqual([
-      { internal_id: 'google/gemma-4', family: 'other' },
-      { internal_id: 'xai/grok-5', family: 'other-responses' },
+      { internal_id: 'google/gemma-4', endpoint: 'openapi-chat' },
+      { internal_id: 'xai/grok-5', endpoint: 'openapi-responses' },
     ]);
   });
 
@@ -612,19 +618,23 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
       location: '',
     });
     expect(
-      definition.models.map(({ id, internal_id, family }) => ({ id, internal_id, family }))
+      definition.models.map(({ id, internal_id, endpoint }) => ({ id, internal_id, endpoint }))
     ).toEqual([
       {
         id: 'claude-sonnet-4-5-20250929',
         internal_id: 'claude-sonnet-4-5@20250929',
-        family: 'claude',
+        endpoint: 'raw-predict-messages',
       },
-      { id: 'claude-opus-4-1-20250805', internal_id: 'claude-opus-4-1@20250805', family: 'claude' },
+      {
+        id: 'claude-opus-4-1-20250805',
+        internal_id: 'claude-opus-4-1@20250805',
+        endpoint: 'raw-predict-messages',
+      },
     ]);
     toValidDefinition(proposal);
   });
 
-  test('sets endpoints and families only for Bedrock and Vertex AI models', async () => {
+  test('sets endpoints only for Bedrock and Vertex AI models', async () => {
     for (const providerId of [
       'anthropic',
       'openai',
@@ -635,7 +645,6 @@ describe('proposeByokPrivateProviderFromModelsDev', () => {
     ]) {
       const json = JSON.stringify((await propose(providerId)).definition);
       expect(json).not.toContain('"endpoint"');
-      expect(json).not.toContain('"family"');
     }
   });
 

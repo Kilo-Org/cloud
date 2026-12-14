@@ -28,16 +28,26 @@ const SIGN_IN_TO_COMPLETE_URL = `/users/sign_in?callbackPath=${encodeURIComponen
 /** The page code for a session the server could not check: the link is kept for a retry. */
 const SESSION_UNAVAILABLE = 'SESSION_UNAVAILABLE';
 
-const summarySchema = z.object({
+const summaryBaseShape = {
   provider: AuthProviderIdSchema,
   email: z.string(),
   displayName: z.string().nullable(),
-  accountEmail: z.string(),
   kind: z.enum(['existing_account', 'explicit_link']),
-  methods: z.array(AuthProviderIdSchema),
   emailCode: z.boolean(),
   expiresAt: z.string(),
-});
+};
+
+// Pre-proof summaries carry no accountEmail/methods: the server sends them
+// only to a session that already proved it is the target account.
+const summarySchema = z.discriminatedUnion('proven', [
+  z.object({ proven: z.literal(false), ...summaryBaseShape }),
+  z.object({
+    proven: z.literal(true),
+    ...summaryBaseShape,
+    accountEmail: z.string(),
+    methods: z.array(AuthProviderIdSchema),
+  }),
+]);
 
 const verifyResponseSchema = z.object({
   token: z.string(),
@@ -477,19 +487,23 @@ export function PendingLinkForm({
   const { summary } = view;
   const providerName = getProviderById(summary.provider).name;
   const identityLabel = summary.displayName || summary.email;
-  const oauthMethods = summary.methods.filter(
-    method => method !== 'email' && method !== 'passkey' && method !== 'fake-login'
-  );
-  const hasPasskey = summary.methods.includes('passkey');
+  const oauthMethods = summary.proven
+    ? summary.methods.filter(
+        method => method !== 'email' && method !== 'passkey' && method !== 'fake-login'
+      )
+    : [];
+  const hasPasskey = summary.proven && summary.methods.includes('passkey');
   const hasPageOnlyMethod =
-    summary.methods.includes('fake-login') ||
-    (summary.methods.includes('email') && !summary.emailCode);
+    summary.proven &&
+    (summary.methods.includes('fake-login') ||
+      (summary.methods.includes('email') && !summary.emailCode));
 
   const wrongAccountBanner = bannerError === 'WRONG_ACCOUNT' && (
     <div role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
       <p className="mb-3">
-        You signed in with a different account. Sign out, then sign in with the account that uses{' '}
-        {summary.accountEmail}.
+        {summary.proven
+          ? `You signed in with a different account. Sign out, then sign in with the account that uses ${summary.accountEmail}.`
+          : 'You signed in with a different account. Sign out, then sign in with the account this request belongs to.'}
       </p>
       <button
         type="button"
@@ -525,7 +539,10 @@ export function PendingLinkForm({
   );
   const needsEmailedCode = summary.kind === 'existing_account';
 
-  if (confirm) {
+  // The confirmation screen names the target account, so it renders only for a
+  // proven summary. A confirm arrival without proof falls through to the
+  // pre-proof view below.
+  if (confirm && summary.proven) {
     return (
       <div className="w-full max-w-sm">
         <h1 className="text-foreground mb-4 text-center text-2xl font-semibold">
@@ -587,9 +604,11 @@ export function PendingLinkForm({
         Add {providerName} to your account
       </h1>
       <p className="text-muted-foreground mb-8 text-center text-sm">
-        {summary.kind === 'explicit_link'
-          ? `Finish adding ${providerName} (${identityLabel}) as a sign-in method for ${summary.accountEmail}.`
-          : `An account already uses ${summary.accountEmail}. Prove the account is yours and ${providerName} is added as a sign-in method.`}
+        {!summary.proven
+          ? 'An account already uses this email address. Prove the account is yours to finish linking.'
+          : summary.kind === 'explicit_link'
+            ? `Finish adding ${providerName} (${identityLabel}) as a sign-in method for ${summary.accountEmail}.`
+            : `An account already uses ${summary.accountEmail}. Prove the account is yours and ${providerName} is added as a sign-in method.`}
       </p>
 
       {wrongAccountBanner}
@@ -653,7 +672,18 @@ export function PendingLinkForm({
         </div>
       )}
 
-      {(oauthMethods.length > 0 || hasPasskey || hasPageOnlyMethod) && (
+      {!summary.proven && (
+        <div className="space-y-3">
+          <Link
+            href={SIGN_IN_TO_COMPLETE_URL}
+            className="bg-primary text-primary-foreground hover:bg-primary-hover focus-visible:ring-ring inline-block w-full rounded-md px-4 py-2 text-center text-sm font-medium focus-visible:ring-2 focus-visible:outline-none pointer-coarse:min-h-11 pointer-coarse:content-center"
+          >
+            Sign in with an existing method
+          </Link>
+        </div>
+      )}
+
+      {summary.proven && (oauthMethods.length > 0 || hasPasskey || hasPageOnlyMethod) && (
         <div className="space-y-3">
           <p className="text-muted-foreground text-center text-sm">
             Or sign in with a method this account already has
@@ -685,7 +715,7 @@ export function PendingLinkForm({
         </div>
       )}
 
-      {!summary.emailCode && summary.methods.length === 0 && (
+      {summary.proven && !summary.emailCode && summary.methods.length === 0 && (
         <p role="alert" className="rounded-md bg-red-950 p-4 text-sm text-red-300">
           No sign-in method is available to prove this account. Contact support for help.
         </p>

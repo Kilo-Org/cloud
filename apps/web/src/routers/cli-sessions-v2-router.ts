@@ -199,7 +199,7 @@ function isParentLookupUnavailableError(err: unknown): boolean {
   return sessionTrpcErrorCode(err) === 'FORBIDDEN' || isSessionNotFoundError(err);
 }
 
-async function readRuntimeSessionFromWorker(
+async function prepareRuntimeSessionRead(
   ctx: TRPCContext,
   organizationId: string | null,
   cloudAgentSessionId: string
@@ -210,9 +210,19 @@ async function readRuntimeSessionFromWorker(
     tokenSource: 'cloud-agent',
   });
   const client = createCloudAgentNextClient(token);
-  return organizationId === null
-    ? client.getSessionIfPresent(cloudAgentSessionId)
-    : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
+  return () =>
+    organizationId === null
+      ? client.getSessionIfPresent(cloudAgentSessionId)
+      : client.getSessionIfPresent(cloudAgentSessionId, organizationId);
+}
+
+async function readRuntimeSessionFromWorker(
+  ctx: TRPCContext,
+  organizationId: string | null,
+  cloudAgentSessionId: string
+) {
+  const read = await prepareRuntimeSessionRead(ctx, organizationId, cloudAgentSessionId);
+  return read();
 }
 
 const privateTranscriptPathFields = new Set([
@@ -2532,17 +2542,18 @@ export const cliSessionsV2Router = createTRPCRouter({
             message: 'Cloud Agent runtime state is unavailable',
           });
         }
+        const cloudAgentSessionId = session.cloud_agent_session_id;
         const useUts = usesPersonalUtsRuntimeRead(ctx, session.organization_id);
+        // Mint the control token before entering the Worker-error catch so local
+        // resource-delegation refusals (401/403/503) propagate unchanged instead
+        // of being translated to INTERNAL_SERVER_ERROR.
+        const readRuntime = nativeUts
+          ? () => readNativeUtsSession(ctx, cloudAgentSessionId)
+          : useUts
+            ? () => readPersonalUtsSession(ctx, cloudAgentSessionId)
+            : await prepareRuntimeSessionRead(ctx, session.organization_id, cloudAgentSessionId);
         try {
-          runtimeState = nativeUts
-            ? await readNativeUtsSession(ctx, session.cloud_agent_session_id)
-            : useUts
-              ? await readPersonalUtsSession(ctx, session.cloud_agent_session_id)
-              : await readRuntimeSessionFromWorker(
-                  ctx,
-                  session.organization_id,
-                  session.cloud_agent_session_id
-                );
+          runtimeState = await readRuntime();
         } catch (error) {
           if ((useUts || nativeUts) && error instanceof TRPCError) throw error;
           // Only swallow "not found" errors - these indicate legacy sessions

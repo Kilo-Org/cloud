@@ -2023,8 +2023,7 @@ const OrganizationSettingsSchema = z.object({
     .array(OrganizationBrowserAllowedOriginSchema)
     .max(MAX_ORGANIZATION_BROWSER_ALLOWED_ORIGINS)
     .optional(),
-  // Advanced policies. These apply only to an enterprise organization while the `gateway_settings`
-  // organization feature is enabled in the gateway configuration. A null or absent data_region
+  // Enterprise-only advanced policies. A null or absent data_region
   // routes Vercel AI Gateway requests globally; a set one also disables OpenRouter.
   disable_openrouter: z.boolean().optional(),
   data_region: OrganizationDataRegionSchema.nullable().optional(),
@@ -2032,7 +2031,7 @@ const OrganizationSettingsSchema = z.object({
   // lets members of that domain link sign-in methods other than SSO. Absent
   // means members can not link them.
   allow_non_sso_sign_in_methods: z.boolean().optional(),
-  // Enterprise-only advanced policy, independent of `gateway_settings`. Models new to the catalog
+  // Enterprise-only advanced policy. Models new to the catalog
   // are added to `model_allow_list` unless this is true; then they are put on `model_deny_list`
   // instead, and the ones that become available to the organization are recorded in the audit log.
   // See `apps/web/src/lib/organizations/auto-model-change-log.ts`.
@@ -3693,35 +3692,52 @@ export type ByokPrivateProviderReasoningFormat = z.infer<
   typeof ByokPrivateProviderReasoningFormatSchema
 >;
 
-/**
- * The request headers offered for private providers, lowercase. The definition is stored
- * unencrypted, so only headers that carry identifiers, versions or feature flags are allowed, never
- * credentials:
- * - `openai-organization`, `openai-project`: the OpenAI organization and project ids a request is
- *   billed to, which OpenAI publishes as identifiers, not secrets.
- * - `openai-beta`: OpenAI beta feature flags.
- * - `anthropic-version`, `anthropic-beta`: the Anthropic API version and beta feature flags.
- *   `anthropic-beta` is added to the flags the gateway sets.
- * - `x-goog-user-project`: the Google Cloud project billed for quota.
- * Configured headers are applied after the gateway's own and never include the auth headers
- * (`authorization`, `x-api-key`), so they cannot replace the saved credentials.
- */
-export const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES = [
-  'openai-organization',
-  'openai-project',
-  'openai-beta',
-  'anthropic-version',
-  'anthropic-beta',
-  'x-goog-user-project',
-] as const;
+export const BYOK_PRIVATE_PROVIDER_MAX_HEADERS = 16;
+export const BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH = 100;
 
-const BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET: ReadonlySet<string> = new Set(
-  BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES
-);
+// Custom metadata must not control the destination, HTTP framing, credentials or attribution.
+const RESERVED_PRIVATE_PROVIDER_HEADERS = new Set([
+  'host',
+  'connection',
+  'keep-alive',
+  'upgrade',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'content-length',
+  'content-type',
+  'content-encoding',
+  'accept',
+  'accept-encoding',
+  'expect',
+  'forwarded',
+  'via',
+  'origin',
+  'referer',
+  'http-referer',
+  'x-title',
+  'user-agent',
+  'x-real-ip',
+  'x-http-method-override',
+  'constructor',
+  'prototype',
+]);
 
-/** Whether a private provider may set header `name`; header names are case-insensitive. */
+/** Shared by definition validation and the gateway just before applying the headers. */
 export function isAllowedByokPrivateProviderHeaderName(name: string): boolean {
-  return BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAME_SET.has(name.toLowerCase());
+  if (
+    name.length > BYOK_PRIVATE_PROVIDER_HEADER_NAME_MAX_LENGTH ||
+    !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(name)
+  )
+    return false;
+  const lower = name.toLowerCase();
+  return (
+    !RESERVED_PRIVATE_PROVIDER_HEADERS.has(lower) &&
+    !/^(?:proxy-|sec-|cf-|x-amz-|x-forwarded-|x-kilo|x-vercel-)/.test(lower) &&
+    !/(?:auth|cookie|api-?key|token|secret|password|signature|credential|(?:^|-)key(?:-|$))/.test(
+      lower
+    )
+  );
 }
 
 const BYOK_PRIVATE_PROVIDER_HEADER_VALUE_MAX_LENGTH = 1000;
@@ -3734,10 +3750,16 @@ const ByokPrivateProviderHeaderValueSchema = z
   .regex(/^[\x20-\x7e]+$/, 'Header values may only contain printable ASCII characters')
   .refine(value => value.trim() === value, 'Header values must not start or end with a space');
 
-/** Non-secret request headers, by name; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. */
+/** Non-secret request metadata is stored in plain text, separately from the encrypted credential. */
 export const ByokPrivateProviderExtraHeadersSchema = z
   .record(z.string(), ByokPrivateProviderHeaderValueSchema)
   .superRefine((headers, ctx) => {
+    if (Object.keys(headers).length > BYOK_PRIVATE_PROVIDER_MAX_HEADERS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: `At most ${BYOK_PRIVATE_PROVIDER_MAX_HEADERS} extra headers`,
+      });
+    }
     const seen = new Set<string>();
     for (const name of Object.keys(headers)) {
       const lower = name.toLowerCase();
@@ -3745,7 +3767,7 @@ export const ByokPrivateProviderExtraHeadersSchema = z
         ctx.addIssue({
           code: 'custom',
           path: [name],
-          message: `Header ${name} is not allowed. Allowed headers: ${BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES.join(', ')}`,
+          message: `Header ${name} is not allowed. Use a non-secret metadata header with letters, digits and hyphens.`,
         });
       } else if (seen.has(lower)) {
         ctx.addIssue({ code: 'custom', path: [name], message: `Duplicate header ${name}` });
@@ -3871,7 +3893,7 @@ export const ByokPrivateProviderBaseUrlSchema = z
  *   Messages API, or Gemini's `generateContent` API, such as an OpenAI, Anthropic, Gemini, Mistral,
  *   Azure OpenAI v1, or gateway endpoint.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
- * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
+ * - `vertex`: Google Vertex AI in one project and location; each model picks its endpoint.
  */
 export const ByokPrivateProviderTypeSchema = z.enum(['standard', 'bedrock', 'vertex']);
 
@@ -3879,43 +3901,43 @@ export type ByokPrivateProviderType = z.infer<typeof ByokPrivateProviderTypeSche
 
 /**
  * The endpoint an Amazon Bedrock model is served by:
- * - `runtime-anthropic`: Claude over Anthropic Messages on `bedrock-runtime`.
+ * - `runtime-messages`: Claude over Anthropic Messages on `bedrock-runtime`.
  * - `mantle-chat`: open-weight models over Chat Completions on `bedrock-mantle`.
- * - `mantle-openai`: OpenAI's GPT models and Gemma over the Responses API on `bedrock-mantle`.
- * - `runtime-openai`, `runtime-responses`: Chat Completions or the Responses API on
+ * - `mantle-responses`: OpenAI's GPT models and Gemma over the Responses API on `bedrock-mantle`.
+ * - `runtime-chat`, `runtime-responses`: Chat Completions or the Responses API on
  *   `bedrock-runtime`, for models only available through a cross-region inference profile.
  */
-export const ByokPrivateBedrockEndpointSchema = DirectByokModelEndpointSchema.extract([
-  'runtime-anthropic',
+export const ByokPrivateBedrockEndpointSchema = z.enum([
+  'runtime-messages',
   'mantle-chat',
-  'mantle-openai',
-  'runtime-openai',
+  'mantle-responses',
+  'runtime-chat',
   'runtime-responses',
 ]);
 
 export type ByokPrivateBedrockEndpoint = z.infer<typeof ByokPrivateBedrockEndpointSchema>;
 
 /**
- * The family of a Google Vertex AI model, which decides its URL, API and response handling:
- * - `gemini`: Gemini over the OpenAI-compatible Chat Completions endpoint, with Gemini thought
- *   signatures, and over Gemini's `generateContent` API.
- * - `claude`: Claude over Anthropic Messages on its `rawPredict` URL.
- * - `mistral`: Mistral over Mistral's Chat Completions on its `rawPredict` URL. Vertex AI serves
+ * The endpoint of a Google Vertex AI model, which decides its URL, API and response handling:
+ * - `openapi-chat-and-generate-content`: Gemini over the OpenAI-compatible Chat Completions
+ *   endpoint, with Gemini thought signatures, and over Gemini's `generateContent` API.
+ * - `raw-predict-messages`: Claude over Anthropic Messages on its `rawPredict` URL.
+ * - `raw-predict-chat`: Mistral over Chat Completions on its `rawPredict` URL. Vertex AI serves
  *   Mistral only in some regions, not in `global`.
- * - `other`: the managed open and partner models over the OpenAI-compatible Chat Completions
+ * - `openapi-chat`: the managed open and partner models over the OpenAI-compatible Chat Completions
  *   endpoint, returning `reasoning_content`.
- * - `other-responses`: the same models over the Responses API, such as Grok, whose encrypted
+ * - `openapi-responses`: the same models over the Responses API, such as Grok, whose encrypted
  *   reasoning only round-trips there.
  */
-export const ByokPrivateVertexModelFamilySchema = z.enum([
-  'gemini',
-  'claude',
-  'mistral',
-  'other',
-  'other-responses',
+export const ByokPrivateVertexEndpointSchema = z.enum([
+  'openapi-chat-and-generate-content',
+  'raw-predict-messages',
+  'raw-predict-chat',
+  'openapi-chat',
+  'openapi-responses',
 ]);
 
-export type ByokPrivateVertexModelFamily = z.infer<typeof ByokPrivateVertexModelFamilySchema>;
+export type ByokPrivateVertexEndpoint = z.infer<typeof ByokPrivateVertexEndpointSchema>;
 
 /**
  * A Vertex AI model id, which becomes one path segment of the request URL, so it can never add a
@@ -3969,7 +3991,7 @@ export const ByokPrivateModelBaseSchema = DirectByokModelSchema.pick({ flags: tr
       'At most 10 effort values'
     )
     .optional(),
-  /** Request headers; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. Replace the provider's. */
+  /** Non-secret request headers. Replace the provider's. */
   extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
   /** Fields merged into the request body. Replace the provider's. */
   extra_body: ByokPrivateProviderExtraBodySchema.optional(),
@@ -3984,7 +4006,7 @@ export const ByokPrivateBedrockModelSchema = ByokPrivateModelBaseSchema.extend({
 });
 
 export const ByokPrivateVertexModelSchema = ByokPrivateModelBaseSchema.extend({
-  family: ByokPrivateVertexModelFamilySchema,
+  endpoint: ByokPrivateVertexEndpointSchema,
 });
 
 export const BYOK_PRIVATE_PROVIDER_MAX_MODELS = 500;
@@ -3995,7 +4017,7 @@ function modelsSchema<T extends z.ZodType>(model: T) {
 
 const ByokPrivateProviderCommonFields = {
   name: z.string().trim().min(1).max(BYOK_PRIVATE_PROVIDER_NAME_MAX_LENGTH),
-  /** Request headers for every model; see `BYOK_PRIVATE_PROVIDER_EXTRA_HEADER_NAMES`. */
+  /** Non-secret request headers for every model. */
   extra_headers: ByokPrivateProviderExtraHeadersSchema.optional(),
   /** Fields merged into every request body. */
   extra_body: ByokPrivateProviderExtraBodySchema.optional(),
@@ -4148,8 +4170,8 @@ export const ByokPrivateProviderDefinitionSchema =
         });
       }
       if (
-        'family' in model &&
-        (model.family === 'claude' || model.family === 'mistral') &&
+        'endpoint' in model &&
+        (model.endpoint === 'raw-predict-messages' || model.endpoint === 'raw-predict-chat') &&
         !VERTEX_MODEL_ID_PATTERN.test(model.internal_id)
       ) {
         ctx.addIssue({

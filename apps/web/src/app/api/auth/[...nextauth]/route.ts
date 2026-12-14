@@ -107,7 +107,12 @@ async function replacingStaleUtsSession(
     return signInNotConfirmedResponse();
   }
   const { state, authorityRead } = await getBrowserSessionStateWithAuthority();
-  if (state.status === 'signed_in' || state.status === 'signed_out') return response;
+  if (
+    state.status === 'signed_in' ||
+    (state.status === 'signed_out' && state.retirement === undefined)
+  ) {
+    return response;
+  }
 
   const audit = authAuditRequestFromHeaders(request.headers, request.nextUrl.pathname);
   // Attribute the sign-out to the account the scoped authority names, when
@@ -119,7 +124,7 @@ async function replacingStaleUtsSession(
   let failureReason = 'session_check_unavailable';
   let retryAfterSeconds = state.status === 'unavailable' ? state.retryAfterSeconds : null;
   if (state.status !== 'unavailable') {
-    const nothingToEnd = state.status === 'ended' && state.retirement === 'none';
+    const nothingToEnd = state.status === 'signed_out' && state.retirement === 'none';
     const ended = nothingToEnd
       ? null
       : await endBrowserSession(setup, request.headers.get('cookie'));

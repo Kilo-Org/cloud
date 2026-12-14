@@ -337,7 +337,7 @@ describe('session reads where UTS browser sessions are on', () => {
   );
 
   test('a signed-out browser gets an empty session, and an unchecked one a 503', async () => {
-    mockGetBrowserSessionState.mockResolvedValue({ status: 'ended', retirement: 'pending' });
+    mockGetBrowserSessionState.mockResolvedValue({ status: 'signed_out', retirement: 'pending' });
     const ended = await GET(
       new NextRequest('https://app.kilo.ai/api/auth/session'),
       sessionContext

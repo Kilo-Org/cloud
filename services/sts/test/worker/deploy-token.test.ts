@@ -1125,6 +1125,7 @@ describe('mint', () => {
       const { status, result } = await mint(claims, JSON.stringify({ script }));
       expect(status).toBe(403);
       expect(result).toEqual({ status: 'denied', reason: 'script_not_allowed' });
+      await Promise.all(pending);
     }
     expect(cloudflare.calls).toEqual([]);
     const denials = (await flushedDenials()).map(event => event.data.attributes);
@@ -2092,6 +2093,65 @@ describe('mint', () => {
     cloudflare.queueCreateResponse(() => Response.json({ success: true, result: {} }));
     expect((await mint()).result).toMatchObject({ status: 'unavailable' });
     expect(cloudflare.creates()).toHaveLength(1);
+  });
+
+  it('retries a transient Cloudflare create timeout in a fresh slot while preserving the first slot for sweep and audit', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.queueCreateResponse(() => {
+      throw new DOMException('request timed out', 'TimeoutError');
+    });
+    const before = Date.now();
+    const minted = await mint();
+    expect(minted.status).toBe(200);
+    const token = issued(minted.result);
+    expect(cloudflare.creates()).toHaveLength(2);
+
+    const next = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ next_sweep_at: number }>('SELECT next_sweep_at FROM deploy_token_sweep')
+        .one()
+    );
+    expect(next.next_sweep_at).toBeLessThan(before + 2 * 3600_000);
+
+    const rows = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ slot: number; state: string; outcome_unknown: number; token_id: string | null }>(
+          'SELECT slot, state, outcome_unknown, token_id FROM deploy_token ORDER BY slot'
+        )
+        .toArray()
+    );
+    expect(rows).toEqual([
+      { slot: expect.any(Number), state: 'failed', outcome_unknown: 1, token_id: null },
+      { slot: expect.any(Number), state: 'active', outcome_unknown: 0, token_id: token.tokenId },
+    ]);
+    expect(rows[1].slot).not.toBe(rows[0].slot);
+
+    const events = await tokenEvents();
+    expect(events.map(event => [event.type, event.data.attributes.outcome ?? null])).toEqual([
+      ['ai.kilo.sts.deploy_token.mint_failed', 'unknown'],
+      ['ai.kilo.sts.deploy_token.minted', null],
+    ]);
+  });
+
+  it('retries a Cloudflare create transport error at most once and fails closed when the retry also fails', async () => {
+    const cloudflare = installFakes(github);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    cloudflare.queueCreateResponse(() => {
+      throw new TypeError('network reset');
+    });
+    cloudflare.queueCreateResponse(() => {
+      throw new DOMException('request timed out', 'TimeoutError');
+    });
+    expect((await mint()).result).toMatchObject({ status: 'unavailable' });
+    expect(cloudflare.creates()).toHaveLength(2);
+
+    const rows = await runInDurableObject(getDeployTokenStub(env, config), (_instance, state) =>
+      state.storage.sql
+        .exec<{ outcome_unknown: number }>('SELECT outcome_unknown FROM deploy_token ORDER BY slot')
+        .toArray()
+    );
+    expect(rows.map(row => row.outcome_unknown)).toEqual([1, 1]);
   });
 
   it('does not exceed workload rate limits when retrying a Cloudflare 5xx and preserves its Retry-After', async () => {

@@ -25,7 +25,6 @@ type FeatureValues = Record<OrganizationFeature, string>;
 function toFeatureValues(features: OrganizationFeatures): FeatureValues {
   return {
     byok_private_providers: features.byok_private_providers.join('\n'),
-    gateway_settings: features.gateway_settings.join('\n'),
     org_permission_policy: features.org_permission_policy.join('\n'),
   };
 }
@@ -47,7 +46,6 @@ function OrganizationFeaturesPreview({
   const trpc = useTRPC();
   const parsed = OrganizationFeaturesInputSchema.safeParse({
     byok_private_providers: parseOrganizationIds(values.byok_private_providers),
-    gateway_settings: parseOrganizationIds(values.gateway_settings),
     org_permission_policy: parseOrganizationIds(values.org_permission_policy),
   });
   const features = parsed.success ? parsed.data : DEFAULT_ORGANIZATION_FEATURES;
@@ -182,7 +180,6 @@ export function OrganizationFeaturesContent() {
     if (!values) return;
     const parsed = OrganizationFeaturesInputSchema.safeParse({
       byok_private_providers: parseOrganizationIds(values.byok_private_providers),
-      gateway_settings: parseOrganizationIds(values.gateway_settings),
       org_permission_policy: parseOrganizationIds(values.org_permission_policy),
     });
     if (!parsed.success) {

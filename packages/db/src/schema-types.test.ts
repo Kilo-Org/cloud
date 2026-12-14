@@ -340,7 +340,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
     name: 'Acme',
     project: 'my-project',
     location: 'us-central1',
-    models: [model({ family: 'gemini' })],
+    models: [model({ endpoint: 'openapi-chat-and-generate-content' })],
     ...overrides,
   });
 
@@ -598,7 +598,7 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
 
     it('does not keep these overrides on Bedrock or Vertex models', () => {
       const bedrockModel = model({ endpoint: 'mantle-chat' });
-      const vertexModel = model({ family: 'gemini' });
+      const vertexModel = model({ endpoint: 'openapi-chat-and-generate-content' });
 
       expect(
         ByokPrivateProviderDefinitionSchema.parse(
@@ -763,9 +763,9 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
 
     it.each([
       'mantle-chat',
-      'mantle-openai',
-      'runtime-anthropic',
-      'runtime-openai',
+      'mantle-responses',
+      'runtime-messages',
+      'runtime-chat',
       'runtime-responses',
     ])('accepts the endpoint %s', endpoint => {
       expect(
@@ -775,16 +775,20 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       ).toBe(true);
     });
 
-    it.each(['openapi', 'anthropic', 'https://evil.example'])(
-      'rejects the endpoint %s',
-      endpoint => {
-        const result = ByokPrivateProviderDefinitionSchema.safeParse(
-          bedrockDefinition({ models: [model({ endpoint })] })
-        );
+    it.each([
+      'openapi-chat',
+      'raw-predict-messages',
+      'https://evil.example',
+      'mantle-openai',
+      'runtime-anthropic',
+      'runtime-openai',
+    ])('rejects the endpoint %s', endpoint => {
+      const result = ByokPrivateProviderDefinitionSchema.safeParse(
+        bedrockDefinition({ models: [model({ endpoint })] })
+      );
 
-        expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
-      }
-    );
+      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
+    });
   });
 
   describe('vertex', () => {
@@ -838,39 +842,53 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       expect(result.error?.issues[0]).toMatchObject({ path: ['location'] });
     });
 
-    it('requires a family on every model', () => {
+    it.each([{}, { family: 'gemini' }])('requires an endpoint on every model: %j', overrides => {
       const result = ByokPrivateProviderDefinitionSchema.safeParse(
-        vertexDefinition({ models: [model()] })
+        vertexDefinition({ models: [model(overrides)] })
       );
 
-      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'family'] });
+      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
     });
 
-    it.each(['gemini', 'claude', 'mistral', 'other', 'other-responses'])(
-      'accepts the family %s',
-      family => {
-        expect(
-          ByokPrivateProviderDefinitionSchema.safeParse(
-            vertexDefinition({ models: [model({ family, internal_id: 'some-model' })] })
-          ).success
-        ).toBe(true);
+    it.each([
+      'openapi-chat-and-generate-content',
+      'raw-predict-messages',
+      'raw-predict-chat',
+      'openapi-chat',
+      'openapi-responses',
+    ])('accepts the endpoint %s', endpoint => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint, internal_id: 'some-model' })] })
+        ).success
+      ).toBe(true);
+    });
+
+    it.each(['llama', 'mantle-chat', 'gemini', 'claude', 'mistral', 'other', 'other-responses'])(
+      'rejects the endpoint %s',
+      endpoint => {
+        const result = ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint })] })
+        );
+
+        expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'endpoint'] });
       }
     );
 
-    it('rejects an unknown family', () => {
-      const result = ByokPrivateProviderDefinitionSchema.safeParse(
-        vertexDefinition({ models: [model({ family: 'llama' })] })
-      );
-
-      expect(result.error?.issues[0]).toMatchObject({ path: ['models', 0, 'family'] });
-    });
-
-    it('serves several families from one definition', () => {
+    it('serves several endpoints from one definition', () => {
       const result = ByokPrivateProviderDefinitionSchema.safeParse(
         vertexDefinition({
           models: [
-            model({ id: 'claude', internal_id: 'claude-sonnet-4-5@20250929', family: 'claude' }),
-            model({ id: 'gemini', internal_id: 'gemini-3.5-flash', family: 'gemini' }),
+            model({
+              id: 'claude',
+              internal_id: 'claude-sonnet-4-5@20250929',
+              endpoint: 'raw-predict-messages',
+            }),
+            model({
+              id: 'gemini',
+              internal_id: 'gemini-3.5-flash',
+              endpoint: 'openapi-chat-and-generate-content',
+            }),
           ],
         })
       );
@@ -889,9 +907,9 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       'claude:rawPredict',
       'claude%2f',
     ])('rejects the Vertex AI Claude and Mistral upstream model id %j', internal_id => {
-      for (const family of ['claude', 'mistral']) {
+      for (const endpoint of ['raw-predict-messages', 'raw-predict-chat']) {
         const result = ByokPrivateProviderDefinitionSchema.safeParse(
-          vertexDefinition({ models: [model({ family, internal_id })] })
+          vertexDefinition({ models: [model({ endpoint, internal_id })] })
         );
 
         expect(result.error?.issues).toContainEqual(
@@ -900,22 +918,22 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       }
     });
 
-    it.each(['claude-sonnet-4-5@20250929', 'mistral-medium-3'])(
-      'accepts the Vertex AI upstream model id %s',
-      internal_id => {
-        expect(
-          ByokPrivateProviderDefinitionSchema.safeParse(
-            vertexDefinition({ models: [model({ family: 'claude', internal_id })] })
-          ).success
-        ).toBe(true);
-      }
-    );
+    it.each([
+      ['raw-predict-messages', 'claude-sonnet-4-5@20250929'],
+      ['raw-predict-chat', 'mistral-medium-3'],
+    ])('accepts the Vertex AI %s upstream model id %s', (endpoint, internal_id) => {
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(
+          vertexDefinition({ models: [model({ endpoint, internal_id })] })
+        ).success
+      ).toBe(true);
+    });
 
-    it.each(['gemini', 'other', 'other-responses'])(
-      'does not restrict the upstream model ids of the %s family',
-      family => {
+    it.each(['openapi-chat-and-generate-content', 'openapi-chat', 'openapi-responses'])(
+      'does not restrict the upstream model ids of the %s endpoint',
+      endpoint => {
         const result = ByokPrivateProviderDefinitionSchema.safeParse(
-          vertexDefinition({ models: [model({ family, internal_id: 'Acme/Coder V2?x' })] })
+          vertexDefinition({ models: [model({ endpoint, internal_id: 'Acme/Coder V2?x' })] })
         );
 
         expect(result.success).toBe(true);
@@ -990,10 +1008,12 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
   });
 
   describe('extra_headers', () => {
-    it('accepts allowed headers in any case, per provider and per model', () => {
+    it('accepts custom metadata headers alongside known API headers, per provider and model', () => {
       const result = ByokPrivateProviderDefinitionSchema.safeParse({
-        ...withModel({ extra_headers: { 'anthropic-beta': 'context-1m-2025-08-07' } }),
-        extra_headers: { 'OpenAI-Organization': 'org-123', 'OpenAI-Project': 'proj-1' },
+        ...withModel({
+          extra_headers: { 'anthropic-beta': 'context-1m-2025-08-07', 'X-Region': 'west' },
+        }),
+        extra_headers: { 'OpenAI-Organization': 'org-123', 'Deployment-Group': 'blue' },
       });
 
       expect(result.success).toBe(true);
@@ -1012,8 +1032,19 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       'x-auth-token',
       'x-secret',
       'cf-aig-authorization',
+      'Ocp-Apim-Subscription-Key',
+      'X-Functions-Key',
+      'Accept',
       'HTTP-Referer',
       'X-Title',
+      'X-Forwarded-Host',
+      'X-Amz-Date',
+      'Transfer-Encoding',
+      'Content-Length',
+      'Connection',
+      'Bad Header',
+      'New\r\nHeader',
+      'x'.repeat(101),
       'host',
       'content-type',
     ])('rejects the header %s', name => {
@@ -1032,6 +1063,15 @@ describe('ByokPrivateProviderDefinitionSchema', () => {
       expect(result.error?.issues[0]).toMatchObject({
         path: ['models', 0, 'extra_headers', 'authorization'],
       });
+    });
+
+    it('bounds the number of custom headers per request', () => {
+      const extra_headers = Object.fromEntries(
+        Array.from({ length: 17 }, (_, i) => [`X-Group-${i}`, 'value'])
+      );
+      expect(
+        ByokPrivateProviderDefinitionSchema.safeParse(withModel({ extra_headers })).success
+      ).toBe(false);
     });
 
     it('rejects the same header in two cases', () => {

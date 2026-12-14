@@ -152,8 +152,8 @@ function getByokPrivateModelUpstreamUrls(
 
 /**
  * Sets the configured headers, replacing any the gateway set under the same name in another case,
- * except that `anthropic-beta` flags are added to the gateway's. The schema allows only
- * non-secret headers; they are checked again here, so they can never replace the auth headers.
+ * except that `anthropic-beta` flags are added to the gateway's. Recheck reserved names here
+ * so extra metadata cannot replace the gateway's credentials or change the request destination.
  */
 function applyExtraHeaders(
   extraHeaders: Record<string, string>,
@@ -162,10 +162,8 @@ function applyExtraHeaders(
   for (const [name, value] of Object.entries(configured ?? {})) {
     if (!isAllowedByokPrivateProviderHeaderName(name)) continue;
     const lower = name.toLowerCase();
-    if (lower === 'anthropic-beta') {
-      extraHeaders['anthropic-beta'] = [extraHeaders['anthropic-beta'], value]
-        .filter(Boolean)
-        .join(',');
+    if (lower === 'anthropic-beta' || lower === 'x-anthropic-beta') {
+      extraHeaders[lower] = [extraHeaders[lower], value].filter(Boolean).join(',');
       continue;
     }
     for (const existing of Object.keys(extraHeaders)) {
@@ -250,7 +248,7 @@ function createProvider(
       };
     },
     transformRequest({ model, request, extraHeaders, directByokModel }) {
-      const { route } = served(directByokModel);
+      const { route, model: privateModel } = served(directByokModel);
       // Rename before applying request options, so they can still remove or set either field.
       if (route.renameMaxTokens && request.kind === 'chat_completions') {
         replaceMaxTokensWithMaxCompletionTokens(request.body);
@@ -271,6 +269,17 @@ function createProvider(
       removeConfiguredRequestFields(body, route.removeFromBody);
       // A copy, so later request transforms never change the loaded definition.
       if (route.extraBody) Object.assign(body, structuredClone(route.extraBody));
+      // Keep Gemini's thought signature transform, but don't request thoughts by default on
+      // models without reasoning. Vertex rejects include_thoughts when thinking is disabled.
+      if (
+        request.kind === 'chat_completions' &&
+        route.responseTransforms === ReasoningDetailsTransform.GeminiThought &&
+        !privateModel.flags?.includes('reasoning') &&
+        request.body.reasoning === undefined &&
+        request.body.reasoning_effort === undefined
+      ) {
+        request.body.reasoning_effort = 'none';
+      }
       // An organization's upstream has no use for the user and session ids Kilo adds. This runs
       // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);

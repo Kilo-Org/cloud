@@ -424,7 +424,12 @@ try {
     redirect: 'manual',
     signal: AbortSignal.timeout(60_000),
   });
-  assert.equal(start.status, 403, 'the local sign-in entry refuses an unapproved origin');
+  assert.equal(start.status, 200, 'a cross-site arrival must wait for confirmation');
+  assert.equal(start.headers.get('location'), null);
+  assert.deepEqual(start.headers.getSetCookie(), []);
+  const confirmation = await start.text();
+  assert(confirmation.includes('<form method="post"'));
+  assert(confirmation.includes(`action="${web}/api/auth/uts/start`));
   await Promise.all([
     fetch(`${web}/users/sign_in?signup=true`, { signal: AbortSignal.timeout(90_000) }).then(
       response => assert.equal(response.status, 200)
@@ -523,31 +528,58 @@ try {
       await existingAccountPrompt(page, identity);
       await noLink(context, identity, 1);
     });
-    await scenario(
-      'LinkedIn-only account signs in as the same user by fresh email link',
-      async (page, context) => {
-        assert.equal(await open(page, linkedin), 409);
-        await existingAccountPrompt(page, linkedin);
-        await noLink(context, linkedin, 1, 1);
-        await page.getByRole('link', { name: 'Back' }).click();
-        await page.getByLabel('Email address').fill(linkedin.email);
-        await page.getByRole('button', { name: 'Continue with email' }).click();
-        await page.getByRole('heading', { name: 'Check your email' }).waitFor();
-        const outbox = await fetch(
-          `${uts}/__dev/mail?${new URLSearchParams({ to: linkedin.email }).toString()}`,
-          {
-            headers: { authorization: `Bearer ${mailFixtureKey}` },
-          }
-        );
-        assert.equal(outbox.status, 200);
-        const message = z.object({ link: z.url() }).parse(await outbox.json());
-        assert.equal(new URL(message.link).origin, uts);
-        await page.goto(message.link);
-        await openProtectedPage(page, context, linkedinId, () =>
-          page.getByRole('button', { name: /^Sign in as / }).click({ noWaitAfter: true })
-        );
-      }
-    );
+    async function requestEmailLink(page: Page, to: string) {
+      await page.getByLabel('Email address').fill(to);
+      await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
+      await page.getByRole('heading', { name: 'Check your email' }).waitFor();
+      const query = new URLSearchParams({ to }).toString();
+      const outbox = await fetch(`${uts}/__dev/mail?${query}`, {
+        headers: { authorization: `Bearer ${mailFixtureKey}` },
+      });
+      assert.equal(outbox.status, 200);
+      const message = z.object({ link: z.url() }).parse(await outbox.json());
+      assert.equal(new URL(message.link).origin, uts);
+      return message.link;
+    }
+    await scenario('an unverified LinkedIn mailbox cannot enroll email', async (page, context) => {
+      assert.equal(await open(page, linkedin), 409);
+      const notice = await page.getByRole('alert').innerText();
+      assert(notice.includes('This sign-in does not prove the email address'));
+      assert(!notice.includes(linkedin.email));
+      await noLink(context, linkedin, 1, 1);
+      assert.equal(await page.getByLabel('Email address').inputValue(), '');
+      const link = await requestEmailLink(page, linkedin.email);
+      const [refusal] = await Promise.all([
+        page.waitForResponse(response => {
+          const url = new URL(response.url());
+          return (
+            url.origin === uts &&
+            url.pathname === '/signin/email/link' &&
+            response.request().method() === 'POST'
+          );
+        }),
+        page.goto(link, { waitUntil: 'commit' }),
+      ]);
+      assert.equal(refusal.status(), 409);
+      await noLink(context, linkedin, 1, 1);
+      const methods = await webDb.query(
+        `SELECT provider FROM user_auth_provider WHERE kilo_user_id = $1`,
+        [linkedinId]
+      );
+      assert.deepEqual(methods.rows, [{ provider: 'linkedin' }]);
+    });
+    await scenario('a verified mailbox signs in to the original account', async (page, context) => {
+      const account = { ...google, subject: randomUUID(), email: email('verified') };
+      const id = await seed(account);
+      const identity = { ...account, subject: randomUUID() };
+      assert.equal(await open(page, identity), 409);
+      await existingAccountPrompt(page, identity);
+      await noLink(context, identity, 1);
+      const link = await requestEmailLink(page, identity.email);
+      await openProtectedPage(page, context, id, async () => {
+        await page.goto(link, { waitUntil: 'commit' });
+      });
+    });
     assert.equal(failed, 0, 'all browser scenarios passed');
   } finally {
     await browser.close();

@@ -957,6 +957,7 @@ describe('POST /api/fim/completions', () => {
 
       expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')?.kilo).toEqual({
         upstream_id: 'fim-test',
+        max_tokens: 100,
         vercel_request_id: 'fra1::sfo1::fim-request-id',
       });
     });
@@ -975,7 +976,7 @@ describe('POST /api/fim/completions', () => {
         schema_version: 1,
         usage_id: usageId,
         created_at: expect.any(String),
-        kilo: { upstream_id: 'fim-test' },
+        kilo: { upstream_id: 'fim-test', max_tokens: 100 },
       });
     });
 
@@ -1082,7 +1083,7 @@ describe('POST /api/fim/completions', () => {
         schema_version: 1,
         usage_id: usageId,
         created_at: expect.any(String),
-        kilo: { upstream_id: 'cmpl-upstream' },
+        kilo: { upstream_id: 'cmpl-upstream', max_tokens: 100 },
       });
     });
 
@@ -1122,16 +1123,20 @@ describe('POST /api/fim/completions', () => {
 
       expect(response.status).toBe(200);
       expect(text).toBe('<html>not json</html>');
-      expect(fakeR2.send).not.toHaveBeenCalled();
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')?.kilo).toEqual({
+        max_tokens: 100,
+      });
     });
 
-    it('gives a JSON body without an id none and archives nothing', async () => {
+    it('preserves an absent response id and still archives the token limit', async () => {
       const { text } = await fim(
         Response.json({ model: 'codestral-2508', usage, choices: [{ text: ' completion' }] })
       );
 
       expect(JSON.parse(text)).not.toHaveProperty('id');
-      expect(fakeR2.send).not.toHaveBeenCalled();
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')?.kilo).toEqual({
+        max_tokens: 100,
+      });
     });
 
     it('answers an upstream error with the usage id and archives its id', async () => {
@@ -1178,7 +1183,9 @@ describe('POST /api/fim/completions', () => {
 
       expect(response.status).toBe(429);
       expect(JSON.parse(text)).toEqual({ error: { message: 'Upstream request failed' } });
-      expect(fakeR2.send).not.toHaveBeenCalled();
+      expect(archivedUpstreamIdRecord(fakeR2, recordedUsageId() ?? '')?.kilo).toEqual({
+        max_tokens: 100,
+      });
     });
   });
 

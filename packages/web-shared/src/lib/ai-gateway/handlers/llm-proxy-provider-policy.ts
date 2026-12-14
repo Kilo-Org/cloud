@@ -8,14 +8,15 @@ import {
 import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import type { FailoverRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-failover';
 import type { AiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
-import type { OrganizationGatewaySettings } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
+import {
+  getOrganizationGatewaySettings,
+  type OrganizationGatewaySettings,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import {
   dataCollectionPolicyRejection,
   gatewaySettingsRejection,
   paidUsageRejection,
-  resolveOrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
-import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -224,19 +225,11 @@ export async function resolveProviderAndPolicy(
           ? { kind: 'organization', settings: organizationAccount?.settings }
           : { kind: 'user', user }
       );
-  let organizationGatewaySettings;
-  try {
-    organizationGatewaySettings = await resolveOrganizationGatewaySettings({
-      organizationId: input.organizationId,
-      plan: organizationAccount?.plan,
-      settings: organizationAccount?.settings,
-    });
-  } catch (error) {
-    if (error instanceof OrganizationFeaturesUnavailableError) {
-      return reject(temporarilyUnavailableResponse());
-    }
-    throw error;
-  }
+  const organizationGatewaySettings = getOrganizationGatewaySettings({
+    id: input.organizationId,
+    plan: organizationAccount?.plan,
+    settings: organizationAccount?.settings,
+  });
   let getProviderResult;
   try {
     getProviderResult = await getProvider({

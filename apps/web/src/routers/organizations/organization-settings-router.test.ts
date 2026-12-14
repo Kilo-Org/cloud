@@ -18,7 +18,6 @@ import type {
 import {
   type User,
   type Organization,
-  ai_gateway_config,
   auto_routing_custom_routers,
   modelsByProvider,
   organization_audit_logs,
@@ -2010,14 +2009,6 @@ describe('organizations settings trpc router', () => {
   });
 
   describe('gateway settings', () => {
-    async function enableGatewaySettings(organizationIds: string[]) {
-      const config = { organization_features: { gateway_settings: organizationIds } };
-      await db
-        .insert(ai_gateway_config)
-        .values({ config })
-        .onConflictDoUpdate({ target: ai_gateway_config.id, set: { config } });
-    }
-
     async function setPlan(organizationId: string, plan: 'teams' | 'enterprise') {
       await db.update(organizations).set({ plan }).where(eq(organizations.id, organizationId));
     }
@@ -2027,13 +2018,11 @@ describe('organizations settings trpc router', () => {
     });
 
     afterEach(async () => {
-      await db.delete(ai_gateway_config).where(eq(ai_gateway_config.id, 1));
       await mutateOrganizationSettings(testOrganization.id, () => ({}));
       await setPlan(testOrganization.id, 'teams');
     });
 
-    it('reports whether gateway settings are available', async () => {
-      await enableGatewaySettings([testOrganization.id]);
+    it('makes gateway settings available to enterprise members by default', async () => {
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -2047,7 +2036,6 @@ describe('organizations settings trpc router', () => {
     });
 
     it('saves gateway settings and records an audit log', async () => {
-      await enableGatewaySettings([testOrganization.id]);
       const caller = await createCallerForUser(owner.id);
 
       const result = await caller.organizations.settings.updateGatewaySettings({
@@ -2073,46 +2061,7 @@ describe('organizations settings trpc router', () => {
       );
     });
 
-    it('reports gateway settings as unavailable for a non-enterprise organization', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(member.id);
-
-      await expect(
-        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-      ).resolves.toMatchObject({ available: false });
-    });
-
-    it('rejects gateway settings for a non-enterprise organization in the feature', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(owner.id);
-
-      await expect(
-        caller.organizations.settings.updateGatewaySettings({
-          organizationId: testOrganization.id,
-          disable_openrouter: true,
-        })
-      ).rejects.toMatchObject({
-        code: 'FORBIDDEN',
-        message: 'Advanced policies are not available for this organization.',
-      });
-      expect((await getOrganizationById(testOrganization.id))?.settings.disable_openrouter).toBe(
-        undefined
-      );
-    });
-
-    it('reports gateway settings as unavailable for an enterprise organization outside the feature', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
-      const caller = await createCallerForUser(member.id);
-
-      await expect(
-        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-      ).resolves.toMatchObject({ available: false });
-    });
-
-    it('reports model gateway availability while the feature is enabled', async () => {
-      await enableGatewaySettings([testOrganization.id]);
+    it('reports model gateway availability to enterprise members', async () => {
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -2123,48 +2072,66 @@ describe('organizations settings trpc router', () => {
       ).resolves.toEqual({ gateways: [] });
     });
 
-    it('rejects model gateway availability while the feature is not enabled', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
-      const caller = await createCallerForUser(member.id);
+    it.each([
+      ['a Teams owner after downgrade', 'teams', 'FORBIDDEN'],
+      ['an individual outside the organization', 'enterprise', 'UNAUTHORIZED'],
+    ] as const)('denies gateway details and policy updates to %s', async (_name, plan, code) => {
+      const organizationId = testOrganization.id;
+      const saved = { disable_openrouter: true, data_region: 'eu' } as const;
+      await mutateOrganizationSettings(organizationId, () => saved);
+      await setPlan(organizationId, plan);
+      const user = plan === 'teams' ? owner : await insertTestUser();
+      const { settings } = (await createCallerForUser(user.id)).organizations;
 
       await expect(
-        caller.organizations.settings.getModelGatewayAvailability({
-          organizationId: testOrganization.id,
-          modelId: 'acme/unknown-model',
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-    });
-
-    it('rejects model gateway availability for a non-enterprise organization in the feature', async () => {
-      await enableGatewaySettings([testOrganization.id]);
-      await setPlan(testOrganization.id, 'teams');
-      const caller = await createCallerForUser(member.id);
-
+        settings.getModelGatewayAvailability({ organizationId, modelId: 'acme/unknown-model' })
+      ).rejects.toMatchObject({ code });
       await expect(
-        caller.organizations.settings.getModelGatewayAvailability({
-          organizationId: testOrganization.id,
-          modelId: 'acme/unknown-model',
+        settings.updateGatewaySettings({
+          organizationId,
+          disable_openrouter: false,
+          data_region: 'us',
         })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      ).rejects.toMatchObject({ code });
+      expect((await getOrganizationById(organizationId))?.settings).toMatchObject(saved);
     });
 
-    it('rejects gateway settings while the feature is not enabled', async () => {
-      await enableGatewaySettings([orgWithSettings.id]);
+    it('denies policy reads to an individual outside the organization', async () => {
+      const user = await insertTestUser();
+      const caller = await createCallerForUser(user.id);
+      await expect(
+        caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    });
+
+    it('reports policies as unavailable and hides stored values after a Teams downgrade', async () => {
+      const organizationId = testOrganization.id;
+      const saved = {
+        data_region: 'eu',
+        disable_openrouter: true,
+        disable_new_models: true,
+      } as const;
+      await mutateOrganizationSettings(organizationId, () => saved);
+      await setPlan(organizationId, 'teams');
       const caller = await createCallerForUser(owner.id);
 
       await expect(
-        caller.organizations.settings.updateGatewaySettings({
-          organizationId: testOrganization.id,
-          disable_openrouter: true,
-        })
-      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
-      expect((await getOrganizationById(testOrganization.id))?.settings.disable_openrouter).toBe(
-        undefined
-      );
+        caller.organizations.settings.getGatewaySettings({ organizationId })
+      ).resolves.toEqual({
+        available: false,
+        data_region: null,
+        disable_openrouter: false,
+        disable_new_models: false,
+      });
+      const result = await caller.organizations.settings.updateDataCollection({
+        organizationId,
+        dataCollection: 'deny',
+      });
+      expect(result.settings).toEqual({ data_collection: 'deny' });
+      expect((await getOrganizationById(organizationId))?.settings).toMatchObject(saved);
     });
 
     it('rejects gateway settings changes by members', async () => {
-      await enableGatewaySettings([testOrganization.id]);
       const caller = await createCallerForUser(member.id);
 
       await expect(
@@ -2172,7 +2139,7 @@ describe('organizations settings trpc router', () => {
           organizationId: testOrganization.id,
           data_region: 'us',
         })
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     });
 
     describe('new models policy', () => {
@@ -2196,19 +2163,6 @@ describe('organizations settings trpc router', () => {
       beforeEach(clearAuditLogs);
       afterEach(clearAuditLogs);
 
-      it('reports new models as enabled by default', async () => {
-        const caller = await createCallerForUser(member.id);
-
-        await expect(
-          caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toEqual({
-          available: false,
-          disable_openrouter: false,
-          data_region: null,
-          disable_new_models: false,
-        });
-      });
-
       it('reports disable_new_models after it is set', async () => {
         await mutateOrganizationSettings(testOrganization.id, settings => ({
           ...settings,
@@ -2218,11 +2172,10 @@ describe('organizations settings trpc router', () => {
 
         await expect(
           caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toMatchObject({ available: false, disable_new_models: true });
+        ).resolves.toMatchObject({ available: true, disable_new_models: true });
       });
 
-      it('saves the policy without the gateway_settings feature and records an audit log', async () => {
-        await enableGatewaySettings([orgWithSettings.id]);
+      it('saves the policy and records an audit log', async () => {
         const caller = await createCallerForUser(owner.id);
 
         const result = await caller.organizations.settings.updateNewModelsPolicy({
@@ -2236,7 +2189,7 @@ describe('organizations settings trpc router', () => {
         );
         await expect(
           caller.organizations.settings.getGatewaySettings({ organizationId: testOrganization.id })
-        ).resolves.toMatchObject({ available: false, disable_new_models: true });
+        ).resolves.toMatchObject({ available: true, disable_new_models: true });
         expect(await auditMessages(testOrganization.id)).toEqual([
           'Updated advanced policies: New models disabled by default',
         ]);

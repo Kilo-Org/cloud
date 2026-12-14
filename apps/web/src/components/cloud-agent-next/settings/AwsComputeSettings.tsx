@@ -878,8 +878,8 @@ function HowAwsComputeWorks() {
         <div className="space-y-1">
           <p className="text-sm font-medium">How AWS compute works</p>
           <p className="text-muted-foreground text-xs">
-            Kilo orchestrates sessions. The workspace checkout, its disk and build artifacts reside
-            in your AWS account.
+            Kilo is the control plane. Sandboxes, network secrets and disks stay in your AWS
+            account.
           </p>
         </div>
         <AwsComputeArchitecture />

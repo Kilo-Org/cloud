@@ -5,7 +5,9 @@ import {
   organizations,
 } from '@kilocode/db/schema';
 import {
+  admitsSsoPolicy,
   decideOrganizationSsoPolicy,
+  interactiveSsoProof,
   type EffectiveOrganizationSsoPolicy,
   type OrganizationSsoRow,
   type SsoAuthorityRow,
@@ -163,7 +165,14 @@ export async function admitsInteractiveOrganizationCredential(
     await loadOrganizationSsoRows(db, canonicalOrganizationId),
     canonicalOrganizationId
   );
-  return admitsInteractiveOrganizationPolicy(policy, params);
+  return admitsSsoPolicy(
+    policy,
+    interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    })
+  );
 }
 
 /** Whether an interactive credential may act for the organization at all. */
@@ -223,46 +232,14 @@ export async function readInteractiveOrganizationAccess(
     return 'not_member';
   }
   const policy = await effectivePolicyForRows(db, [organizationRow], canonicalOrganizationId);
-  return admitsInteractiveOrganizationPolicy(policy, params) ? 'admitted' : 'sso_required';
-}
-
-/**
- * The admission rule over one already-resolved policy, for a receiver that reads several
- * organizations' policies in one batch.
- */
-export function admitsInteractiveOrganizationPolicy(
-  policy: EffectiveOrganizationSsoPolicy,
-  params: {
-    amr: readonly string[] | undefined;
-    tokenOrganizationId?: string | null;
-    /**
-     * The WorkOS organization the credential signed through (`sso_org`). A credential that names
-     * one proves this policy only when it names the effective source's own; a credential minted
-     * before provenance was recorded omits it and keeps the `amr`-only admission.
-     */
-    ssoOrganizationId?: string;
-  }
-): boolean {
-  if (policy.status === 'not_required') return true;
-  if (policy.status !== 'required') return false;
-  if (params.amr?.includes('sso') !== true) return false;
-  // A token that names the WorkOS organization it signed through must name the one this policy's
-  // source binds: a session signed for another payer is not this organization's proof, however
-  // it reached the receiver.
-  if (
-    params.ssoOrganizationId !== undefined &&
-    params.ssoOrganizationId !== policy.workosOrganizationId
-  ) {
-    return false;
-  }
-  if (params.tokenOrganizationId === undefined) return true;
-  if (params.tokenOrganizationId === null) return false;
-  // An inherited policy makes the parent the organization a credential bound through it signs, so
-  // a session for either the child or the policy's source organization is the proof this
-  // organization's policy asks for.
-  const boundOrganizationId = params.tokenOrganizationId.toLowerCase();
-  return (
-    boundOrganizationId === policy.organizationId.toLowerCase() ||
-    boundOrganizationId === policy.sourceOrganizationId.toLowerCase()
-  );
+  return admitsSsoPolicy(
+    policy,
+    interactiveSsoProof({
+      amr: params.amr,
+      tokenOrganizationId: params.tokenOrganizationId,
+      workosOrganizationId: params.ssoOrganizationId,
+    })
+  )
+    ? 'admitted'
+    : 'sso_required';
 }

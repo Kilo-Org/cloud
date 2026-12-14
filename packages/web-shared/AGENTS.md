@@ -116,8 +116,8 @@ truth for which function regions actually run those deployments.
 ## Advanced gateway policies
 
 `disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
-apply only to enterprise organizations in the `gateway_settings` feature, and only to
-Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
+apply only to Kilo-paid routes for enterprise organizations. A region pins Kilo's
+Vercel route, refuses other routes, and implies
 OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
 

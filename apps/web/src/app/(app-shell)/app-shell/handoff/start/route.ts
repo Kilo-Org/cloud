@@ -90,7 +90,7 @@ export async function GET(request: NextRequest) {
     } else if (browser === null) {
       const state = await getBrowserSessionState();
       const query = `?${new URLSearchParams(Object.entries(target).filter((entry): entry is [string, string] => entry[1] !== undefined))}`;
-      if (state.status === 'signed_out' || state.status === 'ended') {
+      if (state.status === 'signed_out') {
         // The full-web sign-in page drops `/app-shell` callbacks, so the
         // browser signs in on the shell's own page and returns here.
         const callbackPath = `${request.nextUrl.pathname}${query}`;

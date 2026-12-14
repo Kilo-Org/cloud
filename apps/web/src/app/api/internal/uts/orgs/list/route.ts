@@ -5,6 +5,11 @@ import {
   UTS_AUTHORITY_VERSION_HEADER,
   UTS_ORGS_LIST_MAX,
   UTS_ORGS_LIST_SCOPE,
+  UTS_ORGS_PURPOSE_HEADER,
+  UTS_ORGS_PURPOSE_SIGNIN,
+  UTS_PENDING_WORKOS_INVITE_HEADER,
+  UTS_SIGNIN_ADMISSION_EXPLICIT,
+  UTS_SIGNIN_ADMISSION_HEADER,
   UtsOrgsListRequestSchema,
   utsOrganizationDisplayName,
   type UtsOrgsListItem,
@@ -25,8 +30,6 @@ import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
  */
 
 const headers = { 'Cache-Control': 'no-store' };
-const ORGS_PURPOSE_HEADER = 'x-uts-orgs-purpose';
-const PENDING_WORKOS_INVITE_HEADER = 'x-uts-pending-workos-invite';
 const grants = [{ scope: UTS_ORGS_LIST_SCOPE, workload: 'uts', caller: 'uts' }];
 
 type Membership = Omit<UtsOrgsListItem, 'ssoEnforcement'>;
@@ -44,11 +47,16 @@ function byNameAndId(a: Membership, b: Membership): number {
  * commit. It does not fence org-wide SSO policy flips: those advance the separate
  * `organization` stream, so a policy change alone does not move this version even though the
  * `ssoEnforcement` values here are read in the same snapshot.
+ *
+ * `explicitAdmission` is set only for a sign-in read that named an organization and negotiated
+ * the explicit body verdict; only then does the body carry `signInAdmission`, and only then is
+ * the legacy pending-invite header dropped. Every other read keeps the legacy shape exactly.
  */
 async function listOrganizations(
   appUserId: string,
-  appOrganizationId?: string,
-  checkPendingWorkosInvite = false,
+  appOrganizationId: string | undefined,
+  signinPurpose: boolean,
+  explicitAdmission: boolean,
   includeAuthorityVersion = false
 ): Promise<{ body: UtsOrgsListResponse; pendingWorkosInvite: boolean }> {
   return db.transaction(
@@ -65,7 +73,12 @@ async function listOrganizations(
         .where(eq(users.id, appUserId))
         .limit(1);
       if (!user || isBlockedAccount(user)) {
-        return { body: { outcome: 'not_found' } as const, pendingWorkosInvite: false };
+        return {
+          body: explicitAdmission
+            ? ({ outcome: 'not_found', signInAdmission: 'denied' } as const)
+            : ({ outcome: 'not_found' } as const),
+          pendingWorkosInvite: false,
+        };
       }
       const authorityVersion = includeAuthorityVersion
         ? await readAuthoritySourceVersion(tx, 'user', appUserId)
@@ -76,7 +89,7 @@ async function listOrganizations(
       const rows = await loadEffectiveMembershipNames(appUserId, normalizedOrgId, tx);
       if (rows.length === 0) {
         const pendingWorkosInvite =
-          checkPendingWorkosInvite &&
+          signinPurpose &&
           normalizedOrgId !== undefined &&
           !user.is_bot &&
           (await hasPendingWorkosRestorationInvite(
@@ -88,10 +101,12 @@ async function listOrganizations(
             },
             tx
           ));
+        const signInAdmission = pendingWorkosInvite ? 'invited' : 'denied';
         const empty: UtsOrgsListResponse = {
           outcome: 'ok',
           organizations: [],
           ...(authorityVersion === undefined ? {} : { authority_version: authorityVersion }),
+          ...(explicitAdmission ? { signInAdmission } : {}),
         };
         return { body: empty, pendingWorkosInvite };
       }
@@ -111,6 +126,11 @@ async function listOrganizations(
         });
       }
 
+      const signInAdmission =
+        normalizedOrgId !== undefined &&
+        [...memberships.values()].some(membership => membership.id.toLowerCase() === normalizedOrgId)
+          ? 'member'
+          : 'denied';
       const list = [...memberships.values()].sort(byNameAndId);
       if (list.length > UTS_ORGS_LIST_MAX) {
         console.warn(
@@ -134,6 +154,7 @@ async function listOrganizations(
             policies.get(membership.id)?.status === 'not_required' ? 'off' : 'required',
         })),
         ...(authorityVersion === undefined ? {} : { authority_version: authorityVersion }),
+        ...(explicitAdmission ? { signInAdmission } : {}),
       };
       return { body, pendingWorkosInvite: false };
     },
@@ -146,7 +167,13 @@ export async function POST(request: Request): Promise<Response> {
   if (!admission.ok) return admission.response;
   const parsed = UtsOrgsListRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
-  const checkPendingWorkosInvite = request.headers.get(ORGS_PURPOSE_HEADER) === 'signin';
+  const signinPurpose = request.headers.get(UTS_ORGS_PURPOSE_HEADER) === UTS_ORGS_PURPOSE_SIGNIN;
+  // The explicit verdict rides the body only for a reader that negotiated it; a reader that did
+  // not keeps the legacy header, and a picker read carries no verdict at all.
+  const explicitAdmission =
+    signinPurpose &&
+    parsed.data.appOrganizationId !== undefined &&
+    request.headers.get(UTS_SIGNIN_ADMISSION_HEADER) === UTS_SIGNIN_ADMISSION_EXPLICIT;
   // Zero-downtime opt-in: only a caller that understands the new field asks for it, so an
   // un-updated `strictObject` UTS Worker keeps receiving the exact legacy answer.
   const includeAuthorityVersion = request.headers.get(UTS_AUTHORITY_VERSION_HEADER) === '1';
@@ -154,15 +181,22 @@ export async function POST(request: Request): Promise<Response> {
     const result = await listOrganizations(
       parsed.data.appUserId,
       parsed.data.appOrganizationId,
-      checkPendingWorkosInvite,
+      signinPurpose,
+      explicitAdmission,
       includeAuthorityVersion
     );
     return Response.json(result.body, {
-      headers: result.pendingWorkosInvite
-        ? { ...headers, [PENDING_WORKOS_INVITE_HEADER]: '1' }
-        : headers,
+      headers:
+        !explicitAdmission && result.pendingWorkosInvite
+          ? { ...headers, [UTS_PENDING_WORKOS_INVITE_HEADER]: '1' }
+          : headers,
     });
   } catch {
-    return Response.json({ outcome: 'retry' }, { status: 503, headers });
+    return Response.json(
+      explicitAdmission
+        ? { outcome: 'retry', signInAdmission: 'unavailable' }
+        : { outcome: 'retry' },
+      { status: 503, headers }
+    );
   }
 }

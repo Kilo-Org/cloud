@@ -706,3 +706,172 @@ describe('pending WorkOS restoration invitation header on sign-in checks', () =>
     expect(await signin.json()).toEqual({ outcome: 'ok', organizations: [], authority_version: 0 });
   });
 });
+
+describe('explicit sign-in admission on negotiating sign-in checks', () => {
+  const explicitHeaders = {
+    'x-uts-orgs-purpose': 'signin',
+    'x-uts-signin-admission': 'explicit-v1',
+  };
+
+  async function seedRestorationInvite(input: {
+    userId: string;
+    email: string;
+    organizationId: string;
+    inviteAgeDays: number;
+  }) {
+    await db.insert(organization_membership_removals).values({
+      organization_id: input.organizationId,
+      kilo_user_id: input.userId,
+      previous_role: 'member',
+      removed_at: new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString(),
+    });
+    await db.insert(organization_invitations).values({
+      organization_id: input.organizationId,
+      email: input.email,
+      role: 'member',
+      invited_by: input.userId,
+      token: `tok-${randomUUID()}`,
+      created_at: new Date(Date.now() - input.inviteAgeDays * 24 * 60 * 60 * 1000).toISOString(),
+      expires_at: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+      authentication_requirement: 'workos',
+      sso_source_organization_id: input.organizationId,
+    });
+  }
+
+  it('answers member in the body and no legacy header for an active membership', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Member SSO' });
+    await seedMembership(organizationId, userId, 'member');
+
+    const explicit = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      explicitHeaders
+    );
+    expect(explicit.status).toBe(200);
+    expect(explicit.headers.get('x-uts-pending-workos-invite')).toBeNull();
+    expect(await explicit.json()).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: organizationId, name: 'Member SSO', role: 'member', ssoEnforcement: 'off' },
+      ],
+      signInAdmission: 'member',
+    });
+
+    // A reader that never negotiated keeps the legacy body exactly: no verdict field.
+    const legacy = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      { 'x-uts-orgs-purpose': 'signin' }
+    );
+    expect(await legacy.json()).toEqual({
+      outcome: 'ok',
+      organizations: [
+        { id: organizationId, name: 'Member SSO', role: 'member', ssoEnforcement: 'off' },
+      ],
+    });
+  });
+
+  it('answers invited in the body instead of the header only when the reader negotiates', async () => {
+    const domain = `explicit-restore-${randomUUID().slice(0, 8)}.example.test`;
+    const userId = `user-${randomUUID()}`;
+    const email = `member@${domain}`;
+    userIds.push(userId);
+    await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert({ id: userId, google_user_email: email }));
+    const organizationId = await seedOrganization({ name: 'Explicit SSO', domains: [domain] });
+    await seedRestorationInvite({ userId, email, organizationId, inviteAgeDays: 1 });
+
+    const explicit = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      explicitHeaders
+    );
+    expect(explicit.headers.get('x-uts-pending-workos-invite')).toBeNull();
+    expect(await explicit.json()).toEqual({
+      outcome: 'ok',
+      organizations: [],
+      signInAdmission: 'invited',
+    });
+
+    const legacy = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      { 'x-uts-orgs-purpose': 'signin' }
+    );
+    expect(legacy.headers.get('x-uts-pending-workos-invite')).toBe('1');
+    expect(await legacy.json()).toEqual({ outcome: 'ok', organizations: [] });
+  });
+
+  it('answers denied in the body for no membership, a stale invitation, and a missing account', async () => {
+    const domain = `explicit-stale-${randomUUID().slice(0, 8)}.example.test`;
+    const userId = `user-${randomUUID()}`;
+    const email = `member@${domain}`;
+    userIds.push(userId);
+    await db
+      .insert(kilocode_users)
+      .values(defineTestUserInsert({ id: userId, google_user_email: email }));
+    const staleOrg = await seedOrganization({ name: 'Stale Explicit', domains: [domain] });
+    await seedRestorationInvite({ userId, email, organizationId: staleOrg, inviteAgeDays: 4 });
+    const bareOrg = await seedOrganization({ name: 'Bare Explicit' });
+
+    for (const organizationId of [staleOrg, bareOrg]) {
+      const denied = await call(
+        { appUserId: userId, appOrganizationId: organizationId },
+        explicitHeaders
+      );
+      expect(denied.headers.get('x-uts-pending-workos-invite')).toBeNull();
+      expect(await denied.json()).toEqual({
+        outcome: 'ok',
+        organizations: [],
+        signInAdmission: 'denied',
+      });
+    }
+
+    const missing = await call(
+      { appUserId: `user-${randomUUID()}`, appOrganizationId: bareOrg },
+      explicitHeaders
+    );
+    expect(await missing.json()).toEqual({
+      outcome: 'not_found',
+      signInAdmission: 'denied',
+    });
+  });
+
+  it('answers unavailable on a failed read only for a negotiating reader', async () => {
+    const userId = await seedUser();
+    const organizationId = await seedOrganization({ name: 'Retry SSO' });
+    mockEffectiveMemberships.mockRejectedValue(new Error('database unavailable'));
+
+    const explicit = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      explicitHeaders
+    );
+    expect(explicit.status).toBe(503);
+    expect(await explicit.json()).toEqual({
+      outcome: 'retry',
+      signInAdmission: 'unavailable',
+    });
+
+    const legacy = await call(
+      { appUserId: userId, appOrganizationId: organizationId },
+      { 'x-uts-orgs-purpose': 'signin' }
+    );
+    expect(legacy.status).toBe(503);
+    expect(await legacy.json()).toEqual({ outcome: 'retry' });
+  });
+
+  it('carries no verdict and no header when the read names no organization', async () => {
+    const userId = await seedUser();
+    await seedOrganization({ name: 'Picker SSO' });
+
+    const cases: (Record<string, string> | undefined)[] = [
+      undefined,
+      { 'x-uts-signin-admission': 'explicit-v1' },
+      { 'x-uts-orgs-purpose': 'signin', 'x-uts-signin-admission': 'explicit-v1' },
+    ];
+    for (const extraHeaders of cases) {
+      const picker = await call({ appUserId: userId }, extraHeaders);
+      expect(picker.headers.get('x-uts-pending-workos-invite')).toBeNull();
+      const json = await picker.json();
+      expect(json).not.toHaveProperty('signInAdmission');
+    }
+  });
+});

@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { WebMirrorImportRequestSchema, type WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -53,7 +53,7 @@ beforeAll(async () => {
 });
 afterAll(() => db?.drop());
 
-function account(): Snapshot {
+function account(): Snapshot & { sso_authority: null } {
   const id = randomUUID();
   const email = `${id}@example.test`;
   return {
@@ -844,6 +844,82 @@ it('publishes the new block and unblock feed entries across repeated cycles', as
   } finally {
     await owner.query('ROLLBACK');
   }
+});
+
+it('replays a historical SSO receipt after promotion in either wire format', async () => {
+  const org = randomUUID();
+  const domain = `${org}.example.test`;
+  const externalOrg = `org_${randomUUID()}`;
+  const connection = `conn_${randomUUID()}`;
+  authorityFixture.connection(org, {
+    workosConnectionId: connection,
+    workosOrganizationId: externalOrg,
+  });
+  authorityFixture.policy(org, 'required');
+  authorityFixture.domain(org, domain);
+
+  const ids = {
+    app_organization_id: org,
+    workos_organization_id: externalOrg,
+    workos_connection_id: connection,
+  };
+  const identity = {
+    provider: 'workos',
+    provider_subject: randomUUID(),
+    verified_email: null,
+    workos_connection_id: connection,
+    linked_at: linkedAt,
+  };
+  const roleFree = {
+    ...account(),
+    primary_email: `member@${domain}`,
+    sso_authority: ids,
+    verified_identities: [identity],
+  };
+  const legacy = { ...roleFree, sso_authority: { ...ids, role: 'member' } };
+  const promoted = { ...roleFree, sso_authority: { ...ids, role: 'admin' } };
+  const parsed = (body: object) => WebMirrorImportRequestSchema.parse(body);
+
+  expect(await write(parsed(legacy))).toMatchObject({ outcome: 'imported' });
+  const historicalHash = createHash('sha256')
+    .update(
+      JSON.stringify([
+        legacy.status,
+        legacy.primary_email,
+        null,
+        legacy.sso_authority,
+        [JSON.stringify(identity)],
+        [],
+      ])
+    )
+    .digest();
+  expect(await write(parsed(promoted))).toMatchObject({ outcome: 'already_imported' });
+  expect(await write(parsed(roleFree))).toMatchObject({ outcome: 'already_imported' });
+  expect(
+    (
+      await owner.query('select snapshot_hash from uts.web_account_mirrors where subject = $1', [
+        legacy.app_user_id,
+      ])
+    ).rows
+  ).toEqual([{ snapshot_hash: historicalHash }]);
+  expect(await write(parsed(legacy))).toMatchObject({ outcome: 'already_imported' });
+  expect(
+    await write(
+      parsed({
+        ...promoted,
+        sso_authority: { ...promoted.sso_authority, workos_organization_id: 'org_changed' },
+      })
+    )
+  ).toEqual({ outcome: 'refused', error: 'mirror_conflict' });
+
+  const nextVersion = roleFree.source_version + 1;
+  expect(await write(parsed({ ...roleFree, source_version: nextVersion }))).toMatchObject({
+    outcome: 'imported',
+  });
+  expect(await write(parsed({ ...promoted, source_version: nextVersion }))).toMatchObject({
+    outcome: 'already_imported',
+  });
+  expect(await write(parsed(legacy))).toEqual({ outcome: 'refused', error: 'stale' });
 });
 
 it('binds a WorkOS subject to the matching verified domain and connection', async () => {

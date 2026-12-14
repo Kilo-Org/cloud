@@ -51,9 +51,7 @@ const payload: LlmUsageQueueMessage = {
     http_x_vercel_ip_city: null,
     http_x_vercel_ip_country: null,
     http_x_vercel_ja4_digest: null,
-    system_prompt_length: null,
     http_user_agent: null,
-    max_tokens: null,
     status_code: 200,
     finish_reason: 'stop',
     latency: null,
@@ -204,6 +202,8 @@ describe('enqueueUsage', () => {
       has_middle_out_transform: null,
       upstream_id: null,
       moderation_latency: null,
+      max_tokens: null,
+      system_prompt_length: null,
     });
     expect(timeout).toHaveBeenCalledWith(USAGE_ENQUEUE_TIMEOUT_MS);
     expect(read).not.toHaveBeenCalled();

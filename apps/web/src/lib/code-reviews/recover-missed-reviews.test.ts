@@ -816,6 +816,46 @@ describe('recoverMissedReviews', () => {
     expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
   });
 
+  it('restarts a review that failed to load the model catalog', async () => {
+    mockGetAgentConfig.mockResolvedValue({ config: { model_slug: 'kilo/test' }, is_enabled: true });
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'model_catalog_unavailable',
+    });
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({ reviewsRetried: 1, reviewsStarted: 0 });
+    expect(mockRetryFailedCodeReview).toHaveBeenCalledTimes(1);
+    expect(mockRetryFailedCodeReview.mock.calls[0]?.[0]).toMatchObject({
+      review: { id: 'review-1', terminal_reason: 'model_catalog_unavailable' },
+      retryReason: 'automatic_recovery',
+    });
+  });
+
+  it('stops restarting a model catalog failure that used all of its unattended attempts', async () => {
+    mockFindExistingReview.mockResolvedValue({
+      id: 'review-1',
+      status: 'failed',
+      terminal_reason: 'model_catalog_unavailable',
+    });
+    mockListAttempts.mockResolvedValue([
+      { id: 'attempt-1' },
+      { id: 'attempt-2' },
+      { id: 'attempt-3' },
+    ]);
+
+    const summary = await recoverMissedReviews({ now: FROZEN_NOW });
+
+    expect(summary).toMatchObject({
+      retriesExhausted: 1,
+      reviewsRetried: 0,
+      reviewsStarted: 0,
+    });
+    expect(mockRetryFailedCodeReview).not.toHaveBeenCalled();
+  });
+
   it('reports a review whose unattended restarts are spent once the run spent its starts', async () => {
     const pulls: OpenPullRequest[] = [];
     for (let index = 0; index < RECOVER_MISSED_REVIEWS_START_LIMIT + 3; index += 1) {

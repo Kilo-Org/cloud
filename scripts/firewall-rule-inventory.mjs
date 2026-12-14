@@ -36,14 +36,11 @@ function decodeJsStringLiteral(raw) {
 
 // Strips // and /* */ comments while preserving string literals and line numbers.
 function stripCommentsPreservingLines(source) {
-  return source.replace(
-    /(['"`])(?:\\.|(?!\1)[^\\\n])*\1|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
-    match => {
-      if (match.startsWith('/*')) return match.replace(/[^\n]/g, ' ');
-      if (match.startsWith('//')) return '';
-      return match;
-    }
-  );
+  return source.replace(/(['"`])(?:\\.|(?!\1)[^\\\n])*\1|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, match => {
+    if (match.startsWith('/*')) return match.replace(/[^\n]/g, ' ');
+    if (match.startsWith('//')) return '';
+    return match;
+  });
 }
 
 export function listTrackedProductionFiles(repoRoot) {

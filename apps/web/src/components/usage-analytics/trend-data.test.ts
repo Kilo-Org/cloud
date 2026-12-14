@@ -72,18 +72,24 @@ describe('usage trends', () => {
   });
 
   it.each([
-    ['week', '2026-12-28', '2027-01-04', '2027-01-11'],
-    ['month', '2026-12-01', '2027-01-01', '2027-02-01'],
+    ['week', '2026-12-28', '2027-01-04', '2027-01-11', '2027-01-18'],
+    ['month', '2026-12-01', '2027-01-01', '2027-02-01', '2027-03-01'],
   ] as const)(
-    'uses UTC calendar boundaries for %s buckets',
-    (effectiveGranularity, first, gap, last) => {
+    'aligns an inactive partial %s at the start of coverage to the UTC bucket boundary',
+    (effectiveGranularity, leadingGap, first, gap, last) => {
       const timeseries = [
         { datetime: first, value: 3 },
         { datetime: last, value: 7 },
       ];
-      const dates = { startDate: '2026-12-30T12:00:00Z', endDate: `${last}T12:00:00Z` };
-      const result = buildTrendData({ timeseries, effectiveGranularity }, 'cost', dates, dates);
-      expect(result.chartData).toEqual([timeseries[0], { datetime: gap, value: 0 }, timeseries[1]]);
+      const dates = { startDate: '2026-11-01T00:00:00Z', endDate: `${last}T12:00:00Z` };
+      const coverage = { ...dates, startDate: '2026-12-30T12:00:00Z' };
+      const result = buildTrendData({ timeseries, effectiveGranularity }, 'cost', dates, coverage);
+      expect(result.chartData).toEqual([
+        { datetime: leadingGap, value: 0 },
+        timeseries[0],
+        { datetime: gap, value: 0 },
+        timeseries[1],
+      ]);
     }
   );
 

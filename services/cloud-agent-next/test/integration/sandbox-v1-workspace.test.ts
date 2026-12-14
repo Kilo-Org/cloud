@@ -55,6 +55,7 @@ import {
   scheduleRetainedWorkspaceRelease,
 } from '../../src/control-plane/sandbox/workspace-teardown.js';
 import { workspaceDiskCanRestore } from '../../src/control-plane/sandbox/workspace-prepare.js';
+import { DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS } from '../../src/control-plane/sandbox/retained-workspace-release.js';
 import {
   ProviderCreationError,
   type ProviderAdapter,
@@ -5101,6 +5102,7 @@ describe('retained workspace release', () => {
     retryAt: number;
     startedAt?: number;
     attempts?: number;
+    graceKind?: 'unattended' | 'interactive';
   };
 
   /** The route a one-off or interactive session leaves behind. */
@@ -5136,11 +5138,17 @@ describe('retained workspace release', () => {
     options: {
       contract?: 'sandbox_v1' | 'legacy_chat_workspace';
       destroyResults?: Array<'terminal' | 'retryable'>;
+      interactiveGraceMs?: number;
     } = {}
   ) {
     const provider = fakeProvider();
     const stub = sandboxNamespace.getByName(SANDBOX_ID);
-    await installTestDoubles(stub, provider, { BYOC_RETAINED_DISK_IDLE_MS: String(graceMs) });
+    await installTestDoubles(stub, provider, {
+      BYOC_RETAINED_DISK_IDLE_MS: String(graceMs),
+      BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS: String(
+        options.interactiveGraceMs ?? DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS
+      ),
+    });
     await stub.adoptWorkspace({
       workspaceId: WORKSPACE_ID,
       contract: options.contract ?? 'legacy_chat_workspace',
@@ -5266,25 +5274,37 @@ describe('retained workspace release', () => {
     expect(await stub.getAllocationState()).toMatchObject({ kind: 'stopped' });
   });
 
-  it('cancels the release when an interactive route keeps the workspace', async () => {
-    const { stub, provider, destroyed } = await adoptedRetained(3_600_000);
-    await prepareAndStop(stub, provider, 'webhook');
-    expect(await release(stub)).toBeDefined();
-    await runInDurableObject(stub, async instance => {
+  it('uses the interactive grace after the stop retired an interactive route', async () => {
+    const interactiveGraceMs = 1_209_600_000;
+    const { stub, provider, destroyed } = await adoptedRetained(600_000, { interactiveGraceMs });
+    const { wrapper } = await prepareToReady(stub, provider);
+    await runInDurableObject(stub, instance => {
       writeRoute(instance['db'], chatRoute('cloud-agent-web'));
-      expect(
-        await retainedWorkspaceReleaseBlockerFor(
-          instance['db'],
-          await instance['owners'].allocation.read()
-        )
-      ).toBe('interactive_route');
     });
-    await moveReleaseDue(stub);
+    // The stop path retires the route before the release is scheduled. The
+    // workspace's persisted classification must survive that retirement.
+    await expect(stub.release({ sessionId: SESSION })).resolves.toBeUndefined();
+    await runInDurableObject(stub, instance => {
+      expect(instance['db'].select().from(routesTable).all()).toEqual([]);
+    });
+    wrapper.close();
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
     await runInDurableObject(stub, instance =>
-      reconcileRetainedWorkspaceRelease(instance['platform'], instance['db'], instance['owners'])
+      instance['platform'].enqueue(() =>
+        instance['platform'].dispatch({
+          type: 'stop-requested',
+          at: Date.now(),
+          reason: 'sandbox_stopped',
+        })
+      )
     );
+    await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
+
+    const scheduled = await release(stub);
+    if (scheduled === undefined) throw new Error('expected a scheduled release');
+    expect(scheduled).toMatchObject({ graceKind: 'interactive' });
+    expect(scheduled.dueAt - scheduled.scheduledAt).toBe(interactiveGraceMs);
     expect(destroyed).toEqual([]);
-    expect(await release(stub)).toBeUndefined();
   });
 
   it('blocks the release for a preparing route and a pending retained restore', async () => {
@@ -5454,6 +5474,10 @@ describe('retained workspace release', () => {
       attemptId: spec.attemptId,
       reason: 'disk_recovery_pending',
     });
+    // The refused attach still records the interactive origin for the grace.
+    await expect(
+      runInDurableObject(stub, instance => instance['owners'].teardown.interactive())
+    ).resolves.toBe(true);
   });
 
   it('keeps a started release through a wake and finishes it from the alarm', async () => {

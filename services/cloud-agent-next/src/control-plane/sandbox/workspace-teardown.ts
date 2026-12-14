@@ -20,8 +20,8 @@ import { beginControlRequest, type ControlOwners } from './control-requests.js';
 import { deleteNetworkSecretSnapshot } from './network-secret-snapshot.js';
 import type { Platform } from './platform.js';
 import {
+  retainedWorkspaceGrace,
   retainedWorkspaceReleaseBlocker,
-  retainedWorkspaceReleaseMs,
   type RetainedWorkspaceReleaseBlocker,
 } from './retained-workspace-release.js';
 import { deleteRoute, listRoutes } from './routes.js';
@@ -53,6 +53,7 @@ import {
 
 const RETAINED_WORKSPACE_DELETION_KEY = 'retained_workspace_deletion';
 const RETAINED_WORKSPACE_RELEASE_KEY = 'retained_workspace_release';
+const WORKSPACE_INTERACTIVE_KEY = 'workspace_interactive';
 const WORKSPACE_DELETION_RETRY_AT_KEY = 'workspace_deletion_retry_at';
 /** Bounded retry of an unattended release: 15 s, doubling to 5 minutes. */
 const RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS = 15_000;
@@ -79,6 +80,11 @@ const retainedWorkspaceReleaseSchema = z.object({
   startedAt: z.number().optional(),
   /** Attempts made, which bound the retry backoff. */
   attempts: z.number().optional(),
+  /**
+   * The grace that selected this deadline. Optional: a record written before
+   * the kind existed reads as unattended.
+   */
+  graceKind: z.enum(['unattended', 'interactive']).optional(),
 });
 type RetainedWorkspaceRelease = z.infer<typeof retainedWorkspaceReleaseSchema>;
 
@@ -152,6 +158,19 @@ export function createWorkspaceTeardownState(kv: DurableObjectStorage['kv']) {
     forgetRelease(): void {
       kv.delete(RETAINED_WORKSPACE_RELEASE_KEY);
     },
+    /**
+     * True once an interactive route attached to this workspace. It survives
+     * the stop that retires that route, and the workspace deletion clears it.
+     */
+    interactive(): boolean {
+      return kv.get<boolean>(WORKSPACE_INTERACTIVE_KEY) === true;
+    },
+    markInteractive(): void {
+      kv.put(WORKSPACE_INTERACTIVE_KEY, true);
+    },
+    forgetInteractive(): void {
+      kv.delete(WORKSPACE_INTERACTIVE_KEY);
+    },
   };
 }
 
@@ -223,6 +242,7 @@ export async function deleteWorkspace(
     });
     // The deletion owns the disk now, so a scheduled release stops tracking it.
     await cancelRetainedWorkspaceRelease(platform, owners, 'workspace_deleted');
+    owners.teardown.forgetInteractive();
     owners.snapshots.fence('workspace_deleted');
     logControlDiagnostic('sandbox_v1_workspace_delete_started', {
       sandboxId: platform.sandboxId,
@@ -636,7 +656,13 @@ export async function scheduleRetainedWorkspaceDeletion(
 /** The release record's operations, as the release flows and their callers use them. */
 export type RetainedWorkspaceReleaseState = Pick<
   WorkspaceTeardownState,
-  'release' | 'releaseStarted' | 'putRelease' | 'forgetRelease' | 'retained'
+  | 'interactive'
+  | 'markInteractive'
+  | 'release'
+  | 'releaseStarted'
+  | 'putRelease'
+  | 'forgetRelease'
+  | 'retained'
 >;
 
 /** The owners the retained-disk release asks: its record, the allocation and the provider disk. */
@@ -690,17 +716,19 @@ export async function scheduleRetainedWorkspaceRelease(
   // reserved or live disk belongs to an allocation that is still starting.
   if (!disk?.retained) return;
   const now = Date.now();
-  const graceMs = retainedWorkspaceReleaseMs(platform.env());
+  const grace = retainedWorkspaceGrace(platform.env(), owners.teardown.interactive());
   owners.teardown.putRelease({
     generation: disk.generation,
     allocationId: disk.allocationId,
     scheduledAt: now,
-    dueAt: now + graceMs,
-    retryAt: now + graceMs,
+    dueAt: now + grace.ms,
+    retryAt: now + grace.ms,
+    graceKind: grace.kind,
   });
   logControlDiagnostic('retained_workspace_release_scheduled', {
     sandboxId: platform.sandboxId,
-    graceMs,
+    graceKind: grace.kind,
+    graceMs: grace.ms,
     diskSizeGiB: provider.diskSizeGiB,
   });
 }
@@ -861,6 +889,7 @@ function finishRetainedWorkspaceRelease(
     sandboxId: platform.sandboxId,
     idleMs: Math.max(0, Date.now() - record.scheduledAt),
     attempts: record.attempts ?? 1,
+    graceKind: record.graceKind ?? 'unattended',
     diskSizeGiB: owners.provider.adapter().retainedWorkspace?.diskSizeGiB,
   });
 }

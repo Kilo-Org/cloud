@@ -1,24 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import type { RouteRecord } from './routes.js';
 import {
+  DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS,
   DEFAULT_RETAINED_WORKSPACE_RELEASE_MS,
   retainedRestorePending,
+  retainedWorkspaceGrace,
+  retainedWorkspaceInteractiveReleaseMs,
   retainedWorkspaceReleaseBlocker,
   retainedWorkspaceReleaseMs,
   type RetainedWorkspaceReleaseInput,
 } from './retained-workspace-release.js';
 
-function route(
-  createdOnPlatform: string | undefined,
-  state: Pick<RouteRecord, 'state'>['state'] = 'ready'
-): Pick<RouteRecord, 'state' | 'credentialSource'> {
-  return {
-    state,
-    credentialSource:
-      createdOnPlatform === undefined
-        ? null
-        : ({ createdOnPlatform } as RouteRecord['credentialSource']),
-  };
+function route(state: Pick<RouteRecord, 'state'>['state'] = 'ready'): Pick<RouteRecord, 'state'> {
+  return { state };
 }
 
 function input(
@@ -41,24 +35,14 @@ describe('retained workspace release policy', () => {
 
   it('releases a stopped workspace whose routes are all unattended', () => {
     expect(
-      retainedWorkspaceReleaseBlocker(
-        input({ routes: [route('webhook'), route('code-review', 'failed'), route('scheduled')] })
-      )
+      retainedWorkspaceReleaseBlocker(input({ routes: [route(), route('failed'), route('ready')] }))
     ).toBeUndefined();
   });
 
-  it('keeps the disk while an interactive route exists', () => {
-    for (const origin of ['cloud-agent-web', 'desktop', 'agent-manager']) {
-      expect(
-        retainedWorkspaceReleaseBlocker(input({ routes: [route('webhook'), route(origin)] }))
-      ).toBe('interactive_route');
-    }
-  });
-
   it('keeps the disk while a route or the workspace is preparing', () => {
-    expect(
-      retainedWorkspaceReleaseBlocker(input({ routes: [route('webhook', 'preparing')] }))
-    ).toBe('preparing_route');
+    expect(retainedWorkspaceReleaseBlocker(input({ routes: [route('preparing')] }))).toBe(
+      'preparing_route'
+    );
     expect(
       retainedWorkspaceReleaseBlocker(
         input({
@@ -156,14 +140,51 @@ describe('retained workspace release policy', () => {
     expect(retainedRestorePending(undefined)).toBe(false);
   });
 
-  it('reads the grace period from the environment and keeps the default otherwise', () => {
+  it('keeps the unattended grace period at ten minutes by default', () => {
     expect(retainedWorkspaceReleaseMs({})).toBe(DEFAULT_RETAINED_WORKSPACE_RELEASE_MS);
+    expect(DEFAULT_RETAINED_WORKSPACE_RELEASE_MS).toBe(10 * 60 * 1_000);
+  });
+
+  it('keeps the interactive grace period at fourteen days by default', () => {
+    expect(retainedWorkspaceInteractiveReleaseMs({})).toBe(
+      DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS
+    );
+    expect(DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS).toBe(14 * 24 * 60 * 60 * 1_000);
+  });
+
+  it('reads each grace period from the environment and keeps the default otherwise', () => {
     expect(retainedWorkspaceReleaseMs({ BYOC_RETAINED_DISK_IDLE_MS: '0' })).toBe(0);
     expect(retainedWorkspaceReleaseMs({ BYOC_RETAINED_DISK_IDLE_MS: ' 3600000 ' })).toBe(3_600_000);
+    expect(
+      retainedWorkspaceInteractiveReleaseMs({ BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS: '1200000' })
+    ).toBe(1_200_000);
     for (const invalid of ['', '-1', '1h', '1.5', 'abc']) {
       expect(retainedWorkspaceReleaseMs({ BYOC_RETAINED_DISK_IDLE_MS: invalid })).toBe(
         DEFAULT_RETAINED_WORKSPACE_RELEASE_MS
       );
+      expect(
+        retainedWorkspaceInteractiveReleaseMs({
+          BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS: invalid,
+        })
+      ).toBe(DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS);
     }
+  });
+
+  it('selects the grace period from the persisted interactive mark', () => {
+    const source = {
+      BYOC_RETAINED_DISK_IDLE_MS: '600000',
+      BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS: '1209600000',
+    };
+    expect(retainedWorkspaceGrace(source, false)).toEqual({
+      kind: 'unattended',
+      ms: 600_000,
+    });
+    expect(retainedWorkspaceGrace(source, true)).toEqual({
+      kind: 'interactive',
+      ms: 1_209_600_000,
+    });
+    expect(retainedWorkspaceGrace({}, true).ms).toBe(
+      DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS
+    );
   });
 });

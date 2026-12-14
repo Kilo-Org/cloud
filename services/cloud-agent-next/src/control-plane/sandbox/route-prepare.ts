@@ -18,7 +18,10 @@ import type { CustomerBillingFailure } from '@kilocode/session-ingest-contracts'
 import { withTimeout } from '@kilocode/worker-utils';
 import { clearNativeBillingAdmissionDeadline } from './native-billing-admission.js';
 import { CloudAgentRunContainerSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
-import { NATIVE_WAKEUP_DENIALS } from '../../shared/control-plane-permission.js';
+import {
+  NATIVE_WAKEUP_DENIALS,
+  isInteractiveSessionOrigin,
+} from '../../shared/control-plane-permission.js';
 import { ProviderCreationError } from '../../sandbox-control/provider.js';
 import { STARTUP_FAILURES } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
@@ -233,8 +236,8 @@ export type RouteOwners = Pick<LeaseOwners, 'lease'> &
     wakeup: Pick<FrameOwners['wakeup'], 'eligibility'>;
     credentials: RouteCredentials;
     attempts: Pick<AttemptAnnouncements, 'track'>;
-    /** The retained-disk release: a started teardown owns the disk and blocks a prepare. */
-    teardown: Pick<WorkspaceTeardownState, 'releaseStarted'>;
+    /** The retained-disk release: an interactive origin marks the longer grace, and a started teardown blocks a prepare. */
+    teardown: Pick<WorkspaceTeardownState, 'markInteractive' | 'releaseStarted'>;
   };
 
 /**
@@ -476,6 +479,9 @@ export async function runPrepare(
   // Sandbox owner admission: the first prepare names the owner;
   // a later prepare for a different owner is rejected, not silently accepted.
   await owners.sessions.claimOwner(source.userId);
+  // Remember an interactive origin for the release grace period. The stop path
+  // retires this route, so the workspace itself must keep the classification.
+  if (isInteractiveSessionOrigin(source.createdOnPlatform)) owners.teardown.markInteractive();
   // A started release owns the retained disk. Fail before a route or a create
   // attempt exists, so the caller gets the retryable pending-disk reason
   // instead of a create failure that spends its attempt budget.
@@ -1438,6 +1444,8 @@ export async function retireRoute(
   // provider failure there would stop the sandbox and kill the survivor. The
   // facade already denies the released root. Last-member release, a real
   // alias retirement and wrapper replacement still rebuild fail-closed.
+  if (isInteractiveSessionOrigin(released.credentialSource?.createdOnPlatform))
+    owners.teardown.markInteractive();
   const sharedHandleSurvives = sharedCanonicalHandleSurvivesRelease(released.grant, sessionId);
   await deleteRoute(db, storage.kv, sessionId);
   if (released.state === 'preparing') {

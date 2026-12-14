@@ -1,22 +1,64 @@
-import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
 import type { AllocationKind } from './allocation.js';
 import type { RouteRecord } from './routes.js';
 import type { WorkspaceSnapshotAllocation } from './workspace-snapshot.js';
 
-/**
- * How long a retained BYOC workspace disk waits with no interactive session
- * before the Worker releases it. The retained disk is the fast resume point,
- * so the default keeps a workspace warm for a full day of ordinary use.
- */
-export const DEFAULT_RETAINED_WORKSPACE_RELEASE_MS = 24 * 60 * 60 * 1_000;
+/** The grace period a stopped workspace uses. */
+export type RetainedWorkspaceGraceKind = 'unattended' | 'interactive';
 
-/** The configured grace period. An absent or invalid value keeps the default. */
+/**
+ * How long a stopped workspace with no interactive session keeps its retained
+ * disk. Ten minutes: webhook, code-review and scheduled work rarely resumes
+ * its disk, and every retained disk is a paid EBS volume. A production account
+ * filled its gp3 quota with one-off workspaces held for a full day.
+ */
+export const DEFAULT_RETAINED_WORKSPACE_RELEASE_MS = 10 * 60 * 1_000;
+
+/**
+ * How long a stopped workspace with an interactive session keeps its retained
+ * disk. Fourteen days: the user of the web UI, desktop or Agent Manager may
+ * return, so its disk is the fast resume point rather than idle capacity.
+ */
+export const DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS = 14 * 24 * 60 * 60 * 1_000;
+
+/** A configured period. An absent or invalid value keeps `fallback`. */
+function configuredMs(raw: string | undefined, fallback: number): number {
+  const value = raw?.trim();
+  if (value === undefined || !/^\d{1,15}$/.test(value)) return fallback;
+  return Number(value);
+}
+
+/** The configured unattended grace period. */
 export function retainedWorkspaceReleaseMs(source: {
   BYOC_RETAINED_DISK_IDLE_MS?: string;
 }): number {
-  const raw = source.BYOC_RETAINED_DISK_IDLE_MS?.trim();
-  if (raw === undefined || !/^\d{1,15}$/.test(raw)) return DEFAULT_RETAINED_WORKSPACE_RELEASE_MS;
-  return Number(raw);
+  return configuredMs(source.BYOC_RETAINED_DISK_IDLE_MS, DEFAULT_RETAINED_WORKSPACE_RELEASE_MS);
+}
+
+/** The configured interactive grace period. */
+export function retainedWorkspaceInteractiveReleaseMs(source: {
+  BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS?: string;
+}): number {
+  return configuredMs(
+    source.BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS,
+    DEFAULT_RETAINED_WORKSPACE_INTERACTIVE_RELEASE_MS
+  );
+}
+
+/**
+ * The grace a stopped workspace uses. The workspace's persisted interactive
+ * mark selects the longer period: the stop path retires the routes that would
+ * show an interactive session, so a live route cannot answer this.
+ */
+export function retainedWorkspaceGrace(
+  source: {
+    BYOC_RETAINED_DISK_IDLE_MS?: string;
+    BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS?: string;
+  },
+  interactive: boolean
+): { kind: RetainedWorkspaceGraceKind; ms: number } {
+  return interactive
+    ? { kind: 'interactive', ms: retainedWorkspaceInteractiveReleaseMs(source) }
+    : { kind: 'unattended', ms: retainedWorkspaceReleaseMs(source) };
 }
 
 /**
@@ -31,7 +73,6 @@ export type RetainedWorkspaceReleaseBlocker =
   | 'sandbox_v1_workspace'
   | 'explicit_lifetime'
   | 'preparing_route'
-  | 'interactive_route'
   | 'pending_restore';
 
 export type RetainedWorkspaceReleaseInput = {
@@ -39,14 +80,15 @@ export type RetainedWorkspaceReleaseInput = {
   /** The stop ladder exhausted without a provider confirmation. */
   unconfirmedStop: boolean;
   workspace: { contract: string; desiredState: string; idleTimeoutMs: number | null } | null;
-  routes: readonly Pick<RouteRecord, 'state' | 'credentialSource'>[];
+  routes: readonly Pick<RouteRecord, 'state'>[];
   disk: Pick<WorkspaceSnapshotAllocation, 'restore' | 'prepared' | 'recovery'> | undefined;
 };
 
 /**
  * The one owner of the release decision for a retained BYOC disk. A workspace
  * with no route at all is unattended: nothing can resume it without a new
- * prepare, and that prepare warms the workspace again.
+ * prepare, and that prepare warms the workspace again. An interactive origin
+ * does not block the release; it selects the longer grace period.
  */
 export function retainedWorkspaceReleaseBlocker(
   input: RetainedWorkspaceReleaseInput
@@ -62,12 +104,6 @@ export function retainedWorkspaceReleaseBlocker(
   // An explicit lifetime is the caller's choice: it wins over the default.
   if (workspace !== null && workspace.idleTimeoutMs !== null) return 'explicit_lifetime';
   if (input.routes.some(route => route.state === 'preparing')) return 'preparing_route';
-  if (
-    input.routes.some(route =>
-      isInteractiveSessionOrigin(route.credentialSource?.createdOnPlatform)
-    )
-  )
-    return 'interactive_route';
   if (retainedRestorePending(input.disk)) return 'pending_restore';
   return undefined;
 }

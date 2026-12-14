@@ -317,6 +317,7 @@ import type {
   GetWorktreeFileOutput,
   RefreshWorktreeChangesOutput,
 } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
+import { isInteractiveSessionOrigin } from '../../shared/control-plane-permission.js';
 import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
 import type { WorktreeChangeStates } from '../session/worktree-changes.js';
 import type { WorktreeChangesContext } from '../../sandbox-session/worktree-changes.js';
@@ -870,6 +871,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
           route.attemptDeadlineAt - this.sandboxTimers().routePreparationMs <= stop.at);
       // A fresh Stop retires everything that exists now; a replay keeps newer routes.
       const allRoutes = await listRoutes(this.db);
+      // A route attached before this deploy carries no interactive mark. An
+      // explicit Stop still sees its origin before the route is retired, so the
+      // workspace keeps the longer grace period.
+      if (
+        allRoutes.some(route =>
+          isInteractiveSessionOrigin(route.credentialSource?.createdOnPlatform)
+        )
+      )
+        this.owners.teardown.markInteractive();
       const routes = alreadyStopped ? allRoutes.filter(startedBeforeStop) : allRoutes;
       for (const route of routes) {
         const payload: ControlPlaneWorkspaceStoppedPayload = {

@@ -714,9 +714,15 @@ export type Env = {
   /**
    * How long a stopped BYOC EC2 workspace with no interactive session keeps its
    * retained root disk before the Worker releases it, in milliseconds. Unset or
-   * invalid keeps 24 hours.
+   * invalid keeps 10 minutes.
    */
   BYOC_RETAINED_DISK_IDLE_MS?: string;
+  /**
+   * How long a stopped BYOC EC2 workspace with an interactive session keeps its
+   * retained root disk before the Worker releases it, in milliseconds. Unset or
+   * invalid keeps 14 days.
+   */
+  BYOC_RETAINED_INTERACTIVE_DISK_IDLE_MS?: string;
   /** Bootstrap principal credentials. Its only permission is assuming the fixed Kilo role. */
   AWS_BYOC_CREDENTIALS?: string;
   AWS_BYOC_KILO_ROLE_ARN?: string;

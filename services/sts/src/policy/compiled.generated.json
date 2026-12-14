@@ -2106,6 +2106,9 @@
       ]
     },
     "secrets": [],
+    "scopes": [
+      "web:operator.read"
+    ],
     "dynamic": [
       {
         "grant": "db-migration-lease",
@@ -2140,6 +2143,9 @@
       ]
     },
     "secrets": [],
+    "scopes": [
+      "web:operator.write"
+    ],
     "dynamic": [
       {
         "grant": "db-migration-lease",

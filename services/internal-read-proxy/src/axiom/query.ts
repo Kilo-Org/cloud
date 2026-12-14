@@ -49,8 +49,7 @@ function redactCellDeep(value: unknown, memo: Map<string, string>, depth = 0): u
     assignRedactedProperty(
       out,
       redactSensitiveMemoized(key, memo),
-      isSensitiveFieldKey(key) &&
-        (typeof item === 'string' || (item !== null && typeof item === 'object'))
+      isSensitiveFieldKey(key) && item !== null && item !== undefined
         ? '[secret]'
         : redactCellDeep(item, memo, depth + 1),
       nextSuffix
@@ -243,8 +242,15 @@ async function executeAxiomAplWithSignal(
   const redactMemo = new Map<string, string>();
   // The token's three-dataset scope is the primary boundary; redaction is defense in depth.
   if (sourceColumns != null) {
+    const sensitiveCols = fields.map(field => isSensitiveFieldKey(field.name));
     for (let i = 0; i < rowCount; i++) {
-      rows.push(sourceColumns.map(column => redactCellDeep(column[i], redactMemo)));
+      rows.push(
+        sourceColumns.map((column, columnIndex) =>
+          sensitiveCols[columnIndex] === true && column[i] !== null && column[i] !== undefined
+            ? '[secret]'
+            : redactCellDeep(column[i], redactMemo)
+        )
+      );
     }
   }
   const result = encodeRouteOutput(

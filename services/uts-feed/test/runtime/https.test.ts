@@ -655,6 +655,19 @@ describe('the production feed as deployed', () => {
     }
     expect(reads.calls).toEqual([]);
   });
+
+  it('refuses before bearer verification when the production limiter binding is absent', async () => {
+    const issuer = STS_ISSUERS.production;
+    const { fetched } = await serveStsKeySet({ issuer });
+    const reads = feedReads();
+    const env = envOf({ UTS_ENVIRONMENT: 'production', STS_URL: issuer }, reads.binding);
+    const response = await get('/revocation/head', env, { Authorization: 'Bearer not-a-token' });
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('10');
+    // No STS key fetch and no feed read: the refusal happens pre-verification.
+    expect(fetched).toEqual([]);
+    expect(reads.calls).toEqual([]);
+  });
 });
 
 describe('conditional answers', () => {

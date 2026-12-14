@@ -874,6 +874,7 @@ test('revoke reports only the parsed counts for dry-run and apply', () => {
     eventService: 1,
   });
   assert.match(apply.argv, /--execute --yes/);
+  assert.doesNotMatch(apply.argv, /--require-realtime-close/);
 
   assert.deepEqual(
     buildCommand('revoke-device-sessions-for-secret-rotation', 'apply', [

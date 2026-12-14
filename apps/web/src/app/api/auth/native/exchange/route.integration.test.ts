@@ -42,6 +42,7 @@ jest.mock('@/lib/auth/native-admission', () => ({
 // the 429 answer and that no session row is written.
 jest.mock('@/lib/auth/native-token-rate-limit', () => ({
   isNativeTokenAddressRateLimited: (request: Request) => mockAddressRateLimited(request),
+  checkNativeTokenUserRateLimit: async () => 'allowed' as const,
 }));
 
 import { NextRequest } from 'next/server';

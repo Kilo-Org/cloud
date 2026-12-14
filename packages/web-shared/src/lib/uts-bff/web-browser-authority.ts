@@ -50,6 +50,12 @@ const SESSION_COOKIE_PREFIX = SCOPED_AUTHORITY_COOKIE_PREFIX;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
 const GENERATION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const BINDING_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-binding(?=[-=;\s]|$)/i;
+// Exact-case per-pair form for presence detection: the authority parser
+// accepts only the exact `__Host-` prefix and lowercase name, so presence
+// must agree with it or a planted spelling selects a refusal-only branch
+// over a real session (mirrors `SCOPED_AUTHORITY_PAIR` in
+// `browser-session-config.ts`).
+const BINDING_PAIR = /^\s*(__Host-)?kilo-web-binding(?=[-=;\s]|$)/;
 // Per-pair form for the cookie parser; the exported detector matches a whole header.
 const SESSION_MARKER = /(?:^|;)\s*(?:__Host-)?kilo-web-authority-/i;
 const MAX_COOKIE_HEADER_LENGTH = 32 * 1024;
@@ -176,8 +182,20 @@ function bindingCookie(
   );
 }
 
-export function hasBrowserBinding(cookieHeader: string | null): boolean {
-  return cookieHeader !== null && BINDING_MARKER.test(cookieHeader);
+export function hasBrowserBinding(
+  cookieHeader: string | null,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  if (cookieHeader === null) return false;
+  // A Vercel deployment serves HTTPS, where only a `__Host-` cookie is this
+  // origin's own: a sibling subdomain can plant the bare name, and a
+  // case-variant spelling is a different cookie the parser rejects. Both
+  // count as absent here, exactly as in `hasScopedBrowserAuthorityCookie`.
+  const bareAllowed = runtime.VERCEL === undefined;
+  return cookieHeader.split(';').some(pair => {
+    const match = BINDING_PAIR.exec(pair);
+    return match !== null && (bareAllowed || match[1] !== undefined);
+  });
 }
 
 export function hasScopedBrowserAuthority(cookieHeader: string | null): boolean {

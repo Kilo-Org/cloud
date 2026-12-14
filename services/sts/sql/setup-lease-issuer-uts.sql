@@ -41,6 +41,10 @@
 -- Supabase SQL editor cannot carry these transaction-local protections between sessions.
 BEGIN;
 
+-- Pin name resolution to the system catalog: this script runs as `postgres` on a database
+-- whose schemas migration leases can write, so no call may resolve through them. App
+-- objects are named with an explicit schema; temp tables resolve through `pg_temp`.
+SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
@@ -462,7 +466,7 @@ DROP FUNCTION IF EXISTS kilo_mig_lease.track_and_grant_uts_ledger(text);
 DROP FUNCTION IF EXISTS kilo_mig_lease.cleanup_owned(text);
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.check_username(username text) RETURNS void
-LANGUAGE plpgsql STABLE SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql STABLE SET search_path = pg_catalog AS $$
 BEGIN
   IF session_user NOT IN ('kilo_lease_issuer', 'postgres') THEN
     RAISE EXCEPTION 'unauthorized caller for UTS migration lease helpers';
@@ -474,7 +478,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.end_sessions(username text) RETURNS integer
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   ended int := 0;
   pid int;
@@ -512,7 +516,7 @@ CREATE OR REPLACE FUNCTION kilo_mig_lease.create_lease(
   password_verifier text,
   valid_until timestamptz
 ) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   lease_oid oid;
@@ -562,7 +566,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.block_lease(username text) RETURNS void
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   can_login boolean;
 BEGIN
@@ -583,7 +587,7 @@ END
 $$;
 
 CREATE OR REPLACE FUNCTION kilo_mig_lease.drop_lease(username text) RETURNS text
-LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path = pg_catalog AS $$
 DECLARE
   pg_ver int := pg_catalog.current_setting('server_version_num')::int;
   can_login boolean;

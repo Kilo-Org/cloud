@@ -29,5 +29,5 @@ export async function isDataExportDownloadCodeRateLimited(kiloUserId: string): P
     rateLimitKey: `${DOWNLOAD_CODE_RATE_LIMIT_ID}:${kiloUserId}`,
   });
 
-  return limit === 'limited';
+  return limit !== 'allowed';
 }

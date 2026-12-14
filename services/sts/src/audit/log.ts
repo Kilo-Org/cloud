@@ -626,9 +626,11 @@ export class AuditLog {
     let deliveriesNamingKey = 0;
     let unrelayedCount = 0;
     let allWellFormed = true;
+    // Past the cap the caller fails closed on `scannedAll: false`; do not spend the parse.
+    const capped = rows.length > 5_000;
     for (const row of rows) {
       if (row.seq > watermark) unrelayedCount += 1;
-      if (row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
+      if (capped || row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
       try {
         const projected = projectBundleDeliveredKeys(row.event);
         if (

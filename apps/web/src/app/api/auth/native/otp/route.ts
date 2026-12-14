@@ -7,6 +7,7 @@ import { sendSignInCodeEmail } from '@kilocode/web-shared/lib/email';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import * as z from 'zod';
 import { checkEmailSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import { BoundedJsonTooLargeError, readBoundedJson } from '@/lib/auth/bounded-json';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 const requestSchema = z.object({
@@ -47,7 +48,13 @@ async function enforceResponseFloor(startTime: number): Promise<void> {
 export const POST = withRestTiming('/api/auth/native/otp', async (request: Request) => {
   const startTime = Date.now();
 
-  const body = await request.json().catch(() => undefined);
+  let body: unknown;
+  try {
+    body = await readBoundedJson(request, 8 * 1024);
+  } catch (error) {
+    if (!(error instanceof BoundedJsonTooLargeError)) throw error;
+    return NextResponse.json({ error: 'PAYLOAD_TOO_LARGE' }, { status: 413 });
+  }
   const validation = requestSchema.safeParse(body);
 
   if (!validation.success) {

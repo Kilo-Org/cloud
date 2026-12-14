@@ -39,6 +39,7 @@ describe('the platform access check', () => {
       expect(report.presentRoles).toEqual([...PLATFORM_ROLES].sort());
       expect(report.findings).toEqual([]);
       expect(report.auditPartitionGrants).toEqual([]);
+      expect(report.auditPartitionOwners).toEqual([]);
       expect(report.dataRoleMembers).toEqual([]);
     });
   });
@@ -135,6 +136,25 @@ describe('the platform access check', () => {
       expect((await checkPlatformAccess(admin)).auditPartitionGrants).toEqual([
         { partition: 'audit_events_t_acl', grantee: 'anon', privilege: 'SELECT (event)' },
         { partition: 'audit_events_t_acl', grantee: 'uts_app', privilege: 'SELECT' },
+      ]);
+    });
+  });
+
+  it('report an audit partition owned by a role other than the audit_events owner', async () => {
+    await inRolledBackTransaction(async () => {
+      await admin.query('CREATE ROLE uts_t_other_owner NOLOGIN');
+      await admin.query('GRANT uts_t_other_owner TO uts_owner');
+      await admin.query('SET LOCAL ROLE uts_owner');
+      await admin.query('GRANT USAGE, CREATE ON SCHEMA uts TO uts_t_other_owner');
+      await admin.query(
+        `CREATE TABLE uts.audit_events_t_acl PARTITION OF uts.audit_events
+           FOR VALUES FROM ('1999-01-01') TO ('1999-01-02')`
+      );
+      await admin.query('ALTER TABLE uts.audit_events_t_acl OWNER TO uts_t_other_owner');
+      await admin.query('RESET ROLE');
+
+      expect((await checkPlatformAccess(admin)).auditPartitionOwners).toEqual([
+        { partition: 'audit_events_t_acl', owner: 'uts_t_other_owner' },
       ]);
     });
   });

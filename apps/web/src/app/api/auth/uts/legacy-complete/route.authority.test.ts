@@ -849,7 +849,13 @@ test('post-publication audit and posture errors cannot discard the committed coo
   expect(response.headers.getSetCookie()).toEqual(publishedCookies);
   expect(recordAuthEvent).toHaveBeenCalledWith(
     { route: '/api/auth/uts/legacy-complete', ip: null },
-    { action: 'auth.sign_in', method: 'apple', outcome: 'success', userId: account.id }
+    {
+      action: 'auth.sign_in',
+      method: 'apple',
+      outcome: 'success',
+      userId: account.id,
+      email: account.google_user_email,
+    }
   );
 });
 

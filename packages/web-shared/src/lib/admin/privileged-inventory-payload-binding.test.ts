@@ -1,0 +1,166 @@
+import { describe, expect, test } from '@jest/globals';
+import {
+  actionClassForRoute,
+  derivedTargetForAdminProcedure,
+  privilegedInventory,
+  targetIdFieldForAdminProcedure,
+  targetIdFromInput,
+} from '@kilocode/web-shared/lib/admin/privileged-inventory';
+
+describe('step-up payload binding', () => {
+  test('a secret-write proof for one value never covers another', () => {
+    const derived = derivedTargetForAdminProcedure('admin.secrets.executeWrite');
+    const base = { requestId: 'req-1', acknowledgeDuplicateOfShared: false };
+    const first = derived?.id({ ...base, value: 'first secret' });
+    const second = derived?.id({ ...base, value: 'second secret' });
+
+    expect(first).toContain('req-1/value/');
+    expect(second).toContain('req-1/value/');
+    expect(first).not.toBe(second);
+    expect(first).not.toContain('first secret');
+    expect(
+      derived?.id({ ...base, value: 'first secret', acknowledgeDuplicateOfShared: true })
+    ).not.toBe(first);
+    expect(derived?.id({ ...base, value: 'first secret' })).toBe(first);
+  });
+
+  test('a permissions proof binds the exact permission set and direction', () => {
+    const permissions = derivedTargetForAdminProcedure('admin.users.setAdminPermissions');
+    const grant = permissions?.id({
+      userId: 'user-1',
+      permissions: { canManageCredits: true, isSuperadmin: false },
+    });
+    const reordered = permissions?.id({
+      userId: 'user-1',
+      permissions: { isSuperadmin: false, canManageCredits: true },
+    });
+    const escalated = permissions?.id({
+      userId: 'user-1',
+      permissions: { canManageCredits: true, isSuperadmin: true },
+    });
+
+    expect(grant).toContain('user-1/permissions/');
+    expect(reordered).toBe(grant);
+    expect(escalated).not.toBe(grant);
+    expect(permissions?.kind).toBe('user');
+
+    const access = derivedTargetForAdminProcedure('admin.users.setPlatformAdminAccess');
+    expect(access?.id({ userId: 'user-1', isAdmin: true })).not.toBe(
+      access?.id({ userId: 'user-1', isAdmin: false })
+    );
+  });
+
+  test('a CI-bot provisioning proof binds the limits and the overwrite flag', () => {
+    const derived = derivedTargetForAdminProcedure('admin.internalBotUsers.provisionCiBots');
+    const first = derived?.id({
+      limits: [
+        { bot: 'b-bot', dailyLimitUsd: 10 },
+        { bot: 'a-bot', dailyLimitUsd: 5 },
+      ],
+      overwriteLimits: false,
+    });
+    const reordered = derived?.id({
+      limits: [
+        { bot: 'a-bot', dailyLimitUsd: 5 },
+        { bot: 'b-bot', dailyLimitUsd: 10 },
+      ],
+    });
+    const raised = derived?.id({
+      limits: [
+        { bot: 'a-bot', dailyLimitUsd: 500 },
+        { bot: 'b-bot', dailyLimitUsd: 10 },
+      ],
+    });
+    const overwrite = derived?.id({
+      limits: [
+        { bot: 'a-bot', dailyLimitUsd: 5 },
+        { bot: 'b-bot', dailyLimitUsd: 10 },
+      ],
+      overwriteLimits: true,
+    });
+
+    expect(reordered).toBe(first);
+    expect(raised).not.toBe(first);
+    expect(overwrite).not.toBe(first);
+  });
+
+  test('a bulk pass refund proof binds the exact payload digest', () => {
+    const derived = derivedTargetForAdminProcedure('admin.kiloPass.cancelAndRefundKiloPassBulk');
+    const base = { passes: ['pass-1'], reason: 'customer request' };
+
+    expect(derived?.kind).toBe('none');
+    expect(derived?.id(base)).not.toBeNull();
+    expect(derived?.id({ reason: 'customer request', passes: ['pass-1'] })).toBe(derived?.id(base));
+    expect(derived?.id({ ...base, passes: ['pass-1', 'pass-2'] })).not.toBe(derived?.id(base));
+    expect(derived?.id({ ...base, reason: 'chargeback' })).not.toBe(derived?.id(base));
+    expect(derived?.id(undefined)).toBeNull();
+    expect(derived?.id({})).toBeNull();
+    expect(derived?.id(null)).toBeNull();
+  });
+
+  test('every sensitive and support write in the inventory binds a payload or a target field', () => {
+    const payload = {
+      userId: 'user-1',
+      organizationId: 'org-1',
+      targetUserId: 'user-1',
+      kilo_user_id: 'user-1',
+      note_id: 'note-1',
+      inventoryKeyId: 'key-1',
+      requestId: 'req-1',
+      tokenId: 'token-1',
+      bot: 'bot-1',
+      kid: 'kid-1',
+      emails: ['recipient@example.com'],
+      amountUsd: 10,
+    };
+    const operationEntries = privilegedInventory.filter(
+      entry =>
+        entry.surface === 'trpc' &&
+        (entry.write === 'sensitive_write' || entry.write === 'support_write')
+    );
+    expect(operationEntries.length).toBeGreaterThan(0);
+
+    const unbound: string[] = [];
+    for (const entry of operationEntries) {
+      const path = entry.route.endsWith('*')
+        ? entry.route.replace(/\*$/, 'fixtureProcedure')
+        : entry.route;
+      const derived = derivedTargetForAdminProcedure(path);
+      const derivedId = derived?.id(payload) ?? null;
+      const field = targetIdFieldForAdminProcedure(path);
+      const fieldId = targetIdFromInput(field, payload);
+      if (derivedId === null && fieldId === null) unbound.push(path);
+    }
+    expect(unbound).toEqual([]);
+  });
+
+  test('malformed payloads name no target', () => {
+    expect(
+      derivedTargetForAdminProcedure('admin.secrets.executeWrite')?.id({ requestId: 'req-1' })
+    ).toBeNull();
+    expect(
+      derivedTargetForAdminProcedure('admin.users.setAdminPermissions')?.id({
+        userId: 'user-1',
+        permissions: {},
+      })
+    ).toBeNull();
+    expect(
+      derivedTargetForAdminProcedure('admin.internalBotUsers.provisionCiBots')?.id({
+        limits: [{ bot: 'a-bot', dailyLimitUsd: '5' }],
+      })
+    ).toBeNull();
+  });
+});
+
+describe('unmatched privileged REST routes fail closed', () => {
+  test('an unmatched write takes the operation policy, an unmatched read stays a read', () => {
+    expect(
+      actionClassForRoute({ surface: 'rest', route: '/admin/api/not-inventoried', method: 'POST' })
+        .actionClass
+    ).toBe('sensitive_write');
+    expect(
+      actionClassForRoute({ surface: 'rest', route: '/admin/api/not-inventoried', method: 'GET' })
+        .actionClass
+    ).toBe('platform_read');
+  });
+});

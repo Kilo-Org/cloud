@@ -214,7 +214,8 @@ async function countPlayDecode(
  * Reserves one Play Integrity decode for a claimed code exchange before Google is asked: one of
  * its account's 5, one of its network's 20 and one of the exchange's 5,000 on today's Pacific
  * day, all or neither. False when any is spent. A reservation is never refunded, so a decode
- * that fails still counts. A request without a connecting address names no network budget.
+ * that fails still counts. A request without a connecting address counts against the shared
+ * unknown-network budget, never for free.
  */
 export async function reservePlayDecode(
   tx: UtsDb,
@@ -224,8 +225,8 @@ export async function reservePlayDecode(
   requireInputs(accountId);
   await tx.execute(sql`SAVEPOINT play_decode_budget`);
   let reserved = await countPlayDecode(tx, 'account', accountId, ACCOUNT_PLAY_DECODES_PER_DAY);
-  if (reserved && clientIp !== undefined && clientIp !== null) {
-    reserved = await countNetworkPlayDecode(tx, clientIp, NETWORK_PLAY_DECODES_PER_DAY);
+  if (reserved) {
+    reserved = await countNetworkPlayDecode(tx, clientIp ?? null, NETWORK_PLAY_DECODES_PER_DAY);
   }
   if (reserved) {
     reserved = await countPlayDecode(tx, 'project', 'exchange', EXCHANGE_PLAY_DECODES_PER_DAY);
@@ -237,12 +238,19 @@ export async function reservePlayDecode(
 }
 
 /** Counts one decode against the network's budget row of today's Pacific day; false at its cap. */
-async function countNetworkPlayDecode(tx: UtsDb, clientIp: string, cap: number): Promise<boolean> {
+async function countNetworkPlayDecode(
+  tx: UtsDb,
+  clientIp: string | null,
+  cap: number
+): Promise<boolean> {
   const rows = await tx
     .insert(budget)
     .values({
       scope: 'account',
-      key: sql<string>`'network:' || ${clientNetwork(clientIp)}::text`,
+      key:
+        clientIp === null
+          ? sql<string>`'network:0.0.0.0/32'`
+          : sql<string>`'network:' || ${clientNetwork(clientIp)}::text`,
       day: pacificDay,
       decodes: 1,
     })

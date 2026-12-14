@@ -621,6 +621,43 @@ function positiveRetrySeconds(value) {
   return Number.isSafeInteger(seconds) && seconds > 0 ? seconds : null;
 }
 
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const responseDecoder = new TextDecoder();
+
+async function readBoundedJson(res) {
+  if (res.body === null || typeof res.body.getReader !== 'function') {
+    return res.json().catch(() => ({ status: 'invalid_response' }));
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_RESPONSE_BYTES) {
+        await reader.cancel().catch(() => undefined);
+        return { status: 'invalid_response' };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { status: 'invalid_response' };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  try {
+    return JSON.parse(responseDecoder.decode(bytes));
+  } catch {
+    return { status: 'invalid_response' };
+  }
+}
+
 /**
  * Sends authenticated POSTs for one command: the token is the command's own service token, and
  * every request is bounded by the command's client timeout.
@@ -639,7 +676,7 @@ function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
         body: JSON.stringify(payload),
         signal: AbortSignal.timeout(timeoutMs),
       });
-      const json = await res.json().catch(() => ({ status: 'invalid_response' }));
+      const json = await readBoundedJson(res);
       const body = json !== null && typeof json === 'object' && !Array.isArray(json) ? json : null;
       if (!res.ok || body?.status !== 'ok') {
         const detail =

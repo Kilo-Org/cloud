@@ -244,6 +244,7 @@ async function enrollMailbox(
       auth_hold_required: boolean | null;
       pending_authority: boolean;
       correction_pending: boolean;
+      handoff_hold: boolean;
       existing_method: { kilo_user_id: string; email: string } | null;
     }>(sql`
       SELECT
@@ -267,6 +268,12 @@ async function enrollMailbox(
           SELECT 1 FROM ${uts_mailbox_proof_corrections}
           WHERE ${uts_mailbox_proof_corrections.user_id} = ${id}
         ) AS correction_pending,
+        EXISTS (
+          SELECT 1 FROM ${uts_auth_import_handoffs}
+          WHERE ${uts_auth_import_handoffs.user_id} = ${id}
+            AND ${uts_auth_import_handoffs.cancelled} = false
+            AND ${uts_auth_import_handoffs.hold_until} > now()
+        ) AS handoff_hold,
         (
           SELECT jsonb_build_object(
             'kilo_user_id', ${methods.kilo_user_id},
@@ -305,11 +312,37 @@ async function enrollMailbox(
     const existing = enrollState?.existing_method ?? undefined;
     if (existing) return matches(existing) ? { id } : refused;
     if (enrollState?.auth_hold_required) return refused;
+    // The mailbox-proof quarantine every sibling settlement path enforces: a
+    // new email method never enrolls while an import handoff hold is live.
+    // The caller retries after the hold, exactly as the WorkOS fence answers.
+    if (enrollState?.handoff_hold) return retry;
     const signInMethods = await tx.query.user_auth_provider.findMany({
       where: eq(methods.kilo_user_id, id),
-      columns: { provider: true, email: true, hosted_domain: true },
+      columns: {
+        provider: true,
+        email: true,
+        hosted_domain: true,
+        provider_account_id: true,
+        uts_import_proof: true,
+      },
     });
-    if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, signInMethods))
+    // A method whose import observation is not a full proof of this mailbox
+    // (a receipt-only withdrawal, or a proof of a different address) does not
+    // verify the primary address, whatever its provider row claims. Legacy
+    // rows carry no observation and keep the provider-semantics rule.
+    const provenMethods = signInMethods.filter(method => {
+      if (method.uts_import_proof === null) return true;
+      const observation = utsAuthMethodObservationSchema.safeParse(method.uts_import_proof);
+      if (!observation.success) return true;
+      const proof = utsAuthMethodProofSchema.safeParse(method.uts_import_proof);
+      return (
+        proof.success &&
+        proof.data.providerAccountId === method.provider_account_id &&
+        proof.data.verifiedEmail !== null &&
+        getDeliveredEmailAddress(proof.data.verifiedEmail) === email
+      );
+    });
+    if (signInMethods.length > 0 && !hasVerifiedPrimaryAddress(email, provenMethods))
       return refused;
 
     const inserted = await tx
@@ -399,7 +432,7 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
     },
     undefined,
     false,
-    input.clientIp ? new Headers({ 'x-forwarded-for': input.clientIp }) : undefined,
+    input.clientIp ? new Headers({ 'x-vercel-forwarded-for': input.clientIp }) : undefined,
     undefined,
     undefined,
     undefined,

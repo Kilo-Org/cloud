@@ -21,8 +21,10 @@ jest.mock('@sentry/nextjs');
 
 import { GET } from './route';
 import { pollDeviceAuthRequest } from '@/lib/device-auth/device-auth';
+import { checkRateLimit } from '@vercel/firewall';
 
 const mockPoll = jest.mocked(pollDeviceAuthRequest);
+const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const VERSION = 'dpl_0123456789abcdefGHIJKLMNOP';
 
 describe('GET /api/device-auth/codes/[code] issuance receipts', () => {
@@ -45,6 +47,7 @@ describe('GET /api/device-auth/codes/[code] issuance receipts', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCheckRateLimit.mockResolvedValue({ rateLimited: false } as never);
     outbox = join(directory, `${crypto.randomUUID()}.jsonl`);
     process.env.CREDENTIAL_ISSUANCE_RECEIPTS = 'true';
     process.env.CREDENTIAL_ISSUANCE_RECEIPTS_OUTBOX = outbox;

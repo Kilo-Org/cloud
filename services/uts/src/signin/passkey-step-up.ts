@@ -1,7 +1,10 @@
 import { UTS_PASSKEY_STEP_UP_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import type { SignInDeps } from './deps';
+import { rateLimitedPage } from './flows';
 import { requestSession } from './handoff';
+import { anonymousWriteRetryAfter } from './limits';
+import { requestNetwork } from './network';
 import {
   PRODUCTION_SECRETS_REAUTH_PATH,
   escapeHtml,
@@ -97,6 +100,17 @@ export async function handlePasskeyStepUpPage(
   request: Request,
   deps: SignInDeps
 ): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const response = page('Verify your identity', 'message', '<p>This page takes GET.</p>', 405);
+    response.headers.set('Allow', 'GET, HEAD');
+    return response;
+  }
+  // One network window bounds these page reads before any session read reaches the store.
+  const networkRetryAfter = anonymousWriteRetryAfter(
+    requestNetwork(request).clientIp,
+    'passkey_step_up_page'
+  );
+  if (networkRetryAfter !== null) return rateLimitedPage(networkRetryAfter, null);
   // The validated return target is also where a failed load retries, so it is read first.
   const url = new URL(request.url);
   const returnTo = stepUpReturnUrl(deps.config.environment, url.searchParams.get('return_to'));

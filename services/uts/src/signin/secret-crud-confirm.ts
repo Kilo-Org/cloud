@@ -183,6 +183,11 @@ export async function handleSecretCrudConfirmPage(
   request: Request,
   deps: SignInDeps
 ): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    const response = page('Confirm secret change', 'message', '<p>This page takes GET.</p>', 405);
+    response.headers.set('Allow', 'GET, HEAD');
+    return response;
+  }
   const url = new URL(request.url);
   const ref = challengeRefOf(url);
   if (ref === null) {

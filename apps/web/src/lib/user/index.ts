@@ -1,3 +1,4 @@
+import { callerAddressOrNull } from '@/lib/auth/caller-address';
 import { deleteStepUpRowsForUser } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { SIGN_IN_METHOD_REFUSAL_CODES } from '@kilocode/app-shared/auth';
 import { UpstreamApiError } from '@kilocode/web-shared/lib/trpc/transport';
@@ -296,7 +297,18 @@ if (process.env.NEXT_PUBLIC_POSTHOG_DEBUG) {
 }
 
 function getSignupIp(requestHeaders?: Headers): string | null {
-  return requestHeaders?.get('x-forwarded-for')?.split(',')[0]?.trim() || null;
+  if (!requestHeaders) return null;
+  // Only platform-set headers may name the signup address: a client can set
+  // or prepend `x-forwarded-for` at will, so trusting its leftmost hop let
+  // any signup present a fresh Bouncer identity per request. On Vercel the
+  // platform headers are always present; outside production (local and test
+  // stacks with no platform in front) the forwarded hop is the only address
+  // there is, so it stays as the fallback. Production without a platform
+  // header fails closed to `signup_ip_unavailable`, as when no header exists.
+  const platformAddress = callerAddressOrNull(requestHeaders);
+  if (platformAddress) return platformAddress;
+  if (process.env.NODE_ENV === 'production') return null;
+  return requestHeaders.get('x-forwarded-for')?.split(',')[0]?.trim() || null;
 }
 
 async function checkNormalizedEmailUnique(
@@ -828,6 +840,30 @@ export async function settleWorkosMethod(
     // A caller that delivers the full mirror snapshot next lets that snapshot retire the keys.
     await deleteUserPasskeys(tx, user.id, retireRemovedMethods ? actor : undefined);
   }
+  // Delegated credentials prove the removed methods, not the WorkOS claim:
+  // a personal ChatGPT connection (the removed OpenAI method's grant) and
+  // live platform bot grants must not outlive the settlement that replaced
+  // their methods. Clear them when the claim is unproven or an OpenAI or
+  // Discord method was among those replaced.
+  if (
+    claimsUnprovenAccount ||
+    removed.some(row => row.provider === 'openai' || row.provider === 'discord')
+  ) {
+    await clearOpenAiChatGptConnection(openAiChatGptPersonalOwner(user.id), tx);
+    await tx
+      .update(platform_bot_grants)
+      .set({
+        provider_account_id: null,
+        revoked_at: sql`coalesce(${platform_bot_grants.revoked_at}, now())`,
+      })
+      .where(eq(platform_bot_grants.kilo_user_id, user.id));
+    if (removed.some(row => row.provider === 'discord')) {
+      await tx
+        .update(kilocode_users)
+        .set({ discord_server_membership_verified_at: null })
+        .where(eq(kilocode_users.id, user.id));
+    }
+  }
   // The claim's full UTS revocation is queued ahead of the browser-session end: effects drain in
   // source-version order, and the pending end keeps the next mirror snapshot back until both
   // settled, so a delayed revocation never ends the sessions the replacement method issues.
@@ -942,6 +978,21 @@ export async function createOrUpdateUser(
   }
   const existingUser = options.newAccountOnly ? null : await findAndSyncExistingUser(args);
   if (existingUser) {
+    if (options.forbidSsoRequiredDomain) {
+      const domain = getLowerDomainFromEmail(existingUser.google_user_email);
+      if (!domain) return failureResult('SYSTEM_ERROR');
+      const domainCheck = await db.transaction(async tx => {
+        await lockSsoDomainAuthorities(tx, [domain]);
+        try {
+          return await resolveSsoAuthorityForDomain(domain, tx);
+        } catch {
+          return null;
+        }
+      });
+      if (domainCheck === null) return failureResult('SIGNUP-UNAVAILABLE');
+      if (domainCheck.status === 'required') throw new SsoRequiredDomainError();
+      if (domainCheck.status !== 'not_required') return failureResult('SIGNUP-UNAVAILABLE');
+    }
     if (deferSignInAnalytics) {
       return successResult({
         user: existingUser,
@@ -1082,8 +1133,42 @@ export async function createOrUpdateUser(
         await releaseWorkosSettlement(settled);
         if (isNewWorkosLink) await announceWorkosSettlement(args, settled);
       } else {
-        const linkResult = await linkAccountToExistingUser(userByEmail.id, args);
+        // `forbidSsoRequiredDomain` recheck under the account-row lock in the
+        // linking transaction, mirroring the existing-account branch above:
+        // a domain that flipped to SSO-required after the caller's pre-check
+        // must refuse the auto-link before any provider row is written.
+        let ssoDomainUnavailable = false;
+        const linkResult = await linkAccountToExistingUser(
+          userByEmail.id,
+          args,
+          options.forbidSsoRequiredDomain
+            ? {
+                assertAuthorized: async tx => {
+                  const domain = getLowerDomainFromEmail(userByEmail.google_user_email);
+                  if (!domain) {
+                    ssoDomainUnavailable = true;
+                    return false;
+                  }
+                  await lockSsoDomainAuthorities(tx, [domain]);
+                  let authority;
+                  try {
+                    authority = await resolveSsoAuthorityForDomain(domain, tx);
+                  } catch {
+                    ssoDomainUnavailable = true;
+                    return false;
+                  }
+                  if (authority.status === 'required') throw new SsoRequiredDomainError();
+                  if (authority.status !== 'not_required') {
+                    ssoDomainUnavailable = true;
+                    return false;
+                  }
+                  return true;
+                },
+              }
+            : undefined
+        );
         if (!linkResult.success) {
+          if (ssoDomainUnavailable) return failureResult('SIGNUP-UNAVAILABLE');
           return { success: false, error: linkResult.error };
         }
       }

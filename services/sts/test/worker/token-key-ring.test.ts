@@ -189,6 +189,35 @@ describe('emergency key removal', () => {
     ]);
     expect(states(retiredRevoked.ring)).toEqual({ [kid(5)]: 'current' });
   });
+
+  it('revokes a live successor when a pruned key is emergency-listed later', async () => {
+    const generate = keyFactory();
+    const first = await ringAt({ keys: [] }, START, generate);
+    const published = await ringAt(first.ring, START + 23 * DAY_MS, generate);
+    const switched = await ringAt(published.ring, START + 30 * DAY_MS, generate);
+    const removeAt = START + 30 * DAY_MS + TOKEN_KEY_RETIRED_GRACE_MS;
+    const removed = await ringAt(switched.ring, removeAt, generate);
+    expect(removed.ring.keys.map(key => key.kid)).toEqual([kid(2)]);
+    // The pruned key leaves a non-secret tombstone naming its lifetime.
+    expect(removed.tombstones).toEqual([
+      { kid: kid(1), createdAt: START, retiredAt: START + 30 * DAY_MS },
+    ]);
+    const now = removeAt + DAY_MS;
+    expect(keyRingDueAt(removed.ring, [kid(1)], now, removed.tombstones)).toBe(now);
+    const revoked = await advanceKeyRing(removed.ring, {
+      now,
+      revokedKids: [kid(1)],
+      generate,
+      tombstones: removed.tombstones,
+    });
+    // kid(2) shared storage with the pruned kid(1), so listing kid(1) still condemns it.
+    expect(revoked.revocations).toEqual([
+      { kid: kid(2), state: 'current', cause: 'same_ring', replacementKid: kid(3) },
+    ]);
+    expect(states(revoked.ring)).toEqual({ [kid(3)]: 'current' });
+    // No live key overlaps the pruned key any more, so its tombstone is forgotten.
+    expect(revoked.tombstones).toEqual([]);
+  });
 });
 
 describe('signed exp merge', () => {

@@ -1525,6 +1525,30 @@ describe('relation privileges', () => {
       { grantee: 'uts_import', column_name: 'selected_sso_organization' },
     ]);
   });
+
+  it('lets the import role consume sign-in email codes on mirror revocation', async () => {
+    const admin = await db.connect();
+    const result = await admin.query<{ column_name: string; privilege: string }>(
+      `SELECT attribute.attname::text AS column_name, acl.privilege_type::text AS privilege
+       FROM pg_attribute AS attribute
+       JOIN pg_class AS class ON class.oid = attribute.attrelid
+       JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
+       CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+       JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
+       WHERE namespace.nspname = 'uts'
+         AND class.relname = 'email_codes'
+         AND grantee.rolname = 'uts_import'
+       ORDER BY privilege, column_name`
+    );
+    expect(result.rows).toEqual([
+      { column_name: 'email', privilege: 'SELECT' },
+      { column_name: 'id', privilege: 'SELECT' },
+      { column_name: 'purpose', privilege: 'SELECT' },
+      { column_name: 'status', privilege: 'SELECT' },
+      { column_name: 'consumed_at', privilege: 'UPDATE' },
+      { column_name: 'status', privilege: 'UPDATE' },
+    ]);
+  });
 });
 
 describe('functions', () => {

@@ -1,6 +1,6 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sql, eq, and, isNull, type SQL } from 'drizzle-orm';
-import { magic_link_tokens } from '@kilocode/db/schema';
+import { kilocode_users, magic_link_tokens } from '@kilocode/db/schema';
 import * as z from 'zod';
 import 'server-only';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -147,33 +147,87 @@ export async function createMagicLinkToken(
 }
 
 /**
+ * A consumed magic-link token with the account's web-session pepper as it
+ * stood inside the consume transaction (`null` when no account row existed
+ * for the token's mailbox, as on a first sign-up). The session issuer
+ * compares it against the pepper it would stamp, so a proof consumed a
+ * moment before an account recovery rotated the pepper cannot mint a
+ * session carrying the post-recovery pepper.
+ */
+export type ConsumedMagicLinkToken = MagicLinkToken & {
+  webSessionPepperAtConsume: string | null;
+};
+
+/**
  * Verify and consume a magic link token atomically.
  *
  * If successful, the token is marked as consumed and cannot be used again.
+ * The consume runs in one transaction with the account row locked
+ * (`SELECT … FOR UPDATE`), the same row an account recovery updates to
+ * rotate the pepper, so the captured pepper is exactly the one in force
+ * when the proof was spent: a recovery that commits first deletes the
+ * unspent token, and one that commits after cannot change the capture.
  */
 export async function verifyAndConsumeMagicLinkToken(
   plaintextToken: string
-): Promise<MagicLinkToken | null> {
+): Promise<ConsumedMagicLinkToken | null> {
   const token_hash = hashMagicLinkToken(plaintextToken);
 
-  const result = await db
-    .update(magic_link_tokens)
-    .set({ consumed_at: sql`NOW()` })
-    .where(
-      and(
-        eq(magic_link_tokens.token_hash, token_hash),
-        eq(magic_link_tokens.purpose, 'magic_link'),
-        isNull(magic_link_tokens.consumed_at),
-        sql`${magic_link_tokens.expires_at} > NOW()`
+  return db.transaction(async tx => {
+    // Lock order must match `resetAccountToMagicLink` (`account -> token`) so
+    // a concurrent magic-link sign-in and account recovery serialize instead of
+    // deadlocking (40P01). Peek the token's email without locking first, lock
+    // the account row `FOR UPDATE`, then execute the conditional consume.
+    const [candidate] = await tx
+      .select({ email: magic_link_tokens.email })
+      .from(magic_link_tokens)
+      .where(
+        and(
+          eq(magic_link_tokens.token_hash, token_hash),
+          eq(magic_link_tokens.purpose, 'magic_link'),
+          isNull(magic_link_tokens.consumed_at),
+          sql`${magic_link_tokens.expires_at} > NOW()`
+        )
       )
-    )
-    .returning();
+      .limit(1);
 
-  if (!result[0]) {
-    return null;
-  }
+    if (!candidate) {
+      return null;
+    }
 
-  return MagicLinkToken.parse(result[0]);
+    // The token names a delivered mailbox; the account row carries that
+    // address in some case spelling, so lock it by its lowercased form —
+    // one indexed row, never a whole mail domain. An alias spelling
+    // (`+tag`, Gmail dots) of an existing account captures `null` like a
+    // first sign-up: the issuer must then apply no pepper comparison, so
+    // the pre-existing behaviour for those spellings is unchanged.
+    const [account] = await tx
+      .select({ web_session_pepper: kilocode_users.web_session_pepper })
+      .from(kilocode_users)
+      .for('update')
+      .where(eq(sql`lower(${kilocode_users.google_user_email})`, candidate.email.toLowerCase()))
+      .limit(1);
+
+    const result = await tx
+      .update(magic_link_tokens)
+      .set({ consumed_at: sql`NOW()` })
+      .where(
+        and(
+          eq(magic_link_tokens.token_hash, token_hash),
+          eq(magic_link_tokens.purpose, 'magic_link'),
+          isNull(magic_link_tokens.consumed_at),
+          sql`${magic_link_tokens.expires_at} > NOW()`
+        )
+      )
+      .returning();
+
+    if (!result[0]) {
+      return null;
+    }
+    const token = MagicLinkToken.parse(result[0]);
+
+    return { ...token, webSessionPepperAtConsume: account?.web_session_pepper ?? null };
+  });
 }
 
 /**

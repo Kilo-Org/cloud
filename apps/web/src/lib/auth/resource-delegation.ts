@@ -317,6 +317,12 @@ export async function getResourceDelegationAuthority(
       if (!claims.deviceSessionId) unauthorized();
       await assertActiveDeviceSession(claims.deviceSessionId, user.id);
     }
+    if (
+      claims.tokenPurpose === 'human-api' &&
+      !isKiloCredentialExchangeEligible(verified, { legacy: 'deny' })
+    ) {
+      forbidden('Delegated credentials cannot mint resource control tokens');
+    }
     return {
       user,
       credentialKind: claims.tokenPurpose,

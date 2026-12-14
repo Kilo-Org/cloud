@@ -8,6 +8,7 @@ import {
 } from '@kilocode/uts-contracts';
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
+import { readBoundedText } from '../request-body';
 import { postWeb } from '../web-internal';
 import type { OrgsDirectory, SsoAuthority } from './ports';
 
@@ -100,7 +101,11 @@ async function readWebAnswer(
   }
   let body: unknown;
   try {
-    body = await response.json();
+    // A faulty Web answer must never buffer unbounded in the mint isolate: cap the body well
+    // above any authority answer (an orgs list included) and treat overflow as invalid.
+    const text = await readBoundedText(response.body, 256 * 1024);
+    if (text === null) throw new Error('authority response too large');
+    body = JSON.parse(text) as unknown;
   } catch {
     logAuthorityFailed(event, {
       stage: 'response',

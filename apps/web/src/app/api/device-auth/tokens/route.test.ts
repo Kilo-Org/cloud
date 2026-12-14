@@ -14,6 +14,9 @@ jest.mock('@/lib/security-notices', () => ({
   ...jest.requireActual('@/lib/security-notices'),
   scheduleSecurityNotice: jest.fn(),
 }));
+jest.mock('@vercel/firewall', () => ({
+  checkRateLimit: jest.fn(async () => ({ rateLimited: false })),
+}));
 import {
   approveDeviceAuthRequest,
   DEVICE_AUTH_REFUSAL_CODES,

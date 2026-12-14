@@ -159,6 +159,36 @@ describe('pending auth link attach rule', () => {
     });
   });
 
+  it('does not attach the provider when account recovery rotates the peppers after the claim', async () => {
+    const user = await makeUser('pending-recovery@example.com');
+    const { secret } = await createPendingLink({
+      kiloUserId: user.id,
+      kind: 'existing_account',
+      identity: githubIdentity(user.google_user_email),
+      emailCodeAllowed: true,
+    });
+    const actualLink =
+      jest.requireActual<typeof UserModule>('@/lib/user').linkAccountToExistingUser;
+    mockLinkAccount.mockImplementationOnce(async (userId, identity, hooks) => {
+      // Recovery commits after the pending row was claimed: both peppers rotate.
+      await db
+        .update(kilocode_users)
+        .set({ web_session_pepper: randomUUID(), api_token_pepper: randomUUID() })
+        .where(eq(kilocode_users.id, userId));
+      return actualLink(userId, identity, hooks);
+    });
+
+    await expect(completePendingLink(secret, user.id)).resolves.toEqual({
+      status: 'failed',
+      reason: 'LINKING-FAILED',
+    });
+    const providers = await db
+      .select()
+      .from(user_auth_provider)
+      .where(eq(user_auth_provider.kilo_user_id, user.id));
+    expect(providers).toHaveLength(0);
+  });
+
   it('persists an authenticated staged proof only after the right account finishes linking', async () => {
     const flags = jest.replaceProperty(process, 'env', {
       ...process.env,

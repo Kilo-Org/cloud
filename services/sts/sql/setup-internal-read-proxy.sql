@@ -67,6 +67,10 @@
 
 BEGIN;
 
+-- Pin name resolution to the system catalog: this script runs as `postgres` on a database
+-- whose `public` schema the app roles can write, so no call may resolve through it. App
+-- objects are named with an explicit schema; temp tables resolve through `pg_temp`.
+SET LOCAL search_path = pg_catalog;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL statement_timeout = '30s';
 
@@ -352,12 +356,12 @@ BEGIN
   -- so the dynamic statement text never surfaces in server error messages.
   BEGIN
     IF to_regrole(proxy_role) IS NULL THEN
-      EXECUTE format(
+      EXECUTE pg_catalog.format(
         'CREATE ROLE %I LOGIN NOINHERIT NOCREATEDB NOCREATEROLE CONNECTION LIMIT 6 PASSWORD %L',
         proxy_role, pw
       );
     ELSE
-      EXECUTE format(
+      EXECUTE pg_catalog.format(
         'ALTER ROLE %I LOGIN NOINHERIT CONNECTION LIMIT 6 PASSWORD %L',
         proxy_role, pw
       );
@@ -412,11 +416,11 @@ BEGIN
   END IF;
 
   -- Session defaults for defense in depth (enforced again per transaction by the Worker).
-  EXECUTE format('ALTER ROLE %I SET default_transaction_read_only = on', proxy_role);
-  EXECUTE format('ALTER ROLE %I SET statement_timeout = %L', proxy_role, '30s');
-  EXECUTE format('ALTER ROLE %I SET lock_timeout = %L', proxy_role, '5s');
-  EXECUTE format('ALTER ROLE %I SET idle_in_transaction_session_timeout = %L', proxy_role, '30s');
-  EXECUTE format('ALTER ROLE %I SET search_path = public', proxy_role);
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET default_transaction_read_only = on', proxy_role);
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET statement_timeout = %L', proxy_role, '30s');
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET lock_timeout = %L', proxy_role, '5s');
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET idle_in_transaction_session_timeout = %L', proxy_role, '30s');
+  EXECUTE pg_catalog.format('ALTER ROLE %I SET search_path = public', proxy_role);
 
   -- On PG 16+, temporarily inherit `owner_role` if `postgres` lacks USAGE on it so GRANT/REVOKE
   -- on owner-owned tables succeeds, then restore the exact membership state.
@@ -428,18 +432,18 @@ BEGIN
         AND grantor = 'postgres'::regrole
     ) INTO had_self_grant;
     IF had_self_grant THEN
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE', owner_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE', owner_role);
       granted_inherit := true;
     ELSE
-      EXECUTE format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', owner_role);
+      EXECUTE pg_catalog.format('GRANT %I TO postgres WITH INHERIT TRUE, SET FALSE', owner_role);
       granted_standalone := true;
     END IF;
   END IF;
 
   -- Clean slate: revoke database, schema, table, sequence, routine, AND existing column-level
   -- grants so re-running automatically revokes any newly excluded table or column.
-  EXECUTE format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), proxy_role);
-  EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON DATABASE %I FROM %I', current_database(), proxy_role);
+  EXECUTE pg_catalog.format('GRANT CONNECT ON DATABASE %I TO %I', current_database(), proxy_role);
 
   FOR rel IN
     SELECT DISTINCT c.oid, c.oid::regclass AS fqname
@@ -460,15 +464,15 @@ BEGIN
       AND NOT a.attisdropped
       AND a.attacl IS NOT NULL;
     IF col_list IS NOT NULL THEN
-      EXECUTE format('REVOKE ALL (%s) ON TABLE %s FROM %I', col_list, rel.fqname, proxy_role);
+      EXECUTE pg_catalog.format('REVOKE ALL (%s) ON TABLE %s FROM %I', col_list, rel.fqname, proxy_role);
     END IF;
   END LOOP;
 
-  EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('REVOKE ALL ON SCHEMA public FROM %I', proxy_role);
-  EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON ALL ROUTINES IN SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('REVOKE ALL ON SCHEMA public FROM %I', proxy_role);
+  EXECUTE pg_catalog.format('GRANT USAGE ON SCHEMA public TO %I', proxy_role);
 
   -- Grant SELECT on top-level non-excluded base and partitioned tables (`NOT c.relispartition`).
   -- Child partitions never receive direct grants: reads through a granted partitioned parent
@@ -491,7 +495,7 @@ BEGIN
       )
     ORDER BY c.oid
   LOOP
-    EXECUTE format('GRANT SELECT ON TABLE %s TO %I', rel.fqname, proxy_role);
+    EXECUTE pg_catalog.format('GRANT SELECT ON TABLE %s TO %I', rel.fqname, proxy_role);
   END LOOP;
   -- Column-level SELECT grants for top-level tables with excluded columns.
   FOR rel IN
@@ -520,14 +524,14 @@ BEGIN
         WHERE ec.relname = rel.relname AND ec.attname = a.attname
       );
     IF col_list IS NOT NULL THEN
-      EXECUTE format('GRANT SELECT (%s) ON TABLE %s TO %I', col_list, rel.fqname, proxy_role);
+      EXECUTE pg_catalog.format('GRANT SELECT (%s) ON TABLE %s TO %I', col_list, rel.fqname, proxy_role);
     END IF;
   END LOOP;
 
   IF granted_standalone THEN
-    EXECUTE format('REVOKE %I FROM postgres GRANTED BY postgres', owner_role);
+    EXECUTE pg_catalog.format('REVOKE %I FROM postgres GRANTED BY postgres', owner_role);
   ELSIF granted_inherit THEN
-    EXECUTE format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', owner_role);
+    EXECUTE pg_catalog.format('REVOKE INHERIT OPTION FOR %I FROM postgres GRANTED BY postgres', owner_role);
   END IF;
 END
 $$;

@@ -54,6 +54,36 @@ function redirectTo(location: string): Response {
 }
 
 describe('InfisicalClient redirects', () => {
+  it('refuses an oversized login body instead of parsing it', async () => {
+    standInStep(
+      () => Response.json({ secrets: [] }),
+      () =>
+        Response.json({
+          accessToken: 'x'.repeat(70 * 1024),
+          expiresIn: 600,
+        })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    expect(await client.readFolder('/workloads', null)).toEqual({
+      status: 'unreachable',
+      detail: 'manager login response did not match',
+      retryAfterMs: null,
+    });
+  });
+
+  it('refuses a metadata inventory past the aggregate entry ceiling', async () => {
+    const entry = { id: 'i', secretKey: 'K', version: 1, type: 'shared' };
+    standInStep(call =>
+      call.url.pathname === '/api/v1/folders'
+        ? Response.json({ folders: [] })
+        : Response.json({ secrets: Array.from({ length: 50_001 }, () => entry) })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    expect(await client.listMetadataForCrud('development')).toEqual({
+      status: 'unreachable',
+      detail: 'manager inventory too large',
+    });
+  });
   afterEach(stubOfflineNetwork);
 
   it('refuses a login redirect without sending the JWT to its target', async () => {

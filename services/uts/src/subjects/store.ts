@@ -206,6 +206,24 @@ export function identityStoreSubjects(
         return result;
       }),
     async reconcileWebAccount(request, environment, rpId) {
+      // The bulk writer admits the same providers as the guided bulk import: refuse an
+      // out-of-list provider before any continuity read, for live snapshots only.
+      if (
+        additionalBulkProviders !== undefined &&
+        request.status !== 'deleted' &&
+        request.verified_identities.some(
+          identity =>
+            !Object.hasOwn(BULK_BASE_PROVIDERS, identity.provider) &&
+            !additionalBulkProviders.includes(identity.provider)
+        )
+      ) {
+        const ready = await store.drizzle(
+          async db => (await freshReadiness(db, environment)).length !== 0
+        );
+        return ready
+          ? { outcome: 'refused', error: 'unsupported_provider' }
+          : { outcome: 'not_ready' };
+      }
       if (request.status !== 'deleted') {
         const admission = await continuity?.admits(request);
         if (admission === 'unavailable') return { outcome: 'unavailable' };

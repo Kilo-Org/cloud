@@ -74,6 +74,26 @@ describe('GitHub 403/429 failure classification', () => {
 });
 
 describe('installation lookup and mint 403 classification', () => {
+  it('answers invalid_response for an oversized installation body', async () => {
+    const { tokens } = client(
+      () =>
+        new Response(
+          JSON.stringify({
+            id: 7,
+            app_slug: 'kilo-maintainer',
+            account: { login: 'Kilo-Org' },
+            pad: 'x'.repeat(1100 * 1024),
+          }),
+          { headers: { 'content-type': 'application/json' } }
+        )
+    );
+    expect(await tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: null,
+      httpStatus: 200,
+      cause: 'invalid_response',
+    });
+  });
   it('classifies a 403 IP allow list on installation lookup as not_configured with cause ip_allow_list', async () => {
     const { tokens } = client(() =>
       Response.json(

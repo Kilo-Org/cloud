@@ -693,19 +693,27 @@ describe('Analytics Engine data plane', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it('preserves arithmetic LIMIT, LIMIT OFFSET BY, and standalone OFFSET without corrupting SQL', async () => {
+  it('rejects non-simple LIMIT and standalone OFFSET instead of sending them uncapped', async () => {
     for (const sql of [
       'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 - 4990',
-      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 0 BY blob1',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 1000000, 10',
       'SELECT blob1 FROM o11y_api_metrics OFFSET 10',
     ]) {
       const fetchImpl = vi.fn<typeof fetch>(async () =>
         Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
       );
       const res = await query({ sql, maxRows: 100 }, fetchImpl);
-      expect(res.status, sql).toBe(200);
-      expect(fetchImpl.mock.calls[0]?.[1]?.body, sql).toBe(`${sql} FORMAT JSON`);
+      expect(res.status, sql).toBe(400);
+      expect(fetchImpl, sql).not.toHaveBeenCalled();
     }
+    // `LIMIT n OFFSET m BY …` keeps its per-group contract verbatim.
+    const bySql = 'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 0 BY blob1';
+    const byFetch = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const byRes = await query({ sql: bySql, maxRows: 100 }, byFetch);
+    expect(byRes.status).toBe(200);
+    expect(byFetch.mock.calls[0]?.[1]?.body).toBe(`${bySql} FORMAT JSON`);
     // Simple `LIMIT n OFFSET m` still clamps `n` safely.
     const fetchOffset = vi.fn<typeof fetch>(async () =>
       Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })

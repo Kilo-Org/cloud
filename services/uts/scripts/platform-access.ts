@@ -41,6 +41,12 @@ const AuditPartitionGrantSchema = z.strictObject({
 });
 export type AuditPartitionGrant = z.output<typeof AuditPartitionGrantSchema>;
 
+const AuditPartitionOwnerSchema = z.strictObject({
+  partition: z.string(),
+  owner: z.string(),
+});
+export type AuditPartitionOwner = z.output<typeof AuditPartitionOwnerSchema>;
+
 const PresentRoleSchema = z.strictObject({ role: z.string() });
 
 export type PlatformAccessReport = {
@@ -51,6 +57,8 @@ export type PlatformAccessReport = {
   findings: PlatformRoleFinding[];
   /** Every grant an audit partition holds beyond its owner; empty when the check passes. */
   auditPartitionGrants: AuditPartitionGrant[];
+  /** Every audit partition not owned by the audit_events owner; empty when the check passes. */
+  auditPartitionOwners: AuditPartitionOwner[];
 };
 
 const DATA_ROLE_MEMBERS = `
@@ -180,6 +188,32 @@ const AUDIT_PARTITION_GRANTS = `
   ) AS grants
   ORDER BY 1, 2, 3`;
 
+// A partition owned by anyone other than the partitioned table's owner holds its owner's
+// default privileges invisibly to the grant walk above (a NULL ACL explodes to nothing), so
+// owner mismatch is its own finding over the same descendant tree.
+const AUDIT_PARTITION_OWNERS = `
+  WITH RECURSIVE descendants AS (
+    SELECT child.oid
+    FROM pg_inherits
+    JOIN pg_class AS parent ON parent.oid = pg_inherits.inhparent
+    JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace
+    JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
+    WHERE ns.nspname = 'uts'
+      AND parent.relname = 'audit_events'
+    UNION
+    SELECT child.oid
+    FROM pg_inherits
+    JOIN descendants AS ancestor ON ancestor.oid = pg_inherits.inhparent
+    JOIN pg_class AS child ON child.oid = pg_inherits.inhrelid
+  )
+  SELECT child.relname::text AS partition, pg_get_userbyid(child.relowner)::text AS owner
+  FROM descendants
+  JOIN pg_class AS child ON child.oid = descendants.oid
+  JOIN pg_class AS parent ON parent.relname = 'audit_events'
+  JOIN pg_namespace AS ns ON ns.oid = parent.relnamespace AND ns.nspname = 'uts'
+  WHERE child.relowner <> parent.relowner
+  ORDER BY 1, 2`;
+
 export async function checkPlatformAccess(client: pg.Client): Promise<PlatformAccessReport> {
   const members = await client.query(DATA_ROLE_MEMBERS, [PREDEFINED_DATA_ROLES]);
   const present = await client.query(PRESENT_ROLES, [PLATFORM_ROLES]);
@@ -189,6 +223,7 @@ export async function checkPlatformAccess(client: pg.Client): Promise<PlatformAc
     PREDEFINED_DATA_ROLES,
   ]);
   const partitionGrants = await client.query(AUDIT_PARTITION_GRANTS);
+  const partitionOwners = await client.query(AUDIT_PARTITION_OWNERS);
   return {
     dataRoleMembers: z.array(DataRoleMemberSchema).parse(members.rows),
     presentRoles: z
@@ -197,5 +232,6 @@ export async function checkPlatformAccess(client: pg.Client): Promise<PlatformAc
       .map(row => row.role),
     findings: z.array(PlatformRoleFindingSchema).parse(findings.rows),
     auditPartitionGrants: z.array(AuditPartitionGrantSchema).parse(partitionGrants.rows),
+    auditPartitionOwners: z.array(AuditPartitionOwnerSchema).parse(partitionOwners.rows),
   };
 }

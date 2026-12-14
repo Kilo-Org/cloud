@@ -880,7 +880,8 @@ export async function cancelledFlowPage(
   state: string | null,
   message: string,
   back: string | null = null,
-  deviceRecoveryApprovalSession: string | null = null
+  deviceRecoveryApprovalSession: string | null = null,
+  clearBinder = true
 ): Promise<Response> {
   const response = messagePage(
     'Sign in to Kilo',
@@ -889,7 +890,7 @@ export async function cancelledFlowPage(
     back,
     deviceRecoveryApprovalSession
   );
-  if (state !== null && isRandomCredential(state)) {
+  if (clearBinder && state !== null && isRandomCredential(state)) {
     response.headers.append('Set-Cookie', clearedFlowCookie(flowCookieName(await sha256(state))));
   }
   return response;
@@ -993,13 +994,18 @@ export async function finishFlow(
   state: string | null,
   identityOf: ((secrets: { verifier: string; nonce: string }) => Promise<IdentityResult>) | null
 ): Promise<Response> {
-  const cancelled = (back: string | null = appSignInHref(methods.config.environment)) =>
+  const cancelled = (
+    back: string | null = appSignInHref(methods.config.environment),
+    clearBinder = true
+  ) =>
     cancelledFlowPage(
       state,
       provider === 'workos'
         ? 'The single sign-on was not completed.'
         : 'The sign-in was not completed.',
-      back
+      back,
+      null,
+      clearBinder
     );
   if (state === null || !isRandomCredential(state))
     return identityOf === null
@@ -1017,11 +1023,11 @@ export async function finishFlow(
   const create = methods.create;
   const binder = flowBinder(request, cookieName, provider === 'workos');
   if (binder === null) {
-    if (identityOf === null) return cancelled();
+    // No binder matched this callback, so no flow is this request's to end: clearing a
+    // binder cookie here could kill an unrelated in-progress sign-in in another tab.
+    if (identityOf === null) return cancelled(undefined, false);
     await logSignInOutcome(request, 'flow', provider, 'no_binder', methods.clientGeoHashKey);
-    return withCleared(
-      refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment))
-    );
+    return refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment));
   }
   const cliOrgSso = readCliOrgSsoBinder(binder);
   const binderHash = await sha256(binder);
@@ -1047,11 +1053,10 @@ export async function finishFlow(
   // A cancelled callback (no identity) has no stored back target without its flow, so it returns
   // to a fresh sign-in on the app; an expired one gets the cancellation page exactly as before.
   if (flow === null) {
-    // The cancellation page clears the binder cookie itself; wrapping it would clear twice.
-    if (identityOf === null) return await cancelled();
-    return withCleared(
-      refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment))
-    );
+    // The callback matched no live flow, so it ends nothing: the binder cookie it carries
+    // may belong to an unrelated in-progress sign-in, and a stale binder expires by Max-Age.
+    if (identityOf === null) return await cancelled(undefined, false);
+    return refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment));
   }
   // An automatic device renewal is bound in its stored return path (never a browser cookie), and
   // its callback must carry the initiating session: a signed-out browser cancels the renewal

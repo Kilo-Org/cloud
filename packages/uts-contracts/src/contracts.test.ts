@@ -73,6 +73,7 @@ import {
   FeedHeadPayloadSchema,
   FeedReaderHeadSchema,
   FeedReadsHeadSchema,
+  FeedReadsListSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
@@ -554,6 +555,15 @@ describe('revocation feed shapes', () => {
     expect(FeedReadsHeadSchema.parse({ status: 'unavailable' })).toEqual({
       status: 'unavailable',
     });
+  });
+
+  it('accepts a FeedReads list only up to the same bound', () => {
+    const atBound = 'x'.repeat(FEED_READS_LIST_MAX_LENGTH);
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: atBound }).success).toBe(true);
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: `${atBound}x` }).success).toBe(
+      false
+    );
+    expect(FeedReadsListSchema.safeParse({ status: 'ok', list: '' }).success).toBe(false);
   });
 
   it('hash and encode list bytes as base64url without padding', async () => {

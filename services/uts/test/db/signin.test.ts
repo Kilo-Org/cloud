@@ -1539,7 +1539,7 @@ describe('device grant', () => {
     expect(await signIn.readDeviceEntrySession(stale.hash, RP_ID)).toBeNull();
   });
 
-  it('renews the issuer session the entry page reads when it was unseen for 5 minutes', async () => {
+  it('does not renew the issuer session on passive entry-page reads', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId, 2);
     await owner.query(
@@ -1560,9 +1560,9 @@ describe('device grant', () => {
        FROM uts.browser_sessions WHERE id = $1`,
       [session.id]
     );
-    // The hand-off's exact refresh: last seen now, and the idle deadline 14 days out.
-    expect(stored.seen).toBeLessThan(5);
-    expect(stored.idle).toBeGreaterThan(13 * 24 * 60 * 60);
+    // Passive GET reads must not extend idle_expires_at or touch last_seen_at.
+    expect(stored.seen).toBeGreaterThanOrEqual(595);
+    expect(stored.idle).toBeLessThan(2 * 24 * 60 * 60);
   });
 
   it('allows a client network 30 wrong codes per hour over all its accounts', async () => {
@@ -1996,7 +1996,7 @@ describe('device grant', () => {
     expect(await decide(currentCode, true)).toBe('approved');
   });
 
-  it('issues a DPoP-bound desktop grant once, lets the same poll retry, and revokes on any other reuse', async () => {
+  it('issues a DPoP-bound desktop grant once, lets the same poll retry, and revokes only on proven reuse', async () => {
     const accountId = await insertAccount(owner);
     const session = await browserSession(accountId);
     const { code, userCodeHash, deviceCodeId } = await deviceCode();
@@ -2056,10 +2056,26 @@ describe('device grant', () => {
     );
     expect(hash.rows[0].token_hash.equals(retry.refreshTokenHash)).toBe(true);
 
-    // Another key presenting the consumed code revokes the grant.
+    // Another key presenting the consumed code proves nothing about the legitimate
+    // exchange: whoever learned only the device code string cannot revoke the grant.
     expect((await signIn.exchangeDeviceCode(exchangeInput(code, { grantId }))).outcome).toBe(
       'invalid_grant'
     );
+    const untouched = await owner.query<{ status: string; feed: number }>(
+      `SELECT grant_row.status,
+              (SELECT count(*)::int FROM uts.revocations WHERE kind = 'grant' AND subject_id = $1) AS feed
+       FROM uts.refresh_grants AS grant_row WHERE grant_row.id = $1::uuid`,
+      [grantId]
+    );
+    expect(untouched.rows).toEqual([{ status: 'active', feed: 0 }]);
+    // The bound key itself replaying for a different derived grant is reuse and revokes.
+    expect(
+      (
+        await signIn.exchangeDeviceCode(
+          exchangeInput(code, { proof: proofOf(jkt), grantId: randomUUID() })
+        )
+      ).outcome
+    ).toBe('invalid_grant');
     const revoked = await owner.query<{ status: string; feed: number }>(
       `SELECT grant_row.status,
               (SELECT count(*)::int FROM uts.revocations WHERE kind = 'grant' AND subject_id = $1) AS feed
@@ -2080,6 +2096,63 @@ describe('device grant', () => {
       tokenRefs: issued.tokenIds,
     });
     expect(rows[2].event.data.attributes).toMatchObject({ rotation: 'device_code_retry' });
+  });
+
+  it('refuses a first exchange whose approving browser session has ended, and creates no grant', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    const { code, userCodeHash, deviceCodeId } = await deviceCode();
+    expect(
+      await signIn.decideDeviceCode({
+        environment,
+        userCodeHash,
+        deviceCodeId,
+        sessionTokenHash: session.hash,
+        clientIp: network.clientIp,
+        source: 'typed',
+        approve: true,
+      })
+    ).toBe('approved');
+    // The approving browser signs out before the device polls: the approval must not
+    // redeem into a new long-lived grant.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out' WHERE id = $1`,
+      [session.id]
+    );
+    expect((await signIn.exchangeDeviceCode(exchangeInput(code))).outcome).toBe('invalid_grant');
+    const grants = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.refresh_grants WHERE account_id = $1',
+      [accountId]
+    );
+    expect(grants.rows).toEqual([{ count: 0 }]);
+    const stored = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.device_codes WHERE id = $1',
+      [deviceCodeId]
+    );
+    expect(stored.rows).toEqual([{ status: 'approved' }]);
+  });
+
+  it('does not renew the browser session on the passive device entry read', async () => {
+    const accountId = await insertAccount(owner);
+    const session = await browserSession(accountId);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET last_seen_at = now() - interval '6 minutes',
+              idle_expires_at = now() + interval '13 days' WHERE id = $1`,
+      [session.id]
+    );
+    expect(await signIn.readDeviceEntrySession(session.hash, RP_ID)).toMatchObject({
+      accountId,
+      sessionId: session.id,
+    });
+    const stored = await owner.query<{ age: number; idle_days: number }>(
+      `SELECT extract(epoch FROM now() - last_seen_at)::int AS age,
+              round(extract(epoch FROM idle_expires_at - now()) / 86400)::int AS idle_days
+       FROM uts.browser_sessions WHERE id = $1`,
+      [session.id]
+    );
+    // A renewal would have moved the last sighting to now and the idle deadline to 14 days.
+    expect(stored.rows[0].age).toBeGreaterThan(300);
+    expect(stored.rows[0].idle_days).toBe(13);
   });
 
   it('records the approving session’s SSO organization and returns it for the sso_org claim', async () => {
@@ -3378,6 +3451,37 @@ describe('anonymous write limits', () => {
     );
     expect(stored.rows).toEqual([{ count: 5 }]);
     await Promise.all(connections.map(connection => connection.end()));
+  });
+
+  it('holds at most 5 pending device codes for starts without a connecting address', async () => {
+    // A start that names no network shares the unknown bucket; it never skips the cap.
+    await owner.query(
+      `UPDATE uts.device_codes SET expires_at = now() - interval '1 minute'
+       WHERE client_ip IS NULL AND status = 'pending'`
+    );
+    const createAnonymous = () =>
+      signIn.createDeviceCode({
+        deviceCodeHash: sha256(token()),
+        userCodeHash: randomBytes(32),
+        clientId: 'kilo-cli',
+        scopes: ['gateway:models.read'],
+        orgId: null,
+        network: { ...network, clientIp: null },
+      });
+    for (let code = 0; code < 5; code++) {
+      expect((await createAnonymous()).outcome).toBe('created');
+    }
+    expect(await createAnonymous()).toEqual({ outcome: 'too_many_pending' });
+  });
+
+  it('counts email starts without a connecting address against the unknown-network bucket', async () => {
+    await owner.query(
+      `DELETE FROM uts.network_email_sign_in_starts WHERE client_network = '0.0.0.0/32'::inet`
+    );
+    for (let start = 0; start < 30; start++) {
+      expect(await signIn.countEmailNetworkStart(null)).toEqual({ allowed: true });
+    }
+    expect(await signIn.countEmailNetworkStart(null)).toMatchObject({ allowed: false });
   });
 
   it('holds at most 5 pending device codes per IPv6 /48, whatever /64 each came from', async () => {

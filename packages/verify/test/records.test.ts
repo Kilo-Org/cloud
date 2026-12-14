@@ -282,6 +282,38 @@ describe('checkBrowserSession', () => {
   });
 });
 
+describe('checkUtsPatRecord', () => {
+  const patRecord = { sub: SUB, patId: 'pat-1' };
+
+  it.each([
+    ['an empty patId', { ...patRecord, patId: '' }],
+    ['an empty sub', { ...patRecord, sub: '' }],
+    ['an oversized patId', { ...patRecord, patId: 'x'.repeat(256) }],
+    ['a missing sub', { patId: 'pat-1' }],
+    ['a non-string patId', { ...patRecord, patId: 42 }],
+  ])('refuses %s without touching the feed', async (_name, record) => {
+    await expect(
+      h.verifier.checkUtsPatRecord(record as { sub: string; patId: string }, h.ctx)
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'invalid_record' });
+    expect(h.feed.calls).toBe(0);
+  });
+
+  it('accepts a live PAT and refuses a revoked one or a blocked account', async () => {
+    h.feed.headIssuedAt = Date.now() - 4_000;
+    await expect(h.verifier.checkUtsPatRecord(patRecord, h.ctx)).resolves.toEqual({ ok: true });
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    list(h, { revokedPatIds: new Set(['pat-1']) });
+    await expect(
+      h.verifier.checkUtsPatRecord(patRecord, { ...h.ctx, feed: 'refresh' })
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'revoked_pat' });
+    h.feed.headIssuedAt = Date.now();
+    list(h, { blockedAccounts: new Set([SUB]) });
+    await expect(
+      h.verifier.checkUtsPatRecord(patRecord, { ...h.ctx, feed: 'refresh' })
+    ).resolves.toEqual({ ok: false, status: 401, reason: 'account_blocked' });
+  });
+});
+
 describe('checkUtsTokenRecord', () => {
   describe('the session rule', () => table(utsToken, sessionRule));
   describe('validation', () => table(utsToken, validation));

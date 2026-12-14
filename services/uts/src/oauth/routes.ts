@@ -393,8 +393,18 @@ export function oauthService(
   return service;
 }
 
+/** A read-only page's answer to any other method, before any session is read or renewed. */
+function pageMethodNotAllowed(path: string): Response {
+  const response = messagePage('Sign in to Kilo', 'This page takes GET.', 405, path);
+  response.headers.set('Allow', 'GET, HEAD');
+  return response;
+}
+
 /** GET /signin/passkeys: the add-a-passkey page for a signed-in user, else the sign-in page. */
 async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return pageMethodNotAllowed(UTS_PASSKEYS_PAGE_PATH);
+  }
   try {
     return (await requestSession(request, deps)) === null
       ? signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH))
@@ -409,6 +419,9 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
 
 /** GET /signin/done: where a sign-in without another destination lands. */
 async function handleSignedInPage(request: Request, deps: SignInDeps): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return pageMethodNotAllowed(UTS_SIGNED_IN_PATH);
+  }
   try {
     return (await requestSession(request, deps)) === null
       ? signInPage(signInChoices(deps.methods, request, UTS_SIGNED_IN_PATH))

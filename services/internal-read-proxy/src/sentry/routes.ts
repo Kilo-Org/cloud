@@ -277,7 +277,13 @@ export function sentryRoutes(
           waitUntil,
           { segments: [...ORGANIZATION, 'releases', body.version] },
           projections.Release,
-          (release, { status, durationMs }) => ({ status, durationMs, release })
+          ({ inScope: _inScope, ...release }, { status, durationMs }) => ({
+            status,
+            durationMs,
+            release,
+          }),
+          undefined,
+          { accept: data => data.inScope }
         );
       }),
     ],

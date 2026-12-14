@@ -330,6 +330,18 @@ describe('email start with Turnstile and Mailgun', () => {
     ['a 5xx', () => new Response('busy', { status: 503 })],
     ['internal-error', () => Response.json({ success: false, 'error-codes': ['internal-error'] })],
     ['an answer that is not JSON', () => new Response('<html>')],
+    [
+      'an oversized answer',
+      () =>
+        new Response(
+          JSON.stringify({
+            success: true,
+            hostname: 'localhost',
+            action: 'email-sign-in',
+            pad: 'x'.repeat(20_000),
+          })
+        ),
+    ],
   ])('answers 503 with Retry-After when siteverify gives %s', async (_case, siteverify) => {
     const { calls, fetcher } = standIns({ siteverify });
     const { calls: stored, store } = storeRecording();

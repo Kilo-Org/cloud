@@ -101,26 +101,53 @@ async function isSessionRetired(
   return row !== undefined;
 }
 
-export function sendWithSessionRetirementFence(
+/**
+ * A relayed batch rides on one transaction, and a failure drops every frame in
+ * the batch and closes the object's viewers. A fault that the connection layer
+ * reports before the fence releases the batch is repeated once: nothing has been
+ * sent yet and the read is the same read. The pool that the caller passes holds
+ * one connection and closes it after a release, so the repeat opens a new one.
+ * A fault after the release is not repeated, because the batch may already be on
+ * the wire and a second release would deliver it twice.
+ */
+const RELAY_FENCE_ATTEMPTS = 2;
+
+export async function sendWithSessionRetirementFence(
   db: Pick<WorkerDb, 'transaction'>,
   kiloUserId: string,
   sessionIds: readonly string[],
   send: (retired: ReadonlySet<string>) => void
 ): Promise<void> {
-  return db.transaction(
-    async tx => {
-      await tx.execute(
-        sql`SELECT set_config('lock_timeout', '1s', true), set_config('statement_timeout', '2s', true)`
-      );
-      await lockSessionRetirement(tx, kiloUserId, sessionIds, 'shared');
-      const { rows } = await tx.execute<{ session_id: string }>(sql`
+  let released = false;
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await db.transaction(
+        async tx => {
+          await tx.execute(
+            sql`SELECT set_config('lock_timeout', '1s', true), set_config('statement_timeout', '2s', true)`
+          );
+          await lockSessionRetirement(tx, kiloUserId, sessionIds, 'shared');
+          const { rows } = await tx.execute<{ session_id: string }>(sql`
       SELECT session_id FROM ${cli_session_retirements}
       WHERE kilo_user_id = ${kiloUserId} AND session_id = ANY(${sql.param(sessionIds)}::text[])
     `);
-      // The send is synchronous: a delete cannot commit while this transaction
-      // still holds the shared locks.
-      send(new Set(rows.map(row => row.session_id)));
-    },
-    { isolationLevel: 'read committed' }
-  );
+          // The send is synchronous: a delete cannot commit while this transaction
+          // still holds the shared locks.
+          released = true;
+          send(new Set(rows.map(row => row.session_id)));
+        },
+        { isolationLevel: 'read committed' }
+      );
+      return;
+    } catch (error) {
+      const repeated =
+        !released && attempt < RELAY_FENCE_ATTEMPTS && isRetryableTransportFailure(error);
+      if (!repeated) throw error;
+      console.warn({
+        event: 'db_operation_retry',
+        attempt,
+        ...dbFailureFields('relay_retirement_fence', error),
+      });
+    }
+  }
 }

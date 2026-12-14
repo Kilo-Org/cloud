@@ -78,6 +78,13 @@ export type TrpcErrorContext = {
    */
   supportAccessReason?: string;
   /**
+   * The stable upstream code the server formatter copies from the error's
+   * cause (`data.upstreamCode`). Read only to separate a rendered sync
+   * precondition from a security-service outage, which answers the same
+   * `PRECONDITION_FAILED` status; it never rides on a report.
+   */
+  upstreamCode?: string;
+  /**
    * The input paths a `BAD_REQUEST` validation failure names, comma-separated,
    * never its messages: a Zod message can echo the input value back, while the
    * path only names the field. Capped by {@link MAX_INVALID_FIELD_PATHS} and
@@ -187,6 +194,10 @@ const TrpcErrorDataSchema = z.looseObject({
   // formatter): only its lookup-failure value is read, to keep that outage
   // reported (see {@link TrpcErrorContext.supportAccessReason}).
   supportAccessReason: z.string().optional(),
+  // The upstream cause's stable code (`data.upstreamCode`, same formatter):
+  // read only to keep a security-service outage reported (see
+  // {@link TrpcErrorContext.upstreamCode}).
+  upstreamCode: z.string().optional(),
 });
 
 const DirectTrpcErrorSchema = z.looseObject({
@@ -313,20 +324,41 @@ const PRECONDITION_FAILED_STATUS = 412;
 /**
  * The procedures whose `PRECONDITION_FAILED` (412) a screen already renders
  * as the answer, so filing it would name no defect:
- * - `githubPrReview.listInbox` / `githubPrReview.getPullRequest`: the PR
- *   inbox and review screens present the precondition failure (the provider
- *   connection or repository state no longer meets the call's precondition)
- *   in their own copy.
- * - `securityAgent.triggerSync` (and its organization twin): the security
- *   screens render a refused sync as their inline state.
- * Any unlisted 412, or a 412 whose tRPC code is not `PRECONDITION_FAILED`,
- * stays reported.
+ * `githubPrReview.listInbox` / `githubPrReview.getPullRequest` — their 412
+ * is strictly a dead GitHub credential, which the reconnect UI presents in
+ * its own copy. Any unlisted 412, or a 412 whose tRPC code is not
+ * `PRECONDITION_FAILED`, stays reported.
  */
 const HANDLED_PRECONDITION_FAILED_PROCEDURES: ReadonlySet<string> = new Set([
   'githubPrReview.listInbox',
   'githubPrReview.getPullRequest',
+]);
+
+/**
+ * The sync procedures whose 412 is expected only for a rendered precondition:
+ * the security screens present a refused sync inline, but the same status
+ * also answers a security-service outage (`SECURITY_SERVICE_NOT_CONFIGURED`
+ * / `SECURITY_SERVICE_UNAVAILABLE` upstream codes), which must stay
+ * reported. A sync 412 is therefore expected only when its `upstreamCode`
+ * is one of {@link HANDLED_SECURITY_SYNC_PRECONDITION_CODES}.
+ */
+const HANDLED_SECURITY_SYNC_PROCEDURES: ReadonlySet<string> = new Set([
   'securityAgent.triggerSync',
   'organizations.securityAgent.triggerSync',
+]);
+
+/**
+ * The wire values of `SECURITY_SYNC_PRECONDITION_CODES` in
+ * `@kilocode/app-shared/security-agent/sync-preconditions`: no repository in
+ * scope, a missing or inactive integration, or an installation without the
+ * permission the sync needs. Copied here as they are for the tRPC code
+ * names above; a code this set does not know keeps its report, so an outage
+ * code can never be demoted by accident.
+ */
+const HANDLED_SECURITY_SYNC_PRECONDITION_CODES: ReadonlySet<string> = new Set([
+  'security_sync_no_repositories',
+  'security_sync_integration_inactive',
+  'security_sync_missing_permission',
 ]);
 
 /**
@@ -352,7 +384,10 @@ function isExpectedStatus(status: number, trpc: TrpcErrorContext): boolean {
     status === PRECONDITION_FAILED_STATUS &&
     trpc.code === 'PRECONDITION_FAILED' &&
     trpc.path !== undefined &&
-    HANDLED_PRECONDITION_FAILED_PROCEDURES.has(trpc.path)
+    (HANDLED_PRECONDITION_FAILED_PROCEDURES.has(trpc.path) ||
+      (HANDLED_SECURITY_SYNC_PROCEDURES.has(trpc.path) &&
+        trpc.upstreamCode !== undefined &&
+        HANDLED_SECURITY_SYNC_PRECONDITION_CODES.has(trpc.upstreamCode)))
   ) {
     return true;
   }
@@ -439,6 +474,7 @@ export function readTrpcErrorContext(error: unknown): TrpcErrorContext {
           ? true
           : undefined,
       supportAccessReason: directData?.supportAccessReason ?? shapedData?.supportAccessReason,
+      upstreamCode: directData?.upstreamCode ?? shapedData?.upstreamCode,
       ...readValidationContext(directData?.zodError ?? shapedData?.zodError),
     };
   } catch {

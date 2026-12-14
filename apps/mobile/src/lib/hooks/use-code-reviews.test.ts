@@ -3,11 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { i18n } from '@/i18n';
 import { reportAppError } from '@/lib/telemetry/app-error-reporting';
-import {
-  setTelemetrySink,
-  TELEMETRY_DESCRIPTION_KEY,
-  type TelemetryEvent,
-} from '@/lib/telemetry/error-sink';
+import { setTelemetrySink, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
 import {
   buildReviewFirstPageQueryOptions,
@@ -384,31 +380,38 @@ describe('code-review refusal reporting', () => {
     throw new Error('expected the mutation to reject');
   }
 
-  it('sends no event for a refused cancel while preserving the Error and message', async () => {
+  it('files one warning event for a refused cancel, preserving the Error and message', async () => {
     cancelMutateMock.mockResolvedValueOnce({ success: false, error: 'Already completed' });
     const error = await captureRejection(() => cancelReviewMutationFn({ reviewId: 'r1' }));
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe('Already completed');
-    expect(Reflect.get(error as object, TELEMETRY_DESCRIPTION_KEY)).toEqual({
-      fingerprint: ['code-reviews-refusal', 'cancel'],
-      report: 'none',
-    });
     reportAppError(error, { source: 'mutation' });
-    expect(events).toHaveLength(0);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('warning');
+    expect(events[0]?.fingerprint).toEqual(['code-reviews-refusal', 'cancel']);
+    expect(events[0]?.tags).toEqual({
+      'error.subsystem': 'code-reviews',
+      'error.source': 'mutation',
+      'error.operation': 'cancel',
+    });
   });
 
-  it('sends no event for a refused retrigger while preserving the Error and message', async () => {
+  it('files one warning event for a refused retrigger, preserving the Error and message', async () => {
     retriggerMutateMock.mockResolvedValueOnce({ success: false, error: 'Dispatch failed' });
     const error = await captureRejection(() => retriggerReviewMutationFn({ reviewId: 'r2' }));
 
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe(i18n.t('codeReviewer.reviewDetail.retryNotStarted'));
     reportAppError(error, { source: 'mutation' });
-    expect(events).toHaveLength(0);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('warning');
+    expect(events[0]?.fingerprint).toEqual(['code-reviews-refusal', 'retrigger']);
   });
 
-  it('sends no event for a refused manual create while preserving the Error and message', async () => {
+  it('files one warning event for a refused manual create, preserving the Error and message', async () => {
     personalCreateMutateMock.mockResolvedValueOnce({
       success: false,
       error: 'Invalid pull request URL',
@@ -420,7 +423,10 @@ describe('code-review refusal reporting', () => {
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).toBe('Invalid pull request URL');
     reportAppError(error, { source: 'mutation' });
-    expect(events).toHaveLength(0);
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('warning');
+    expect(events[0]?.fingerprint).toEqual(['code-reviews-refusal', 'createManualReview']);
   });
 
   it('still reports a plain mutation error as an event', () => {

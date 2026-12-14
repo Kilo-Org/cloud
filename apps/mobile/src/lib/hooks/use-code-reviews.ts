@@ -395,18 +395,17 @@ type CodeReviewRefusalOperation = 'cancel' | 'retrigger' | 'createManualReview';
 /**
  * The business-refusal error a code-review mutation throws when the server
  * answers `{ success: false }`. The throw itself is load-bearing (React
- * Query runs `onError`, which owns the toast); the telemetry declaration
- * keeps the MutationCache reporter from also filing the refusal as an
- * `error`-level issue — the screen already presented it. The `Error`
- * instance and `.message` are unchanged.
+ * Query runs `onError`, which owns the toast). The telemetry declaration
+ * demotes the MutationCache report from the catch-all `error`-level issue
+ * to one warning-level event under a stable fingerprint: a domain refusal
+ * is expected, but this shape also covers worker failures, so it still
+ * reports. The `Error` instance and `.message` are unchanged.
  */
-export function handledReviewRefusalError(
-  operation: CodeReviewRefusalOperation,
-  message: string
-): Error {
+function handledReviewRefusalError(operation: CodeReviewRefusalOperation, message: string): Error {
   const telemetry: TelemetryDescription = {
+    level: 'warning',
     fingerprint: ['code-reviews-refusal', operation],
-    report: 'none',
+    tags: { 'error.subsystem': 'code-reviews', 'error.operation': operation },
   };
   return Object.assign(new Error(message), { [TELEMETRY_DESCRIPTION_KEY]: telemetry });
 }

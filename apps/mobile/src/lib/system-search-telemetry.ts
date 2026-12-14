@@ -45,7 +45,7 @@ const StringSchema = z.string();
  * `cause` chain to depth 4, matching the wrapped-rejection shape the timeout
  * path already handles.
  */
-export function isCoreSpotlightUnavailableError(error: unknown): boolean {
+function isCoreSpotlightUnavailableError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 4; depth += 1) {
     const parsed = StringSchema.safeParse(current);

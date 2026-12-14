@@ -1182,31 +1182,97 @@ describe('createNetworkErrorFetch status policy', () => {
     ]);
   });
 
-  it.each([
-    'githubPrReview.listInbox',
-    'githubPrReview.getPullRequest',
-    'securityAgent.triggerSync',
-    'organizations.securityAgent.triggerSync',
-  ])('records a rendered PRECONDITION_FAILED on %s as a breadcrumb', async procedure => {
-    await respond(
-      `https://example.com/api/trpc/${procedure}`,
-      Response.json(
-        {
-          error: {
-            message: 'precondition failed',
-            code: -32_012,
-            data: { code: 'PRECONDITION_FAILED', httpStatus: 412, path: procedure },
+  it.each(['githubPrReview.listInbox', 'githubPrReview.getPullRequest'])(
+    'records a rendered PRECONDITION_FAILED on %s as a breadcrumb',
+    async procedure => {
+      await respond(
+        `https://example.com/api/trpc/${procedure}`,
+        Response.json(
+          {
+            error: {
+              message: 'precondition failed',
+              code: -32_012,
+              data: { code: 'PRECONDITION_FAILED', httpStatus: 412, path: procedure },
+            },
           },
-        },
-        { status: 412 }
-      )
-    );
+          { status: 412 }
+        )
+      );
 
-    expect(events).toHaveLength(0);
-    expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
-      `POST /api/trpc/${procedure} -> 412`,
-    ]);
-  });
+      expect(events).toHaveLength(0);
+      expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+        `POST /api/trpc/${procedure} -> 412`,
+      ]);
+    }
+  );
+
+  it.each([
+    'security_sync_no_repositories',
+    'security_sync_integration_inactive',
+    'security_sync_missing_permission',
+  ])(
+    'records a handled sync precondition (%s) on triggerSync as a breadcrumb',
+    async upstreamCode => {
+      await Promise.all(
+        ['securityAgent.triggerSync', 'organizations.securityAgent.triggerSync'].map(procedure =>
+          respond(
+            `https://example.com/api/trpc/${procedure}`,
+            Response.json(
+              {
+                error: {
+                  message: 'precondition failed',
+                  code: -32_012,
+                  data: {
+                    code: 'PRECONDITION_FAILED',
+                    httpStatus: 412,
+                    path: procedure,
+                    upstreamCode,
+                  },
+                },
+              },
+              { status: 412 }
+            )
+          )
+        )
+      );
+
+      expect(events).toHaveLength(0);
+      expect(breadcrumbs.map(breadcrumb => breadcrumb.message)).toEqual([
+        'POST /api/trpc/securityAgent.triggerSync -> 412',
+        'POST /api/trpc/organizations.securityAgent.triggerSync -> 412',
+      ]);
+    }
+  );
+
+  it.each(['SECURITY_SERVICE_NOT_CONFIGURED', 'SECURITY_SERVICE_UNAVAILABLE', undefined])(
+    'still reports a triggerSync 412 whose upstreamCode is %s',
+    async upstreamCode => {
+      const procedure = 'securityAgent.triggerSync';
+      await respond(
+        `https://example.com/api/trpc/${procedure}`,
+        Response.json(
+          {
+            error: {
+              message: 'precondition failed',
+              code: -32_012,
+              data: {
+                code: 'PRECONDITION_FAILED',
+                httpStatus: 412,
+                path: procedure,
+                ...(upstreamCode === undefined ? {} : { upstreamCode }),
+              },
+            },
+          },
+          { status: 412 }
+        )
+      );
+
+      expect(events.map(event => event.fingerprint)).toEqual([
+        ['network-error', 'trpc', procedure, 'http.412'],
+      ]);
+      expect(breadcrumbs).toHaveLength(0);
+    }
+  );
 
   it('still reports a 412 PRECONDITION_FAILED from an unlisted procedure', async () => {
     const procedure = 'user.getMe';

@@ -12,6 +12,7 @@ import {
 } from '../../sso-authority/ports';
 import { lockOrganizationAuthorityShared } from '../../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   localSsoActivation,
   orgAuthorityUnavailable,
   selectedCliOrgAuthority,
@@ -264,6 +265,7 @@ async function cliOrgSsoSource(
   // revocation that committed between the first read and this lock must not let the
   // completion land afterward.
   if (!(await lockAccount(tx, initial.accountId))) return;
+  await assertAuthorityFence(tx, initial.accountId, cliAuthority);
   const live = await liveBrowserSession(tx, binding.sessionTokenHash, sessionSso, true);
   if (!live || live.id !== initial.id || live.accountId !== initial.accountId) return;
   const authority = selectedCliOrgAuthority(cliAuthority);

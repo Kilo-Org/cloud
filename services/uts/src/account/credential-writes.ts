@@ -10,7 +10,7 @@ import { liveFeedEntries } from '../revocation/store';
 import { tierBChecks } from '../signin/gates-store';
 import { type OrgAuthority, proofMatches } from '../sso-authority/ports';
 import { lockAccount, lockOrganizationAuthorityShared } from '../subjects/authority-locks';
-import { originalConnectionLive } from '../subjects/selected-sso';
+import { assertMembershipAuthorityFence, originalConnectionLive } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
 import { accountSession, lockAccountSession, type CredentialHolder } from './credential-reads';
 import type {
@@ -149,7 +149,8 @@ export async function createPat(
   tx: UtsDb,
   input: CreatePatInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<CreatePatResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -169,6 +170,10 @@ export async function createPat(
     })
   )
     return { outcome: 'invalid_session' };
+  // Fence the prefetched membership admission inside the transaction, after the blocking locks:
+  // a prepared hold or a subject operation newer than the admission's version refuses retryable
+  // instead of minting an org-bound PAT for a since-removed member.
+  if (orgId !== null) await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // The Tier B gate is read only after the blocking locks above, against the held session and
   // the wall clock now: a check taken before a long lock wait could pass on a sign-in that has
   // since aged out, or on a session revoked while this statement waited.
@@ -210,7 +215,8 @@ export async function createBotKey(
   tx: UtsDb,
   input: CreateBotKeyInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<CreateBotKeyResult> {
   validateLifetime(input.lifetimeDays);
   const { accountId, orgId, name, tokenHash, lastFour, scope, lifetimeDays } = input;
@@ -229,6 +235,8 @@ export async function createBotKey(
     })
   )
     return { outcome: 'invalid_session' };
+  // See `createPat`: fence the prefetched admin admission after the blocking locks.
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // See `createPat`: the Tier B gate is read after the blocking locks, on the held session.
   const checks = await tierBChecks(tx, accountId, held.browserSessionId, held.deviceSessionId);
   if (!checks) return { outcome: 'invalid_session' };
@@ -352,7 +360,8 @@ export async function revokeBotKey(
   tx: UtsDb,
   input: BotKeyActionInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<RevokeBotKeyResult> {
   const [holder] = await accountSession(tx, input).limit(1);
   if (!holder) return { outcome: 'invalid_session', feedEntries: [] };
@@ -377,6 +386,7 @@ export async function revokeBotKey(
     })
   )
     return { outcome: 'org_sso_required', feedEntries: [] };
+  await assertMembershipAuthorityFence(tx, input.accountId, authorityVersion);
   const owns = and(eq(keys.id, input.keyId), eq(keys.orgId, input.orgId));
   const [revoked] = await tx
     .update(keys)
@@ -395,7 +405,8 @@ export async function keepBotKey(
   tx: UtsDb,
   input: BotKeyActionInput,
   authority: OrgAuthority | null,
-  sessionSso?: OrgAuthority | null
+  sessionSso?: OrgAuthority | null,
+  authorityVersion?: number
 ): Promise<KeepBotKeyResult> {
   const { environment, accountId, orgId, grantId, keyId } = input;
   const [holder] = await accountSession(tx, input).limit(1);
@@ -454,6 +465,9 @@ export async function keepBotKey(
     })
   )
     return 'org_sso_required';
+  // Keeping a key extends a credential on the prefetched admin admission: fence it after the
+  // blocking locks, as a create does.
+  await assertMembershipAuthorityFence(tx, accountId, authorityVersion);
   // The Tier B gate is re-read after every blocking lock, on the held session and the wall
   // clock now (the early check above only keeps an ungated caller from learning key state):
   // a gate that aged out while the key or session lock waited must not keep the key.

@@ -953,6 +953,51 @@ describe('org-bound PAT admission', () => {
   });
 });
 
+describe('versioned admission fence', () => {
+  it('refuses org PAT and bot-key creation when a newer subject operation fences the prefetched admission', async () => {
+    const { orgId, admin, member } = await organization();
+    const versionedAt = (version: number) =>
+      identityStoreAccount(new IdentityStore(app), {
+        orgs: async input => {
+          const answer = await authorityFixture.orgs(input);
+          return answer.outcome === 'ok' ? { ...answer, authority_version: version } : answer;
+        },
+        sso: authorityFixture.sso,
+      });
+    for (const accountId of [member.accountId, admin.accountId]) {
+      await owner.query(
+        `INSERT INTO uts.subject_operations
+           (operation_id, operation, target, source_version, feed_entries, created_at, expires_at)
+         VALUES ($1, 'membership_sync', $2, 42, '[]'::jsonb, now(), now() + interval '7 days')`,
+        [randomUUID(), accountId]
+      );
+    }
+    const stale = versionedAt(41);
+    await expect(stale.createPat(patInput(member, { orgId }).input)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    await expect(stale.createBotKey(botKeyInput(admin, orgId).input)).rejects.toMatchObject({
+      failure: 'retryable',
+      sqlState: '40001',
+    });
+    const pats = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.personal_access_tokens WHERE account_id = $1',
+      [member.accountId]
+    );
+    expect(pats.rows[0].count).toBe(0);
+    const keys = await owner.query<{ count: number }>(
+      'SELECT count(*)::int AS count FROM uts.org_bot_keys WHERE org_id = $1',
+      [orgId]
+    );
+    expect(keys.rows[0].count).toBe(0);
+    // A fresh admission at the newest operation version mints both credentials.
+    const fresh = versionedAt(42);
+    expect((await fresh.createPat(patInput(member, { orgId }).input)).outcome).toBe('created');
+    expect((await fresh.createBotKey(botKeyInput(admin, orgId).input)).outcome).toBe('created');
+  });
+});
+
 describe('member removal', () => {
   it('refuses a keep when its keeper loses the session while waiting for the key', async () => {
     const { orgId, admin } = await organization();

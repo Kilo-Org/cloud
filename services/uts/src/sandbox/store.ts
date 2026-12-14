@@ -21,6 +21,7 @@ import { sandboxGrantBinding } from '../sso-authority/prefetch';
 import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
 import { lockSubject } from '../subjects/authority-locks';
 import {
+  assertAuthorityFence,
   authorityForBoundRow,
   orgAuthorityIsMember,
   orgAuthorityRole,
@@ -140,6 +141,7 @@ export function identityStoreSandboxGrants(
           .where(eq(retiredSandboxSessions.sandboxSessionId, input.sessionId));
         if (retired !== undefined) return { outcome: 'session_conflict' };
         await lockSubject(tx, input.accountId);
+        await assertAuthorityFence(tx, input.accountId, authority);
         const [account] = await tx
           .select({
             status: accounts.status,
@@ -254,6 +256,7 @@ export function identityStoreSandboxGrants(
           .where(eq(accounts.id, grant.accountId));
         if (account?.status !== 'active') return { outcome: 'account_inactive' };
         authorityForBoundRow(grant.orgId, authority);
+        await assertAuthorityFence(tx, grant.accountId, authority);
         if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
         if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
         if (!scopeAllowed(input.scope, orgAuthorityRole(authority)))

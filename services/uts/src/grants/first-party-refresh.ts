@@ -15,6 +15,7 @@ import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
+  assertAuthorityVersionFence,
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
@@ -173,6 +174,23 @@ export async function refreshFirstParty(
   const hold = await subjectHoldState(tx, grant.accountId);
   if (hold === 'temporary') return { outcome: 'temporarily_unavailable' };
   if (hold === 'held' || !grant.accountActive) return { outcome: 'invalid_grant' };
+  // Fence org-bound grants and silent-org mints alike: a personal grant presenting a requested
+  // organization mints from that prefetched requested-org answer, so it needs the same version
+  // check as a grant already bound to an organization. The check runs only here, after
+  // `subjectHoldState` acquired the shared subject lock (every non-acquiring outcome returned
+  // above): a membership removal takes that lock exclusively, so it either committed before
+  // this read — its newer subject operation fences the answer — or waits for this transaction.
+  // Read before the lock, the check could pass and the removal could still commit a newer
+  // operation before the mint under READ COMMITTED, because a silent-org mint's personal grant
+  // row is not one the removal blocks on. No proof consumption, grant write or mint precedes it.
+  if (grant.orgId !== null || (input.requestedOrgId ?? null) !== null)
+    await assertAuthorityVersionFence(
+      tx,
+      grant.accountId,
+      authority === null || authority.kind === 'unavailable'
+        ? undefined
+        : authority.authorityVersion
+    );
 
   if (!(await consumeProof(tx, input.proof))) return { outcome: 'dpop_replay' };
   const requestedOrgId = input.requestedOrgId ?? null;

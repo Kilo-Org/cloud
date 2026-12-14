@@ -87,6 +87,8 @@ vi.mock('../services/session-access', () => ({
 }));
 
 import {
+  ALARM_ATTENTION_RESET_BATCH_LIMIT,
+  ALARM_READY_PUSH_BATCH_LIMIT,
   CLI_ABSENCE_ATTENTION_RESET_MS,
   MAX_CATALOG_RESULT_BYTES,
   MAX_DURABLE_RESULT_BYTES,
@@ -8488,6 +8490,164 @@ describe('UserConnectionDO', () => {
         role: 'cli',
         kiloUserId: 'usr_1',
       });
+    });
+  });
+
+  describe('bounded alarm queue phases', () => {
+    // The observed large-object shape: 174 CLI sockets advertising 12,180 rows.
+    const SOCKETS = 174;
+    const ROWS_PER_SOCKET = 70;
+    const ROWS = SOCKETS * ROWS_PER_SOCKET;
+    // A reconnect burst larger than one tick's batch.
+    const BURST = 1_200;
+    const PUSH_TICKS = Math.ceil(BURST / ALARM_READY_PUSH_BATCH_LIMIT);
+    const HOLD_TICKS = Math.ceil(BURST / ALARM_ATTENTION_RESET_BATCH_LIMIT);
+    const TICKS = Math.max(PUSH_TICKS, HOLD_TICKS);
+
+    function queueListPrefixes(storage: ReturnType<typeof makeStorageFake>): string[] {
+      return storage.list.mock.calls.map(
+        call => ((call[0] as { prefix?: string } | undefined)?.prefix ?? '') as string
+      );
+    }
+
+    it('fires one bounded batch per phase from the mirrors and drains on later ticks', async () => {
+      const mockCtx = createMockCtx();
+      const ctx = mockCtx.build();
+      const claimSessionReadyPush = vi.fn(
+        async (_kiloUserId: string, _sessionId: string, _title?: string) => {}
+      );
+      const resetAttentionStatusOnCliDisconnect = vi.fn(
+        async (_kiloUserId: string, _sessionId: string) => {}
+      );
+      sessionIngestMocks.getSessionIngestDO.mockReturnValue({
+        claimSessionReadyPush,
+        resetAttentionStatusOnCliDisconnect,
+      });
+      const doInstance = new UserConnectionDO(ctx as never, {} as never);
+      const now = 1_700_000_000_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+
+      const titleBySession = new Map<string, string>();
+      for (let socket = 0; socket < SOCKETS; socket++) {
+        const sessions = Array.from({ length: ROWS_PER_SOCKET }, (_, row) => {
+          const id = `ses_${socket}_${row}`;
+          titleBySession.set(id, `Title ${socket}/${row}`);
+          return makeSession(id, 'idle', `Title ${socket}/${row}`);
+        });
+        addCliSocket(mockCtx, `cli-${socket}`, sessions, undefined, 'usr_1');
+      }
+      expect(titleBySession.size).toBe(ROWS);
+
+      // A reconnect burst: due pushes for advertised rows, and held clears whose
+      // CLI is gone. The push titles differ from the stored ones, so the claim
+      // must receive the title the per-tick heartbeat index holds.
+      const pushSessions = [...titleBySession.keys()].slice(0, BURST);
+      for (const sessionId of pushSessions) {
+        await ctx.storage.put(`readyPush:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          title: 'Stored',
+          fireAt: now,
+          attempts: 0,
+        });
+      }
+      const heldSessions = Array.from({ length: BURST }, (_, index) => `ses_gone_${index}`);
+      for (const sessionId of heldSessions) {
+        await ctx.storage.put(`attentionReset:${sessionId}`, {
+          kiloUserId: 'usr_1',
+          dueAt: now,
+          connectionId: 'cli-gone',
+        });
+      }
+
+      const internal = doInstance as unknown as {
+        readyPushFireAt: Map<string, number>;
+        pendingAttentionResetAt: Map<string, number>;
+      };
+      const buildTitles = vi.spyOn(
+        UserConnectionDO.prototype as unknown as {
+          buildHeartbeatTitleIndex(): Map<string, string>;
+        },
+        'buildHeartbeatTitleIndex'
+      );
+
+      // Warm the object just before the queues fall due: the cold wake rebuilds
+      // both mirrors from KV, and nothing is due yet.
+      clock.mockReturnValue(now - 1_000);
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).not.toHaveBeenCalled();
+      expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+      expect(internal.readyPushFireAt.size).toBe(BURST);
+      expect(internal.pendingAttentionResetAt.size).toBe(BURST);
+
+      const countKeys = (prefix: string) =>
+        [...ctx.storage.store.keys()].filter(key => key.startsWith(prefix)).length;
+      const firedPushes: string[] = [];
+      const firedHolds: string[] = [];
+
+      clock.mockReturnValue(now);
+      for (let tick = 1; tick <= TICKS; tick++) {
+        claimSessionReadyPush.mockClear();
+        resetAttentionStatusOnCliDisconnect.mockClear();
+        buildTitles.mockClear();
+        ctx.storage.get.mockClear();
+        ctx.storage.list.mockClear();
+        ctx.storage.setAlarm.mockClear();
+
+        await doInstance.alarm();
+
+        const pushes = claimSessionReadyPush.mock.calls.length;
+        const holds = resetAttentionStatusOnCliDisconnect.mock.calls.length;
+        const pushWorkLeft = tick <= PUSH_TICKS;
+        expect(pushes).toBe(pushWorkLeft ? ALARM_READY_PUSH_BATCH_LIMIT : 0);
+        expect(holds).toBe(tick <= HOLD_TICKS ? ALARM_ATTENTION_RESET_BATCH_LIMIT : 0);
+        for (const [kiloUserId, sessionId, freshest] of claimSessionReadyPush.mock.calls) {
+          expect(kiloUserId).toBe('usr_1');
+          expect(freshest).toBe(titleBySession.get(sessionId));
+          firedPushes.push(sessionId);
+        }
+        for (const [kiloUserId, sessionId] of resetAttentionStatusOnCliDisconnect.mock.calls) {
+          expect(kiloUserId).toBe('usr_1');
+          firedHolds.push(sessionId);
+        }
+
+        // A warm tick selects from the mirrors: never a whole-prefix list.
+        expect(queueListPrefixes(ctx.storage)).not.toContain('readyPush:');
+        expect(queueListPrefixes(ctx.storage)).not.toContain('attentionReset:');
+        expect(ctx.storage.list.mock.calls.length).toBeLessThanOrEqual(2);
+        // The durable reads are one storage `get` per active phase, not one per entry.
+        expect(ctx.storage.get.mock.calls.filter(([key]) => Array.isArray(key)).length).toBe(
+          pushWorkLeft ? 2 : 1
+        );
+        // One heartbeat-title pass per tick, however many entries fire.
+        expect(buildTitles).toHaveBeenCalledTimes(pushWorkLeft ? 1 : 0);
+
+        if (tick === 1) {
+          // The rest stay durable, and the next tick is already armed at `now`.
+          expect(countKeys('readyPush:')).toBe(BURST - ALARM_READY_PUSH_BATCH_LIMIT);
+          expect(countKeys('attentionReset:')).toBe(BURST - ALARM_ATTENTION_RESET_BATCH_LIMIT);
+        }
+        if (tick < TICKS) expect(ctx.storage.setAlarm).toHaveBeenCalledWith(now);
+      }
+
+      // Every entry fired exactly once, and every durable entry is gone.
+      expect(firedPushes).toHaveLength(BURST);
+      expect(new Set(firedPushes).size).toBe(BURST);
+      expect(firedHolds).toHaveLength(BURST);
+      expect(new Set(firedHolds).size).toBe(BURST);
+      expect(countKeys('readyPush:')).toBe(0);
+      expect(countKeys('attentionReset:')).toBe(0);
+      expect(internal.readyPushFireAt.size).toBe(0);
+      expect(internal.pendingAttentionResetAt.size).toBe(0);
+
+      // The drained object does not hot-loop the alarm.
+      claimSessionReadyPush.mockClear();
+      resetAttentionStatusOnCliDisconnect.mockClear();
+      await doInstance.alarm();
+      expect(claimSessionReadyPush).not.toHaveBeenCalled();
+      expect(resetAttentionStatusOnCliDisconnect).not.toHaveBeenCalled();
+
+      buildTitles.mockRestore();
+      clock.mockRestore();
     });
   });
 

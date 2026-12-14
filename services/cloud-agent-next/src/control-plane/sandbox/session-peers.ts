@@ -600,6 +600,10 @@ export function createSessionPeers(
       try {
         return await peer.recordWorkspaceReset({ attemptId, detail });
       } catch {
+        // Keep the marker for the next send; the notice detail stays out of logs.
+        logger
+          .withFields({ sessionId, attemptId, event: 'workspace_reset_notice_failed' })
+          .warn('Workspace reset notice could not be recorded');
         return false;
       }
     },

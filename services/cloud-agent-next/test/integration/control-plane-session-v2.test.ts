@@ -48,6 +48,7 @@ import {
 } from '../../src/shared/control-plane-timers.js';
 import type { MessageResultRPCResponse } from '../../src/session/message-result.js';
 import {
+  readLatestPreparationAttemptForMessage,
   readPreparationAttempt,
   readPreparationSteps,
 } from '../../src/session/preparation-history.js';
@@ -2715,6 +2716,15 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
 
     await sessionStub.send(promptPayload('m1'));
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    // The cold start keeps the notice's attempt open until preparation finishes.
+    await waitFor(async () =>
+      expect(
+        await runInDurableObject(
+          sessionStub,
+          instance => readLatestPreparationAttemptForMessage(instance['eventQueries'], 'm1')?.status
+        )
+      ).toBe('running')
+    );
     const launch = provider.launchEnvs[0];
     const wrapper = await FakeWrapper.connect({
       sandboxId,
@@ -2756,6 +2766,13 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           state.storage.kv.get('workspace_reset')
         )
       ).toBeUndefined();
+      // Preparation is finished, so the ready transition settles the attempt.
+      expect(
+        await runInDurableObject(
+          sessionStub,
+          instance => readPreparationAttempt(instance['eventQueries'], attemptId)?.status
+        )
+      ).toBe('completed');
 
       // A reconnect reads the persisted attempt, not a live notification.
       await evictAllDurableObjects();
@@ -2899,6 +2916,14 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       );
       expect(resetSteps).toHaveLength(1);
       expect(resetSteps[0]?.latestDetail).toBe(resetCopy);
+      // The ready route has no preparation left to finish, so the notice alone
+      // must settle the attempt it created.
+      expect(
+        await runInDurableObject(
+          sessionStub,
+          instance => readPreparationAttempt(instance['eventQueries'], attemptId)?.status
+        )
+      ).toBe('completed');
 
       await evictAllDurableObjects();
       const revived = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
@@ -2908,6 +2933,14 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         )
       );
       expect(replayed).toHaveLength(1);
+      expect(replayed[0]?.latestDetail).toBe(resetCopy);
+      expect(
+        await runInDurableObject(
+          revived,
+          instance => readPreparationAttempt(instance['eventQueries'], attemptId)?.status
+        )
+      ).toBe('completed');
+      expect(await messageStatus(revived, 'm1')).not.toBe('failed');
     } finally {
       wrapper.close();
     }

@@ -4777,10 +4777,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     // The prepare may already have accepted the turn, so any open turn owns it.
     const head = oldestOpenMessage(this.messages);
     if (head === undefined) return false;
-    this.preparationRecorder(parsed.attemptId, head.messageId).recordNotice(
-      'workspace_reset',
-      parsed.detail
-    );
+    const recorder = this.preparationRecorder(parsed.attemptId, head.messageId);
+    recorder.recordNotice('workspace_reset', parsed.detail);
+    // A branch operation can prepare a ready route before the first turn, so
+    // this notice is what created the route's attempt and nothing else will
+    // settle it. A cold start keeps its attempt open until the wrapper reports
+    // that preparation finished.
+    if (this.route.state === 'ready' && this.route.attemptId === parsed.attemptId)
+      recorder.finalize({ status: 'completed' });
     return true;
   }
 

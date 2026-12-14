@@ -821,6 +821,8 @@ jobs:
           scripts/prod-operator-runner.test.mjs
           scripts/sts-github-app-token.test.mjs
           scripts/vercel-oidc-token-action.test.mjs
+          scripts/firewall-rule-inventory.test.mjs
+          scripts/vercel-firewall-rules.test.mjs
           scripts/ci/mcp-catalog-token.test.mjs
 
       # The same split for the release workflow: a PR that changes it alone
@@ -867,6 +869,9 @@ jobs:
 
       - name: Phase 4 verifier inventory
         run: node --test scripts/verifier-inventory.test.mjs
+
+      - name: Vercel Firewall rule inventory
+        run: node --test scripts/firewall-rule-inventory.test.mjs scripts/vercel-firewall-rules.test.mjs
 
   # Check actual browser table privileges after all shared migrations.
   browser-acl:

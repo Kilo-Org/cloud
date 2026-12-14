@@ -128,6 +128,28 @@ jobs:
           mode: revoke
           lease-id: ${{ steps.db-lease.outputs.LEASE_ID }}
           sts-url: https://sts.kiloapps.io
+  # Blocking pre-promote gate: verifies every SDK rate_limit_api_id rule in the
+  # candidate manifest is active and properly keyed in Vercel Firewall before
+  # promoting kilocode-app or kilocode-ai-gateway.
+  firewall-gate:
+    needs: [check-changes, decide-apps]
+    # Guard: privileged workflow — only the canonical repo on main may run it,
+    # and skip on Worker-only releases when neither Vercel app stages.
+    if: >-
+      github.repository == 'Kilo-Org/cloud' &&
+      github.ref == 'refs/heads/main' &&
+      !cancelled() &&
+      needs.check-changes.outputs.should_deploy == 'true' &&
+      (needs.decide-apps.outputs.app != 'false' || needs.decide-apps.outputs.ai_gateway != 'false')
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/check-vercel-firewall-rules.yml
+    with:
+      source_sha: ${{ needs.check-changes.outputs.target_sha }}
+      environment: production-vercel-decision
+      policy_id: ${{ vars.VERCEL_FIREWALL_OIDC_POLICY_ID }}
+
   # One Vercel CLI per run, installed without id-token as soon as the gate
   # opens, for both stage and both promote calls below.
   vercel-cli:
@@ -183,7 +205,7 @@ jobs:
       source_sha: ${{ needs.check-changes.outputs.target_sha }}
 
   promote-app:
-    needs: [stage-app, db-gate, stage-ai-gateway, promote-ai-gateway, vercel-cli]
+    needs: [stage-app, db-gate, firewall-gate, stage-ai-gateway, promote-ai-gateway, vercel-cli]
     # Guard: privileged workflow — only the canonical repo may run it.
     if: >-
       ${{
@@ -192,6 +214,7 @@ jobs:
         !cancelled() &&
         needs.stage-app.result == 'success' &&
         needs.db-gate.result == 'success' &&
+        needs.firewall-gate.result == 'success' &&
         (
           (needs.stage-ai-gateway.result == 'success' && needs.promote-ai-gateway.result == 'success') ||
           (needs.stage-ai-gateway.result == 'skipped' && needs.promote-ai-gateway.result == 'skipped')
@@ -208,7 +231,7 @@ jobs:
       vercel_cli_sha256: ${{ needs.vercel-cli.outputs.sha256 }}
 
   promote-ai-gateway:
-    needs: [stage-ai-gateway, db-gate, vercel-cli]
+    needs: [stage-ai-gateway, db-gate, firewall-gate, vercel-cli]
     # stage-ai-gateway skips when there is nothing to deploy, which skips this job too.
     # Guard: privileged workflow — only the canonical repo may run it.
     if: github.repository == 'Kilo-Org/cloud' && github.ref == 'refs/heads/main'
@@ -353,6 +376,7 @@ jobs:
         check-changes,
         decide-apps,
         db-gate,
+        firewall-gate,
         stage-app,
         stage-ai-gateway,
         promote-app,
@@ -366,6 +390,10 @@ jobs:
         !cancelled() &&
         needs.check-changes.outputs.should_deploy == 'true' &&
         needs.db-gate.result == 'success' &&
+        (
+          (needs.stage-app.result == 'skipped' && needs.stage-ai-gateway.result == 'skipped') ||
+          needs.firewall-gate.result == 'success'
+        ) &&
         (needs.stage-app.result == 'success' || needs.stage-app.result == 'skipped') &&
         (needs.stage-ai-gateway.result == 'success' || needs.stage-ai-gateway.result == 'skipped') &&
         (needs.promote-app.result == 'success' || needs.promote-app.result == 'skipped') &&

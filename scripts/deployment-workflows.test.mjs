@@ -1036,23 +1036,26 @@ test('web promotion waits for a completed or deliberately skipped gateway rollou
   const expression = /\b(always|cancelled|failure|success)\(/.test(condition)
     ? condition
     : `success() && (${condition})`;
-  for (const [stage, promotion, app, database, cancelled, expected] of [
-    ['success', 'success', 'success', 'success', false, true],
-    ['skipped', 'skipped', 'success', 'success', false, true],
-    ['success', 'failure', 'success', 'success', false, false],
-    ['failure', 'skipped', 'success', 'success', false, false],
-    ['cancelled', 'skipped', 'success', 'success', false, false],
-    ['success', 'cancelled', 'success', 'success', false, false],
-    ['success', 'skipped', 'success', 'success', false, false],
-    ['skipped', 'success', 'success', 'success', false, false],
-    ['skipped', 'skipped', 'failure', 'success', false, false],
-    ['success', 'success', 'success', 'failure', false, false],
-    ['skipped', 'skipped', 'success', 'skipped', false, false],
-    ['success', 'success', 'success', 'success', true, false],
+  for (const [stage, promotion, app, database, firewall, cancelled, expected] of [
+    ['success', 'success', 'success', 'success', 'success', false, true],
+    ['skipped', 'skipped', 'success', 'success', 'success', false, true],
+    ['success', 'success', 'success', 'success', 'failure', false, false],
+    ['success', 'success', 'success', 'success', 'skipped', false, false],
+    ['success', 'failure', 'success', 'success', 'success', false, false],
+    ['failure', 'skipped', 'success', 'success', 'success', false, false],
+    ['cancelled', 'skipped', 'success', 'success', 'success', false, false],
+    ['success', 'cancelled', 'success', 'success', 'success', false, false],
+    ['success', 'skipped', 'success', 'success', 'success', false, false],
+    ['skipped', 'success', 'success', 'success', 'success', false, false],
+    ['skipped', 'skipped', 'failure', 'success', 'success', false, false],
+    ['success', 'success', 'success', 'failure', 'success', false, false],
+    ['skipped', 'skipped', 'success', 'skipped', 'success', false, false],
+    ['success', 'success', 'success', 'success', 'success', true, false],
   ]) {
     const results = {
       'stage-app': app,
       'db-gate': database,
+      'firewall-gate': firewall,
       'stage-ai-gateway': stage,
       'promote-ai-gateway': promotion,
     };
@@ -1145,7 +1148,12 @@ test('ai-gateway deploys with each scheduled release and its promotion waits for
   assert.equal(stageAiGateway.with.source_sha, '${{ needs.check-changes.outputs.target_sha }}');
 
   const promoteAiGateway = production.jobs['promote-ai-gateway'];
-  assert.deepEqual(promoteAiGateway.needs, ['stage-ai-gateway', 'db-gate', 'vercel-cli']);
+  assert.deepEqual(promoteAiGateway.needs, [
+    'stage-ai-gateway',
+    'db-gate',
+    'firewall-gate',
+    'vercel-cli',
+  ]);
   assert.deepEqual(promoteAiGateway.with, {
     deployment_url: '${{ needs.stage-ai-gateway.outputs.deployment_url }}',
     axiom_annotation_dataset: 'vercel',
@@ -3585,6 +3593,7 @@ test('only Vercel stage, promotion, decision, db-gate, Worker deploy and MCP rel
           ? [
               ['db-gate', 'write'],
               ['decide-apps', 'write'],
+              ['firewall-gate', 'write'],
               ['deploy-workers', 'write'],
               ['detect-workers', 'write'],
             ]
